@@ -104,8 +104,14 @@ class ChatParamsSnapshot:
             and self.channel_id == request.channel_id
         )
 
+    def copy_params(self) -> dict[str, Any]:
+        """Read a detached map while the owning request is active."""
+        if not self._active:
+            raise RuntimeError("REQUEST_CONTEXT_REQUIRED")
+        return json.loads(self._encoded)
+
     def read(self, request: Any) -> dict[str, Any]:
-        return json.loads(self._encoded) if self.matches(request) else {}
+        return self.copy_params() if self.matches(request) else {}
 
     def close(self) -> None:
         self._active = False

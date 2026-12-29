@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -147,6 +148,8 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
     寻址，本类不再持有引擎实例）；会话 key 派生见 ``permission_key.py``，
     发布统一走 ``permission_runtime.update_permission_config``。
     """
+
+    consume_team_tool_card: Callable[[str, str], bool] | None = None
 
     @property
     def _engine(self) -> _ManagerEngineView:
@@ -638,6 +641,21 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if plan_hard_rejected(ctx) or root_nonpermission_resume_from_context(ctx) is not None:
             return
+        if self.consume_team_tool_card is not None:
+            try:
+                call_id = self._resolve_tool_call_id(ctx.inputs.tool_call)
+                answer = self.find_own_answer(ctx.extra, call_id)
+                if answer and not answer.carried:
+                    interrupt_id = answer.request.interrupt_id
+                    if not call_id or not interrupt_id:
+                        raise AbortError("Missing team tool approval identity")
+                    if not await asyncio.to_thread(self.consume_team_tool_card, call_id, interrupt_id):
+                        raise AbortError("Team tool approval already consumed")
+            except AbortError:
+                raise
+            except Exception as exc:
+                # The callback dispatcher continues on ordinary exceptions.
+                raise AbortError("Could not verify team tool approval") from exc
         self._sync_workspace_root()
         try:
             return await super().before_tool_call(ctx)

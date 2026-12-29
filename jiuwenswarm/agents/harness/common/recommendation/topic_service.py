@@ -128,6 +128,32 @@ _QUIET_OUTCOMES = frozenset({"unchanged", "news_unchanged"})
 _WRITTEN_OUTCOMES = frozenset({"written", "already_written"})
 
 
+def _spawn_recommendation_task(coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+    """Keep the enterprise manager snapshot alive after the request closes it."""
+
+    from jiuwenswarm.common.edition import is_enterprise
+
+    captured = None
+    if is_enterprise():
+        from jiuwenswarm.common.recommendation_config_source import (
+            copy_current_recommendation_config,
+        )
+
+        captured = copy_current_recommendation_config()
+
+    async def runner() -> Any:
+        if captured is None:
+            return await coro
+        from jiuwenswarm.common.recommendation_config_source import (
+            recommendation_config_source,
+        )
+
+        with recommendation_config_source(captured):
+            return await coro
+
+    return asyncio.create_task(runner())
+
+
 def _issued_slate_in_scope(
     payload: Any,
     *,
@@ -280,6 +306,7 @@ class TopicService:
             if persist:
                 save_recommendation_controls(
                     enabled=enabled, include_history=include_history, now=self._now(),
+                    store=self.store,
                 )
             if not enabled:
                 await self.shutdown()
@@ -1041,7 +1068,7 @@ class TopicService:
         context_scope: str,
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
     ) -> asyncio.Task[str]:
-        task = asyncio.create_task(run)
+        task = _spawn_recommendation_task(run)
         slot_key = self._slot_key(context_scope, work_mode)
 
         def report(done: asyncio.Task[str]) -> None:
@@ -1231,7 +1258,7 @@ class TopicService:
             return "unchanged"
         if manifest_id is None:
             return "unchanged"
-        refresh = asyncio.create_task(self._refresh_news(config, manifest_id, visit_id))
+        refresh = _spawn_recommendation_task(self._refresh_news(config, manifest_id, visit_id))
         self._news_refresh_task = refresh
         result = None
         cancellation_reason = None
@@ -1402,7 +1429,7 @@ class TopicService:
             ) for pid in project_ids)
             results = await asyncio.gather(*tasks)
             return results[0]
-        return self._track(asyncio.create_task(prepare_history()))
+        return self._track(_spawn_recommendation_task(prepare_history()))
 
     @staticmethod
     def _candidate_input_changed(
@@ -1741,20 +1768,23 @@ class TopicService:
         # to the shared lifestyle corpus (or resurface an older cold-start write).
         allow_packaged_presets = normalized_work_mode == DEFAULT_TOPIC_WORK_MODE
         preset_only = not self._accepting_work or self._ark_config is None
-        if not self._accepting_work and not allow_packaged_presets:
-            # With the switch off only the default welcome page keeps a packaged
-            # stand-in. Design and code have no preset corpus, so a personalized
-            # pool written before the switch was turned off must not resurface.
-            return {
-                "available": False,
-                "reason": "disabled",
-                "preparation_state": "disabled",
-                "session_id": session_id,
-                "policy_id": POLICY_ID,
-                "context_scope": context_scope,
-                "project_id": project_id,
-                "work_mode": normalized_work_mode,
-            }
+        if not self._accepting_work:
+            from jiuwenswarm.common.edition import is_enterprise
+
+            # Personal work welcome keeps packaged cards while the switch is off.
+            # Enterprise topic recommendation is manager-owned: off means no cards.
+            # Design and code have no preset corpus either way.
+            if is_enterprise() or not allow_packaged_presets:
+                return {
+                    "available": False,
+                    "reason": "disabled",
+                    "preparation_state": "disabled",
+                    "session_id": session_id,
+                    "policy_id": POLICY_ID,
+                    "context_scope": context_scope,
+                    "project_id": project_id,
+                    "work_mode": normalized_work_mode,
+                }
         if allow_packaged_presets and preset_only:
             # Global and project welcome pages both stand on packaged cards while
             # recommendation is off or the background model is unset.

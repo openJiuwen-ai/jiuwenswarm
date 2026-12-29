@@ -90,6 +90,15 @@ export interface AgentGroupListOptions {
   query?: string;
 }
 
+export interface AgentGroupUpdateOptions {
+  /** 成员同步确认：true 时后端把漂移成员强制同步为源专家当前版本。 */
+  forceMemberSync?: boolean;
+  language?: 'zh' | 'en';
+}
+
+/** update 双出参：成功返回新包 id；检出成员漂移时返回待同步成员名列表（不落盘）。 */
+export type AgentGroupUpdateOutcome = { id: string } | { needsMemberSync: string[] };
+
 export interface AgentGroupManagementClient {
   readonly source: AgentManagementSource;
   listGroups(options?: AgentGroupListOptions): Promise<CatalogItems<AgentGroupCatalogItem>>;
@@ -97,6 +106,7 @@ export interface AgentGroupManagementClient {
   getGroupFiles(id: string): Promise<DefinitionFileEntry[]>;
   getGroupFile(id: string, relativePath: string): Promise<AgentFileContent>;
   createGroup(draft: AgentGroupDraft): Promise<{ id: string }>;
+  updateGroup(draft: AgentGroupDraft, options?: AgentGroupUpdateOptions): Promise<AgentGroupUpdateOutcome>;
   importGroup(path: string): Promise<{ id: string }>;
   installGroup(id: string): Promise<void>;
   uninstallGroup(id: string): Promise<{ notice?: string }>;
@@ -134,6 +144,16 @@ export function buildAgentGroupCreatePayload(draft: AgentGroupDraft): Record<str
   if (draft.category.trim()) payload.category = draft.category.trim();
   const tags = resolveAgentGroupTagPayload(draft.tagIds, draft.customTags);
   if (tags.length > 0) payload.tags = tags;
+  return payload;
+}
+
+export function buildAgentGroupUpdatePayload(
+  draft: AgentGroupDraft,
+  options: AgentGroupUpdateOptions = {},
+): Record<string, unknown> {
+  const payload = buildAgentGroupCreatePayload(draft);
+  payload.language = options.language ?? 'zh';
+  if (options.forceMemberSync) payload.forceMemberSync = true;
   return payload;
 }
 
@@ -187,6 +207,12 @@ export function resolveSelectedSkillsForRequest(
   pendingGroupId?: string | null,
 ): string[] {
   return isAgentGroupSelected(mode, intent, boundGroupId, pendingGroupId) ? [] : selectedSkills;
+}
+
+/** Enterprise uses standalone creator skills; personal edition uses the builtin catalog. */
+export function resolveChatCreateSkill(kind: 'agent' | 'group', enterprise: boolean): string {
+  if (!enterprise) return 'workswarm-builtin';
+  return kind === 'group' ? 'agent-group-creator' : 'agent-creator';
 }
 
 export function buildAgentGroupSelectionPayloadForMode(

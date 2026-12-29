@@ -29,13 +29,14 @@ from jiuwenswarm.agents.harness.common.a4p.authorizer import (
 from jiuwenswarm.agents.harness.common.a4p.cron_token_store import (
     CRON_INTENT_TOKENS_DB_FILENAME,
     CRON_INTENT_TOKENS_VERSION,
-    SQLiteCronIntentTokenStore,
+    build_cron_intent_token_store,
 )
 from jiuwenswarm.agents.harness.common.a4p.execution_context import AuthorizerRoute
 from jiuwenswarm.agents.harness.common.a4p.file_scope import (
-    READ_PATH_FIELDS,
-    normalize_read_path_params,
-    read_scope_matches,
+    FILE_PATH_FIELDS,
+    display_path_action,
+    path_verification_params,
+    search_stays_inside,
 )
 from jiuwenswarm.agents.harness.common.a4p.token_expiry import token_expired
 from jiuwenswarm.common.permission_mode import is_auto_permission_mode
@@ -256,8 +257,7 @@ class A4PRuntime:
         self._cron_tokens_path = (
             get_config_dir() / "a4p" / CRON_INTENT_TOKENS_DB_FILENAME
         )
-        self.cron_tokens = SQLiteCronIntentTokenStore(self._cron_tokens_path)
-        self.cron_tokens.prune_expired()
+        self.cron_tokens = build_cron_intent_token_store(self._cron_tokens_path)
         self.server = A4PServer(
             server_id=str(self.config.get("server_id") or "local://jiuwenswarm-a4p"),
             require_user_signature=False,
@@ -365,7 +365,8 @@ class A4PRuntime:
             return WebAuthorizationRequest(
                 request_id=request_id, mandate=prepared.mandate,
                 signing_options=signing_options, ui_context=ui_context,
-                route=authorizer_route, original_actions=deepcopy(original_actions),
+                route=authorizer_route,
+                original_actions=[display_path_action(a) for a in deepcopy(original_actions)],
                 prepared_action_indexes=list(prepared_indexes),
                 reprepare=reprepare, replaces_request_id=replaces,
             )
@@ -421,7 +422,7 @@ class A4PRuntime:
         token = payload.get("intentToken") if isinstance(payload, dict) else None
         if response.approved and isinstance(token, dict):
             if cron_id:
-                self.store_cron_intent_token(cron_id, token)
+                await self.store_cron_intent_token(cron_id, token)
             else:
                 self.store_intent_token(session_id, token)
         return payload
@@ -490,8 +491,16 @@ class A4PRuntime:
                 return token
         return None
 
-    def store_cron_intent_token(self, cron_job_id: str, token: dict[str, Any]) -> None:
-        self.cron_tokens.put(cron_job_id, token)
+    async def store_cron_intent_token(
+        self, cron_job_id: str, token: dict[str, Any]
+    ) -> None:
+        job_id = str(cron_job_id or "").strip()
+        await self.cron_tokens.put(job_id, token)
+        should_persist = bool(job_id) and isinstance(token, dict) and not token_expired(token)
+        if should_persist and await self.cron_tokens.get(job_id) is None:
+            raise RuntimeError(
+                f"A4P cron intent token was not persisted for job_id={job_id}"
+            )
 
     async def find_valid_cron_intent_token(
         self,
@@ -502,7 +511,7 @@ class A4PRuntime:
         params: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
         job_id = str(cron_job_id or "").strip()
-        token = self.cron_tokens.get(job_id)
+        token = await self.cron_tokens.get(job_id)
         if token is None:
             return None
         if await self._verify_intent_token(
@@ -523,9 +532,12 @@ class A4PRuntime:
         params: dict[str, Any] | None,
     ) -> bool:
         try:
-            normalized = normalize_read_path_params(
-                action, normalize_a4p_action_params(action, params),
-            )
+            normalized = normalize_a4p_action_params(action, params)
+            if action in FILE_PATH_FIELDS:
+                expected = await asyncio.to_thread(path_verification_params, token, action, normalized)
+                if expected is None:
+                    return False
+                normalized = expected
         except (ValueError, OSError, RuntimeError):
             return False
         result = await self.server.verify_intent_token(
@@ -541,20 +553,20 @@ class A4PRuntime:
         )
         if not result.valid:
             return False
-        if action not in READ_PATH_FIELDS:
+        if action not in {"glob", "grep"}:
             return True
         try:
-            return await asyncio.to_thread(read_scope_matches, token, action, normalized)
+            return await asyncio.to_thread(search_stays_inside, action, normalized)
         except (ValueError, OSError, RuntimeError):
             return False
 
-    def cron_intent_authorization_summary(
+    async def cron_intent_authorization_summary(
         self,
         cron_job_id: str,
     ) -> dict[str, Any] | None:
         """Return a non-secret authorization summary for one cron job."""
         job_id = str(cron_job_id or "").strip()
-        token = self.cron_tokens.get(job_id)
+        token = await self.cron_tokens.get(job_id)
         if token is None:
             return None
 
@@ -562,7 +574,7 @@ class A4PRuntime:
         return {
             "cronJobId": job_id,
             "tokenId": str(token.get("tokenId") or "")[:12],
-            "actions": deepcopy(intent.get("actions") or []),
+            "actions": [display_path_action(a) for a in deepcopy(intent.get("actions") or [])],
             "expireAt": token.get("expireAt"),
         }
 

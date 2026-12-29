@@ -246,6 +246,22 @@ def test_personal_agent_templates_list_has_no_dedicated_url(
         )
 
 
+def test_personal_agent_templates_create_and_delete_have_no_dedicated_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    with pytest.raises(HttpMethodNotHandled, match="还没有 HTTP 处理"):
+        assemble_rest_request(
+            _envelope("agent_templates.create"),
+            base_url="http://10.0.0.8:8766",
+        )
+    with pytest.raises(HttpMethodNotHandled, match="还没有 HTTP 处理"):
+        assemble_rest_request(
+            _envelope("agent_templates.delete"),
+            base_url="http://10.0.0.8:8766",
+        )
+
+
 def test_agent_templates_list_uses_the_dedicated_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     sent = assemble_rest_request(
@@ -257,6 +273,32 @@ def test_agent_templates_list_uses_the_dedicated_url(monkeypatch: pytest.MonkeyP
     assert sent.used_rpc_fallback is False
     assert sent.query is not None
     assert sent.query["session_id"] == "sess-1"
+
+
+def test_agent_templates_create_and_delete_use_action_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    created = assemble_rest_request(
+        _envelope("agent_templates.create"),
+        base_url="http://10.0.0.8:8766",
+    )
+    deleted = assemble_rest_request(
+        E2AEnvelope(
+            request_id="req-1",
+            channel="web",
+            method="agent_templates.delete",
+            session_id="sess-1",
+            params={"id": "expert-1"},
+        ),
+        base_url="http://10.0.0.8:8766",
+    )
+    assert created.verb == "POST"
+    assert created.url == "http://10.0.0.8:8766/api/v1/agent-templates/actions/create"
+    assert created.used_rpc_fallback is False
+    assert deleted.verb == "POST"
+    assert deleted.url == "http://10.0.0.8:8766/api/v1/agent-templates/expert-1/actions/delete"
+    assert deleted.used_rpc_fallback is False
 
 
 def test_personal_agent_groups_list_has_no_dedicated_url(
@@ -472,6 +514,24 @@ def test_team_list_session_selector_uses_params_session_id() -> None:
     )
 
 
+def test_workspace_quota_policy_refresh_uses_the_dedicated_url() -> None:
+    sent = assemble_rest_request(
+        E2AEnvelope(
+            request_id="req-1",
+            channel="gateway",
+            method="workspace.quota_policy.refresh",
+            params={},
+        ),
+        base_url="http://10.0.0.8:8766",
+    )
+    assert sent.verb == "POST"
+    assert sent.url == "http://10.0.0.8:8766/api/v1/workspace/quota-policies/refresh"
+    assert REST_ROUTES["workspace.quota_policy.refresh"] == (
+        "POST",
+        "/workspace/quota-policies/refresh",
+    )
+
+
 def test_session_asset_routes_are_declared_rows() -> None:
     assert REST_ROUTES["session.assets.list"] == ("GET", "/sessions/{session_id}/assets")
     assert REST_ROUTES["session.assets.register"] == ("POST", "/sessions/{session_id}/assets")
@@ -533,6 +593,18 @@ def test_session_delete_is_registered_for_rpc() -> None:
     dispatch = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server" / "dispatch.py"
     text = dispatch.read_text(encoding="utf-8")
     assert "ReqMethod.SESSION_DELETE: handle_session_delete" in text
+
+
+def test_cron_sessions_delete_uses_dedicated_url() -> None:
+    envelope = _envelope("cron.sessions.delete")
+    envelope.params = {"cron_id": "job-1"}
+    request = assemble_rest_request(envelope, base_url="http://10.0.0.8:8766")
+    assert request.verb == "DELETE"
+    assert request.url == "http://10.0.0.8:8766/api/v1/cron/job-1/sessions"
+    assert request.json_body == {}
+    dispatch = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server" / "dispatch.py"
+    text = dispatch.read_text(encoding="utf-8")
+    assert "ReqMethod.CRON_SESSIONS_DELETE: handle_cron_sessions_delete" in text
 
 
 @pytest.mark.parametrize(

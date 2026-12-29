@@ -1,5 +1,6 @@
 """Recovery reads the installed window; audit projections are not checkpoint authority."""
 import copy
+import hashlib
 import json
 import tracemalloc
 from pathlib import Path
@@ -17,6 +18,15 @@ from jiuwenswarm.server.runtime.session import history_stream as streaming
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+
+
+@pytest.mark.parametrize("offset", [0, 8, 65536, 65537])
+def test_snapshot_anchor_keeps_the_persisted_hash_format(tmp_path, offset):
+    path = tmp_path / "history.jsonl"
+    data = bytes(range(256)) * 257
+    path.write_bytes(data)
+    expected = data[: min(offset, 65536)] + data[max(0, offset - 65536):offset]
+    assert snapshots._anchor(path, offset) == hashlib.sha256(expected).hexdigest()
 
 
 async def native_session(stored, monkeypatch):
@@ -248,6 +258,25 @@ async def test_invalid_committed_snapshot_fails_closed(stored, damage):
         path.write_bytes(b'{"version":')
     with pytest.raises(HistoryReplayError, match="missing or invalid"):
         snapshots.load_checkpoint_snapshot(stored.sid, ref)
+
+
+def test_shared_history_across_node_mounts(stored, monkeypatch):
+    stored.write([user("pending")])
+    identity = snapshots._identity(stored.path)
+    generation = int(lc.state("session", stored.sid).get("generation", 0))
+    cursor = snapshots.HistoryReplayCursor(stored.path, generation, identity, identity[2])
+    source = snapshots._cursor_payload(cursor)
+    source["identity"][0] += 1  # Same PVC and inode, different node-local device ID.
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    assert snapshots._read_cursor(stored.sid, source) is None
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    assert snapshots._read_cursor(stored.sid, source) == cursor
+
+    assert snapshots._read_cursor(stored.sid, {**source, "anchor": "invalid"}) is None
+    assert snapshots._read_cursor(stored.sid, {**source, "generation": generation + 1}) is None
+    source["identity"][1] += 1
+    assert snapshots._read_cursor(stored.sid, source) is None
 
 
 @pytest.mark.asyncio

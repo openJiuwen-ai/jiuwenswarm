@@ -445,7 +445,7 @@ export default function HeartbeatPanel({ sessionId, onClose }: HeartbeatPanelPro
                 <ChevronDown size={14} />
               </button>
               {createMenuOpen && (
-                <div className="absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-border bg-card py-1.5 shadow-lg" data-testid="heartbeat-panel-create-menu">
+                <div className="absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-border bg-popover py-1.5 shadow-lg" data-testid="heartbeat-panel-create-menu">
                   <button
                     type="button"
                     onClick={() => {
@@ -517,7 +517,7 @@ export default function HeartbeatPanel({ sessionId, onClose }: HeartbeatPanelPro
           )}
           <div className="flex-1 overflow-y-auto p-4" data-testid="heartbeat-panel-list-scroll">
             {loading && <p className="text-sm text-text-muted" data-testid="heartbeat-panel-loading-text">{t('heartbeat.panel.loading')}</p>}
-            {!loading && loadError && <p className="text-sm text-red-500" data-testid="heartbeat-panel-error-text">{loadError}</p>}
+            {!loading && loadError && <p className="text-sm text-danger" data-testid="heartbeat-panel-error-text">{loadError}</p>}
             {!loading && !loadError && jobs.length === 0 && (
               <p className="text-sm text-text-muted" data-testid="heartbeat-panel-empty-text">{t('heartbeat.panel.empty')}</p>
             )}
@@ -621,7 +621,7 @@ export default function HeartbeatPanel({ sessionId, onClose }: HeartbeatPanelPro
                           setDeleteError(null);
                           setPendingDelete(job);
                         }}
-                        className="inline-flex items-center gap-1 rounded-full border border-red-300 px-3 py-1 text-xs text-red-500 hover:bg-red-50 disabled:opacity-60"
+                        className="inline-flex items-center gap-1 rounded-full border border-danger/40 px-3 py-1 text-xs text-danger hover:bg-danger-subtle disabled:opacity-60"
                         data-testid="heartbeat-panel-task-delete-btn"
                       >
                         <Trash2 size={13} />

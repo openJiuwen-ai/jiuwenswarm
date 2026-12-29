@@ -45,6 +45,9 @@ from openjiuwen.harness.rails.interrupt.interrupt_base import (
 from jiuwenswarm.agents.harness.common.rails.ask_user_contract import (
     MAX_STRUCTURED_QUESTIONS,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+    is_unattended_cron_turn,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +72,30 @@ def _is_saved_pending_tool_call(
             for entry in state.interrupted_tools.values()
         )
     )
+
+
+def _ctx_session_id(ctx: AgentCallbackContext) -> str:
+    """Read the host session id from a rail callback context."""
+    session = getattr(ctx, "session", None)
+    if session is None:
+        return ""
+    for attr_name in ("get_session_id", "session_id"):
+        attr = getattr(session, attr_name, None)
+        try:
+            value = attr() if callable(attr) else attr
+        except Exception:
+            value = None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+_CRON_ASK_USER_REJECT = (
+    "[CRON_INTERACTION_UNAVAILABLE] Unattended scheduled execution cannot "
+    "ask the user. Continue with the information already available, write "
+    "the assumptions and missing details into the report, and do not call "
+    "ask_user again."
+)
 
 # ---------------------------------------------------------------------------
 # Extended input schema
@@ -348,6 +375,8 @@ class StructuredAskUserRail(AskUserRail):
         from jiuwenswarm.runtime.client_tools import supports_host_approval
         if not supports_host_approval(ctx, self):
             return self.reject(tool_result="[INTERACTION_UNAVAILABLE] Ask the user in ordinary text on this channel.")
+        if is_unattended_cron_turn(_ctx_session_id(ctx)):
+            return self.reject(tool_result=_CRON_ASK_USER_REJECT)
         strict_initial_request = (
             self._strict_continuation_contract
             and user_input is None

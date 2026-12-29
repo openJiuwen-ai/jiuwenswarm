@@ -240,6 +240,16 @@ test('免费模型额度标签写明展示的是剩余额度', () => {
   assert.equal(en.settingsPanel.freeModels.quotaLabel, 'Remaining quota');
 });
 
+test('新建对话的并发已满提示在两种语言中都存在', () => {
+  const zh = JSON.parse(locales.zh);
+  const en = JSON.parse(locales.en);
+  // Runtime 满额时网关只回 SERVICE_UNAVAILABLE，界面靠这组文案把它和普通创建失败区分开。
+  assert.equal(zh.multiSession.errors.capacityTitle, '并发已满');
+  assert.equal(en.multiSession.errors.capacityTitle, 'Concurrency limit reached');
+  assert.ok(zh.multiSession.errors.capacity.includes('并发已满'));
+  assert.ok(en.multiSession.errors.capacity.includes('concurrency limit'));
+});
+
 test('后端 detail_key 下发的文案在 zh / en 中都存在', () => {
   const zh = flattenKeys(JSON.parse(locales.zh));
   const en = flattenKeys(JSON.parse(locales.en));

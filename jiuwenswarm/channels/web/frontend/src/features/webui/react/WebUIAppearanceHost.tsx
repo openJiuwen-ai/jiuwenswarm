@@ -4,6 +4,8 @@
  */
 
 import { useContext, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
+import { useWebUIExtensionSnapshot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
+import { persistIdentity } from '../../webuiExtensionsV2/desktopStartup';
 import { applyAppearance } from '../appearance/applyAppearance.ts';
 import { APPEARANCE_PROVIDER_KEY, writeItem } from '../splash/launch.ts';
 import type { WebUIAppearanceSnapshot } from '../appearance/appearance.ts';
@@ -61,6 +63,15 @@ export function WebUIAppearanceHost({ runtime: runtimeOverride }: WebUIAppearanc
     runtime ? runtime.getAppearance : noAppearance,
     noAppearance,
   );
+  const release = useWebUIExtensionSnapshot();
+  useEffect(() => {
+    if (!release?.ready) return;
+    try {
+      persistIdentity(release, snapshot);
+    } catch {
+      console.warn('Desktop startup identity not saved');
+    }
+  }, [release, snapshot?.parts.identity]);
   const colors = snapshot?.parts.colors ?? null;
   const identity = useBrandIdentity();
   // Until the gate's preparation exists, the tab keeps what index.html applied from the record.
@@ -85,8 +96,8 @@ export function WebUIAppearanceHost({ runtime: runtimeOverride }: WebUIAppearanc
     if (branded) document.title = identity?.name ?? DEFAULT_BRAND_NAME;
   }, [branded, identity?.name]);
   useEffect(
-    () => (branded ? setFavicon(document, identity?.favicon ?? DEFAULT_FAVICON) : undefined),
-    [branded, identity?.favicon],
+    () => (branded ? setFavicon(document, identity?.favicon ?? identity?.logo ?? DEFAULT_FAVICON) : undefined),
+    [branded, identity?.favicon, identity?.logo],
   );
 
   useEffect(() => () => {

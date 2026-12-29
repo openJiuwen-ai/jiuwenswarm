@@ -8,6 +8,7 @@
 import errno
 import importlib
 import json
+import logging
 import os
 import shutil
 import sys
@@ -161,11 +162,18 @@ class TestLoggerSetup:
 
     @staticmethod
     def test_logger_handlers():
-        """Test that logger has console and five rotating log files."""
+        """The logger has a console handler and one handler per jiuwenswarm log, each with a file handler."""
         logger = utils.setup_logger("INFO")
+        # The file handlers are created when the first log line is written.
+        logging.getLogger("jiuwenswarm.app").info("first line of the test")
         handler_types = [type(h).__name__ for h in logger.handlers]
         assert "StreamHandler" in handler_types
-        assert handler_types.count("SafeRotatingFileHandler") == 5
+        assert handler_types.count("_JiuwenLogFileHandler") == 4
+        # Each of them writes to the file handler openjiuwen built for its log.
+        file_handlers = list(utils._jiuwen_file_handlers.values())
+        assert all(isinstance(handler, logging.FileHandler) for handler in file_handlers)
+        log_files = sorted(os.path.basename(handler.baseFilename) for handler in file_handlers)
+        assert log_files == ["agent_server.log", "channel.log", "gateway.log", "permissions.log"]
 
     @staticmethod
     @pytest.mark.parametrize("outcome", ["allow", "deny", "block", "cancel"])
@@ -1539,15 +1547,17 @@ class TestCleanupStaleOpenjiuwenDescs:
         assert stages[-2:] == ["logging", "patches"]
 
     @staticmethod
-    def test_openjiuwen_home_falls_back_to_data_dir(monkeypatch):
+    def test_openjiuwen_logs_follow_the_isolated_data_dir(monkeypatch):
         """Packaged workers keep OpenJiuwen logs inside the isolated data root."""
-        from jiuwenswarm.server.worker import runtime_backend
+        from jiuwenswarm.common import paths
+        from jiuwenswarm.common.paths import get_worker_logs_dir
 
         monkeypatch.delenv("JIUWENSWARM_HOME", raising=False)
         monkeypatch.delenv("HOME", raising=False)
         monkeypatch.setenv("JIUWENSWARM_DATA_DIR", "D:/ptc-instance/data")
+        monkeypatch.setattr(paths, "_workspace_base_dir", None)
 
-        assert runtime_backend._get_openjiuwen_home() == "D:/ptc-instance/data"
+        assert get_worker_logs_dir() == Path("D:/ptc-instance/data") / "logs" / "worker"
 
 
 def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypatch):

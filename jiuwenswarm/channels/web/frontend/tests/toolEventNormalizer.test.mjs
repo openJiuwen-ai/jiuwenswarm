@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 
+import { renderMermaidSvg } from '../node_modules/.cache/tool-event-normalizer/mermaidRuntime.js';
 import {
   normalizeToolCallPayload,
   normalizeToolResultPayload,
@@ -132,6 +134,53 @@ test('aliases Unicode and Mermaid-conflicting IDs without losing labels or edges
       'capability_4 --> capability_0',
     ].join('\n'),
   );
+});
+
+test('renders planned graph labels as literal SVG text without changing graph structure', async t => {
+  const { window } = new JSDOM();
+  const globals = { window, document: window.document, CSSStyleSheet: window.CSSStyleSheet };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  t.after(() => {
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+      else delete globalThis[key];
+    }
+    window.close();
+  });
+  Object.assign(globalThis, globals);
+  // JSDOM has no SVG layout. Keep labels on one row for exact text comparisons.
+  window.SVGElement.prototype.getBBox = () => ({ x: 0, y: 0, width: 100, height: 14 });
+  window.SVGElement.prototype.getComputedTextLength = () => 100;
+
+  const cases = [
+    [
+      'quoted task',
+      '在 work 目录下编写 hello.py，使其打印 "hello from symphony"，并运行该脚本验证输出。 · 内联角色 · Claude 代码实现专家',
+    ],
+    ['line breaks and controls', '写入\r\nhello.py\t再运行\u0000脚本\u2028结束', '写入 hello.py 再运行 脚本 结束'],
+    ['empty after normalization', ' \r\n\t ', 'task-1'],
+    ['Windows paths', String.raw`C:\work\hello.py \\server\share\file \\u0022`],
+    ['literal backslash before n', String.raw`C:\new\Names`, 'C:\\\u2060new\\\u2060Names'],
+    ['markup and entities', '<b>标签</b> & <br/> &quot; #quot; #34; 1 < 2 > 0'],
+    ['code and punctuation', "`hello.py` **bold** 'a' [x](y) {z} | : ; 😀"],
+    ['diagram input', 'x") --> extra("y %%{init: {"theme":"dark"}}%% ```'],
+    ['direction statement', '说明 direction LR 与 direction TB 的区别'],
+  ];
+  for (const [name, label, expected = label] of cases) {
+    await t.test(name, async () => {
+      const raw = payload(['task-1', 'done'], [{ source: 'task-1', target: 'done', relation: 'can_feed' }]);
+      raw.planned_graph.graph.nodes['task-1'].label = label;
+      const { mermaid } = normalizeToolResultPayload({
+        tool_name: 'symphony_compose_graph', success: true, raw_output: raw,
+      });
+      assert.equal(raw.planned_graph.graph.nodes['task-1'].label, label);
+      const svg = await renderMermaidSvg('plannedGraph', mermaid);
+      const doc = new window.DOMParser().parseFromString(svg, 'image/svg+xml');
+      assert.equal(doc.querySelectorAll('.flowchart-link').length, 1);
+      const labels = Array.from(doc.querySelectorAll('.node'), node => node.textContent);
+      assert.deepEqual(labels.sort(), ['done', expected].sort());
+    });
+  }
 });
 
 test('renders one arrow per directed pair while preserving the original port mappings', () => {

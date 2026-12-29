@@ -8,8 +8,10 @@ const nativeMocks = `
   export const useFullscreenPanel = () => ({
     ref: useRef(null), isFullscreen: false, toggle: noop, enter: noop, exit: noop,
   });
-  export const useSessionArtifactsCount = () => 1;
-  export const ArtifactExpandedPanel = () => createElement('div', null, 'Native artifacts');
+  export let messageArtifactCount = 1;
+  export const setArtifactCount = count => { messageArtifactCount = count; };
+  export const useSessionArtifactsCount = () => messageArtifactCount;
+  export const ArtifactExpandedPanel = ({ previewAsset }) => createElement('div', null, previewAsset?.name ?? 'Native artifacts');
   export const OrgInfoPanel = () => createElement('div', null, 'Native organization');
   export const useTeamOrganizationUiEnabled = () => true;
   export const useChatStore = (select) => select({ activeSessionId: 'session' });
@@ -26,6 +28,7 @@ await build({
     name: 'panel-pages-native-bodies',
     setup(builder) {
       builder.onResolve({ filter: /.*/ }, ({ path, importer }) => {
+        if (path === 'panel-test-artifacts') return { path: 'native-mocks', namespace: 'panel-test' };
         if (importer.endsWith('ExpandedPanel.tsx') && [
           '../../hooks', '../ArtifactsPanel', './OrgInfoPanel',
           '../../features/teamOrganization/featureConfig', '../../stores',

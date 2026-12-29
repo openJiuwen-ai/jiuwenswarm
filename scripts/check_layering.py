@@ -132,9 +132,6 @@ KNOWN_R3_GATEWAY_FOREIGN: dict[str, set[str]] = {
     "gateway.enterprise.config.manager_config.core.application_config.task_memory_config": {
         "jiuwenswarm.agents.harness.common.memory.config",
     },
-    "gateway.enterprise.config.manager_config.routers.application_config_routers": {
-        "jiuwenswarm.server.runtime.equipment_hub_catalog",
-    },
     "gateway.storage_assembly.setup": {
         "jiuwenswarm.agents.harness.common.memory.config",
     },

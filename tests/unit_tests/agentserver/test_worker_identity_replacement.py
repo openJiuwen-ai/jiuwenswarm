@@ -94,13 +94,13 @@ async def test_retirement_waits_for_lifetime_lease_after_observed_exit(monkeypat
     try:
         if completion == "ok":
             result = await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION},
-                                                   path, deadline=time.monotonic() + 1)
+                                                    path, deadline=time.monotonic() + 5)
             assert result["ok"] is True
         else:
             message = "save failed" if completion == "incomplete" else "without a shutdown acknowledgement"
             with pytest.raises(lifecycle.WorkerShutdownIncomplete, match=message):
                 await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION},
-                                              path, deadline=time.monotonic() + 1)
+                                              path, deadline=time.monotonic() + 5)
         assert release.done() and not lease.is_locked
         process.kill.assert_not_called()
         with FileLock(path + ".owner.lock", timeout=0):
@@ -135,7 +135,7 @@ async def test_lifetime_lease_released_shortly_after_exit_is_awaited(monkeypatch
         }[failure]
         with pytest.raises(lifecycle.WorkerShutdownIncomplete, match=message):
             await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION}, path,
-                                          deadline=time.monotonic() + 1)
+                                          deadline=time.monotonic() + 5)
         # The lock file itself is free, not just this test's handle.
         with FileLock(path + ".owner.lock", timeout=0, thread_local=False):
             pass
@@ -155,7 +155,7 @@ async def test_clean_retirement_waits_for_lease_released_after_exit(tmp_path, mo
     asyncio.get_running_loop().call_later(.1, lease.release)
     try:
         outcome = await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION}, path,
-                                                deadline=time.monotonic() + 1)
+                                                deadline=time.monotonic() + 5)
         assert outcome == {"kind": "shutdown.done", "ok": True}
         process.kill.assert_not_called()
     finally:

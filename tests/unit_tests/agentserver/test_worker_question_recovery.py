@@ -527,3 +527,13 @@ async def test_pending_question_survives_final_segment_and_frame_eviction(recove
     assert not [q for d in snapshot["dispatches"] for q in d["pending_interactions"]]
     assert questions == []
     assert all(item.state.terminal for item in recovery.coordinator.snapshot_session("warm").executions)
+
+
+async def test_expired_child_is_removed_without_replaying_or_dropping_its_sibling():
+    recovery = Recovery(RuntimeSessionCoordinator())
+    recovery.bridge.events.register(request(), "dispatch")
+    for name in ("expired", "other"):
+        recovery.append("dispatch", question(name, "subagent_tool_permission"))
+    recovery.append("dispatch", {"event_type": "chat.ask_user_question_expired", "request_id": "expired",
+                                 "source": "subagent_tool_permission"})
+    assert list(recovery.bridge.events.records["dispatch"].interactions) == ["other"]

@@ -18,8 +18,8 @@ def crash_env(monkeypatch, tmp_path):
     import faulthandler
 
     exits: list[int] = []
-    (tmp_path / "agent").mkdir()
-    monkeypatch.setattr(debug_dump, "get_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(debug_dump, "get_server_logs_dir", lambda: tmp_path / "server")
+    monkeypatch.setattr(debug_dump, "get_gateway_log_dir", lambda: tmp_path / "gateway")
     monkeypatch.setattr(debug_dump, "_crash_exit", exits.append)
     monkeypatch.setattr(faulthandler, "enable", lambda **_kwargs: None)
     # Register the current hook first so monkeypatch restores it on teardown.
@@ -45,7 +45,7 @@ def test_crash_handler_leaves_a_faulthandler_file(crash_env) -> None:
     tmp_path, _ = crash_env
     # Native crashes (access violations) kill Python hooks entirely; the
     # faulthandler dump file is the only stack trace that survives them.
-    assert (tmp_path / "faulthandler-agentserver.log").exists()
+    assert (tmp_path / "server" / "faulthandler-agentserver.log").exists()
 
 
 def test_faulthandler_falls_back_to_stderr(monkeypatch) -> None:
@@ -56,7 +56,7 @@ def test_faulthandler_falls_back_to_stderr(monkeypatch) -> None:
     def broken_logs_dir():
         raise OSError("logs dir unavailable")
 
-    monkeypatch.setattr(debug_dump, "get_logs_dir", broken_logs_dir)
+    monkeypatch.setattr(debug_dump, "get_gateway_log_dir", broken_logs_dir)
     monkeypatch.setattr(faulthandler, "enable", lambda **kwargs: enabled.append(kwargs))
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
 

@@ -81,6 +81,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("command.session", "POST", "/sessions/{session_id}/commands"),
     ("command.compact", "POST", "/sessions/{session_id}/commands/compact"),
     ("command.compact_partial", "POST", "/sessions/{session_id}/commands/compact-partial"),
+    ("command.compact.status", "GET", "/sessions/{session_id}/commands/compact/{operation_id}"),
     ("command.model", "POST", "/sessions/{session_id}/commands/model"),
     ("command.mcp", "POST", "/sessions/{session_id}/commands/mcp"),
     ("mcp.server.add", "POST", "/mcp/servers"),
@@ -221,6 +222,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     # 传输直接按 ASSET_UPLOAD_FAILED 契约码拒绝（见 features/assetTransfer）。
     ("assets.export", "POST", "/assets/export"),
     ("assets.import", "POST", "/assets/import"),
+    ("assets.stage_url", "POST", "/assets/actions/stage-url"),
     ("schedule.check_config", "GET", "/schedule/config"),
     ("schedule.update_config", "PATCH", "/schedule/config"),
     ("schedule.list", "GET", "/schedule/tasks"),
@@ -260,7 +262,6 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.file_guard.workspace.access.get", "GET", "/permissions/file-guard/workspace/access"),
     ("permissions.file_guard.workspace.access.set", "PUT", "/permissions/file-guard/workspace/access"),
     ("config.cache_clear", "POST", "/config/actions/cache-clear"),
-    ("hub.expert_packages.catalog", "GET", "/hub/expert-packages/catalog"),
     ("agent.reload_config", "POST", "/config/actions/agent-reload"),
     ("sync_agents_configs", "POST", "/config/actions/sync-agents"),
     ("agent.prewarm_sync", "POST", "/config/actions/prewarm-sync"),
@@ -317,6 +318,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("workspace.entries.delete", "DELETE", "/workspace/entries"),
     ("workspace.preview", "GET", "/workspace/preview"),
     ("workspace.download", "GET", "/workspace/download"),
+    ("workspace.quota_policy.refresh", "POST", "/workspace/quota-policies/refresh"),
     # 项目数据在 AgentServer 的 ProjectAdapter 里。路径与北向 Gateway 路由一致。
     # 固定路径要排在 {project_id} 前面，避免被路径参数抢走。
     ("project.list", "GET", "/projects"),
@@ -339,6 +341,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("cron.command.ack", "POST", "/cron/command-ack"),
     ("cron.run_now.ack", "POST", "/cron/run-now-ack"),
     ("cron.jobs.sync", "POST", "/cron/jobs-sync"),
+    # 删除定时任务时级联清执行会话。个人版走 WebSocket，企业版 Gateway→Pod 走 HTTP。
+    ("cron.sessions.delete", "DELETE", "/cron/{cron_id}/sessions"),
     # 语言配置在 AgentServer 的 ConfigAdapter。个人版 WebSocket 客户端仍由 Gateway 本地读写。
     ("locale.get_conf", "GET", "/locale"),
     ("locale.set_conf", "PUT", "/locale"),

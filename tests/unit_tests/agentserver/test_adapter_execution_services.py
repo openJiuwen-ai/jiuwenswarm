@@ -208,7 +208,7 @@ def make_assembler(monkeypatch, children, *, can_access=None):
         _reload_session_adapter_if_stale=AsyncMock(),
         _drain_history_preparation=AsyncMock(),
         _model_selection_can_access=can_access,
-        _requested_model_name=lambda request: request.params["model_name"],
+        _requested_model_name=lambda request, catalog_config=None: request.params["model_name"],
         _is_cron_execution_session=lambda _sid: False,
     )
     assembler = SessionAssembler(owner, configuration=lambda: {}, load_binding=lambda _sid: None)

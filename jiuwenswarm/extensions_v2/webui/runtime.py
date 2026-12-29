@@ -414,6 +414,7 @@ class WebUIRuntime:
         user_id: str = "",
         channel_id: str = "web",
         connection_id: str = "",
+        auth_session: str = "",
     ) -> UiActionOutput | None:
         """Upstream entry: turn a browser event into an event-chain call."""
 
@@ -441,7 +442,12 @@ class WebUIRuntime:
             action = _RenderAction(asyncio.current_task(), request.target.key)
         token = self._render_action.set(action)
         try:
-            with self._connection_scope(connection_id, user_id=user_id, channel_id=channel_id):
+            with self._connection_scope(
+                connection_id,
+                user_id=user_id,
+                channel_id=channel_id,
+                auth_session=auth_session,
+            ):
                 output = await self.bus.trigger(Event(request.event_type, request), context)
         finally:
             self._render_action.reset(token)
@@ -464,7 +470,14 @@ class WebUIRuntime:
         return (str(cwd) if cwd else None, str(project_root) if project_root else None)
 
     @contextmanager
-    def _connection_scope(self, connection_id: str, *, user_id: str = "", channel_id: str = "web") -> Iterator[None]:
+    def _connection_scope(
+        self,
+        connection_id: str,
+        *,
+        user_id: str = "",
+        channel_id: str = "web",
+        auth_session: str | None = None,
+    ) -> Iterator[None]:
         connection = current_connection()
         if not connection_id:
             connection = None
@@ -473,6 +486,9 @@ class WebUIRuntime:
                 connection_id, user_id=user_id, channel_id=channel_id,
             )
         if connection is not None:
+            # Preserve the active connection's auth_session on reentrant calls where auth_session is None.
+            if auth_session is not None and not connection.closed:
+                connection.auth_session = auth_session
             self._connections[connection_id] = connection
         with bind_connection(connection):
             yield
@@ -505,6 +521,7 @@ class WebUIRuntime:
         connection = self._connections.get(connection_id)
         if connection is not None:
             connection.closed = True
+            connection.auth_session = ""
         await self.resources.drop(connection_id=connection_id)
         for instance in self.registry.drop_connection(connection_id):
             self._drop_state_target(instance.target)
@@ -526,16 +543,21 @@ class WebUIRuntime:
                 self._drop_state_target(instance.target)
         await self.resources.drop(package_id=package_id, generation=generation)
 
-    async def drop_session(self, session_id: str) -> None:
+    async def drop_session(self, session_id: str, *, permanent: bool = True) -> None:
         """Remove all views of a session and notify the browser."""
 
         for key in tuple(self._ready_clients):
             if key[1] == session_id:
                 self._ready_clients.pop(key, None)
-        await self.resources.drop(session_id=session_id)
+        await self.resources.drop(session_id=session_id, close_session=permanent)
         for instance in self.registry.drop_session(session_id):
             self._drop_state_target(instance.target)
             await self.transport.send_clear(clear_frame(instance, reason="session_closed"))
+
+    async def reopen_session(self, session_id: str) -> None:
+        """Clear a session's closed-resource fence when it is restored."""
+
+        await self.resources.reopen_session(session_id)
 
     async def stop_state_refresh(self) -> None:
         """Stop state-driven renders before extension handlers are removed."""
@@ -560,6 +582,7 @@ class WebUIRuntime:
         await self.resources.shutdown()
         for connection in tuple(self._connections.values()):
             connection.closed = True
+            connection.auth_session = ""
         for instance in self.registry.snapshot():
             await self.transport.send_clear(clear_frame(instance, reason=CLEAR_REASON_SHUTDOWN))
             self.registry.drop_instance(instance.target)

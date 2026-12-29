@@ -79,6 +79,6 @@ class AutoPermissionReviewerOverrideConsumeMixin:
                 tool_category=facts.tool_category,
             )
             and not (domain_route is not None and domain_route.requires_manual)
-            and not (context is not None and context.auto_review_block_reason)
+            and not (context is not None and context.review_block_reason_for(self.auto_options))
             and self._runtime_auto_confirm_key(invocation)
         )

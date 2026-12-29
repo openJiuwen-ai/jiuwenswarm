@@ -33,13 +33,13 @@ export interface PanelTabAddAction {
 export function useExpandedPanelTabs({
   middleTab,
   showMiddleTab,
-  artifactsCount,
+  showArtifacts,
   reviewPanel,
   showBrowserTab,
 }: {
   middleTab: { key: string; label: string; icon: ReactNode };
   showMiddleTab: boolean;
-  artifactsCount: number;
+  showArtifacts: boolean;
   reviewPanel?: ReactNode;
   showBrowserTab?: boolean;
 }): PanelTabItem[] {
@@ -51,7 +51,7 @@ export function useExpandedPanelTabs({
       icon: <RecentTasksIcon className="h-4 w-4" aria-hidden="true" />,
     },
     ...(showMiddleTab ? [middleTab] : []),
-    ...(artifactsCount > 0
+    ...(showArtifacts
       ? [
           {
             key: 'artifacts',

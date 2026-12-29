@@ -28,6 +28,7 @@ generated: true
 | [channels/web/frontend](#module-channels-web-frontend) |
 | [connectors](#module-connectors) |
 | [docs](#module-docs) |
+| [extension-runtime](#module-extension-runtime) |
 | [gateway](#module-gateway) |
 | [jiuwenmate](#module-jiuwenmate) |
 | [jiuwenswarm](#module-jiuwenswarm) |
@@ -75,6 +76,7 @@ generated: true
 | [tool-discovery](#module-tool-discovery) |
 | [web-gateway](#module-web-gateway) |
 | [web-ui](#module-web-ui) |
+| [worker-dispatch](#module-worker-dispatch) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -156,6 +158,12 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261223-1209-session-create](active/D_20261223_1209_session-create/design.md) | 在会话创建前开放插件处理 | in-development | 刘瑜 | core | 2026-12-25 |
+
 ### 开发后 (archive)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -229,6 +237,17 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D_20261104_1141_npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261223-1209-session-create](active/D_20261223_1209_session-create/design.md) | 在会话创建前开放插件处理 | in-development | 刘瑜 | core | 2026-12-25 |
+| [D-20261226-1731-server-start](active/D_20261226_1731_server-start/design.md) | Worker 首次就绪时通知插件 | in-development | 刘瑜 | core | 2026-12-28 |
 
 <a id="module-gateway"></a>
 
@@ -708,6 +727,12 @@ generated: true
 
 ## session-management
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261223-1209-session-create](active/D_20261223_1209_session-create/design.md) | 在会话创建前开放插件处理 | in-development | 刘瑜 | core | 2026-12-25 |
+
 ### 开发后 (archive)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -754,6 +779,16 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261123-1040-mcp-app-messaging-and-context](archive/D_20261123_1040_mcp-app-messaging-and-context/design.md) | MCP App 消息与上下文投递 | shipped | henry hu | protocol | 2026-11-23 |
 | [D-20261123-1040-swarmflow-host-recovery](archive/D_20261123_1040_swarmflow-host-recovery/design.md) | Team SwarmFlow 宿主归因与恢复协作 | shipped | henry hu | harness | 2026-11-23 |
+
+<a id="module-worker-dispatch"></a>
+
+## worker-dispatch
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261226-1731-server-start](active/D_20261226_1731_server-start/design.md) | Worker 首次就绪时通知插件 | in-development | 刘瑜 | core | 2026-12-28 |
 
 ## 生命周期状态待核实
 

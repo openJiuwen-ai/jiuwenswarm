@@ -1617,7 +1617,7 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
 ):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    class FakeSkillEvolutionRail:
+    class FakeUnifiedEvolutionRail:
         pass
 
     class FakeEvolutionInterruptRail:
@@ -1635,6 +1635,10 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
         def __init__(self):
             self.registered = []
             self.ability_manager = FakeAbilityManager()
+
+        def add_rail(self, rail):
+            self.registered.append(rail)
+            return self
 
         async def register_rail(self, rail):
             self.registered.append(rail)
@@ -1664,17 +1668,17 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
     monkeypatch.setattr(adapter, "_build_task_planning_rail", lambda: None)
     monkeypatch.setattr(adapter, "_handle_memory_rail_by_config", _noop)
     monkeypatch.setattr(adapter, "_handle_external_memory_rail_by_config", _noop)
-    monkeypatch.setattr(interface_deep_module, "SkillEvolutionRail", FakeSkillEvolutionRail)
+    monkeypatch.setattr(interface_deep_module, "UnifiedEvolutionRail", FakeUnifiedEvolutionRail)
     monkeypatch.setattr(interface_deep_module, "EvolutionInterruptRail", FakeEvolutionInterruptRail)
     monkeypatch.setattr(interface_deep_module, "SubagentRail", FakeSubagentRail)
 
     async def _fake_configure(agent, **_kwargs):
         await agent.register_rail(FakeEvolutionInterruptRail())
-        await agent.register_rail(FakeSkillEvolutionRail())
+        await agent.register_rail(FakeUnifiedEvolutionRail())
 
     monkeypatch.setattr(
         interface_deep_module,
-        "configure_skill_evolution_runtime",
+        "configure_unified_evolution_runtime",
         _fake_configure,
     )
 
@@ -1684,10 +1688,10 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
     interrupt_index = next(
         index for index, rail in enumerate(registered) if isinstance(rail, FakeEvolutionInterruptRail)
     )
-    skill_evolution_index = next(
-        index for index, rail in enumerate(registered) if isinstance(rail, FakeSkillEvolutionRail)
+    unified_evolution_index = next(
+        index for index, rail in enumerate(registered) if isinstance(rail, FakeUnifiedEvolutionRail)
     )
-    assert interrupt_index < skill_evolution_index
+    assert interrupt_index < unified_evolution_index
 
 
 def test_deep_adapter_build_agent_rails_adds_ask_user_for_agent_modes(monkeypatch):
@@ -2024,18 +2028,20 @@ async def test_deep_adapter_reconfigures_plan_evolution_rails_idempotently(
     )
     assert (
         sum(
-            _is_regular_skill_evolution_rail(rail)
+            isinstance(rail, interface_deep_module.UnifiedEvolutionRail)
             for rail in registered
         )
         == 1
     )
-    skill_evolution_rail = next(
-        rail
-        for rail in registered
-        if _is_regular_skill_evolution_rail(rail)
+    assert adapter.evolution_manager is not None
+    assert (
+        adapter.evolution_manager.get_module(interface_deep_module.SKILL_EVOLUTION_MODULE_ID)
+        is not None
     )
-    assert skill_evolution_rail.signal_trigger is False
-    assert skill_evolution_rail.review_trigger is True
+    assert (
+        adapter.evolution_manager.get_module(interface_deep_module.SKILL_CREATE_MODULE_ID)
+        is not None
+    )
 
 
 @pytest.mark.asyncio
@@ -2122,31 +2128,35 @@ async def test_deep_adapter_rebuilds_plan_evolution_rails_when_language_changes(
     monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: language)
 
     await adapter._ensure_active_evolution_rails_registered()
-    first_rail = adapter._skill_evolution_rail
+    first_rail = adapter._unified_evolution_rail
+    first_manager = adapter.evolution_manager
     assert first_rail is not None
-    assert getattr(first_rail, "_language") == "cn"
+    assert first_manager is not None
+    assert first_manager.language == "cn"
+    assert adapter._evolution_interrupt_rail is not None
+    assert adapter._evolution_interrupt_rail.language == "cn"
 
     language = "en"
     await adapter._ensure_active_evolution_rails_registered()
 
     registered = adapter._instance._registered_rails
-    skill_rails = [
+    unified_rails = [
         rail
         for rail in registered
-        if _is_regular_skill_evolution_rail(rail)
+        if isinstance(rail, interface_deep_module.UnifiedEvolutionRail)
     ]
     interrupt_rails = [
         rail
         for rail in registered
         if isinstance(rail, interface_deep_module.EvolutionInterruptRail)
     ]
-    assert len(skill_rails) == 1
+    assert len(unified_rails) == 1
     assert len(interrupt_rails) == 1
-    assert skill_rails[0] is not first_rail
-    assert getattr(skill_rails[0], "_language") == "en"
-    assert first_rail in adapter._instance.unregistered
-    assert first_rail not in adapter._instance._stale_rails
-    assert adapter._skill_evolution_rail is skill_rails[0]
+    assert unified_rails[0] is first_rail
+    assert adapter.evolution_manager is first_manager
+    assert first_manager.language == "en"
+    assert interrupt_rails[0].language == "en"
+    assert adapter._unified_evolution_rail is unified_rails[0]
     assert adapter._evolution_interrupt_rail is interrupt_rails[0]
 
 
@@ -2724,13 +2734,19 @@ async def test_deep_adapter_registers_ttse_rail_when_enabled(monkeypatch):
     adapter._context_assemble_rail = "context-assemble-rail"
     adapter._context_assemble_mode = "agent"
 
-    ttse_rail = object()
+    ensure_calls: list[dict[str, object]] = []
+    unconfigure_calls: list[str] = []
+
+    async def _record_ensure(**kwargs):
+        ensure_calls.append(kwargs)
+
+    async def _record_unconfigure():
+        unconfigure_calls.append("unconfigure")
+
     monkeypatch.setattr(adapter, "_handle_memory_rail_by_config", _noop)
     monkeypatch.setattr(adapter, "_handle_external_memory_rail_by_config", _noop)
-    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _noop)
-    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _noop)
-    monkeypatch.setattr(adapter, "_build_ttse_rail", lambda _config: ttse_rail)
-    monkeypatch.setattr(adapter, "_mark_ttse_consult_direct_exposure", lambda: None)
+    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _record_ensure)
+    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _record_unconfigure)
     monkeypatch.setattr(
         interface_deep_module, "_build_context_processor_rail", lambda _config: None
     )
@@ -2747,8 +2763,8 @@ async def test_deep_adapter_registers_ttse_rail_when_enabled(monkeypatch):
 
     await adapter._update_agent_rails()
 
-    assert adapter._ttse_rail is ttse_rail
-    assert adapter._instance.registered.count(ttse_rail) == 1
+    assert ensure_calls == [{"include_skill": False, "include_ttse": True}]
+    assert unconfigure_calls == []
 
 
 @pytest.mark.asyncio
@@ -2813,13 +2829,20 @@ async def test_deep_adapter_unregisters_ttse_rail_when_disabled(monkeypatch):
     adapter._context_assemble_mode = "agent"
     adapter._context_processor_rail = None
 
-    ttse_rail = object()
+    legacy_ttse_rail = object()
+    ensure_calls: list[dict[str, object]] = []
+    unconfigure_calls: list[str] = []
+
+    async def _record_ensure(**kwargs):
+        ensure_calls.append(kwargs)
+
+    async def _record_unconfigure():
+        unconfigure_calls.append("unconfigure")
+
     monkeypatch.setattr(adapter, "_handle_memory_rail_by_config", _noop)
     monkeypatch.setattr(adapter, "_handle_external_memory_rail_by_config", _noop)
-    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _noop)
-    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _noop)
-    monkeypatch.setattr(adapter, "_build_ttse_rail", lambda _config: ttse_rail)
-    monkeypatch.setattr(adapter, "_mark_ttse_consult_direct_exposure", lambda: None)
+    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _record_ensure)
+    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _record_unconfigure)
     monkeypatch.setattr(
         interface_deep_module, "_build_context_processor_rail", lambda _config: None
     )
@@ -2835,8 +2858,10 @@ async def test_deep_adapter_unregisters_ttse_rail_when_disabled(monkeypatch):
     )
 
     await adapter._update_agent_rails()
-    assert adapter._ttse_rail is ttse_rail
+    assert ensure_calls == [{"include_skill": False, "include_ttse": True}]
+    assert unconfigure_calls == []
 
+    adapter._ttse_rail = legacy_ttse_rail
     adapter._config_cache["ttse"] = {"enabled": False}
     monkeypatch.setattr(
         interface_deep_module,
@@ -2845,8 +2870,9 @@ async def test_deep_adapter_unregisters_ttse_rail_when_disabled(monkeypatch):
     )
     await adapter._update_agent_rails()
 
+    assert unconfigure_calls == ["unconfigure"]
     assert adapter._ttse_rail is None
-    assert adapter._instance.unregistered == [ttse_rail]
+    assert adapter._instance.unregistered == [legacy_ttse_rail]
 
 
 @pytest.mark.parametrize("model_available", [True, False])

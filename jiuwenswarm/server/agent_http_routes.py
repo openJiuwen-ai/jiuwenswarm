@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import sys
@@ -50,6 +52,14 @@ logger = logging.getLogger(__name__)
 
 HTTP_CONNECTION_ID = "http"
 API_PREFIX = "/api/v1"
+_HTTP_BOOLEAN_PARAMS = {
+    ReqMethod.PROJECT_LIST: ("include_hidden",),
+    ReqMethod.PROJECT_INFO: ("include_hidden",),
+    ReqMethod.PROJECT_PIN: ("pinned",),
+    ReqMethod.SESSION_PIN: ("pinned",),
+    ReqMethod.SKILLS_LIST: ("with_installed", "refresh_marketplaces"),
+    ReqMethod.AGENT_TEMPLATES_LIST: ("include_team_compatibility",),
+}
 _ASSET_PUBLISH_OPERATIONS = {
     "describe": ReqMethod.ASSETS_PUBLISH_DESCRIBE,
     "prepare": ReqMethod.ASSETS_PUBLISH_PREPARE,
@@ -62,6 +72,32 @@ _ASSET_PUBLISH_OPERATIONS = {
 
 class _RequestBodyTooLarge(Exception):
     """请求体超过和 WebSocket 相同的单条上限。"""
+
+
+class AgentTokenMiddleware:
+    """Authenticate before routing and keep service credentials out of request metadata."""
+
+    def __init__(self, app: ASGIApp, digest: bytes) -> None:
+        self.app = app
+        self._digest = digest
+
+    def _valid_token(self, values: list[bytes]) -> bool:
+        if len(values) != 1 or len(values[0]) < 32:
+            return False
+        return hmac.compare_digest(hashlib.sha256(values[0]).digest(), self._digest)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            headers = scope.get("headers", [])
+            values = [v for k, v in headers if k.lower() == b"x-agent-rpc-token"]
+            probe = scope["method"] == "GET" and scope["path"] == f"{API_PREFIX}/health"
+            if not probe and not self._valid_token(values):
+                response = JSONResponse({"ok": False, "error": {"code": "UNAUTHORIZED"}}, status_code=401)
+                await response(scope, receive, send)
+                return
+            if values:
+                scope = dict(scope, headers=[(k, v) for k, v in headers if k.lower() != b"x-agent-rpc-token"])
+        await self.app(scope, receive, send)
 
 
 class RequestBodyLimitMiddleware:
@@ -352,6 +388,19 @@ async def _runtime_asset_publish(
     return JSONResponse(body, status_code=sink.status_code)
 
 
+def _coerce_http_booleans(method: ReqMethod, params: dict[str, Any]) -> None:
+    """Restore the boolean conversions of the HTTP handlers bypassed by Front."""
+    for key in _HTTP_BOOLEAN_PARAMS.get(method, ()):
+        value = params.get(key)
+        if not isinstance(value, str):
+            continue
+        normalized = value.strip().lower()
+        if normalized in {"true", "1"}:
+            params[key] = True
+        elif normalized in {"false", "0"}:
+            params[key] = False
+
+
 async def _serve_method(
     app_services: AppServices,
     request: Request,
@@ -378,6 +427,8 @@ async def _serve_method(
     params: dict[str, Any] = dict(request.query_params)
     params.update(dict(request.path_params or {}))
     params.update(await _read_json(request))
+    if isinstance(app_services, FrontHTTPServices):
+        _coerce_http_booleans(req_method, params)
     if req_method == ReqMethod.HISTORY_GET:
         # REST omits a null cursor on the first page and encodes numbers as text.
         for key in ("limit", "page_idx"):

@@ -160,6 +160,8 @@ Most users can leave these options unchanged:
 ```yaml
 permissions:
   auto:
+    intent_max_turn_chars: 16000
+    intent_max_total_chars: 48000
     reviewer_timeout_ms: 60000
     reviewer_output_format: json_object
     persistent_audit_enabled: false
@@ -169,11 +171,17 @@ permissions:
 
 | Setting | Effect |
 | --- | --- |
+| `intent_max_turn_chars` | Maximum characters per trusted user turn. Defaults to 16,000 and cannot exceed it. |
+| `intent_max_total_chars` | Maximum characters across up to 20 trusted turns. Defaults to 48,000 and cannot exceed it. |
 | `reviewer_timeout_ms` | Maximum time allowed for a review. A timeout sends the request to manual review; it never causes the request to be allowed automatically. |
 | `reviewer_output_format` | `json_object` (default) requests JSON mode on the built-in OpenAI-compatible Chat transport; `prompt` disables this default. Explicit model formats and other protocols are preserved. |
 | `persistent_audit_enabled` | Writes approval decisions to a persistent audit log. |
 | `bounded_write_max_files` | Maximum number of files allowed on the bounded-write fast path. |
 | `bounded_write_excluded_paths` | Additional sensitive paths to exclude from the fast path. These are combined with the built-in protected paths. |
+
+Both character limits are optional. To tighten automatic review, specify positive integers within the limits above. Invalid values fall back to the corresponding default. The host counts Unicode code points and includes questions, options and answers in structured clarifications. Lower limits preserve stored turns and route over-budget review requests directly to a person.
+
+Required evidence has a separate 64 KiB budget. The JSON containing complete tool arguments, trusted turns and other required evidence such as team identity must fit in UTF-8 both before and after redaction. A long script can still trigger manual review even when the instructions fit.
 
 AutoReviewer uses the configured model service, so an eligible request may incur one additional model call and a small amount of latency. If the service is unavailable or times out, or if it returns an invalid response, the request is escalated or denied—never silently allowed.
 

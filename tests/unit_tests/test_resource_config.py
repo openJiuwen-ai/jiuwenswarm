@@ -89,6 +89,25 @@ def test_default_round_level_compressor_config_uses_context_ratio():
         assert "tokens_threshold" not in round_level_config
 
 
+def test_default_compressor_configs_enable_streaming():
+    repo_root = Path(__file__).resolve().parents[2]
+    config_files = [
+        repo_root / "jiuwenswarm" / "resources" / "config.yaml",
+        repo_root / "jiuwenswarm" / "resources" / "config.team.distributed.leader.yaml",
+        repo_root / "jiuwenswarm" / "resources" / "config.team.distributed.teammate.yaml",
+    ]
+
+    for config_file in config_files:
+        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        context_config = data["react"]["context_engine_config"]
+        for key in (
+            "dialogue_compressor_config",
+            "current_round_compressor_config",
+            "round_level_compressor_config",
+        ):
+            assert context_config[key]["use_streaming"] is True
+
+
 def test_distributed_team_configs_separate_heartbeat_jobs_and_health_check():
     repo_root = Path(__file__).resolve().parents[2]
     config_files = [

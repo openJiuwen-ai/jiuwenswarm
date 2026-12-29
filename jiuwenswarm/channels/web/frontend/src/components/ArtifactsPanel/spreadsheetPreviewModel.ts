@@ -58,6 +58,9 @@ export type SpreadsheetChartSeries = {
   categories: string[];
   values: number[];
   color?: string;
+  scatterLine?: boolean;
+  scatterMarkers?: boolean;
+  scatterXDateFormat?: { format: string; date1904: boolean };
 };
 
 export type SpreadsheetChart = {
@@ -169,9 +172,9 @@ export function axisIndexAtOffset(offsets: Float64Array, offset: number): number
 }
 
 export function parseCellRange(range: string): SpreadsheetMergeRange {
-  const match = /^\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/i.exec(range.trim());
+  const match = /^\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/i.exec(range.trim());
   if (!match) throw new Error(`Invalid spreadsheet range: ${range}`);
-  const [, leftLabel, topText, rightLabel, bottomText] = match;
+  const [, leftLabel, topText, rightLabel = leftLabel, bottomText = topText] = match;
   const left = columnNumber(leftLabel);
   const right = columnNumber(rightLabel);
   const top = Number(topText);

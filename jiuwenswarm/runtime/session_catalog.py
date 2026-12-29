@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +14,7 @@ from agent_gateway.common.mode_matrix import (
     is_single_agent_mode,
     is_team_mode,
 )
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 
 _DEFAULT_LIMIT = 20
 _MAX_LIMIT = 200
@@ -139,9 +141,10 @@ def _safe_float(value: Any) -> float:
     if isinstance(value, bool):
         return 0.0
     try:
-        return float(value or 0.0)
-    except (TypeError, ValueError):
+        number = float(value or 0.0)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
+    return number if math.isfinite(number) else 0.0
 
 
 def _safe_int(value: Any) -> int:
@@ -158,6 +161,8 @@ def _safe_text(value: Any) -> str:
 
 
 def _single_agent_mode(value: object) -> str:
+    if is_normal_mode(value):
+        return NORMAL_MODE
     normalized = deprecate_mode(value)
     mode = normalized.strip() if isinstance(normalized, str) else ""
     return mode if mode and is_single_agent_mode(mode) else ""

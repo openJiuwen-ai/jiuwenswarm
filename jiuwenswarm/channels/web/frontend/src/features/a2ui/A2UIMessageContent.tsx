@@ -62,7 +62,6 @@ export const A2UIMessageContent = memo(function A2UIMessageContent({
       enabled: a2uiEnabled,
       isStreaming,
       pendingText: t('a2ui.generating'),
-      invalidText: t('a2ui.unavailable'),
     });
     return parsed.map((part, index) => {
       if (part.kind === 'text') {

@@ -78,6 +78,9 @@ class MultiTenantStrategy:
     def iter_managers_for_host_event(self) -> Iterable[AgentManager]:
         return self._pool.iter_agent_managers_nowait()
 
+    def set_heartbeat_service(self, service: object | None) -> None:
+        self._pool.set_heartbeat_service(service)
+
     async def cleanup(self) -> None:
         await self._pool.cleanup()
 

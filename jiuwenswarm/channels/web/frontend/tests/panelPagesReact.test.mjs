@@ -21,7 +21,7 @@ after(() => {
 
 const { act, createElement: h, useId, useState, useEffect } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { ExpandedPanel, i18n, useWebUIPluginPanelTabs } = await import('../node_modules/.cache/panel-pages/components.mjs');
+const { ExpandedPanel, i18n, useWebUIPluginPanelTabs, registerPreviewableArtifact, setArtifactCount } = await import('../node_modules/.cache/panel-pages/components.mjs');
 await i18n.changeLanguage('en');
 
 async function setup(initial = {}) {
@@ -35,7 +35,7 @@ async function setup(initial = {}) {
     return h('div', null, `Plugin ${name}`);
   }
   function Harness({ names = ['a', 'b'], title = '', activeTab = 'planning', showMiddleTab = true, openRequest,
-    sessionId = 'session', discoveredPanels, hiddenPanels, onClose }) {
+    sessionId = 'session', selectedArtifactId, discoveredPanels, hiddenPanels, onClose }) {
     const slotId = useId();
     const [selection, setSelection] = useState(activeTab);
     const [closedBrowserSessions, setClosedBrowserSessions] = useState([]);
@@ -53,6 +53,7 @@ async function setup(initial = {}) {
     }, [openRequest]);
     return h(ExpandedPanel, {
       activeTab: pluginTabs.activeTabKey ?? selection,
+      selectedArtifactId,
       onTabChange(key) {
         if (pluginTabs.selectTab(key)) return;
         pluginTabs.selectNativeTab();
@@ -398,5 +399,27 @@ test('updating tab labels preserves the manually scrolled position', async () =>
     if (app) await app.dispose();
     if (descriptor) Object.defineProperty(prototype, 'scrollIntoView', descriptor);
     else delete prototype.scrollIntoView;
+  }
+});
+
+test('upload-only preview requires a selection registered in the active session', async () => {
+  const item = { id: 'file:upload', name: 'shapes.png', source: 'message' };
+  const props = { activeTab: 'artifacts', selectedArtifactId: item.id };
+  registerPreviewableArtifact('other', item);
+  setArtifactCount(0);
+  const panel = await setup(props);
+  try {
+    assert.equal(panel.tab('artifacts'), null);
+    assert.equal(panel.active(), 'planning');
+    registerPreviewableArtifact('session', item);
+    await panel.render(props);
+    assert.equal(panel.active(), 'artifacts');
+    assert.equal(panel.content(), item.name);
+    await panel.render({ activeTab: 'artifacts' });
+    assert.equal(panel.tab('artifacts'), null);
+    assert.equal(panel.active(), 'planning');
+  } finally {
+    setArtifactCount(1);
+    await panel.dispose();
   }
 });

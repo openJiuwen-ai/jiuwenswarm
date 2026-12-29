@@ -120,6 +120,7 @@ class SessionExecutionRegistry:
         self._commit_before_change(handle, state, error=error)
         handle.state = state
         handle.waiting_control_ids = frozenset()
+        handle.local_web_approvals.clear()
         handle.user_input_ids = frozenset()
         handle.agent = None
         handle.finished_at = time.monotonic()

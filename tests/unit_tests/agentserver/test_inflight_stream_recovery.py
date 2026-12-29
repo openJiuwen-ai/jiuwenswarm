@@ -584,8 +584,9 @@ async def test_cron_commands_are_delivered_live_and_only_chat_output_can_be_repl
     request = _request()
     record = bridge.events.register(request, "original-dispatch")
     token = begin_request_dispatch(record.dispatch_id)
+    actions = ("list", "get", "create", "update", "toggle", "preview", "run_now", "delete")
     try:
-        for delivery_count, action in enumerate(("create", "delete"), start=1):
+        for delivery_count, action in enumerate(actions, start=1):
             command = {"action": action, "command_id": f"command-{action}", "data": {"id": "inventory"}}
             fields = ({"payload": {"event_type": "cron.response", **command}} if legacy else
                       {"response_kind": E2A_RESPONSE_KIND_CRON, "body": command})
@@ -600,7 +601,7 @@ async def test_cron_commands_are_delivered_live_and_only_chat_output_can_be_repl
                                       "body": {"event_type": "chat.tool_result", "tool_name": "cron"}}))
     finally:
         end_request_dispatch(token)
-    assert len(live.frames) == 3
+    assert len(live.frames) == len(actions) + 1
     restored = Connection()
     holder.open_session(restored)
     for _ in range(2):  # A refresh and a later visit both subscribe from the start.

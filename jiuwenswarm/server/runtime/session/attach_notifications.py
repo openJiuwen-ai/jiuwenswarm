@@ -116,22 +116,22 @@ class SessionAssociationStore:
         return tuple(value for value in self._views.values() if value.session_id == session_id)
 
 
-def _confirmed_context(event: SessionForegroundEvent) -> SessionContext | None:
+def _checked_attach_target(sid: str) -> dict | None:
     from agent_gateway.common.mode_matrix import is_team_mode
     from jiuwenswarm.server.runtime.session import lifecycle
-    from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
-    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+    from jiuwenswarm.server.runtime.session.session_metadata import get_attach_metadata
 
-    sid = event.target.descriptor.session_id
     try:
-        lifecycle.guard(sid)
-        path, error = resolve_session_dir(sid, create=False)
-        if error or path is None or not path.is_dir():
-            return None
-        saved = get_session_metadata(sid, enable_writeback=False)
-        if not saved or is_team_mode(saved.get("mode")):
-            return None
+        saved = get_attach_metadata(sid)
+        return saved if saved and not is_team_mode(saved.get("mode")) else None
     except (lifecycle.LifecycleError, OSError, ValueError):
+        return None
+
+
+def _confirmed_context(event: SessionForegroundEvent) -> SessionContext | None:
+    sid = event.target.descriptor.session_id
+    saved = _checked_attach_target(sid)
+    if saved is None:
         return None
     root = saved.get("project_dir")
     root = root if isinstance(root, str) and root and Path(root).is_absolute() else None
@@ -183,6 +183,10 @@ class ExtensionSessionAttachParticipant:
             if previous is not None:
                 await self._notify_detach(previous, previous_context, reason="switch", next_session_id=None)
             return
+        if previous is not None and previous.session_id == descriptor.session_id:
+            # Replay cannot change the association. Keep the serial increment
+            # above so this event still supersedes any pending switch.
+            return
         context = await asyncio.to_thread(_confirmed_context, event)
         if context is None or self._latest.get(key) != serial:
             return
@@ -203,7 +207,9 @@ class ExtensionSessionAttachParticipant:
         context = self.associations.context(value)
 
         async def validate_target() -> bool:
-            return await asyncio.to_thread(_confirmed_context, event) is not None
+            # Recheck lifecycle at both hook boundaries without rebuilding the
+            # immutable context already held by the association.
+            return await asyncio.to_thread(_checked_attach_target, value.session_id) is not None
 
         state = AttachInvocation(
             value.event_input(), lambda: self.associations.is_current(value), validate_target, value.session_id,

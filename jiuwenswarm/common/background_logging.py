@@ -38,14 +38,41 @@ class BackgroundLogWriter:
         if not handlers or all(isinstance(handler, _QueuedHandler) for handler in handlers):
             return
         targets = tuple(handler for handler in handlers if not isinstance(handler, _QueuedHandler))
+        self._own(targets)
+        proxy = _QueuedHandler(self, targets)
+        proxy.setLevel(min(handler.level for handler in targets))
+        logger.handlers = [handler for handler in handlers if isinstance(handler, _QueuedHandler)] + [proxy]
+
+    def unwrap(self, logger: logging.Logger, handlers: tuple[logging.Handler, ...]) -> None:
+        """Remove sink handlers from a logger that may hold them inside a queue proxy.
+
+        A proxy that wrapped only removed handlers is dropped. One that also
+        wraps other sinks is replaced by a proxy for those sinks, so they keep
+        being written from the background thread.
+        """
+        removed = set(handlers)
+        for proxy in logger.handlers[:]:
+            if not isinstance(proxy, _QueuedHandler):
+                if proxy in removed:
+                    logger.removeHandler(proxy)
+                continue
+            if not any(target in removed for target in proxy.handlers):
+                continue
+            kept = tuple(target for target in proxy.handlers if target not in removed)
+            logger.removeHandler(proxy)
+            proxy.close()
+            if kept:
+                self._own(kept)
+                replacement = _QueuedHandler(self, kept)
+                replacement.setLevel(min(target.level for target in kept))
+                logger.addHandler(replacement)
+
+    def _own(self, targets: tuple[logging.Handler, ...]) -> None:
         with self._lock:
             self._handlers.update(targets)
             for handler in targets:
                 self._owners[handler] = self._owners.get(handler, 0) + 1
                 self._retired.discard(handler)
-        proxy = _QueuedHandler(self, targets)
-        proxy.setLevel(min(handler.level for handler in targets))
-        logger.handlers = [handler for handler in handlers if isinstance(handler, _QueuedHandler)] + [proxy]
 
     def submit(self, handlers: tuple[logging.Handler, ...], record: logging.LogRecord) -> None:
         with self._lock:
@@ -162,6 +189,42 @@ class _QueuedHandler(QueueHandler):
 _writer: BackgroundLogWriter | None = None
 
 
+class _CoreAssemblyDiagnostics(logging.Filter):
+    """Keep repetitive Core assembly details at DEBUG without filtering audit logs."""
+
+    def __init__(self, logger: logging.Logger) -> None:
+        super().__init__()
+        self._logger = logger
+        from jiuwenswarm.common.eval_mode import is_eval_mode
+
+        self._evaluation = is_eval_mode()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno != logging.INFO or not isinstance(record.msg, str):
+            return True
+        message = record.msg
+        source = record.pathname.replace("\\", "/")
+        if self._evaluation and "/openjiuwen/core/runner/" in source:
+            if "[PermissionEngine]" not in message and "audit" not in record.name.lower():
+                return False
+        if not message.startswith(("Registered callback: ", "Added GLOBAL tag to resource. ")):
+            return True
+        is_detail = (
+            message.startswith("Registered callback: ")
+            and source.endswith("/openjiuwen/core/runner/callback/framework.py")
+        ) or (
+            message.startswith("Added GLOBAL tag to resource. ")
+            and source.endswith("/openjiuwen/core/runner/resources_manager/tag_manager.py")
+        )
+        if not is_detail:
+            return True
+        if not self._logger.isEnabledFor(logging.DEBUG):
+            return False
+        record.levelno = logging.DEBUG
+        record.levelname = "DEBUG"
+        return True
+
+
 def enable_background_logging() -> None:
     """Enable only in the Runtime Worker entrypoint."""
     global _writer
@@ -183,6 +246,15 @@ def wrap_log_handlers(logger: logging.Logger | None = None) -> None:
             _writer.wrap(candidate)
 
 
+def unwrap_log_handlers(logger: logging.Logger, handlers: tuple[logging.Handler, ...]) -> None:
+    """Remove sink handlers from a logger before the sinks are replaced or closed."""
+    if _writer is None:
+        for handler in handlers:
+            logger.removeHandler(handler)
+        return
+    _writer.unwrap(logger, handlers)
+
+
 def install_core_logging_queue() -> None:
     """Include SDK loggers created lazily after Worker preparation."""
     from openjiuwen.core.common.logging import LogManager
@@ -191,12 +263,24 @@ def install_core_logging_queue() -> None:
     if getattr(original, "jiuwen_background_logging", False):
         return
 
+    def configure_stdlib_logger(logger: logging.Logger) -> None:
+        if not any(isinstance(rule, _CoreAssemblyDiagnostics) for rule in logger.filters):
+            logger.addFilter(_CoreAssemblyDiagnostics(logger))
+        wrap_log_handlers(logger)
+
+    def configure_sdk_logger(logger: Any) -> None:
+        candidate = getattr(logger, "_logger", None)
+        if isinstance(candidate, logging.Logger):
+            configure_stdlib_logger(candidate)
+
+    configure_stdlib_logger(logging.getLogger("openjiuwen.core.runner.callback.framework"))
+    for sdk_logger in LogManager.get_all_loggers().values():
+        configure_sdk_logger(sdk_logger)
+
     @functools.wraps(original)
     def get_logger(cls: type, log_type: str) -> Any:
         logger = original(cls, log_type)
-        candidate = getattr(logger, "_logger", None)
-        if isinstance(candidate, logging.Logger):
-            wrap_log_handlers(candidate)
+        configure_sdk_logger(logger)
         return logger
 
     get_logger.jiuwen_background_logging = True
