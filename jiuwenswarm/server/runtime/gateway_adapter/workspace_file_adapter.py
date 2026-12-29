@@ -400,7 +400,12 @@ class WorkspaceFileAdapter(GatewayAdapter):
 
         def execute():
             if request.req_method == ReqMethod.WORKSPACE_TREE:
-                return service.list_tree(params.get("relative_path"))
+                return service.list_tree(
+                    params.get("relative_path"),
+                    deletable_only=params.get("deletable_only"),
+                    offset=params.get("offset"),
+                    limit=params.get("limit"),
+                )
             if request.req_method == ReqMethod.WORKSPACE_PREVIEW:
                 # 与 Gateway parse_preview_max_bytes 对齐：缺省 512KiB / 硬顶 1MiB；
                 # 非法值抛 ValueError → 上层映射为 BAD_REQUEST。

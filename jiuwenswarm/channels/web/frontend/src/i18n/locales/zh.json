@@ -5450,6 +5450,7 @@
     "download": "下载",
     "emptyDeletable": "暂无可删除内容（清理区为空）",
     "filterDeletable": "仅可删除",
+    "loadMoreSessions": "加载更多会话",
     "meta": {
       "zone": "分区",
       "size": "大小",

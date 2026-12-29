@@ -29,6 +29,18 @@ _DEFAULT_MAX_DELETE_ENTRIES = 5000
 _DEFAULT_PREVIEW_MAX_BYTES = 512 * 1024
 _PREVIEW_HARD_MAX_BYTES = 1024 * 1024
 _DEFAULT_DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
+_DEFAULT_DELETABLE_SESSION_LIMIT = 20
+_MAX_DELETABLE_SESSION_LIMIT = 100
+_MAX_DELETABLE_SESSION_OFFSET = 100_000
+_SESSIONS_REL = "agent/sessions"
+# 与前端「仅可删除」祖先导航一致：这些 zone 根及其内部条目可出现在筛选结果里。
+_DELETABLE_ZONE_ROOTS = (
+    "agent/workspace/projects",
+    "agent/workspace/todo",
+    "agent/workspace/prompt_attachment",
+    "agent/workspace/received_files",
+    "agent/workspace/uploads",
+)
 
 
 class WorkspaceError(Exception):
@@ -47,6 +59,23 @@ def _scandir_is_dir(entry: os.DirEntry) -> bool:
     try:
         return entry.is_dir()
     except OSError:
+        return False
+
+
+def _dir_entry_inside_tenant(entry: os.DirEntry, root: Path) -> bool:
+    """Return True when ``entry`` is a directory that stays under ``root``.
+
+    Non-symlink children of an already-resolved tenant path do not need another
+    realpath. Symlinks are resolved and rejected when they escape the tenant.
+    """
+    try:
+        if not entry.is_dir():
+            return False
+        if not entry.is_symlink():
+            return True
+        resolved = Path(entry.path).resolve()
+        return os.path.commonpath([str(root), str(resolved)]) == str(root)
+    except (OSError, ValueError):
         return False
 
 
@@ -76,16 +105,26 @@ class WorkspaceService:
             raise WorkspaceError("FORBIDDEN", "path escapes tenant root") from exc
         return candidate
 
-    def list_tree(self, relative_path: str | None = None) -> dict[str, Any]:
+    def list_tree(
+        self,
+        relative_path: str | None = None,
+        *,
+        deletable_only: Any = False,
+        offset: Any = 0,
+        limit: Any = _DEFAULT_DELETABLE_SESSION_LIMIT,
+    ) -> dict[str, Any]:
         try:
             rel = normalize_relative_path(relative_path)
         except ValueError as exc:
             raise WorkspaceError("BAD_REQUEST", "invalid relative_path") from exc
+        filter_deletable = _parse_flag(deletable_only)
+        if filter_deletable and rel == _SESSIONS_REL:
+            return self._list_deletable_session_page(offset, limit)
         target = self.resolve(rel)
         if not target.exists():
             # 目录尚未物化（如 todo / uploads zone 根）：返回空列表，避免
             # 「仅可删除」预拉可选路径时整页 404；预览/下载仍走各自 NOT_FOUND。
-            return {"relative_path": rel, "entries": []}
+            return self._tree_payload(rel, [], deletable_only=filter_deletable)
         if not target.is_dir():
             raise WorkspaceError("BAD_REQUEST", "relative_path is not a directory")
 
@@ -135,7 +174,169 @@ class WorkspaceService:
                 }
             )
 
-        return {"relative_path": rel, "entries": entries}
+        if filter_deletable:
+            entries = [entry for entry in entries if self._keep_under_deletable_filter(entry)]
+        return self._tree_payload(rel, entries, deletable_only=filter_deletable)
+
+    @staticmethod
+    def _tree_payload(
+        rel: str,
+        entries: list[dict[str, Any]],
+        *,
+        deletable_only: bool,
+        offset: int | None = None,
+        limit: int | None = None,
+        has_more: bool = False,
+        next_offset: int | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"relative_path": rel, "entries": entries}
+        if deletable_only and rel == _SESSIONS_REL:
+            payload.update(
+                {
+                    "offset": 0 if offset is None else offset,
+                    "limit": _DEFAULT_DELETABLE_SESSION_LIMIT if limit is None else limit,
+                    "has_more": has_more,
+                    "next_offset": next_offset,
+                }
+            )
+        return payload
+
+    def _list_deletable_session_page(self, offset: Any, limit: Any) -> dict[str, Any]:
+        """「仅可删除」下列 ``agent/sessions``：只返回 uploads 确有条目的会话，并分页。"""
+        page_offset = _parse_page_int(
+            offset,
+            default=0,
+            minimum=0,
+            maximum=_MAX_DELETABLE_SESSION_OFFSET,
+            name="offset",
+        )
+        page_limit = _parse_page_int(
+            limit,
+            default=_DEFAULT_DELETABLE_SESSION_LIMIT,
+            minimum=1,
+            maximum=_MAX_DELETABLE_SESSION_LIMIT,
+            name="limit",
+        )
+        target = self.resolve(_SESSIONS_REL)
+        if not target.exists() or not target.is_dir():
+            return self._tree_payload(
+                _SESSIONS_REL,
+                [],
+                deletable_only=True,
+                offset=page_offset,
+                limit=page_limit,
+            )
+
+        entries: list[dict[str, Any]] = []
+        matched = 0
+        has_more = False
+        root = self.tenant_root.resolve()
+        try:
+            # DirEntry 在 scandir 关闭后行为未定义；分页探测期间保持打开。
+            with os.scandir(target) as scan:
+                children = sorted(
+                    (entry for entry in scan if _scandir_is_dir(entry)),
+                    key=lambda entry: entry.name.lower(),
+                )
+                for child in children:
+                    session_rel = f"{_SESSIONS_REL}/{child.name}"
+                    if not self._session_has_deletable_uploads(child, root=root):
+                        continue
+                    if matched < page_offset:
+                        matched += 1
+                        continue
+                    if len(entries) >= page_limit:
+                        has_more = True
+                        break
+                    item = self._session_dir_entry(child, session_rel)
+                    if item is None:
+                        continue
+                    entries.append(item)
+                    matched += 1
+        except OSError as exc:
+            raise WorkspaceError("INTERNAL_ERROR", str(exc)) from exc
+
+        return self._tree_payload(
+            _SESSIONS_REL,
+            entries,
+            deletable_only=True,
+            offset=page_offset,
+            limit=page_limit,
+            has_more=has_more,
+            next_offset=page_offset + len(entries) if has_more else None,
+        )
+
+    def _keep_under_deletable_filter(self, entry: dict[str, Any]) -> bool:
+        if entry.get("deletable"):
+            return True
+        if not entry.get("is_dir"):
+            return False
+        path = str(entry.get("relative_path") or "").rstrip("/")
+        if not path:
+            return False
+        if path == _SESSIONS_REL:
+            return self._any_session_has_deletable_uploads()
+        return any(
+            zone_root == path or zone_root.startswith(f"{path}/")
+            for zone_root in _DELETABLE_ZONE_ROOTS
+        )
+
+    def _any_session_has_deletable_uploads(self) -> bool:
+        target = self.resolve(_SESSIONS_REL)
+        if not target.exists() or not target.is_dir():
+            return False
+        root = self.tenant_root.resolve()
+        try:
+            with os.scandir(target) as scan:
+                for child in scan:
+                    if not _scandir_is_dir(child):
+                        continue
+                    if self._session_has_deletable_uploads(child, root=root):
+                        return True
+        except OSError:
+            return False
+        return False
+
+    @staticmethod
+    def _session_has_deletable_uploads(session: os.DirEntry, *, root: Path) -> bool:
+        """Return True when the session ``uploads`` directory has at least one entry.
+
+        Probe via DirEntry/scandir so each session does not pay two ``resolve()``
+        realpath calls. Symlink sessions or uploads dirs that escape ``root``
+        are treated as empty.
+        """
+        if not _dir_entry_inside_tenant(session, root):
+            return False
+        try:
+            with os.scandir(session.path) as scan:
+                uploads = next((item for item in scan if item.name == "uploads"), None)
+        except OSError:
+            return False
+        if uploads is None or not _dir_entry_inside_tenant(uploads, root):
+            return False
+        try:
+            with os.scandir(uploads.path) as scan:
+                return next(scan, None) is not None
+        except OSError:
+            return False
+
+    @staticmethod
+    def _session_dir_entry(child: os.DirEntry, session_rel: str) -> dict[str, Any] | None:
+        try:
+            st = child.stat()
+        except OSError:
+            return None
+        return {
+            "name": child.name,
+            "relative_path": session_rel,
+            "is_dir": True,
+            "size_bytes": None,
+            "mtime_ms": int(st.st_mtime * 1000),
+            "ctime_ms": int(getattr(st, "st_ctime", st.st_mtime) * 1000),
+            "zone": classify_zone(session_rel).value,
+            "deletable": is_deletable(session_rel),
+            "mime_hint": None,
+        }
 
     def delete_entries(self, relative_paths: list[str]) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
@@ -450,8 +651,33 @@ def measure_used_bytes(tenant_root: Path) -> int:
     return total
 
 
-def list_tree(tenant_root: Path, relative_path: str | None = None) -> dict[str, Any]:
-    return WorkspaceService(tenant_root=Path(tenant_root)).list_tree(relative_path)
+def _parse_flag(raw: Any) -> bool:
+    if raw is True or raw == 1:
+        return True
+    if isinstance(raw, str) and raw.strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    return False
+
+
+def _parse_page_int(
+    raw: Any,
+    *,
+    default: int,
+    minimum: int,
+    maximum: int,
+    name: str,
+) -> int:
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise WorkspaceError("BAD_REQUEST", f"{name} must be an integer")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise WorkspaceError("BAD_REQUEST", f"{name} must be an integer") from exc
+    if value < minimum or value > maximum:
+        raise WorkspaceError("BAD_REQUEST", f"{name} out of range")
+    return value
 
 
 def delete_entries(tenant_root: Path, relative_paths: list[str]) -> dict[str, Any]:
