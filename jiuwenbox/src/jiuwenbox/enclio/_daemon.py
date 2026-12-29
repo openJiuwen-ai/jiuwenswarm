@@ -122,6 +122,17 @@ def _close_quiet(fd: int) -> None:
 def _reap_tree(wakeup_r: int, control_fd: int, budget: float) -> bool:
     """Confirm no non-PID-1 child remains in the PID namespace using __WALL."""
     end = time.monotonic() + budget
+    ctx = _DaemonContext(
+        control=control,
+        wakeup_r=wakeup_r,
+        generation_id=generation_id,
+        instance_id=instance_id,
+        base_env=base_env,
+        network_mode=network_mode,
+        worker_bpf=worker_bpf,
+        cleanup_budget=cleanup_budget,
+    )
+
     poller = select.poll()
     poller.register(wakeup_r, select.POLLIN)
     poller.register(control_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -170,7 +181,7 @@ def _run_worker(
             os.dup2(stdin_fd, 0)
             set_blocking(0)
         else:
-            devnull = os.open("/dev/null", os.O_RDONLY | os.O_CLOEXEC)
+            devnull = os.open("/dev/null", os.O_RDONLY | os.O_CLOEXEC, 0o600)
             os.dup2(devnull, 0)
             os.close(devnull)
         os.dup2(stdout_fd, 1)
@@ -248,21 +259,49 @@ def _run_worker(
     getattr(os, "_exit")(125)
 
 
+class _DaemonContext:
+    __slots__ = (
+        "control",
+        "wakeup_r",
+        "generation_id",
+        "instance_id",
+        "base_env",
+        "network_mode",
+        "worker_bpf",
+        "cleanup_budget",
+    )
+
+    def __init__(
+        self,
+        control: socket.socket,
+        wakeup_r: int,
+        generation_id: str,
+        instance_id: str,
+        base_env: dict[str, str],
+        network_mode: str,
+        worker_bpf: bytes,
+        cleanup_budget: float,
+    ) -> None:
+        self.control = control
+        self.wakeup_r = wakeup_r
+        self.generation_id = generation_id
+        self.instance_id = instance_id
+        self.base_env = base_env
+        self.network_mode = network_mode
+        self.worker_bpf = worker_bpf
+        self.cleanup_budget = cleanup_budget
+
+
 def _handle_run(
-    control: socket.socket,
-    wakeup_r: int,
-    generation_id: str,
-    instance_id: str,
-    base_env: dict[str, str],
-    network_mode: str,
-    worker_bpf: bytes,
-    cleanup_budget: float,
+    ctx: _DaemonContext,
     req: dict,
-    stdin_fd: int,
-    stdout_fd: int,
-    stderr_fd: int,
+    stdio: tuple[int, int, int],
 ) -> bool:
     """Execute one request inside a forked Worker; return False on fatal daemon error."""
+    stdin_fd, stdout_fd, stderr_fd = stdio
+    control = ctx.control
+    wakeup_r = ctx.wakeup_r
+    cleanup_budget = ctx.cleanup_budget
     try:
         decoded = decode_persistent_request(req)
     except (ValueError, TypeError):
@@ -271,7 +310,7 @@ def _handle_run(
         _close_quiet(stderr_fd)
         return False
     run_id = decoded.run_id
-    if decoded.generation_id != generation_id or decoded.instance_id != instance_id:
+    if decoded.generation_id != ctx.generation_id or decoded.instance_id != ctx.instance_id:
         _close_quiet(stdin_fd)
         _close_quiet(stdout_fd)
         _close_quiet(stderr_fd)
@@ -286,7 +325,7 @@ def _handle_run(
         if pid == 0:
             os.close(hs_r)
             _run_worker(
-                req, base_env, network_mode, worker_bpf,
+                req, ctx.base_env, ctx.network_mode, ctx.worker_bpf,
                 stdin_fd, stdout_fd, stderr_fd, hs_w, state,
             )
     finally:
@@ -431,6 +470,17 @@ def _serve(bootstrap: dict, control: socket.socket) -> None:
     set_nonblocking(control.fileno())
     _send_json(control, {"type": "DAEMON_READY", "instance_id": instance_id})
 
+    ctx = _DaemonContext(
+        control=control,
+        wakeup_r=wakeup_r,
+        generation_id=generation_id,
+        instance_id=instance_id,
+        base_env=base_env,
+        network_mode=network_mode,
+        worker_bpf=worker_bpf,
+        cleanup_budget=cleanup_budget,
+    )
+
     poller = select.poll()
     poller.register(control.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
     poller.register(wakeup_r, select.POLLIN)
@@ -503,11 +553,7 @@ def _serve(bootstrap: dict, control: socket.socket) -> None:
             else:
                 stdin_fd, stdout_fd, stderr_fd = -1, fds[idx], fds[idx + 1]
 
-            ok = _handle_run(
-                control, wakeup_r, generation_id, instance_id,
-                base_env, network_mode, worker_bpf, cleanup_budget,
-                req, stdin_fd, stdout_fd, stderr_fd,
-            )
+            ok = _handle_run(ctx, req, (stdin_fd, stdout_fd, stderr_fd))
             if not ok:
                 return
 

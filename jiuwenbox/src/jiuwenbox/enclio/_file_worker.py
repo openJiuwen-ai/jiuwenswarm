@@ -65,7 +65,7 @@ def _do_read_file(spec: dict) -> int:
     max_bytes = int(spec["max_read_bytes"])
     open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(path, open_flags)
+        fd = os.open(path, open_flags, 0o600)
     except OSError as exc:
         _write_err(str(exc))
         return _errno_to_exit(exc)
@@ -209,7 +209,7 @@ def _entry_dict(path: str, name: str, isdir: bool, st: os.stat_result) -> dict:
 def _emit_json_entries(entries: list[dict], max_output_bytes: int) -> int:
     entries.sort(key=lambda item: item["path"])
     encoded = json.dumps(entries, ensure_ascii=False).encode("utf-8")
-    if max_output_bytes > 0 and len(encoded) > max_output_bytes:
+    if len(encoded) > max_output_bytes:
         _write_err(f"listing output exceeds max_output_bytes ({max_output_bytes})")
         return EXIT_TOO_LARGE
     _write_all(1, encoded)
@@ -265,7 +265,7 @@ def _do_list_dir(spec: dict) -> int:
                             stack.append((entry_path, depth + 1))
                     except OSError:
                         pass
-                if (isdir and not want_dirs) or (not isdir and not want_files):
+                if not (want_dirs if isdir else want_files):
                     continue
                 try:
                     st = item.stat(follow_symlinks=True)

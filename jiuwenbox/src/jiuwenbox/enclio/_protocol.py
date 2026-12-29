@@ -732,7 +732,7 @@ def _validate_file_op_dict(operation: str, obj: object) -> dict[str, object]:
         if set(obj.keys()) != {"operation", "path", "max_read_bytes"}:
             raise ValueError("invalid_file_op_payload")
         limit = obj["max_read_bytes"]
-        if not _is_strict_int(limit) or not 0 < limit <= 64 * 1024 * 1024:
+        if not _is_strict_int(limit) or not 0 <= limit <= 64 * 1024 * 1024:
             raise ValueError("invalid_file_op_payload")
     elif operation == "write_file":
         if set(obj.keys()) != {

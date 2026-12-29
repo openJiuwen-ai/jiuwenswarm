@@ -73,8 +73,9 @@ _SRC_ROOT = str(Path(__file__).resolve().parents[2] / "src")
 
 
 class TestPersistentFoundationUnit:
+    @staticmethod
     @pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
-    def test_worker_and_proxy_guard_bpfs_compile_deterministically(self, arch: str):
+    def test_worker_and_proxy_guard_bpfs_compile_deterministically(arch: str):
         tool_bpf = build_tool_worker_guard_bpf(arch)
         proxy_bpf = build_proxy_worker_guard_bpf(PROXY_LIFETIME_FD_SLOT, arch)
         assert len(tool_bpf) > 0 and len(tool_bpf) % 8 == 0
@@ -84,7 +85,8 @@ class TestPersistentFoundationUnit:
         assert tool_bpf == build_tool_worker_guard_bpf(arch)
         assert proxy_bpf == build_proxy_worker_guard_bpf(PROXY_LIFETIME_FD_SLOT, arch)
 
-    def test_unsupported_arch_and_slot_fail_closed(self):
+    @staticmethod
+    def test_unsupported_arch_and_slot_fail_closed():
         with pytest.raises(ValueError, match="unsupported_seccomp_arch"):
             build_tool_worker_guard_bpf("riscv64")
         with pytest.raises(ValueError, match="unsupported_seccomp_arch"):
@@ -92,7 +94,8 @@ class TestPersistentFoundationUnit:
         with pytest.raises(ValueError, match="invalid_lifetime_fd_slot"):
             build_proxy_worker_guard_bpf(2, "x86_64")
 
-    def test_instance_payload_roundtrip_and_validation(self):
+    @staticmethod
+    def test_instance_payload_roundtrip_and_validation():
         bwrap = BwrapArgs(
             binary="/usr/bin/bwrap",
             prefix=(
@@ -138,7 +141,8 @@ class TestPersistentFoundationUnit:
         with pytest.raises(ValueError):
             decode_instance_payload(bad_id)
 
-    def test_persistent_request_roundtrip_exec_and_file_ops(self):
+    @staticmethod
+    def test_persistent_request_roundtrip_exec_and_file_ops():
         exec_req = PersistentRequest(
             version=PROTOCOL_VERSION,
             generation_id="gen-1",
@@ -173,7 +177,8 @@ class TestPersistentFoundationUnit:
         with pytest.raises(ValueError):
             decode_persistent_request(bad)
 
-    def test_validate_persistent_policy_fail_fast(self, tmp_path):
+    @staticmethod
+    def test_validate_persistent_policy_fail_fast(tmp_path):
         dep = snapshot_deployment(
             Deployment(runtime_mounts=(Mount("/usr", "/usr", mode="ro"),)),
             _SRC_ROOT,
@@ -203,17 +208,20 @@ class TestPersistentFoundationUnit:
             x86_64=ArchitectureSyscallPolicy(blocked=["prctl"]),
             arm64=ArchitectureSyscallPolicy(blocked=["prctl"]),
         )
+        prctl_policy = replace(base, syscall=sc_prctl)
         with pytest.raises(ValueError, match="prctl"):
-            validate_persistent_policy(replace(base, syscall=sc_prctl), compile_plan(replace(base, syscall=sc_prctl), dep))
+            validate_persistent_policy(prctl_policy, compile_plan(prctl_policy, dep))
 
         # Blocking seccomp alone (while prctl remains allowed) is permitted.
         sc_only = SyscallPolicy(
             x86_64=ArchitectureSyscallPolicy(blocked=["seccomp"]),
             arm64=ArchitectureSyscallPolicy(blocked=["seccomp"]),
         )
-        validate_persistent_policy(replace(base, syscall=sc_only), compile_plan(replace(base, syscall=sc_only), dep))
+        seccomp_only = replace(base, syscall=sc_only)
+        validate_persistent_policy(seccomp_only, compile_plan(seccomp_only, dep))
 
-    def test_mount_root_snapshot_detects_replacement_and_missing_appearance(self, tmp_path):
+    @staticmethod
+    def test_mount_root_snapshot_detects_replacement_and_missing_appearance(tmp_path):
         ws = tmp_path / "ws"
         ws.mkdir()
         opt_missing = tmp_path / "opt-missing"
@@ -246,7 +254,8 @@ class TestPersistentFoundationUnit:
         opt_missing.mkdir()
         assert verify_mount_roots(snap) is False
 
-    def test_mount_root_snapshot_covers_dev_bind_runtime_and_dual_target_race(self, tmp_path, monkeypatch):
+    @staticmethod
+    def test_mount_root_snapshot_covers_dev_bind_runtime_and_dual_target_race(tmp_path, monkeypatch):
         from jiuwenbox.supervisor import bwrap as bwrap_mod
 
         ws = tmp_path / "ws"
@@ -255,10 +264,8 @@ class TestPersistentFoundationUnit:
         dev_src.write_bytes(b"v1")
         missing_runtime = tmp_path / "missing-rt"
         dual_src = tmp_path / "dual-src"
-        dep = snapshot_deployment(
-            Deployment(runtime_mounts=(Mount("/usr", "/usr", mode="ro"), Mount(str(missing_runtime), "/rt-opt", mode="ro"))),
-            _SRC_ROOT,
-        )
+        rt_mounts = (Mount("/usr", "/usr", mode="ro"), Mount(str(missing_runtime), "/rt-opt", mode="ro"))
+        dep = snapshot_deployment(Deployment(runtime_mounts=rt_mounts), _SRC_ROOT)
         policy = SandboxPolicy(
             mounts=(Mount(str(ws), "/workspace"),),
             filesystem_policy=FilesystemPolicy(
@@ -273,7 +280,7 @@ class TestPersistentFoundationUnit:
         plan = compile_plan(policy, dep)
 
         # Simulate dual_src appearing between the first rule (/opt/a, skipped) and second rule (/opt/b, admitted).
-        orig_classify = bwrap_mod._classify_bind_source
+        orig_classify = getattr(bwrap_mod, "_classify_bind_source")
         seen_dual = 0
 
         def _racy_classify(path: str):
@@ -309,7 +316,8 @@ class TestPersistentFoundationUnit:
         missing_runtime.mkdir()
         assert verify_mount_roots(snap2) is False
 
-    def test_mount_root_snapshot_root_bind_and_broken_symlink_no_false_positive(self, tmp_path):
+    @staticmethod
+    def test_mount_root_snapshot_root_bind_and_broken_symlink_no_false_positive(tmp_path):
         ws = tmp_path / "ws"
         ws.mkdir()
         dangling_target = tmp_path / "dangling-target"
@@ -343,7 +351,8 @@ class TestPersistentFoundationUnit:
         dangling_target.mkdir()
         assert verify_mount_roots(snap) is False
 
-    def test_daemon_handle_run_rejects_malformed_request_before_fork(self, monkeypatch):
+    @staticmethod
+    def test_daemon_handle_run_rejects_malformed_request_before_fork(monkeypatch):
         from jiuwenbox.enclio import _daemon
 
         fork_called = False
@@ -354,6 +363,17 @@ class TestPersistentFoundationUnit:
             raise AssertionError("os.fork must not be reached for malformed requests")
 
         monkeypatch.setattr(_daemon.os, "fork", _forbid_fork)
+        ctx = getattr(_daemon, "_DaemonContext")(
+            control=None,
+            wakeup_r=-1,
+            generation_id="gen-1",
+            instance_id="inst-1",
+            base_env={},
+            network_mode="host",
+            worker_bpf=b"",
+            cleanup_budget=1.0,
+        )
+        handle_run = getattr(_daemon, "_handle_run")
         base_req = {
             "version": PROTOCOL_VERSION,
             "generation_id": "gen-1",
@@ -371,16 +391,15 @@ class TestPersistentFoundationUnit:
             {"command": None},
         ):
             bad_req = {**base_req, **bad_patch}
-            ok = _daemon._handle_run(
-                None, -1, "gen-1", "inst-1", {}, "host", b"", 1.0, bad_req, -1, -1, -1,
-            )
+            ok = handle_run(ctx, bad_req, (-1, -1, -1))
             assert ok is False
             assert fork_called is False
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux-only primitives")
 class TestPersistentFoundationLinux:
-    def test_linux_ipc_memfd_and_nonblocking_helpers(self):
+    @staticmethod
+    def test_linux_ipc_memfd_and_nonblocking_helpers():
         fd = anonymous_file(b"sealed-payload")
         try:
             assert is_sealed_memfd(fd) is True
@@ -408,8 +427,15 @@ class TestPersistentFoundationLinux:
         finally:
             os.close(fd)
 
-    def test_file_worker_read_write_list_search_and_safety(self, tmp_path):
-        def run_op(op_req: FileOpRequest, *, max_in: int = 4096, max_out: int = 4096, stdin_bytes: bytes = b"") -> subprocess.CompletedProcess:
+    @staticmethod
+    def test_file_worker_read_write_list_search_and_safety(tmp_path):
+        def run_op(
+            op_req: FileOpRequest,
+            *,
+            max_in: int = 4096,
+            max_out: int = 4096,
+            stdin_bytes: bytes = b"",
+        ) -> subprocess.CompletedProcess:
             spec = snapshot_file_op(op_req, max_in, max_out)
             script = (
                 "import json, sys\n"
@@ -525,7 +551,8 @@ class TestPersistentFoundationLinux:
         assert w_acl.returncode == 13
         assert target.read_bytes() == payload
 
-    def test_tool_worker_guard_bpf_kernel_enforcement(self):
+    @staticmethod
+    def test_tool_worker_guard_bpf_kernel_enforcement():
         arch = platform.machine()
         if arch not in ("x86_64", "aarch64"):
             pytest.skip(f"unsupported arch {arch}")
@@ -536,6 +563,7 @@ class TestPersistentFoundationLinux:
             "arch = platform.machine()\n"
             "install_bpf(build_tool_worker_guard_bpf(arch))\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "cl = ctypes.c_long\n"
             "# Positive: self-signal, normal fork + child signal, self prlimit64\n"
             "os.kill(os.getpid(), 0)\n"
             "resource.getrlimit(resource.RLIMIT_NOFILE)\n"
@@ -547,7 +575,7 @@ class TestPersistentFoundationLinux:
             "except ProcessLookupError:\n"
             "    pass\n"
             "os.waitpid(child, 0)\n"
-            "# Negative: kill(1), kill(-1), tkill(1), tgkill(1,1), pidfd_open, ptrace, unshare, clone3, prlimit64(pid=1)\n"
+            "# Negative: kill(1/-1), tkill/tgkill(1), pidfd_open, ptrace, unshare, clone3, prlimit64\n"
             "for target in (1, -1):\n"
             "    try:\n"
             "        os.kill(target, 0)\n"
@@ -560,22 +588,22 @@ class TestPersistentFoundationLinux:
             "nr_unshare = 272 if arch == 'x86_64' else 97\n"
             "nr_prlimit64 = 302 if arch == 'x86_64' else 261\n"
             "nr_clone3 = 435\n"
-            "assert libc.syscall(ctypes.c_long(nr_tkill), ctypes.c_long(1), ctypes.c_long(0)) == -1\n"
+            "assert libc.syscall(cl(nr_tkill), cl(1), cl(0)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
-            "assert libc.syscall(ctypes.c_long(nr_tgkill), ctypes.c_long(1), ctypes.c_long(1), ctypes.c_long(0)) == -1\n"
+            "assert libc.syscall(cl(nr_tgkill), cl(1), cl(1), cl(0)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
             "try:\n"
             "    os.pidfd_open(os.getpid())\n"
             "    raise AssertionError('pidfd_open succeeded')\n"
             "except PermissionError:\n"
             "    pass\n"
-            "assert libc.syscall(ctypes.c_long(nr_ptrace), ctypes.c_long(0), ctypes.c_long(1), ctypes.c_long(0), ctypes.c_long(0)) == -1\n"
+            "assert libc.syscall(cl(nr_ptrace), cl(0), cl(1), cl(0), cl(0)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
-            "assert libc.syscall(ctypes.c_long(nr_unshare), ctypes.c_long(0x10000000)) == -1\n"
+            "assert libc.syscall(cl(nr_unshare), cl(0x10000000)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
-            "assert libc.syscall(ctypes.c_long(nr_prlimit64), ctypes.c_long(1), ctypes.c_long(0), ctypes.c_long(0), ctypes.c_long(0)) == -1\n"
+            "assert libc.syscall(cl(nr_prlimit64), cl(1), cl(0), cl(0), cl(0)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
-            "assert libc.syscall(ctypes.c_long(nr_clone3), ctypes.c_long(0), ctypes.c_long(0)) == -1\n"
+            "assert libc.syscall(cl(nr_clone3), cl(0), cl(0)) == -1\n"
             "assert ctypes.get_errno() == errno.ENOSYS\n"
         )
         env = {**os.environ, "PYTHONPATH": _SRC_ROOT}
@@ -588,7 +616,8 @@ class TestPersistentFoundationLinux:
         )
         assert proc.returncode == 0, proc.stderr.decode(errors="replace")
 
-    def test_proxy_worker_guard_bpf_enforces_slot_and_no_fork(self):
+    @staticmethod
+    def test_proxy_worker_guard_bpf_enforces_slot_and_no_fork():
         arch = platform.machine()
         if arch not in ("x86_64", "aarch64"):
             pytest.skip(f"unsupported arch {arch}")
@@ -601,21 +630,23 @@ class TestPersistentFoundationLinux:
             "os.close(w)\n"
             "install_bpf(build_proxy_worker_guard_bpf(PROXY_LIFETIME_FD_SLOT, platform.machine()))\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "cl, cu = ctypes.c_long, ctypes.c_ulong\n"
+            "slot = PROXY_LIFETIME_FD_SLOT\n"
             "nr_close = 3 if platform.machine() == 'x86_64' else 57\n"
             "nr_close_range = 436\n"
-            "assert libc.syscall(ctypes.c_long(nr_close), ctypes.c_ulong(PROXY_LIFETIME_FD_SLOT)) == -1\n"
+            "assert libc.syscall(cl(nr_close), cu(slot)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
-            "assert libc.syscall(ctypes.c_long(nr_close), ctypes.c_ulong((1 << 32) | PROXY_LIFETIME_FD_SLOT)) == -1\n"
+            "assert libc.syscall(cl(nr_close), cu((1 << 32) | slot)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
             "try:\n"
-            "    os.dup2(r, PROXY_LIFETIME_FD_SLOT)\n"
+            "    os.dup2(r, slot)\n"
             "    raise AssertionError('dup2 onto protected slot succeeded')\n"
             "except PermissionError:\n"
             "    pass\n"
-            "assert libc.syscall(ctypes.c_long(nr_close_range), ctypes.c_ulong(PROXY_LIFETIME_FD_SLOT), ctypes.c_ulong(PROXY_LIFETIME_FD_SLOT), ctypes.c_ulong(0)) == -1\n"
+            "assert libc.syscall(cl(nr_close_range), cu(slot), cu(slot), cu(0)) == -1\n"
             "assert ctypes.get_errno() == errno.EPERM\n"
             "# Explicitly verify protected lifetime FD slot is still open after all close attempts\n"
-            "assert fcntl.fcntl(PROXY_LIFETIME_FD_SLOT, fcntl.F_GETFD) >= 0\n"
+            "assert fcntl.fcntl(slot, fcntl.F_GETFD) >= 0\n"
             "try:\n"
             "    os.fork()\n"
             "    raise AssertionError('fork succeeded')\n"

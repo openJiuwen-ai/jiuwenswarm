@@ -727,11 +727,19 @@ def snapshot_command(command: CommandRequest, plan: Plan, max_input: int) -> dic
     return request
 
 
+def _is_strict_int_in_range(value: object, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
 def snapshot_file_op(op: FileOpRequest, max_input: int, max_output: int) -> dict:
     """Validate and freeze a native in-sandbox file operation request."""
     if not isinstance(op, FileOpRequest):
         raise ValueError("invalid_file_op")
     if op.operation not in ("read_file", "write_file", "list_dir", "search_files"):
+        raise ValueError("invalid_file_op")
+    if not _is_strict_int_in_range(max_input, 0, 256 * 1024 * 1024):
+        raise ValueError("invalid_file_op")
+    if not _is_strict_int_in_range(max_output, 0, 256 * 1024 * 1024):
         raise ValueError("invalid_file_op")
     path = absolute(op.path)
     if op.timeout_seconds is not None:
@@ -741,10 +749,7 @@ def snapshot_file_op(op: FileOpRequest, max_input: int, max_output: int) -> dict
             raise ValueError("stdin_budget")
         if not isinstance(op.mkdir_parents, bool):
             raise ValueError("invalid_file_op")
-        if (
-            op.mode is not None
-            and (not isinstance(op.mode, int) or isinstance(op.mode, bool) or not 0 <= op.mode <= 0o777)
-        ):
+        if op.mode is not None and not _is_strict_int_in_range(op.mode, 0, 0o777):
             raise ValueError("invalid_file_mode")
         payload = {
             "operation": "write_file",
@@ -758,20 +763,12 @@ def snapshot_file_op(op: FileOpRequest, max_input: int, max_output: int) -> dict
         payload = {
             "operation": "read_file",
             "path": path,
-            "max_read_bytes": min(64 * 1024 * 1024, max_output) if max_output > 0 else 64 * 1024 * 1024,
+            "max_read_bytes": min(64 * 1024 * 1024, max_output),
         }
     elif op.operation == "list_dir":
-        if not isinstance(op.recursive, bool) or not isinstance(op.include_files, bool) or not isinstance(op.include_dirs, bool):
+        if not all(isinstance(flag, bool) for flag in (op.recursive, op.include_files, op.include_dirs)):
             raise ValueError("invalid_file_op")
-        if (
-            op.max_depth is not None
-            and (
-                not isinstance(op.max_depth, int)
-                or isinstance(op.max_depth, bool)
-                or op.max_depth < 0
-                or op.max_depth > 4096
-            )
-        ):
+        if op.max_depth is not None and not _is_strict_int_in_range(op.max_depth, 0, 4096):
             raise ValueError("invalid_file_op")
         payload = {
             "operation": "list_dir",
@@ -807,15 +804,27 @@ def snapshot_file_op(op: FileOpRequest, max_input: int, max_output: int) -> dict
 def validate_persistent_policy(policy: SandboxPolicy, plan: CompiledPlan, *, machine: str | None = None) -> None:
     """Fail-fast validation of persistent-mode preconditions (no silent fallback)."""
     if not plan.limits.is_empty():
-        raise ValueError("persistent mode does not support non-empty cgroup limits yet; use lite.execution_mode=one_shot")
+        raise ValueError(
+            "persistent mode does not support non-empty cgroup limits yet; "
+            "use lite.execution_mode=one_shot"
+        )
     if _contains_dynamic_path_markers(policy.mounts):
-        raise ValueError("persistent mode does not support dynamic mount paths with '$' or '~'; use lite.execution_mode=one_shot")
+        raise ValueError(
+            "persistent mode does not support dynamic mount paths with '$' or '~'; "
+            "use lite.execution_mode=one_shot"
+        )
     fs = policy.filesystem_policy
     if fs is not None:
         if fs.bind_root_entries:
-            raise ValueError("persistent mode does not support bind_root_entries; use lite.execution_mode=one_shot")
+            raise ValueError(
+                "persistent mode does not support bind_root_entries; "
+                "use lite.execution_mode=one_shot"
+            )
         if _contains_dynamic_path_markers(fs.model_dump()):
-            raise ValueError("persistent mode does not support dynamic filesystem paths with '$' or '~'; use lite.execution_mode=one_shot")
+            raise ValueError(
+                "persistent mode does not support dynamic filesystem paths with '$' or '~'; "
+                "use lite.execution_mode=one_shot"
+            )
     raw_machine = (machine or os.uname().machine).lower() if hasattr(os, "uname") else "x86_64"
     arch_policy = policy.syscall.arm64 if raw_machine in ("aarch64", "arm64") else policy.syscall.x86_64
     blocked = set(arch_policy.blocked)
