@@ -110,7 +110,7 @@ def test_portal_page_and_browser_credentials_use_the_current_loopback_listener(t
 
 @pytest.mark.parametrize("path", [
     "/portal/assets/app.js", "/portal/task_memory.js", "/portal/task_memory.css",
-    "/portal/video.js", "/portal/video.css", "/portal/video-preview.js",
+    "/portal/video.js", "/portal/video.css", "/portal/video-preview.js", "/portal/image.js",
 ])
 def test_portal_runtime_assets_use_the_current_loopback_listener(tmp_path, path):
     seen = []
@@ -139,6 +139,10 @@ def test_video_capability_discovery_reaches_memory_without_forwarding_swarm_cred
 
 
 @pytest.mark.parametrize("path,method", [
+    ("/v1/portal-images/capabilities", "GET"),
+    ("/v1/portal-images/memories?offset=0&limit=12&text=menu", "GET"),
+    ("/v1/portal-images/uploads/" + "a" * 32, "PUT"),
+    ("/v1/portal-images/preview/" + "a" * 64 + "/" + "b" * 32, "GET"),
     ("/v1/portal-videos/settings", "GET"),
     ("/v1/portal-videos/settings", "POST"),
     ("/v1/portal-videos/resources?offset=0&limit=6&text=demo", "GET"),

@@ -663,3 +663,69 @@ def test_plugin_provider_config_passthrough(monkeypatch):
     assert got == "provider-sentinel"
     assert seen["config"] == {"user_id": "u-1", "scope_id": "s-1", "threshold": 0.7}
     assert seen["allowed"] == ["honcho"]
+
+
+def test_external_http_keeps_text_tools_and_delegates_only_media(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from jiuwen_memory_adapter.jiuwenswarm import agent_memory_provider as adapter
+
+    text_provider = _fake_jiuwen_provider(monkeypatch)
+    text_initialize = AsyncMock()
+    text_tool = AsyncMock(return_value="text-result")
+    text_shutdown = AsyncMock()
+    monkeypatch.setattr(text_provider, "initialize", text_initialize, raising=False)
+    monkeypatch.setattr(text_provider, "handle_tool_call", text_tool, raising=False)
+    monkeypatch.setattr(text_provider, "shutdown", text_shutdown, raising=False)
+    monkeypatch.setattr(text_provider, "get_tool_schemas", lambda self: [
+        {"name": "mem2_search"}, {"name": "mem2_add"},
+    ], raising=False)
+
+    class Media:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+            self.initialize = AsyncMock()
+            self.handle_tool_call = AsyncMock(return_value="media-result")
+            self.shutdown = AsyncMock()
+
+        def get_tool_schemas(self):
+            return [{"name": "agent_memory_image_submit"},
+                    {"name": "agent_memory_search"},
+                    {"name": "agent_memory_audio_submit"},
+                    {"name": "agent_memory_video_submit"}]
+
+    monkeypatch.setattr(adapter, "AgentMemoryMemoryProvider", Media)
+    provider = emb._build_jiuwen_http_provider(
+        base_url="http://memory.test", api_key="test-key", tenant_id="tenant", user_id="initial",
+        identity_org="org", identity_user="user", read_timeout=45, write_timeout=240,
+        infer_turns=False, save_assistant_turns=True,
+    )
+    assert text_provider.last_init_kwargs["infer_turns"] is False
+    assert text_provider.last_init_kwargs["save_assistant_turns"] is True
+    assert text_provider.last_init_kwargs["read_timeout"] == 45
+    assert text_provider.last_init_kwargs["write_timeout"] == 240
+    assert {s["name"] for s in provider.get_tool_schemas()} == {
+        "mem2_search", "mem2_add", "agent_memory_image_submit",
+        "agent_memory_audio_submit", "agent_memory_video_submit",
+    }
+
+    async def run():
+        await provider.initialize(user_id="conversation", scope_id="ignored")
+        assert await provider.handle_tool_call("mem2_add", {"content": "fact"}) == "text-result"
+        assert await provider.handle_tool_call(
+            "agent_memory_image_submit", {"uri": "file:///a.png"},
+        ) == "media-result"
+        await provider.shutdown()
+
+    asyncio.run(run())
+    text_initialize.assert_awaited_once_with(user_id="conversation", scope_id="ignored")
+    provider._media.initialize.assert_awaited_once_with(
+        agent_id="tenant", user_id="conversation", session_id="conversation",
+        register_experience_jobs=False,
+    )
+    text_tool.assert_awaited_once_with("mem2_add", {"content": "fact"})
+    provider._media.handle_tool_call.assert_awaited_once_with(
+        "agent_memory_image_submit", {"uri": "file:///a.png"},
+    )
+    provider._media.shutdown.assert_awaited_once()
+    text_shutdown.assert_awaited_once()

@@ -209,8 +209,10 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
 
     Two modes, picked by ``memory.external.jiuwen.mode``:
 
-    - ``server`` (default): talks to a remote ``agent-memory`` HTTP service over
-      httpx — ``POST /v1/<verb>``. No local engine; just a network client.
+    - ``server`` (default): talks to a remote ``agent-memory`` HTTP service.
+      Extends openjiuwen's ``JiuwenMemoryProvider`` with the agent-memory adapter's
+      media capability discovery and trusted uploads when installed; original
+      text tools and turn-write settings remain unchanged.
       ``httpx`` is a jiuwenswarm core dependency.
     - ``sdk``: builds the ``agent-memory`` kernel **in-process** via
       ``from jiuwen_memory.api import assemble`` and calls it directly — no HTTP hop.
@@ -227,8 +229,10 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
         save_assistant_turns: bool # also persist assistant reply (default False)
 
     server-only (memory.external.jiuwen.server):
-        base_url:     str   # agent-memory server URL (default http://127.0.0.1:8137)
-        api_key:      str   # optional bearer token
+        base_url:      str   # agent-memory server URL (default http://127.0.0.1:8137)
+        api_key:       str   # optional bearer token
+        identity_org:  str   # authenticated org axis (default 'local')
+        identity_user: str   # authenticated user axis (default 'developer')
         read_timeout:  float
         write_timeout: float
 
@@ -294,13 +298,25 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     # so 0/negative (illegal) falls back to the default instead of hanging requests.
     read_timeout = max(float(server_cfg.get("read_timeout") or j_cfg.get("read_timeout") or 30.0), 30.0)
     write_timeout = max(float(server_cfg.get("write_timeout") or j_cfg.get("write_timeout") or 120.0), 120.0)
+    # Server-side authenticated identity (org/user axes of every HTTP scope).
+    # Must match whoever the server authenticated; tenant_id/user_id isolate
+    # onto the agent/session axes underneath them.
+    identity_org = str(
+        server_cfg.get("identity_org") or j_cfg.get("identity_org")
+        or os.environ.get("JIUWEN_MEMORY_IDENTITY_ORG", "") or "local"
+    )
+    identity_user = str(
+        server_cfg.get("identity_user") or j_cfg.get("identity_user")
+        or os.environ.get("JIUWEN_MEMORY_IDENTITY_USER", "") or "developer"
+    )
 
-    provider = JiuwenMemoryProvider(
-        mode="server",
+    provider = _build_jiuwen_http_provider(
         base_url=base_url,
         api_key=api_key,
         tenant_id=tenant_id,
         user_id=user_id,
+        identity_org=identity_org,
+        identity_user=identity_user,
         read_timeout=read_timeout,
         write_timeout=write_timeout,
         infer_turns=infer_turns,
@@ -335,6 +351,131 @@ def _jiuwen_memory_log_handler(path: Path, level: str) -> logging.FileHandler:
         ):
             raise ValueError("JiuwenMemory logging is already configured for this process. Restart to change it.")
         return _memory_log_handler
+
+
+def _build_jiuwen_http_provider(
+    *,
+    base_url: str,
+    api_key: str,
+    tenant_id: str,
+    user_id: str,
+    identity_org: str,
+    identity_user: str,
+    read_timeout: float,
+    write_timeout: float,
+    infer_turns: bool,
+    save_assistant_turns: bool,
+):
+    """Build the multimodal HTTP provider for a Jiuwen (agent-memory) service.
+
+    Extends the original text provider with the adapter's authenticated
+    media capability discovery and trusted byte uploads. Text tools, turn
+    capture flags and timeouts retain the original provider's behavior. Falls back to the text-only openjiuwen provider when
+    the adapter is not importable (agent-memory not installed).
+
+    Scope parity with the openjiuwen server backend: org/user axes carry the
+    authenticated identity, ``tenant_id`` isolates onto the agent axis, and
+    the rail's ``user_id`` (passed at initialize) lands on the session axis.
+    """
+    try:
+        from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import (
+            AgentMemoryMemoryProvider,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[ExternalMemoryBuilder] agent-memory adapter unavailable (%s); "
+            "falling back to the text-only openjiuwen provider",
+            exc,
+        )
+        from openjiuwen.core.memory.external.jiuwen_memory_provider import (
+            JiuwenMemoryProvider,
+        )
+
+        return JiuwenMemoryProvider(
+            mode="server",
+            base_url=base_url,
+            api_key=api_key,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            identity_org=identity_org,
+            identity_user=identity_user,
+            read_timeout=read_timeout,
+            write_timeout=write_timeout,
+            infer_turns=infer_turns,
+            save_assistant_turns=save_assistant_turns,
+        )
+
+    media_roots: list = []
+    try:
+        # Lazy import: jiuwen_rail_builder lazily imports this module, so a
+        # top-level import would risk a cycle depending on entry order.
+        from .jiuwen_rail_builder import _http_media_roots
+
+        media_roots = _http_media_roots(
+            {}, {"identity_org": identity_org, "identity_user": identity_user},
+        )
+    except Exception as exc:
+        # Without trusted roots the provider refuses local file reads; text
+        # memory keeps working (roots are only needed for media delivery).
+        logger.warning(
+            "[ExternalMemoryBuilder] media roots unavailable (%s); "
+            "media upload delivery stays disabled",
+            exc,
+        )
+    from openjiuwen.core.memory.external.jiuwen_memory_provider import JiuwenMemoryProvider
+
+    media_tools = frozenset({
+        "agent_memory_video_submit", "agent_memory_image_submit", "agent_memory_audio_submit",
+    })
+
+    class MultimodalJiuwenProvider(JiuwenMemoryProvider):
+        """Keep native text semantics; delegate only media tools to the adapter."""
+
+        def __init__(self):
+            super().__init__(
+                mode="server", base_url=base_url, api_key=api_key,
+                tenant_id=tenant_id, user_id=user_id,
+                identity_org=identity_org, identity_user=identity_user,
+                read_timeout=read_timeout, write_timeout=write_timeout,
+                infer_turns=infer_turns, save_assistant_turns=save_assistant_turns,
+            )
+            self._media = AgentMemoryMemoryProvider(
+                base_url=base_url, api_key=api_key,
+                identity_org=identity_org, identity_user=identity_user,
+                agent_id=tenant_id, user_id=user_id, media_roots=media_roots,
+            )
+
+        async def initialize(self, **kwargs):
+            await super().initialize(**kwargs)
+            # Mirror the external server backend's tenant/user -> agent/session mapping.
+            session = kwargs.get("user_id", user_id) or kwargs.get("scope_id", "")
+            try:
+                await self._media.initialize(
+                    agent_id=tenant_id, user_id=session, session_id=session,
+                    register_experience_jobs=False,
+                )
+            except Exception as exc:
+                logger.warning("[ExternalMemoryBuilder] media initialization failed: %s",
+                               type(exc).__name__)
+
+        def get_tool_schemas(self):
+            return [*super().get_tool_schemas(), *[
+                schema for schema in self._media.get_tool_schemas()
+                if schema["name"] in media_tools
+            ]]
+
+        async def handle_tool_call(self, tool_name, args):
+            if tool_name in media_tools:
+                return await self._media.handle_tool_call(tool_name, args)
+            return await super().handle_tool_call(tool_name, args)
+
+        async def shutdown(self):
+            try:
+                await self._media.shutdown()
+            finally:
+                await super().shutdown()
+
+    return MultimodalJiuwenProvider()
 
 
 def _build_jiuwen_sdk_config_dict(

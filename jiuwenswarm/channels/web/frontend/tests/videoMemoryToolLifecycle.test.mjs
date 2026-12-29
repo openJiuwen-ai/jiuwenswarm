@@ -58,3 +58,32 @@ test('history replay completes a submitted video while preserving its original j
   assert.equal(preview.executions[0].status, 'completed');
   assert.deepEqual(JSON.parse(preview.executions[0].result.result), submitted);
 });
+
+// Current calls remain running until add has produced its actual memory result.
+test('direct video write completes with the native IDs and no job receipt', () => {
+  const session = 'video-memory-direct';
+  const store = useChatStore.getState();
+  store.ensureRuntime(session);
+  const output = { success: true, status: 'succeeded', written: 2, unit_ids: ['clm-1', 'elm-1'] };
+  try {
+    store.addToolCall(session, { id: submitId, name: 'agent_memory_video_submit', arguments: {} });
+    assert.notEqual(store.getRuntime(session).toolExecutions.get(submitId).status, 'completed');
+    store.addToolResult(session, normalizeToolResultPayload(result('agent_memory_video_submit', submitId, output)));
+    const execution = store.getRuntime(session).toolExecutions.get(submitId);
+    assert.equal(execution.status, 'completed');
+    assert.deepEqual(JSON.parse(execution.result.result), output);
+    assert.equal('job_id' in JSON.parse(execution.result.result), false);
+  } finally {
+    store.removeRuntime(session);
+  }
+});
+
+test('direct video partial failure stays failed and preserves reconciliation information', () => {
+  const output = {
+    success: false, error: 'Video processing timed out', partial_write: true,
+    retry_requires_reconciliation: true, unit_ids: ['clm-1'],
+  };
+  const normalized = normalizeToolResultPayload(result('agent_memory_video_submit', submitId, output));
+  assert.equal(normalized.success, false);
+  assert.deepEqual(JSON.parse(normalized.result), output);
+});

@@ -218,7 +218,9 @@ async def test_model_scope_change_is_not_deduped_against_non_model_reload(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scopes, updates", [({"model"}, True), ({"permissions"}, False)])
+@pytest.mark.parametrize("scopes, updates", [
+    ({"model"}, True), ({"multimodal"}, True), ({"permissions"}, False),
+])
 async def test_model_reload_publishes_defaults_to_memory_without_sessions(monkeypatch, scopes, updates):
     from unittest.mock import AsyncMock
 

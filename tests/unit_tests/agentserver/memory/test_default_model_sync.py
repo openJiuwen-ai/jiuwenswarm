@@ -273,6 +273,7 @@ def test_publication_forwards_rotated_credentials():
 def test_background_updates_coalesce_and_stay_with_original_listener(monkeypatch, caplog, replace_listener):
     entered, release = Event(), Event()
     service = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(service, "_sync_media_settings", lambda *_args: None)
     listener = Mock(inherits_model=True, model_defaults={})
     listener.thread.is_alive.return_value = True
     service._listener = listener

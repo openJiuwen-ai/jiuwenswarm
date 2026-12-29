@@ -78,7 +78,7 @@ async def test_verifier_rejects_sdk_failures_and_closes_provider(monkeypatch, tm
             if failure == "text_tools":
                 names.remove("agent_memory_search")
             if self.video and failure != "video_tools":
-                names.update({"agent_memory_video_submit", "agent_memory_video_status"})
+                names.add("agent_memory_video_submit")
             return [{"name": name} for name in names]
 
         async def shutdown(self):
@@ -241,7 +241,8 @@ def test_explicit_local_mcp_probe_always_stops_its_isolated_service(
     original_error = ValueError(f"{failure} failed")
     stop_error = OSError("stop raised")
 
-    def start(home):
+    def start(home, *, allow_start):
+        assert allow_start is True
         assert home.root == expected_home
         calls.append("start")
         if failure == "service":

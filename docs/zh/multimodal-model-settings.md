@@ -75,3 +75,16 @@ uv run --locked jiuwenswarm-app
 ```
 
 请同时更新主仓源码、pyproject.toml 和 uv.lock。调试入口使用 `uv run --locked jiuwenswarm-start debug --skip-build`。这些依赖提交位于 `xiaoyao42/agent-protocol` 和 `xiaoyao42/agent-gateway`，本次没有向 upstream 推送或合并。
+
+## 图片记忆与 Portal
+
+在个人版聊天中用“+”上传 JPEG、PNG 或 WebP，明确要求保存图片记忆后，插件会等待真实写入结果并返回记忆 ID。只上传或询问图片内容不会自动调用显式图片保存工具。图片能力还需要 Memory 配置本地 CLIP（image_clip_path 或 IMAGE_CLIP_PATH），缺失时其他记忆能力保持可用。
+
+从侧栏“记忆”打开 Portal，在“记忆仓库 → 图片记忆”中查看或添加图片。卡片显示原图预览、标签和完整记忆正文；大图预览压缩后存入同一 KV 版本，原始证据保留。结果未知时先刷新列表核对，再决定是否重试。
+
+Portal 独立显示图片理解、视频理解、音频理解与 Embedding，分别继承 Swarm 对应用途的模型。宿主配置发生变化后，重新读取 Portal 查看最新值；Portal 不反写 Swarm。图片模型保存后需重启，不自动重解析历史记忆。OCR 对模糊小字可能误识别。
+
+
+## 音频记忆
+
+聊天加号可选择 WAV、MP3、M4A，再明确要求记住附件。启用记忆插件并配置音频理解和文本模型后，工具等待实际保存结果。Portal 的音频记忆页可上传至多 32 MiB 的音频；卡片支持播放、简短摘要与收起标签，详情支持进度定位、完整正文及标签增删改。Portal 上传保留原件，以便重启后播放；未保留原件的历史记忆仍可查看正文和转录证据。

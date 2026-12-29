@@ -103,7 +103,7 @@ async def verify_memory_runtime(root: Path, *, check_portal: bool = False) -> No
             required = {"agent_memory_search", "agent_memory_conclude", "agent_memory_read_md_file"}
             if not required <= names:
                 raise RuntimeError(f"Missing memory tools: {sorted(required - names)}")
-            video_tools = {"agent_memory_video_submit", "agent_memory_video_status"}
+            video_tools = {"agent_memory_video_submit"}
             if video and not video_tools <= names:
                 raise RuntimeError(f"Missing video memory tools: {sorted(video_tools - names)}")
             if not video and video_tools & names:
@@ -154,7 +154,7 @@ def verify_local_memory_bundle(root: Path, *, check_mcp: bool = False) -> None:
     step_connector(home, install)
     probe_error: BaseException | None = None
     try:
-        ensure_service(home)
+        ensure_service(home, allow_start=True)
         check_bridge(HostInstall(
             install_id=install.install_id, host="dsh", connector_id=install.connector_id,
             project=install.project, interpreter=sys.executable, memory_home=str(home.root),

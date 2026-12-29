@@ -675,7 +675,10 @@ async def test_memory_rail_rebuilds_for_web_media_settings_and_permission_change
 
     adapter._config_base_cache["models"]["video"]["enabled"] = False
     adapter._config_base_cache["models"]["audio"]["enabled"] = False
-    assert adapter._jiuwen_memory_media_globals(config) == {}
+    disabled_media = adapter._jiuwen_memory_media_globals(config)
+    assert disabled_media["local_media_roots"][-1]["root"] == str(sessions)
+    assert "video_api_key" not in disabled_media
+    assert "asr_api_key" not in disabled_media
     adapter._config_base_cache["models"]["video"]["enabled"] = True
     adapter._sys_operation_card.mode = deep.OperationMode.SANDBOX
     assert adapter._jiuwen_memory_media_globals(config) == {}
@@ -1185,3 +1188,27 @@ async def test_prefetch_in_flight_write_does_not_repopulate_cache(monkeypatch, m
     assert await provider.prefetch("query") == "stale"
     assert await provider.prefetch("query") == "fresh"
     assert prefetch.await_count == 2
+
+
+@pytest.mark.parametrize("mode", ["local", "http"])
+def test_host_media_roots_are_passed_to_http_and_local_providers(tmp_path, monkeypatch, mode):
+    workspace = tmp_path / "workspace"
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(paths, "get_agent_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(jrb, "supports_local_memory", lambda: True)
+    settings = {"mode": mode, "install_id": "swarm-media"}
+    if mode == "http":
+        settings["base_url"] = "http://memory.test"
+    options, security = jrb.memory_connection_options(_cfg(settings))
+    assert {item["root"] for item in options["media_roots"]} == {
+        str(workspace.resolve()), str(sessions.resolve()),
+    }
+    assert not workspace.exists()
+    assert not sessions.exists()
+    assert security is None
+    if mode == "local":
+        assert options["connection"] == "local"
+        assert options["install_id"] == "swarm-media"
+        assert options["local_scene"] is True
+        assert "base_url" not in options

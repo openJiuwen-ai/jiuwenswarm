@@ -1,7 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Explicit HTTP must not initialize or connect to Local memory."""
 
-import asyncio
 import importlib.metadata
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -205,7 +204,7 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
                 response = await browser.get(path)
                 response.raise_for_status()
                 data = response.json()
-                assert set(data["models"]) == set(models)
+                assert set(data["models"]) == set(models) | {"image"}
                 assert data["models"]["embedding"]["dimension"] == 64
                 assert "test-portal-secret" not in response.text
                 if phase == "dimension_changed":
@@ -225,7 +224,8 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
                 elif phase == "restart":
                     assert not data["requires_restart"]
                     assert all(data["models"][key]["model"] == key for key in models)
-                    assert all(item["key_configured"] for item in data["models"].values())
+                    assert all(data["models"][key]["key_configured"] for key in models)
+                    assert not data["models"]["image"]["key_configured"]
                     health = (await browser.get("/healthz")).json()
                     assert health["status"] == "ok"
                     if hot or "video_ingest" in health:
@@ -317,7 +317,8 @@ async def test_explicit_http_uses_real_managed_http(tmp_path, monkeypatch, scene
 
 
 @pytest.mark.asyncio
-async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
+@pytest.mark.parametrize("archive", [False, True])
+async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch, archive):
     from jiuwen_memory.common.normalizer.normalizer_impl.video_normalizer import VideoNormalizer
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
     from jiuwenswarm.common import paths
@@ -350,6 +351,17 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
         }} for kind in ("audio", "video")},
         "memory": {"builtin": {"provider": "jiuwen", "jiuwen": settings}},
     }
+    if archive and hasattr(_HttpClient, "submit_video"):
+        import json
+        from jiuwen_memory.control.video_archive_impl import native
+
+        del settings["sdk"]["globals"]["video_archive"]
+        probe = SimpleNamespace(stdout=json.dumps({
+            "format": {"duration": "1"}, "streams": [{"codec_type": "video"}],
+        }))
+        monkeypatch.setattr(native, "resolve_executable", lambda _: "ffprobe")
+        monkeypatch.setattr(native, "subprocess", SimpleNamespace(run=lambda *args, **kwargs: probe))
+
     processed = []
 
     def process(_normalizer, path, run_root):
@@ -375,7 +387,9 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
         assert rail is not None
         provider = rail._provider
         rail.init(SimpleNamespace(ability_manager=SimpleNamespace(add_ability=register)))
-        assert "agent_memory_search" in tools and "agent_memory_video_submit" not in tools
+        assert "agent_memory_search" in tools
+        eager = hasattr(_HttpClient, "media_tool_schema_available")
+        assert ("agent_memory_video_submit" in tools) is eager
         await provider.initialize(scope_id="local", agent_id=rail._agent_id, session_id=rail._session_id)
         if not hasattr(_HttpClient, "submit_video"):
             # The pinned 0.2.2 adapter is text-only, even when the service has video models.
@@ -384,7 +398,8 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
             assert not {"agent_memory_video_submit", "agent_memory_video_status"}.intersection(tools)
             assert "agent_memory_video_submit" not in provider.system_prompt_block()
             return
-        assert {"agent_memory_video_submit", "agent_memory_video_status"} <= tools.keys()
+        assert "agent_memory_video_submit" in tools
+        assert "agent_memory_video_status" not in tools
         assert "agent_memory_video_submit" in provider.system_prompt_block()
         video = sessions / "web_one" / "uploads" / "video.mp4"
         video.parent.mkdir(parents=True)
@@ -394,17 +409,14 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
         )
         uri = {"uri": files["video_memory_attachments"]["videos"][0]["uri"]}
         submitted = await tools["agent_memory_video_submit"].invoke(uri)
-        assert "job_id" in submitted, submitted
-        repeated = await tools["agent_memory_video_submit"].invoke(uri)
-        assert repeated["reused"] and repeated["job_id"] == submitted["job_id"]
-        async with asyncio.timeout(10):
-            while True:
-                status = await tools["agent_memory_video_status"].invoke({"job_id": submitted["job_id"]})
-                if status.get("status") not in {"pending", "running"}:
-                    break
-                await asyncio.sleep(0.02)
-        assert status["status"] == "succeeded", status
-        assert len(status["unit_ids"]) == 2
+        assert submitted["success"] and "job_id" not in submitted, submitted
+        assert submitted["written"] == len(submitted["unit_ids"]) == 2
+        assert processed == [b"video fixture"]
+        if archive:
+            # Native archive protects committed resources instead of returning an ingest job.
+            repeated = await tools["agent_memory_video_submit"].invoke(uri)
+            assert repeated["success"] is False and "job_id" not in repeated, repeated
+            assert processed == [b"video fixture"]
         assert "violet sunset" in (documents / "memory/default/MEMORY.md").read_text(encoding="utf-8")
         outside = tmp_path / "outside.mp4"
         outside.write_bytes(b"denied")

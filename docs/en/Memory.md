@@ -356,3 +356,14 @@ Query ──► FTS5 Search ──────────────┘
 ```
 
 Combined score: `score = vectorWeight * vectorScore + textWeight * textScore` (defaults: vector 0.7, text 0.3).
+
+
+### HTTP and Local multimodal tools
+
+The agent-memory adapter registers video, image and audio memory tools from authenticated server capabilities. Builtin Local uses the connected installation token, principal and fixed project. Only files under the host-authorized workspace/sessions roots may be transferred as bytes. Configure models and persistent media storage explicitly in the Local service.yaml; the service does not inherit Swarm model settings. Unconfigured modalities remain unavailable. Video bindings must match the complete installation/project and scene agent/session scope.
+
+External HTTP keeps the existing mem2_search/mem2_add tools, infer_turns, save_assistant_turns and timeout settings, extending only the three media tools. Remote media delivery reserves an upload, transfers bytes and submits the reference, waiting for actual memory IDs. It does not ask the remote server to read a Swarm-local path. Older servers or installations without the adapter retain the original text-memory behavior.
+
+Explicit Local connections use the installed Local service. With no mode selected, `base_url` selects HTTP.
+
+Optional media startup failures fall back to the original text-memory configuration. Text authentication, models and storage remain unchanged. Media tools are unavailable until the configuration is repaired and the service restarted; text startup errors still propagate.

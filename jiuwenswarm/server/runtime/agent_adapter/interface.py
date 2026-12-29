@@ -2597,7 +2597,7 @@ class JiuWenSwarm:
                 video_upload_prompt_files,
             )
 
-            files = video_upload_prompt_files(files, request.session_id)
+            files = video_upload_prompt_files(files, request.session_id, language=language)
         turn = UserTurn(
             text=query,
             channel=channel,
