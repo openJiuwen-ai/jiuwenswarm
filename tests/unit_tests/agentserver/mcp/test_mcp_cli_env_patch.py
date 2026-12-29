@@ -37,6 +37,7 @@ def _run_wrapped_shell(
     command: str,
     shell: str = "/bin/sh",
     prefix: str = "",
+    input_text: str | None = None,
 ):
     """Run a wrapped command with an isolated HOME and the given prefix."""
     with patch.object(cli_env_patch, "_prefix", return_value=prefix):
@@ -53,6 +54,7 @@ def _run_wrapped_shell(
         capture_output=True,
         text=True,
         check=False,
+        input=input_text,
     )
 
 
@@ -374,6 +376,171 @@ class TestProxy:
         assert path_parts[0] == str(connector_local_bin)
         assert "/profile/bin" in path_parts
         assert "/connector-rc-reset" not in path_parts
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_readonly_rc_attributes_do_not_block_connector_overrides(
+        self, tmp_path, shell,
+    ) -> None:
+        """Exported readonly variables must stay writable in the command shell."""
+        (tmp_path / ".profile").write_text(
+            'export HOME="/rc-home"\n'
+            'export PATH="/rc-bin"\n'
+            "readonly HOME PATH\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "export FROM_BASHRC=bashrc-ok\n"
+            "readonly FROM_BASHRC\n",
+        )
+        connector = tmp_path / "connector"
+        prefix = (
+            f"export HOME={shlex.quote(str(connector))}; "
+            'export PATH="$HOME/.local/bin:$PATH"'
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s" "$HOME" "$PATH" "$FROM_BASHRC"',
+            shell=shell,
+            prefix=prefix,
+        )
+        assert result.returncode == 0
+        assert result.stderr == ""
+        home, path, from_bashrc = result.stdout.split("|")
+        assert home == str(connector)
+        assert path.split(":")[0] == str(connector / ".local" / "bin")
+        assert from_bashrc == "bashrc-ok"
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_profile_path_change_does_not_skip_bashrc(
+        self, tmp_path, shell,
+    ) -> None:
+        """Changing PATH in .profile must not hide bash/sh from later rc loads."""
+        (tmp_path / ".profile").write_text(
+            'export PATH="/nonexistent"\n'
+            "export FROM_PROFILE=profile-ok\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "export FROM_BASHRC=bashrc-ok\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s" "$FROM_PROFILE" "$FROM_BASHRC" "$PATH"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "profile-ok|bashrc-ok|/nonexistent"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_custom_exit_trap_does_not_drop_exports(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text(
+            "trap 'echo profile-trap; echo profile-trap-err >&2' EXIT\n"
+            "export FROM_PROFILE=profile-ok\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "trap 'echo bashrc-trap; echo bashrc-trap-err >&2' 0\n"
+            "export FROM_BASHRC=bashrc-ok\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_PROFILE" "$FROM_BASHRC"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "profile-ok|bashrc-ok"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_custom_exit_trap_and_rc_exit_still_export(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".bashrc").write_text(
+            "trap 'echo user-trap; echo user-trap-err >&2' EXIT\n"
+            "export FROM_RC=with-trap\n"
+            "exit 5\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_RC" "$AFTER_EXIT"; exit 4',
+            shell=shell,
+        )
+        assert result.returncode == 4
+        assert result.stdout == "with-trap|"
+        assert result.stderr == ""
+
+    @pytest.mark.skipif(not os.path.exists("/bin/bash"), reason="requires Bash")
+    def test_bash_invoked_as_sh_loads_profiles_and_connector_overrides(
+        self, tmp_path,
+    ) -> None:
+        """AgentOS invokes /bin/sh, which may be a symlink to Bash (POSIX mode)."""
+        sh_link = tmp_path / "sh"
+        sh_link.symlink_to("/bin/bash")
+        (tmp_path / ".profile").write_text(
+            'export PATH="/nonexistent"\n'
+            "export FROM_PROFILE=profile-ok\n"
+            "readonly PATH\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "trap 'echo trap-noise >&2' 0\n"
+            "export FROM_BASHRC=bashrc-ok\n",
+        )
+        connector = tmp_path / "connector"
+        prefix = (
+            f"export HOME={shlex.quote(str(connector))}; "
+            'export PATH="$HOME/.local/bin:$PATH"'
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s|%s" "$HOME" "$PATH" "$FROM_PROFILE" "$FROM_BASHRC"',
+            shell=str(sh_link),
+            prefix=prefix,
+        )
+        assert result.returncode == 0
+        assert result.stderr == ""
+        home, path, from_profile, from_bashrc = result.stdout.split("|")
+        assert home == str(connector)
+        assert path == f"{connector}/.local/bin:/nonexistent"
+        assert from_profile == "profile-ok"
+        assert from_bashrc == "bashrc-ok"
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_exported_values_keep_multiline_and_shell_metacharacters(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text(
+            'export MULTI="line one\nline two"\n'
+            "export SPECIAL='a b; $(echo x) \" q \\ z'\n",
+        )
+        (tmp_path / ".bashrc").write_text('export COMBINED="$MULTI|end"\n')
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s\\n%s\\n%s" "$MULTI" "$SPECIAL" "$COMBINED"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == (
+            "line one\nline two\n"
+            "a b; $(echo x) \" q \\ z\n"
+            "line one\nline two|end"
+        )
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_rc_read_does_not_consume_command_stdin(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text("read ignored\n")
+        (tmp_path / ".bashrc").write_text("export FROM_BASHRC=bashrc-ok\n")
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|" "$FROM_BASHRC"; cat',
+            shell=shell,
+            input_text="first\nsecond\n",
+        )
+        assert result.returncode == 0
+        assert result.stdout == "bashrc-ok|first\nsecond\n"
+        assert result.stderr == ""
 
     @pytest.mark.parametrize("shell", _SHELLS)
     def test_upstream_and_condition_gates_the_whole_wrapper(
