@@ -17,6 +17,11 @@ def uses_jiuwen_team_memory(config: dict, mode: str) -> bool:
     return team_memory_route(config, mode) != "native"
 
 
+def user_collective_key(user: str, key: str) -> str:
+    """Namespace an enterprise dimension that has no user axis of its own."""
+    return quote(user, safe="") + ":" + key
+
+
 def team_memory_key(org: str, space: str, user: str, expert_group: str = "") -> str:
     group = expert_group.strip()
     payload = json.dumps([org, space, user, group], ensure_ascii=False)

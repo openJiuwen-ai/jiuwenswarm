@@ -26,8 +26,10 @@ Use the same endpoint on all AgentServer Pods in the cluster. The deployment too
 
 AgentServer maps the authenticated organization, bot and user to Scope fields `org`, `space` and `user`. The workspace hash no longer identifies the memory user. Data stored under the old hash is not migrated automatically. Missing identity or an invalid endpoint disables memory for the turn without switching providers.
 
-- Single-agent Work and Code send the actual session ID. Once a write completes, the same user scope can retrieve it in another session.
+- Single-agent Work retrieves memories across sessions for the same user and project. Code retains the actual session ID.
 - Work Cluster uses Team collective memory over the same endpoint. Team and project IDs carry a user prefix. Leaders and experts share records according to membership. Explicit journal writes and searches work with the default backend. Automatic extraction requires structured model output that the default `echo` backend cannot produce.
+- Both document and index storage support collective memory. In Work, Agent mode includes authorized Cluster project outcomes in automatic recall and explicit searches. Project searches exclude team-only records and team journals.
+- Within the same organization, Bot, user and project, the Cluster leader can use preferences saved in Agent mode, such as the title and section order of a weekly report. When you explicitly ask Cluster to remember your own appointment, you can retrieve it in either mode. Team journals retain their membership rules. Existing team entries stay in the team journal.
 
 The shared `profile/` volume must support cross-Pod file locks for one-time plugin installation per tenant. New sessions respect `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved.
 

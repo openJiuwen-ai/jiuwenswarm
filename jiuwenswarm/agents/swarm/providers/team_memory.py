@@ -22,9 +22,11 @@ from jiuwenswarm.agents.harness.common.memory.plugin import (
 )
 from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import MemoryForbiddenRail
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
-from jiuwenswarm.common.memory_config import external_memory_enabled
+from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
+from jiuwenswarm.common.memory_config import external_memory_enabled, team_memory_route
 from jiuwenswarm.common.team_memory_binding import (
     resolve_expert_memory_subject,
+    user_collective_key,
     uses_jiuwen_team_memory,
 )
 from jiuwenswarm.extensions.sdk.plugin_runtime import PluginRuntimeServices
@@ -36,15 +38,26 @@ TEAM_MEMORY = "swarm.team_memory"
 
 def _team_identity(ctx: SwarmBuildContext) -> tuple[str, dict[str, str]]:
     member = ctx.member_name or ""
+    role = getattr(ctx, "role", "")
     subject = resolve_expert_memory_subject(
         ctx.memory_group, ctx.memory_experts, member, ctx.extras.get("team.agent_template_ref") or {},
-        role=getattr(ctx, "role", ""),
+        role=role,
     ) or "main_agent"
-    return subject, {
+    binding = {
         "team": ctx.memory_team,
         "member": member,
         "sidebar": "code" if is_code_profile_mode(ctx.mode) else "work",
     }
+    if team_memory_route(ctx.config or {}, ctx.mode) != "external":
+        return subject, binding
+    binding["host_session_id"] = ctx.session_id
+    if role == "leader" and subject == "main_agent":
+        # Collective dimensions lack a user axis. Ordinary Work already has one.
+        options = external_memory_options(ctx.config or {})
+        project = resolve_coding_memory_project_name(ctx.project_dir)
+        if options and ctx.memory_project == user_collective_key(options["user_id"], project):
+            binding["ordinary_project"] = project
+    return subject, binding
 
 
 def _build_plugin_rail(ctx: SwarmBuildContext, agent: Any, enabled: Callable[[], bool]) -> Any:
@@ -113,6 +126,9 @@ class TeamMemoryPluginMount(DeepAgentRail):
             try:
                 if self._rail is None or self._rail.closed:
                     self._rail = _build_plugin_rail(self._context, ctx.agent, self._enabled)
+                    if connection_id is not None:
+                        # Core registers tools synchronously. Discover indexed vs document tools first.
+                        await self._rail._provider.initialize(**self._rail._identity)
                     self._connection_id = connection_id
                 if ctx.agent not in self._rail.attached_agents:
                     await ctx.agent.register_rail(self._rail)
@@ -138,7 +154,7 @@ class TeamMemoryPluginMount(DeepAgentRail):
 
 
 @harness_element(kind=ElementKind.RAIL, name=TEAM_MEMORY,
-                 description="Jiuwen Team document memory with host-bound identity and coordinates.")
+                 description="Jiuwen Team memory with host-bound identity and coordinates.")
 def build_team_memory(_params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
     config = ctx.config or {}
     # Provider selection enables Team memory independently of legacy memory gates.

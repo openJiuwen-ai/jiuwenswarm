@@ -14,7 +14,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖单人 Work 主 Agent 和两种版本的外部 HTTP 连接。
 
-最近一次修订于 2026-12-16。
+最近一次修订于 2026-12-29。
 
 ## 单人 Work / Code 插件
 
@@ -66,9 +66,13 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 - 在部署环境中设置 `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` 和 `JIUWEN_MEMORY_BASE_URL`。开关默认关闭，独立于 `memory.engine` 和会话默认选择。开启后跳过 Local 初始化、内置 HTTP 启动和预热。连接不可用时不回退其他连接。
 - 个人版单人会话还须设置 `JIUWEN_MEMORY_API_KEY`，按宿主 `memory.builtin.jiuwen` 中的 `identity_org`、`identity_user` 和 `agent_id` 绑定，缺省为 `local`、`developer` 和 `main_agent`。个人版 Team 不使用外置连接。
-- 企业版使用受网络隔离的 Agent Memory 企业版入口。AgentServer 在建立 HTTP 连接时从环境读取共享的 `JIUWEN_MEMORY_API_KEY`，仅用于服务鉴权，密钥不进入插件选项。AgentServer 从已认证请求上下文绑定 `org=group_id`、`space=bot_id`、`user=user_id`。工作区租户键只用于工作区定位。连接和身份不从插件、会话参数或个人密钥读取。无效身份跳过装配。单人会话传入实际 session，回写成功后同一用户可跨会话检索。
+- 企业版使用受网络隔离的 Agent Memory 企业版入口。AgentServer 在建立 HTTP 连接时从环境读取共享的 `JIUWEN_MEMORY_API_KEY`，仅用于服务鉴权，密钥不进入插件选项。AgentServer 从已认证请求上下文绑定 `org=group_id`、`space=bot_id`、`user=user_id`。工作区租户键只用于工作区定位。连接和身份不从插件、会话参数或个人密钥读取。无效身份跳过装配。Work 和 Team 的记忆 session 为空，同一用户可跨会话检索。Code 保留实际 session。
 - 租户池首次创建 Manager 时，在共享租户目录获得文件锁后检查播种标记、安装插件并登记安装记录，最后写入标记。获取锁失败跳过本次播种。保留显式卸载、会话装备快照和 `memory.plugin.default_enabled` 选择。预检只检查本地配置，真实请求仍须通过服务端授权。
 - 企业版 Work Cluster 使用同一 HTTP 服务的 Team Rail。项目和团队维度没有独立的用户字段，故给两种 ID 加上转义后的用户前缀。按组织、空间、用户、成员及维度校验共享权限，成员登记失败跳过记忆，不回退本地记忆。不同业务集群须隔离服务和持久化目录。
+- 企业版服务声明 `collective_document` 或 `collective_index` 时可登记团队成员。注册工具前识别存储能力，索引模式只注册集体搜索和写入工具。宿主会话 ID 用于同会话抽取上下文，单独传递给适配器，不写入长期记忆 Scope。
+- 单人 Work 按宿主项目名匹配补查请求，仅在集体项目查询时加上当前用户前缀。自动召回和主动搜索均遵循成员权限，排除团队日记。普通读写和个人项目摘要继续使用原项目名。
+- 仅企业版 Work Cluster 的主成员（leader 且归属 `main_agent`）能绑定同用户的普通 Work 项目。宿主校验普通项目与当前用户前缀拼成的项目 ID 和群体坐标一致。预取和主动搜索只补查该普通项目的长期记忆与显式个人日程。
+- 用户明确要求记住自己的安排时，`team_memory_write(kind=personal_daily)` 核对宿主标明的本轮用户原文，按个人项目日记保存。后台任务、派单和助手回复不能充当用户原文。每次调用结束即清除个人日程工具持有的原文。即使经多次 `ask_user` 中断和恢复，该轮的请求、补充回答和最终答复也不提交团队抽取。下一轮恢复正常抽取。团队日记仍用 `kind=daily`，分享和成员权限保持不变。
 
 ## 身份和存储
 
