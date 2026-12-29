@@ -20,6 +20,7 @@ DEFAULT_SCRIPT = "/usr/local/bin/agentos-check-ingress-master"
 
 HARNESS = r"""
 set -uo pipefail
+source "$(dirname "$HANDLER_PATH")/common.sh"
 source "${HANDLER_PATH}"
 
 info() { printf 'INFO=%s\n' "$*"; }
@@ -40,6 +41,12 @@ exec_on_host() {
                 return "${TEST_CHECK_STATUS}"
             fi
             test -f "${FAKE_HOST_ROOT}${path}"
+            ;;
+        "test ! -e "*)
+            path="${cmd#test ! -e }"
+            path="${path%% &&*}"
+            path="${path:1:${#path}-2}"
+            [[ ! -e "${FAKE_HOST_ROOT}${path}" && ! -L "${FAKE_HOST_ROOT}${path}" ]]
             ;;
         "test -x '"*"'")
             path="${cmd#test -x }"
@@ -116,6 +123,8 @@ def _run_resolve(
     }
     if preflight is not None:
         env["SWARM_SERVICE_PREFLIGHT"] = preflight
+    if preflight == SLOT_SCRIPT:
+        env["SWARM_UNIT_INSTALL_PATH"] = "/slot-A/systemd"
     if test_check_status is not None:
         env["TEST_CHECK_STATUS"] = str(test_check_status)
 
@@ -147,15 +156,34 @@ def test_slot_preflight_is_used_without_copying(tmp_path: Path) -> None:
     assert not (host_root / DEFAULT_SCRIPT.lstrip("/")).exists()
 
 
-def test_missing_slot_preflight_fails_with_path(tmp_path: Path) -> None:
-    proc, _, copied, _ = _run_resolve(
-        tmp_path, preflight=SLOT_SCRIPT, present=False
-    )
+@pytest.mark.parametrize("path", [DEFAULT_SCRIPT, SLOT_SCRIPT])
+def test_missing_preflight_copies_package_to_selected_path(tmp_path: Path, path: str) -> None:
+    proc, resolved, copied, root = _run_resolve(tmp_path, preflight=path, present=False)
+    assert proc.returncode == 0, proc.stderr
+    assert resolved == path
+    assert copied == [path]
+    installed = root / path.lstrip("/")
+    assert installed.read_bytes() == (tmp_path / "deploy/check-ingress-master.sh").read_bytes()
+    assert os.access(installed, os.X_OK)
+    if path == SLOT_SCRIPT:
+        assert not (root / DEFAULT_SCRIPT.lstrip("/")).exists()
 
-    assert proc.returncode != 0
-    assert "missing" in proc.stderr
-    assert SLOT_SCRIPT in proc.stderr
-    assert copied == []
+
+def test_legacy_explicit_default_without_package(tmp_path: Path) -> None:
+    proc, resolved, copied, _ = _run_resolve(
+        tmp_path, preflight=DEFAULT_SCRIPT, present=False, package_script=False
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert resolved == "" and not copied
+    assert "ExecStartPre will be skipped" in proc.stdout
+
+
+def test_staged_unit_requires_preflight_when_package_missing(tmp_path: Path) -> None:
+    proc, _, copied, _ = _run_resolve(
+        tmp_path, preflight=SLOT_SCRIPT, present=False, package_script=False
+    )
+    assert proc.returncode != 0 and SLOT_SCRIPT in proc.stderr
+    assert not copied
 
 
 def test_non_executable_slot_preflight_fails_with_path(tmp_path: Path) -> None:
