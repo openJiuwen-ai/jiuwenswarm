@@ -5837,7 +5837,13 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] fail to setup checkpoint due to: %s",
                     exc,
                 )
-                if checkpoint_type == "agentarts":
+                if checkpoint_type == "agentarts-memory":
+                    # Fail closed: an agentarts deployment has explicitly chosen
+                    # AgentArts Memory as its session store. Silently falling
+                    # back to the local default checkpointer would persist
+                    # sessions to the wrong backend while the deployment still
+                    # believes AgentArts is in use — a wiring/config error must
+                    # fail loudly (same rationale as checkpoint_db wiring).
                     raise
                 # Fall back to process-default checkpointer so create_instance can proceed.
                 # Use the return value (not a from-imported global): the singleton is

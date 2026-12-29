@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for ``type="agentarts"`` checkpointer wiring (PR11881 配置/工厂入口复用).
+"""Tests for ``type="agentarts-memory"`` checkpointer wiring (PR11881 配置/工厂入口复用).
 
 覆盖：类型白名单与解析优先级、conf 构建（env 覆盖 / 白名单 / 无本地键）、
 日志脱敏、进程内 endpoint 去重、以及指向模拟 AgentArts 远端的真实读写路径
@@ -38,7 +38,8 @@ def _clean_checkpoint_env_and_singleton(monkeypatch: pytest.MonkeyPatch, tmp_pat
         "AGENTARTS_MEMORY_BASE_URL",
         "AGENTARTS_MEMORY_SPACE_ID",
         "HUAWEICLOUD_SDK_MEMORY_API_KEY",
-        "DSH_AGENTARTS_MEMORY_EXTRACT_ENABLED",
+        "AGENTARTS_MEMORY_API_KEY",
+        "AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED",
         "JIUWENSWARM_EDITION",
     ):
         monkeypatch.delenv(env_name, raising=False)
@@ -133,12 +134,19 @@ class MockAgentArtsServer:
             )
         last_seq = len(stored.rows)
         if body.get("prev_seq") != last_seq:
-            return self._error(409, "AgentArts.01020006", f"prev_seq={body['prev_seq']} does not match current seq={last_seq}")
+            return self._error(
+                409, "AgentArts.01020006",
+                f"prev_seq={body['prev_seq']} does not match current seq={last_seq}",
+            )
         first = last_seq
         for message in body["messages"]:
             stored.rows.append(json.loads(json.dumps(message)))
         if key:
-            stored.receipts[key] = {"digest": hashlib.sha256(raw).hexdigest(), "first": first, "count": len(body["messages"])}
+            stored.receipts[key] = {
+                "digest": hashlib.sha256(raw).hexdigest(),
+                "first": first,
+                "count": len(body["messages"]),
+            }
         return web.json_response(
             {"messages": [self._row(stored, r) for r in stored.rows[first:]], "count": len(body["messages"])},
             status=201,
@@ -179,16 +187,20 @@ async def mock_server():
 
 
 def test_agentarts_is_supported_and_default_unchanged():
-    assert "agentarts" in checkpoint_db.SUPPORTED_CHECKPOINT_TYPES
+    assert "agentarts-memory" in checkpoint_db.SUPPORTED_CHECKPOINT_TYPES
     # 默认行为不变
     assert checkpoint_db.get_configured_checkpoint_type(config={}) == "persistence"
     assert checkpoint_db.get_configured_checkpoint_type(config={"checkpointer": {"type": "jsonl"}}) == "jsonl"
-    assert checkpoint_db.get_configured_checkpoint_type(config={"checkpointer": {"type": "agentarts"}}) == "agentarts"
+    assert checkpoint_db.get_configured_checkpoint_type(
+        config={"checkpointer": {"type": "agentarts-memory"}}
+    ) == "agentarts-memory"
 
 
 def test_env_checkpoint_type_selects_agentarts(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CHECKPOINT_TYPE", "AGENTARTS")
-    assert checkpoint_db.get_configured_checkpoint_type(config={"checkpointer": {"type": "persistence"}}) == "agentarts"
+    monkeypatch.setenv("CHECKPOINT_TYPE", "AGENTARTS-MEMORY")
+    assert checkpoint_db.get_configured_checkpoint_type(
+        config={"checkpointer": {"type": "persistence"}}
+    ) == "agentarts-memory"
 
 
 def test_build_conf_agentarts_env_overrides_and_no_local_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -196,7 +208,7 @@ def test_build_conf_agentarts_env_overrides_and_no_local_keys(monkeypatch: pytes
     monkeypatch.setenv("AGENTARTS_MEMORY_SPACE_ID", "space-42")
     monkeypatch.setenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "secret-token")
     conf = checkpoint_db.build_checkpointer_conf(
-        "agentarts", tmp_path / "checkpoint", tenant_scope=("svc-1", "agent-1")
+        "agentarts-memory", tmp_path / "checkpoint", tenant_scope=("svc-1", "agent-1")
     )
     assert conf == {
         "base_url": "https://agentarts.example.com",
@@ -210,23 +222,52 @@ def test_build_conf_agentarts_env_overrides_and_no_local_keys(monkeypatch: pytes
 def test_build_conf_agentarts_extract_env_switch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     # DSH_AGENTARTS_MEMORY_EXTRACT_ENABLED：true/1 → True，false/0 → False，
     # 未设置 → 不注入键（沿用 yaml conf 或默认），非法值快速失败。
-    monkeypatch.setenv("DSH_AGENTARTS_MEMORY_EXTRACT_ENABLED", "true")
-    conf = checkpoint_db.build_checkpointer_conf("agentarts", tmp_path)
+    monkeypatch.setenv("AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED", "true")
+    conf = checkpoint_db.build_checkpointer_conf("agentarts-memory", tmp_path)
     assert conf["extract_enabled"] is True
-    monkeypatch.setenv("DSH_AGENTARTS_MEMORY_EXTRACT_ENABLED", "0")
+    monkeypatch.setenv("AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED", "0")
     conf = checkpoint_db.build_checkpointer_conf(
-        "agentarts", tmp_path, config={"checkpointer": {"conf": {"extract_enabled": True}}}
+        "agentarts-memory", tmp_path, config={"checkpointer": {"conf": {"extract_enabled": True}}}
     )
     assert conf["extract_enabled"] is False  # env 优先于 yaml
-    monkeypatch.setenv("DSH_AGENTARTS_MEMORY_EXTRACT_ENABLED", "yes")
+    monkeypatch.setenv("AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED", "yes")
     with pytest.raises(ValueError, match="EXTRACT_ENABLED"):
-        checkpoint_db.build_checkpointer_conf("agentarts", tmp_path)
+        checkpoint_db.build_checkpointer_conf("agentarts-memory", tmp_path)
+
+
+def test_build_conf_api_key_legacy_fallback_matrix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """agentarts-memory 凭据回退矩阵：SDK 名非空优先 / 仅旧名 / 空值 / 无 env 显式配置。"""
+    for var in ("HUAWEICLOUD_SDK_MEMORY_API_KEY", "AGENTARTS_MEMORY_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    # 1) 仅旧名：回退生效
+    monkeypatch.setenv("AGENTARTS_MEMORY_API_KEY", "legacy-key")
+    conf = checkpoint_db.build_checkpointer_conf("agentarts-memory", tmp_path)
+    assert conf["api_key"] == "legacy-key"
+
+    # 2) 新旧同时：SDK 名非空优先
+    monkeypatch.setenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "sdk-key")
+    conf = checkpoint_db.build_checkpointer_conf("agentarts-memory", tmp_path)
+    assert conf["api_key"] == "sdk-key"
+
+    # 3) SDK 名为空串 + 旧名非空：仍回退旧名
+    monkeypatch.setenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "  ")
+    conf = checkpoint_db.build_checkpointer_conf("agentarts-memory", tmp_path)
+    assert conf["api_key"] == "legacy-key"
+
+    # 4) 两者皆无 env + yaml 显式配置：conf 原样保留（env 覆盖规则不倒置）
+    monkeypatch.delenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", raising=False)
+    monkeypatch.delenv("AGENTARTS_MEMORY_API_KEY", raising=False)
+    conf = checkpoint_db.build_checkpointer_conf(
+        "agentarts-memory", tmp_path, config={"checkpointer": {"conf": {"api_key": "yaml-key"}}}
+    )
+    assert conf["api_key"] == "yaml-key"
 
 
 def test_build_conf_agentarts_yaml_passthrough_and_env_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", raising=False)
     conf = checkpoint_db.build_checkpointer_conf(
-        "agentarts",
+        "agentarts-memory",
         tmp_path,
         config={"checkpointer": {"conf": {
             "base_url": "https://from-yaml.example.com",
@@ -240,20 +281,67 @@ def test_build_conf_agentarts_yaml_passthrough_and_env_wins(monkeypatch: pytest.
     assert conf["timeout_seconds"] == 5.0
     monkeypatch.setenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "env-wins")
     conf2 = checkpoint_db.build_checkpointer_conf(
-        "agentarts", tmp_path, config={"checkpointer": {"conf": {"api_key": "yaml-token"}}}
+        "agentarts-memory", tmp_path, config={"checkpointer": {"conf": {"api_key": "yaml-token"}}}
     )
     assert conf2["api_key"] == "env-wins"
 
 
 def test_log_target_never_leaks_token():
     target = checkpoint_db.format_checkpointer_log_target(
-        "agentarts", {"base_url": "https://x", "space_id": "sp", "api_key": "secret"}
+        "agentarts-memory", {"base_url": "https://x", "space_id": "sp", "api_key": "secret"}
     )
     assert "secret" not in target
     assert "space=sp" in target and "base_url=https://x" in target
 
 
 # --------------------------------------------------------------------- factory / reuse
+
+
+@pytest.mark.asyncio
+async def test_create_or_reuse_single_flight_concurrent(mock_server, monkeypatch):
+    """同键并发 create 走 single-flight：只有一个真实 create，全部拿到同一实例。"""
+    import asyncio
+
+    conf = {
+        "base_url": mock_server.base_url,
+        "space_id": "space-1",
+        "api_key": "t0",
+        "allow_insecure_http": True,
+        "timeout_seconds": 5.0,
+    }
+    create_calls = []
+    real_create = checkpoint_db._create_agentarts_checkpointer
+
+    async def _slow_create(conf_, key_):
+        create_calls.append(conf_)
+        await asyncio.sleep(0.05)  # 拉长 create 窗口，放大并发竞态
+        return await real_create(conf_, key_)
+
+    monkeypatch.setattr(checkpoint_db, "_create_agentarts_checkpointer", _slow_create)
+    results = await asyncio.gather(
+        *[checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", dict(conf)) for _ in range(5)]
+    )
+    assert len(create_calls) == 1, "concurrent same-key create must be single-flight"
+    assert all(r is results[0] for r in results)
+    await results[0].close()
+
+
+@pytest.mark.asyncio
+async def test_closed_cached_instance_is_rebuilt(mock_server):
+    """缓存实例 close 后（HTTP 会话已关），同键再取必须重建新实例。"""
+    conf = {
+        "base_url": mock_server.base_url,
+        "space_id": "space-1",
+        "api_key": "t0",
+        "allow_insecure_http": True,
+        "timeout_seconds": 5.0,
+    }
+    first = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", conf)
+    assert await first.client.get_session("missing-session") is None
+    await first.close()
+    second = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", dict(conf))
+    assert second is not first
+    await second.close()
 
 
 @pytest.mark.asyncio
@@ -265,14 +353,14 @@ async def test_create_or_reuse_dedupes_per_endpoint(mock_server, monkeypatch: py
         "allow_insecure_http": True,
         "timeout_seconds": 5.0,
     }
-    first = await checkpoint_db.create_or_reuse_checkpointer("agentarts", conf)
-    second = await checkpoint_db.create_or_reuse_checkpointer("agentarts", dict(conf))
+    first = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", conf)
+    second = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", dict(conf))
     assert first is second
     third = await checkpoint_db.create_or_reuse_checkpointer(
-        "agentarts", {**conf, "space_id": "space-2"}
+        "agentarts-memory", {**conf, "space_id": "space-2"}
     )
     assert third is not first
-    rotated = await checkpoint_db.create_or_reuse_checkpointer("agentarts", {**conf, "api_key": "t1"})
+    rotated = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", {**conf, "api_key": "t1"})
     assert rotated is not first
     await rotated.close()
     await first.close()
@@ -345,7 +433,7 @@ async def test_full_wiring_lifecycle_survives_rebuild(mock_server):
         "allow_insecure_http": True,
         "timeout_seconds": 5.0,
     }
-    cp = await checkpoint_db.create_or_reuse_checkpointer("agentarts", conf)
+    cp = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", conf)
     writer = _agent_session()
     await cp.pre_agent_execute(writer, None)
     assert cp.begin_agent_steps(writer) is None
@@ -359,10 +447,55 @@ async def test_full_wiring_lifecycle_survives_rebuild(mock_server):
     # “新进程”：清掉进程内缓存，重新经入口创建
     checkpoint_db.reset_shared_checkpoint_for_tests()
     rebuilt_conf = dict(conf)
-    rebuilt = await checkpoint_db.create_or_reuse_checkpointer("agentarts", rebuilt_conf)
+    rebuilt = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", rebuilt_conf)
     reader = _agent_session()
     await rebuilt.pre_agent_execute(reader, None)
     assert [m.content for m in _contents(reader)] == ["问题", "回答一", "回答二"]
     assert rebuilt.peek_agent_step_resume(reader) is None
     assert await rebuilt.session_exists("s1") is True
     await rebuilt.close()
+
+
+class TestAuthoritativeBackendPropagation:
+    """Spec 2：agentarts-memory 远端唯一持久层初始化异常必须向上传播，禁止静默回退。"""
+
+    # 显式 asyncio mark：本仓 pytest.ini 为 --asyncio-mode=auto，但检视环境
+    # 剥离 addopts 后是 strict 模式——不显式标记会导致收集即失败。
+    pytestmark = pytest.mark.asyncio
+
+    async def test_agentarts_memory_failure_propagates_not_falls_back(self, monkeypatch, tmp_path):
+        from unittest.mock import AsyncMock
+
+        from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+        monkeypatch.setenv("CHECKPOINT_TYPE", "AGENTARTS-MEMORY")
+        monkeypatch.setenv("AGENTARTS_MEMORY_DATA_ENDPOINT", "https://x")
+        monkeypatch.setenv("AGENTARTS_MEMORY_SPACE_ID", "s")
+        monkeypatch.setenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "k")
+
+        # 非 ValueError 的初始化故障（例如网络 / 内部错误）也必须传播
+        create_mock = AsyncMock(side_effect=RuntimeError("agentarts control plane unreachable"))
+        # interface_deep 以 from-import 绑定这两个名字：patch 目标是它的命名空间
+        monkeypatch.setattr(interface_deep, "create_or_reuse_checkpointer", create_mock)
+        # shared 回退必须被旁路：断言它从未被 await（避免二次 create 同样抛错误判）
+        shared_mock = AsyncMock(return_value=object())
+        monkeypatch.setattr(interface_deep, "ensure_persistent_checkpointer", shared_mock)
+
+        import asyncio
+
+        adapter = object.__new__(interface_deep.JiuWenSwarmDeepAdapter)
+        adapter._checkpointer = None
+        adapter._checkpoint_init_lock = asyncio.Lock()
+        with pytest.raises(RuntimeError, match="control plane unreachable"):
+            await interface_deep.JiuWenSwarmDeepAdapter.set_checkpoint(adapter)
+        assert adapter._checkpointer is None  # 未静默绑定 shared checkpointer
+        shared_mock.assert_not_awaited()
+
+    async def test_agentarts_memory_uses_shared_constant(self):
+        from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
+            CHECKPOINT_TYPE_AGENTARTS_MEMORY,
+            SUPPORTED_CHECKPOINT_TYPES,
+        )
+
+        assert CHECKPOINT_TYPE_AGENTARTS_MEMORY == "agentarts-memory"
+        assert CHECKPOINT_TYPE_AGENTARTS_MEMORY in SUPPORTED_CHECKPOINT_TYPES
