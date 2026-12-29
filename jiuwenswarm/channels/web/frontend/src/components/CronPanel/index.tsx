@@ -1108,7 +1108,9 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       const code = getArchiveErrorCode(deleteError);
       const message = code === 'SESSION_BUSY'
         ? t('cron.errors.deleteSessionBusy')
-        : (deleteError instanceof Error ? deleteError.message : t('cron.errors.deleteFailed'));
+        : code === 'SESSION_ACCESS_DENIED' || !(deleteError instanceof Error)
+          ? t('cron.errors.deleteFailed')
+          : deleteError.message;
       showCronError(message);
     } finally {
       setConfirmBusy(false);
