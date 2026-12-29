@@ -134,6 +134,30 @@ async def test_finalize_a2ui_assistant_content_leaves_valid_response_unchanged(m
 
 
 @pytest.mark.asyncio
+async def test_repair_service_error_hides_invalid_json_without_replaying_the_turn():
+    from jiuwenswarm.server.runtime.a2ui.runtime.response_finalization import finalize_a2ui_assistant_content
+
+    async def failed_repair(_prompt: str):
+        raise RuntimeError("model unavailable")
+
+    async def unexpected_retry(_query: str):
+        pytest.fail("a model error must not repeat the original agent request")
+
+    result = await finalize_a2ui_assistant_content(
+        "Form details.\n<a2ui-json>[{</a2ui-json>",
+        user_query="render",
+        request_id="failed-repair",
+        repair_call=failed_repair,
+        retry_without_a2ui_call=unexpected_retry,
+        a2ui_enabled=True,
+    )
+
+    assert result.startswith("Form details.")
+    assert "界面内容生成失败" in result
+    assert "<a2ui-json>" not in result
+
+
+@pytest.mark.asyncio
 async def test_finalize_a2ui_assistant_content_times_out_to_text_fallback(monkeypatch):
     from jiuwenswarm.server.runtime.a2ui.runtime import response_finalization
     from jiuwenswarm.server.runtime.a2ui.runtime.response_finalization import finalize_a2ui_assistant_content
@@ -157,6 +181,7 @@ async def test_finalize_a2ui_assistant_content_times_out_to_text_fallback(monkey
     )
 
     assert "Email summary" in result
+    assert "界面生成超时" in result
 
 
 @pytest.mark.asyncio

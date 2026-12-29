@@ -116,6 +116,62 @@ async def test_stream_chat_passes_history_boundary_to_mcp_reconcile(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a2ui_repair_uses_the_model_bound_during_session_execution(monkeypatch, stream):
+    """The streaming pipeline is constructed before the session model is bound."""
+    monkeypatch.setenv("JIUWENSWARM_A2UI_ENABLED", "true")
+    facade, _ = _chat_facade(monkeypatch)
+    history = []
+    monkeypatch.setattr(interface_module, "append_history_record", lambda **record: history.append(record))
+    request = _request(stream=stream)
+    valid = (
+        '<a2ui-json>[{"beginRendering":{"surfaceId":"form","root":"name"}},'
+        '{"surfaceUpdate":{"surfaceId":"form","components":['
+        '{"id":"name","component":{"Text":{"text":{"literalString":"Name"}}}}]}}]</a2ui-json>'
+    )
+    broken = valid.replace('}}}}]', '}}}]', 1)
+    invoke = AsyncMock(return_value=SimpleNamespace(content=valid))
+    child = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    child._active_request_model = SimpleNamespace(invoke=invoke)
+    sessions = {"session-2": SimpleNamespace(repair_model_response=AsyncMock())}
+
+    class RoutingAdapter(_ChatAdapter):
+        _is_session_scoped_adapter = False
+        _get_cached_session_adapter = staticmethod(sessions.get)
+        repair_model_response = AsyncMock(return_value=None)
+
+        async def process_message_impl(self, request, inputs):
+            sessions[request.session_id] = child
+            response = await super().process_message_impl(request, inputs)
+            response.payload["content"] = broken
+            return response
+
+        async def process_message_stream_impl(self, request, inputs):
+            sessions[request.session_id] = child
+            yield AgentResponseChunk(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                payload={"event_type": "chat.delta", "content": broken},
+                is_complete=False,
+            )
+
+    facade._adapter = RoutingAdapter()
+    if stream:
+        replies = [
+            chunk.payload["content"]
+            async for chunk in facade.process_message_stream(request)
+            if chunk.payload and chunk.payload.get("event_type") == "chat.final"
+        ]
+    else:
+        replies = [(await facade.process_message(request)).payload["content"]]
+    invoke.assert_awaited_once()
+    facade._adapter.repair_model_response.assert_not_awaited()
+    sessions["session-2"].repair_model_response.assert_not_awaited()
+    assert replies == [valid]
+    assert [record["content"] for record in history if record.get("event_type") == "chat.final"] == replies
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("enhanced", [True, False])
 async def test_chat_selection_reaches_the_instance_boundary_before_processing(monkeypatch, enhanced):
     facade, reconcile = _chat_facade(monkeypatch)

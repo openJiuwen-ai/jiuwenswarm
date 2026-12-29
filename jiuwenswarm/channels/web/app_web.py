@@ -684,6 +684,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     _WS_ALLOWED_ORIGIN_HOSTS_ENV = "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS"
     _WS_LOG_MAX_CHARS = 2000
     _HTTP_PROXY_TIMEOUT = 30
+    # The gateway may send its first SSE heartbeat after 30 s of silence.
+    # A2UI repair can take 45 s. Keep the ordinary connect/header timeout.
+    _CHAT_SSE_READ_TIMEOUT = 60
     _SHARE_IMAGE_UPLOAD_IDLE_TIMEOUT = 60 * 60
     # Idle timeout while draining a request body we are about to reject. A
     # client that announces a large Content-Length and then stalls must not
@@ -1026,12 +1029,19 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     remaining -= len(chunk)
             else:
                 conn.request(self.command, path or self.path, body=body, headers=forward_headers)
+            # getresponse() can detach the socket while the response still reads from it.
+            is_chat_post = (
+                self.command == "POST" and self.path.partition("?")[0] == "/gateway-api/v1/chat/completions"
+            )
+            chat_socket = conn.sock if is_chat_post else None
             resp = conn.getresponse()
             streaming = (
                 stream_sse
                 and self.command != "HEAD"
                 and resp.getheader("Content-Type", "").startswith("text/event-stream")
             )
+            if streaming and chat_socket is not None:
+                chat_socket.settimeout(self._CHAT_SSE_READ_TIMEOUT)
             # ``stream_response`` forces chunked forwarding for callers whose
             # upstream body may be large (e.g. file downloads) — ``resp.read()``
             # buffers the whole response in memory with no size cap.
