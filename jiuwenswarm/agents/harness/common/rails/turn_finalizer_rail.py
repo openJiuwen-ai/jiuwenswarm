@@ -476,7 +476,10 @@ def _closing_check_user_prompt(ctx: AgentCallbackContext, unfinished_rows: list[
 async def call_closing_check_model(
     ctx: AgentCallbackContext, system_prompt: str, user_prompt: str
 ) -> str | None:
-    """发起一次独立模型调用（不进入对话历史）；超时 / 不可用 / 无内容返回 None。"""
+    """发起一次独立模型调用（不进入对话历史）；超时 / 不可用 / 无内容返回 None。
+
+    与交付判定共用同一个流式调用入口，超时策略与对话循环一致（见 [[B_41]]）。
+    """
     return await call_delivery_check_model(ctx, system_prompt, user_prompt)
 
 

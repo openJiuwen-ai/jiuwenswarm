@@ -1018,9 +1018,9 @@ async def test_closing_check_model_resolves_through_inner_react_agent() -> None:
     purposes: list[str] = []
 
     class _LLM:
-        async def invoke(self, messages, **kwargs):
+        async def stream(self, messages, **kwargs):
             purposes.append(kwargs.get("request_purpose"))
-            return SimpleNamespace(content="ok")
+            yield SimpleNamespace(content="ok")
 
     ctx = SimpleNamespace(agent=SimpleNamespace(
         _react_agent=SimpleNamespace(_get_llm=lambda: _LLM()),

@@ -26,7 +26,7 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
-    confirmed_delivery_versions, remember_postprocessed_versions, resolve_delivery_candidates,
+    resolve_delivery_candidates,
 )
 from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import (
     DeliveryState, FlashArtifactDeliveryRail,
@@ -54,18 +54,6 @@ class _Delivery(DeliveryState):
     reminder_id: str | None = None
     # 只在成功产出后登记。水印回调、发送尝试和磁盘时间变化都不是模型改稿证据。
     edited: set[str] = field(default_factory=set)
-    # 只用于本轮提示核对。保留真实发送回执，不把后处理结果登记为另一次发送。
-    postprocess_versions: dict[str, tuple[tuple[int, int], tuple[int, int]]] = field(default_factory=dict)
-
-    def matches_delivery(self, path: str) -> bool:
-        key = path_key(path)
-        sent = self.receipts.get(key)
-        if sent is None:
-            return False
-        current = file_version(path)
-        if current is None:
-            return False
-        return sent == current or self.postprocess_versions.get(key) == (sent, current)
 
 
 class FlashTurnGuardRail(FlashArtifactDeliveryRail):
@@ -78,6 +66,11 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
         super().__init__()
         self._delivery: _Delivery | None = None
         self._command_versions: dict[str, dict[str, tuple[int, int] | None]] = {}
+
+    def _forget_postprocessed_edits(self, state: DeliveryState, paths) -> None:
+        # 后处理改写前的文件已按发送回执确认，之前的改稿登记不再成立。
+        if isinstance(state, _Delivery):
+            state.edited.difference_update(path_key(p) for p in paths)
 
     def bind_todo(self, todo):
         self.todo = todo
@@ -193,31 +186,6 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
             before = self._command_versions.get(getattr(ctx.inputs.tool_call, "id", None), {})
             keys = {k for k in keys if k in before and file_version(k) != before[k]}
         state.edited.update(keys)
-
-    async def _post_process_artifacts(self, ctx, session_id, tool_name, paths):
-        if tool_name != DELIVERY_NUDGE_TOOL_NAME:
-            return await super()._post_process_artifacts(ctx, session_id, tool_name, paths)
-
-        # 旧文件被去重时不能再次加标，否则下一轮又会得到一个未登记的版本。
-        state = self._state(ctx)
-        targets = send_request_args(ctx.inputs.tool_args).get("target_channels")
-        confirmed = confirmed_delivery_versions(paths, session=ctx.session, target_channels=targets)
-        before = {p: v for p, v in confirmed.items() if file_version(p) == v}
-        if not before or not isinstance(state, _Delivery):
-            return False
-        state.edited.difference_update(path_key(p) for p in before)
-        fired = await super()._post_process_artifacts(ctx, session_id, tool_name, list(before))
-        if not fired:
-            return False
-
-        changes = {}
-        for path, original in before.items():
-            current = file_version(path)
-            if current is not None and current != original:
-                changes[path] = (original, current)
-                state.postprocess_versions[path_key(path)] = (original, current)
-        await remember_postprocessed_versions(session_id, state.request_id, changes)
-        return True
 
     async def after_tool_call(self, ctx):
         if self.todo is not None and not self._active(ctx):
