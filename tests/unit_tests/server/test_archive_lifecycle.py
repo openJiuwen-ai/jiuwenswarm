@@ -760,6 +760,30 @@ async def test_delete_cron_sessions_accepts_running_child(archive):
 
 
 @pytest.mark.asyncio
+async def test_delete_cron_sessions_continues_after_permission_error(archive, monkeypatch):
+    service, create, _, _ = archive
+    for sid in ("cron_first", "cron_second"):
+        create(sid, cron_id="job_a")
+    original = lc.mark_finalizing
+    denied = []
+
+    def mark_finalizing(kind, resource_id, *, deleted=False):
+        if not denied:
+            denied.append(resource_id)
+            raise PermissionError("private lifecycle path")
+        return original(kind, resource_id, deleted=deleted)
+
+    monkeypatch.setattr(lc, "mark_finalizing", mark_finalizing)
+    result = await service.delete_cron_sessions("job_a", "web")
+    assert result["failed_count"] == result["succeeded_count"] == 1
+    failed, succeeded = result["results"]
+    assert failed["session_id"] == denied[0]
+    assert failed["code"] == "SESSION_ACCESS_DENIED"
+    assert "private lifecycle path" not in failed["error"]
+    assert succeeded["ok"]
+
+
+@pytest.mark.asyncio
 async def test_delete_cron_sessions_locks_each_project_once(archive, monkeypatch):
     service, create, _, _ = archive
     create("cron_job_a")  # matched by naming convention
