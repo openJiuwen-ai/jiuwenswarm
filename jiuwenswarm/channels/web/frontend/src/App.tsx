@@ -53,6 +53,7 @@ import { reenterJiuwenMate } from './features/jiuwenmate/publicNav';
 import type { JiuwenMateExistingPage } from './features/jiuwenmate/types';
 import { SkillPanel } from './components/SkillPanel';
 import { AgentManagementPanel } from './components/AgentManagementPanel';
+import { resolveChatCreateSkill } from './features/agentManagement/port';
 import { WorkspacePanel } from './components/WorkspacePanel/index';
 import { ApprovalsPanel } from './components/ApprovalsPanel/index';
 import { useWorkspaceQuotaEnabled } from './features/workspace/useWorkspaceQuotaEnabled';
@@ -159,6 +160,7 @@ import {
   WebUISlotProvider,
   WebUIPageHost,
   useWebUIPanels,
+  type WebUIModeSelection,
   type WebUIPageTarget,
   type WebUIStyleOverrides,
 } from './features/webui';
@@ -280,7 +282,8 @@ import { actionKey } from './features/a2ui/actionDefaults';
 import { submitForTurn, syncSubmissionTurns } from './features/a2ui/submission';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
+import { pruneEnabledExtensions, restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
+import { useConnectorStore } from './stores/connectorStore';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -762,6 +765,7 @@ function AppContent({
   const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
   const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
+  const [webUIModeSelection, setWebUIModeSelection] = useState<WebUIModeSelection | null>(null);
   const closeWebUIPage = useCallback(() => {
     setWebUIPage(null);
     setActiveNav((nav) => (nav === 'webui' ? 'chat' : nav));
@@ -2529,7 +2533,11 @@ function AppContent({
           turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
           extensionsHydrated: localExtensionsHydrated,
         })) {
-          restoreSessionEquipment(targetSessionId, session.session_equipment);
+          restoreSessionEquipment(
+            targetSessionId,
+            session.session_equipment,
+            isEnterprise() ? { retainMcps: true } : undefined,
+          );
         }
       }
       if (sessionIdRef.current === targetSessionId) {
@@ -4289,6 +4297,14 @@ function AppContent({
     setActiveNav('chat');
     requestComposerFocus();
   }, [disposeInFlightHistoryHandles, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject]);
+
+  useEffect(() => {
+    if (!isEnterprise() || sessionId !== NEW_CONVERSATION_ID) return;
+    const silent = useConnectorStore.getState().myConnectors.length > 0;
+    void useConnectorStore.getState().loadList('local', { silent }).then(() => {
+      pruneEnabledExtensions(NEW_CONVERSATION_ID);
+    });
+  }, [sessionId]);
 
   // 监听从 SkillPanel 发来的"新建会话并插入技能"事件
   useEffect(() => {
@@ -6274,10 +6290,16 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   return (
     <WebUISlotProvider
       sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
+      workMode={workspaceWorkMode}
       activePage={activeNav === 'webui' ? webUIPage : null}
+      selectedMode={webUIModeSelection}
+      onSelectMode={setWebUIModeSelection}
       onOpenPage={(target) => {
-        if (handleNavigate('webui')) setWebUIPage(target);
+        if (!handleNavigate('webui')) return false;
+        setWebUIPage(target);
+        return true;
       }}
+      onOpenNativeChat={() => activeNav === 'chat' || handleNavigate('chat')}
       onClosePage={closeWebUIPage}
     >
     {webUIPanels.localViews}
@@ -6367,6 +6389,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 activeSessionId={route.kind === 'group-chat'
                   ? route.groupId ?? null
                   : activeNav === 'cron' || sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                hideActiveSessionSelection={activeNav === 'webui'
+                  && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main')}
                 revealSessionId={activeNav === 'chat' ? appEditSessionToReveal : null}
                 onSessionRevealed={handleAppEditSessionRevealed}
                 onNew={(options) => requestSessionNavigation('new', options)}
@@ -6679,11 +6703,12 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               onUseGroupPrompt={handleUseGroupPrompt}
               onCreateViaChat={() => requestSessionNavigation('new', {
                 initialInputValue: t('agentManagement.actions.createViaChatPrompt'),
-                initialSelectedSkills: ['workswarm-builtin'],
+                initialSelectedSkills: [resolveChatCreateSkill('agent', isEnterprise())],
+                forceMode: 'agent',
               })}
               onCreateGroupViaChat={() => requestSessionNavigation('new', {
                 initialInputValue: t('agentManagement.group.actions.createViaChatPrompt'),
-                initialSelectedSkills: ['workswarm-builtin'],
+                initialSelectedSkills: [resolveChatCreateSkill('group', isEnterprise())],
                 forceMode: 'agent',
               })}
               navigationRequest={agentManagementNavigationRequest}
@@ -6798,7 +6823,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           >
             {activeNav === 'webui' && (
               <ConversationSidebar
-                activeSessionId={null}
+                activeSessionId={route.kind === 'group-chat'
+                  ? route.groupId ?? null
+                  : sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                hideActiveSessionSelection
                 onNew={(options) => requestSessionNavigation('new', options)}
                 onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}

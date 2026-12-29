@@ -30,6 +30,8 @@ migration_sha256: 4e9af75c56b15736c00b7f62bc10de298aad9d60dc8215234156f7d301d23e
 
 # 永久删除聊天时清理撤销快照
 
+归档保留、永久删除与失败重试的边界见 [agent-core 工具撤销设计](https://gitcode.com/openJiuwen/agent-core/blob/d9b35d900264495db0c601b8b82a5255ada13c99/.agents/agent-docs/designs/active/D-20261129-1937-tool-undo/design.md#L503)。
+
 WorkSwarm 把稳定的聊天 ID 交给 Core 作为撤销存储的所有者。这样即使 Worker 刚重启，用户也能直接删除已归档的聊天及其备份。
 
 永久删除使用已有生命周期日志。受理后停止接受新的撤销，销毁运行时前等待已确认的撤销结束。会话目录删除后记录 `runtime_deleted`，进入 `cleanup_revert` 清理工作区与外部文件的备份、撤销单和记录，然后清理邮件箱。成功后才发布完成状态。失败沿用会话删除的退避、重试和达到上限后的失败状态。归档和取消归档都保留快照。有撤销记录的普通会话通过离线网关删除时也使用这一日志。

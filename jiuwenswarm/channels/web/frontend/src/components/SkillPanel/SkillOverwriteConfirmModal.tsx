@@ -18,11 +18,11 @@ export function SkillOverwriteConfirmModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-backdrop"
       data-testid="skill-panel-overwrite-confirm-modal"
     >
       <div
-        className="relative w-[420px] rounded-2xl border border-border bg-card p-5 shadow-lg"
+        className="relative w-[420px] rounded-2xl border border-border bg-popover p-5 shadow-lg"
         data-testid="skill-panel-overwrite-confirm-modal-card"
       >
         <div className="mb-3 flex items-center justify-between">

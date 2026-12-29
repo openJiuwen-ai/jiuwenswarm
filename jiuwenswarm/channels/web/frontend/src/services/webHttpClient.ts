@@ -278,6 +278,7 @@ const ROUTES: Record<string, RouteRow> = {
   'agent_groups.file.list': { verb: 'GET', path: '/agent-groups/{id}/files', kind: 'unary' },
   'agent_groups.file.read': { verb: 'GET', path: '/agent-groups/{id}/files/content', kind: 'unary' },
   'agent_groups.create': { verb: 'POST', path: '/agent-groups', kind: 'unary' },
+  'agent_groups.update': { verb: 'PATCH', path: '/agent-groups/{id}', kind: 'unary' },
   'agent_groups.install': { verb: 'POST', path: '/agent-groups/{id}/actions/install', kind: 'unary' },
   'agent_groups.uninstall': { verb: 'POST', path: '/agent-groups/{id}/actions/uninstall', kind: 'unary' },
   'skills.installed': { verb: 'GET', path: '/skills/installed', kind: 'unary' },

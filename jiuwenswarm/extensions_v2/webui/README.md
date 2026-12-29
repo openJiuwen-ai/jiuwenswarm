@@ -592,7 +592,7 @@ registrar.registerEventHandler('ui.ready', ({ input }, ops) => {
 
 ### 在新会话中填写草稿
 
-在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
+在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，模型选择器左侧使用 `conversation.input.model.before`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
 
 ```json
 {
@@ -620,7 +620,7 @@ registrar.registerEventHandler('ui.click', (_, ops) =>
 ```
 
 草稿视图的 `ops.page.scope` 为 `draft`，没有会话 ID，也不能订阅会话事件。工作模式切换后，视图可在新的 `ui.ready` 中读取 `ops.page.workMode`。
-仅 `conversation.input.below` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
+仅 `conversation.input.below` 和 `conversation.input.model.before` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
 
 ### 订阅当前会话的 WebSocket 事件
 

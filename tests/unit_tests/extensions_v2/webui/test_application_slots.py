@@ -533,6 +533,64 @@ async def test_gateway_forwards_the_socket_id(monkeypatch) -> None:
     assert captured["session_id"] is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot_id, expected_status, forwarded", [
+    ("application.presentation", "unhandled", False),
+    ("application.menu", "no_contribution", True),
+])
+async def test_application_ready_without_providers_routes_to_its_owner(
+    slot_id: str, expected_status: str, forwarded: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent_gateway.channel_manager.base import RobotMessageRouter
+    from agent_gateway.channel_manager.web.web_connect import WebChannel, WebChannelConfig
+    from agent_gateway.channel_manager.web.webui_handlers import register_webui_handlers
+    from agent_gateway.extensions_v2.config import GatewayExtensionConfig
+    from agent_gateway.extensions_v2.runtime import GatewayRuntime
+    from e2a.models import E2AEnvelope
+    from openjiuwen.core.events import ExtensionEventBus
+
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.common.schema.agent import AgentResponse
+
+    server = WebUIRuntime(bus=ExtensionEventBus(), transport=RenderTransport(push=_Push()))
+    monkeypatch.setattr(assembly, "get_webui_runtime", lambda: server)
+    requests: list[AgentRequest] = []
+
+    async def send_request(envelope: E2AEnvelope) -> AgentResponse:
+        request = e2a_to_agent_request(envelope)
+        requests.append(request)
+        return await WebUIDispatchAdapter().handle(request)
+
+    channel = WebChannel(WebChannelConfig(enabled=True), RobotMessageRouter())
+    register_webui_handlers(channel, lambda: SimpleNamespace(send_request=send_request))
+    config = GatewayExtensionConfig(
+        install_dir=tmp_path / "packages", data_dir=tmp_path / "data",
+        recovery_data_dir=tmp_path / "recovery", report_path=tmp_path / "report.yaml",
+    )
+    gateway = GatewayRuntime(channel=channel, config=config)
+    monkeypatch.setattr("agent_gateway.extensions_v2.assembly.get_gateway_runtime", lambda: gateway)
+    monkeypatch.setattr(channel, "ensure_extensions", AsyncMock())
+    monkeypatch.setattr(channel, "send_response", AsyncMock())
+
+    ws = SimpleNamespace(_jiuwen_ws_id="sock-1", closed=False)
+    ready = _request("web", "sock-1", slot_id, session_id=None)
+    frame = {"type": "req", "id": ready.request_id, "method": ready.req_method.value, "params": ready.params}
+    await gateway.start()
+    try:
+        await channel._handle_raw_message(ws, json.dumps(frame), {})
+        assert [request.params for request in requests] == ([ready.params] if forwarded else [])
+        channel.send_response.assert_awaited_once()
+        response = channel.send_response.await_args.kwargs
+        assert response["ok"] is True
+        assert response["payload"]["status"] == expected_status
+        assert response["payload"]["accepted"] is False
+    finally:
+        await gateway.shutdown()
+
+
 def test_task_mode_menu_and_main_root_validation() -> None:
     from jiuwenswarm.extensions_v2.webui.schema import validate_request
 
@@ -550,6 +608,22 @@ def test_task_mode_menu_and_main_root_validation() -> None:
         events={"ui.click": {"id": "mode.select"}},
     )
     assert validate_request(UiRenderInput(target=menu_target, root=ok_item)).ok is True
+    assert validate_request(
+        UiRenderInput(
+            target=menu_target,
+            root=RenderNode(
+                "ModeItem",
+                {"title": "Quick Analysis", "openPage": False},
+                events={"ui.click": {"id": "mode.select"}},
+            ),
+        )
+    ).ok is True
+    assert validate_request(
+        UiRenderInput(
+            target=menu_target,
+            root=RenderNode("ModeItem", {"title": "Quick Analysis", "openPage": "no"}),
+        )
+    ).ok is False
     assert validate_request(
         UiRenderInput(target=menu_target, root=RenderNode("Button", {"value": "数据分析"}))
     ).ok is False

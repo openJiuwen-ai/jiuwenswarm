@@ -49,9 +49,9 @@ export default function TimePicker({ value, onChange, placeholder, className = '
         <Clock size={15} className="shrink-0" color="var(--color-text-meta)" />
       </button>
       {open && (
-        <div className={`absolute top-[calc(100%+4px)] z-30 flex w-40 overflow-hidden rounded-lg border border-border bg-card shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}>
+        <div className={`absolute top-[calc(100%+4px)] z-30 flex w-40 overflow-hidden rounded-lg border border-border bg-popover shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}>
           <div className="flex-1 max-h-52 overflow-y-auto border-r border-border">
-            <div className="sticky top-0 bg-card px-3 py-1.5 text-xs text-text-muted">{t('cron.timePicker.hour')}</div>
+            <div className="sticky top-0 bg-popover px-3 py-1.5 text-xs text-text-muted">{t('cron.timePicker.hour')}</div>
             {HOURS.map((hh) => {
               const disabled = minHour !== undefined && hh < minHour;
               return (
@@ -65,7 +65,7 @@ export default function TimePicker({ value, onChange, placeholder, className = '
                   className={`block w-full px-3 py-1.5 text-left text-sm ${
                     disabled
                       ? 'cursor-not-allowed text-text-muted/50'
-                      : hh === h ? 'bg-bg-hover text-text' : 'text-text hover:bg-bg-hover'
+                      : hh === h ? 'bg-bg-hover font-bold text-text' : 'text-text hover:bg-bg-hover'
                   }`}
                 >
                   {hh}
@@ -74,7 +74,7 @@ export default function TimePicker({ value, onChange, placeholder, className = '
             })}
           </div>
           <div className="flex-1 max-h-52 overflow-y-auto">
-            <div className="sticky top-0 bg-card px-3 py-1.5 text-xs text-text-muted">{t('cron.timePicker.minute')}</div>
+            <div className="sticky top-0 bg-popover px-3 py-1.5 text-xs text-text-muted">{t('cron.timePicker.minute')}</div>
             {MINUTES.map((mm) => {
               // 选中的小时 = 最早可选小时时，当前分钟及更早的分钟都禁选（<=）：
               // 提交处的「已过期」判断是按 "HH:MM" <= 当前墙钟，选到当前这一分钟提交时必被判过期，
@@ -91,7 +91,7 @@ export default function TimePicker({ value, onChange, placeholder, className = '
                   className={`block w-full px-3 py-1.5 text-left text-sm ${
                     disabled
                       ? 'cursor-not-allowed text-text-muted/50'
-                      : mm === m ? 'bg-bg-hover text-text' : 'text-text hover:bg-bg-hover'
+                      : mm === m ? 'bg-bg-hover font-bold text-text' : 'text-text hover:bg-bg-hover'
                   }`}
                 >
                   {mm}

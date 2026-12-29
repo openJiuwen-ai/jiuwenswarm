@@ -6,7 +6,6 @@ import type {
   LocalizedText,
   PluginCapabilityRef,
   PluginConnectionState,
-  MemoryPluginAccess,
   PluginPackageDetail,
   PluginPackageSource,
   PluginPackageSummary,
@@ -134,7 +133,6 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
 }
 
 interface RawPluginPackageDetail extends RawPluginPackageSummary {
-  memory_access?: MemoryPluginAccess;
   version?: string;
   details?: string;
   tags: LocalizedText[];
@@ -153,7 +151,6 @@ function fromRawDetail(raw: RawPluginPackageDetail): PluginPackageDetail {
     ...fromRawSummary(raw),
     version: raw.version,
     details: raw.details,
-    memoryAccess: raw.memory_access,
     tags: raw.tags ?? [],
     skills: raw.skills ?? [],
     tools: raw.tools ?? [],

@@ -1897,29 +1897,18 @@ def update_proactive_recommendation_in_config(updates: dict[str, Any]) -> None:
     _ = updates
 
 
-def update_trajectory_ui_in_config(enabled: bool) -> None:
-    """Update the trajectory UI feature switch and persist config.yaml."""
-    data = load_yaml_round_trip(CONFIG_YAML_PATH)
-    if "trajectory_ui" not in data or data["trajectory_ui"] is None:
-        data["trajectory_ui"] = {}
-    data["trajectory_ui"]["enabled"] = bool(enabled)
-    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
-
-
 def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     """Update the trajectory diagnosis feature switch and persist config.yaml.
 
-    The standalone trajectory UI switch and chat/trajectory tabs were removed;
-    the diagnosis switch drives the diagnosis entry and the data-plane
-    ``enabled`` flag so recording stays aligned with the single user-facing
-    control.
+    The switch only controls the diagnosis UI entry and the diagnosis service;
+    the SQLite trajectory data plane records unconditionally, so the write no
+    longer mirrors the flag into ``trajectory_ui.enabled``. The legacy key
+    stays untouched in existing configs and is ignored by the recorder.
     """
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "trajectory_ui" not in data or data["trajectory_ui"] is None:
         data["trajectory_ui"] = {}
-    flag = bool(enabled)
-    data["trajectory_ui"]["diagnosis_enabled"] = flag
-    data["trajectory_ui"]["enabled"] = flag
+    data["trajectory_ui"]["diagnosis_enabled"] = bool(enabled)
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
@@ -4896,11 +4885,16 @@ def _migrate_legacy_symphony_config(
     return True
 
 
-def _backup_legacy_symphony_config(user_config_path: Path) -> None:
-    backup = user_config_path.with_name(f"{user_config_path.name}.symphony-legacy.bak")
+def _backup_legacy_config(user_config_path: Path, migration: str) -> Path:
+    backup = user_config_path.with_name(f"{user_config_path.name}.{migration}-legacy.bak")
     if backup.exists():
         backup = backup.with_name(f"{backup.stem}.{uuid.uuid4().hex}.bak")
     shutil.copy2(user_config_path, backup)
+    return backup
+
+
+def _backup_legacy_symphony_config(user_config_path: Path) -> None:
+    backup = _backup_legacy_config(user_config_path, "symphony")
     logger.warning(
         "Migrated legacy Symphony settings; original configuration is in %s. "
         "Old indexes need rebuilding; retired builder model/cache options are not used by the Runtime.",
@@ -5119,6 +5113,7 @@ def migrate_config_from_template(
         # 必须在 _deep_merge 之前执行，否则旧子节点会被静默丢弃而非迁移。
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
+        legacy_memory_transport_migrated = _migrate_legacy_memory_transport(user_data)
         legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled
@@ -5166,6 +5161,8 @@ def migrate_config_from_template(
             changes += 1
         if legacy_symphony_migrated:
             changes += 1
+        if legacy_memory_transport_migrated:
+            changes += 1
 
         # Guard against an empty result overwriting a valid user config
         if not user_data:
@@ -5188,6 +5185,12 @@ def migrate_config_from_template(
         if changes:
             if legacy_symphony_migrated:
                 _backup_legacy_symphony_config(user_config_path)
+            if legacy_memory_transport_migrated:
+                backup = _backup_legacy_config(user_config_path, "agent-memory")
+                logger.warning(
+                    "Migrating legacy agent-memory mode to Worker-managed Local (original configuration: %s)",
+                    backup,
+                )
             dump_yaml_round_trip(user_config_path, user_data)
             return True
 
@@ -5264,6 +5267,26 @@ def _get_agentos_model(models: dict[str, Any], name: str) -> dict[str, Any] | No
     return None
 
 
+def _migrate_legacy_memory_transport(user_data: dict[str, Any]) -> bool:
+    """Migrate legacy transports once, before template defaults are merged."""
+    memory = user_data.get("memory")
+    builtin = memory.get("builtin") if isinstance(memory, dict) else None
+    settings = builtin.get("jiuwen") if isinstance(builtin, dict) else None
+    if not isinstance(settings, dict) or settings.get("transport_migrated") is True:
+        return False
+
+    mode = settings.get("mode")
+    normalized = mode.strip().lower() if isinstance(mode, str) else ""
+    legacy_template_value = normalized.startswith("${jiuwen_memory_mode")
+    if normalized in {"sdk", "http"} or legacy_template_value:
+        settings["mode"] = "local"
+        settings["managed"] = True
+        settings["transport_migrated"] = True
+        return True
+
+    return False
+
+
 
 def get_model_config(name: str, index: int | None = None) -> dict[str, Any] | None:
     """获取指定模型的原始配置（不解析环境变量）。
@@ -5323,7 +5346,7 @@ def get_model_config(name: str, index: int | None = None) -> dict[str, Any] | No
 #     enabled: true
 #     excluded_commands: [...]
 #     files: { allow: [...], deny: [...] }
-#     idle_ttl_seconds: 600         # 可选, 默认 None = 不进行 idle 驱逐
+#     idle_ttl_seconds: 600         # 可选, 默认 None = 不启用空闲回收; 有值时同步给 Box reaper
 #     idle_check_interval: 60       # 可选, 默认 None = 让 jiuwenbox 端用自身默认值
 #     fallback_on_failure: false    # jiuwenbox exec 异常时回退本地 (见 agent-core jiuwenbox provider)
 #     token: "..."                  # 可选, jiuwenswarm↔jiuwenbox Bearer token (与 use_random_token 互斥)

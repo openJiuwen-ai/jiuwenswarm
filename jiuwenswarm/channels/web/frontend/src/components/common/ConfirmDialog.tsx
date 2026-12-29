@@ -31,7 +31,7 @@ export function ConfirmDialog({
         if (event.target === event.currentTarget && !loading) onCancel();
       }}
     >
-      <div className="w-[360px] rounded-2xl bg-card/100 p-6 shadow-xl">
+      <div className="w-[360px] rounded-2xl bg-popover p-6 shadow-xl">
         <h2 className="mb-2 text-[15px] font-semibold text-text">{title}</h2>
         <p className="mb-5 text-[13px] leading-5 text-text-muted break-words">{message}</p>
         <div className="flex items-center justify-end gap-2">
@@ -48,7 +48,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={loading}
-            className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+            className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-text-inverse hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="common-confirm-ok"
           >
             {loading ? (loadingLabel ?? t('common.loading')) : confirmLabel ?? t('common.confirm')}

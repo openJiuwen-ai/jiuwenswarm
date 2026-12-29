@@ -2094,7 +2094,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "启用轨迹诊断",
-        "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。开启后会自动记录轨迹数据；仅能诊断开启之后产生的记录。关闭后不再显示轨迹相关页面。"
+        "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。轨迹数据始终自动记录，此开关只控制入口是否展示；关闭后不再显示轨迹相关页面，已记录的数据仍可在重新开启后诊断。"
       },
       "team_message_delivery_enabled": {
         "title": "启用团队消息投递模式",
@@ -7224,15 +7224,6 @@
         "url": "MCP 服务 URL",
         "key": "API Key"
       },
-      "memoryAccess": {
-        "managedHttp": "内置 HTTP 服务",
-        "serviceRunning": "服务运行中",
-        "serviceStopped": "服务未启动",
-        "localService": "本机记忆服务",
-        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
-        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
-        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
-      },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",
       "mcpDisconnectedBannerSelf": "尚未连接，连接后即可使用",
@@ -8347,6 +8338,7 @@
     "expandParams": "展开 {{name}} 的参数",
     "collapseParams": "收起 {{name}} 的参数",
     "permissionScope": "授权范围",
+    "recursiveScope": "含所有子目录",
     "selectedCount": "已选 {{selected}} / {{total}} 项",
     "readyRange": "将按所选权限授权",
     "emptySelection": "请至少选择一项权限，或拒绝本次授权",
@@ -8357,6 +8349,8 @@
       "bash": "执行 Shell 命令",
       "mcpExecCommand": "执行命令",
       "createTerminal": "创建终端",
+      "listFiles": "浏览目录",
+      "readFile": "读取文件",
       "writeFile": "写入文件",
       "editFile": "编辑文件",
       "acpChat": "与 Agent 对话"

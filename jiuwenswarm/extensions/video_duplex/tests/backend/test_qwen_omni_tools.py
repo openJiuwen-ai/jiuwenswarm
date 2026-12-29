@@ -129,6 +129,9 @@ CONTRACT_CASES = json.loads((Path(__file__).parents[1] / "task_tool_contract.jso
 @pytest.mark.parametrize("case", CONTRACT_CASES, ids=lambda case: case["id"])
 def test_shared_task_tool_contract(case):
     value = {"name": case["name"], "call_id": case["id"], "arguments": json.dumps(case["arguments"])}
+    if "client_output" in case:
+        cleaned = {**value, "arguments": json.dumps(case["client_output"])}
+        assert parse_qwen_omni_tool_call(cleaned).arguments == case["client_output"]
     if case["server_accepts"]:
         assert parse_qwen_omni_tool_call(value).arguments == case["arguments"]
     else:

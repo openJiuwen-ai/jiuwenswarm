@@ -2915,9 +2915,24 @@ async def test_attach_only_stream_does_not_settle_a_starting_round(monkeypatch):
     try:
         async def _wait_attached() -> None:
             while not manager.is_attach_waiter("sess-attach-idle", "attach-idle-1"):
+                if consumer.done():
+                    if consumer.cancelled():
+                        raise AssertionError(
+                            "attach-only consumer cancelled before registering waiter"
+                        )
+                    error = consumer.exception()
+                    if error is not None:
+                        raise AssertionError(
+                            "attach-only consumer failed before registering waiter"
+                        ) from error
+                    raise AssertionError(
+                        "attach-only stream ended before registering waiter"
+                    )
                 await asyncio.sleep(0.01)
 
-        await asyncio.wait_for(_wait_attached(), timeout=2.0)
+        # The 2s budget is too tight once process_team_message_stream has
+        # already spent most of it on config/bootstrap under CI coverage.
+        await asyncio.wait_for(_wait_attached(), timeout=10.0)
     finally:
         consumer.cancel()
         with contextlib.suppress(asyncio.CancelledError):

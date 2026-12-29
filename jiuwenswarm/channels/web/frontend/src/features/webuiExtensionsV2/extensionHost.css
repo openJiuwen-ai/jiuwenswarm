@@ -7,7 +7,7 @@
   inset: 0 0 auto;
   text-align: center;
   color: var(--color-text-primary);
-  background: var(--color-surface-panel);
+  background: var(--color-surface-popover);
 }
 
 .web-extensions-entry {

@@ -590,7 +590,7 @@ Bundle `assets/leader.svg` with the plugin and resolve it through `ops.assets.ur
 
 ### Fill the message input in a new conversation
 
-Declare a draft view in `ui.items`. Use `conversation.input.below` below the composer or `conversation.input.footer.actions` at the end of the work context bar. The latter mounts only when the bar is shown.
+Declare a draft view in `ui.items`. Use `conversation.input.below` below the composer, `conversation.input.model.before` left of the model selector, or `conversation.input.footer.actions` at the end of the work context bar. The latter mounts only when the bar is shown.
 
 ```json
 {
@@ -618,7 +618,7 @@ registrar.registerEventHandler('ui.click', (_, ops) =>
 ```
 
 Draft views have `ops.page.scope` set to `draft`, no session ID and no session event subscriptions. After a work mode change, read `ops.page.workMode` in the new `ui.ready` handler.
-Only a draft view in `conversation.input.below` can call `setDraft`. It replaces all input with plain text, clears the selected skills and keeps attachments. The call has no effect if the editor is absent. Expired calls are rejected. A successful send clears any text written while that send was pending.
+Only a draft view in `conversation.input.below` or `conversation.input.model.before` can call `setDraft`. It replaces all input with plain text, clears the selected skills and keeps attachments. The call has no effect if the editor is absent. Expired calls are rejected. A successful send clears any text written while that send was pending.
 
 ### Subscribe to WebSocket events for the current session
 

@@ -35,7 +35,7 @@ export default function StatusBadge({ enabled, expired }: StatusBadgeProps) {
   const { t } = useTranslation();
   if (expired) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-sm text-amber-600" data-testid="cron-status-badge" data-variant="expired">
+      <span className="inline-flex items-center gap-1.5 text-sm text-warn" data-testid="cron-status-badge" data-variant="expired">
         <BoldRingIcon />
         {t('cron.status.expired')}
       </span>

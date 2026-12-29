@@ -289,7 +289,7 @@
   overflow: hidden;
   border: 1px solid var(--color-border-default);
   border-radius: 0.75rem;
-  background: var(--color-surface-card);
+  background: var(--color-surface-popover);
   box-shadow: var(--effect-shadow-xl);
 }
 

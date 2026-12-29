@@ -124,7 +124,9 @@ export function accentVariables(accentHex: string): Record<string, string> {
   return variables;
 }
 
-/** Theme colors the translucent preset starts from, keyed by surface variable. */
+const PRIMARY_TEXT = '--color-text-primary';
+
+/** Theme colors the derived values start from: the surfaces of the translucent preset and the primary text. */
 export type SurfaceBases = Readonly<Record<string, RGB>>;
 
 export function readSurfaceBases(read: (name: string) => string): SurfaceBases {
@@ -132,6 +134,7 @@ export function readSurfaceBases(read: (name: string) => string): SurfaceBases {
   for (const [group, names] of Object.entries(SURFACE_GROUPS) as Array<[keyof typeof SURFACE_GROUPS, readonly string[]]>) {
     for (const name of names) bases[name] = parseColor(read(name)) ?? FALLBACK_BASES[group];
   }
+  bases[PRIMARY_TEXT] = parseColor(read(PRIMARY_TEXT)) ?? BLACK;
   return bases;
 }
 
@@ -143,6 +146,14 @@ export function translucentVariables(opacity: number, bases: SurfaceBases): Reco
   }
   return variables;
 }
+
+/**
+ * Popups cover other content, so they are always opaque: a package chooses only the color, its alpha is dropped.
+ * They keep the host's text colors, so the color is moved until the primary text reaches 12:1 on it; the grey
+ * secondary text is then at about 3:1.
+ */
+const POPOVER = '--color-surface-popover';
+const POPOVER_TEXT_CONTRAST = 12;
 
 /** Layout the host adds when a package gives the assistant replies a bubble color; by default they have no bubble. */
 const ASSISTANT_BUBBLE_LAYOUT = {
@@ -156,7 +167,11 @@ const block = (selector: string, variables: Record<string, string>) =>
 /** Build the contribution style sheet for one appearance object. */
 export function buildAppearanceCss(appearance: WebUIColors, bases: SurfaceBases): string {
   const rules: string[] = [];
-  const tokens = appearance.tokens ?? {};
+  const { [POPOVER]: popover = '', ...others } = appearance.tokens ?? {};
+  const popoverColor = parseColor(popover);
+  const tokens: Record<string, string> = popoverColor
+    ? { ...others, [POPOVER]: hex(readableOn(popoverColor, bases[PRIMARY_TEXT] ?? BLACK, POPOVER_TEXT_CONTRAST)) }
+    : others;
   const variables = {
     ...(appearance.accent ? accentVariables(appearance.accent) : {}),
     ...tokens,
@@ -170,13 +185,13 @@ export function buildAppearanceCss(appearance: WebUIColors, bases: SurfaceBases)
     const translucent: Record<string, string> = {
       ...translucentVariables(opacity, bases),
       // Role variables of the theme: the workspace shows the background through one layer, floating layers
-      // stay readable over text and popovers stay nearly opaque. Components only consume these variables.
+      // stay readable over text. Popovers are not listed: they keep their opaque color. Components only consume
+      // these variables.
       '--color-surface-workspace': rgba(card, opacity * 0.7),
       '--color-surface-workspace-layer': 'transparent',
       '--color-chat-composer-context-surface': 'transparent',
       '--color-surface-floating': rgba(floating, 0.9),
       '--effect-surface-floating-backdrop': 'blur(24px) saturate(1.3)',
-      '--color-surface-popover': rgba(card, 0.97),
       // The page itself shows the background host underneath; body paints this variable.
       '--effect-page-background': 'transparent',
     };
