@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Swarm-managed enrollment for the shared document runtime."""
+"""Swarm-managed enrollment for collective memory."""
 
 import asyncio
 import logging
@@ -133,7 +133,7 @@ async def _membership_client(config=None, *, create=False, sdk_media_globals=Non
         client = builder.trusted_http_client(options, {})
         try:
             await client.initialize()
-            if not client.collective_document:
+            if not (client.collective_document or getattr(client, "collective_index", False)):
                 yield None
                 return
             yield client, _admin_context(org, http=True), (org, space, user)
