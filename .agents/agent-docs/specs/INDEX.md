@@ -118,6 +118,7 @@ generated: true
 |---|---|---|---|---|
 | [S_01_action-approval](jiuwenswarm/agents/harness/common/a4p/S_01_action-approval.md) | S | A4P 工具范围与交互审批 | yukuanj | — |
 | [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
+| [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 
 <a id="module-agent-runtime"></a>
 
@@ -146,6 +147,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_action-approval](jiuwenswarm/agents/harness/common/a4p/S_01_action-approval.md) | S | A4P 工具范围与交互审批 | yukuanj | — |
+| [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 
 <a id="module-desktop"></a>
 
@@ -813,6 +815,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+| [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
+| [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 | [S_02_jiuwendive](jiuwenswarm/channels/desktop/S_02_jiuwendive.md) | S | jiuwendive 桌面语音控制规约 | chuangw494-boop | — |
 
 <a id="module-worker-dispatch"></a>
