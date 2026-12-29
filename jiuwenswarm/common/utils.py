@@ -4013,7 +4013,8 @@ _KNOWN_AUTH_SCHEME_PREFIX_PATTERN = re.compile(
 # - authorization = Bearer ...
 # - token=Bearer abc123 / secret=Digest username="...", response="..."（方案 + 凭据）
 # 分组说明：
-# 1) 敏感键名；2) 分隔符及两侧空白（: 或 =）；3) 可选起始引号；
+# 1) 敏感键名；2) 分隔符及两侧空白（: 或 =，允许键与值跨行，如多行日志中的
+#    ``token:\n  abc123``）；3) 可选起始引号；
 # 4) 值本体（用于脱敏后附指纹）；5) 可选结束引号。
 _KV_SENSITIVE_PATTERN = re.compile(
     r"(?i)(?<![A-Za-z0-9])"
@@ -4022,7 +4023,7 @@ _KV_SENSITIVE_PATTERN = re.compile(
     r"auth[_-]?code|auth[_-]?token|"
     r"user[_-]?id|userid|project[_-]?id|"
     r"amap[_-]?key|map[_-]?ak)"
-    r"(?![A-Za-z0-9])([ \t]*[:=][ \t]*)([\"']?)("
+    r"(?![A-Za-z0-9])(\s*[:=]\s*)([\"']?)("
     rf"{_KNOWN_AUTH_SCHEMES}[ \t]+"
     r"(?:[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^,\s\"'\}\]\{\[]+)"
     r"(?:[ \t]*,[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^,\s\"'\}\]\{\[]+))*"

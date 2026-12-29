@@ -76,7 +76,8 @@ _KNOWN_AUTH_SCHEME_PREFIX_PATTERN = re.compile(
     rf"^{_KNOWN_AUTH_SCHEMES}[ \t]+(.+)$", re.IGNORECASE
 )
 _KV_SENSITIVE_PATTERN = re.compile(
-    rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?[ \t]*[:=][ \t]*)'
+    # 分隔符两侧允许换行：键与值跨行（``token:\n  abc123``）时仍要掩码值。
+    rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?\s*[:=]\s*)'
     # 值：引号串；或常见认证方案 + 凭据（含 Digest 的多参数列表）；或裸标量（避免把
     # `"credentials": {` 整段吃掉）。方案后的凭据与参数一并掩码，避免只掩码方案词而把
     # 真实凭据留在日志里；凭据既可能是裸标量，也可能被引号包裹（`Bearer "eyJ..."`），

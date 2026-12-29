@@ -123,3 +123,20 @@ def test_kv_scheme_branch_does_not_swallow_adjacent_fields(text: str, expected_k
     masked = mask_sensitive(text)
 
     assert expected_kept in masked
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "expected_kept"),
+    [
+        ("token:\n  abc123", "abc123", "token:"),
+        ("api_key:\n  sk-123 status=200", "sk-123", "status=200"),
+    ],
+)
+def test_cross_line_sensitive_kv_is_masked(text: str, secret: str, expected_kept: str) -> None:
+    """键与值跨行（多行日志中的 ``token:\\n  abc123``）时值仍要掩码，换行与相邻字段保持不变。"""
+    masked = mask_sensitive(text)
+
+    assert secret not in masked
+    assert "******" in masked
+    assert masked.count("\n") == text.count("\n")
+    assert expected_kept in masked

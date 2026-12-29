@@ -104,5 +104,7 @@ def test_authorization_masking_matches_production_path(engine: LogMaskingEngine)
         "api_key=sk-123 status=200 duration=5",
         "api_key=sk-123 and token=abc",
         "token=abc def",
+        "token:\n  abc123",
+        "api_key:\n  sk-123 status=200",
     ):
         assert engine.sanitize(text) == mask_sensitive(text), text
