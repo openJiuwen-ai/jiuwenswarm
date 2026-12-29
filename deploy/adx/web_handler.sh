@@ -204,7 +204,7 @@ web_deploy_process() {
     local svc_name
     svc_name=$(web_service_name)
     if web_has_systemd "${master_host}"; then
-        if ! swarm_uses_slot_units && exec_on_host "${master_host}" "systemctl is-active --quiet ${svc_name}" 2>/dev/null; then
+        if exec_on_host "${master_host}" "systemctl is-active --quiet ${svc_name}" 2>/dev/null; then
             warning "${svc_name} already running; run 'down' first to redeploy"
             return 0
         fi
