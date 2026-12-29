@@ -45,10 +45,8 @@ design_note: 发布分支上隐藏前端入口的局部改动，无独立设计�
 - 新增用例通过：在 JSDOM 中挂载 `AgentManagementPanel`，个人版显示三处入口，企业版全部隐藏。
 - 两条失败用例在本次改动前已存在，分别检查 `InputArea.tsx` 的选择禁用条件和卸载确认框。
 - `.venv/Scripts/python.exe -m pytest tests/unit_tests/channels/web/test_web_server_catalog.py -q --no-cov`：31 条通过，覆盖 `upload_local_expert` 列为真时上下文字段仍为 `false`。
-- 未在部署环境验证。
 
 ## 遗留
 
-- `agent_templates.create`、`update`、`delete` 和 `agent_groups.create` 仍可直接调用。这是本次有意保留的范围。
 - 上传链路依靠 Manager Server 固定返回 `false` 的 `allow_local_expert_upload`，由用户面 Gateway 的现有门禁拒绝。
 - 已安装 `agent-creator` 的用户仍可在聊天中生成专家，已确认不纳入本次范围。
