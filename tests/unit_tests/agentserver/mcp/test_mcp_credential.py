@@ -167,6 +167,30 @@ def test_store_persists_across_instances(tmp_path: Path) -> None:
     assert cred.CredentialStore(workspace_dir=tmp_path).get_token("x", "K") == "v"
 
 
+def test_store_save_reuses_vault_opened_by_model_secrets(tmp_path: Path) -> None:
+    """MCP credential save must share the process-wide vault with model api keys.
+
+    The vault library refuses a second Vault.open() on the same database in
+    one process. In a live agentserver the model api_key path opens the vault
+    first, so a later credential save must reuse that handle instead of
+    failing with "MCP credential storage unavailable".
+    """
+    from jiuwenswarm.common.security import security_gateway as sg
+
+    sg.reset_security_gateway_for_tests()
+    try:
+        reference = sg.put_secret(
+            sg.record_id_for_model_api_key("mdl-test"), "sk-test"
+        )
+        assert sg.get_secret(reference) == "sk-test"
+
+        store = cred.CredentialStore(workspace_dir=tmp_path)
+        store.save_token("rag", "api_key", "synthetic-value")
+        assert store.get_token("rag", "api_key") == "synthetic-value"
+    finally:
+        sg.reset_security_gateway_for_tests()
+
+
 def test_store_reads_file_with_utf8_bom(tmp_path: Path) -> None:
     """A credential file written with a UTF-8 BOM (e.g. by legacy tooling /
     PowerShell Set-Content -Encoding utf8) must still parse. Regression: the

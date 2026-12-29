@@ -309,6 +309,16 @@ def _schema() -> Any:
     return _SCHEMA
 
 
+def _canonical_vault_dir(path: str) -> str:
+    """Return the comparison key for a vault directory.
+
+    Two spellings of one directory (symlinks, relative segments) must map to
+    one key so callers share a handle: the vault library refuses a second
+    ``Vault.open()`` on the same database in one process.
+    """
+    return os.path.realpath(path) if path else ""
+
+
 def _open_vault(*, force: bool = False) -> Any | None:
     """Open the shared vault lazily.
 
@@ -319,9 +329,10 @@ def _open_vault(*, force: bool = False) -> Any | None:
     if not force and not security_gateway_enabled():
         return None
     data_dir = str(security_gateway_vault_dir())
+    key = _canonical_vault_dir(data_dir)
     with _VAULT_LOCK:
         if _VAULT is not None:
-            if _VAULT_DIR == data_dir:
+            if _VAULT_DIR == key:
                 return _VAULT
             old_key = id(_VAULT)
             if _VAULT_PINS.get(old_key, 0) > 0:
@@ -361,7 +372,7 @@ def _open_vault(*, force: bool = False) -> Any | None:
             logger.warning("security-gateway vault at %s is unavailable: %s", data_dir, exc)
             return None
         _VAULT = vault
-        _VAULT_DIR = data_dir
+        _VAULT_DIR = key
         return vault
 
 
@@ -381,11 +392,12 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
     vault library permits one open handle per database per process.
     """
     data_dir = str(vault_dir)
+    key = _canonical_vault_dir(data_dir)
     with _VAULT_LOCK:
-        cached = _VAULT if _VAULT is not None and _VAULT_DIR == data_dir else None
+        cached = _VAULT if _VAULT is not None and _VAULT_DIR == key else None
         if cached is not None:
-            key = id(cached)
-            _VAULT_PINS[key] = _VAULT_PINS.get(key, 0) + 1
+            pinned_key = id(cached)
+            _VAULT_PINS[pinned_key] = _VAULT_PINS.get(pinned_key, 0) + 1
     if cached is not None:
         # The vault library allows only one open handle per database in a
         # process. Reuse an already-open handle for the same directory without
@@ -396,13 +408,13 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
         finally:
             retired: Any | None = None
             with _VAULT_LOCK:
-                key = id(cached)
-                remaining = _VAULT_PINS.get(key, 0) - 1
+                pinned_key = id(cached)
+                remaining = _VAULT_PINS.get(pinned_key, 0) - 1
                 if remaining > 0:
-                    _VAULT_PINS[key] = remaining
+                    _VAULT_PINS[pinned_key] = remaining
                 else:
-                    _VAULT_PINS.pop(key, None)
-                    retired = _VAULT_RETIRED.pop(key, None)
+                    _VAULT_PINS.pop(pinned_key, None)
+                    retired = _VAULT_RETIRED.pop(pinned_key, None)
             if retired is not None:
                 try:
                     retired.close()

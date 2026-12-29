@@ -381,7 +381,8 @@ class CredentialStore:
                 data, needs_reference = self._read(path, secret)
                 data[str(key)] = str(value)
                 self._save(path, secret, data, needs_reference=needs_reference)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - normalize to one storage error
+            logger.warning("[mcp.credential] save failed (%s: %s)", type(exc).__name__, exc)
             raise RuntimeError("MCP credential storage unavailable") from None
 
     def get_token(self, name: str, key: str) -> str | None:
