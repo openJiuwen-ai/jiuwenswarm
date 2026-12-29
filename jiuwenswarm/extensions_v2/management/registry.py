@@ -702,9 +702,19 @@ class ExtensionManager:
                     plan.issue, root, manifest, action, starting, locale,
                 ))
             remaining = await self._scan_conflicts(resolved_issue_id=plan.sources[0])
-            if self._can_resume(remaining):
-                await self._resume_conflicts_locked()
-            return {"resolved": True, "cancelled_packages": cancelled}
+            result = await self._resolution_result(remaining, locale)
+            result["cancelled_packages"] = cancelled
+            return result
+
+    async def _resolution_result(self, remaining: Sequence[ConflictIssue], locale: str) -> dict[str, object]:
+        """A resolved conflict does not guarantee that the requested activation succeeded."""
+        result: dict[str, object] = {"resolved": True}
+        if self._can_resume(remaining):
+            reports = await self._resume_conflicts_locked(locale)
+            # Include successful installs in a mixed batch so the adapter reloads live agents.
+            if any(report.status == "FAILED" for report in reports):
+                result["reports"] = reports
+        return result
 
     def _conflict_target(self, issue: ConflictIssue, key: str, locale: str) -> tuple[Path, Manifest]:
         root = self._conflict_roots.get(key)
@@ -734,9 +744,8 @@ class ExtensionManager:
             starting = self.startup_pending or self._diagnostics.startup_pending()
             cancelled = await self._apply_conflict_choice(issue, root, manifest, action, starting, locale)
             remaining = await self._scan_conflicts(resolved_issue_id=issue_id)
-            if self._can_resume(remaining):
-                await self._resume_conflicts_locked()
-            result = {"resolved": True, "conflicts": self._diagnostics.public_issues(locale)}
+            result = await self._resolution_result(remaining, locale)
+            result["conflicts"] = self._diagnostics.public_issues(locale)
             if action == "uninstall":
                 result["cancelled_packages"] = cancelled
             return result
@@ -893,7 +902,9 @@ class ExtensionManager:
         if candidate is not None:
             self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[candidate])
 
-    async def _resume_conflicts_locked(self) -> None:
+    async def _resume_conflicts_locked(self, locale: str = "zh") -> list[ActivationReport]:
+        """Resume staged operations and collect bundle failures and successful activations."""
+        resumed_reports: list[ActivationReport] = []
         if self._startup_roots is not None and not self._startup_loaded:
             await self._load_startup_packages(tuple(
                 root for root in self._startup_roots if root in self._accepted_roots and has_manifest(root)
@@ -908,18 +919,18 @@ class ExtensionManager:
                 SystemPluginRecovery(self.install_dir, self.report_path.parent).settle_startup,
             )
         if self._diagnostics.startup_pending():
-            return
+            return resumed_reports
         # Persisted candidates are a separate batch. They must not satisfy a
         # startup dependency before their own installation has completed.
         if await self._scan_conflicts():
-            return
+            return resumed_reports
         pending = self._diagnostics.pending_enables().get(DOMAIN_AGENT_SERVER)
         if pending and self._standalone_target(pending["package_id"], pending["version"]) is None:
             # A deleted request must not block all subsequent snapshot queries.
             self._diagnostics.clear_pending_enable(DOMAIN_AGENT_SERVER, pending["package_id"])
             pending = None
             if await self._scan_conflicts():
-                return
+                return resumed_reports
         if pending:
             package_id, version = pending["package_id"], pending["version"]
             report = await self.enable_version(package_id, version, resume=True)
@@ -957,9 +968,12 @@ class ExtensionManager:
                     self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root], cancelled=not resumed)
                     continue
                 if row.get("workflow") == "enable_bundle":
-                    member_ids = await container_management.resume_bundle_enable(self, store, root)
+                    reports = await container_management.resume_bundle_enable(self, store, root, locale=locale)
                     self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root])
-                    await container_management.notify_ui(member_ids)
+                    resumed_reports.extend(reports)
+                    activated = [report.package_id for report in reports if report.status == "SUCCESS"]
+                    if activated:
+                        await container_management.notify_ui(activated)
                     continue
                 if row.get("workflow") != "container":
                     continue
@@ -973,15 +987,20 @@ class ExtensionManager:
                 )
                 self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root])
                 for outcome in outcomes:
-                    installed = [report.package_id for report in outcome.reports if report.status == "SUCCESS"]
+                    failure = container_management.disabled_install_report(outcome, locale)
+                    if failure is not None:
+                        resumed_reports.append(failure)
+                        continue
+                    installed = [report for report in outcome.reports if report.status == "SUCCESS"]
                     if not installed:
                         continue
+                    resumed_reports.extend(installed)
                     member = outcome.members[0] if outcome.kind == "package" and outcome.members else {}
                     if member.get("domain") != DOMAIN_WEBUI:
-                        await container_management.notify_ui(installed)
+                        await container_management.notify_ui([report.package_id for report in installed])
 
         if is_enterprise():
-            return
+            return resumed_reports
         pending_webui = self._diagnostics.pending_enables().get(DOMAIN_WEBUI)
         if pending_webui:
             package_id, version = pending_webui["package_id"], pending_webui["version"]
@@ -989,6 +1008,7 @@ class ExtensionManager:
             self._diagnostics.clear_pending_enable(DOMAIN_WEBUI, package_id)
             self._next_webui_upgrade()
             await self._scan_conflicts()
+        return resumed_reports
 
     async def _resume_webui_enable(self, package_id: str, version: str) -> bool:
         from jiuwenswarm.extensions_v2.management import containers
