@@ -12919,6 +12919,72 @@ async def test_restore_team_runtime_silently_cleans_up_on_startup_failure(monkey
 
 
 @pytest.mark.anyio
+async def test_restore_team_runtime_silently_refuses_pending_resume(monkeypatch):
+    spec = SimpleNamespace(team_name="demo-team")
+    manager = _RestoreSilentRuntimeManager(has_runtime=False, team_agent=object(), spec=spec)
+    _patch_silent_restore_environment(
+        monkeypatch,
+        manager,
+        metadata={"team_name": "demo-team", "mode": "team.work.normal"},
+        checkpoint_exists=True,
+        namespace={"leader": "leader", "pending_resume": {"query": "continue the plan"}},
+    )
+    start = AsyncMock()
+    monkeypatch.setattr(team_helpers, "_start_team_stream_round", start)
+
+    with pytest.raises(RuntimeError, match="paused round pending resume"):
+        await team_helpers.restore_team_runtime_silently("sess-pending-resume", channel_id="web")
+
+    # Refused before spec enrichment and stream start: no runtime side effects.
+    start.assert_not_awaited()
+    assert manager.spec_kwargs is None
+    assert manager.calls == []
+
+
+@pytest.mark.anyio
+async def test_restore_team_runtime_silently_times_out_waiting_for_ready(monkeypatch):
+    spec = SimpleNamespace(team_name="demo-team")
+    manager = _RestoreSilentRuntimeManager(has_runtime=False, team_agent=object(), spec=spec)
+    _patch_silent_restore_environment(
+        monkeypatch,
+        manager,
+        metadata={"team_name": "demo-team", "mode": "team.work.normal"},
+        checkpoint_exists=True,
+        namespace={"leader": "leader"},
+    )
+    monkeypatch.setattr(team_helpers, "_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS", 0.05)
+    stream_task: asyncio.Task | None = None
+
+    async def hanging_task():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            manager.calls.append("task_cancelled")
+            raise
+
+    async def fake_start(**kwargs):
+        nonlocal stream_task
+        stream_task = asyncio.create_task(hanging_task())
+        manager.stream_task = stream_task
+        await asyncio.sleep(0)
+        # Never resolve startup_future: the runtime never reports ready.
+
+    monkeypatch.setattr(team_helpers, "_start_team_stream_round", fake_start)
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        await team_helpers.restore_team_runtime_silently("sess-restore-timeout", channel_id="web")
+
+    assert stream_task is not None
+    assert stream_task.done()
+    assert manager.calls == [
+        "task_cancelled",
+        "release",
+        "clear_pending",
+        "clear_active",
+        "pop",
+    ]
+
+@pytest.mark.anyio
 async def test_consume_stream_with_query_silent_startup_suppresses_until_runtime_ready(
     monkeypatch,
     _record_unattended_team_history,

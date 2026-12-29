@@ -4820,6 +4820,12 @@ async def _recovery_swarmflow_config_base() -> dict:
     return config_base
 
 
+# Upper bound for the silent restore's runtime-ready gate, aligned with the
+# interrupt-resume budget. A safety net so a stalled-but-live stream cannot
+# hang the manual /compact task forever.
+_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS = 120.0
+
+
 _TEAM_LEADER_RESTORE_REASONS = frozenset({
     "team_manager_unavailable",
     "team_agent_unavailable",
@@ -4893,9 +4899,14 @@ async def restore_team_runtime_silently(
     sessions stops the paused runtime; rebuilding it for compaction must not
     create a recovery record, notification, waiter, round increment, or model
     wakeup. Returns the live TeamAgent, or None when there is no persisted
-    Team to restore.
+    Team to restore. Raises RuntimeError when a paused round is pending resume
+    (continuing it would wake the model) or when the runtime does not become
+    ready within the startup timeout.
     """
-    from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+    from openjiuwen.agent_teams.runtime.metadata import (
+        read_pending_resume,
+        read_team_namespace,
+    )
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
     from jiuwenswarm.agents.harness.team import get_team_manager
 
@@ -4913,6 +4924,22 @@ async def restore_team_runtime_silently(
         await session.pre_run()
         if read_team_namespace(session, team_name) is None:
             return None
+        # A paused round left a pending-resume marker: a cold start would
+        # continue that round (model wakeup), which a manual /compact must not
+        # drive. Refuse the silent restore so compaction fails with a clear
+        # reason instead of silently executing team work. This guards the
+        # paused-round continuation; the initial mailbox/task polls are no-ops
+        # on an idle team and are not separately inspected here.
+        if read_pending_resume(session, team_name) is not None:
+            logger.info(
+                "[TeamHelpers] silent runtime restore skipped: paused round pending "
+                "resume: session_id=%s team_name=%s",
+                session_id,
+                team_name,
+            )
+            raise RuntimeError(
+                "Team has a paused round pending resume; resume the team before running /compact"
+            )
         from jiuwenswarm.common.permission_mode import project_permission_profile
 
         config = get_config()
@@ -4983,7 +5010,16 @@ async def restore_team_runtime_silently(
                 silent=True,
                 startup_future=startup_future,
             )
-            await startup_future
+            try:
+                await asyncio.wait_for(
+                    startup_future,
+                    timeout=_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                raise RuntimeError(
+                    "Team silent runtime restore timed out before the runtime was "
+                    f"ready ({_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS:.0f}s)"
+                )
         except BaseException:
             task = manager.get_stream_task(session_id)
             if task is not None:
