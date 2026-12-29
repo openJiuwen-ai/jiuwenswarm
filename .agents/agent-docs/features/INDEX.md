@@ -579,6 +579,7 @@ generated: true
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
 | [F_20261226_2215_agentos-mcp-truststore](F_20261226_2215_agentos-mcp-truststore.md) | F | AgentOS 使用系统信任库校验远程 MCP 服务 | kdgmpw | 无独立 D：按用户确认的方案接入 agent-core 的系统信任库能力。 |
+| [F_20261229_2223_server-queue-capacity](F_20261229_2223_server-queue-capacity.md) | F | AgentServer 分层扩大请求与转发队列容量 | kdgmpw | 无独立 D：按已确认的发布分支容量调整方案修改默认值，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-control"></a>
 

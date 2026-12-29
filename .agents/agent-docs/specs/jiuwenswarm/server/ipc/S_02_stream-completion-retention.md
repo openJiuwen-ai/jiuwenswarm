@@ -86,4 +86,4 @@ files:
 以及重复确认合并、队列上限、发送超时/失败和代次退役清理。
 
 `test_supervisor_forwarding.py` 覆盖失败后的独立回收、健康连接重试、容量等待不阻塞接收、顺序成功确认及发送任务清理。
-`test_inflight_stream_recovery.py` 以默认 256 转发队列和 2048 条已完成记录验证生产 TCP/本机 IPC 下的回收与继续接纳。
+`test_inflight_stream_recovery.py` 以默认 2048 条转发队列和 2048 条已完成记录验证生产 TCP/本机 IPC 下的回收与继续接纳。

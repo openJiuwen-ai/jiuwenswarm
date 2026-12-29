@@ -18,7 +18,7 @@ from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_QUEUE_LIMIT = 32
+_DEFAULT_QUEUE_LIMIT = 256
 _DEFAULT_WAIT_SECONDS = 120.0
 
 

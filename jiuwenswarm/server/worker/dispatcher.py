@@ -63,7 +63,7 @@ from jiuwenswarm.server.worker.gateway_bridge import (
 
 logger = logging.getLogger(__name__)
 
-_MAX_QUEUED_REQUESTS = 32
+_MAX_QUEUED_REQUESTS = 256
 _DRAIN_TIMEOUT = 5.0
 _COMPLETION_REPLY_LIMIT = 2048
 _COMPLETION_REPLY_TIMEOUT = 5.0

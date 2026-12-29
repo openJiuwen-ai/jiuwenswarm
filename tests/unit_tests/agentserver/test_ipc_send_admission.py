@@ -179,9 +179,12 @@ async def test_worker_keeps_cancel_slots_when_dispatch_and_retention_are_full():
         request = replace(_request(), request_id=f"normal-{i}")
         record = store.register(request, str(i))
         record.awaiting_completion_ack = True
-        if i < 1792:
+        if i < 1024:
             store.finish(str(i))
-    assert sum(record.active for record in store.records.values()) == 256
+    assert sum(record.active for record in store.records.values()) == 1024
+    assert supervisor_module._DISPATCH_PENDING_MESSAGES == 1024
+    with pytest.raises(ValueError, match="worker dispatch limit reached"):
+        store.register(replace(_request(), request_id="overflow"), "overflow")
     for i in range(8):
         cancel = replace(_request(stream=False), request_id=f"cancel-{i}", req_method=ReqMethod.CHAT_CANCEL)
         assert store.register(cancel, f"cancel-{i}").active
@@ -262,7 +265,7 @@ async def test_worker_executes_cancel_after_saturated_transport_and_registration
         for i in range(2048):
             record = bridge.events.register(replace(_request(), request_id=f"existing-{i}"), f"existing-{i}")
             record.awaiting_completion_ack = True
-            if i < 1792:
+            if i < 1024:
                 bridge.events.finish(record.dispatch_id)
         dispatcher = WorkerDispatcher(bridge)
         await dispatcher.bind_runtime(Runtime())
@@ -286,7 +289,7 @@ async def test_worker_executes_cancel_after_saturated_transport_and_registration
         try:
             await _until(lambda: executed == ["actual-stop"])
             assert sum(record.active for record in bridge.events.records.values()
-                       if record.request.req_method != ReqMethod.CHAT_CANCEL) == 256
+                       if record.request.req_method != ReqMethod.CHAT_CANCEL) == 1024
             assert not worker._closed and not front._closed
         finally:
             receiver.cancel()
