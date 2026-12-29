@@ -840,7 +840,7 @@
 }
 
 .pc-services__modal {
-  background: #ffffff;
+  background: var(--color-surface-popover);
   border-radius: 16px;
   padding: 24px;
   width: 480px;

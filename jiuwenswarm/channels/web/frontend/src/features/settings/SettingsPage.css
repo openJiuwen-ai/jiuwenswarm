@@ -452,7 +452,7 @@
   padding: 10px;
   margin: -6px -6px 4px;
   border-bottom: 1px solid var(--color-settings-border);
-  background: var(--color-surface-elevated);
+  background: var(--color-surface-popover);
 }
 
 .settings-model-provider-select__search > svg {
@@ -1538,7 +1538,6 @@
   max-height: calc(100vh - 64px);
   border: 1px solid var(--color-settings-border);
   border-radius: 12px;
-  background: var(--color-surface-content);
   box-shadow: var(--effect-shadow-lg);
 }
 

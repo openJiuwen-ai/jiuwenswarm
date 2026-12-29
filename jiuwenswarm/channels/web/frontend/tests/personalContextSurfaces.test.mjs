@@ -74,7 +74,7 @@ test('the list header tints its card: #fafafa on white by default', () => {
   assert.equal(Math.round(255 * (1 - 0.02)), 0xfa);
 });
 
-test('dialogs, the drawer and panels floating over the graph stay opaque', () => {
+test('dialogs, the drawer and floating graph panels use the popup surface and default to opaque white', () => {
   const opaque = {
     'GraphPanel.css': ['.pc-graph__tree', '.pc-graph__detail'],
     'ServicesPanel.css': ['.pc-services__modal'],
@@ -82,6 +82,10 @@ test('dialogs, the drawer and panels floating over the graph stay opaque', () =>
   };
   for (const [file, selectors] of Object.entries(opaque)) {
     const sheet = read(`components/PersonalContext/${file}`);
-    for (const selector of selectors) assert.match(background(sheet, selector) ?? '', /^#fff(fff)?$/i, selector);
+    for (const selector of selectors) {
+      const value = background(sheet, selector);
+      assert.equal(value, 'var(--color-surface-popover)', selector);
+      assert.equal(resolve(light, value), '#ffffff', selector);
+    }
   }
 });

@@ -416,7 +416,7 @@
   z-index: 1;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--color-surface-popover);
   padding: 6px 8px;
   color: #4b5563;
   font-size: var(--skill-graph-font-size-xs);
@@ -494,7 +494,7 @@
   gap: 8px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--color-surface-popover);
   padding: 8px 10px;
   color: #111827;
   font-size: var(--skill-graph-font-size-xs);
