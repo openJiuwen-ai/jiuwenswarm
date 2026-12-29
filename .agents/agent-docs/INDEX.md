@@ -1221,6 +1221,8 @@ generated: true
 | [F_20261112_1120_goal-assessment-view](features/F_20261112_1120_goal-assessment-view.md) | F | Goal 评估轨迹独立展示与回放隔离 | alan_cheng | agent-core:D-20261112-1120-goal-assessment-isolation（非本仓或待定位） |
 | [B_20261124_1602_issue-4327-observability](bugfix/observability/B_20261124_1602_issue-4327-observability.md) | B | issue 4327：统一可观测性配置并分离轨迹存储与导出 | hh0205 | 无独立 D：依据 GitCode jiuwenswarm issue 4327，统一 observability 开关并分离轨迹存储、演进采集和可观测性导出的职责，无独立 D 文档。 |
 | [B_20261224_1147_trajectory-archive-recycle](bugfix/observability/B_20261224_1147_trajectory-archive-recycle.md) | B | 会话轨迹库 schema 归档目录无删除路径导致磁盘只增不减 | xuxiangdong1 | 无独立 D：修复 observability schema 归档生命周期缺陷，无独立 D 文档。 |
+| [B_20261228_1130_trajectory-usage-cache-bounds](bugfix/observability/B_20261228_1130_trajectory-usage-cache-bounds.md) | B | 轨迹读取器 usage 缓存与锁随会话数无界增长导致内存线性泄漏 | xuxiangdong1 | 无独立 D：局部资源治理修复，驱逐语义与锁分片取舍记录在修复决策节。 |
+| `observability` | `jiuwenswarm/observability/store.py`（files）<br>`tests/unit_tests/observability/test_trajectory_session_usage.py`（files） | [B_20261228_1130_trajectory-usage-cache-bounds](bugfix/observability/B_20261228_1130_trajectory-usage-cache-bounds.md) | B | 轨迹读取器 usage 缓存与锁随会话数无界增长导致内存线性泄漏 | xuxiangdong1 | 无独立 D：局部资源治理修复，驱逐语义与锁分片取舍记录在修复决策节。 |
 | [S_01_goal-assessment-trajectory](specs/jiuwenswarm/observability/S_01_goal-assessment-trajectory.md) | S | Goal 评估轨迹的宿主投影契约 | alan_cheng | — |
 
 <a id="module-jiuwenswarm-office"></a>

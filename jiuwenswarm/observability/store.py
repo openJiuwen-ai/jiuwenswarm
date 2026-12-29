@@ -15,6 +15,7 @@ import sqlite3
 import time
 import uuid
 import zlib
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -72,6 +73,15 @@ logger = logging.getLogger(__name__)
 _SCHEMA_VERSION = 6
 _BUSY_TIMEOUT_MS = 5000
 _KVC_FLAG_CACHE_LIMIT = 4096
+# Session usage caches live on a long-lived reader (one per Worker process), so
+# both the cache and its locks need a fixed ceiling. Evicting a cache entry is
+# always safe: the next poll rebuilds it from watermark 0. Locks must never be
+# evicted — two concurrent polls on one session without mutual exclusion would
+# both read the same cache snapshot and the loser's write-back would drop the
+# winner's increment while advancing the watermark, losing traces permanently.
+# Sharded locks keep the count constant and pin every session to one shard.
+_USAGE_CACHE_LIMIT = 128
+_USAGE_LOCK_SHARDS = 16
 # Serialized name of the OTLP span status code, used to skip parsing a payload
 # that cannot carry an error status. See ``_record_has_error``.
 _STATUS_CODE_KEY = b'"code"'
@@ -1870,8 +1880,10 @@ class AsyncTrajectoryReader:
     def __init__(self, database_path: Path, *, session_scoped: bool = False) -> None:
         self.database_path = Path(database_path)
         self.session_scoped = session_scoped
-        self._usage_locks: dict[str, asyncio.Lock] = {}
-        self._usage_cache: dict[str, dict[str, Any]] = {}
+        self._usage_locks = tuple(
+            asyncio.Lock() for _ in range(_USAGE_LOCK_SHARDS)
+        )
+        self._usage_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._kvc_flags: dict[bytes, bool] = {}
 
     def _cached_kvc_request(self, stored: bytes | None) -> bool:
@@ -1897,7 +1909,7 @@ class AsyncTrajectoryReader:
         session_id: str,
     ) -> tuple[list[dict[str, Any]], str]:
         """Return session-complete cumulative usage partitioned by execution subject."""
-        usage_lock = self._usage_locks.setdefault(session_id, asyncio.Lock())
+        usage_lock = self._usage_locks[hash(session_id) % len(self._usage_locks)]
         async with usage_lock:
             connection = await self._connect(session_id)
             if connection is None:
@@ -1913,6 +1925,8 @@ class AsyncTrajectoryReader:
                     and int(cache["watermark"]) <= watermark
                 )
                 after_revision = int(cache["watermark"]) if cache_valid else 0
+                if cache_valid:
+                    self._usage_cache.move_to_end(session_id)
                 facts = dict(cache["facts"]) if cache_valid else {}
                 async with connection.execute(
                     f"""
@@ -1939,11 +1953,14 @@ class AsyncTrajectoryReader:
                     if fact is None:
                         continue
                     facts[(fact["trace_id"], fact["inference_id"])] = fact
+                self._usage_cache.pop(session_id, None)
                 self._usage_cache[session_id] = {
                     "store_epoch": store_epoch,
                     "watermark": watermark,
                     "facts": facts,
                 }
+                while len(self._usage_cache) > _USAGE_CACHE_LIMIT:
+                    self._usage_cache.popitem(last=False)
                 retired = {
                     str(row["subject_id"]): dict(row["state"].get("usage") or {})
                     for row in await _read_checkpoint_rows(connection, session_id)
