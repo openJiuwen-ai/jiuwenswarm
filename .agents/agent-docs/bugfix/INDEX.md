@@ -1768,6 +1768,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261212_1152_xlsx-single-cell-range](jiuwenswarm/channels/web/frontend/B_20261212_1152_xlsx-single-cell-range.md) | B | XLSX 产物预览因单个单元格的条件格式而加载失败 | taozhenyu | 无独立 D：修复既有 XLSX 预览对单格引用的解析，沿用现有工作簿模型和条件格式规则。 |
 | [B_20261221_1625_theme-surface-slots](jiuwenswarm/channels/web/frontend/B_20261221_1625_theme-surface-slots.md) | B | 主题壁纸下项目目录条透明度与输入框不一致，侧栏、悬停和对话气泡不跟随主题 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的配色部件，只扩展其 tokens 白名单并修正样式读取的变量，无独立 D。 |
+| [B_20261221_1716_automatic-tts-opt-in](jiuwenswarm/channels/web/B_20261221_1716_automatic-tts-opt-in.md) | B | Make automatic chat speech playback opt-in | unknown | 无独立 D：Targeted correction of existing automatic reading behavior reported in issue |
 | [B_20261222_1604_rsi-rea-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1604_rsi-rea-theme-background.md) | B | 主题壁纸下 RSI 与逆向工程页面不显示背景，抽屉和全屏画布透出下层内容 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，只把两个页面写死的颜色改为读取已有的表面变量，无独立 D。 |
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 | [B_20261222_1818_capacity-notice-on-session-create](jiuwenswarm/channels/web/frontend/B_20261222_1818_capacity-notice-on-session-create.md) | B | 并发名额已满时新建对话只提示创建失败，不给容量原因 | wangmingqi | 无独立 D：只在 Web 界面给已有的容量类错误补一条可辨认的提示，不改前后端契约，无独立设计。 |

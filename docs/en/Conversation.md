@@ -58,6 +58,8 @@ In Web chat, place the cursor in your sentence and choose a skill from the **+**
 
 Choosing **Try it** in My Skills keeps the text and skills in your unsent new-conversation draft and appends the chosen skill. Choosing the same skill again does not add a duplicate tag.
 
+Automatic reading of chat replies is off by default. To use a configured speech synthesis model, turn on **Settings > Voice > Automatically read replies aloud**. This preference is saved in the current browser for the signed-in account, or locally when signed out. Turning it off stops automatic playback and prevents new automatic synthesis requests. You can still use the Read message action to speak individual replies.
+
 **Tips for Better Prompts**
 
 For better execution quality, include the following elements when describing requirements:

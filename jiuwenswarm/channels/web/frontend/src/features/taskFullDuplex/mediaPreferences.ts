@@ -1,35 +1,24 @@
 import { useSyncExternalStore } from 'react';
+import { createBrowserBooleanPreference } from '../../utils/browserBooleanPreference';
 
 const STORAGE_KEY = 'jiuwen.taskFullDuplex.screenSharing';
-const listeners = new Set<() => void>();
+const screenSharingPreference = createBrowserBooleanPreference(() => STORAGE_KEY);
 
 export function isTaskDuplexScreenSharingEnabled(): boolean {
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
+  return screenSharingPreference.read();
 }
 
 export function setTaskDuplexScreenSharingEnabled(enabled: boolean): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, String(enabled));
+    screenSharingPreference.write(enabled);
   } catch {
     // Browser storage can be disabled; sharing remains opt-in for each start.
   }
-  listeners.forEach((listener) => listener());
 }
 
 export function useTaskDuplexScreenSharingEnabled(): boolean {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      window.addEventListener('storage', listener);
-      return () => {
-        listeners.delete(listener);
-        window.removeEventListener('storage', listener);
-      };
-    },
+    screenSharingPreference.subscribe,
     isTaskDuplexScreenSharingEnabled,
     () => false,
   );

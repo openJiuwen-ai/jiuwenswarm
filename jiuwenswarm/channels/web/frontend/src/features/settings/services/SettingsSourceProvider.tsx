@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loading } from '../../../components/ui';
+import { Loading, toast } from '../../../components/ui';
 import type { SettingValue, SettingsSource } from '../registry/types';
 import { useMultimodalSettings } from './useMultimodalSettings';
 import { MULTIMODAL_CAPABILITIES, multimodalModelOptions, type MultimodalCapability } from './multimodalSettings';
@@ -16,6 +16,11 @@ import {
 } from '../modules/personalContext/maintenanceSettings';
 import { PersonalContextVisionSettings, personalContextVisionModelOptions } from './personalContextVisionSettings';
 import { useSessionStore } from '../../../stores/sessionStore';
+import {
+  getAutomaticTtsEnabled,
+  setAutomaticTtsEnabled,
+  subscribeAutomaticTts,
+} from '../../voice/automaticTtsPreference';
 
 export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
@@ -446,6 +451,27 @@ function ModelResponseLanguageSourceProvider({ children }: { children: ReactNode
   return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
 }
 
+function VoicePlaybackSourceProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const enabled = useSyncExternalStore(subscribeAutomaticTts, getAutomaticTtsEnabled, () => false);
+  const controller = useMemo<SettingsSourceController>(() => ({
+    values: { automatic_tts_enabled: enabled },
+    savingKeys: new Set(),
+    async save(updates) {
+      const next = updates.automatic_tts_enabled;
+      if (typeof next !== 'boolean') throw new Error('Automatic TTS preference must be a boolean');
+      try {
+        setAutomaticTtsEnabled(next);
+      } catch (error) {
+        toast.open({ content: t('settingsPanel.feedback.saveFailed'), variant: 'error' });
+        throw error;
+      }
+    },
+    patchLocal: () => undefined,
+  }), [enabled, t]);
+  return <SettingsControllerProvider value={controller}>{children}</SettingsControllerProvider>;
+}
+
 export function SettingsSourceProvider({ source, children }: { source?: SettingsSource; children: ReactNode }) {
   if (source === 'config') return <ConfigSourceProvider>{children}</ConfigSourceProvider>;
   if (source === 'browser') return <BrowserSourceProvider>{children}</BrowserSourceProvider>;
@@ -453,5 +479,6 @@ export function SettingsSourceProvider({ source, children }: { source?: Settings
   if (source === 'multimodal') return <MultimodalSourceProvider>{children}</MultimodalSourceProvider>;
   if (source === 'personalContext') return <PersonalContextSourceProvider>{children}</PersonalContextSourceProvider>;
   if (source === 'modelResponseLanguage') return <ModelResponseLanguageSourceProvider>{children}</ModelResponseLanguageSourceProvider>;
+  if (source === 'voicePlayback') return <VoicePlaybackSourceProvider>{children}</VoicePlaybackSourceProvider>;
   return children;
 }

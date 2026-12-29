@@ -105,6 +105,7 @@ export async function fetchTtsAudio(
     });
     return response;
   } catch (error) {
+    if (signal?.aborted) return null;
     console.warn('TTS 请求失败:', error);
     return null;
   }
