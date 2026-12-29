@@ -2024,7 +2024,10 @@ async def _wait_compact_operation(session_id, *, operation_id=None, timeout=5.0)
             if operation_id is not None and operation.operation_id != operation_id:
                 continue
             if operation.status in {"succeeded", "failed"}:
-                return operation
+                # 终态先登记内存、再由后台任务异步落盘终态历史；等任务完全结束
+                # （含终态写入）才返回，调用方随后即可从历史读到终态记录。
+                if all(task.done() for task in command_handlers._COMPACT_TASKS):
+                    return operation
         await asyncio.sleep(0.01)
     raise AssertionError(f"compact operation for {session_id} did not finish in {timeout}s")
 

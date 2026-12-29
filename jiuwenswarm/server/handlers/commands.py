@@ -576,7 +576,10 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
                 session_id=session_id,
             )
             # 先写进行中记录再登记：落盘失败（如配额）时不留僵尸任务。
-            append_history_record(
+            from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+            await run_history_io(
+                append_history_record,
                 session_id=session_id,
                 request_id=request.request_id,
                 channel_id=request.channel_id or "default",
@@ -666,7 +669,10 @@ async def _run_compact_operation(
             "tenant_key": tenant_key,
         }
     try:
-        append_history_record(
+        from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+        await run_history_io(
+            append_history_record,
             session_id=session_id,
             request_id=request.request_id,
             channel_id=request.channel_id or "default",
