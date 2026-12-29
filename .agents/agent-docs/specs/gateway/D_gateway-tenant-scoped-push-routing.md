@@ -1,8 +1,20 @@
+---
+id: D_gateway-tenant-scoped-push-routing
+title: Gateway 服务端推送租户限定路由契约（跨仓交付物）
+type: S
+author: douran
+author_email: douran1@huawei.com
+author_note: 本仓首次新增此文档的提交为 47c558fdc，作者为 douran。
+modules: [protocol-contracts, session-management]
+files: []
+related: [F_20261207_1601_session_state_demolition, S_01_session-execution-state-contract]
+---
+
 # Gateway 服务端推送租户限定路由契约（跨仓交付物）
 
 > 交付对象：agent_gateway 仓。本文由 jiuwenswarm session-state 重构（codex/session-state-design）产出，
-> 依据：`.agents/agent-docs/feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md` 与
-> `.agents/agent-docs/specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md`。
+> 依据：[会话状态实施记录](../../feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) 与
+> [会话执行状态权威契约](../jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md)。
 
 ## 背景
 

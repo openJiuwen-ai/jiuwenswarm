@@ -30,7 +30,7 @@ migration_sha256: 7cf8bbfe06518775a6210366396d73ae9b9f4bc19c00eecf93814106d340f5
 
 # 工具撤销清单的摘要与命令详情
 
-**操作记录**对应一次工具调用。**撤销记录**描述一次已执行的撤销，关联原操作编号。能否勾选由 core 返回的 `revertible` 决定，遵循 agent-core 设计 D-08 和 S_20 不变量 9。
+**操作记录**对应一次工具调用。**撤销记录**描述一次已执行的撤销，关联原操作编号。能否勾选由 core 返回的 `revertible` 决定，遵循 [agent-core 工具撤销设计](https://gitcode.com/openJiuwen/agent-core/blob/d9b35d900264495db0c601b8b82a5255ada13c99/.agents/agent-docs/designs/active/D-20261129-1937-tool-undo/design.md#L195)的 D-08 和 S_20 不变量 9。
 
 以操作 #3 新建 `work/logs.log` 为例，清单收起时显示「#3 新建 work/logs.log」。点击摘要可展开已记录的工具参数、改动路径和可执行的撤销方式。复选框独立于展开控件。摘要取自已有记录，同一会话里的历史操作也适用。详情显示 core 保存的参数摘要，长命令受该字段的长度限制。
 
