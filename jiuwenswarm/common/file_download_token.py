@@ -595,7 +595,13 @@ def _is_legacy_no_expiration_payload(payload: dict[str, Any]) -> bool:
         keys = keys - {_CONTENT_DIGEST_KEY}
     if keys not in {_LEGACY_TOKEN_KEYS, _ROUTED_DOWNLOAD_TOKEN_KEYS}:
         return False
-    return all(isinstance(payload[key], str) and payload[key] for key in keys)
+    # Only the path must be non-empty: a token generated without a session
+    # carries sid="" by design and must still validate as no-expiration.
+    return (
+        isinstance(payload.get("path"), str)
+        and bool(payload["path"])
+        and all(isinstance(payload[key], str) for key in keys)
+    )
 
 
 def generate_file_download_token(
