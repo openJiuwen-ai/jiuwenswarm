@@ -510,3 +510,27 @@ def test_build_prompt_deveco_has_no_doc_url_only_label(tmp_path: Path) -> None:
     assert "doc_url" not in out
     assert out["doc_label"] == "请填写本地 DevEco 安装路径"
     assert out["fields"]["DEVECO_PATH"]["type"] == "text"
+
+
+def test_store_save_opens_vault_once(tmp_path: Path, monkeypatch) -> None:
+    """Saving a credential (put + verification read) reuses one vault handle."""
+    from security_gateway.vault import Vault
+
+    from jiuwenswarm.common.security import security_gateway as sg
+
+    sg.reset_security_gateway_for_tests()
+    opens: list[str] = []
+    orig_open = Vault.open.__func__
+
+    def counting_open(cls, cfg, schema, **kwargs):
+        opens.append(cfg.data_dir)
+        return orig_open(cls, cfg, schema, **kwargs)
+
+    try:
+        monkeypatch.setattr(Vault, "open", classmethod(counting_open))
+        store = cred.CredentialStore(workspace_dir=tmp_path)
+        store.save_token("rag", "api_key", "synthetic-value")
+        assert store.get_token("rag", "api_key") == "synthetic-value"
+        assert len(opens) == 1
+    finally:
+        sg.reset_security_gateway_for_tests()
