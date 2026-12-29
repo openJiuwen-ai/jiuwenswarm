@@ -753,7 +753,19 @@ create request takes precedence over the policy field. Accepted values are
 | --- | --- | --- |
 | `JIUWENBOX_LITE_BWRAP` | `bwrap` on `PATH`, else `/usr/bin/bwrap` | Path to the `bubblewrap` binary. |
 | `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | Python interpreter made available inside the sandbox. |
-| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>` | Host directory holding per-run backing data, including per-sandbox workspaces; must be writable by the server. |
+| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>-<instance_hash>` (scoped by the server instance) | Host directory holding per-run backing data, including per-sandbox workspaces; must be writable by the server. |
+
+Default backing roots are now scoped by the server instance so two server
+instances sharing a uid cannot collide on the same sandbox ID. In a
+multi-worker deployment all workers launched from the same `JIUWENBOX_HOME`
+share one group-level backing root. Sandboxes created before the upgrade keep
+their data in the legacy default `/tmp/jiuwenbox-lite-runs-<uid>`: the server
+leaves that directory in place instead of moving it, and resolves an existing
+sandbox entry from the legacy root when the new instance-scoped root has no
+entry for it yet. This keeps existing workspaces visible for every worker and
+instance without guessing ownership of the shared legacy tree. New sandboxes
+use the instance-scoped root; move legacy entries manually or set
+`JIUWENBOX_LITE_BACKING_ROOT` to keep using the legacy root.
 
 ### Verifying the setup
 

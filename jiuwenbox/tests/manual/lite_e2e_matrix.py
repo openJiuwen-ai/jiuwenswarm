@@ -105,9 +105,18 @@ def emit(message, *, to_stderr=False):
 
 BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8323")
 RESULTS: list[tuple[str, str, str]] = []
-BACKING_ROOT = os.environ.get(
-    "JIUWENBOX_LITE_BACKING_ROOT",
-    os.path.join(tempfile.gettempdir(), f"jiuwenbox-lite-runs-{os.getuid()}"),
+
+
+def _default_backing_root() -> str:
+    # Reuse the production helper so the matrix observes the exact default
+    # backing root the server uses, including JIUWENBOX_HOME resolution.
+    from jiuwenbox.server.runtime.lite import _default_backing_root as server_default
+
+    return server_default()
+
+
+BACKING_ROOT = (
+    os.environ.get("JIUWENBOX_LITE_BACKING_ROOT") or _default_backing_root()
 )
 WS_ROOT = os.path.join(BACKING_ROOT, "workspaces")
 STATE_DIR = os.path.expanduser("~/.jiuwenbox/sandboxes")

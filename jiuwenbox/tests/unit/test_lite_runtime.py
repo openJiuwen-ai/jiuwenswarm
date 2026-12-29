@@ -51,6 +51,7 @@ from jiuwenbox.server.runtime.lite import (
     _SEARCH_FILES_SCRIPT,
     _WRITE_FILE_SCRIPT,
     _check_path,
+    _default_backing_root,
     _egress_rules_from_policy,
     _map_file_error,
     _sandbox_backing_root,
@@ -578,6 +579,95 @@ class TestPolicyGuards:
         with TemporaryDirectory() as td:
             with pytest.raises(PolicyValidationError, match="bubblewrap"):
                 await rt.create("sb4", _policy_file(Path(td), limits=True))
+
+    @staticmethod
+    def test_default_backing_root_is_scoped_by_instance_home(tmp_path, monkeypatch):
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv("JIUWENBOX_LITE_BACKING_ROOT", raising=False)
+        monkeypatch.setattr(lite.tempfile, "gettempdir", lambda: str(tmp_path))
+        home_a = tmp_path / "instance-a"
+        home_b = tmp_path / "instance-b"
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", home_a)
+        root_a = _default_backing_root()
+        assert root_a == _default_backing_root()
+        assert _workspace_of("shared") == f"{root_a}/workspaces/shared"
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", home_b)
+        root_b = _default_backing_root()
+        assert root_a != root_b
+        assert _workspace_of("shared") == f"{root_b}/workspaces/shared"
+        assert _sandbox_backing_root("shared") == f"{root_b}/sandboxes/shared"
+        assert _workspace_of("shared") != f"{root_a}/workspaces/shared"
+
+        explicit = tmp_path / "explicit-root"
+        monkeypatch.setenv("JIUWENBOX_LITE_BACKING_ROOT", str(explicit))
+        assert _workspace_of("shared") == f"{explicit}/workspaces/shared"
+
+    @staticmethod
+    def test_default_backing_root_uses_group_root_for_launcher_workers(tmp_path, monkeypatch):
+        from jiuwenbox.server.launcher import build_worker_env
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv("JIUWENBOX_LITE_BACKING_ROOT", raising=False)
+        monkeypatch.setattr(lite.tempfile, "gettempdir", lambda: str(tmp_path))
+        group_home = tmp_path / "group-home"
+        env0 = build_worker_env(0, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        env1 = build_worker_env(1, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", Path(env0["JIUWENBOX_HOME"]))
+        root0 = _default_backing_root()
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", Path(env1["JIUWENBOX_HOME"]))
+        root1 = _default_backing_root()
+        assert root0 == root1
+        assert root0 != str(group_home)
+
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", tmp_path / "other-instance")
+        assert _default_backing_root() != root0
+
+    @staticmethod
+    def test_default_backing_root_keeps_legacy_tree_and_falls_back_per_sandbox(tmp_path, monkeypatch):
+        from jiuwenbox.server.launcher import build_worker_env
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv("JIUWENBOX_LITE_BACKING_ROOT", raising=False)
+        monkeypatch.setattr(lite.tempfile, "gettempdir", lambda: str(tmp_path))
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        legacy = tmp_path / f"jiuwenbox-lite-runs-{uid}"
+        project = legacy / "workspaces" / "existing" / "project.txt"
+        project.parent.mkdir(parents=True)
+        project.write_text("keep", encoding="utf-8")
+        (legacy / "sandboxes" / "existing").mkdir(parents=True)
+
+        group_home = tmp_path / "group-home"
+        env0 = build_worker_env(0, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        env1 = build_worker_env(1, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        for env in (env0, env1):
+            monkeypatch.setattr(lite, "JIUWENBOX_HOME", Path(env["JIUWENBOX_HOME"]))
+            root = _default_backing_root()
+            assert root != str(legacy)
+            assert legacy.is_dir()
+            assert _workspace_of("existing") == str(legacy / "workspaces" / "existing")
+            assert Path(_workspace_of("existing"), "project.txt").read_text(encoding="utf-8") == "keep"
+            assert _sandbox_backing_root("existing") == str(legacy / "sandboxes" / "existing")
+            assert _workspace_of("fresh") == f"{root}/workspaces/fresh"
+
+        # Another instance sharing the same uid must not lose access to legacy
+        # sandboxes either, and its new sandboxes stay under its own root.
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", tmp_path / "other-instance")
+        other_root = _default_backing_root()
+        assert other_root != root
+        assert _workspace_of("existing") == str(legacy / "workspaces" / "existing")
+        assert _workspace_of("fresh") == f"{other_root}/workspaces/fresh"
+
+        # An entry already present under the scoped root wins over legacy data.
+        scoped_workspace = Path(other_root) / "workspaces" / "existing"
+        scoped_workspace.mkdir(parents=True)
+        assert _workspace_of("existing") == str(scoped_workspace)
+        assert project.is_file()
+
+        # Explicit roots bypass the legacy fallback entirely.
+        explicit = tmp_path / "explicit-root"
+        monkeypatch.setenv("JIUWENBOX_LITE_BACKING_ROOT", str(explicit))
+        assert _workspace_of("existing") == f"{explicit}/workspaces/existing"
 
     @staticmethod
     def test_p1_backing_root_isolated_per_sandbox():

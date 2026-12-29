@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import logging
 import binascii
+import hashlib
 import json
+import logging
 import os
 import posixpath
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -65,6 +67,7 @@ from jiuwenbox.server.runtime.errors import (
     SandboxNotFoundError,
     SandboxStateError,
 )
+from jiuwenbox.server.workspace import JIUWENBOX_HOME
 from jiuwenbox.supervisor.network import ResolutionSession, build_network_rules
 
 # How long cleanup waits for an in-flight run to drain before it gives up and
@@ -127,14 +130,50 @@ MAX_READ_BYTES = 64 * 1024 * 1024
 # The engine's PolicyEngine reserves the whole ~/.jiuwenbox tree (both the
 # workspace subtree and the server home) as un-referenceable host paths. Our
 # /workspace bind source therefore must live OUTSIDE that tree. The default
-# backing root uses the temp dir, scoped by uid, which matches the engine's
-# "per-run temporary storage" semantics and is overridable by the operator.
+# backing root uses the temp dir, scoped by uid and by the server instance's
+# JIUWENBOX_HOME, so two instances sharing a host uid cannot collide on the
+# same sandbox_id. Multi-worker launchers give every worker its own
+# JIUWENBOX_HOME under <root>/workers/<index>; workers of one group must share
+# the group-level root because requests for one sandbox can reach any worker.
+# It is overridable by the operator.
 _DEFAULT_BACKING_SUBDIR = "jiuwenbox-lite-runs"
+_INSTANCE_KEY_HEX_LEN = 12
+_LEGACY_WARNING_PATHS: set[str] = set()
+_LEGACY_WARNING_LOCK = threading.Lock()
+
+
+def _legacy_default_backing_root() -> str:
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return str(Path(tempfile.gettempdir()) / f"{_DEFAULT_BACKING_SUBDIR}-{uid}")
+
+
+def _backing_root_instance_key() -> str:
+    """Return the JIUWENBOX_HOME that identifies the backing-root group.
+
+    Launcher workers use ``<root>/workers/<index>``. Collapse that path back to
+    ``<root>`` so all workers launched for one server share one backing root;
+    unrelated server instances keep distinct roots.
+    """
+    home = Path(JIUWENBOX_HOME)
+    if home.parent.name == "workers" and home.name.isdigit():
+        home = home.parent.parent
+    return str(home)
 
 
 def _default_backing_root() -> str:
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    return str(Path(tempfile.gettempdir()) / f"{_DEFAULT_BACKING_SUBDIR}-{uid}")
+    instance_digest = hashlib.sha256(
+        _backing_root_instance_key().encode("utf-8")
+    ).hexdigest()
+    return str(
+        Path(tempfile.gettempdir())
+        / f"{_DEFAULT_BACKING_SUBDIR}-{uid}-{instance_digest[:_INSTANCE_KEY_HEX_LEN]}"
+    )
+
+
+def _explicit_backing_root(deployment: Deployment | None = None) -> str | None:
+    root = getattr(deployment, "backing_root", None) if deployment is not None else None
+    return root or os.getenv("JIUWENBOX_LITE_BACKING_ROOT")
 
 
 def _backing_root(deployment: Deployment | None = None) -> str:
@@ -143,8 +182,41 @@ def _backing_root(deployment: Deployment | None = None) -> str:
     Must stay outside JIUWENBOX_HOME: the engine rejects any policy host path
     inside that tree, and our /workspace bind source derives from here.
     """
-    root = getattr(deployment, "backing_root", None) if deployment is not None else None
-    return root or os.getenv("JIUWENBOX_LITE_BACKING_ROOT") or _default_backing_root()
+    return _explicit_backing_root(deployment) or _default_backing_root()
+
+
+def _warn_legacy_backing_path(path: Path, sandbox_id: str) -> None:
+    key = str(path)
+    with _LEGACY_WARNING_LOCK:
+        if key in _LEGACY_WARNING_PATHS:
+            return
+        _LEGACY_WARNING_PATHS.add(key)
+    logger.warning(
+        "Using legacy Lite backing path %s for sandbox %s because the "
+        "instance-scoped root has no entry; move it manually or set "
+        "JIUWENBOX_LITE_BACKING_ROOT to reuse the legacy root",
+        path,
+        sandbox_id,
+    )
+
+
+def _backing_path(kind: str, sandbox_id: str, deployment: Deployment | None = None) -> str:
+    """Resolve a per-sandbox directory, falling back to legacy shared data.
+
+    The pre-instance-scoped default root was shared by every instance and
+    worker under the same uid, so ownership of its entries cannot be
+    determined safely. Leave that tree in place and resolve existing sandbox
+    entries from it when the new instance-scoped root has no entry yet.
+    """
+    explicit = _explicit_backing_root(deployment)
+    root = Path(explicit) if explicit else Path(_default_backing_root())
+    candidate = root / kind / sandbox_id
+    if not explicit and not (candidate.exists() or candidate.is_symlink()):
+        legacy = Path(_legacy_default_backing_root()) / kind / sandbox_id
+        if legacy.exists() or legacy.is_symlink():
+            _warn_legacy_backing_path(legacy, sandbox_id)
+            return str(legacy)
+    return str(candidate)
 
 
 def _workspace_of(sandbox_id: str, deployment: Deployment | None = None) -> str:
@@ -154,7 +226,7 @@ def _workspace_of(sandbox_id: str, deployment: Deployment | None = None) -> str:
     the engine's PolicyEngine rejects bind sources inside the reserved
     workspace subtree before a sandbox can start.
     """
-    return str(Path(_backing_root(deployment)) / "workspaces" / sandbox_id)
+    return _backing_path("workspaces", sandbox_id, deployment)
 
 
 def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None) -> str:
@@ -167,7 +239,7 @@ def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None)
     keeps managed directories isolated while still letting repeated runs of
     one sandbox reuse the same storage.
     """
-    return str(Path(_backing_root(deployment)) / "sandboxes" / sandbox_id)
+    return _backing_path("sandboxes", sandbox_id, deployment)
 
 
 @dataclass

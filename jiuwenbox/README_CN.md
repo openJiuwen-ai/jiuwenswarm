@@ -700,7 +700,16 @@ network:
 | --- | --- | --- |
 | `JIUWENBOX_LITE_BWRAP` | `PATH` 中的 `bwrap`，否则 `/usr/bin/bwrap` | `bubblewrap` 可执行文件路径。 |
 | `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | 沙箱内可用的 Python 解释器。 |
-| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>` | 存放每次运行后端数据（含沙箱工作目录）的宿主机目录，服务进程需可写。 |
+| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>-<instance_hash>`（按服务实例区分） | 存放每次运行后端数据（含沙箱工作目录）的宿主机目录，服务进程需可写。 |
+
+默认 backing root 现已按服务实例区分，避免共享同一 uid 的两个服务实例在相同
+sandbox ID 上冲突。多 worker 部署中，同一 `JIUWENBOX_HOME` 启动的所有 worker
+共享一个组级 backing root。升级前创建的沙箱数据仍位于旧版默认目录
+`/tmp/jiuwenbox-lite-runs-<uid>`：服务不会整体移动该目录，而是保留原处；当新
+实例目录中尚无某个沙箱的条目时，会按 sandbox 回退读取旧目录中的对应条目。
+这样无需猜测共享旧目录的归属，也能让所有 worker 和实例看到已有工作目录。
+新建沙箱使用实例级目录；如需沿用旧目录，可手动迁移条目或设置
+`JIUWENBOX_LITE_BACKING_ROOT`。
 
 ### 验证方式
 
