@@ -1066,18 +1066,19 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     remaining -= len(chunk)
             else:
                 conn.request(self.command, path or self.path, body=body, headers=forward_headers)
+            # getresponse() can detach the socket while the response still reads from it.
+            is_chat_post = (
+                self.command == "POST" and self.path.partition("?")[0] == "/gateway-api/v1/chat/completions"
+            )
+            chat_socket = conn.sock if is_chat_post else None
             resp = conn.getresponse()
             streaming = (
                 stream_sse
                 and self.command != "HEAD"
                 and resp.getheader("Content-Type", "").startswith("text/event-stream")
             )
-            if (
-                streaming and self.command == "POST"
-                and self.path.partition("?")[0] == "/gateway-api/v1/chat/completions"
-                and conn.sock is not None
-            ):
-                conn.sock.settimeout(self._CHAT_SSE_READ_TIMEOUT)
+            if streaming and chat_socket is not None:
+                chat_socket.settimeout(self._CHAT_SSE_READ_TIMEOUT)
             # ``stream_response`` forces chunked forwarding for callers whose
             # upstream body may be large (e.g. file downloads) — ``resp.read()``
             # buffers the whole response in memory with no size cap.

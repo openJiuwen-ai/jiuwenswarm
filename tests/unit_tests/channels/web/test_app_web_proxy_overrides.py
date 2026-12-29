@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+
+import pytest
 
 from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
 
@@ -113,34 +117,38 @@ def test_proxy_keeps_public_host_for_registered_callback_selection(tmp_path):
     assert seen[0]["host"] == f"127.0.0.1:{port}"
 
 
-def test_enterprise_chat_stream_waits_for_a_delayed_final_event(tmp_path, monkeypatch):
-    """The proxy must not cut off an accepted stream at the gateway heartbeat interval."""
-    monkeypatch.setattr(_SpaStaticHandler, "_HTTP_PROXY_TIMEOUT", 0.5)
-    release = threading.Event()
-    base = _upstream([], events=release)
+@pytest.mark.parametrize(
+    ("path", "content_type", "connection", "expected_timeout"),
+    [
+        ("/gateway-api/v1/chat/completions", "text/event-stream", "keep-alive", 60),
+        ("/gateway-api/v1/chat/completions?stream=true", "text/event-stream", "close", 60),
+        ("/gateway-api/v1/chat/completions", "application/json", "close", 30),
+        ("/gateway-api/v1/events", "text/event-stream", "close", 30),
+    ],
+)
+def test_only_chat_sse_extends_the_body_timeout(monkeypatch, path, content_type, connection, expected_timeout):
+    """Exercise HTTPConnection.getresponse() with and without socket detachment."""
+    handler = object.__new__(_SpaStaticHandler)
+    handler.raw_requestline = f"POST {path} HTTP/1.1\r\n".encode()
+    handler.rfile = BytesIO(b"Host: localhost\r\n\r\n")
+    handler.client_address = ("127.0.0.1", 0)
+    handler.wfile = BytesIO()
+    assert handler.parse_request()
 
-    class Upstream(base):
-        protocol_version = "HTTP/1.1"
+    upstream, gateway = socket.socketpair()
+    with upstream, gateway:
+        def connect(conn):
+            upstream.settimeout(conn.timeout)
+            conn.sock = upstream
 
-        def end_headers(self):
-            self.send_header("Content-Length", str(len(FIRST_EVENT) + len(SECOND_EVENT)))
-            super().end_headers()
-
-        do_POST = base.do_GET
-
-    try:
-        with _serve(Upstream) as upstream_port:
-            with _proxy(upstream_port, tmp_path, stream_sse=True) as port:
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                connection.request("POST", "/gateway-api/v1/chat/completions")
-                response = connection.getresponse()
-                assert response.read(len(FIRST_EVENT)) == FIRST_EVENT
-                release.wait(0.9)
-                release.set()
-                assert response.read(len(SECOND_EVENT)) == SECOND_EVENT
-                connection.close()
-    finally:
-        release.set()
+        monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+        gateway.sendall(
+            f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: {connection}\r\n"
+            f"Content-Length: {len(FIRST_EVENT)}\r\n\r\n".encode() + FIRST_EVENT
+        )
+        handler._proxy_http(target="http://gateway", stream_sse=True)
+        assert handler.wfile.getvalue().endswith(FIRST_EVENT)
+        assert upstream.gettimeout() == expected_timeout
 
 
 def test_an_event_stream_is_forwarded_as_it_arrives_and_then_closed(tmp_path):
