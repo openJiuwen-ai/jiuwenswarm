@@ -643,6 +643,16 @@ def build_report_bundle(
         planned_inference_manifest,
         planned_chart_manifest,
     )
+    # Normalize citation_messages so the persisted snapshot always carries a
+    # list ``data`` field, matching what _load_final_result_citations expects.
+    # The SDK may emit ``citation_messages: {}`` (no data) for a no-citation
+    # brief; without this, downstream rewrite reads see a missing data field.
+    citation_messages = final_result_snapshot.get("citation_messages")
+    if not isinstance(citation_messages, dict):
+        citation_messages = {}
+    if not isinstance(citation_messages.get("data"), list):
+        citation_messages = {**citation_messages, "data": []}
+    final_result_snapshot["citation_messages"] = citation_messages
     serialize_final_result_snapshot(final_result_snapshot)
     groups: list[_PublishedGroup] = []
     try:
