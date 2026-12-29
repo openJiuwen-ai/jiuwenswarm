@@ -76,16 +76,65 @@ test('classifyTeamRecoveryTransition reconciles live events without polluting no
     classifyTeamRecoveryTransition({ state: 'recovery_failed' }, { source: 'snapshot', hasExistingNotice: true, runtimeAvailable: false }),
     'failed',
   );
+  // First/ordinary user Team turn emits SDK `team.recovered` -> `state: 'restored', attempts: 0`:
+  // must NEVER pop up or rewrite a worker-restart/recovery notice in either event or snapshot paths.
   assert.equal(
-    classifyTeamRecoveryTransition({ state: 'restored' }, { source: 'event', hasExistingNotice: false }),
+    classifyTeamRecoveryTransition({ state: 'restored', attempts: 0 }, { source: 'event', hasExistingNotice: false }),
+    'none',
+  );
+  assert.equal(
+    classifyTeamRecoveryTransition({ state: 'restored', attempts: 0 }, { source: 'event', hasExistingNotice: true }),
+    'none',
+  );
+  assert.equal(
+    classifyTeamRecoveryTransition(
+      { state: 'restored', attempts: 0 },
+      { source: 'snapshot', hasExistingNotice: true, runtimeAvailable: true },
+    ),
+    'none',
+  );
+  assert.equal(
+    classifyTeamRecoveryTransition(
+      { state: 'restored', attempts: 1 },
+      { source: 'snapshot', hasExistingNotice: true, runtimeAvailable: true },
+    ),
+    'recovered',
+  );
+  // After >= 600s of stable execution, backend resets `attempts` to 0 on `running`,
+  // so `running`/`waiting_for_input` still settle an existing notice when runtime is live.
+  assert.equal(
+    classifyTeamRecoveryTransition(
+      { state: 'running', attempts: 0 },
+      { source: 'snapshot', hasExistingNotice: true, isProcessing: true },
+    ),
     'recovered',
   );
   assert.equal(
-    classifyTeamRecoveryTransition({ state: 'recovering' }, { source: 'event', hasExistingNotice: false }),
+    classifyTeamRecoveryTransition(
+      { state: 'waiting_for_input', attempts: 0 },
+      { source: 'snapshot', hasExistingNotice: true, runtimeAvailable: true },
+    ),
+    'recovered',
+  );
+  assert.equal(
+    classifyTeamRecoveryTransition({ state: 'restored' }, { source: 'event', hasExistingNotice: false }),
+    'none',
+  );
+  assert.equal(
+    classifyTeamRecoveryTransition({ state: 'restored' }, { source: 'event', hasExistingNotice: true }),
+    'recovered',
+  );
+  // Real automatic Worker recovery increments `attempts >= 1`.
+  assert.equal(
+    classifyTeamRecoveryTransition({ state: 'restored', attempts: 1 }, { source: 'event', hasExistingNotice: false }),
+    'recovered',
+  );
+  assert.equal(
+    classifyTeamRecoveryTransition({ state: 'recovering', attempts: 1 }, { source: 'event', hasExistingNotice: false }),
     'checking',
   );
   assert.equal(
-    classifyTeamRecoveryTransition({ state: 'recovery_failed' }, { source: 'event', hasExistingNotice: true }),
+    classifyTeamRecoveryTransition({ state: 'recovery_failed', attempts: 3 }, { source: 'event', hasExistingNotice: true }),
     'failed',
   );
   assert.equal(workerRecoveryStatusMessageId('sess-1'), 'worker-recovery-status-sess-1');

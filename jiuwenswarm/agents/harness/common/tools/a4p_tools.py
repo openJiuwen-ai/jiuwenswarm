@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from jiuwenswarm.agents.harness.common.a4p.file_scope import normalize_read_path_params
+from jiuwenswarm.agents.harness.common.a4p.action_scope import ACTION_SCOPE_POLICY, get_a4p_supported_action_names
+from jiuwenswarm.agents.harness.common.a4p.file_scope import display_path_action, normalize_path_params
 from jiuwenswarm.agents.harness.common.a4p.preflight import evaluate_action, is_concrete_action
 from jiuwenswarm.agents.harness.common.a4p.runtime import (
     get_a4p_runtime,
@@ -18,33 +19,28 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
     AUTHORIZATION_EXECUTION_CONTEXTS,
 )
 from jiuwenswarm.common.config import get_config
-
-
-_ACTION_SCOPE_POLICY: dict[str, tuple[str, ...]] = {
-    "bash": ("command",),
-    "mcp_exec_command": ("command",),
-    "create_terminal": ("cmd",),
-    "write_file": ("file_path",),
-    "edit_file": ("file_path",),
-    "acp_chat": ("agent",),
-    "read_file": ("file_path",),
-    "list_files": ("path",),
-    "glob": ("path",),
-    "grep": ("path",),
-}
-_FILE_SCOPE_TOOLS = frozenset({"write_file", "edit_file"})
-_GLOB_CHARS = frozenset("*?[")
-
-
-def get_a4p_supported_action_names() -> tuple[str, ...]:
-    return tuple(_ACTION_SCOPE_POLICY)
+from jiuwenswarm.common.i18n import resolved_runtime_language
 
 
 def _action_scope_schema_description() -> str:
     supported = ", ".join(
         f"{tool} -> {' or '.join(fields)}"
-        for tool, fields in _ACTION_SCOPE_POLICY.items()
+        for tool, fields in ACTION_SCOPE_POLICY.items()
     )
+    if resolved_runtime_language() == "cn":
+        return (
+            f"用工具的实际字段填写非空的安全关键约束。支持的字段为 {supported}。其他普通调用参数可自动放行。"
+            "Shell 默认逐条授权完整精确命令。仅当一个动态参数无法预先确定，且通配不会覆盖空白、"
+            "Shell 运算符、重定向或其他参数时，才使用窄范围通配。"
+            "read_file/write_file/edit_file 的 file_path 使用具体文件或固定目录下的文件名模式。"
+            "例如同层批量写入用 /output/stories/*.md。list_files 的 path 默认只授权指定目录。"
+            "仅当任务需要子目录时，以上四种工具可分别申请 /project/**，覆盖指定目录及全部子目录。"
+            "文件操作还可用 /project/**/*.md 限定各层文件名。递归范围要求固定绝对目录，不能用文件系统根目录、"
+            "相对路径或 ..。执行时使用具体路径。不要提交裸 * 或未解析的占位符。"
+            "read_file、list_files、glob 和 grep 在申请和执行时都需要无 .. 的绝对路径。"
+            "glob 按精确目录递归查找文件名，grep 按精确文件或目录搜索正文并返回片段。"
+            "范围内搜索词和条数可变。浏览或搜索文件名不含读取权限，读取不含写入权限。"
+        )
     return (
         "Non-empty security-critical constraints using real tool schema keys. "
         f"Supported tool fields: {supported}. Other ordinary call parameters are allowed automatically. "
@@ -58,8 +54,12 @@ def _action_scope_schema_description() -> str:
         "Never use a bare * as the entire parameter or submit unresolved placeholders as scope constraints. "
         "Runtime values need not be known yet if their allowed scope can already be expressed."
         " For read_file, list_files, glob and grep, both authorization and execution must use explicit absolute paths "
-        "without '..' segments (never omit path or use '.'). read_file permits a filename glob under one fixed "
-        "directory; list_files/glob require an exact directory path; grep requires an exact file or directory path. "
+        "without '..' segments (never omit path or use '.'). A filename glob such as *.md matches one level. "
+        "list_files normally authorizes one exact directory. Only when subdirectories are needed, request "
+        "/project/** separately for list_files, read_file, write_file or edit_file to include the directory "
+        "and all subdirectories. File actions may use /project/**/*.md to filter filenames at all levels. "
+        "Recursive scopes require a fixed absolute directory below the filesystem root without '..'. "
+        "Execute with concrete paths. glob requires an exact directory and grep an exact file or directory. "
         "glob authorizes recursive filename discovery; grep authorizes recursive content search including snippets. "
         "Search keywords and result limits may change inside the authorized root. Browsing or filename search "
         "does not grant read_file permission, and reading never grants writing."
@@ -87,14 +87,31 @@ def _has_scope_value(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _is_valid_file_scope(value: Any) -> bool:
-    if not _has_scope_value(value):
-        return False
-    normalized = value.strip().replace("\\", "/")
-    directory, separator, filename = normalized.rpartition("/")
-    if not filename or any(char in directory for char in _GLOB_CHARS):
-        return False
-    return bool(separator) or not any(char in filename for char in _GLOB_CHARS)
+def _public_action(action: dict[str, Any]) -> dict[str, Any]:
+    return {"name": action["name"], "params": display_path_action(action)["params"]}
+
+
+def _path_scope_error(name: str, value: str) -> str:
+    chinese = resolved_runtime_language() == "cn"
+    if "**" in value:
+        example = "/dir/**" if name == "list_files" else "/dir/**, /dir/**/*.md"
+        if name in {"glob", "grep"}:
+            return f"{name} 的搜索路径不支持 **。" if chinese else f"{name} does not support ** in its search path."
+        return (
+            f"{name} 的递归范围无效。请使用根目录之下的固定绝对目录，不得包含 ..。示例为 {example}。"
+            if chinese else
+            f"Invalid recursive scope for {name}. Use a fixed absolute directory below the filesystem root "
+            f"without '..', e.g. {example}."
+        )
+    if name in {"write_file", "edit_file"}:
+        return (
+            f"{name} 需要具体文件或固定目录下的文件名模式。"
+            if chinese else f"{name} requires a filename or a filename glob under a fixed directory."
+        )
+    return (
+        f"{name} 的路径无效。请使用不含 .. 的绝对路径，并检查文件或目录类型。"
+        if chinese else f"Invalid {name} path. Use an absolute path without '..' and check the file or directory type."
+    )
 
 
 def _agent_intent_summary(intent: Any) -> Any:
@@ -104,7 +121,7 @@ def _agent_intent_summary(intent: Any) -> Any:
     summary["actions"] = [
         {
             key: value
-            for key, value in action.items()
+            for key, value in display_path_action(action).items()
             if key != "allowExtraParams"
         }
         for action in intent.get("actions") or []
@@ -134,13 +151,13 @@ def _normalize_actions(actions: Any) -> list[dict[str, Any]]:
                 message=f"action at index {index} is missing name",
                 action_index=index,
             )
-        required_fields = _ACTION_SCOPE_POLICY.get(name)
+        required_fields = ACTION_SCOPE_POLICY.get(name)
         if required_fields is None:
             raise _ActionScopeError(
                 code="A4P_ACTION_SCOPE_UNSUPPORTED",
                 message=(
                     f"A4P intent scope is not configured for tool: {name}; "
-                    "use the normal tool approval flow"
+                    "use the normal tool approval flow for interactive calls only"
                 ),
                 action_index=index,
                 action_name=name,
@@ -158,16 +175,6 @@ def _normalize_actions(actions: Any) -> list[dict[str, Any]]:
         # Ignore obsolete Agent input while keeping the SDK protocol internal.
         params.pop("allowExtraParams", None)
         params = normalize_a4p_action_params(name, params)
-        try:
-            params = normalize_read_path_params(name, params, scope=True)
-        except (ValueError, OSError, RuntimeError) as exc:
-            raise _ActionScopeError(
-                code="A4P_ACTION_SCOPE_INVALID",
-                message=str(exc),
-                action_index=index,
-                action_name=name,
-                required_scope_fields=required_fields,
-            ) from exc
         if not params:
             raise _ActionScopeError(
                 code="A4P_ACTION_SCOPE_INVALID",
@@ -187,17 +194,16 @@ def _normalize_actions(actions: Any) -> list[dict[str, Any]]:
                 action_name=name,
                 required_scope_fields=required_fields,
             )
-        if name in _FILE_SCOPE_TOOLS and not _is_valid_file_scope(params.get("file_path")):
+        try:
+            params = normalize_path_params(name, params, scope=True)
+        except (ValueError, OSError, RuntimeError) as exc:
             raise _ActionScopeError(
                 code="A4P_ACTION_SCOPE_INVALID",
-                message=(
-                    f"action {name} at index {index} file_path must be a concrete filename "
-                    "or a filename glob under a fixed directory; a directory path alone is invalid"
-                ),
+                message=_path_scope_error(name, params[required_fields[0]]),
                 action_index=index,
                 action_name=name,
                 required_scope_fields=required_fields,
-            )
+            ) from exc
         normalized.append(
             {
                 "name": name,
@@ -270,15 +276,16 @@ async def request_a4p_intent_authorization(
             "code": "A4P_WEB_SESSION_REQUIRED",
         }
     channel_id = execution_context.channel_id
+    cron_job_id = str(cron_job_id or "").strip()
     try:
         normalized_actions = _normalize_actions(actions)
     except _ActionScopeError as exc:
-        AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-            session_id,
-            request_id=execution_context.request_id,
-            status="failed",
-            error=str(exc),
-        )
+        # Neither a job request nor an unsupported action is a session approval attempt.
+        if not cron_job_id and exc.code != "A4P_ACTION_SCOPE_UNSUPPORTED":
+            AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
+                session_id, request_id=execution_context.request_id,
+                status="failed", error=str(exc),
+            )
         return {
             "ok": False,
             "error": str(exc),
@@ -296,7 +303,6 @@ async def request_a4p_intent_authorization(
     if validity_seconds is not None:
         validity = max(1, int(validity_seconds))
 
-    cron_job_id = str(cron_job_id or "").strip()
     cron_target = None
     if cron_job_id:
         try:
@@ -305,18 +311,8 @@ async def request_a4p_intent_authorization(
                 request_id=execution_context.request_id, session_id=session_id,
             )
         except Exception as exc:
-            AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-                session_id, request_id=execution_context.request_id,
-                status="failed", error=str(exc),
-            )
             return {"ok": False, "error": str(exc), "code": "CRON_JOB_QUERY_FAILED"}
         if cron_target is None:
-            AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-                session_id,
-                request_id=execution_context.request_id,
-                status="failed",
-                error=f"Cron job not found: {cron_job_id}",
-            )
             return {
                 "ok": False,
                 "error": f"Cron job not found: {cron_job_id}",
@@ -324,12 +320,6 @@ async def request_a4p_intent_authorization(
             }
         if cron_target["enabled"]:
             error = f"Cron job must be disabled before A4P authorization: {cron_job_id}"
-            AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-                session_id,
-                request_id=execution_context.request_id,
-                status="failed",
-                error=error,
-            )
             return {
                 "ok": False,
                 "error": error,
@@ -343,13 +333,14 @@ async def request_a4p_intent_authorization(
         "deniedActions": [],
     }
     pending_actions: list[dict[str, Any]] = []
+    reused_token = False
     for action in normalized_actions:
         # Future cron runs cannot inherit this interactive session's permissions.
         # Keep their complete scope, including when replacing an existing token.
         if cron_job_id:
             pending_actions.append(action)
             continue
-        public_action = {"name": action["name"], "params": action["params"]}
+        public_action = _public_action(action)
         level = await evaluate_action(session_id, action)
         if level == "deny":
             preflight["deniedActions"].append(public_action)
@@ -370,13 +361,11 @@ async def request_a4p_intent_authorization(
                 token = None
             if token is not None:
                 preflight["permittedActions"].append(public_action)
+                reused_token = True
                 continue
         pending_actions.append(action)
 
-    preflight["unapprovedActions"] = [
-        {"name": action["name"], "params": action["params"]}
-        for action in pending_actions
-    ]
+    preflight["unapprovedActions"] = [_public_action(action) for action in pending_actions]
     if preflight["deniedActions"]:
         error = "Permission policy denies candidate actions; revise the plan before requesting authorization"
         AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
@@ -391,10 +380,12 @@ async def request_a4p_intent_authorization(
             **preflight,
         }
     if not pending_actions:
-        AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-            session_id, request_id=execution_context.request_id,
-            status="approved",
-        )
+        # A policy allow must not overwrite an earlier session rejection.
+        attempt = AUTHORIZATION_EXECUTION_CONTEXTS.get_attempt(session_id)
+        if reused_token and attempt is not None and attempt.status == "not_requested":
+            AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
+                session_id, request_id=execution_context.request_id, status="approved",
+            )
         return {
             "ok": True,
             "authorizationRequired": False,
@@ -404,11 +395,10 @@ async def request_a4p_intent_authorization(
             "cronJobId": None,
             **preflight,
         }
-    AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-        session_id,
-        request_id=execution_context.request_id,
-        status="pending",
-    )
+    if not cron_job_id:
+        AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
+            session_id, request_id=execution_context.request_id, status="pending",
+        )
     try:
         payload = await runtime.request_intent_authorization(
             session_id=session_id,
@@ -422,12 +412,11 @@ async def request_a4p_intent_authorization(
             authorizer_route=execution_context.authorizer_route,
         )
     except Exception as exc:  # noqa: BLE001
-        AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-            session_id,
-            request_id=execution_context.request_id,
-            status="failed",
-            error=str(exc),
-        )
+        if not cron_job_id:
+            AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
+                session_id, request_id=execution_context.request_id,
+                status="failed", error=str(exc),
+            )
         return {
             "ok": False,
             "error": f"A4P intent authorization failed: {exc}",
@@ -437,20 +426,17 @@ async def request_a4p_intent_authorization(
         }
     token = payload.get("intentToken") if isinstance(payload.get("intentToken"), dict) else {}
     approved = bool(payload.get("approved")) and bool(token)
-    AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
-        session_id,
-        request_id=execution_context.request_id,
-        status="approved" if approved else "rejected",
-        error=str(payload.get("rejectReason") or ""),
-    )
+    if not cron_job_id:
+        AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
+            session_id, request_id=execution_context.request_id,
+            status="approved" if approved else "rejected",
+            error=str(payload.get("rejectReason") or ""),
+        )
     if approved:
         newly_authorized = payload.get("authorizedActions")
         if newly_authorized is None:
             newly_authorized = (token.get("intent") or {}).get("actions", [])
-        newly_authorized = [
-            {"name": action["name"], "params": action["params"]}
-            for action in newly_authorized
-        ]
+        newly_authorized = [_public_action(action) for action in newly_authorized]
         pending_public = preflight["unapprovedActions"]
         preflight["permittedActions"].extend(
             action for action in pending_public if action in newly_authorized
@@ -481,10 +467,11 @@ async def request_a4p_intent_authorization(
         result["code"] = verification_result.get("code")
     if cron_job_id and approved:
         result["cronJobEnabled"] = False
-        result["nextAction"] = {
-            "tool": "cron_toggle_job",
-            "arguments": {"job_id": cron_job_id, "enabled": True},
-        }
+        if not result["partial"] and not preflight["unapprovedActions"]:
+            result["nextAction"] = {
+                "tool": "cron_toggle_job",
+                "arguments": {"job_id": cron_job_id, "enabled": True},
+            }
     return result
 
 
@@ -492,14 +479,15 @@ def get_tools(session_id: str | None = None) -> list[Any]:
     """Return A4P tools for Agent registration."""
     from openjiuwen.core.foundation.tool import LocalFunction, ToolCard, ToolExposure
 
-    supported_actions = ", ".join(get_a4p_supported_action_names())
+    supported_actions = list(get_a4p_supported_action_names())
     card = ToolCard(
         name="request_a4p_intent_authorization",
         exposure=ToolExposure.DIRECT,
         parallel_safe=False,
         description=(
             "Before reading, listing, searching, writing or running Shell commands, submit candidate scopes for "
-            f"{supported_actions}. Do not read files first to prepare authorization. The backend filters session "
+            f"{', '.join(supported_actions)}. Call unlisted tools directly under normal interactive permission checks. "
+            "Do not read files first to prepare authorization. The backend filters session "
             "actions already allowed by policy or covered by valid tokens; uncertain scopes still require approval.\n\n"
             "Without cronJobId, authorization belongs to the current Web session and may cover only the current "
             "stage. Reuse approved scopes when runtime values match. With cronJobId, authorize the complete future "
@@ -507,7 +495,8 @@ def get_tools(session_id: str | None = None) -> list[Any]:
             "approval during execution.\n\n"
             "Inspect permittedActions, unapprovedActions and deniedActions: permittedActions combines policy-allowed, "
             "token-covered and newly approved actions; unapprovedActions still lack approval, "
-            "including user-unselected actions; deniedActions are prohibited by policy. Execute only permittedActions. "
+            "including user-unselected actions; deniedActions are prohibited by policy. "
+            "Execute only permittedActions among the submitted actions. "
             "Keep a cron job disabled until every planned action is permitted.\n\n"
             "This tool prepares authorization and does not execute actions. ok=true with authorizationRequired=false "
             "means no new approval or token was needed; approved may be false. Actual calls still check permissions. "
@@ -526,6 +515,7 @@ def get_tools(session_id: str | None = None) -> list[Any]:
                         "properties": {
                             "name": {
                                 "type": "string",
+                                "enum": supported_actions,
                                 "description": "Actual supported tool name.",
                             },
                             "params": {

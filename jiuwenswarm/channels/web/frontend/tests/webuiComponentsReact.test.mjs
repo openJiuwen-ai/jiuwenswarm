@@ -93,8 +93,10 @@ const {
   useWebUISlot,
   computeMenuLayout,
   DEFAULT_MENU_MAX_VISIBLE,
+  ApplicationMenuProvider,
   useApplicationMenu,
   SessionSidebar,
+  JiuwenMateRail,
   WebUIExtensionRoot,
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
@@ -3803,14 +3805,18 @@ test('application menu navigation and page mount without a session and stay moun
       WebUIProvider,
       { runtime, registry: componentRendererRegistry },
       createElement(
-        WebUISlotProvider,
-        { sessionId, onOpenPage: setPage, activePage: page },
-        createElement(SessionSidebar, {
-          activeNav: page ? 'webui' : 'chat',
-          onNavigate: () => {},
-          showNewSession: false,
-        }),
-        page ? createElement(WebUIPageHost, { target: page }) : null,
+        ApplicationMenuProvider,
+        { appMode: 'personal' },
+        createElement(
+          WebUISlotProvider,
+          { sessionId, onOpenPage: setPage, activePage: page },
+          createElement(SessionSidebar, {
+            activeNav: page ? 'webui' : 'chat',
+            onNavigate: () => {},
+            showNewSession: false,
+          }),
+          page ? createElement(WebUIPageHost, { target: page }) : null,
+        ),
       ),
     );
   }
@@ -4097,6 +4103,35 @@ test('frontend protocol enforces strict MenuItem root and extras passthrough on 
   });
   assert.deepEqual(ok.value.tree.props.extra, { badge: 3, nested: { ok: true } });
 
+  const policyOnly = pipeline.processRenderFrame(frame({
+    component: 'MenuItem',
+    props: {
+      appModes: ['team'],
+      visible: false,
+      menuPolicy: {
+        visibilityOverrides: [{ builtin: 'memory', visible: false }],
+      },
+    },
+  }, 1, baseTarget));
+  assert.equal(policyOnly.ok, true);
+  assert.deepEqual(policyOnly.value.tree.props.appModes, ['team']);
+  assert.equal(policyOnly.value.tree.props.visible, false);
+
+  const independentDedup = pipeline.processRenderFrame(frame({
+    component: 'MenuItem',
+    props: {
+      appModes: ['personal', 'team'],
+      visible: false,
+      title: 'Hidden With Meta',
+      icon: 'code',
+      menuPolicy: {
+        orderOverrides: [{ builtin: 'memory', order: 100 }],
+        visibilityOverrides: [{ builtin: 'memory', visible: true }],
+      },
+    },
+  }, 1, baseTarget));
+  assert.equal(independentDedup.ok, true);
+
   const badFrames = [
     frame({ component: 'Button', props: { value: 'old' } }, 1, baseTarget),
     frame({ component: 'MenuItem', props: { title: 'x', icon: 'code' } }, 1, { ...baseTarget, slot_id: 'task.function' }),
@@ -4121,6 +4156,27 @@ test('frontend protocol enforces strict MenuItem root and extras passthrough on 
     frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { maxVisible: 1.5 } } }, 1, baseTarget),
     frame({ component: 'MenuItem', props: { title: 'x', icon: 'not-real' } }, 1, baseTarget),
     frame({ component: 'MenuItem', props: { title: 'x', icon: 'code' }, children: [{ component: 'Text', props: { value: 'c' } }] }, 1, baseTarget),
+    // appModes / visible / visibilityOverrides / conditional required fields
+    frame({ component: 'MenuItem', props: {} }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x' } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { icon: 'code' } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', appModes: [] } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', appModes: ['team', 'team'] } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', appModes: ['other'] } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', visible: 'false' } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false, menuPolicy: {} } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false, menuPolicy: { priority: 1 } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false, menuPolicy: { orderOverrides: [] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false, menuPolicy: { visibilityOverrides: [] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false, title: '   ', menuPolicy: { enableOverflow: true } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { visible: false, icon: 'bad-icon', menuPolicy: { enableOverflow: true } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { visibilityOverrides: [{ builtin: '', visible: false }] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { visibilityOverrides: [{ builtin: ' memory ', visible: false }] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { visibilityOverrides: [{ builtin: '__proto__', visible: false }] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { visibilityOverrides: [{ builtin: 'memory', visible: 'false' }] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { visibilityOverrides: [{ builtin: 'memory' }] } } }, 1, baseTarget),
+    frame({ component: 'MenuItem', props: { title: 'x', icon: 'code', menuPolicy: { visibilityOverrides: [{ builtin: 'memory', visible: false }, { builtin: 'memory', visible: true }] } } }, 1, baseTarget),
   ];
   for (const input of badFrames) {
     const result = pipeline.processRenderFrame(input);
@@ -4189,6 +4245,23 @@ test('computeMenuLayout sorts deterministically, protects pinned items, and fall
     },
   );
   assert.deepEqual(overridden.visibleItems.map((i) => i.id), ['agents', 'chat', 'pkg.a:m']);
+
+  // visibilityOverrides hides builtin items only, protects legacyPlugin and plugin items, and skips More when count fits.
+  const hiddenLayout = computeMenuLayout(
+    [
+      mk('chat', 'builtin', 100),
+      mk('memory', 'builtin', 200),
+      mk('legacy', 'builtin', 300, { meta: { legacyPlugin: true } }),
+      mk('pkg.p:m', 'plugin', 400),
+    ],
+    {
+      maxVisible: 3,
+      enableOverflow: true,
+      visibilityOverrides: { memory: false, legacy: false, 'pkg.p:m': false },
+    },
+  );
+  assert.deepEqual(hiddenLayout.visibleItems.map((i) => i.id), ['chat', 'legacy', 'pkg.p:m']);
+  assert.equal(hiddenLayout.overflowItems.length, 0);
 });
 
 test('SessionSidebar interleaves plugin MenuItems, defers overflow markDisplayed, highlights More, and respects opensMainPage', async () => {
@@ -4205,13 +4278,17 @@ test('SessionSidebar interleaves plugin MenuItems, defers overflow markDisplayed
       WebUIProvider,
       { runtime, registry: componentRendererRegistry },
       createElement(
-        WebUISlotProvider,
-        { sessionId: null, activePage, onOpenPage: (t) => openedPages.push(t) },
-        createElement(SessionSidebar, {
-          activeNav: activePage ? 'webui' : 'chat',
-          onNavigate: () => {},
-          showNewSession: false,
-        }),
+        ApplicationMenuProvider,
+        { appMode: 'personal' },
+        createElement(
+          WebUISlotProvider,
+          { sessionId: null, activePage, onOpenPage: (t) => openedPages.push(t) },
+          createElement(SessionSidebar, {
+            activeNav: activePage ? 'webui' : 'chat',
+            onNavigate: () => {},
+            showNewSession: false,
+          }),
+        ),
       ),
     );
   }
@@ -4311,13 +4388,17 @@ test('first MenuItem declaring maxVisible or enableOverflow wins for the host me
       WebUIProvider,
       { runtime, registry: componentRendererRegistry },
       createElement(
-        WebUISlotProvider,
-        { sessionId: null },
-        createElement(SessionSidebar, {
-          activeNav: 'chat',
-          onNavigate: () => {},
-          showNewSession: false,
-        }),
+        ApplicationMenuProvider,
+        { appMode: 'personal' },
+        createElement(
+          WebUISlotProvider,
+          { sessionId: null },
+          createElement(SessionSidebar, {
+            activeNav: 'chat',
+            onNavigate: () => {},
+            showNewSession: false,
+          }),
+        ),
       ),
     );
   }
@@ -4391,13 +4472,17 @@ test('MenuItem priority resolves conflicts across enableOverflow, maxVisible, an
       WebUIProvider,
       { runtime, registry: componentRendererRegistry },
       createElement(
-        WebUISlotProvider,
-        { sessionId: null },
-        createElement(SessionSidebar, {
-          activeNav: 'chat',
-          onNavigate: () => {},
-          showNewSession: false,
-        }),
+        ApplicationMenuProvider,
+        { appMode: 'personal' },
+        createElement(
+          WebUISlotProvider,
+          { sessionId: null },
+          createElement(SessionSidebar, {
+            activeNav: 'chat',
+            onNavigate: () => {},
+            showNewSession: false,
+          }),
+        ),
       ),
     );
   }
@@ -4525,13 +4610,17 @@ test('MenuItem equal-priority conflicts break deterministically by packageId/ins
     WebUIProvider,
     { runtime, registry: componentRendererRegistry },
     createElement(
-      WebUISlotProvider,
-      { sessionId: null },
-      createElement(SessionSidebar, {
-        activeNav: 'chat',
-        onNavigate: () => {},
-        showNewSession: false,
-      }),
+      ApplicationMenuProvider,
+      { appMode: 'personal' },
+      createElement(
+        WebUISlotProvider,
+        { sessionId: null },
+        createElement(SessionSidebar, {
+          activeNav: 'chat',
+          onNavigate: () => {},
+          showNewSession: false,
+        }),
+      ),
     ),
   );
 
@@ -4674,9 +4763,13 @@ test('useApplicationMenu skips Object.prototype icon keys without crashing', asy
       WebUIProvider,
       { runtime, registry: componentRendererRegistry },
       createElement(
-        WebUISlotProvider,
-        { sessionId: null },
-        createElement(SessionSidebar, { activeNav: 'chat', onNavigate: () => {}, showNewSession: false }),
+        ApplicationMenuProvider,
+        { appMode: 'personal' },
+        createElement(
+          WebUISlotProvider,
+          { sessionId: null },
+          createElement(SessionSidebar, { activeNav: 'chat', onNavigate: () => {}, showNewSession: false }),
+        ),
       ),
     )));
     await act(async () => {
@@ -4690,6 +4783,438 @@ test('useApplicationMenu skips Object.prototype icon keys without crashing', asy
     await act(async () => root.unmount());
     container.remove();
     baseRuntime.dispose();
+  }
+});
+
+test('shared ApplicationMenuProvider keeps one ui.ready subscription across mode switches and filters by appModes', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  let allowOpen = true;
+  const openedTeamPages = [];
+
+  function DualHarness({ mode, teamView = 'office', teamMenuPage = null, onSelectTeamView = () => {}, onOpenTeamPage }) {
+    return createElement(
+      WebUIProvider,
+      { runtime, registry: componentRendererRegistry },
+      createElement(
+        ApplicationMenuProvider,
+        { appMode: mode },
+        mode === 'personal'
+          ? createElement(
+            WebUISlotProvider,
+            { sessionId: null },
+            createElement(SessionSidebar, { activeNav: 'chat', onNavigate: () => {}, showNewSession: false }),
+          )
+          : createElement(
+            WebUISlotProvider,
+            {
+              sessionId: null,
+              activePage: teamMenuPage,
+              onOpenPage: onOpenTeamPage ?? ((next) => {
+                if (!allowOpen) return false;
+                openedTeamPages.push(next);
+                return true;
+              }),
+            },
+            createElement(JiuwenMateRail, {
+              activeView: teamMenuPage ? null : teamView,
+              activePublicLabel: null,
+              onViewChange: onSelectTeamView,
+              onOpenExistingPage: () => {},
+              onExit: () => {},
+            }),
+          ),
+      ),
+    );
+  }
+
+  const sharedTarget = { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.shared', instance_key: 'm' };
+  const personalOnly = { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.personal', instance_key: 'm' };
+  const teamOnly = { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.team', instance_key: 'm' };
+  const teamPolicy = { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.policy', instance_key: 'm' };
+  const teamReadyCount = () => transport.dispatches.filter(
+    (request) => request.event === 'ui.ready' && request.target.slotId === 'application.menu',
+  ).length;
+  try {
+    await act(async () => root.render(createElement(DualHarness, { mode: 'personal' })));
+    assert.equal(teamReadyCount(), 1);
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { title: 'Shared', icon: 'code', order: 150 },
+        events: { 'ui.click': { id: 'shared.open' } },
+      }, 1, sharedTarget));
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: {
+          title: 'Personal Only',
+          icon: 'code',
+          order: 160,
+          appModes: ['personal'],
+          // High-priority personal-only policy must not hide team items.
+          menuPolicy: { priority: 100, visibilityOverrides: [{ builtin: 'office', visible: false }] },
+        },
+      }, 1, personalOnly));
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { title: 'Team Only', icon: 'git-branch', order: 170, appModes: ['team'] },
+        events: { 'ui.click': { id: 'team.open' } },
+      }, 1, teamOnly));
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: {
+          appModes: ['team'],
+          visible: false,
+          menuPolicy: { visibilityOverrides: [{ builtin: 'memory', visible: false }] },
+        },
+      }, 1, teamPolicy));
+    });
+
+    const personalPlugins = [...container.querySelectorAll('[data-testid="session-sidebar-plugin-menu-item"]')]
+      .map((el) => el.getAttribute('data-variant'));
+    assert.deepEqual(personalPlugins, ['pkg.shared:m', 'pkg.personal:m']);
+    assert.ok(container.querySelector('[data-testid="session-sidebar-nav-item"][data-variant="memory"]'));
+    assert.equal(runtime.getInstance('|application.menu|pkg.policy|m').displayedRevision, 0);
+
+    // Switch to team mode and back without triggering extra ui.ready dispatches.
+    await act(async () => root.render(createElement(DualHarness, { mode: 'team' })));
+    assert.equal(teamReadyCount(), 1);
+    const teamPlugins = [...container.querySelectorAll('[data-testid="session-sidebar-plugin-menu-item"]')]
+      .map((el) => el.getAttribute('data-variant'));
+    assert.deepEqual(teamPlugins, ['pkg.shared:m', 'pkg.team:m']);
+    assert.ok(container.querySelector('[data-testid="jiuwenmate-rail"]'));
+    assert.ok(container.querySelector('[data-testid="jiuwenmate-rail-nav"]'));
+    assert.ok(container.querySelector('[data-testid="jiuwenmate-rail-logo"]'));
+    assert.ok(container.querySelector('[data-testid="jiuwenmate-rail-local-item"][data-variant="office"]'));
+    assert.equal(container.querySelector('[data-testid="jiuwenmate-rail-existing-item"][data-variant="nav.memory"]'), null);
+    assert.equal(runtime.getInstance('|application.menu|pkg.policy|m').displayedRevision, 0, 'policy-only item must not report displayed');
+
+    // Cancelled navigation (onOpenPage returning false) blocks ui.click.
+    allowOpen = false;
+    await click(container.querySelector('[data-testid="session-sidebar-plugin-menu-item"][data-variant="pkg.team:m"]'));
+    assert.equal(openedTeamPages.length, 0);
+    assert.equal(transport.dispatches.filter((r) => r.event === 'ui.click' && r.target.packageId === 'pkg.team').length, 0);
+
+    // Accepted navigation opens the page and emits ui.click once, highlighting only the plugin item.
+    allowOpen = true;
+    await click(container.querySelector('[data-testid="session-sidebar-plugin-menu-item"][data-variant="pkg.team:m"]'));
+    assert.equal(openedTeamPages.length, 1);
+    assert.equal(transport.dispatches.filter((r) => r.event === 'ui.click' && r.target.packageId === 'pkg.team').length, 1);
+    await act(async () => root.render(createElement(DualHarness, { mode: 'team', teamMenuPage: openedTeamPages[0] })));
+    const pressedAfterOpen = [...container.querySelectorAll('nav button[aria-pressed="true"]')]
+      .map((el) => el.getAttribute('data-variant'));
+    assert.deepEqual(pressedAfterOpen, ['pkg.team:m']);
+
+    // Returning to native view leaves only the native item highlighted.
+    await act(async () => root.render(createElement(DualHarness, { mode: 'team', teamMenuPage: null, teamView: 'messages' })));
+    const pressedNative = [...container.querySelectorAll('nav button[aria-pressed="true"]')]
+      .map((el) => el.getAttribute('data-variant'));
+    assert.deepEqual(pressedNative, ['messages']);
+
+    await act(async () => root.render(createElement(DualHarness, { mode: 'personal' })));
+    assert.equal(teamReadyCount(), 1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+  }
+});
+
+test('bad visible MenuItem does not pollute menuPolicy and disconnect only skips hidden overrides', async () => {
+  const transport = createMockTransport();
+  const baseRuntime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  baseRuntime.start();
+  let serverConnected = true;
+  const runtime = {
+    ...baseRuntime,
+    getInstance(key) {
+      const snap = baseRuntime.getInstance(key);
+      if (!snap?.frame) return snap;
+      if (snap.target.packageId === 'pkg.bad') {
+        return {
+          ...snap,
+          frame: { ...snap.frame, tree: { ...snap.frame.tree, props: { ...snap.frame.tree.props, icon: 'constructor' } } },
+        };
+      }
+      if (!serverConnected && snap.target.packageId === 'pkg.high-show') {
+        return { ...snap, connected: false };
+      }
+      if (!serverConnected && snap.target.packageId === 'pkg.high-hide') {
+        return { ...snap, connected: false };
+      }
+      return snap;
+    },
+  };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const renderTeam = () => createElement(
+    WebUIProvider,
+    { runtime, registry: componentRendererRegistry },
+    createElement(
+      ApplicationMenuProvider,
+      { appMode: 'team' },
+      createElement(
+        WebUISlotProvider,
+        { sessionId: null },
+        createElement(JiuwenMateRail, {
+          activeView: 'office',
+          activePublicLabel: null,
+          onViewChange: () => {},
+          onOpenExistingPage: () => {},
+          onExit: () => {},
+        }),
+      ),
+    ),
+  );
+  try {
+    await act(async () => root.render(renderTeam()));
+    await act(async () => {
+      // Bad visible item with high-priority policy must be skipped entirely.
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: {
+          title: 'Bad',
+          icon: 'code',
+          menuPolicy: { priority: 500, visibilityOverrides: [{ builtin: 'office', visible: false }] },
+        },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.bad', instance_key: 'm' }));
+      // Low-priority hides memory and settings.
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: {
+          visible: false,
+          menuPolicy: {
+            priority: 10,
+            visibilityOverrides: [
+              { builtin: 'memory', visible: false },
+              { builtin: 'settings', visible: false },
+            ],
+          },
+        },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.low-hide', instance_key: 'm' }));
+      // High-priority restores settings (visible: true) and hides messages (visible: false).
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: {
+          visible: false,
+          menuPolicy: {
+            priority: 50,
+            visibilityOverrides: [{ builtin: 'settings', visible: true }],
+          },
+        },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.high-show', instance_key: 'm' }));
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: {
+          visible: false,
+          menuPolicy: {
+            priority: 50,
+            visibilityOverrides: [{ builtin: 'messages', visible: false }],
+          },
+        },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.high-hide', instance_key: 'm' }));
+    });
+    assert.ok(container.querySelector('[data-variant="office"]'), 'bad visible item policy must be ignored');
+    assert.equal(container.querySelector('[data-variant="nav.memory"]'), null);
+    assert.equal(container.querySelector('[data-variant="messages"]'), null);
+    assert.ok(container.querySelector('[data-variant="jiuwenmate.nav.settings"]'));
+
+    // Disconnect high-priority entries: visible: false is skipped (messages returns),
+    // while visible: true is preserved (settings stays visible over low-priority hide).
+    serverConnected = false;
+    await act(async () => {
+      transport.setConnectionState('disconnected');
+    });
+    await act(async () => root.render(renderTeam()));
+    assert.ok(container.querySelector('[data-variant="messages"]'), 'disconnected hide override must be skipped');
+    assert.ok(container.querySelector('[data-variant="jiuwenmate.nav.settings"]'), 'disconnected visible: true override must remain active');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    baseRuntime.dispose();
+  }
+});
+
+test('useApplicationMenu closes hidden menu pages including background pages and restores all-hidden rails', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  let closed = 0;
+  const menuTarget = {
+    scope: 'application',
+    sessionId: '',
+    slotId: 'application.menu.main',
+    packageId: 'pkg.main',
+    instanceKey: 'm',
+  };
+  const taskTarget = {
+    scope: 'application',
+    sessionId: '',
+    slotId: 'task.function.main',
+    packageId: 'pkg.task',
+    instanceKey: 'm',
+  };
+  const renderSidebar = (target, mode = 'personal', background = false) => createElement(
+    WebUIProvider,
+    { runtime, registry: componentRendererRegistry },
+    createElement(
+      ApplicationMenuProvider,
+      { appMode: mode },
+      createElement(
+        WebUISlotProvider,
+        {
+          sessionId: null,
+          activePage: background ? null : target,
+          onClosePage: () => { closed += 1; },
+        },
+        mode === 'personal'
+          ? createElement(SessionSidebar, {
+            activeNav: background ? 'chat' : 'webui',
+            openWebUIPage: target,
+            onNavigate: () => {},
+            showNewSession: false,
+          })
+          : createElement(JiuwenMateRail, {
+            activeView: target ? null : 'office',
+            activePublicLabel: null,
+            onViewChange: () => {},
+            onOpenExistingPage: () => {},
+            onExit: () => {},
+          }),
+      ),
+    ),
+  );
+  const hideAllTeamBuiltins = ['office', 'messages', 'agents', 'personalContext', 'memory', 'skills', 'connectorMarket', 'settings']
+    .map((builtin) => ({ builtin, visible: false }));
+  try {
+    await act(async () => {
+      root.render(renderSidebar(taskTarget, 'personal'));
+    });
+    assert.equal(closed, 0, 'guard must never close task.* pages');
+
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { title: 'Main', icon: 'code', order: 150 },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.main', instance_key: 'm' }));
+      root.render(renderSidebar(menuTarget, 'personal', true));
+    });
+    assert.equal(closed, 0);
+
+    // Moving the entry into overflow does not close its page.
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { title: 'Main', icon: 'code', order: 9999, menuPolicy: { enableOverflow: true, maxVisible: 1 } },
+      }, 2, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.main', instance_key: 'm' }));
+    });
+    assert.equal(closed, 0);
+
+    // Changing to visible: false closes the page even when kept mounted in background (activeNav === 'chat').
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { visible: false, menuPolicy: { visibilityOverrides: hideAllTeamBuiltins } },
+      }, 3, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.main', instance_key: 'm' }));
+    });
+    assert.equal(closed, 1);
+
+    // When all team items are hidden, the restore button appears and restores host-allowed items.
+    await act(async () => root.render(renderSidebar(null, 'team')));
+    const restoreBtn = container.querySelector('[data-testid="session-sidebar-restore-default"]');
+    assert.ok(restoreBtn);
+    await click(restoreBtn);
+    assert.equal(container.querySelector('[data-testid="session-sidebar-restore-default"]'), null);
+    assert.ok(container.querySelector('[data-variant="office"]'));
+    assert.ok(container.querySelector('[data-variant="jiuwenmate.nav.settings"]'));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+  }
+});
+
+test('useApplicationMenu waits until a menu target has been observed before closing it', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  let closed = 0;
+  const pageTarget = { scope: 'application', sessionId: '', slotId: 'application.menu.main', packageId: 'pkg.late', instanceKey: 'm' };
+  const renderSidebar = () => createElement(
+    WebUIProvider,
+    { runtime, registry: componentRendererRegistry },
+    createElement(
+      ApplicationMenuProvider,
+      { appMode: 'personal' },
+      createElement(
+        WebUISlotProvider,
+        { sessionId: null, activePage: pageTarget, onClosePage: () => { closed += 1; } },
+        createElement(SessionSidebar, {
+          activeNav: 'webui',
+          openWebUIPage: pageTarget,
+          onNavigate: () => {},
+          showNewSession: false,
+        }),
+      ),
+    ),
+  );
+  try {
+    // Mounting with a restored target before its MenuItem frame arrives must not close the page.
+    await act(async () => root.render(renderSidebar()));
+    assert.equal(closed, 0);
+
+    // Once the declaration arrives and is later hidden, the page closes normally.
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { title: 'Late', icon: 'code' },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.late', instance_key: 'm' }));
+    });
+    assert.equal(closed, 0);
+
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { visible: false, menuPolicy: { enableOverflow: true } },
+      }, 2, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.late', instance_key: 'm' }));
+    });
+    assert.equal(closed, 1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+  }
+});
+
+test('JiuwenMateRail renders only native items when mounted without ApplicationMenuProvider', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(JiuwenMateRail, {
+      activeView: 'office',
+      activePublicLabel: null,
+      onViewChange: () => {},
+      onOpenExistingPage: () => {},
+      onExit: () => {},
+    })));
+    assert.equal(container.querySelectorAll('[data-testid="jiuwenmate-rail-local-item"]').length, 2);
+    assert.equal(container.querySelectorAll('[data-testid="session-sidebar-plugin-menu-item"]').length, 0);
+    assert.equal(container.querySelector('[data-testid="session-sidebar-overflow-button"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
   }
 });
 
@@ -6540,7 +7065,8 @@ test('translucent preset uses theme bases, concrete colors and only applies with
     assert.match(rule, /\[data-webui-surface='translucent'\]\[data-webui-background='active'\]/, rule);
   }
   // Only role variables of the theme are overridden; no component class appears in the sheet.
-  assert.match(css, /--color-surface-popover:rgba\(250, 250, 250, 0\.97\)/);
+  // Popups are left out of the preset, so they keep the theme's opaque color.
+  assert.doesNotMatch(css, /--color-surface-popover/);
   assert.match(css, /--color-surface-workspace:rgba\(250, 250, 250, 0\.56\)/);
   assert.match(css, /--color-surface-workspace-layer:transparent/);
   assert.match(css, /--color-chat-composer-context-surface:transparent/);
@@ -6573,6 +7099,36 @@ test('sidebar tokens are used as given over the translucent preset and an assist
   assert.match(bubble, /--color-chat-bubble-assistant:rgba\(255, 255, 255, 0\.6\);--chat-bubble-assistant-padding:16px 20px;--chat-bubble-assistant-radius:0 24px 24px 24px/);
 });
 
+test('popups are always opaque: a popup surface token changes only the color', () => {
+  const { buildAppearanceCss, readSurfaceBases } = appearanceModule;
+  const bases = readSurfaceBases(() => '');
+  const rules = (tokens, opacity) => buildAppearanceCss({ surface: 'translucent', surfaceOpacity: opacity, tokens }, bases).split('\n');
+  for (const value of ['#f6f1ff', '#f6f1ff33', 'rgba(246, 241, 255, 0)']) {
+    const [plain, translucent] = rules({ '--color-surface-popover': value }, 0.3);
+    assert.match(plain, /--color-surface-popover:#f6f1ff[;}]/, value);
+    assert.doesNotMatch(translucent, /--color-surface-popover/, value);
+  }
+  // Without the token the theme's own opaque color stays, whatever the panel opacity.
+  for (const opacity of [0.3, 1]) {
+    assert.doesNotMatch(rules({ '--color-surface-floating': '#112233' }, opacity).join('\n'), /--color-surface-popover/);
+  }
+});
+
+test('a popup surface token too dark for the host text is lightened until the text is readable', () => {
+  const { buildAppearanceCss, contrastRatio, parseColor, readSurfaceBases } = appearanceModule;
+  const lightTheme = readFileSync(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
+  const theme = (name) => new RegExp(`\\s${name}:\\s*([^;]+);`).exec(lightTheme)?.[1] ?? '';
+  const bases = readSurfaceBases(theme);
+  const popover = (value) => /--color-surface-popover:(#[0-9a-f]{6})/
+    .exec(buildAppearanceCss({ tokens: { '--color-surface-popover': value } }, bases))[1];
+  for (const value of ['#191919', '#19191900', 'rgba(25, 25, 25, 0)', '#000000', '#7c3aed', '#ff0000', '#808080']) {
+    const surface = parseColor(popover(value));
+    assert.ok(contrastRatio(surface, parseColor(theme('--color-text-primary'))) >= 12, `${value} primary text`);
+    assert.ok(contrastRatio(surface, parseColor(theme('--color-text-secondary'))) >= 3, `${value} secondary text`);
+  }
+  for (const value of ['#ffffff', '#fff1d6', '#f6f1ff', '#d9e8ff']) assert.equal(popover(value), value, 'light colors are used as given');
+});
+
 test('the default theme keeps the original chat look: one declaration per new variable, no assistant bubble', () => {
   const lightTheme = readFileSync(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
   const expected = {
@@ -6581,6 +7137,7 @@ test('the default theme keeps the original chat look: one declaration per new va
     '--color-chat-message-text': 'var(--color-text-primary)',
     '--color-chat-message-meta': 'var(--color-text-meta)',
     '--color-conversation-active-hover-surface': 'var(--color-sidebar-action-hover)',
+    '--color-surface-popover': '#ffffff',
   };
   for (const [name, value] of Object.entries(expected)) {
     // A second declaration later in the block would win and change the default look.
@@ -7369,6 +7926,8 @@ test('FileImport uploads picked files through the host service and emits the tic
     outcome = 'UPLOAD_TOO_LARGE';
     await pick([new window.File(['zip!'], 'big.zip')]);
     assert.equal(find('webui-file-import').dataset.variant, 'error');
+    assert.equal(find('webui-file-import-status').classList.contains('webui-file-import__status--error'), true);
+    assert.equal(find('webui-file-import-status').getAttribute('role'), 'alert');
     assert.match(find('webui-file-import-status').textContent, /太大|too large/);
     assert.equal(transport.dispatches.filter((request) => request.event === 'ui.change').length, 1);
     await act(async () => transport.render('pkg.theme', importTree({ label: 'Import folder', directory: true }), SETTINGS_SLOT));
@@ -7394,6 +7953,38 @@ test('FileImport stays disabled without a host import service', async () => {
   } finally {
     await view.unmount();
     runtime.dispose();
+  }
+});
+
+test('FileImport error status keeps readable danger contrast on light surfaces', () => {
+  const fileImportCss = readFileSync(new URL(
+    '../src/features/webui/renderer/adapters/webuiFileImport/FileImport.css', import.meta.url,
+  ), 'utf8');
+  const lightThemeCss = readFileSync(new URL(
+    '../src/styles/themes/default/light.css', import.meta.url,
+  ), 'utf8');
+  const rule = fileImportCss.match(/\.webui-file-import__status--error\s*\{([^}]*)\}/);
+  assert.ok(rule, 'FileImport.css should define .webui-file-import__status--error');
+  const colorVar = rule[1].match(/color:\s*var\((--color-[a-z0-9-]+)\)/i)?.[1];
+  assert.equal(colorVar, '--color-feedback-danger');
+  const readHex = (name) => lightThemeCss.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6});`, 'i'))?.[1];
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255)
+      .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (fg, bg) => {
+    const [l1, l2] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+    return (l1 + 0.05) / (l2 + 0.05);
+  };
+  const errorHex = readHex(colorVar);
+  assert.ok(errorHex, `light.css should define ${colorVar}`);
+  for (const surface of ['--color-surface-card', '--color-surface-page']) {
+    const surfaceHex = readHex(surface);
+    assert.ok(surfaceHex, `light.css should define ${surface}`);
+    const ratio = contrast(errorHex, surfaceHex);
+    assert.ok(ratio >= 4.5, `${colorVar} (${errorHex}) on ${surface} (${surfaceHex}) contrast is ${ratio.toFixed(2)}:1`);
   }
 });
 

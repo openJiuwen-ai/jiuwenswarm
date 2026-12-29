@@ -40,6 +40,15 @@ def session_pin_order(meta: dict[str, Any]) -> int:
     return _int_or_zero(meta.get("pin_order", 0))
 
 
+def _agent_template_name_from_metadata(meta: dict[str, Any]) -> str:
+    """Return the saved expert template name for list display, if any."""
+    equipment = meta.get("session_equipment")
+    if not isinstance(equipment, dict):
+        return ""
+    name = equipment.get("agent_template_name")
+    return name.strip() if isinstance(name, str) else ""
+
+
 def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str, Any]:
     """Return public session fields, retaining the original metadata fields for TUI."""
     stored_tags = meta.get("tags")
@@ -54,6 +63,7 @@ def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str,
         return {**meta, "tags": tags}
 
     lum = meta.get("last_user_message_at")
+    agent_template_name = _agent_template_name_from_metadata(meta)
     return {
         "session_id": str(meta.get("session_id", "")),
         "title": str(meta.get("title", "")),
@@ -78,6 +88,11 @@ def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str,
         ),
         "model": str(meta.get("model", "")),
         "model_selection": deepcopy(meta.get("model_selection")),
+        **(
+            {"session_equipment": {"agent_template_name": agent_template_name}}
+            if agent_template_name
+            else {}
+        ),
         **({"model_mode": meta["model_mode"]} if meta.get("model_mode") in ("auto", "manual") else {}),
         "moa_enabled": meta.get("moa_enabled") is True,
         "moa_model_enabled": meta.get("moa_model_enabled") is not False,

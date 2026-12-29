@@ -16,7 +16,7 @@
   flex-direction: column;
   gap: 12px;
   border: 0;
-  background: var(--color-surface-card);
+  background: var(--color-surface-popover);
   color: var(--color-text-primary);
   outline: none;
 }

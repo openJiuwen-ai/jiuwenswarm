@@ -278,6 +278,11 @@ def test_background_updates_coalesce_and_stay_with_original_listener(monkeypatch
     service._listener = listener
     published = []
 
+    def schedule(name: str) -> None:
+        config = model_config(name)
+        config["memory"] = {"builtin": {"jiuwen": {"mode": "http"}}}
+        service.schedule_default_model(config)
+
     def publish(_server, settings, _org, _user):
         published.append(settings["llm.default.params.llm_model"])
         if len(published) == 1:
@@ -287,12 +292,12 @@ def test_background_updates_coalesce_and_stay_with_original_listener(monkeypatch
         return True
 
     monkeypatch.setattr(managed, "_publish_model_defaults", publish)
-    service.schedule_default_model(model_config("first"))
+    schedule("first")
     worker = service._model_worker
     try:
         assert entered.wait(timeout=3)
-        service.schedule_default_model(model_config("second"))
-        service.schedule_default_model(model_config("third"))
+        schedule("second")
+        schedule("third")
         assert service._model_worker is worker
         if replace_listener:
             with service._lock:

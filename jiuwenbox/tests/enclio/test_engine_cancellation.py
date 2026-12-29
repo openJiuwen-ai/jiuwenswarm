@@ -41,7 +41,7 @@ async def test_task_cancellation_preserves_cleanup_failure(engine, monkeypatch, 
         await stop.wait()
         cleaning.set()
         await finish.wait()
-        result = cleanup_failure(payload["id"])
+        result = cleanup_failure(payload.run_id)
         outcomes.append(result)
         return result
 
@@ -65,7 +65,7 @@ async def test_cancellation_after_worker_finishes_preserves_cleanup_failure(engi
     outcomes = []
 
     async def execute(payload, data, stop):
-        result = cleanup_failure(payload["id"])
+        result = cleanup_failure(payload.run_id)
         outcomes.append(result)
         # Cancel before shield's completion callback resumes the caller.
         asyncio.get_running_loop().call_soon(task.cancel)
@@ -93,17 +93,17 @@ async def test_cleanup_failure_blocks_queued_and_later_runs(engine, monkeypatch,
         return await acquire()
 
     async def execute(payload, data, internal_stop):
-        calls.append(payload["id"])
+        calls.append(payload.run_id)
         if len(calls) == 1:
             started.set()
             if cancellation != "none":
                 await internal_stop.wait()
             await finish.wait()
-            result = cleanup_failure(payload["id"])
+            result = cleanup_failure(payload.run_id)
             outcomes.append(result)
             return result
         (tmp_path / "unexpected-execution").touch()
-        return RunResult(payload["id"], "exited", exit_code=0)
+        return RunResult(payload.run_id, "exited", exit_code=0)
 
     monkeypatch.setattr(engine._slots, "acquire", claim)
     monkeypatch.setattr(engine, "_execute", execute)
@@ -138,12 +138,12 @@ async def test_successful_cleanup_propagates_cancellation_and_allows_reuse(engin
     calls = []
 
     async def execute(payload, data, stop):
-        calls.append(payload["id"])
+        calls.append(payload.run_id)
         if len(calls) == 1:
             started.set()
             await stop.wait()
-            return RunResult(payload["id"], "cancelled")
-        return RunResult(payload["id"], "exited", exit_code=0)
+            return RunResult(payload.run_id, "cancelled")
+        return RunResult(payload.run_id, "exited", exit_code=0)
 
     monkeypatch.setattr(engine, "_execute", execute)
     policy, command = SandboxPolicy(), CommandRequest(("/bin/true",))
@@ -173,17 +173,17 @@ async def test_cleanup_failure_preserves_second_inflight_run(engine, monkeypatch
         return await acquire()
 
     async def execute(payload, data, stop):
-        label = payload["command"]["argv"][0]
+        label = payload.command.argv[0]
         calls.append(label)
         if label == "A":
             a_started.set()
             await release_a.wait()
-            return cleanup_failure(payload["id"])
+            return cleanup_failure(payload.run_id)
         assert label == "B", calls
         b_started.set()
         await release_b.wait()
         (tmp_path / "b-finished").write_text("preserved")
-        return RunResult(payload["id"], "exited", exit_code=0, command_started=True)
+        return RunResult(payload.run_id, "exited", exit_code=0, command_started=True)
 
     monkeypatch.setattr(engine._slots, "acquire", claim)
     monkeypatch.setattr(engine, "_execute", execute)

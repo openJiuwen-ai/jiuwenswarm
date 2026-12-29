@@ -31,6 +31,7 @@ from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail imp
     is_plan_approval_message,
     strip_inline_plan_approval_choices,
 )
+from jiuwenswarm.agents.harness.common.a4p.action_scope import ACTION_SCOPE_POLICY
 from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
     CUA_SUBAGENT_TYPE,
     is_cua_delegation_approval_message,
@@ -614,6 +615,7 @@ def build_permission_rail(
             is_cron = (
                 channel == "__cron__"
                 or bool(metadata.get("cron"))
+                or bool(metadata.get("cron_id"))
                 or str(host_request_id or "").startswith("cron-")
             )
             is_interactive_web = bool(
@@ -639,7 +641,11 @@ def build_permission_rail(
                     ),
                 )
 
-            if is_cron or is_interactive_web:
+            # Session approval outcomes only govern actions A4P can authorize.
+            # Unlisted tools continue through the host's normal approval checks.
+            if is_cron:
+                cron_job_id = _resolve_cron_job_id(metadata, request_id=host_request_id)
+            if (is_cron or is_interactive_web) and tool_name in ACTION_SCOPE_POLICY:
                 try:
                     from jiuwenswarm.agents.harness.common.a4p.runtime import (
                         get_a4p_runtime,
@@ -674,10 +680,6 @@ def build_permission_rail(
                             agent_name=agent_name,
                         )
                         runtime = get_a4p_runtime()
-                        cron_job_id = _resolve_cron_job_id(
-                            metadata,
-                            request_id=host_request_id,
-                        )
                         if cron_job_id:
                             token = await runtime.find_valid_cron_intent_token(
                                 cron_job_id=cron_job_id,
@@ -750,15 +752,12 @@ def build_permission_rail(
                             verification_error=f"A4P token verification failed: {exc}",
                         )
 
-                # Cron is unattended: never fall through to interactive "interrupt".
-                # Without an A4P token path above, ask must fail closed regardless of
-                # permissions.mode — cron sessions do not install a Smart Approval
-                # LLM rail, so "auto" cannot decide; waiting for HITL would hang.
-                if is_cron:
-                    return _deny_cron_scope(
-                        "定时任务无法使用交互式审批；"
-                        "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
-                    )
+            # Unattended calls never fall through to an interactive prompt.
+            if is_cron:
+                return _deny_cron_scope(
+                    "定时任务无法使用交互式审批；"
+                    "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
+                )
 
             from jiuwenswarm.runtime.client_tools import supports_host_approval
             if channel == "ag-ui" or not supports_host_approval(req.ctx):

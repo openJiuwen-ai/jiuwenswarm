@@ -46,13 +46,14 @@ await build({
 });
 const { A4PAuthorizationCard } = await import('../node_modules/.cache/a4p-authorization.mjs');
 const locale = JSON.parse(await readFile('src/i18n/locales/zh.json', 'utf8'));
+const english = JSON.parse(await readFile('src/i18n/locales/en.json', 'utf8'));
 const actions = ['pwd', 'ls', 'date'].map((command) => ({ name: 'bash', params: { command } }));
-const pending = (id, indexes, replacesRequestId) => ({
+const pending = (id, indexes, replacesRequestId, candidates = actions) => ({
   requestId: id,
-  originalActions: actions,
+  originalActions: candidates,
   preparedActionIndexes: indexes,
   replacesRequestId,
-  mandate: { intent: { actions: indexes.map((i) => actions[i]) } },
+  mandate: { intent: { actions: indexes.map((i) => candidates[i]) } },
   signingOptions: {},
   uiContext: {},
   kind: 'intent',
@@ -70,7 +71,7 @@ async function mount(run, options = {}) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const fixture = {
     translate: (key, values = {}) => {
-      const text = key.split('.').reduce((value, part) => value?.[part], locale) ?? key;
+      const text = key.split('.').reduce((value, part) => value?.[part], options.locale ?? locale) ?? key;
       return text.replace(/{{(\w+)}}/g, (_, name) => String(values[name]));
     },
     listeners: new Set(),
@@ -88,8 +89,12 @@ async function mount(run, options = {}) {
   };
   fixture.request = async (method, params) => {
     fixture.calls.push({ method, params });
-    if (method === 'a4p.authorization.reprepare')
-      return { pending: pending(`${params.requestId}-updated`, params.selectedActionIndexes, params.requestId) };
+    if (method === 'a4p.authorization.reprepare') {
+      const candidates = fixture.state.runtimes.s.pendingA4PAuthorization.originalActions;
+      return {
+        pending: pending(`${params.requestId}-updated`, params.selectedActionIndexes, params.requestId, candidates),
+      };
+    }
     return {};
   };
   if (options.request) fixture.request = options.request;
@@ -395,6 +400,63 @@ test('selection, parameter expansion and parameter text interaction are independ
       fixture.listeners.forEach((fn) => fn());
     });
     assert.equal(get('action-params').hidden, true);
+  });
+});
+
+for (const [language, label] of [
+  [locale, '含所有子目录'],
+  [english, 'Includes all subdirectories'],
+]) {
+  test(`recursive scopes show the path and warning before expanding each action (${label})`, async () => {
+    const scopes = [
+      { name: 'list_files', params: { path: '/reports/**' } },
+      { name: 'read_file', params: { file_path: '/reports/**/*.md' } },
+      { name: 'write_file', params: { file_path: 'C:\\reports\\**\\summary.txt' } },
+      { name: 'edit_file', params: { file_path: '/reports/**' } },
+    ];
+    await mount(
+      async ({ update, get, boxes, click, fixture }) => {
+        await act(async () => update(pending('scopes', [0, 1, 2, 3], undefined, scopes)));
+        const rows = [...get('options').children];
+        assert.equal(rows.length, scopes.length);
+        for (const [index, row] of rows.entries()) {
+          const params = scopes[index].params;
+          const title = document.getElementById(boxes()[index].getAttribute('aria-labelledby'));
+          assert.equal(title.querySelector('[data-testid="a4p-authorization-recursive-scope"]').textContent, label);
+          const path = row.querySelector('[data-testid="a4p-authorization-recursive-path"]');
+          assert.equal(path.closest('[hidden]'), null);
+          assert.equal(path.textContent, params.path ?? params.file_path);
+        }
+        await click(get('action-toggle'));
+        assert.equal(get('action-params').hidden, false);
+        assert.equal(get('action-param').querySelector('code').textContent, '/reports/**');
+        assert.equal(get('recursive-scope').textContent, label);
+        await click(boxes()[1]);
+        assert.deepEqual(fixture.calls, []);
+        await click(get('approve'));
+        assert.deepEqual(fixture.calls[0].params.selectedActionIndexes, [0, 2, 3]);
+        assert.equal(fixture.calls[1].method, 'a4p.authorization.complete');
+      },
+      { locale: language },
+    );
+  });
+}
+
+test('ordinary scopes and unrelated parameters do not advertise recursive access', async () => {
+  const scopes = [
+    { name: 'list_files', params: { path: '/reports' } },
+    { name: 'read_file', params: { file_path: '/reports/*.md' } },
+    { name: 'write_file', params: { file_path: '/reports/file.md', content: '/reports/**' } },
+    { name: 'edit_file', params: { file_path: '/reports/part**.txt' } },
+    { name: 'glob', params: { path: '/reports', pattern: '**/*.md' } },
+    { name: 'bash', params: { command: 'ls /reports/**' } },
+    { name: 'custom_tool', params: { file_path: '/reports/**' } },
+  ];
+  await mount(async ({ update, get }) => {
+    await act(async () => update({ requestId: 'ordinary', mandate: { intent: { actions: scopes } } }));
+    assert.equal(get('options').children.length, scopes.length);
+    assert.equal(get('recursive-scope'), null);
+    assert.equal(get('recursive-path'), null);
   });
 });
 

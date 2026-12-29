@@ -846,7 +846,8 @@ test('the recovery settings page keeps the chat URL and uses the same-origin rec
 test('persistent JiuwenMate is not disabled by a stale recovery URL', async () => {
   window.localStorage.setItem('jiuwenswarm:jiuwenmate-mode', 'true');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const predicate = app.match(/if \((isJiuwenMate[^\r\n]*)\) \{\s*return \(\s*<>\s*<JiuwenMateApp/)[1];
+  const predicate = app.match(/\{(isJiuwenMate[^\r\n?]*)\s*\?\s*\(\s*<>\s*<JiuwenMateApp/)?.[1]?.trim();
+  assert.ok(predicate, 'expected JiuwenMateApp render predicate in App.tsx');
   const compiled = await transform(`export default (isJiuwenMate, route) => ${predicate}`, { format: 'esm' });
   const { default: showJiuwenMate } = await import(`data:text/javascript;base64,${Buffer.from(compiled.code).toString('base64')}`);
   const persisted = window.localStorage.getItem('jiuwenswarm:jiuwenmate-mode') === 'true';

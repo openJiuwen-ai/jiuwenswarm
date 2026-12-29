@@ -93,7 +93,7 @@ Worker 崩溃后，不得为了补齐输出而自动重新执行可能已有外�
 
 2026-12-07 用户明确确定四条边界，并要求收口文档后开始改代码。四条边界及本节验收条件作为开发依据；未确认具体存储实现、协议字段的最终落名、等待态在各入口的映射和迁移启用方式。这些选择在实现时须保留本设计的不变量，若改变目标边界则返回设计阶段确认。
 
-开发交接以本设计标识 `D-20261207-1057-session-execution-state-boundaries` 为准。[本地转测文档](../../testing/D-20261207-1057-session-execution-state-boundaries/testing.md)定义场景与证据层级；其中[207 条验收 Issue 台账](../../testing/D-20261207-1057-session-execution-state-boundaries/cohort-207.md)冻结了 10 月 69 条、11 月 114 条和 12 月 24 条。历史复现并非新实现验收通过；开发时应按本节跨层契约补充自动化，再逐条更新台账的候选版本验证状态。
+开发交接以本设计标识 `D-20261207-1057-session-execution-state-boundaries` 为准。转测资料保存在本地目录 `designs/testing/D-20261207-1057-session-execution-state-boundaries/`，不随仓库分发。`testing.md` 定义场景与证据层级，207 条验收 Issue 台账 `cohort-207.md` 冻结了 10 月 69 条、11 月 114 条和 12 月 24 条。历史复现并非新实现验收通过；开发时应按本节跨层契约补充自动化，再逐条更新台账的候选版本验证状态。
 
 
 - [实施记录 F_20261207_1601_session_state_demolition](../../../feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md)

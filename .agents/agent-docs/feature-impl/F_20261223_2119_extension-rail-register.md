@@ -30,6 +30,7 @@ design_note: 跨仓设计方案位于仓外 Obsidian（D:\wiki\extension\Term-2-
 
 ## 关联依据
 
+- rail.register 的事件契约与装配钩子见 [agent-core 实施记录](https://gitcode.com/openJiuwen/agent-core/blob/d9b35d900264495db0c601b8b82a5255ada13c99/.agents/agent-docs/feature-impl/F_20261223_2119_extension-rail-register.md)。
 - 设计：`D-20261222-1956-extension-rail-register`（仓外 Obsidian：`D:\wiki\extension\Term-2-feature-skill-and-rail\D-20261222-1956-extension-rail-register.md`）。
 - 分支：`feat/extension-swarm-rail-v2`（基于 `origin/develop` `d1ac5f597e`）；联调本地 `agent-core` `feat/extension-core-rail-v2`。
 - 日期：2026-12-23。

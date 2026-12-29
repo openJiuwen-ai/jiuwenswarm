@@ -404,6 +404,26 @@
   color: var(--color-feedback-danger);
 }
 
+.file-preview-state__download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  padding: 0 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.file-preview-state__download-btn:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-action-secondary);
+  color: var(--color-text-strong);
+}
+
 /* ── Responsive: stack tree on top at narrow viewport ─────── */
 
 @media (max-width: 800px) {

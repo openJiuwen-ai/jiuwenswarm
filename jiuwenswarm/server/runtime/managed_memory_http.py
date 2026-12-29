@@ -762,13 +762,15 @@ def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
-    """Issue a browser launch link using the plugin's live listener and personal scope."""
-    if not supports_managed_memory_portal():
+    """Issue a browser launch link for the personal plugin's HTTP endpoint."""
+    external = external_memory_enabled()
+    if not external and not supports_managed_memory_portal():
         raise ImportError("Installed JiuwenMemory does not provide the managed HTTP Portal")
 
     options = await asyncio.to_thread(bundled_memory_plugin_options, host)
     base_url = options["base_url"]
-    await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
+    if not external:
+        await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
     agent = str(options.get("agent_id") or "main_agent")
     session = str(options.get("session_id") or "")
     async with httpx.AsyncClient(trust_env=False) as client:
@@ -780,7 +782,8 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
         response.raise_for_status()
         url = response.json()["portal_url"]
     parsed = urlsplit(url)
-    if (parsed.scheme, parsed.netloc) != ("http", urlsplit(base_url).netloc):
+    endpoint = urlsplit(base_url)
+    if (parsed.scheme, parsed.netloc) != (endpoint.scheme, endpoint.netloc):
         raise ValueError("Invalid managed memory Portal origin")
     return agent, url
 
@@ -830,8 +833,8 @@ def start_bundled_memory_http() -> None:
     if uses_personal_memory_service():
         host, options = bundled_memory_http_config()
         if bundled_memory_uses_local(host):
-            connection = bundled_memory_plugin_options(host)
-            _sync_bundled_local_model(host, connection["install_id"])
+            # The resident Worker's async owner starts Local after extensions load.
+            return
         else:
             managed_memory_http.start(host, options)
 
