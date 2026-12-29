@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-29T21:35:57",
+  "generated_at": "2026-12-29T22:06:06",
   "python": "3.13.14",
   "overall": "PASS",
   "passed": 12,
@@ -18,7 +18,7 @@
     {
       "item": "产物落盘 审查报告.md",
       "pass": true,
-      "detail": "2882 字节"
+      "detail": "2923 字节"
     },
     {
       "item": "产物落盘 transcript.txt",
@@ -28,7 +28,7 @@
     {
       "item": "产物落盘 findings.json",
       "pass": true,
-      "detail": "3348 字节"
+      "detail": "3389 字节"
     },
     {
       "item": "产物落盘 hits_ticket.json",
@@ -63,7 +63,7 @@
     {
       "item": "高严重度结论触发 HITS 工单",
       "pass": true,
-      "detail": "hits_ticket.json 存在且非空"
+      "detail": "工单 1 项与 findings 中 HIGH 1 项一致且引用均为真实条文"
     }
   ]
 }

@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-11-29T21:35:57",
+  "generated_at": "2026-12-29T22:06:07",
   "environment": {
     "python": "3.13.14",
-    "platform": "Windows-11-10.0.26200-SP0",
+    "platform": "Windows-11-10.0.26300-SP0",
     "third_party_dependencies": 0,
     "network_required": false,
     "llm_api_key_required": false
@@ -12,19 +12,19 @@
   },
   "rule_engine_R1_R11": {
     "rounds": 1000,
-    "mean_ms": 0.0046,
-    "median_ms": 0.0035,
-    "min_ms": 0.0032,
-    "max_ms": 0.0621,
-    "stdev_ms": 0.0031
+    "mean_ms": 0.0076,
+    "median_ms": 0.0078,
+    "min_ms": 0.004,
+    "max_ms": 0.1482,
+    "stdev_ms": 0.006
   },
   "swarm_end_to_end": {
     "rounds": 20,
-    "mean_ms": 0.7614,
-    "median_ms": 0.6613,
-    "min_ms": 0.5949,
-    "max_ms": 1.6609,
-    "stdev_ms": 0.2558
+    "mean_ms": 1.1634,
+    "median_ms": 1.1227,
+    "min_ms": 0.7052,
+    "max_ms": 1.6452,
+    "stdev_ms": 0.2818
   },
   "determinism": {
     "same_input_same_output": true,

@@ -65,12 +65,15 @@ def main():
             "summary": res["summary"],
         }, f, ensure_ascii=False, indent=2)
 
-    # 写 HITS 人工复核工单（高严重度结论进入人工签字闭环）
+    # 写 HITS 人工复核工单（高严重度结论进入人工签字闭环）；无工单时清理陈旧文件，避免自检假 PASS
     ticket_path = None
+    ticket_file = os.path.join(out_dir, "hits_ticket.json")
     if res["hits_ticket"]:
-        ticket_path = os.path.join(out_dir, "hits_ticket.json")
+        ticket_path = ticket_file
         with open(ticket_path, "w", encoding="utf-8") as f:
             json.dump(res["hits_ticket"], f, ensure_ascii=False, indent=2)
+    elif os.path.exists(ticket_file):
+        os.remove(ticket_file)
 
     # 控制台摘要（交互 Agent 播报）
     print("=" * 60)

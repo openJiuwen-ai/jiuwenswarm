@@ -1,0 +1,6 @@
+# 运行产物不入库：执行 python main.py 会在此目录实时生成
+# 预生成只读样例见 samples/；如需保留产物请自行忽略本文件规则
+*
+!samples/
+!samples/**
+!.gitignore

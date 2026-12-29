@@ -13,6 +13,8 @@ import subprocess
 import sys
 from datetime import datetime
 
+from specs.jtg_corpus import CORPUS
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(BASE, "output")
 sys.path.insert(0, BASE)
@@ -58,10 +60,23 @@ def main():
                        and data.get("stats", {}).get("不合规") == 1
                        and data.get("stats", {}).get("建议") == 1,
                        "detail": json.dumps(data.get("stats", {}), ensure_ascii=False)})
+        ticket_path = os.path.join(OUT, "hits_ticket.json")
+        high = [x for x in fs if x.get("severity") == "HIGH"]
+        corpus_codes = {c["code"] + " " + c["article"] for c in CORPUS}
+        try:
+            tdata = json.load(open(ticket_path, encoding="utf-8")) if os.path.isfile(ticket_path) else {}
+            titems = tdata.get("items") or []
+            ticket_ok = (
+                bool(titems)
+                and len(titems) == len(high)
+                and [t.get("item") for t in titems] == [x.get("item") for x in high]
+                and all(t.get("citation") in corpus_codes for t in titems)
+            )
+            tdetail = "工单 %d 项与 findings 中 HIGH %d 项一致且引用均为真实条文" % (len(titems), len(high))
+        except Exception as exc:
+            ticket_ok, tdetail = False, "工单解析失败：%s" % exc
         checks.append({"item": "高严重度结论触发 HITS 工单",
-                       "pass": os.path.isfile(os.path.join(OUT, "hits_ticket.json"))
-                       and os.path.getsize(os.path.join(OUT, "hits_ticket.json")) > 0,
-                       "detail": "hits_ticket.json 存在且非空"})
+                       "pass": ticket_ok, "detail": tdetail})
 
     ok_all = all(c["pass"] for c in checks)
     report = {

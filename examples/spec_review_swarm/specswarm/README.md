@@ -35,7 +35,7 @@ specswarm/
 │   └── controller.py        # SwarmContext 消息总线 + Planner + SwarmController.run 编排
 ├── specs/
 │   └── jtg_corpus.py        # 11 条 JTG 系列结构化规范语料
-└── output/                  # 运行产物（可复现、可审计）
+└── output/                  # 运行产物（实时生成、不入库；预生成只读样例见 samples/）
     ├── 审查报告.md           # 结构化合规审查报告
     ├── transcript.txt       # Planner 分解 + ▶/◀ 具名工具调用轨迹
     ├── findings.json        # 11 条结论（level / detail / citation / severity / suggest）

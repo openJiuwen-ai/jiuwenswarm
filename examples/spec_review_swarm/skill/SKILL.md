@@ -62,7 +62,7 @@ roles:
 1. **需求解析** — Planner 把设计输入分解为 9 步并指派角色。
 2. **检索** — `retrieval` 从 11 条 JTG 结构化语料召回相关条文。
 3. **解读** — `interpret` 把条文转译为可执行检查项。
-4. **审查** — `reviewer` 用 R1–R11 确定性规则逐项判定，输出 level/detail/citation/severity/suggest 五字段。
+4. **审查** — `reviewer` 用 R1–R11 确定性规则逐项判定，输出 level/item/detail/citation/severity/suggest 六字段（与 `roles/reviewer.md`、`workflow.md` 及 `rules_r1_r11.md` 的六字段契约一致）。
 5. **引用核验** — `citecheck` 逐条比对结论编号是否真实存在，反向注入假编号会被拦截。
 6. **记忆 / 报告 / 播报** — `memory` 持久化偏好，`reporter` 生成报告，`interaction` 播报结论。
 7. **HITS 人工复核门** — `hits_reviewer` 对 HIGH 严重度结论签字，生成 `hits_ticket.json`，AI 出初稿、人担责任。
