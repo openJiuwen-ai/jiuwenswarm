@@ -3506,7 +3506,7 @@ wheels = [
 
 [[package]]
 name = "openjiuwen-security"
-version = "0.0.3b4"
+version = "0.0.3a1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -3528,7 +3528,7 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/3a/701fba5d864a455727dbb73f41f218975f595ca2b2ac9b803ef779dbd4f9/openjiuwen_security-0.0.3b4-py3-none-any.whl", hash = "sha256:fc8245341b4c45b0e7a3c4f7122ddb8c51f24b874e796fcf981f4e2c193cf1bf", size = 1913325, upload-time = "2026-12-15T06:42:24.414498Z" }
+    { url = "https://files.pythonhosted.org/packages/c9/1f/7270b4b4c8e6b25d96f26bbf5a7ee3817a5c231402ff909400406179dd57/openjiuwen_security-0.0.3a1-py3-none-any.whl", hash = "sha256:ffc6728a4ec73485fc4ae9d0ac38104f7a631ab734f343526a2c04c1a67e1546", size = 1932936, upload-time = "2026-12-29T14:24:08Z" }
 ]
 
 [[package]]
@@ -6624,7 +6624,7 @@ requires-dist = [
     { name = "openjiuwen-e2a", specifier = "==0.3.1" },
     { name = "openjiuwen-e2a", marker = "extra == 'harmony'", specifier = "==0.3.1" },
     { name = "openjiuwen-runtime-foundation", specifier = "==0.1.2b3" },
-    { name = "openjiuwen-security", specifier = "==0.0.3b4" },
+    { name = "openjiuwen-security", specifier = "==0.0.3a1" },
     { name = "opentelemetry-api", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-api", marker = "extra == 'harmony'", specifier = ">=1.28.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.1,<2" },
