@@ -3681,6 +3681,54 @@ def test_session_info_does_not_confuse_team_mode_with_group_type():
     assert to_session_info({"group_members": []})["type"] == "group_chat"
 
 
+@pytest.mark.parametrize(
+    ("equipment", "expected"),
+    [
+        (
+            {"agent_template_name": "demo-expert", "plugin_names": ["p1"], "mcp": ["m1"]},
+            "demo-expert",
+        ),
+        ({"agent_template_name": "  demo-expert  "}, "demo-expert"),
+        ({"agent_template_name": ""}, None),
+        ({"agent_template_name": "   "}, None),
+        ({"agent_template_name": None}, None),
+        ({"agent_template_name": 42}, None),
+        ({"plugin_names": ["p1"]}, None),
+        ({}, None),
+    ],
+)
+def test_to_session_info_projects_only_expert_template(equipment, expected):
+    from jiuwenswarm.server.runtime.session.session_info import to_session_info
+
+    info = to_session_info(
+        {"session_id": "sess-1", "mode": "agent", "session_equipment": equipment}
+    )
+
+    assert info["session_id"] == "sess-1"
+    assert info["mode"] == "agent"
+    if expected is None:
+        assert "session_equipment" not in info
+    else:
+        assert info["session_equipment"] == {"agent_template_name": expected}
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"session_id": "legacy"},
+        {"session_id": "none", "session_equipment": None},
+        {"session_id": "broken", "session_equipment": "invalid"},
+        {"session_id": "list", "session_equipment": []},
+    ],
+)
+def test_to_session_info_omits_equipment_without_expert_template(meta):
+    from jiuwenswarm.server.runtime.session.session_info import to_session_info
+
+    info = to_session_info(meta)
+
+    assert "session_equipment" not in info
+
+
 def test_session_equipment_survives_full_metadata_write(sessions_dir):
     from jiuwenswarm.server.runtime.session.session_metadata import (
         _enqueue_write,

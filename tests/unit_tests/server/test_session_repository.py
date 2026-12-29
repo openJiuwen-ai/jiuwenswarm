@@ -98,6 +98,43 @@ async def test_session_list_returns_stored_tags(
 
 
 @pytest.mark.asyncio
+async def test_session_list_projects_expert_template_for_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        {
+            "session_id": "expert",
+            "session_equipment": {
+                "agent_template_name": "demo-expert",
+                "plugin_names": ["p1"],
+                "mcp": ["m1"],
+                "preset_mcp_applied": ["m1"],
+            },
+        },
+        {"session_id": "no-expert", "session_equipment": {"agent_template_name": "", "plugin_names": ["p1"]}},
+        {"session_id": "legacy"},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
+    )
+
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST, channel_id="web"))
+
+    assert response.ok is True
+    assert response.payload["total"] == 3
+    items = {item["session_id"]: item for item in response.payload["sessions"]}
+    assert items["expert"]["session_equipment"] == {"agent_template_name": "demo-expert"}
+    assert "session_equipment" not in items["no-expert"]
+    assert "session_equipment" not in items["legacy"]
+    # 列表只带展示字段，元数据快照原样保留
+    assert sessions[0]["session_equipment"]["plugin_names"] == ["p1"]
+    assert sessions[0]["session_equipment"]["mcp"] == ["m1"]
+
+    tui_response = await handle_session_request(_request(ReqMethod.SESSION_LIST, channel_id="tui"))
+    tui_items = {item["session_id"]: item for item in tui_response.payload["sessions"]}
+    assert tui_items["expert"]["session_equipment"] == sessions[0]["session_equipment"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "params, expected",
     [
