@@ -2693,6 +2693,7 @@ async def test_handle_command_compact_restores_team_runtime_and_refreshes_subjec
         channel_id="web",
         mode="team.work.normal",
         request_id="req-team-compact-restore",
+        request=request,
     )
     assert captured["execution_subject"] is subject
     assert fake_ws.sent[-1]["ok"] is True

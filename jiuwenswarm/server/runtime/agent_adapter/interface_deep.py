@@ -25643,8 +25643,8 @@ class JiuWenSwarmDeepAdapter:
             self._external_memory_rail = None
             self._external_memory_rail_registered = False
 
+    @staticmethod
     def _resolve_team_leader_context(
-        self,
         session_id: str,
     ) -> tuple["_TeamLeaderContext | None", str]:
         """Resolve the live Team leader runtime for context operations.

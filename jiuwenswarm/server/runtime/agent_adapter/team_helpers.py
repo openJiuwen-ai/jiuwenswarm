@@ -4728,7 +4728,13 @@ async def _start_team_stream_round(
     # Leave its checkpoint to the same user-turn admission path used after Stop.
     smart_permission = _team_smart_state_from_spec(team_spec)
     persistent_normal_team = normal_conversation and persistent_team
-    if persistent_normal_team and not bounded_waiter and smart_permission is None and not silent:
+    begin_recovery = (
+        persistent_normal_team
+        and not bounded_waiter
+        and smart_permission is None
+        and not silent
+    )
+    if begin_recovery:
         recipe = {
             "team_name": team_name, "channel_id": channel_id or "web",
             "mode": metadata.get("mode") or "team.code.normal",
@@ -4873,9 +4879,9 @@ async def ensure_team_agent_for_compaction(
     request: Any = None,
 ) -> Any | None:
     """Return the live Team leader, silently restoring a cleared runtime."""
-    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.agents.harness.team import get_team_manager as _get_team_manager
 
-    team_agent = get_team_manager(channel_id).get_team_agent(session_id)
+    team_agent = _get_team_manager(channel_id).get_team_agent(session_id)
     reason = _team_leader_unavailable_reason(agent, session_id)
     if team_agent is None or reason in _TEAM_LEADER_RESTORE_REASONS:
         team_agent = await restore_team_runtime_silently(
@@ -4911,9 +4917,9 @@ async def restore_team_runtime_silently(
         read_team_namespace,
     )
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
-    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.agents.harness.team import get_team_manager as _get_team_manager
 
-    manager = get_team_manager(channel_id)
+    manager = _get_team_manager(channel_id)
     async with manager.get_startup_lock(session_id):
         if await manager.session_has_runtime(session_id):
             return manager.get_team_agent(session_id)
@@ -5024,11 +5030,11 @@ async def restore_team_runtime_silently(
                     startup_future,
                     timeout=_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS,
                 )
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 raise RuntimeError(
                     "Team silent runtime restore timed out before the runtime was "
                     f"ready ({_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS:.0f}s)"
-                )
+                ) from exc
         except BaseException:
             task = manager.get_stream_task(session_id)
             if task is not None:
