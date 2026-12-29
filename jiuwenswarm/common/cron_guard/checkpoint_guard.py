@@ -52,6 +52,14 @@ class CronCheckpointQuarantined(Exception):
     """Raised when a scheduled run is refused because its checkpoint was quarantined."""
 
 
+def _checkpoint_refused_message() -> str:
+    from jiuwenswarm.common.i18n import t, to_runtime_language
+    from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
+
+    language = "zh" if to_runtime_language(resolve_ui_runtime_language()) == "cn" else "en"
+    return t("execution_guard.cron_checkpoint_refused", language=language)
+
+
 def checkpoint_db_path() -> Path:
     base = default_ledger_path().parent
     return base / "checkpoint.db"
@@ -258,16 +266,11 @@ def govern_restore_at_entry(ctx) -> None:
             "[cron_guard] quarantine backup failed for sid=%s — failing run without clearing",
             ctx.sid,
         )
-        raise CronCheckpointQuarantined(
-            f"checkpoint quarantine failed for sid={ctx.sid}"
-        )
+        raise CronCheckpointQuarantined(_checkpoint_refused_message())
     logger.warning(
         "[cron_guard] quarantined checkpoint sid=%s prior_state=%s -> %s (on_trip=%s)",
         ctx.sid, prior.get("state"), prefix, on_trip,
     )
     if on_trip == "quarantine_and_fail":
-        raise CronCheckpointQuarantined(
-            f"checkpoint quarantined ({prefix}); run refused due to prior "
-            f"{prior.get('state')} state"
-        )
+        raise CronCheckpointQuarantined(_checkpoint_refused_message())
     # quarantine_and_fresh: fall through — execution continues with empty state.

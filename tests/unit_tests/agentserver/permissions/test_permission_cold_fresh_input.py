@@ -11,10 +11,12 @@ import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, InterruptAnswer
 
+from jiuwenswarm.agents.harness import agent_observability
 from jiuwenswarm.agents.harness.common import session_ops_service
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep, permission_continuation as continuation
+from jiuwenswarm.server.runtime.session import lifecycle
 from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import (
     _interrupt, _request, answer_host,
 )
@@ -137,6 +139,46 @@ async def test_cold_fresh_text_replaces_real_sqlite_permission_batch(
     assert len(h.script.calls) == 1 and "FRESH-COLD-TOKEN" in repr(h.script.calls)
     assert old.executions == h.executions == []
     assert not child._instance.is_invoke_active and child._instance.active_round is None
+    await sqlite_checkpoint()
+    assert await _recovered_ids(h) == set()
+
+
+@pytest.mark.parametrize("session_state", ["resident", "prewarmed", "cold"])
+async def test_web_fresh_text_supersedes_question_before_profile_reconciliation(
+    hosts, sqlite_checkpoint, monkeypatch, session_state,
+):
+    sid = "cold-web-question"
+    metadata = {"channel_id": "web", "permission_selection": {"profile": "default", "revision": 0}}
+    monkeypatch.setattr(lifecycle, "raw_metadata", lambda _sid: metadata.copy())
+    h = await hosts("old", sid, mode="manual")
+    await _interrupt(h, monkeypatch, mode="manual", kind="ask")
+    if session_state != "resident":
+        await stopped_checkpoint(h, sqlite_checkpoint)
+        h = await hosts("new", sid, mode="manual")
+    monkeypatch.setattr(agent_observability, "sync_agent_observability", lambda **_kwargs: None)
+    parent = parent_for(h, monkeypatch)
+    if session_state == "prewarmed":
+        await parent._get_or_create_session_adapter(sid)
+    elif session_state == "resident":
+        parent._session_adapters[sid] = h.adapter
+    if session_state != "cold":
+        assert h.adapter._installed_permission_profile() == "default"
+        assert [item["event_type"] for item in h.adapter.paused_interaction_events()] == ["chat.ask_user_question"]
+
+    metadata["permission_selection"] = {"profile": "full_access", "revision": 1}
+    request = fresh(h, project_dir=str(h.root))
+    request.is_stream = True
+    h.script.responses = [AssistantMessage(content="FRESH-COLD-COMPLETED")]
+    inputs, _, _ = h.facade.build_inputs(request)
+    chunks = [chunk async for chunk in parent.process_message_stream_impl(request, inputs)]
+
+    errors = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.error"]
+    assert not errors, errors
+    assert "FRESH-COLD-COMPLETED" in repr(chunks)
+    assert h.adapter._installed_permission_profile() == "full_access"
+    assert h.adapter.paused_interaction_events() == []
+    assert "FRESH-COLD-TOKEN" in repr(h.script.calls[-1])
+    assert h.executions == []
     await sqlite_checkpoint()
     assert await _recovered_ids(h) == set()
 

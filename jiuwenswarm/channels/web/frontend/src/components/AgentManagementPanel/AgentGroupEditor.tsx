@@ -3,10 +3,12 @@ import { ChevronDown, ChevronUp, Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   dedupeAgentGroupOptions,
+  findUnresolvedGroupSelections,
   getAgentAvatarUrl,
   resolveAgentGroupSelectionId,
   type AgentCatalogItem,
   type AgentGroupDraft,
+  type AgentGroupMember,
   type RequestStatus,
   type SkillOption,
 } from '../../features/agentManagement';
@@ -19,8 +21,12 @@ import { PageCard, Tabs, Input, Textarea, FieldError } from '../ui';
 import { FormPageLayout } from '../ConnectorMarket/FormPageLayout';
 
 type AgentGroupEditorProps = {
+  /** 编辑模式复用创建表单：标题切换、隐藏「创建专家/专家团」页签 */
+  mode?: 'create' | 'edit';
   draft: AgentGroupDraft;
   agentOptions: AgentCatalogItem[];
+  /** 编辑模式下团详情的成员快照：源专家被删后仍能按快照名把坏 id 显示出来 */
+  memberSnapshots?: readonly AgentGroupMember[];
   agentsStatus: RequestStatus;
   agentsError: string | null;
   skillOptions: SkillOption[];
@@ -39,9 +45,13 @@ type AgentGroupEditorProps = {
   onSave: () => void;
 };
 
+const NO_MEMBER_SNAPSHOTS: readonly AgentGroupMember[] = [];
+
 export function AgentGroupEditor({
+  mode = 'create',
   draft,
   agentOptions,
+  memberSnapshots = NO_MEMBER_SNAPSHOTS,
   agentsStatus,
   agentsError,
   skillOptions,
@@ -87,6 +97,14 @@ export function AgentGroupEditor({
   const selectedMembers = uniqueAgentOptions.filter(
     (agent) => draft.memberIds.includes(resolveAgentGroupSelectionId(agent)) || draft.memberIds.includes(agent.id),
   );
+  // 源专家被删后 id 仍留在草稿里：不显示的话用户看不到保存被拒的原因，也没法移除
+  const unresolvedMembers = useMemo(
+    () => findUnresolvedGroupSelections(draft.memberIds, uniqueAgentOptions, memberSnapshots),
+    [draft.memberIds, uniqueAgentOptions, memberSnapshots],
+  );
+  const unresolvedLeader = draft.leaderId && !selectedLeader
+    ? findUnresolvedGroupSelections([draft.leaderId], uniqueAgentOptions, memberSnapshots)[0] ?? null
+    : null;
   const update = (patch: Partial<AgentGroupDraft>) => onChange({ ...draft, ...patch });
 
   const nextPromptKey = () => {
@@ -111,7 +129,8 @@ export function AgentGroupEditor({
     update({ suggestedPrompts: draft.suggestedPrompts.filter((_, promptIndex) => promptIndex !== index) });
   };
   const openMemberPicker = (mode: 'leader' | 'member') => {
-    if (agentsStatus !== 'loading' && uniqueAgentOptions.length === 0) onReloadAgents();
+    // 每次打开都刷新：删除专家后残留的旧目录会在选择器里显示幽灵条目
+    if (agentsStatus !== 'loading') onReloadAgents();
     setPickerMode(mode);
   };
   const handleSubmit = (event: FormEvent) => {
@@ -125,29 +144,33 @@ export function AgentGroupEditor({
       <FormPageLayout
         onBack={onCancel}
         title={
-          <div className="flex flex-col gap-2">
-            <span>{t('agentManagement.group.form.title')}</span>
-            <Tabs
-              value="group"
-              onChange={() => onCreateAgent?.()}
-              items={[
-                {
-                  value: 'agent',
-                  label: t('agentManagement.group.form.createAgentTab'),
-                  testId: 'agent-group-editor-agent-tab',
-                },
-                {
-                  value: 'group',
-                  label: t('agentManagement.group.form.createGroupTab'),
-                  testId: 'agent-group-editor-group-tab',
-                },
-              ]}
-              wrapperTestId="agent-management-editor-tabs"
-              itemTestId="agent-management-editor-tab"
-              role="tablist"
-              ariaLabel={t('agentManagement.form.createTabsLabel')}
-            />
-          </div>
+          mode === 'edit' ? (
+            <span>{t('agentManagement.group.form.editTitle')}</span>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <span>{t('agentManagement.group.form.title')}</span>
+              <Tabs
+                value="group"
+                onChange={() => onCreateAgent?.()}
+                items={[
+                  {
+                    value: 'agent',
+                    label: t('agentManagement.group.form.createAgentTab'),
+                    testId: 'agent-group-editor-agent-tab',
+                  },
+                  {
+                    value: 'group',
+                    label: t('agentManagement.group.form.createGroupTab'),
+                    testId: 'agent-group-editor-group-tab',
+                  },
+                ]}
+                wrapperTestId="agent-management-editor-tabs"
+                itemTestId="agent-management-editor-tab"
+                role="tablist"
+                ariaLabel={t('agentManagement.form.createTabsLabel')}
+              />
+            </div>
+          )
         }
         testId="agent-group-editor"
         onConfirm={() => {
@@ -274,6 +297,20 @@ export function AgentGroupEditor({
                       }}
                     />
                   </div>
+                ) : unresolvedLeader ? (
+                  <div className="card-grid-auto">
+                    <PageCard
+                      testId="agent-group-editor-leader-unavailable"
+                      avatar={{ name: unresolvedLeader.displayName }}
+                      title={unresolvedLeader.displayName}
+                      description={t('agentManagement.group.form.leaderUnavailableHint')}
+                      actionsHover
+                      action={{
+                        icon: <SwitchCardIcon />,
+                        onClick: () => openMemberPicker('leader'),
+                      }}
+                    />
+                  </div>
                 ) : touched && errors.leader ? (
                   <FieldError testId="agent-group-editor-leader-error">{errors.leader}</FieldError>
                 ) : null}
@@ -292,7 +329,7 @@ export function AgentGroupEditor({
                     {t('agentManagement.group.form.addMember')}
                   </button>
                 </div>
-                {selectedMembers.length > 0 ? (
+                {selectedMembers.length > 0 || unresolvedMembers.length > 0 ? (
                   <div className="card-grid-auto">
                     {selectedMembers.map((agent) => (
                       <PageCard
@@ -311,6 +348,21 @@ export function AgentGroupEditor({
                                 (id) => id !== resolveAgentGroupSelectionId(agent) && id !== agent.id,
                               ),
                             }),
+                        }}
+                      />
+                    ))}
+                    {unresolvedMembers.map((member) => (
+                      <PageCard
+                        key={member.id}
+                        testId="agent-group-editor-member-unavailable"
+                        avatar={{ name: member.displayName }}
+                        title={member.displayName}
+                        description={t('agentManagement.group.form.memberUnavailableHint')}
+                        actionsHover
+                        action={{
+                          icon: <DeleteCardIcon />,
+                          onClick: () =>
+                            update({ memberIds: draft.memberIds.filter((id) => id !== member.id) }),
                         }}
                       />
                     ))}

@@ -59,7 +59,7 @@ export function MyMarketCard({
       canOpenDetail={canOpenDetail}
       onOpenDetail={onOpenDetail}
       onUse={onUse}
-      onQuickAdd={() => onQuickInstall?.()}
+      onQuickAdd={onQuickInstall}
       quickAction={quickAction}
       actionMode={actionMode}
       actionDisabled={actionDisabled}

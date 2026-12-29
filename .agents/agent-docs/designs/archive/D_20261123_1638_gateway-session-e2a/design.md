@@ -66,7 +66,7 @@ history_note: 本篇为既有专题原稿补整理，保留原 stage/status 作�
 
 ## 1. 设计定位与阅读说明
 
-本文补建本仓 Web 会话管理的 Gateway 集成契约，集中说明 session.list、session.rename、session.pin 的转发目标、数据所有权、Server 消费路径与失败边界。唯一直接实施记录为[Gateway 会话 E2A F](../../../features/F_20261031_1139_gateway-session-e2a.md)，其原时间、实施基线、验证与遗留全部保留。
+本文补建本仓 Web 会话管理的 Gateway 集成契约，集中说明 session.list、session.rename、session.pin 的转发目标、数据所有权、Server 消费路径与失败边界。唯一直接实施记录为[Gateway 会话 E2A F](../../../feature-impl/F_20261031_1139_gateway-session-e2a.md)，其原时间、实施基线、验证与遗留全部保留。
 
 本稿是 proposals/draft。正文中区分本仓当前源码事实、既有 Gateway 回归断言与锁定外仓实现待核实项；不因建立 D/F 关联就宣告外仓现状或完整部署已验证。本文创建时间不代替原特性实施、批准或验收时间。
 
@@ -237,6 +237,6 @@ Gateway 薄代理节点表达本仓依赖契约及现有回归断言，不代表
 
 ## 11. 参考与交接
 
-- 唯一直接实施：[Gateway 会话 E2A F](../../../features/F_20261031_1139_gateway-session-e2a.md)。
+- 唯一直接实施：[Gateway 会话 E2A F](../../../feature-impl/F_20261031_1139_gateway-session-e2a.md)。
 - 当前实现边界见 §5.2；锁定外仓源码与真实往返的核实条件见 §3、§8。
 - 本轮仅补建 D 与关联，不安装依赖、不恢复或修改测试、不改业务代码。后续复核本稿正文及外仓版本后，再决定生命周期。

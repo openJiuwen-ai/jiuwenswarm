@@ -30,7 +30,7 @@ class Reader:
 
     def register(self, registrar):
         registrar.register_event_handler("test.query", self.read, {})
-        for name in ("cwd", "root", "model", "repo", "messages", "turns", "usage"):
+        for name in ("cwd", "root", "model", "repo", "messages", "turns", "usage", "metadata"):
             registrar.register_event_handler("session." + name, self.observe, {})
 
     async def observe(self, event, ops, next_handler):
@@ -43,7 +43,7 @@ class Reader:
         request = event.event_input
         try:
             names = (request['method'],) if 'method' in request else (
-                "cwd", "root", "model", "repo", "messages", "turns", "usage")
+                "cwd", "root", "model", "repo", "messages", "turns", "usage", "metadata")
             values = {}
             for name in names:
                 values[name] = await getattr(ops.session, name)(**request.get('arguments', {}))
@@ -125,7 +125,7 @@ async def _read(host, context, method=None, arguments=None):
 
 
 @pytest.mark.asyncio
-async def test_real_package_queries_all_seven_through_same_name_events(query_host):
+async def test_real_package_queries_through_same_name_events(query_host):
     host, context, sessions, project = query_host
     result = await _read(host, context)
     values = result["values"]
@@ -138,6 +138,7 @@ async def test_real_package_queries_all_seven_through_same_name_events(query_hos
         {"role": "user", "text": "second", "toolUses": []},
     ]
     assert values["turns"] == 2
+    assert values["metadata"] is None
     assert values["usage"] == {"context": {"tokens": 120, "window": 1000, "percent": 12}, "rateLimits": []}
     assert [name for name, arguments, origin in result["calls"]] == list(SESSION_QUERY_EVENTS)
     assert all(arguments == {} and origin == "query.reader" for name, arguments, origin in result["calls"])

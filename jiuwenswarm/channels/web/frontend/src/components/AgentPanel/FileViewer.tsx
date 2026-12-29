@@ -463,7 +463,7 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
                   <>
                     {renderGroup(t('todoList.inProgress'), inProgress, 'text-accent', '▶')}
                     {renderGroup(t('todoList.pending'), pending, 'text-text-muted', '○')}
-                    {renderGroup(t('todoList.completed'), completed, 'text-green-600', '✓')}
+                    {renderGroup(t('todoList.completed'), completed, 'text-ok', '✓')}
                     {renderGroup(t('todoList.cancelled'), cancelled, 'text-danger', '×')}
                   </>
                 );
@@ -483,10 +483,12 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
                   executions={historyExecutions}
                   reasoningSegments={historyReasoningSegments}
                   key={filePath}
+                  sessionId={sessionIdFromAgentPath(filePath)}
                   staticTimeline
                   virtualized
                   mode={historyPreviewMode ?? undefined}
                   disableA2UIInteraction={true}
+                  disableCollapse={true}
                 />
               </div>
             )

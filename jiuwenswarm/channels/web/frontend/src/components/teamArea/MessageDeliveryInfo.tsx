@@ -4,7 +4,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { ownerTeamSnapshotId, useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { parseConversationKey } from '../../stores/chatStore';
 import { webRequest } from '../../services/webClient';
-import { isTeamP2PMessageToUser, type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
+import { type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 
 export interface DeliveryState {
   message_id: string;
@@ -12,7 +12,6 @@ export interface DeliveryState {
   observation?: 'missing' | 'error';
   meta: {
     private_delivery_mode?: string;
-    delivery_source?: 'system' | 'default';
     receiver_routed?: boolean;
     delivery_feedback?: Record<string, { mode?: string; handled?: boolean }>;
   };
@@ -23,7 +22,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
-  if (!isRecord(raw)) return {};
+  if (!isRecord(raw) || raw.template || raw.delivery_source === 'system') return {};
   const feedback: NonNullable<DeliveryState['meta']['delivery_feedback']> = Object.create(null);
   const entries = isRecord(raw.delivery_feedback) ? raw.delivery_feedback : {};
   for (const member of Object.keys(entries).sort()) {
@@ -35,8 +34,6 @@ function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
     };
   }
   return {
-    delivery_source: raw.template || raw.delivery_source === 'system' ? 'system'
-      : raw.delivery_source === 'default' ? 'default' : undefined,
     private_delivery_mode: typeof raw.private_delivery_mode === 'string' ? raw.private_delivery_mode : undefined,
     receiver_routed: typeof raw.receiver_routed === 'boolean' ? raw.receiver_routed : undefined,
     delivery_feedback: feedback,
@@ -129,12 +126,20 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
   };
 }
 
+function isAgentExchange(event: ParsedTeamEvent) {
+  if (!event.fromMember || event.fromMember === 'user' || event.recipientIsHuman || event.isLeaderToUser
+    || event.handoff || event.isDisplayProjection) return false;
+  return event.type === 'team.message.broadcast'
+    || (event.type === 'team.message.p2p' && !!event.toMember && event.toMember !== 'user'
+      && event.fromMember !== event.toMember);
+}
+
 export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
   const activeId = useChatStore(s => s.activeSessionId);
   const conversation = useOrganizationConversationKey(activeId);
   const { sessionId, teamId } = parseConversationKey(conversation || '');
   const teamName = event.teamName || teamId || (sessionId ? ownerTeamSnapshotId(sessionId) : undefined);
-  const id = event.handoff || event.isDisplayProjection ? '' : event.messageId;
+  const id = isAgentExchange(event) ? event.messageId : '';
   const listen = useCallback((notify: () => void) => subscribeDelivery(sessionId, teamName, id, notify), [sessionId, teamName, id]);
   const snapshot = useCallback(() => getDeliverySnapshot(sessionId, teamName, id), [sessionId, teamName, id]);
   const state = useSyncExternalStore(listen, snapshot, () => undefined);
@@ -145,25 +150,28 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
 export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEvent; state?: DeliveryState }) {
   const { t } = useTranslation();
   const meta = normalizeDeliveryMeta(state?.meta);
-  const mode = isTeamP2PMessageToUser(event) ? 'to_user' : meta.private_delivery_mode
-    || (meta.delivery_source ? t(`team.delivery.${meta.delivery_source}`) : undefined);
-  const feedback = Object.entries(meta.delivery_feedback ?? {});
-  const observationKey = !state ? 'loading' : state.observation === 'error' ? 'refreshFailed'
-    : state.observation === 'missing' ? 'missingRecord' : undefined;
+  if (!isAgentExchange(event)) return null;
+  const mode = meta.private_delivery_mode;
+  const feedback = Object.entries(meta.delivery_feedback ?? {}).filter(([, entry]) =>
+    ['steer', 'follow_up', 'drop', 'legacy'].includes(entry.mode ?? ''));
+  if (event.isBroadcast ? !meta.receiver_routed || !feedback.length : !['steer', 'follow_up', 'abort'].includes(mode ?? '')) {
+    return null;
+  }
+  const observationKey = state?.observation === 'error' ? 'refreshFailed' : 'missingRecord';
   return (
     <span className="my-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-muted" data-testid="team-message-delivery" title={t('team.delivery.evidenceTip')}>
       {!event.isBroadcast ? <>
-        <span>{t('team.delivery.requested')}: {mode || t(`team.delivery.${observationKey || 'noExplicitMode'}`)}</span>
+        <span>{t('team.delivery.requested')}: {mode}</span>
         <span>{t('team.delivery.receipt')}: {state?.is_read === true ? t('team.delivery.handled') : state?.is_read === false ? t('team.delivery.pending') : t('team.delivery.unavailable')}</span>
       </> : <>
         <span>{t('team.delivery.receiverDecision')}:</span>
-        {feedback.length ? feedback.map(([member, entry]) => (
-          <span key={member} title={entry.mode ? t(`team.delivery.modes.${entry.mode}`, { defaultValue: entry.mode }) : t('team.delivery.unrecorded')}>
-            {member}: {entry.mode === 'legacy' ? t('team.delivery.modes.legacy') : entry.mode || t('team.delivery.unrecorded')} · {t(entry.handled === true ? 'team.delivery.handled' : entry.handled === false ? 'team.delivery.pending' : 'team.delivery.unavailable')}
+        {feedback.map(([member, entry]) => (
+          <span key={member} title={t(`team.delivery.modes.${entry.mode}`, { defaultValue: entry.mode ?? '' })}>
+            {member}: {entry.mode === 'legacy' ? t('team.delivery.modes.legacy') : entry.mode} · {t(entry.handled === true ? 'team.delivery.handled' : entry.handled === false ? 'team.delivery.pending' : 'team.delivery.unavailable')}
           </span>
-        )) : <span>{t(`team.delivery.${observationKey || 'unrecorded'}`)}</span>}
+        ))}
       </>}
-      {state?.observation && (mode || feedback.length > 0 || typeof state.is_read === 'boolean') && <span role="status">{t(`team.delivery.${observationKey}`)}</span>}
+      {state?.observation && <span role="status">{t(`team.delivery.${observationKey}`)}</span>}
     </span>
   );
 }

@@ -10,9 +10,9 @@ Memory gives JiuwenSwarm **persistent, cross-session recall**: important facts a
 
 ## Enterprise configuration updates
 
-With the enterprise configuration source, Gateway persists Manager memory/task memory updates and uses the existing Runtime refresh notification after a successful write. AgentServer reads and applies persisted settings on its next enterprise configuration resolution or explicit reload. A new execution process does not need to share Python caches with Gateway. A successful API response means saved, not applied by every execution instance.
+With the enterprise configuration source, Gateway persists Manager memory/task memory updates and uses the existing Runtime refresh notification after a successful write. AgentServer reads and applies persisted settings on the first enterprise configuration resolution of a process, on explicit reload, and again once that read is 30 seconds old. A new execution process does not need to share Python caches with Gateway. A successful API response means saved, not applied by every execution instance.
 
-Memory retains its DB overlay deep merge over YAML; Task Memory retains DB precedence. Deleting configuration restores YAML settings. Database read failures keep the last applied values and log a warning. The next configuration resolution reads the database even without a configured Runtime endpoint or after a failed notification. Running objects that do not resolve configuration again are not forcibly rebuilt. Community and YAML-only behavior remains unchanged.
+Memory retains its DB overlay deep merge over YAML; Task Memory retains DB precedence. Deleting configuration restores YAML settings. Database read failures keep the last applied values and log a warning. Without a configured Runtime endpoint or after a failed notification, the first configuration resolution after 30 seconds reads the database. Running objects that do not resolve configuration again are not forcibly rebuilt. Community and YAML-only behavior remains unchanged.
 
 ## External Agent Memory for single-agent Work and Code
 
@@ -20,21 +20,21 @@ In either edition, set `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` and `JIUWEN_MEMORY_
 
 For personal installations, also set `JIUWEN_MEMORY_API_KEY`. Bind the key on the server to `identity_org` and `identity_user` under `memory.builtin.jiuwen`, which default to `local` and `developer`. External connections serve single-agent sessions only and cannot provide local membership management for Team sessions.
 
+When the Portal is enabled on a personal installation, it uses the same external service even if the saved mode is Local. The browser must be able to reach the service. If the credentials are missing or the launch link points to a different origin, the Portal stays unavailable.
+
 ### Enterprise tenant credentials
 
-Deploy a separate Agent Memory HTTP service with persistent storage for each business cluster. Give every AgentServer Pod in that cluster the same switch, endpoint and credential mapping.
+Deploy a separate Agent Memory HTTP service with persistent storage for each business cluster. Give every AgentServer Pod in that cluster the same switch, endpoint and gateway credential.
 
 | Environment variable | Deployment value |
 |---|---|
 | `JIUWEN_MEMORY_EXTERNAL_ENABLED` | Set to `true` to enable the external service |
 | `JIUWEN_MEMORY_BASE_URL` | Cluster HTTP or HTTPS endpoint without embedded credentials |
-| `JIUWEN_MEMORY_EE_KEY_DIR` | Absolute path to a read-only directory. Name each file with the result of `build_tenant_key(group_id, bot_id, user_id)`. Store the tenant's own key without the `Bearer ` prefix. |
+| `JIUWEN_MEMORY_API_KEY` | Deployment-provided gateway credential, shared only within this business cluster. Keep it out of sessions and plugin settings. |
 
-Bind each key on the server to a regular user with `org=group_id` and `user=tenant_key`. Limit each user to their own data. Keep credentials out of sessions, plugin settings and container template values. Use protected transport and production authentication. Provision the identity and key file before initializing a new tenant workspace.
+The authenticated request determines `org=group_id`, `space=bot_id` and `user=user_id`. Limit each principal to its own data. Use protected transport and production authentication.
 
-The shared `profile/` volume must support file locking across Pods so that only one Pod installs `agent-memory-plugin` when a configured tenant workspace is initialized. To keep tenant keys unambiguous, group, bot and user IDs must not contain `::` or start or end with `:`.
-
-New single-agent Work and Code sessions follow `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved. Missing credentials or tenant identity disable the integration. If credentials become unavailable after the initial check, the turn continues without memory and the session keeps its plugin selection. Sessions for the same tenant and project can recall memories across Pods after writeback completes. Explicit project keys depend on the path, so use consistent mount paths across Pods. Team sessions, automated service deployment and Manager Web credential management are outside this integration.
+New single-agent Work and Code sessions follow `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved. Missing credentials or tenant identity disable the integration. If credentials become unavailable after the initial check, the turn continues without memory and the session keeps its plugin selection. Sessions for the same tenant and project can recall memories across Pods after writeback completes. Explicit project keys depend on the path, so use consistent mount paths across Pods. Team uses its system-plugin binding path rather than the single-agent session equipment selector.
 
 ## Engine Switch
 

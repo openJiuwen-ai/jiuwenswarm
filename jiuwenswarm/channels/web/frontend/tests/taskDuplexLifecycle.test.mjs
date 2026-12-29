@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import { providerDiscoveryPlugin } from '../../../../extensions/video_duplex/tests/frontend/testSupport.mjs';
 import './fixtures/browserGlobals.mjs';
 import assert from 'node:assert/strict';
@@ -22,6 +23,7 @@ await build({
       export { useSessionAssetsStore } from './src/features/sessionAssets/sessionAssets.ts';
       export { useChatStore } from './src/stores/chatStore.ts';
       export { useSessionStore } from './src/stores/sessionStore.ts';
+      export { default as i18n } from './src/i18n/index.ts';
       export { toastStore } from './src/components/ui/Toast/toastStore.ts';
       export { buildArtifacts } from './src/components/ArtifactsPanel/artifactCollection.ts';
       export { parseHistoryJsonFileToPreviewMessages, parseHistoryJsonFileToTimelinePreview } from './src/features/historyRestore.ts';
@@ -60,6 +62,7 @@ await build({
           export const VideoLivePanel = forwardRef(function Panel(props, ref) {
             globalThis.__duplexHarness.panelProps = props;
             useImperativeHandle(ref, () => ({
+              observeTaskReceipt() {},
               async startScreenDuplex(id, shareScreen) {
                 if (globalThis.__duplexHarness.startError) throw new Error(globalThis.__duplexHarness.startError);
                 globalThis.__duplexHarness.sharingRequests.push(shareScreen);
@@ -90,6 +93,7 @@ await build({
               : path.endsWith('featureFlag')
                 ? 'export const useTaskFullDuplexEnabled = () => true; export const setTaskFullDuplexEnabled = () => {};'
                 : `export const useApplicationTaskStore = { getState: () => globalThis.__duplexHarness.tasks };
+                   export class ApplicationTaskControlError extends Error {}
                    export const registerApplicationTaskController = () => () => {};
                    export const answerApplicationQuestion = (...args) => globalThis.__duplexHarness.answerQuestion(...args);`,
         }));
@@ -101,6 +105,7 @@ const {
   TaskFullDuplexRuntime,
   retryConversationHistory,
   toastStore,
+  i18n,
   ApplicationConversationRuntimes,
   useSessionAssetsStore,
   TaskFullDuplexAction,
@@ -121,6 +126,7 @@ const {
   artifactDownloadUrl,
   artifactTextPreviewUrl,
 } = await import(pathToFileURL(outfile));
+await i18n.changeLanguage('en');
 
 let dom;
 let root;
@@ -501,9 +507,10 @@ test('failed history writes do not block restart and retry original events with 
   await act(async () => harness.panelProps.onConversationItem('user', 'Remember Cedar'));
   await act(async () => harness.panelProps.onConversationItem('assistant', 'I will remember it'));
   await act(async () => retryConversationHistory('conversation-a'));
+  assert.ok(toastStore.getSnapshot().some(notice =>
+    renderToStaticMarkup(notice.content).includes('History storage unavailable')), 'surface the saving failure');
   await start('conversation-a');
   assert.equal(harness.starts.length, 2, 'history failures must not stop media startup');
-  assert.ok(toastStore.getSnapshot().some(notice => notice.content.includes('History storage unavailable')), 'surface the saving failure');
   fail = false;
   await start('conversation-a');
   assert.equal(harness.starts.length, 3);
@@ -807,7 +814,7 @@ test('a failed start does not leave its error on the button in another conversat
   await mountAction();
   await act(async () => document.querySelector('[data-testid="chat-panel-input-full-duplex"]').click());
   const button = () => document.querySelector('[data-testid="chat-panel-input-full-duplex"]');
-  assert.match(button().getAttribute('title'), /Not supported/);
+  assert.match(button().getAttribute('title'), /does not support this operation/i);
   await act(async () => root.render(createElement('div', { className: 'chat-input-frame' },
     createElement(TaskFullDuplexRuntime, props),
     createElement(TaskFullDuplexAction, {

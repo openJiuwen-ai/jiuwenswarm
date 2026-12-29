@@ -1,3 +1,4 @@
+export { ConversationDecoration } from '../../src/multi-session/sidebar/ConversationDecoration.tsx';
 import { componentCatalog } from '../../src/features/webui/catalog/componentCatalog.ts';
 import { componentRendererRegistry } from '../../src/features/webui/renderer/adapters/componentRegistry.ts';
 import { webUIInstanceKey } from '../../src/features/webui/contracts/normalized.ts';

@@ -1,3 +1,22 @@
+---
+id: RECHECK_20261209_live-stack-bugs
+title: 真实栈复核 Bug 清单（2026-12-09）
+type: B
+author: douran
+author_email: douran1@huawei.com
+author_note: 本仓首次新增此文档的提交为 47c558fdc，作者为 douran。
+modules: [agent-server, session-management, web-ui]
+files:
+  - jiuwenswarm/runtime/session/coordinator.py
+  - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
+  - jiuwenswarm/server/supervisor/runtime_supervisor.py
+  - jiuwenswarm/server/wire_truncate.py
+  - jiuwenswarm/channels/web/frontend/src/services/sessionLive.ts
+designs: null
+design_note: 本清单汇总多个历史问题及跨仓复验结果，未明确指定整份清单归属的设计。
+related: [F_20261207_1601_session_state_demolition, D_gateway-tenant-scoped-push-routing]
+---
+
 # 真实栈复核 Bug 清单（2026-12-09）
 
 > 环境与方法：`jiuwenswarm-start debug --skip-build` 真实起栈（Web :6173 / AgentServer :19092 /

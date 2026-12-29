@@ -17,7 +17,6 @@ MEMORY_RUNTIME_PACKAGES = (
     "jiuwen_memory_adapter.continuity",
     "jiuwen_memory_entry.core",
     "jiuwen_memory_entry.http_server",
-    "jiuwen_memory_entry.local",
     "jiuwen_memory_entry.portal",
 )
 

@@ -1,3 +1,4 @@
+import { clsx } from 'clsx';
 import { Modal, type ModalProps } from 'antd';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { useContentActivity, WebUIContentActivity } from '../../ContentActivity.tsx';
@@ -17,6 +18,10 @@ type WebUIModalProps = Pick<
   | 'confirmLoading'
   | 'okButtonProps'
   | 'cancelButtonProps'
+  | 'className'
+  | 'style'
+  | 'classNames'
+  | 'styles'
 > & {
   title?: LocalizedText;
   okText?: LocalizedText;
@@ -24,7 +29,7 @@ type WebUIModalProps = Pick<
   footer?: null;
 };
 
-export function WebUIModal({ node, context, children, contentGroups, emit, appearance }: WebUIAdapterProps) {
+export function WebUIModal({ node, context, children, contentGroups, emit, hostStyle }: WebUIAdapterProps) {
   const props = node.props as WebUIModalProps;
   const title = useLocalizedText(props.title);
   const okText = useLocalizedText(props.okText);
@@ -49,8 +54,11 @@ export function WebUIModal({ node, context, children, contentGroups, emit, appea
         okButtonProps={props.okButtonProps}
         cancelButtonProps={props.cancelButtonProps}
         footer={props.footer === null ? null : contentGroups.footer}
-        className={appearance?.className}
-        style={appearance?.style}
+        className={clsx(props.className, hostStyle?.className)}
+        style={{ ...props.style, ...hostStyle?.style }}
+        classNames={props.classNames}
+        styles={props.styles}
+        rootClassName={context.styleScope}
         onOk={() => {
           if (visible && node.events['ui.ok']) void emit('ui.ok', {});
         }}

@@ -62,8 +62,8 @@ files:
   - `tools.<name>(args)`：统一 `FunctionTemplate` 绑定，返回 JS `Promise`，底层通过 `Global<PromiseResolver>` 在宿主子调用完成后 resolve/reject；失败抛出带 `code` / `toolName` / `retryable` 属性的 `ToolCallError`。
   - `console.log` / `info` / `warn` / `error`：写入会话增量输出缓冲区。
   - `yield_control()`：主动让出检查点。
-  - 冻结的 `helpers`：提供 `mapConcurrent`（上限 8、逐项容错）、`firstSuccess`、`parseResult`、`paginate`（最多 50 页）、`extractUrls` 与 `preview`；helpers 只提供纯机制，不吞掉错误，逐项失败通过 `failed` 或聚合错误显式返回。
-  - `helpers.mapConcurrent` 返回 `{ ok: [{ index, item, value }], failed: [{ index, item, error }] }`，保留成功项与原始输入的对应关系；`helpers.firstSuccess` 返回 `{ ok: true, index, value }` 或 `{ ok: false, errors }`，候选失败不得依赖异常属性向外传递。
+  - 冻结的 `helpers`：提供 `mapConcurrent`（上限 8、逐项容错）、`mapConcurrentStream`（上限 8、按完成顺序逐项产出）、`firstSuccess`、`parseResult`、`paginate`（最多 50 页）、`extractUrls` 与 `preview`；helpers 只提供纯机制，不吞掉错误，逐项失败通过 `failed`、流式失败项或聚合错误显式返回。
+  - `helpers.mapConcurrent` 返回 `{ ok: [{ index, item, value }], failed: [{ index, item, error }] }`，保留成功项与原始输入的对应关系；`helpers.mapConcurrentStream` 返回异步可迭代对象，每次产出 `{ ok: true, index, item, value }` 或 `{ ok: false, index, item, error }`，产出顺序是任务完成顺序，不保证输入顺序；`helpers.firstSuccess` 返回 `{ ok: true, index, value }` 或 `{ ok: false, errors }`，候选失败不得依赖异常属性向外传递。
 - 三层内存防御：
   1. `v8::HeapLimits`：`initial=0`（V8 默认初始堆），`max=256 MB`（可配范围 `64–1024 MB`），配置 `add_near_heap_limit_callback`（默认 `+16 MB` 缓冲，可配 `4–64 MB`，触发时立即 `IsolateHandle::terminate_execution()`），OOM 返回 `MemoryLimitError` 而非中止宿主进程。
   2. `BoundedArrayBufferAllocator`：所有 `ArrayBuffer` / `TypedArray` 外部内存累计上限默认与 Isolate 内存上限对齐（可独立配置 `max_array_buffer_bytes`）；超限拒绝时返回空指针并经 `quota_rejected` 协同标志由 V8 抛可捕获的 JS `RangeError`（重复恶意分配超阈值仍由软终止拦截）。
@@ -79,7 +79,7 @@ files:
   - 原本标记为 `DIRECT` 但不在锁定 11 项内的非例外工具（C 类）在 PTC 实例上规范化为 `DEFERRED`，只能经由 `tools.tool_search` 发现与 `tools.tool_call` 调用；发现授权遵循底层 `ProgressiveToolRail` 的会话级持久化语义（同一会话首次发现后可在同脚本或后续脚本复用，无需每次重搜，目录更新/移除时重新校验）。
   - 系统提示段与 `run_code` 工具描述采用中英文双语同步约束：每轮仅发 1 次 `run_code`、独立多目标 I/O 使用 `Promise.all` 分批并发（上限 8）、粗粒度单脚本完成完整阶段、禁止在 JS 内 `console.log` 原始大包/整包 Schema、显式声明无 Node `import`/`fs` 沙箱边界及不盲扫无关根目录。
 - `PTCScriptRunManager` 约束每会话单活跃脚本（冲突返回 `ACTIVE_RUN_EXISTS` 并提示单轮仅发 1 次 `run_code` / 合并为 `Promise.all` 或改调 `wait_code`），`wait_code` 查无运行返回 `RUN_NOT_FOUND`；使用 `PausableDeadlineTimer` 支持外部审批期间暂停/恢复计时，外层 `run_code`/`wait_code` 统一返回增量 `console` 输出。
-- `PTCSubCallBridge` 限制单脚本最大并行子调用并发度为 `8`（`asyncio.Semaphore(8)`），且禁止 `tools.tool_call` 重入调用 `run_code` / `wait_code` / A 类直调例外。P0 阶段子调用触发 `ASK` / `ToolInterruptException` 时 fail-closed，返回 `APPROVAL_REQUIRED_UNSUPPORTED` 并保留 P2 `PermissionFutureHolder` 扩展点。
+- `PTCSubCallBridge` 限制单脚本最大并行子调用并发度为 `8`（`asyncio.Semaphore(8)`），且禁止 `tools.tool_call` 重入调用 `run_code` / `wait_code` / A 类直调例外。P0 阶段子调用触发 `ASK` / `ToolInterruptException` 时 fail-closed，返回 `APPROVAL_REQUIRED_UNSUPPORTED` 并保留 P2 `PermissionFutureHolder` 扩展点。桥接器对 MCP 工具只暴露业务结果：优先投影 `structuredContent`，否则从 `content` 文本块解码业务 JSON，并解开 AgentCore `ToolOutput.data` 与 MCP `result` 外包；`result`、`content`、`isError`、`_meta` 等传输字段不得泄漏给 PTC 脚本。非 MCP 工具保持原有业务字典形状。
 - `PTCRail.after_invoke` 必须在会话轮次结束/取消时强制终止活跃脚本、销毁 Isolate 并通过 shell cleanup hook 回收关联资源。
 
 ## 4. 双通道历史与输出预算契约

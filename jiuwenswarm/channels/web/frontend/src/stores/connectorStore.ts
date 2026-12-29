@@ -63,7 +63,9 @@ export const CONNECTOR_ERROR_TOAST_ID = 'connector-market-action-error';
 //
 // 三份列表的关系：
 // - builtinConnectors：filter='builtin' 的原始结果，"MCP广场"tab 直接渲染这个。
-// - myConnectors：filter='local' 的原始结果，"我的MCP"tab 直接渲染这个。
+// - myConnectors：filter='local' 的原始结果，"我的MCP"tab 直接渲染这个。广场分页/搜索会改写这份数组。
+// - mineConnectorsFull：未筛选、完整的「我的」列表快照，只给企业版会话 prune 用。广场分页/搜索
+//   不得覆盖它，避免把当前页或搜索结果误当成用户全部可用连接器。
 // - connectors：按 name 合并两次 fetch 的并集视图（后 fetch 的覆盖前 fetch 的同名项），供
 //   "不关心当前在哪个tab、只要按 name 查/枚举全部已知 MCP"的场景使用——McpDetailPage 的详情
 //   查找（用户可能从任一 tab 点进来）、InputArea 会话内 MCP 选择器（要看全部已连接 MCP，不分
@@ -104,6 +106,30 @@ export interface ConnectorListOptions {
 
 function listBucket(filter: McpListFilter): ConnectorListBucket {
   return isMcpMineFilter(filter) ? 'mine' : 'catalog';
+}
+
+function hasMineListFilter(params: CatalogListParams): boolean {
+  if (typeof params.query === 'string' && params.query.trim()) return true;
+  if (typeof params.category === 'string' && params.category.trim() && params.category !== 'all') {
+    return true;
+  }
+  if (params.installed !== undefined) return true;
+  if (params.source === undefined) return false;
+  const sources = (Array.isArray(params.source) ? params.source : [params.source])
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  return sources.length > 0;
+}
+
+function isAuthoritativeMineList(
+  requestParams: CatalogListParams,
+  meta: ConnectorListMeta,
+  append: boolean,
+): boolean {
+  if (append) return false;
+  if (typeof requestParams.page === 'number' && requestParams.page > 1) return false;
+  if (hasMineListFilter(requestParams)) return false;
+  return meta.hasMore !== true;
 }
 
 function metaFromResponse(response: CatalogItems<ConnectorSummary>): ConnectorListMeta {
@@ -155,9 +181,15 @@ interface ConnectorState {
   builtinConnectors: ConnectorSummary[];
   myConnectors: ConnectorSummary[];
   connectors: ConnectorSummary[];
+  /** Unfiltered complete mine/local list used by enterprise session prune. */
+  mineConnectorsFull: ConnectorSummary[];
+  /** True after a successful full unfiltered mine/local list response, including an empty list. */
+  mineListLoaded: boolean;
   detailCache: Record<string, ConnectorDetail>;
   isLoading: boolean;
   error: string | null;
+  /** Enterprise catalogue list failed; kept after toast clears so the plaza can show retry. */
+  catalogListFailed: boolean;
   /** 最近一次 connect/installPackage 失败的原始 wire 错误码；供消费方按 installOutcome 策略判定结果是否未知。 */
   errorCode: string | null;
   // 成功操作后的反馈文案（连接成功/删除成功等），顶层 index.tsx 订阅它弹绿色 Toast，
@@ -185,9 +217,11 @@ interface ConnectorState {
     filter: McpListFilter,
     options?: ConnectorListOptions,
   ) => Promise<boolean>;
+  /** Unpaged unfiltered mine/local list; used before enterprise new-session send. */
+  ensureFullMineList: () => Promise<boolean>;
   loadDetail: (
     name: string,
-    options?: { refresh?: boolean; sourceId?: string; id?: string },
+    options?: { refresh?: boolean; sourceId?: string; id?: string; source?: string },
   ) => Promise<void>;
   /** Merge catalogue/search hits into the lookup view used by detail pages. */
   rememberConnectors: (items: ConnectorSummary[]) => void;
@@ -204,7 +238,7 @@ interface ConnectorState {
     ids: string[],
     options?: { sourceId?: string },
   ) => Promise<ConnectorUninstallResult[]>;
-  connect: (name: string) => Promise<ConnectorConnectResponse | null>;
+  connect: (name: string, options?: { silentSuccess?: boolean }) => Promise<ConnectorConnectResponse | null>;
   disconnect: (name: string) => Promise<void>;
   /** Batch enable: connect each name sequentially, skipping already-connected ones. */
   connectMany: (names: string[]) => Promise<ConnectorBatchResult[]>;
@@ -267,14 +301,15 @@ function patchConnection(
 // deleteConnector action 用，随它一起删掉过；2026-08-19 deleteConnector 恢复后不再单独拆出这个
 // helper——只有一个调用点，直接在 deleteConnector 里内联 filter，没必要为了对称性重新抽象。
 function patchConnectionAll(
-  state: Pick<ConnectorState, 'connectors' | 'builtinConnectors' | 'myConnectors'>,
+  state: Pick<ConnectorState, 'connectors' | 'builtinConnectors' | 'myConnectors' | 'mineConnectorsFull'>,
   name: string,
   connectionState: ConnectorSummary['connectionState'],
-): Pick<ConnectorState, 'connectors' | 'builtinConnectors' | 'myConnectors'> {
+): Pick<ConnectorState, 'connectors' | 'builtinConnectors' | 'myConnectors' | 'mineConnectorsFull'> {
   return {
     connectors: patchConnection(state.connectors, name, connectionState),
     builtinConnectors: patchConnection(state.builtinConnectors, name, connectionState),
     myConnectors: patchConnection(state.myConnectors, name, connectionState),
+    mineConnectorsFull: patchConnection(state.mineConnectorsFull, name, connectionState),
   };
 }
 
@@ -320,10 +355,16 @@ function preserveFailureState(
 
 // Enterprise catalogue show is scoped by source_id; same package name from two
 // sources must not share one cache slot. Personal / customize omit sourceId → bare name.
-export function detailCacheKey(name: string, sourceId?: string | null): string {
+export function detailCacheKey(
+  name: string,
+  sourceId?: string | null,
+  source?: string | null,
+): string {
   const id = String(name || '').trim();
   const src = (typeof sourceId === 'string' ? sourceId : '').trim();
-  return src ? `${src}:${id}` : id;
+  const kind = isEnterprise() && typeof source === 'string' ? source.trim() : '';
+  const base = src ? `${src}:${id}` : id;
+  return kind ? `${base}:${kind}` : base;
 }
 
 // connect/disconnect/enable/disable/registerCustom 成功后，name 对应的 detail 缓存（含 tools）
@@ -336,7 +377,11 @@ function invalidateDetail(detailCache: Record<string, ConnectorDetail>, name: st
   let changed = false;
   const next = { ...detailCache };
   for (const key of Object.keys(next)) {
-    if (key === wanted || key.endsWith(suffix)) {
+    if (
+      key === wanted
+      || key.endsWith(suffix)
+      || (isEnterprise() && (key.startsWith(`${wanted}:`) || key.includes(`:${wanted}:`)))
+    ) {
       delete next[key];
       changed = true;
     }
@@ -396,6 +441,11 @@ function friendlyMcpFailure(fields: McpFailureFields): string {
   if (fields.code === 'MCP_HANDSHAKE_FAILED') return i18n.t('connectorMarket.errors.handshakeFailed');
   if (fields.code === 'MCP_INVALID_CONFIG') return i18n.t('connectorMarket.errors.invalidConfig');
   if (fields.code === 'MCP_CONNECT_FAILED') return i18n.t('connectorMarket.errors.connectFailed');
+  if (isEnterprise() && fields.code === 'MCP_NAME_CONFLICT') {
+    return fields.name
+      ? i18n.t('connectorMarket.errors.nameConflictNamed', { name: fields.name })
+      : i18n.t('connectorMarket.errors.nameConflict');
+  }
   // A connector absent from this machine (e.g. a package references one that
   // was never installed): the raw backend text is English, map to actionable copy.
   if (fields.code === 'MCP_NOT_FOUND') {
@@ -492,9 +542,12 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
   builtinConnectors: [],
   myConnectors: [],
   connectors: [],
+  mineConnectorsFull: [],
+  mineListLoaded: false,
   detailCache: {},
   isLoading: false,
   error: null,
+  catalogListFailed: false,
   errorCode: null,
   successMessage: null,
   noticeMessage: null,
@@ -547,6 +600,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         isLoading: true,
         error: null,
+        ...(catalog ? { catalogListFailed: false } : {}),
         // A pending page 1 must not be raced by an append against the old window.
         listMeta: {
           ...state.listMeta,
@@ -582,7 +636,24 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           && metaSignature(get().listMeta[bucket]) === metaSignature(nextMeta)
         ) {
           // 早些时候的非静默请求可能已被本次静默请求顶掉，收尾它的 loading 态。
-          if (get().isLoading) set({ isLoading: false });
+          const markMineLoaded = !catalog && isAuthoritativeMineList(requestParams, nextMeta, append);
+          if (
+            get().isLoading
+            || (catalog && get().catalogListFailed)
+            || (markMineLoaded && !get().mineListLoaded)
+            || (markMineLoaded && connectorListSignature(get().mineConnectorsFull) !== connectorListSignature(calibrated))
+          ) {
+            set({
+              ...(get().isLoading ? { isLoading: false } : {}),
+              ...(catalog ? { catalogListFailed: false } : {}),
+              ...(markMineLoaded
+                ? {
+                    mineListLoaded: true,
+                    mineConnectorsFull: preserveFailureState(get().mineConnectorsFull, calibrated),
+                  }
+                : {}),
+            });
+          }
           return true;
         }
       }
@@ -597,14 +668,21 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         // 连接失败态冲回 disconnected——卡片按钮的 error 态派生自合并视图 connectors，
         // 两处都要用保留后的结果（详见 preserveFailureState 注释）。
         const items = preserveFailureState(previous, mergedItems);
+        const fullMineSnapshot = !catalog && isAuthoritativeMineList(requestParams, nextMeta, append)
+          ? preserveFailureState(state.mineConnectorsFull, fresh)
+          : null;
         return {
           connectors: mergeByName(state.connectors, items),
           ...(catalog ? { builtinConnectors: items } : { myConnectors: items }),
+          ...(fullMineSnapshot
+            ? { mineListLoaded: true, mineConnectorsFull: fullMineSnapshot }
+            : {}),
           listMeta: { ...state.listMeta, [bucket]: nextMeta },
           listParams: paged
             ? { ...state.listParams, [bucket]: requestParams }
             : state.listParams,
           ...(catalog && explicitSourceId ? { catalogSourceId: explicitSourceId } : {}),
+          ...(catalog ? { catalogListFailed: false } : {}),
           isLoading: false,
         };
       });
@@ -615,11 +693,14 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         set({
           isLoading: false,
           error: error instanceof Error ? error.message : String(error),
+          ...(catalog ? { catalogListFailed: true } : {}),
         });
       }
       return false;
     }
   },
+
+  ensureFullMineList: async () => get().loadList('local', { silent: true }),
 
   loadDetail: async (name: string, options) => {
     // Only fall back to catalogSourceId when the caller omitted sourceId entirely.
@@ -629,12 +710,15 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       options != null && Object.prototype.hasOwnProperty.call(options, 'sourceId')
         ? (typeof options.sourceId === 'string' && options.sourceId.trim()) || undefined
         : get().catalogSourceId || undefined;
-    const cacheKey = detailCacheKey(name, sourceId);
+    const cacheKey = detailCacheKey(name, sourceId, options?.source);
     if (!options?.refresh && get().detailCache[cacheKey]) return;
     const showId =
       (typeof options?.id === 'string' && options.id.trim()) || name;
     try {
-      const detail = await connectorApi.show(showId, { sourceId });
+      const detail = await connectorApi.show(showId, {
+        sourceId,
+        source: isEnterprise() ? options?.source : undefined,
+      });
       set((state) => ({
         detailCache: { ...state.detailCache, [cacheKey]: detail },
       }));
@@ -715,6 +799,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         connectors: patchInstalled(state.connectors),
         builtinConnectors: patchInstalled(state.builtinConnectors),
         myConnectors: patchInstalled(state.myConnectors),
+        mineConnectorsFull: patchInstalled(state.mineConnectorsFull),
         detailCache: invalidateDetail(state.detailCache, runtimeName),
         busyMap: { ...state.busyMap, [assetId]: undefined },
         successMessage,
@@ -743,7 +828,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         busyMap: { ...state.busyMap, [assetId]: undefined },
         // settle 直接消费 store.error：安装失败也必须写映射好的成品文案，不透后端原文。
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, options?.packageName),
         errorCode: failureCodeOf(error),
       }));
       scheduleQuickRefresh(get);
@@ -784,9 +869,14 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         return {
           connectors: state.connectors.map(keepCatalogCard),
           builtinConnectors: state.builtinConnectors.map(keepCatalogCard),
-          myConnectors: state.myConnectors.filter(
-            (item) => item.id !== assetId && item.runtimePackageName !== runtimeName,
-          ),
+          myConnectors: state.myConnectors.filter((item) => {
+            if (isEnterprise() && item.source === 'preset') return true;
+            return item.id !== assetId && item.runtimePackageName !== runtimeName;
+          }),
+          mineConnectorsFull: state.mineConnectorsFull.filter((item) => {
+            if (isEnterprise() && item.source === 'preset') return true;
+            return item.id !== assetId && item.runtimePackageName !== runtimeName;
+          }),
           detailCache,
           busyMap: { ...state.busyMap, [identifier]: undefined },
           successMessage: successKey.mcpUninstalled,
@@ -857,6 +947,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           connectors: state.connectors.map(keepCatalogCard),
           builtinConnectors: state.builtinConnectors.map(keepCatalogCard),
           myConnectors: state.myConnectors.filter((item) => !isRemoved(item)),
+          mineConnectorsFull: state.mineConnectorsFull.filter((item) => !isRemoved(item)),
           detailCache,
           busyMap,
           successMessage: removed.size && !failed.length ? successKey.mcpUninstalled : null,
@@ -877,13 +968,15 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     }
   },
 
-  connect: async (name: string) => {
+  connect: async (name: string, options?: { silentSuccess?: boolean }) => {
     // 发请求前先翻 connecting + 置 busy，让卡片层立刻看到"连接中"占位（基于 connectionState
     // 或 busy 都能判出来，见 mcpState.ts deriveCardState）。旧版只置 busyName 且不翻 connecting，
     // 卡片层读不到中间态。失败时翻 error 让"连失败"可见（旧版静默回到原态，用户分不出没连过 vs 连失败）。
     // 2026-08-21：真正连接成功（本方法/waitAuth/saveCredentialsAndConnect 三处 response.type===
     // 'connected' 分支）都统一 set successMessage，让卡片网格快速连接、Token/CLI授权弹窗、
     // 详情页安装按钮这几个各自独立的调用方不用各自维护本地 toast，一次覆盖全部入口。
+    // （#8191 例外：注册后的后台 connect 传 silentSuccess，成功文案由 registerCustom 按
+    // 最终结果统一弹一条，避免两条绿 Toast 快速相继弹出、前一条没看清就被顶掉。）
     set((state) => ({
       ...patchConnectionAll(state, name, 'connecting'),
       busyMap: { ...state.busyMap, [name]: 'connect' },
@@ -903,7 +996,8 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           ...patchConnectionAll(state, name, 'connected'),
           detailCache: invalidateDetail(state.detailCache, name),
           busyMap: { ...state.busyMap, [name]: undefined },
-          successMessage: successKey.mcpConnected,
+          // silentSuccess：注册后台连接（#8191）的成功文案由 registerCustom 统一弹，避免闪烁顶替。
+          ...(options?.silentSuccess ? {} : { successMessage: successKey.mcpConnected }),
         }));
       } else if (connectFailed) {
         set((state) => ({
@@ -1028,7 +1122,12 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         connectors: state.connectors.filter((c) => c.name !== name),
         builtinConnectors: state.builtinConnectors.filter((c) => c.name !== name),
-        myConnectors: state.myConnectors.filter((c) => c.name !== name),
+        myConnectors: state.myConnectors.filter(
+          (c) => (isEnterprise() && c.source === 'preset') || c.name !== name,
+        ),
+        mineConnectorsFull: state.mineConnectorsFull.filter(
+          (c) => (isEnterprise() && c.source === 'preset') || c.name !== name,
+        ),
         detailCache: invalidateDetail(state.detailCache, name),
         busyMap: { ...state.busyMap, [name]: undefined },
       }));
@@ -1143,6 +1242,11 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       myConnectors: state.myConnectors.some((c) => c.name === params.name)
         ? state.myConnectors.map((c) => (c.name === params.name ? placeholder : c))
         : [...state.myConnectors, placeholder],
+      mineConnectorsFull: state.mineConnectorsFull.some((c) => c.name === params.name)
+        ? state.mineConnectorsFull.map((c) => (c.name === params.name ? placeholder : c))
+        : state.mineListLoaded
+          ? [...state.mineConnectorsFull, placeholder]
+          : state.mineConnectorsFull,
       error: null,
       successMessage: null,
     }));
@@ -1157,24 +1261,44 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     //   大字符串（两条 Toast 各管各的，成功/失败原因分别展示更清楚）。
     try {
       const response = await connectorApi.registerCustom(params);
-      const connectResult = await get().connect(params.name);
-      // 编辑与创建共用本 action（#8214）：成功文案按场景区分，编辑保存不再提示
-      // "已创建成功"，改为"已保存成功"（连接成功与否两个变体与创建场景对齐）。
-      set((state) => ({
-        // invalidateDetail 的注释已把 registerCustom 列入"成功后必须失效 detail 缓存"的操作
-        // 清单，此前唯独这里漏调：connect() 只在 connected 分支失效缓存，编辑保存后若连接
-        // 未成功，旧缓存会让详情页与再次进入的编辑表单回填到修改前的数据。
-        detailCache: invalidateDetail(state.detailCache, params.name),
-        successMessage: options?.isEdit
-          ? (connectResult?.type === 'connected' ? successKey.mcpUpdatedAndConnected : successKey.mcpUpdated)
-          : (connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated),
-      }));
+      // 12422：保存成功即改变连接器配置，立刻失效 detail 缓存——connect 已后台化（#8191），
+      // 不能再等连接结果；且连接未成功时旧缓存也会让详情页与编辑表单回填到修改前的数据。
+      set((state) => ({ detailCache: invalidateDetail(state.detailCache, params.name) }));
+      // #8191：connect 后台化——保存路径只 await register_custom（仅落盘、百毫秒级秒回）。
+      // 旧版在这里同步 await connect()：stdio 握手超时最长 60s、CLI OAuth hold-open 最长
+      // 10min，期间注册页确认按钮一直"创建中"且吞点击，用户感知"保存不起"。后台化后：
+      // 保存成功的即时反馈由"返回列表页 + 占位卡连接中"承担（connect() 同步段随即置
+      // busyMap，卡片无缝显示"连接中"）；绿 Toast 只弹一条、延迟到后台连接出结果再定
+      // 文案——快连场景（http 秒连）若保存时先弹"已创建成功"，会立刻被"连接成功"顶掉，
+      // 第一条根本看不清。延迟 Toast 的前置条件：connecting 态卡片所有操作按钮隐藏
+      // （mcpState 契约），窗口期内用户无法插入第二次操作，提示不会交错。
+      // silentSuccess 抑制 connect() 自带的成功 Toast，由这里按结果
+      // 统一弹：connected → "已创建/已更新并连接成功"；等授权/凭证（秒回但未连上）→
+      // "已创建/已保存成功"（编辑与创建共用本 action，文案按 isEdit 区分，#8214）；
+      // connect_failed / cancelled → 不弹绿 Toast（失败已有红 Toast + error 态"重试"，
+      // #8356/#8380；取消是用户主动行为）。Token/CLI 授权弹窗由列表页本地 state 驱动、
+      // 卡片"连接"按钮触发，注册路径本就不驱动它，行为不变。
+      void get()
+        .connect(params.name, { silentSuccess: true })
+        .then((connectResult) => {
+          if (!connectResult) return; // 传输层异常：connect() 已写红 Toast
+          if (connectResult.type === 'connected') {
+            set({ successMessage: options?.isEdit ? successKey.mcpUpdatedAndConnected : successKey.mcpCreatedAndConnected });
+          } else if (connectResult.type !== 'connect_failed' && connectResult.type !== 'cancelled') {
+            set({ successMessage: options?.isEdit ? successKey.mcpUpdated : successKey.mcpCreated });
+          }
+        })
+        // connect() 自身全捕获、不会 reject（异常返回 null）；这里只兜底 then 回调内的意外异常，避免未处理拒绝。
+        .catch((err) => {
+          console.error('[registerCustom] background connect failed', err);
+        });
       void get().loadList('mine', { reuseParams: true });
       return response;
     } catch (error) {
       set((state) => ({
         connectors: patchConnection(state.connectors, params.name, 'error'),
         myConnectors: patchConnection(state.myConnectors, params.name, 'error'),
+        mineConnectorsFull: patchConnection(state.mineConnectorsFull, params.name, 'error'),
         error: friendlyCliError(error, params.name),
       }));
       void get().loadList('mine', { reuseParams: true });

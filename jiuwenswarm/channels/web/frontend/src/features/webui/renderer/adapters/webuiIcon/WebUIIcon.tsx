@@ -8,7 +8,7 @@ import { theme } from 'antd';
 import { WEBUI_ICONS } from '../../../icons/registry.generated.ts';
 import type { WebUIAdapterProps } from '../../types.ts';
 
-export function WebUIIcon({ node, appearance }: WebUIAdapterProps) {
+export function WebUIIcon({ node, hostStyle }: WebUIAdapterProps) {
   const p = node.props as { name?: string; size?: 'small' | 'medium' | 'large'; 'aria-label'?: string };
   const { token } = theme.useToken();
   const name = typeof p.name === 'string' ? p.name : '';
@@ -28,8 +28,8 @@ export function WebUIIcon({ node, appearance }: WebUIAdapterProps) {
       role={label ? 'img' : undefined}
       aria-label={label || undefined}
       aria-hidden={label ? undefined : 'true'}
-      className={appearance?.className}
-      style={appearance?.style}
+      className={hostStyle?.className}
+      style={hostStyle?.style}
       data-testid="webui-icon"
       data-variant={name}
     />

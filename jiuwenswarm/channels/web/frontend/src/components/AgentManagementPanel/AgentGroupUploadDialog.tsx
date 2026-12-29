@@ -230,6 +230,9 @@ export function DefinitionUploadDialog({
       // 自行捕获并按页签细化文案（assetIssueKeyForKind）经 error 属性回传；
       // 此处不 catch，避免通用映射的 pickerError 覆盖细化文案（渲染时
       // pickerError 优先于 error 属性）。
+      // 暂存包回收也由父组件负责：只有 import RPC 收到明确响应（成功或业务
+      // 失败）后才能释放；父组件吞掉异常，本层无法区分 REQUEST_TIMEOUT/WS
+      // 断连等不确定终态，无条件 discard 会删掉服务端可能仍在读取的暂存包。
       await onConfirm(stagedPath, kind);
     } finally {
       setSubmitting(false);

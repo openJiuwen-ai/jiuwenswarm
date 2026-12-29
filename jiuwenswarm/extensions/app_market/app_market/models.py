@@ -69,6 +69,11 @@ class AppManifest:
     project_work_mode: str = ""
     local_release_id: str = ""  # Release marker kept as provenance after Hub conversion.
 
+    access_tenant: str = ""
+    allow_app_list: bool = False
+    allow_mcp_access: bool = False
+    selected_mcp: list[str] = field(default_factory=list)
+
     def __post_init__(self) -> None:
         timeout = self.startup_timeout_seconds
         self.startup_timeout_seconds = min(timeout, 300) if type(timeout) is int and timeout > 0 else 30
@@ -98,6 +103,7 @@ class AppInstance:
     created_at: str = ""
     started_at: str | None = None
     owner_id: str = ""
+    instance_token_digest: str = ""
 
 
 @dataclass

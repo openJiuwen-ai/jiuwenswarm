@@ -23,17 +23,19 @@ import {
   getSessionActivityAt,
   getSessionErrorMessage,
   getSessionIndicator,
+  isSessionProcessing,
   getTaskStatusLabel,
   getViewedSessionId,
   sortSessionsForSidebar,
 } from './sidebarModel';
 import { projectCreateErrorKey } from './projectCreateErrors';
+import { ConversationDecoration } from './ConversationDecoration';
 import { SidebarMenu } from './SidebarMenu';
 import { toggleSessionPin } from './useSidebarMenu';
 import {
   isLikelyAbsolutePath,
 } from '../../features/workspace/projectDirectoryPicker';
-import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from './ProjectDirectoryList';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import './ConversationSidebar.css';
 import '../dialogs/dialogs.css';
@@ -49,7 +51,16 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
-import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  TASK_MODE_MAIN_SLOT,
+  WEBUI_ICONS,
+  WebUINavigationHost,
+  useAppearancePart,
+  useWebUIModeItems,
+  useWebUISlotContext,
+  type WebUIModeMenuItem,
+  type WebUIStyleOverrides,
+} from '../../features/webui';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -62,6 +73,11 @@ const pluginTaskStyles: WebUIStyleOverrides = {
   },
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
 };
+
+function renderPluginModeIcon(name?: string) {
+  const Icon = name && Object.prototype.hasOwnProperty.call(WEBUI_ICONS, name) ? WEBUI_ICONS[name] : undefined;
+  return Icon ? <Icon size={17} aria-hidden="true" /> : <Workflow size={17} aria-hidden="true" />;
+}
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -105,6 +121,8 @@ function isDefaultProject(project: ProjectInfo): boolean {
 
 interface ConversationSidebarProps {
   activeSessionId: string | null;
+  /** Keep activeSessionId for lifecycle actions but hide its selected style in the list. */
+  hideActiveSessionSelection?: boolean;
   revealSessionId?: string | null;
   onSessionRevealed?: (sessionId: string) => void;
   onNew: (options?: NewConversationOptions) => void;
@@ -132,6 +150,8 @@ interface ConversationSidebarProps {
   /** peek 保活/收起用：面板根的鼠标进出（进入取消排程收起，移出排程收起） */
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
+  /** 自定义模式主页面内点击“新建任务”：重载插件页面而不是离开当前模式 */
+  onRestartPluginPage?: () => void;
 }
 
 interface ConversationListItemProps {
@@ -231,6 +251,7 @@ function ConversationListItem({
     },
   };
   const sessionProcessing = session.is_processing === true;
+  const processing = isSessionProcessing(runtime, sessionProcessing);
   const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
   const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
@@ -297,6 +318,7 @@ function ConversationListItem({
         onClick={onSelect}
         data-testid="multi-session-conversation-list-item-main"
       >
+        <ConversationDecoration position="prefix" session={session} processing={processing} />
         <span
           className="conversation-list-item__title"
           data-testid="multi-session-conversation-list-item-title"
@@ -305,6 +327,7 @@ function ConversationListItem({
         >
           {title}
         </span>
+        <ConversationDecoration position="suffix" session={session} processing={processing} />
         {session.npc_session && (
           <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
             {t('chat.npcSessionLabel')}
@@ -571,10 +594,9 @@ function ProjectCreateDialog({
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState('');
-  const [projectDir, setProjectDir] = useState('');
-  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
+  const folders = useProjectDirectories();
   const projectName = name.trim();
-  const canSubmit = Boolean(projectName);
+  const canSubmit = Boolean(projectName) && !folders.busy;
 
   return (
     <div
@@ -585,10 +607,11 @@ function ProjectCreateDialog({
       <form
         className="conversation-path-dialog project-editor"
         data-testid="multi-session-project-create-dialog"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
           if (canSubmit) {
-            onSubmit(projectName, projectDir.trim(), additionalDirs.filter((path) => path.trim()));
+            const next = await folders.resolve();
+            if (next) onSubmit(projectName, next.primary, next.directories);
           }
         }}
       >
@@ -610,14 +633,13 @@ function ProjectCreateDialog({
         <ProjectNameField id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
+          readOnly={folders.checking}
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder={t('multiSession.project.namePlaceholder')}
           autoFocus
         />
-        <ProjectDirectoryList primary={projectDir} onPrimaryChange={setProjectDir}
-          primaryTestId="multi-session-project-create-dialog-path"
-          directories={additionalDirs} onChange={setAdditionalDirs} />
+        <ProjectDirectoryList draft={folders} primaryTestId="multi-session-project-create-dialog-path" />
         {error ? (
           <div className="conversation-path-dialog__error" data-testid="multi-session-project-create-dialog-error">
             {error}
@@ -707,6 +729,7 @@ function CronJobRow({
 
 export function ConversationSidebar({
   activeSessionId,
+  hideActiveSessionSelection = false,
   revealSessionId,
   onSessionRevealed,
   onNew,
@@ -724,8 +747,10 @@ export function ConversationSidebar({
   peek = false,
   onMouseEnter,
   onMouseLeave,
+  onRestartPluginPage,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const enterprise = isEnterprise();
   const { tooltip: conversationsTooltip, handlers: conversationsTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: newProjectTooltip, handlers: newProjectTooltipHandlers } = useAdaptiveTooltip({ align: 'left' });
@@ -789,25 +814,160 @@ export function ConversationSidebar({
   const setAcpViewActive = useAcpSessionStore((s) => s.setActive);
   const loadAcpSessions = useAcpSessionStore((s) => s.load);
   const loadMoreAcpSessions = useAcpSessionStore((s) => s.loadMore);
+  const {
+    activePage,
+    onOpenPage,
+    onOpenNativeChat,
+    onClosePage,
+    selectedMode: selectedPluginMode,
+    onSelectMode,
+  } = useWebUISlotContext();
+  const {
+    items: pluginModeItems,
+    activateItem: activatePluginModeItem,
+  } = useWebUIModeItems({ enabled: !enterprise });
+
+  const activePagePluginModeItem = useMemo(
+    () => (
+      !enterprise && activePage?.slotId === TASK_MODE_MAIN_SLOT
+        ? pluginModeItems.find(
+          (item) =>
+            item.target.sessionId === activePage.sessionId &&
+            item.target.packageId === activePage.packageId &&
+            item.target.instanceKey === activePage.instanceKey,
+        ) ?? null
+        : null
+    ),
+    [enterprise, activePage, pluginModeItems],
+  );
+  const selectedPluginModeItem = useMemo(
+    () => (
+      !enterprise && selectedPluginMode
+        ? pluginModeItems.find(
+          (item) =>
+            item.target.sessionId === selectedPluginMode.sessionId &&
+            item.target.packageId === selectedPluginMode.packageId &&
+            item.target.instanceKey === selectedPluginMode.instanceKey,
+        ) ?? null
+        : null
+    ),
+    [enterprise, selectedPluginMode, pluginModeItems],
+  );
+  const activePluginModeItem = selectedPluginModeItem ?? activePagePluginModeItem;
+  const pluginModeActive = activePluginModeItem !== null;
+  const pluginPageActive = activePage?.slotId === TASK_MODE_MAIN_SLOT;
+  const pluginPageTargetKey = pluginPageActive
+    ? `${activePage.sessionId}|${activePage.packageId}|${activePage.instanceKey}`
+    : null;
+  const matchedPluginPageTargetRef = useRef<string | null>(null);
+  const selectedPluginModeKey = !enterprise && selectedPluginMode
+    ? `${selectedPluginMode.sessionId}|${selectedPluginMode.packageId}|${selectedPluginMode.instanceKey}`
+    : null;
+  const matchedSelectedPluginModeRef = useRef<string | null>(null);
+
+  const handleNewTask = () => {
+    setSelectedProject(null);
+    if (pluginPageActive) {
+      onRestartPluginPage?.();
+      return;
+    }
+    onNew();
+  };
+
+  const handleOpenCron = () => {
+    if (pluginPageActive) {
+      onRestartPluginPage?.();
+      return;
+    }
+    onOpenCron();
+  };
+
+  useEffect(() => {
+    if (enterprise || peek || !pluginPageTargetKey) {
+      matchedPluginPageTargetRef.current = null;
+      return;
+    }
+    if (activePagePluginModeItem) {
+      matchedPluginPageTargetRef.current = pluginPageTargetKey;
+      return;
+    }
+    if (matchedPluginPageTargetRef.current !== pluginPageTargetKey) return;
+    matchedPluginPageTargetRef.current = null;
+    onClosePage?.();
+  }, [enterprise, peek, pluginPageTargetKey, activePagePluginModeItem, onClosePage]);
+
+  useEffect(() => {
+    if (enterprise || peek || !selectedPluginModeKey) {
+      matchedSelectedPluginModeRef.current = null;
+      return;
+    }
+    if (selectedPluginModeItem) {
+      matchedSelectedPluginModeRef.current = selectedPluginModeKey;
+      return;
+    }
+    if (matchedSelectedPluginModeRef.current !== selectedPluginModeKey) return;
+    matchedSelectedPluginModeRef.current = null;
+    onSelectMode?.(null);
+  }, [enterprise, peek, selectedPluginModeKey, selectedPluginModeItem, onSelectMode]);
+
   // ACP 视图只在个人版提供：企业版没有模式切换菜单
   const showAcpEntry = !enterprise && acpEnabled;
   const acpView = showAcpEntry && acpViewActive;
-  // 菜单选中项：ACP 视图不改变 workMode，只替换侧边栏主体
-  const selectedMode: WorkMode | 'acp' = acpView ? 'acp' : workMode;
+  // 菜单选中项：插件自定义模式与内置模式 / ACP 互斥单选
+  const selectedMode: WorkMode | 'acp' | 'plugin' = pluginModeActive ? 'plugin' : acpView ? 'acp' : workMode;
 
   const switchWorkMode = async (nextMode: WorkMode) => {
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
     if (acpViewActive) setAcpViewActive(false);
-    if (nextMode === workMode) return;
-    await setWorkMode(nextMode);
+    onSelectMode?.(null);
+    if (nextMode === workMode) {
+      if (pluginPageActive || selectedPluginModeItem) {
+        if (pluginPageActive) onClosePage?.();
+        onNew();
+      }
+      return;
+    }
+    // setWorkMode applies the new mode synchronously and then refreshes the project list.
+    // Entering the new conversation before that refresh resolves keeps a slow project.list
+    // response from navigating the user back to the welcome page after they already started.
+    const switching = setWorkMode(nextMode);
+    if (pluginPageActive) onClosePage?.();
     onNew();
+    await switching;
   };
 
   const openAcpView = () => {
     setWorkModeMenuOpen(false);
-    if (!showAcpEntry || acpView) return;
-    setAcpViewActive(true);
+    if (!showAcpEntry) return;
+    onSelectMode?.(null);
+    if (!acpView) setAcpViewActive(true);
+    if (pluginPageActive) {
+      onClosePage?.();
+      onNew();
+    }
+  };
+
+  const selectPluginMode = (item: WebUIModeMenuItem) => {
+    if (item.disabled) return;
+    setWorkModeMenuOpen(false);
+    if (item.openPage) {
+      const opened = onOpenPage?.({ ...item.target, slotId: TASK_MODE_MAIN_SLOT });
+      if (opened === false) return;
+      if (acpViewActive) setAcpViewActive(false);
+      activatePluginModeItem(item);
+      onSelectMode?.(null);
+      return;
+    }
+    if (onOpenNativeChat?.() === false) return;
+    if (acpViewActive) setAcpViewActive(false);
+    activatePluginModeItem(item);
+    onSelectMode?.({
+      sessionId: item.target.sessionId,
+      packageId: item.target.packageId,
+      instanceKey: item.target.instanceKey,
+    });
+    if (activePage) onClosePage?.();
   };
 
   useEffect(() => {
@@ -1017,6 +1177,9 @@ export function ConversationSidebar({
     const nested = options.nested === true;
     const projectMenu = options.projectMenu === true;
     const designActive = workMode === 'design' && activeDesignSessionId === session.session_id;
+    const sessionActive = !hideActiveSessionSelection && (
+      workMode === 'design' && !acpView ? designActive : activeSessionId === session.session_id
+    );
     const shouldReveal = !collapsed && options.projectId === session.project_id
       && activeSessionId === session.session_id && revealSessionId === session.session_id;
     return (
@@ -1025,7 +1188,7 @@ export function ConversationSidebar({
         session={session}
         onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
-        active={workMode === 'design' && !acpView ? designActive : activeSessionId === session.session_id}
+        active={sessionActive}
         nested={nested}
         unread={unreadSessions.has(session.session_id)}
         now={relativeTimeNow}
@@ -1075,7 +1238,7 @@ export function ConversationSidebar({
                   key={ts.session_id}
                   session={ts}
                   runtime={runtimes[ts.session_id]}
-                  active={activeSessionId === ts.session_id}
+                  active={!hideActiveSessionSelection && activeSessionId === ts.session_id}
                   nested={false}
                   unread={unreadSessions.has(ts.session_id)}
                   now={relativeTimeNow}
@@ -1278,6 +1441,7 @@ export function ConversationSidebar({
         />
       )}
       <aside
+        style={sidebarStyle}
         className={`conversation-sidebar${floating ? ' is-floating' : ''}${collapsed ? ' is-collapsed' : ''}`}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
@@ -1297,14 +1461,27 @@ export function ConversationSidebar({
               style={enterprise ? { cursor: 'default' } : undefined}
               data-testid="multi-session-work-mode-trigger"
             >
-              <span data-testid="multi-session-work-mode-label" data-variant={enterprise ? 'work' : acpView ? 'acp' : workMode}>
-                {acpView
-                  ? t('multiSession.acp.label')
-                  : !enterprise && workMode === 'code'
-                    ? t('codeMode.code')
-                    : !enterprise && workMode === 'design'
-                      ? t('nav.design')
-                      : t('codeMode.work')}
+              <span
+                data-testid="multi-session-work-mode-label"
+                data-variant={
+                  enterprise
+                    ? 'work'
+                    : activePluginModeItem
+                      ? `plugin:${activePluginModeItem.target.packageId}:${activePluginModeItem.target.instanceKey}`
+                      : acpView
+                        ? 'acp'
+                        : workMode
+                }
+              >
+                {activePluginModeItem
+                  ? activePluginModeItem.title
+                  : acpView
+                    ? t('multiSession.acp.label')
+                    : !enterprise && workMode === 'code'
+                      ? t('codeMode.code')
+                      : !enterprise && workMode === 'design'
+                        ? t('nav.design')
+                        : t('codeMode.work')}
               </span>
               {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
@@ -1372,6 +1549,29 @@ export function ConversationSidebar({
                     {selectedMode === 'acp' ? <Check size={16} /> : null}
                   </button>
                 )}
+                {pluginModeItems.map((item) => {
+                  const isActive = activePluginModeItem?.key === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={isActive ? 'is-active' : ''}
+                      disabled={item.disabled}
+                      onClick={() => selectPluginMode(item)}
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      data-testid="multi-session-work-mode-menu-plugin"
+                      data-variant={`${item.target.packageId}:${item.target.instanceKey}`}
+                    >
+                      {renderPluginModeIcon(item.icon)}
+                      <span>
+                        <strong>{item.title}</strong>
+                        {item.description ? <small>{item.description}</small> : null}
+                      </span>
+                      {isActive ? <Check size={16} /> : null}
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
             {onToggleCollapse && !hideCollapseButton && (
@@ -1391,10 +1591,7 @@ export function ConversationSidebar({
             <button
               type="button"
               className="conversation-sidebar__new"
-              onClick={() => {
-                setSelectedProject(null);
-                onNew();
-              }}
+              onClick={handleNewTask}
               data-testid="multi-session-new-conversation-button"
             >
               <NewTaskIcon aria-hidden />
@@ -1404,7 +1601,7 @@ export function ConversationSidebar({
               <button
                 type="button"
                 className={`conversation-sidebar__new${isCronActive ? ' is-active' : ''}`}
-                onClick={onOpenCron}
+                onClick={handleOpenCron}
                 data-testid="multi-session-open-cron-button"
               >
                 <CronIcon aria-hidden />
@@ -1501,10 +1698,7 @@ export function ConversationSidebar({
                 <button
                   type="button"
                   className="conversation-sidebar__section-new"
-                  onClick={() => {
-                    setSelectedProject(null);
-                    onNew();
-                  }}
+                  onClick={handleNewTask}
                   aria-label={t('multiSession.project.newConversation')}
                   data-tooltip={t('multiSession.project.newConversation')}
                   data-testid="multi-session-conversations-new-button"

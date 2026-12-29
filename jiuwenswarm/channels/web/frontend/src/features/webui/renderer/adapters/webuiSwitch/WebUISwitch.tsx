@@ -1,3 +1,4 @@
+import { clsx } from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { Switch, type SwitchProps } from 'antd';
 import { fieldAttributes, type WebUIAdapterProps } from '../../types.ts';
@@ -7,7 +8,7 @@ import { useClientPreference, writePreference } from '../../../client/preference
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { useLocalizedText } from '../../useLocalizedText.ts';
 
-export function WebUISwitch({ node, context, emit, appearance, fieldControl }: WebUIAdapterProps) {
+export function WebUISwitch({ node, context, emit, hostStyle, fieldControl }: WebUIAdapterProps) {
   const { t } = useTranslation();
   const preference = node.props.preference as PreferenceBinding | undefined;
   const preferred = useClientPreference(context.packageId, preference);
@@ -15,7 +16,17 @@ export function WebUISwitch({ node, context, emit, appearance, fieldControl }: W
   const preferenceSaved = useRef(true);
   const p = node.props as Pick<
     SwitchProps,
-    'checked' | 'defaultChecked' | 'disabled' | 'loading' | 'size' | 'checkedChildren' | 'unCheckedChildren'
+    | 'checked'
+    | 'defaultChecked'
+    | 'disabled'
+    | 'loading'
+    | 'size'
+    | 'checkedChildren'
+    | 'unCheckedChildren'
+    | 'className'
+    | 'style'
+    | 'classNames'
+    | 'styles'
   > & { ariaLabel?: LocalizedText };
   const ariaLabel = useLocalizedText(p.ariaLabel);
   const [checked, setChecked] = useState(p.checked ?? p.defaultChecked ?? false);
@@ -34,8 +45,10 @@ export function WebUISwitch({ node, context, emit, appearance, fieldControl }: W
         aria-label={ariaLabel}
         checked={fieldControl?.onChange ? fieldControl.checked : preference ? preferred : checked}
         disabled={disabled}
-        className={appearance?.className}
-        style={appearance?.style}
+        className={clsx(p.className, hostStyle?.className)}
+        style={{ ...p.style, ...hostStyle?.style }}
+        classNames={p.classNames}
+        styles={p.styles}
         loading={p.loading}
         size={p.size}
         checkedChildren={p.checkedChildren}

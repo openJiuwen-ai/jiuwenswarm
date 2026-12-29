@@ -319,3 +319,80 @@ async def test_failed_construction_leaves_registry_with_its_cleanup_owner(monkey
         assert retained == []
     with pytest.raises(RuntimeError, match="owner is closed"):
         framework.has_subscribers("event")
+
+
+@pytest.mark.asyncio
+async def test_foreign_registration_burst_shares_wakeup_and_preserves_each_context(monkeypatch):
+    from contextvars import copy_context
+
+    observed = []
+    identity = ContextVar("rail", default=-1)
+    loop = asyncio.get_running_loop()
+
+    async def register(index):
+        observed.append((index, identity.get(), asyncio.get_running_loop()))
+        return index
+
+    framework = SimpleNamespace(register=register)
+    owner = bind_callback_registry_owner(framework)
+    posted = threading.Event()
+    wakeups = []
+    schedule = loop.call_soon_threadsafe
+
+    def count(callback, *args, **kwargs):
+        if callback == owner._flush_submissions:
+            wakeups.append(callback)
+        return schedule(callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", count)
+
+    async def submit():
+        tasks = []
+        for index in range(8):
+            context = copy_context()
+            context.run(identity.set, index)
+            tasks.append(asyncio.create_task(framework.register(index), context=context))
+        await asyncio.sleep(0)
+        posted.set()
+        return await asyncio.gather(*tasks)
+
+    future = loop.run_in_executor(None, lambda: asyncio.run(submit()))
+    try:
+        assert posted.wait(3)
+        assert await asyncio.wait_for(future, 3) == list(range(8))
+        assert len(wakeups) == 1
+        assert observed == [(index, index, loop) for index in range(8)]
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_failed_registry_task_creation_does_not_strand_other_submissions(monkeypatch):
+    loop = asyncio.get_running_loop()
+    original = loop.create_task
+    rejected = []
+
+    async def register(index):
+        return index
+
+    framework = SimpleNamespace(register=register)
+    owner = bind_callback_registry_owner(framework)
+
+    def create(coro, *args, **kwargs):
+        if not rejected and getattr(coro, "__name__", "") == "_invoke_async":
+            rejected.append(True)
+            raise RuntimeError("task factory rejected registration")
+        return original(coro, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "create_task", create)
+
+    async def submit():
+        return await asyncio.gather(framework.register(1), framework.register(2), return_exceptions=True)
+
+    try:
+        first, second = await asyncio.wait_for(asyncio.to_thread(asyncio.run, submit()), timeout=5)
+        assert isinstance(first, RuntimeError)
+        assert "task factory rejected" in str(first)
+        assert second == 2
+    finally:
+        await owner.aclose()

@@ -43,13 +43,10 @@ _ENV_PREFIX: dict[Kind, str] = {"image": "VISUAL_GEN", "video": "VIDEO_GEN"}
 _SETTINGS_LABEL: dict[Kind, str] = {"image": "Image generation", "video": "Video generation"}
 _VIDEO_POLL_SECONDS = 15.0
 _VIDEO_TIMEOUT_SECONDS = 1800.0
-# The agent tool budget stays under the node cap so a cloud job can still be
-# cancelled with a little time left on the node.
-_VIDEO_TOOL_TIMEOUT_SECONDS = 1500.0
 # A 50-step MiniMax-H3 render on a self-deployed server can take far longer.
 _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS = 7200.0
 # Design image generate wait (handlers.common wraps generate_image with this).
-_IMAGE_TOOL_TIMEOUT_SECONDS = 1200.0
+_IMAGE_TOOL_TIMEOUT_SECONDS = 600.0
 _SAVED_TO = re.compile(r"^Saved to: (.+)$", re.MULTILINE)
 _PENDING_JOB = re.compile(r"^Video job (\S+) (?:submitted and still|is still) ")
 _OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
@@ -138,15 +135,14 @@ def configured_model(kind: Kind) -> str:
     return slot_settings(kind).model
 
 
-def video_tool_timeout_seconds() -> float:
-    """How long one clip video call may run.
+def _video_timeout_seconds(backend: str | None) -> float:
+    """Shared timeout for the worker round, generation tool and job polling."""
+    return _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS if backend == gen_toolkits.VLLM_OMNI else _VIDEO_TIMEOUT_SECONDS
 
-    vLLM-Omni shares the long poll budget. Other backends keep the shorter
-    tool budget that sits inside the 1800s node cap.
-    """
-    if slot_settings("video").backend == gen_toolkits.VLLM_OMNI:
-        return _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS
-    return _VIDEO_TOOL_TIMEOUT_SECONDS
+
+def video_tool_timeout_seconds() -> float:
+    """Resolve the video budget for the currently selected model."""
+    return _video_timeout_seconds(slot_settings("video").backend)
 
 
 def image_tool_timeout_seconds() -> float:
@@ -347,9 +343,7 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
         request.reference_mode, bool(request.reference_file),
     )
     result = await gen_toolkits.submit_video(target, video_request, save_dir)
-    timeout = (
-        _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS if target.backend == gen_toolkits.VLLM_OMNI else _VIDEO_TIMEOUT_SECONDS
-    )
+    timeout = _video_timeout_seconds(target.backend)
     deadline = time.monotonic() + timeout
     pending = _PENDING_JOB.match(result)
     while pending and time.monotonic() < deadline:

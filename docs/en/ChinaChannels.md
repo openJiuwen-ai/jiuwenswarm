@@ -138,6 +138,8 @@ If the service is already running it will auto-reload; otherwise run `jiuwenswar
 
 2. Search and enable the following key permissions (for sending and receiving messages):
    - `im:message:send`: Send messages as the app
+   - `cardkit:card:write`: Create and update Feishu cards
+   - `im:message.reactions:write_only`: Add or remove emoji reactions on messages
    - `im:message.p2p_msg:readonly`: Get private messages sent to the bot
    - `im:message.group_at_msg:readonly`: Receive group chat @bot message events
    - `im:resource`: Get and upload image or file resources

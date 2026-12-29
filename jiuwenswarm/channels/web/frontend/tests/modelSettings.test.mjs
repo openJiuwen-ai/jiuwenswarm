@@ -1242,15 +1242,20 @@ test('model dialog uses provider terminology and validates as part of confirmati
   assert.equal(en.settingsPanel.models.validation.aliasRequired, 'Model display name is required');
   assert.match(modelNameField, /className="settings-model-name-field__refresh"/);
   assert.match(modelNameField, /className="settings-model-name-field__toggle"/);
+  // After a refresh the combo list clears its search and opens. A manual field keeps what
+  // was typed and only opens the full list, and only while the field itself is in use.
   assert.match(
     modelNameField,
-    /const refreshCompleted = wasFetching\.current && !fetching;[\s\S]{0,260}setQuery\(''\);[\s\S]{0,180}setOpen\(true\)/,
+    /const refreshCompleted = wasFetching\.current && !fetching;[\s\S]{0,420}if \(manual\) \{[\s\S]{0,640}setOpen\(true\);\s+return;\s+\}\s+setQuery\(''\);[\s\S]{0,180}setOpen\(true\)/,
   );
   assert.match(modelNameField, /createPortal/);
+  // The list renders into the dialog that owns the field (settings dialogs are modal), and
+  // follows the field's root node rather than a host fixed when the field first mounted.
   assert.match(
     modelNameField,
-    /setPortalHost\(rootRef\.current\?\.closest\('dialog'\) \?\? document\.body\);\s*\}, \[mode\]\)/,
+    /const portalHost = rootNode\?\.closest\('dialog'\) \?\? document\.body;/,
   );
+  assert.match(modelNameField, /ref=\{attachRoot\}/);
   assert.match(modelNameField, /const openBelow = spaceBelow >= Math\.min\(desiredHeight, spaceAbove\)/);
   assert.match(modelNameField, /top: rect\.bottom \+ gap/);
   assert.match(modelNameField, /bottom: window\.innerHeight - rect\.top \+ gap/);

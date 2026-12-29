@@ -77,6 +77,7 @@ _PROVIDERS = {
                 ReqMethod.WORKSPACE_USAGE.value,
                 ReqMethod.WORKSPACE_DOWNLOAD.value,
                 ReqMethod.WORKSPACE_PREVIEW.value,
+                ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH.value,
                 ReqMethod.FILE_DOWNLOAD_VERIFIED_CHUNK.value,
                 ReqMethod.IM_FILE_PERSIST.value,
             }
@@ -124,6 +125,18 @@ _PROVIDERS = {
                 ReqMethod.PROJECT_GIT_TURN_DIFF.value,
                 ReqMethod.PROJECT_GIT_DISCARD_TURN_CHANGES.value,
                 ReqMethod.PROJECT_GIT_REDO_TURN_CHANGES.value,
+            }
+        ),
+    ),
+    "tool_revert": (
+        "jiuwenswarm.server.runtime.gateway_adapter.tool_revert_adapter",
+        "ToolRevertAdapter",
+        frozenset(
+            {
+                ReqMethod.REVERT_ROUNDS.value,
+                ReqMethod.REVERT_PLAN.value,
+                ReqMethod.REVERT_APPLY.value,
+                ReqMethod.REVERT_DECLINE.value,
             }
         ),
     ),

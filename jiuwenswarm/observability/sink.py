@@ -17,6 +17,7 @@ from pathlib import Path
 from jiuwenswarm.observability.config import (
     TrajectoryStoreSettings,
     database_files,
+    remove_database_archives,
     session_database_path,
 )
 from jiuwenswarm.observability.models import (
@@ -39,6 +40,12 @@ _RETENTION_INTERVAL_SECONDS = 3600
 # the retention window. A writer only exists while its session is active, so
 # the per-writer retention pass never reaches a session that went quiet.
 _STALE_DATABASE_SWEEP_INTERVAL_SECONDS = 3600
+# Orphaned archives are only recycled once they have been around for a full
+# sweep period. A schema rebuild briefly removes its database file between
+# writing the archive and recreating the database, and a process crash inside
+# that window leaves the archive as the only copy of the session's old data,
+# so a just-written archive must not be treated as garbage.
+_ORPHAN_ARCHIVE_GRACE_SECONDS = _STALE_DATABASE_SWEEP_INTERVAL_SECONDS
 # One retry keeps the two five-second SQLite busy waits below the default
 # fifteen-second shutdown deadline, including the retry delay.
 _WRITE_RETRY_DELAYS_SECONDS = (0.05,)
@@ -771,7 +778,7 @@ class TrajectorySessionSinkRouter:
             raise ValueError("session_id is required")
 
     def commit_session_delete(self, session_id: str) -> None:
-        """Idempotently delete one closed Session database and its sidecars."""
+        """Idempotently delete one closed Session database, sidecars, and archives."""
         resolved = str(session_id or "").strip()
         if not resolved:
             raise ValueError("session_id is required")
@@ -779,6 +786,7 @@ class TrajectorySessionSinkRouter:
         database_path = session_database_path(self.settings.database_path, resolved)
         for candidate in database_files(database_path):
             candidate.unlink(missing_ok=True)
+        remove_database_archives(database_path)
 
     def sweep_stale_databases(self, *, now: float | None = None) -> int:
         """Delete session databases untouched for the whole retention window.
@@ -788,9 +796,15 @@ class TrajectorySessionSinkRouter:
         keeps its file forever. Every commit updates the file's mtime, which
         makes mtime the last write without opening anything.
 
+        Schema archives written for incompatible-database rebuilds follow their
+        session database: each sweep removes the archives of the databases it
+        deletes and recycles archives whose database is already gone, once the
+        archive is older than one sweep period and no live writer holds the
+        session.
+
         Runs on the router thread, the only thread that creates writers, so a
         session cannot gain a writer between the check and the unlink.
-        A retention period of zero disables this sweep.
+        A retention period of zero disables this sweep, archives included.
 
         Args:
             now: Wall-clock seconds to measure age against; defaults to now.
@@ -803,7 +817,8 @@ class TrajectorySessionSinkRouter:
         root = Path(self.settings.database_path)
         if not root.is_dir():
             return 0
-        cutoff = (time.time() if now is None else now) - self.settings.retention_days * 86400
+        current = time.time() if now is None else now
+        cutoff = current - self.settings.retention_days * 86400
         with self._routes_lock:
             live = {
                 session_database_path(root, session_id) for session_id in self._writers
@@ -819,9 +834,32 @@ class TrajectorySessionSinkRouter:
                 continue
             for candidate in database_files(database):
                 candidate.unlink(missing_ok=True)
+            remove_database_archives(database)
             removed += 1
             try:
                 database.parent.rmdir()
+            except OSError:
+                # Other sessions still share this shard directory.
+                pass
+        for archive_dir in root.glob("*/*.schema-*.archive"):
+            # An archive outliving its database (an interrupted deletion, or a
+            # deletion from before archives were swept) has no owner left. Two
+            # guards keep a live rebuild's archive out of this pass: a session
+            # with a writer is in `live` even while its database file is
+            # briefly missing between the archive write and the rebuild, and a
+            # fresh archive is left for a later sweep in case the process died
+            # inside that window and this archive is the only copy left.
+            sibling = archive_dir.parent / archive_dir.name.split(".schema-", 1)[0]
+            if sibling in live or sibling.exists():
+                continue
+            try:
+                if current - archive_dir.stat().st_mtime < _ORPHAN_ARCHIVE_GRACE_SECONDS:
+                    continue
+            except FileNotFoundError:
+                continue
+            remove_database_archives(sibling)
+            try:
+                archive_dir.parent.rmdir()
             except OSError:
                 # Other sessions still share this shard directory.
                 pass

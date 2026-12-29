@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Verify JiuwenMemory SDK tools, Portal and Local initialization in a frozen backend."""
+"""Verify JiuwenMemory tools and HTTP Portal in a frozen backend."""
 
 import argparse
 import asyncio
@@ -219,7 +219,6 @@ def main() -> int:
             import_module("jiuwen_memory_entry.http_server.__main__")
             with TemporaryDirectory(prefix="memory-profile-check-") as directory:
                 root = Path(directory)
-                verify_local_memory_bundle(root, check_mcp=True)
                 asyncio.run(verify_memory_runtime(root, check_portal=True))
         except Exception:
             # Third-party imports can replace stderr and the exception hook.

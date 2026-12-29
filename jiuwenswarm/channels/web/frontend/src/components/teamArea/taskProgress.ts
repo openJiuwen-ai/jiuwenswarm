@@ -1,7 +1,55 @@
 import type { TeamTask } from '../../stores/sessionStore';
 import type { TaskColumnKey } from './shared';
-import type { WorkflowRun } from './workflowTypes';
+import type { WorkflowRun, WorkflowStatus } from './workflowTypes';
 import { isWorkflowRunEnded, workflowPhaseForTask } from './workflowTypes';
+
+const phaseColumns = new Map<WorkflowStatus, TaskColumnKey>([
+  ['completed', 'completed'],
+  ['failed', 'failed'],
+  ['stopped', 'cancelled'],
+  ['running', 'running'],
+  ['paused', 'running'],
+  ['waiting_for_human', 'running'],
+]);
+
+function phaseColumn(status: WorkflowStatus | undefined, runStatus: WorkflowStatus): TaskColumnKey | undefined {
+  if (!status) return undefined;
+  if (status === 'planned' || status === 'pending') {
+    return isWorkflowRunEnded(runStatus) ? 'cancelled' : 'waiting';
+  }
+  return phaseColumns.get(status);
+}
+
+const phaseTaskStatus: Record<TaskColumnKey, TeamTask['status']> = {
+  waiting: 'pending',
+  running: 'in_progress',
+  completed: 'completed',
+  failed: 'cancelled',
+  cancelled: 'cancelled',
+};
+
+/** Workflow updates and team snapshots arrive independently. Keep inferred cards out of the store. */
+export function withMissingWorkflowTasks(tasks: TeamTask[], runs: WorkflowRun[]): TeamTask[] {
+  if (!runs.length) return tasks;
+  const ids = new Set(tasks.map((task) => task.task_id));
+  const missing: TeamTask[] = [];
+  for (const run of runs) {
+    for (const phase of run.phases ?? []) {
+      const id = `${run.id}:${phase.id}`;
+      if (!phase.id || ids.has(id)) continue;
+      const column = phaseColumn(phase.status, run.status);
+      if (!column) continue;
+      ids.add(id);
+      missing.push({
+        task_id: id,
+        workflow_run_id: run.id,
+        title: phase.name || phase.id,
+        status: phaseTaskStatus[column],
+      });
+    }
+  }
+  return missing.length ? [...tasks, ...missing] : tasks;
+}
 
 /** Resolve a board column from authoritative workflow phase or application failure metadata. */
 export function resolveBoardTaskColumn(
@@ -10,23 +58,7 @@ export function resolveBoardTaskColumn(
   fallback: (task: TeamTask) => TaskColumnKey,
 ): TaskColumnKey {
   const matched = workflowPhaseForTask(task, runs);
-  if (matched) {
-    switch (matched.phase.status) {
-      case 'completed':
-        return 'completed';
-      case 'failed':
-        return 'failed';
-      case 'stopped':
-        return 'cancelled';
-      case 'running':
-      case 'paused':
-      case 'waiting_for_human':
-        return 'running';
-      case 'planned':
-      case 'pending':
-        return isWorkflowRunEnded(matched.run.status) ? 'cancelled' : 'waiting';
-    }
-  }
+  if (matched) return phaseColumn(matched.phase.status, matched.run.status) ?? fallback(task);
   if (task.task_id.startsWith('application:') && task.status === 'cancelled' && task.failure) {
     return 'failed';
   }

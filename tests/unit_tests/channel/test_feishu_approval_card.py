@@ -215,7 +215,11 @@ async def test_permission_answer_submits_chat_send_with_card_id(channel, card_id
     message = channel.published[0]
     assert message.req_method.value == "chat.send"
     assert message.params["source"] == "permission_interrupt"
-    assert message.params["answers"] == [{"selected_options": ["allow_once"], "card_id": card_id}]
+    # Smart 队列别名契约（gateway 251411341）：仅当 card_id 与 request_id 一致时才携带 card_id。
+    expected_answer = {"selected_options": ["allow_once"]}
+    if card_id == "call_1":
+        expected_answer["card_id"] = card_id
+    assert message.params["answers"] == [expected_answer]
     assert message.session_id == "oc_chat"
     assert message.chat_id == "oc_chat"
 

@@ -400,7 +400,8 @@ async def test_notify_binds_current_facts_before_summary_is_durable(host, sessio
 
     async def record(event, context):
         result = await original(event, context)
-        seen.append(result)
+        if event.event_type == context_usage.CONTEXT_USAGE_EVENT:
+            seen.append(result)
         return result
 
     monkeypatch.setattr(host.bus, "trigger", record)
@@ -425,7 +426,8 @@ async def _notify_query(host, monkeypatch, update, window):
 
     async def record(event, context):
         result = await original(event, context)
-        seen.append(result)
+        if event.event_type == context_usage.CONTEXT_USAGE_EVENT:
+            seen.append(result)
         return result
 
     monkeypatch.setattr(host.bus, "trigger", record)

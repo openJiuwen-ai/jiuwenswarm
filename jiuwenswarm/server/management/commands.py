@@ -221,6 +221,16 @@ class CommandsManagement:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         host = self.host
+        # 企业版 web 通道（含显式 WS 传输）与 HTTP 入口共用异步任务分支；
+        # 个人版网页、TUI/ACP 与内部调用保持下方同步实现。
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise() and (request.channel_id or "") == "web":
+            from jiuwenswarm.server.context import build_ws_request_context
+            from jiuwenswarm.server.dispatch import try_dispatch
+
+            await try_dispatch(build_ws_request_context(host, ws, request, send_lock))
+            return
         from openjiuwen.harness.observability import (
             close_agent_run_span,
             open_agent_run_span,
@@ -248,10 +258,12 @@ class CommandsManagement:
                     mode=agent_mode,
                     project_dir=resolve_request_project_dir(request),
                     sub_mode=sub_mode,
+                    request=request,
                 )
             if agent is None:
                 raise ValueError("Failed to get agent")
-            await agent.ensure_instance()
+            # compress_context delegates to the session-scoped child adapter;
+            # building the root DeepAgent here would bypass request-bound bootstrap.
             await asyncio.to_thread(sync_agent_observability)
             execution_subject = None
             if is_team_mode(canonical_mode):
@@ -275,6 +287,7 @@ class CommandsManagement:
                     session_id=session_id,
                     return_state=True,
                     processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
+                    request=request,
                 )
                 result = result_data.get("result")
                 stats = result_data.get("stats")
@@ -283,6 +296,8 @@ class CommandsManagement:
                     if isinstance(result_data.get("state"), dict)
                     else {}
                 )
+                if result != "compressed" and state.get("status") == "failed":
+                    raise RuntimeError(str(state.get("error") or "Context compaction failed"))
                 summary = str(
                     result_data.get("compact_summary")
                     or state.get("compact_summary")
@@ -385,6 +400,7 @@ class CommandsManagement:
                 mode=agent_mode,
                 project_dir=resolve_request_project_dir(request),
                 sub_mode=sub_mode,
+                request=request,
             )
             if agent is None:
                 raise ValueError("Failed to get agent")

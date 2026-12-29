@@ -66,6 +66,19 @@ export interface JiuwenElectronDesktopApi {
   retryWebUIStartup?: () => Promise<void>;
   /** One identifier per application start, shared by its windows (Gateway S_09). */
   readonly launchId?: string;
+  readonly startup?: (request: Record<string, unknown>) => {
+    claimed?: boolean;
+    id?: string;
+    choice?: string;
+    activation?: string;
+    reason?: string;
+    managed?: boolean;
+    covered?: boolean;
+    error?: boolean;
+    selection?: { id: string; activation: string; choice: string | null; enabled: boolean } | null;
+    value?: string | boolean | null;
+  } | null;
+  readonly onStartupResult?: (listener: () => void) => () => void;
   readonly apiBase?: string;
   readonly wsBase?: string;
   minimizeWindow: () => Promise<boolean>;

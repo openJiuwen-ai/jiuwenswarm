@@ -8,7 +8,8 @@ ARG PIP_INDEX_URL="https://mirrors.aliyun.com/pypi/simple/"
 # uid/gid 固定 1000：与部署侧 CLAW_USER/CLAW_GROUP(=1000) 硬契约对齐，
 # 防止基础镜像占用 1000 时属主漂移（构建期直接失败，fail fast）
 RUN groupadd --gid 1000 app \
-    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash app
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash app \
+    && chmod 0755 /home/app
 
 # ProcessPolicy 默认 run_as_user/run_as_group = "sandbox"（jiuwenbox models/policy.py）：
 # 沙箱命令以专用非 root 用户隔离执行。镜像必须存在该用户，否则
@@ -42,6 +43,20 @@ RUN if [ -z "$PIP_INDEX_URL" ]; then echo "PIP_INDEX_URL is empty" >&2; exit 1; 
 
 RUN mkdir -p /opt/jiuwenbox-pip && \
     chown app:app /opt/jiuwenbox-pip
+
+# sitecustomize.py: patch Python zipfile default permissions 0600 -> 0644 (issue #7553).
+# Installed into the user site-packages of the interpreter actually shipped in
+# the image (version detected at build time, not hardcoded); a stable `current`
+# symlink keeps policy-side PYTHONPATH independent of the Python version.
+# All directories are created and owned by app:app so the runtime `app` user
+# keeps write access to its user-site root.
+COPY deploy/sandbox/sitecustomize.py /tmp/sitecustomize.py
+RUN PYTHON_VER=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')") \
+    && mkdir -p /opt/jiuwenbox-pip/lib/python${PYTHON_VER}/site-packages \
+    && cp /tmp/sitecustomize.py /opt/jiuwenbox-pip/lib/python${PYTHON_VER}/site-packages/sitecustomize.py \
+    && rm -f /tmp/sitecustomize.py \
+    && ln -sfn /opt/jiuwenbox-pip/lib/python${PYTHON_VER} /opt/jiuwenbox-pip/current \
+    && chown -R app:app /opt/jiuwenbox-pip/lib /opt/jiuwenbox-pip/current
 
 EXPOSE 8321
 EXPOSE 8322

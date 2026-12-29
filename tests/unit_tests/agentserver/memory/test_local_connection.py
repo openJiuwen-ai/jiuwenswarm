@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Local bootstrap uses explicit consent, live credentials and an empty home."""
+"""Local bootstrap uses managed ownership, live credentials and an empty home."""
 
 from copy import deepcopy
 from threading import Event, get_ident
@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
+
+pytest.importorskip("jiuwen_memory_entry.local", reason="Local is retained but inactive with HTTP 0.2.2")
 
 from jiuwen_memory_entry.local import home as memory_home, install
 from jiuwen_memory_entry.local.discovery import ServiceUnavailable
@@ -46,15 +48,15 @@ def connection_env(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("consent", [None, False, "true", "false", 1])
+@pytest.mark.parametrize("managed", [None, False, "true", "false", 1])
 @pytest.mark.parametrize("has_install_id", [False, True])
-def test_automatic_connection_requires_explicit_boolean_consent(connection_env, consent, has_install_id):
+def test_automatic_connection_requires_managed_mode(connection_env, managed, has_install_id):
     env = connection_env
-    env.settings["allow_capture_all"] = consent
+    env.settings["managed"] = managed
     if has_install_id:
         env.settings["install_id"] = "missing-credentials"
     before = env.path.read_bytes()
-    with pytest.raises(ValueError, match="allow_capture_all: true.*user prompts and final answers"):
+    with pytest.raises(ValueError, match="managed: true"):
         local.ensure_local_memory_connection(env.host, env.settings)
     assert not env.root.exists()
     assert env.path.read_bytes() == before
@@ -62,25 +64,29 @@ def test_automatic_connection_requires_explicit_boolean_consent(connection_env, 
     env.initialize.assert_not_called()
 
 
-def test_package_or_plugin_default_cannot_grant_capture_consent(connection_env, monkeypatch):
+def test_missing_managed_setting_cannot_create_installation(connection_env, monkeypatch):
     env = connection_env
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
-    with pytest.raises(ValueError, match="allow_capture_all"):
-        plugin.resolve_memory_plugin_options(env.host, {"allow_capture_all": True}, {"allow_capture_all": True})
+    with pytest.raises(ValueError, match="managed: true"):
+        plugin.resolve_memory_plugin_options(env.host)
     env.connect.assert_not_called()
 
 
 @pytest.mark.parametrize("existing_empty_home", [False, True])
 def test_first_connection_initializes_empty_home_and_merges_config(connection_env, existing_empty_home):
     env = connection_env
-    env.settings["allow_capture_all"] = True
+    env.settings["managed"] = True
     if existing_empty_home:
         env.root.mkdir()
     result = local.ensure_local_memory_connection(env.host, env.settings)
-    assert result == {"connection": "local", "install_id": "swarm-test", "project": "registered-project"}
+    assert result == {
+        "connection": "local", "install_id": "swarm-test", "project": "registered-project",
+        "home": str(env.root),
+    }
     assert (env.root / "service.yaml").is_file()
     assert env.initialize.call_args.kwargs["model"].use_hashing_embedder
+    assert env.initialize.call_args.kwargs["swarm_managed"] is True
     options = env.connect.call_args.kwargs
     assert options["repair_token"] is True
     assert options["write_host_config"] is False
@@ -96,7 +102,7 @@ def test_first_connection_initializes_empty_home_and_merges_config(connection_en
 
 def test_fresh_local_service_uses_lexical_index_and_keeps_later_vector_settings(connection_env):
     env = connection_env
-    env.settings["allow_capture_all"] = True
+    env.settings["managed"] = True
     connection = local.ensure_local_memory_connection(env.host, env.settings)
     path = env.root / "service.yaml"
     settings = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -117,7 +123,7 @@ def test_fresh_local_service_uses_lexical_index_and_keeps_later_vector_settings(
 @pytest.mark.parametrize("entry", ["data.db", "empty-directory", ".hidden", "service.yaml", "data", "installs", "run"])
 def test_missing_service_config_preserves_all_existing_data(connection_env, entry):
     env = connection_env
-    env.settings["allow_capture_all"] = True
+    env.settings["managed"] = True
     env.root.mkdir()
     child = env.root / entry
     if entry in {"empty-directory", "service.yaml", "data", "installs", "run"}:
@@ -135,7 +141,7 @@ def test_missing_service_config_preserves_all_existing_data(connection_env, entr
 
 
 @pytest.mark.parametrize("configured_project", [None, "user-project"])
-def test_valid_credentials_repair_only_connection_fields_without_consent(connection_env, configured_project):
+def test_valid_credentials_repair_only_connection_fields_without_managed_mode(connection_env, configured_project):
     env = connection_env
     env.root.mkdir()
     (env.root / "service.yaml").write_text("unchanged", encoding="utf-8")
@@ -146,7 +152,7 @@ def test_valid_credentials_repair_only_connection_fields_without_consent(connect
     result = local.ensure_local_memory_connection(env.host, env.settings)
     assert result == {
         "connection": "local", "install_id": "swarm-existing",
-        "project": configured_project or "registered-project",
+        "project": configured_project or "registered-project", "home": str(env.root),
     }
     env.validate.assert_called_once_with(memory_home.resolve_home(), "swarm-existing")
     env.connect.assert_not_called()
@@ -163,13 +169,13 @@ def test_invalid_credentials_are_repaired_only_with_consent(connection_env, cons
     env = connection_env
     env.root.mkdir()
     (env.root / "service.yaml").write_text("unchanged", encoding="utf-8")
-    env.settings.update(install_id="swarm-existing", allow_capture_all=consent)
+    env.settings.update(install_id="swarm-existing", managed=consent)
     env.validate.side_effect = [False, True]
     if consent:
         assert local.ensure_local_memory_connection(env.host, env.settings)["install_id"] == "swarm-test"
         env.connect.assert_called_once()
     else:
-        with pytest.raises(ValueError, match="allow_capture_all"):
+        with pytest.raises(ValueError, match="managed: true"):
             local.ensure_local_memory_connection(env.host, env.settings)
         env.connect.assert_not_called()
     env.initialize.assert_not_called()
@@ -180,7 +186,7 @@ def test_service_or_filesystem_failure_is_not_invalid_credentials(connection_env
     env = connection_env
     env.root.mkdir()
     (env.root / "service.yaml").touch()
-    env.settings.update(install_id="swarm-existing", allow_capture_all=True)
+    env.settings.update(install_id="swarm-existing", managed=True)
     env.validate.side_effect = failure
     before = env.path.read_bytes()
     with pytest.raises(type(failure)):
@@ -192,7 +198,7 @@ def test_service_or_filesystem_failure_is_not_invalid_credentials(connection_env
 @pytest.mark.parametrize("invalid_id", ["../other", "..\\other", ".", "..", "/absolute"])
 def test_invalid_install_id_is_rejected_before_service_access(connection_env, invalid_id):
     env = connection_env
-    env.settings.update(install_id=invalid_id, allow_capture_all=True)
+    env.settings.update(install_id=invalid_id, managed=True)
     with pytest.raises(ValueError, match="Invalid Local memory installation ID"):
         local.ensure_local_memory_connection(env.host, env.settings)
     env.validate.assert_not_called()
@@ -202,7 +208,7 @@ def test_invalid_install_id_is_rejected_before_service_access(connection_env, in
 @pytest.mark.parametrize("state,valid", [("incomplete", True), ("aborted", True), ("complete", False)])
 def test_failed_connection_never_persists_config(connection_env, state, valid):
     env = connection_env
-    env.settings["allow_capture_all"] = True
+    env.settings["managed"] = True
     env.connect.return_value.state = state
     env.validate.return_value = valid
     before = env.path.read_bytes()
@@ -211,21 +217,20 @@ def test_failed_connection_never_persists_config(connection_env, state, valid):
     assert env.path.read_bytes() == before
 
 
-def test_local_startup_prepares_connection_and_syncs_model(connection_env, monkeypatch):
+def test_legacy_listener_defers_local_startup_to_worker_owner(connection_env, monkeypatch):
     env = connection_env
-    env.settings["allow_capture_all"] = True
+    env.settings["managed"] = True
     monkeypatch.setattr(managed, "is_enterprise", lambda: False)
     monkeypatch.setattr(managed, "get_config", lambda: env.host)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
     sync = Mock()
     legacy_start = Mock()
     monkeypatch.setattr(local, "sync_local_memory_default_model", sync)
     monkeypatch.setattr(managed.managed_memory_http, "start", legacy_start)
     managed.start_bundled_memory_http()
-    sync.assert_called_once_with(env.host, "swarm-test")
+    sync.assert_not_called()
     legacy_start.assert_not_called()
-    assert yaml.safe_load(env.path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"]["install_id"] == "swarm-test"
+    assert "install_id" not in yaml.safe_load(env.path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"]
 
 
 def test_model_defaults_use_installation_token_and_authenticated_api(connection_env, monkeypatch):
@@ -274,7 +279,7 @@ def test_connection_uses_registered_identity_and_live_authentication(connection_
     if case == "valid":
         assert local.ensure_local_memory_connection(env.host, env.settings)["install_id"] == record.install_id
     else:
-        with pytest.raises(ValueError, match="allow_capture_all"):
+        with pytest.raises(ValueError, match="managed: true"):
             local.ensure_local_memory_connection(env.host, env.settings)
     if case in {"valid", "rejected"}:
         authenticate.assert_called_once_with("registered-connector")

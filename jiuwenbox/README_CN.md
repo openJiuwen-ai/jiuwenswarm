@@ -98,6 +98,11 @@ sudo env \
   ./.venv/bin/python -m uvicorn jiuwenbox.server.app:app --host 0.0.0.0 --port 9000 --log-level debug
 ```
 
+服务优先使用显式设置的 `JIUWENBOX_HOME`；未设置时继续使用当前用户可写的
+`~/.jiuwenbox`。隐式默认目录不可用时（例如容器使用动态非 root UID），
+回退到系统临时目录下当前 UID 专属的 `jiuwenbox-state-<UID>` 目录。显式配置
+不可用时仍报错。多 Worker 部署在 `workers/<index>` 下使用独立状态目录。
+
 ### Docker 启动
 
 构建镜像：
@@ -675,6 +680,8 @@ network:
 
 - 一次性执行：每次 `exec` 都新建一个隔离进程，没有预热池，也没有需要
   维持存活的 daemon。
+- 同一沙箱内的命令和文件操作可以并发执行。并发上传同一文件时，最后一次成功替换的版本生效。
+  如需按顺序更新，请等待上一次写入完成。
 - 文件持久：沙箱工作目录在宿主机上创建并跨命令复用，因此一条命令写入的
   文件对下一条命令可见；policy 未授权的路径在沙箱内不可见。
 - 网络：`network.mode` 原样透传。`isolated` 使用与 Process 一致的出站规则

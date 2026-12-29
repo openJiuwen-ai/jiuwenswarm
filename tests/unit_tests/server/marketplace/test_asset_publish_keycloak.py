@@ -215,3 +215,51 @@ async def test_runtime_http_publish_requires_gateway_matching_owner_and_web_chan
     assert request.user_id == owner
     assert request.metadata["traceparent"] == trace
     assert request.is_stream is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["describe", "prepare", "commit", "status", "records", "local-status"])
+async def test_front_http_publish_preserves_gateway_auth_until_supervisor(monkeypatch, operation):
+    from jiuwenswarm.common.schema.agent import AgentResponse
+    from jiuwenswarm.server.agent_http_routes import build_http_app
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.protocol import encode_response
+    from jiuwenswarm.server.front.server import AgentServerFront
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    monkeypatch.setenv("TEAM_SKILLS_HUB_AUTH_MODE", "keycloak")
+    monkeypatch.setenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "synthetic-internal-token")
+    front = AgentServerFront()
+    supervisor = RuntimeSupervisor(front.readiness, forwarder=front.forwarder)
+    front.attach_runtime_backend(supervisor)
+    front.readiness.mark_agent_ready()
+    owner = "fuser_" + "a" * 32
+    body = {"_auth_mode": "keycloak", "_publish_owner": {"iam_user_id": owner}}
+    headers = {"X-User-Id": owner, "X-Channel-Id": "web", "Authorization": "Bearer synthetic-user-token"}
+    internal = "X-Jiuwen-Gateway-Internal"
+    url = f"/api/v1/marketplace/asset-publish/{operation}"
+
+    async def dispatch(reply, request, lock, payload):
+        assert request.user_id == owner
+        assert request.req_method.value == "assets.publish." + operation.replace("-", "_")
+        assert reply.headers == {internal: "synthetic-internal-token"}
+        assert "synthetic-internal-token" not in str(payload)
+        response = AgentResponse(request_id=request.request_id, channel_id="web", ok=True, payload={"accepted": True})
+        wire = encode_response(response, response_id=request.request_id)
+        await front.forwarder.send(wire, ws=reply, send_lock=lock)
+
+    admitted = AsyncMock(side_effect=dispatch)
+    monkeypatch.setattr(supervisor, "_dispatch_admitted_request", admitted)
+    transport = httpx.ASGITransport(app=build_http_app(FrontHTTPServices(front.router)))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        valid = {**headers, internal: "synthetic-internal-token"}
+        response = await client.post(url, json=body, headers=valid)
+        assert response.json()["ok"] is True
+        assert response.json()["data"]["result"] == {"accepted": True}
+
+        for invalid in (headers, {**valid, internal: "incorrect"}, [*valid.items(), (internal, valid[internal])]):
+            response = await client.post(url, json=body, headers=invalid)
+            assert response.json()["error"]["code"] == "AUTH_REQUIRED"
+        response = await client.post(url, json=body, headers={**valid, "X-User-Id": "different-user"})
+        assert response.json()["error"]["code"] == "IDENTITY_MISMATCH"
+    admitted.assert_awaited_once()

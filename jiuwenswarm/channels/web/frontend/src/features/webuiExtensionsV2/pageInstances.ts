@@ -10,7 +10,7 @@
  * instances it adds itself, and submits them again when their view is notified that its slot is ready.
  */
 
-import { componentCatalog } from '../webui/catalog/componentCatalog';
+import { pageComponentCatalog } from '../webui/catalog/componentCatalog';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import {
   webUIInstanceKey,
@@ -21,10 +21,15 @@ import {
 import type { WebUIInteractionResult } from '../webui/contracts/interaction';
 import type { WebUIComponentAction } from '../webui/runtime/createWebUIInstance';
 import type { WebUIPageBinding, WebUIPageSource, WebUIRuntime } from '../webui/runtime/types';
-import type { ExtensionContext, WebUIRenderRequest, WebUIRenderTarget } from './extensionSdkTypes';
+import type {
+  ExtensionContext,
+  ServiceRequest,
+  WebUIRenderRequest,
+  WebUIRenderTarget,
+} from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
-import type { Invocation } from './webuiOps';
-import type { ExtensionActivation } from './webuiOps';
+import { requestService } from './serviceRequest';
+import type { ExtensionActivation, Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
 /** Slots whose instance key is the request id of an assistant reply the conversation shows. */
@@ -54,6 +59,8 @@ export class WebUIRenderError extends Error {
 export interface PageHostBindings {
   readonly workMode?: ExtensionContext['workMode'];
   readonly setDraft?: (text: string) => void;
+  readonly enterWorkspace?: Invocation['enterWorkspace'];
+  readonly entryCleared?: () => void;
   readonly applyAppearance?: Invocation['applyAppearance'];
 }
 
@@ -99,14 +106,16 @@ function checkLocalTree(node: WebUINormalizedNode, registry: WebUIRegistry, view
 
 /** Who the handlers of an instance act as: the view's package, in the scope and conversation of the instance. */
 export function pageCaller(context: PageContext, target: WebUINormalizedTarget): PageCaller {
+  // A draft instance takes its editor from the mounted target view, regardless of who drew the first frame.
+  const host = target.scope === 'draft' ? draftHost(context, target) : context.host;
   return {
     registry: context.registry,
     runtime: context.runtime,
     activation: context.view.activation,
-    scope: target.scope === 'application' ? 'application' : 'session',
+    scope: target.scope ?? 'session',
     sessionId: target.sessionId,
     self: { view: context.view, target },
-    ...(context.host ? { host: context.host } : {}),
+    ...(host ? { host } : {}),
   };
 }
 
@@ -115,27 +124,39 @@ export function pageCaller(context: PageContext, target: WebUINormalizedTarget):
  * addresses are the views' own frames and do not consume the quota for plugin-added instances.
  * The runtime's slot owners determine which targets can receive frames.
  */
-const viewMounts = new WeakMap<WebUIRegistry, Map<string, number>>();
+type ViewMount = { readHost?: () => PageHostBindings | undefined };
+const viewMounts = new WeakMap<WebUIRegistry, Map<string, Set<ViewMount>>>();
 
-export function retainViewAddress(registry: WebUIRegistry, target: WebUINormalizedTarget): () => void {
+function draftHost(context: PageContext, target: WebUINormalizedTarget): PageHostBindings | undefined {
+  const key = webUIInstanceKey({ ...target, instanceKey: declaredKey(context.view) });
+  const mounts = viewMounts.get(context.registry)?.get(key);
+  return mounts?.values().next().value?.readHost?.();
+}
+
+export function retainViewAddress(
+  registry: WebUIRegistry,
+  target: WebUINormalizedTarget,
+  readHost?: ViewMount['readHost'],
+): () => void {
   let views = viewMounts.get(registry);
   if (!views) {
     views = new Map();
     viewMounts.set(registry, views);
   }
   const key = webUIInstanceKey(target);
-  views.set(key, (views.get(key) ?? 0) + 1);
+  const mounts = views.get(key) ?? new Set<ViewMount>();
+  const mount = { readHost };
+  mounts.add(mount);
+  views.set(key, mounts);
   return () => {
-    const count = views.get(key)!;
-    if (count > 1) views.set(key, count - 1);
-    else views.delete(key);
+    if (mounts.delete(mount) && !mounts.size) views.delete(key);
   };
 }
 
 export function pageSource(context: PageContext, declared: boolean): WebUIPageSource {
   return {
     declared,
-    catalog: componentCatalog,
+    catalog: pageComponentCatalog,
     attach: (signal, target) => pageBinding(context, signal, target),
     checkFrame: (tree) => checkLocalTree(tree, context.registry, context.view),
   };
@@ -152,7 +173,7 @@ export function pageTarget(
     slotId: declaration.slot,
     packageId: view.activation.packageId,
     instanceKey,
-    ...(declaration.scope === 'application' ? { scope: 'application' as const } : {}),
+    ...(declaration.scope !== 'session' ? { scope: declaration.scope } : {}),
     source: 'page',
     viewId: view.id,
   };
@@ -161,8 +182,8 @@ export function pageTarget(
 function checkAddress(address: WebUIRenderTarget, view: RegisteredView, caller: PageCaller): void {
   const declaration = view.declaration!;
   const sessionId = declaration.scope === 'session' ? caller.sessionId : '';
-  if (declaration.scope === 'session' && caller.scope !== 'session') {
-    throw new WebUIRenderError('SESSION_REQUIRED', `WebUI view renders inside a conversation: ${view.id}`);
+  if (declaration.scope !== 'application' && caller.scope !== declaration.scope) {
+    throw new WebUIRenderError('SESSION_REQUIRED', `WebUI view requires its ${declaration.scope} scope: ${view.id}`);
   }
   if (declaration.slot === SETTINGS_SLOT) {
     // The settings page shows one item per declared key. Any other key would take a registration
@@ -192,6 +213,12 @@ export function renderPage(request: WebUIRenderRequest, caller: PageCaller): voi
   if (!view) {
     throw new WebUIRenderError('UNKNOWN_VIEW', `WebUI view is not declared by this package: ${address.viewId}`);
   }
+  if (
+    view.declaration?.entryMode === 'beforeWorkspace' &&
+    (view !== self.view || address.instanceKey !== self.target.instanceKey)
+  ) {
+    throw new WebUIRenderError('UNKNOWN_VIEW', 'Only the active entry may render its own instance');
+  }
   const target = pageTarget(view, address.instanceKey, caller);
   if (request.target !== undefined) checkAddress(request.target, view, caller);
   const message = request.mode === 'clear' ? { kind: 'clear' as const, target } : {
@@ -199,6 +226,7 @@ export function renderPage(request: WebUIRenderRequest, caller: PageCaller): voi
     ...(request.visibleWhen ? { visibleWhen: request.visibleWhen } : {}),
   };
   const declared = viewMounts.get(registry)?.has(webUIInstanceKey(target)) ?? false;
+  const host = caller.scope === 'draft' ? undefined : caller.host;
   runtime.submitPageFrame(
     message,
     pageSource(
@@ -206,19 +234,48 @@ export function renderPage(request: WebUIRenderRequest, caller: PageCaller): voi
         registry,
         runtime,
         view,
-        ...(caller.host ? { host: caller.host } : {}),
+        ...(host ? { host } : {}),
       },
       declared,
     ),
   );
+  if (view.declaration?.entryMode === 'beforeWorkspace' && message.kind === 'clear') host?.entryCleared?.();
 }
 
 /** The invocation of one call on a page instance: `ui.ready`, or a component event while it runs. */
 export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunning: () => boolean = () => true): Invocation {
   const { host, self } = caller;
+  const setDraft = caller.scope === 'draft' ? host?.setDraft : undefined;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    if (!isRunning()) throw new DOMException('WebUI action is no longer current', 'AbortError');
+  };
   return {
+    ...(self.view.activation.extension.httpServices?.length
+      ? {
+          serviceRequest: (id: string, request: ServiceRequest, lifetime: AbortSignal) => {
+            assertCurrent();
+            return requestService(self.view.activation.extension, id, request, lifetime);
+          },
+        }
+      : {}),
     ...(host?.workMode !== undefined ? { workMode: host.workMode } : {}),
-    ...(host?.setDraft ? { setDraft: host.setDraft } : {}),
+    ...(setDraft
+      ? {
+          setDraft: (text: string) => {
+            assertCurrent();
+            setDraft(text);
+          },
+        }
+      : {}),
+    ...(self.view.declaration?.entryMode === 'beforeWorkspace' && host?.enterWorkspace
+      ? {
+          enterWorkspace: (lifetime: AbortSignal) => {
+            assertCurrent();
+            return host.enterWorkspace!(lifetime);
+          },
+        }
+      : {}),
     ...(host?.applyAppearance ? { applyAppearance: host.applyAppearance } : {}),
     locale: caller.registry.locale,
     signal,
@@ -227,9 +284,7 @@ export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunnin
     instanceKey: self.target.instanceKey,
     viewId: self.view.id,
     render: (request) => {
-      signal.throwIfAborted();
-      // A render is accepted only while the action that asks for it is still running.
-      if (!isRunning()) throw new DOMException('WebUI action is no longer current', 'AbortError');
+      assertCurrent();
       renderPage(request, caller);
     },
   };
@@ -246,11 +301,14 @@ async function deliverComponent(
   let running = true;
   try {
     const event = { kind: 'component' as const, action, revision: frame.revision };
-    return await context.registry.emitViewEvent(caller.self.view, event,
-      pageInvocation(caller, signal, () => running), isBindingCurrent);
+    return await context.registry.emitViewEvent(
+      caller.self.view,
+      event,
+      pageInvocation(caller, signal, () => running),
+      () => running && isBindingCurrent(),
+    );
   } catch (error) {
     if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return { status: 'stale' };
-    context.runtime.reportPageActionFailure(webUIInstanceKey(frame.target));
     return { status: 'failed' };
   } finally {
     running = false;
@@ -268,6 +326,7 @@ export function pageBinding(
   const lifetime = combineSignals(signal, view.activation.signal);
   return {
     signal: lifetime,
+    styleScope: view.acquireStyles?.(lifetime),
     deliver: (action, frame, isBindingCurrent) => deliverComponent(context, lifetime, action, frame, isBindingCurrent),
     // The host closed this instance of the view, so the package hears of it under its own address.
     closed: (reason, revision, presentationId) => {

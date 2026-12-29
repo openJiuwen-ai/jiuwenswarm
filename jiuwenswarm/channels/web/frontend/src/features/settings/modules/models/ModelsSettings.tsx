@@ -27,6 +27,7 @@ import { ModelGroupsSettings } from './ModelGroupsSettings';
 import { parseVendorCatalog, withoutGenerationOnlyPresets } from './modelAdapters';
 import { formatModelMetadata, getModelDisplayName } from './modelPresentation';
 import { MultimodalModelsSettings } from './MultimodalModelsSettings';
+import { VectorModelSettings } from './VectorModelSettings';
 import { JevSettings } from './JevSettings';
 import {
   extractModelSelectionReferences,
@@ -142,7 +143,7 @@ export function buildModelResourcePayload(model: ModelEntry): Record<string, unk
   };
 }
 
-export type ModelSettingsTabId = 'models' | 'groups' | 'jev' | 'multimodal';
+export type ModelSettingsTabId = 'models' | 'groups' | 'jev' | 'multimodal' | 'vector';
 
 type ModelsSettingsProps = {
   tabs: readonly SettingsTabDefinition<ModelSettingsTabId>[];
@@ -788,6 +789,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         <JevSettings disabled={disabled} />
         ) : activeTab === 'multimodal' ? (
         <MultimodalModelsSettings disabled={disabled} />
+        ) : activeTab === 'vector' ? (
+        <VectorModelSettings disabled={disabled} />
         ) : (
         <ModelGroupsSettings
           models={models}

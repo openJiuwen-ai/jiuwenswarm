@@ -74,26 +74,44 @@ const params = {
   url: 'http://127.0.0.1:19123/mcp',
 };
 
+// #8191：绿 Toast 由后台 connect 的 .then() 决定，失败时 connect() 写 error；
+// 与 detail-cache 的 waitForBackgroundToast 同口径，按条件轮询等结果落地，不依赖固定 tick 数。
+async function waitForBackgroundSettle() {
+  for (let i = 0; i < 50; i++) {
+    const s = useConnectorStore.getState();
+    if (s.successMessage != null || s.error != null) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 test('edit save picks the mcpUpdated toast variants (#8214)', async () => {
   resetStore();
   globalThis.__connectorApiStub.connect = async () => ({ type: 'connected' });
   await useConnectorStore.getState().registerCustom(params, { isEdit: true });
+  await waitForBackgroundSettle();
   assert.equal(useConnectorStore.getState().successMessage, 'connectorMarket.toast.mcpUpdatedAndConnected');
 
   resetStore();
   globalThis.__connectorApiStub.connect = async () => ({ type: 'connect_failed', code: 'MCP_AUTH_REJECTED', error: 'rejected' });
   await useConnectorStore.getState().registerCustom(params, { isEdit: true });
-  assert.equal(useConnectorStore.getState().successMessage, 'connectorMarket.toast.mcpUpdated');
+  await waitForBackgroundSettle();
+  // #8191 语义：connect_failed 不弹绿 Toast，失败反馈由 connect() 的红 Toast + error 态承担（#8356）。
+  assert.equal(useConnectorStore.getState().successMessage, null);
+  assert.notEqual(useConnectorStore.getState().error, null);
 });
 
 test('create save keeps the mcpCreated toast variants (#8214)', async () => {
   resetStore();
   globalThis.__connectorApiStub.connect = async () => ({ type: 'connected' });
   await useConnectorStore.getState().registerCustom(params);
+  await waitForBackgroundSettle();
   assert.equal(useConnectorStore.getState().successMessage, 'connectorMarket.toast.mcpCreatedAndConnected');
 
   resetStore();
   globalThis.__connectorApiStub.connect = async () => ({ type: 'connect_failed', code: 'MCP_AUTH_REJECTED', error: 'rejected' });
   await useConnectorStore.getState().registerCustom(params);
-  assert.equal(useConnectorStore.getState().successMessage, 'connectorMarket.toast.mcpCreated');
+  await waitForBackgroundSettle();
+  // #8191 语义：失败不弹绿（旧版这里弹 mcpCreated，会把失败盖成成功观感）。
+  assert.equal(useConnectorStore.getState().successMessage, null);
+  assert.notEqual(useConnectorStore.getState().error, null);
 });

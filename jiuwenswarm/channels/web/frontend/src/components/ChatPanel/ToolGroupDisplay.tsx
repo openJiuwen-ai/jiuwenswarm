@@ -8,7 +8,7 @@ import {
   countResultWords,
   isSymphonyCommandTool,
 } from '../../utils/symphonyCommandDisplay';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar } from '../TeamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { SkillTreePath } from './SkillTreePath';
 import { BeamSearchTree } from './BeamSearchTree';
@@ -313,10 +313,24 @@ function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
         </div>
       )}
 
-      {!result && !isTimeout && (
+      {!result && !isTimeout && status === 'pending' && (
         <div className="tool-tree-item__detail-status is-pending" data-testid="chat-panel-tool-execution-details-status" data-variant="running">
           <ToolStatusIcon tone="pending" />
           <span>{t('chatUi.toolResult.running')}</span>
+        </div>
+      )}
+
+      {!result && !isTimeout && status === 'completed' && (
+        <div className="tool-tree-item__detail-status" data-testid="chat-panel-tool-execution-details-status" data-variant="success">
+          <ToolStatusIcon tone="success" />
+          <span>{t('chatUi.toolResult.success')}</span>
+        </div>
+      )}
+
+      {!result && !isTimeout && status === 'error' && (
+        <div className="tool-tree-item__detail-status is-error" data-testid="chat-panel-tool-execution-details-status" data-variant="failed">
+          <ToolStatusIcon tone="error" />
+          <span>{t('chatUi.toolResult.failed')}</span>
         </div>
       )}
     </div>
@@ -514,13 +528,13 @@ export function ToolGroupDisplay({
             <AgentAvatar agentId={agentTemplateName} alt="" />
           ) : teamLeaderIdentity ? (
             <div className="flex items-center gap-3">
-              <AgentAvatar identityOverride={teamLeaderIdentity} alt="" />
+              <TeamLeaderAvatar originalFace={<AgentAvatar identityOverride={teamLeaderIdentity} alt="" />} />
               <span className="chat-avatar-name">
                 {resolveTeamLeaderDisplayName(teamLeaderIdentity, i18n.language)}
               </span>
             </div>
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}

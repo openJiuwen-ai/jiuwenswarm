@@ -132,6 +132,14 @@ async def _prepare_owner(
             spec.leader = spec.leader.model_copy(update={"prompt": "\n\n".join(filter(None, [
                 spec.leader.prompt, owner_instruction,
             ]))})
+    # Cold activation only (pool hit returned above): re-deliver edited
+    # package personas via the leader lane. Runs AFTER the owner segment is
+    # appended so restore compares against the full prompt build_team wrote.
+    from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+        sync_leader_prompt_lane,
+    )
+
+    await asyncio.to_thread(sync_leader_prompt_lane, spec)
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         persist_session_team_bootstrap_mode, persist_session_team_dispatch_mode,
         persist_session_team_enable_hitt, persist_session_swarmflow_config,

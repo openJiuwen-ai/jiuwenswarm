@@ -743,22 +743,24 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
             {submitting ? <Loader2 className="spin" size={14} /> : t(isEdit ? 'personalContext.addContent.save' : 'personalContext.addContent.submit')}
           </button>
         </footer>
-        <CalendarRangeModal
-          open={calendarOpen}
-          onClose={() => setCalendarOpen(false)}
-          start={customStart}
-          end={customEnd}
-          setStart={setCustomStart}
-          setEnd={setCustomEnd}
-        />
-        <CalendarRangeModal
-          open={feishuCalendarOpen}
-          onClose={() => setFeishuCalendarOpen(false)}
-          start={feishuCalendarStart}
-          end={feishuCalendarEnd}
-          setStart={setFeishuCalendarStart}
-          setEnd={setFeishuCalendarEnd}
-        />
+        {calendarOpen && (
+          <CalendarRangeModal
+            onClose={() => setCalendarOpen(false)}
+            start={customStart}
+            end={customEnd}
+            setStart={setCustomStart}
+            setEnd={setCustomEnd}
+          />
+        )}
+        {feishuCalendarOpen && (
+          <CalendarRangeModal
+            onClose={() => setFeishuCalendarOpen(false)}
+            start={feishuCalendarStart}
+            end={feishuCalendarEnd}
+            setStart={setFeishuCalendarStart}
+            setEnd={setFeishuCalendarEnd}
+          />
+        )}
       </aside>
     </div>
   );
@@ -866,7 +868,6 @@ function monthGrid(monthDate: Date): Date[] {
 }
 
 interface CalendarRangeModalProps {
-  open: boolean;
   onClose: () => void;
   start: string;
   end: string;
@@ -882,13 +883,15 @@ function getDateRangeError(start: string, end: string): string | null {
   return null;
 }
 
-function CalendarRangeModal({ open, onClose, start, end, setStart, setEnd }: CalendarRangeModalProps) {
+function CalendarRangeModal({ onClose, start, end, setStart, setEnd }: CalendarRangeModalProps) {
   const { t } = useTranslation();
+  // 由调用方条件渲染（open 时才挂载）：leftMonth 的 useState 初始化即「打开时回位」。
+  // 旧实现组件常驻 + `if (!open) return null`，翻月状态跨开关保留——同一次抽屉
+  // 会话内翻月后关闭再打开不回到当前月（B-L9④）。
   const [leftMonth, setLeftMonth] = useState(() => {
     const base = parseISO(start) || new Date();
     return new Date(base.getFullYear(), base.getMonth(), 1);
   });
-  if (!open) return null;
 
   const startDate = parseISO(start);
   const endDate = parseISO(end);

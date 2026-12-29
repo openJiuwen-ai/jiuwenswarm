@@ -137,6 +137,11 @@ def resolve_handler_key(node: DesignerGraphNode) -> str:
     return str(node.get("type") or "")
 
 
+def uses_music_handler(node: DesignerGraphNode) -> bool:
+    """Use the actual dispatch registry, including generic audio and custom routes."""
+    return isinstance(NODE_HANDLERS.get(resolve_handler_key(node)), MusicNodeHandler)
+
+
 def get_node_handler(node: DesignerGraphNode | str) -> NodeHandler:
     if isinstance(node, str):
         key = node

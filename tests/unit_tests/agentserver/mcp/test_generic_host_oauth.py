@@ -181,6 +181,25 @@ def test_disconnect_revokes_and_always_deletes(tmp_path, status):
         oauth.access_token_for_request('example', tmp_path, RESOURCE)
 
 
+def test_refresh_cleanup_failure_keeps_original_error(tmp_path, monkeypatch):
+    grant(tmp_path)
+    def fail(self, name):
+        raise RuntimeError('MCP credential storage unavailable')
+    monkeypatch.setattr(credential.CredentialStore, 'delete_mcp', fail)
+    with pytest.raises(oauth.McpOAuthError):
+        oauth.access_token_for_request('example', tmp_path, RESOURCE,
+            client_factory=client_factory(lambda request: httpx.Response(400, json={'error': 'invalid_grant'})))
+
+
+def test_disconnect_survives_credential_cleanup_failure(tmp_path, monkeypatch):
+    store = grant(tmp_path)
+    def fail(self, name):
+        raise RuntimeError('MCP credential storage unavailable')
+    monkeypatch.setattr(credential.CredentialStore, 'delete_mcp', fail)
+    oauth.disconnect_oauth('example', tmp_path, client_factory=client_factory(lambda request: httpx.Response(200)))
+    assert store.get_all('example')['OAUTH_ACCESS_TOKEN'] == 'synthetic-old'
+
+
 def test_callback_after_disconnect_cannot_restore_grant(package, tmp_path):
     manager = oauth.OAuthFlowManager(tmp_path, http_client=client_factory(discovery_handler))
     start = manager.start('example', 'http://127.0.0.1:19000')
@@ -320,7 +339,7 @@ def test_credential_write_failure_is_not_reported_as_success(tmp_path, monkeypat
     def fail(*args):
         raise OSError('synthetic write failure')
     monkeypatch.setattr(os, 'replace', fail)
-    with pytest.raises(OSError):
+    with pytest.raises(RuntimeError):
         store.replace_all('example', {'OAUTH_ACCESS_TOKEN': 'synthetic'})
     assert store.get_all('example') == {}
 

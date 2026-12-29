@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from jiuwenswarm.common.paths import get_user_workspace_dir
 
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +129,14 @@ def build_openjiuwen_provider_config(
     db_path = oj_cfg.get("db_path") or str(ltm_dir / "ltm.db")
 
     embed_cfg = get_embed_config() or {}
-    embedding = {
-        "model_name": embed_cfg.get("model") or os.getenv("EMBED_MODEL", ""),
-        "base_url": embed_cfg.get("base_url") or os.getenv("EMBED_BASE_URL", ""),
-        "api_key": embed_cfg.get("api_key") or os.getenv("EMBED_API_KEY", ""),
-    }
+    if is_embed_enabled(embed_cfg):
+        embedding = {
+            "model_name": embed_cfg.get("model") or os.getenv("EMBED_MODEL", ""),
+            "base_url": embed_cfg.get("base_url") or os.getenv("EMBED_BASE_URL", ""),
+            "api_key": embed_cfg.get("api_key") or os.getenv("EMBED_API_KEY", ""),
+        }
+    else:
+        embedding = {"model_name": "", "base_url": "", "api_key": ""}
     if not embedding["model_name"]:
         logger.warning(
             "[external_memory] Embedding not configured — OpenJiuwen LTM will skip vector search"

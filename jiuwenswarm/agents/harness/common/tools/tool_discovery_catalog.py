@@ -204,12 +204,14 @@ def apply_discovery_metadata(card: Any) -> Any:
     metadata = discovery_metadata(card.name)
     if metadata is None:
         return card
-    properties = dict(card.properties or {})
-    properties[PROGRESSIVE_DISCOVERY_PROPERTY] = {
+    # Code providers and the final adapter may project the same card.
+    # Reuse its own schema only; a mutable properties tree must never cross owners.
+    discovery = {
         "display": {"en": metadata.display_en},
         "aliases": list(metadata.aliases_zh),
     }
-    card.properties = properties
+    if (card.properties or {}).get(PROGRESSIVE_DISCOVERY_PROPERTY) != discovery:
+        card.properties = {**(card.properties or {}), PROGRESSIVE_DISCOVERY_PROPERTY: discovery}
     return card
 
 

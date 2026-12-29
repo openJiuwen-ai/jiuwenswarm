@@ -13,6 +13,8 @@ export interface EventDefinition {
 }
 
 export const OPS_BUILD_EVENT = 'ops.build';
+/** Carries one event frame of the Web Client to the session event handler a view registered for its name. */
+export const WS_FRAME_EVENT = 'view.ws.frame';
 
 interface ExtensionSubscription {
   pattern(value: unknown): boolean;
@@ -64,6 +66,15 @@ export const privateEvents = {
   'ui.ready': directedEvent(({ input }) => isRecord(input) && nonempty(input.viewId), (result) => result === undefined),
   'ui.closed': directedEvent(({ input }) => isRecord(input) && nonempty(input.viewId) && nonempty(input.reason),
     (result) => result === undefined),
+  // The handler works on a frozen copy of the frame, and a slow one never keeps its package from being replaced.
+  [WS_FRAME_EVENT]: {
+    ...directedEvent(
+      ({ input }) =>
+        isRecord(input) && input.type === 'event' && typeof input.event === 'string' && isRecord(input.payload),
+      (result) => result === undefined,
+    ),
+    cancelOnUnload: true,
+  },
 };
 
 function directedEvent(input: EventDefinition['input'], output: EventDefinition['output']): EventDefinition {

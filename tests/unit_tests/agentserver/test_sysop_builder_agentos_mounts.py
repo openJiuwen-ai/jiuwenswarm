@@ -10,7 +10,7 @@ import pytest
 
 from jiuwenswarm.server.runtime.agent_adapter import sysop_builder
 
-_USER_DIR = "/home/agentos/users/alice"
+_USER_DIR = str(Path("/home/agentos/users/alice").absolute())
 
 
 @pytest.fixture()
@@ -22,6 +22,7 @@ def agentos_mount_env(monkeypatch, tmp_path):
     tasks = home / "Documents" / "JiuwenSwarm"
     agent_teams = home / ".jiuwenswarm" / "profile" / ".agent_teams"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     monkeypatch.setenv("JIUWENSWARM_USER_DIRECTORY", _USER_DIR)
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks))
@@ -110,3 +111,78 @@ def test_adx_tool_management_overrides_preserve_higher_retained_limits(monkeypat
     assert (extra['cpu'], extra['cpu_limit']) == (2000, 2000)
     assert (extra['memory'], extra['mem_limit']) == (2048, 8192)
     assert extra['idle_timeout'] == 60
+
+
+@pytest.mark.parametrize("settings, uid, configured, expected", [
+    ({"runtime": "runsc"}, 2000, {}, {"USER": "worker", "LOGNAME": "worker"}),
+    ({"runtime": "runsc"}, 2000, {"USER": "custom"}, {"USER": "custom"}),
+    ({"runtime": "runsc"}, 2000, {"LOGNAME": "custom"}, {"LOGNAME": "custom"}),
+    ({"runtime": "runsc"}, 0, {}, {}),
+    ({"runtime": "conch"}, 2000, {}, {}),
+    ({}, 2000, {}, {}),
+    ({"rootfs": {"runtime": "runsc"}}, 2000, {}, {"USER": "worker", "LOGNAME": "worker"}),
+    ({"rootfs": '{"runtime":"runsc"}'}, 2000, {}, {"USER": "worker", "LOGNAME": "worker"}),
+    ({"runtime": "conch", "rootfs": {"runtime": "runsc"}}, 2000, {}, {}),
+])
+def test_runsc_username_uses_tool_identity(monkeypatch, agentos_mount_env, settings, uid, configured, expected):
+    from types import SimpleNamespace
+
+    pwd = pytest.importorskip("pwd")
+    monkeypatch.setattr(sysop_builder.os, "geteuid", lambda: uid)
+    monkeypatch.setattr(pwd, "getpwuid", lambda value: SimpleNamespace(pw_name="worker"))
+    monkeypatch.setenv("USER", "root")
+    env = {"LANG": "C", **configured}
+    endpoint = {**settings, "env": env}
+    monkeypatch.setattr(sysop_builder, "get_sandbox_endpoint", lambda: endpoint)
+
+    extra = sysop_builder._build_adx_extra_params()
+    assert extra["env"] == {"LANG": "C", "HOME": str(Path.home()), **expected}
+    assert env == {"LANG": "C", **configured}
+    assert "user" not in extra and "group" not in extra
+
+
+@pytest.mark.parametrize("missing", ["geteuid", "pwd"])
+def test_runsc_skips_unavailable_posix_lookup(monkeypatch, agentos_mount_env, missing):
+    import sys
+
+    monkeypatch.setattr(sysop_builder, "get_sandbox_endpoint", lambda: {"runtime": "runsc"})
+    if missing == "geteuid":
+        monkeypatch.delattr(sysop_builder.os, "geteuid", raising=False)
+    else:
+        monkeypatch.setattr(sysop_builder.os, "geteuid", lambda: 2000, raising=False)
+        monkeypatch.setitem(sys.modules, "pwd", None)
+
+    extra = sysop_builder._build_adx_extra_params()
+    assert extra["env"] == {"HOME": str(Path.home())}
+
+
+
+def test_chown_sandbox_paths_aligns_ownership_when_root(monkeypatch, tmp_path) -> None:
+    """root 形态下按工具 uid/gid 对路径执行 chown，含 -1（只改一侧）语义。"""
+    root = tmp_path / "tool-home"
+    nested = root / ".jiuwenswarm" / "agent" / "workspace"
+    nested.mkdir(parents=True)
+    monkeypatch.setattr(sysop_builder.os, "geteuid", lambda: 0)
+    calls = []
+    monkeypatch.setattr(sysop_builder.os, "chown", lambda p, u, g: calls.append((str(p), u, g)))
+
+    sysop_builder._chown_sandbox_paths([root, nested], 2000, 2000)
+    assert calls == [(str(root), 2000, 2000), (str(nested), 2000, 2000)]
+
+    calls.clear()
+    sysop_builder._chown_sandbox_paths([root], "2000", None)
+    assert calls == [(str(root), 2000, -1)]
+
+
+def test_agentos_workspace_mounts_precreate_tool_home_nested_dirs(agentos_mount_env) -> None:
+    """workspace/teams/tasks 的嵌套挂载点应预创建在持久 tool-home 下。"""
+    home = Path.home()
+    tool_home = home / ".tool-home"
+    extra = sysop_builder._build_adx_extra_params()
+    assert tool_home.is_dir()
+    for mount in extra["mounts"]:
+        target = Path(mount["target"]).resolve()
+        if not target.is_relative_to(home) or target == home:
+            continue
+        relative = target.relative_to(home)
+        assert (tool_home / relative).is_dir(), f"missing nested mountpoint {relative}"

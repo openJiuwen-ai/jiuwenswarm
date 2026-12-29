@@ -86,8 +86,9 @@ test('collectMentionedNodes prefers the longest label and keeps canvas order', (
   assert.deepEqual(collectMentionedNodes(graph, 'no mentions'), []);
   assert.deepEqual(
     collectMentionedNodes(graph, '@Brief: 肚皮滑行 @Character 1: 小企鹅').filter(isPreviewableMention).map((n) => n.nodeId),
-    ['n_character'],
-    'only image/video outputs get a thumbnail chip',
+    ['n_brief', 'n_character'],
+    // #8056: every node with a real output gets a reference chip, not just image/video --
+    // text/table/audio get a kind icon instead of a thumbnail, but still get a chip.
   );
 });
 
@@ -102,6 +103,23 @@ test('the leader appendix maps labels to node ids and is stripped for display', 
   assert.equal(stripMentionAppendix(sent), text);
   assert.equal(withMentionAppendix('plain request', graph), 'plain request');
   assert.ok(withMentionAppendix('@Scene 1 换成夜景', graph).includes('output=(not generated yet)'));
+  assert.ok(
+    !sent.includes('each @mention is its own edit request'),
+    'a single mention gets no multi-node note',
+  );
+});
+
+test('#8123: the appendix tells the leader to treat several @mentions as independent edits', () => {
+  const text = '@Character 1: 小企鹅 戴帽子。@Scene 1 加朵花。';
+  const sent = withMentionAppendix(text, graph);
+  assert.ok(sent.includes('- @Character 1: 小企鹅 → node_id=n_character'));
+  assert.ok(sent.includes('- @Scene 1 → node_id=n_scene'));
+  assert.ok(
+    sent.includes('each @mention is its own edit request'),
+    'multiple mentions get an explicit do-not-merge, do-not-drop note',
+  );
+  assert.ok(sent.includes('do not merge them'));
+  assert.ok(sent.includes('do not silently drop any of them'));
 });
 
 test('keyboard selection reveals clipped mentions at either end of the menu', () => {
@@ -176,7 +194,7 @@ test('a music node referenced with @ keeps its canvas name and maps to its node 
   const text = '@BGM: 档案钥匙 换成钢琴版';
   const mentioned = collectMentionedNodes(musicGraph, text);
   assert.deepEqual(mentioned.map((n) => n.nodeId), ['n_music']);
-  assert.equal(isPreviewableMention(mentioned[0]), false, 'audio references have no thumbnail chip');
+  assert.equal(isPreviewableMention(mentioned[0]), true, '#8056: audio references still get a chip (icon, not a thumbnail)');
   const sent = withMentionAppendix(text, musicGraph);
   assert.ok(sent.includes('- @BGM: 档案钥匙 → node_id=n_music, type=audio, output=C:/w/designer_music_run_1_n_music.wav'));
   assert.equal(stripMentionAppendix(sent), text);

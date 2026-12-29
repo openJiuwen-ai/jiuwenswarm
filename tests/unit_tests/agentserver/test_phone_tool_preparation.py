@@ -142,11 +142,19 @@ async def test_phone_capability_gates_tool_registration(
         _set_multimodal_runtime_state=lambda tools: None,
         _skill_retrieval_tools_enabled_for_runtime=lambda _: False,
         _tool_retrieval_tools_enabled_for_runtime=lambda _: False,
+        # AGENT_EXTRA_TOOLS 扩展挂载点：本测试不声明该 env，桩为空操作。
+        _append_extra_tool_cards=lambda tool_cards: None,
+        _prepare_work_shared_tool_cards=lambda: [],
     )
 
     adapter._get_tool_cards_sync = lambda agent_id: (
         interface_deep.JiuWenSwarmDeepAdapter._get_tool_cards_sync(adapter, agent_id)
     )
+
+    async def _get_tool_cards_locked(agent_id):
+        return interface_deep.JiuWenSwarmDeepAdapter._get_tool_cards_sync(adapter, agent_id)
+
+    adapter._get_tool_cards_locked = _get_tool_cards_locked
     cards = await interface_deep.JiuWenSwarmDeepAdapter._get_tool_cards(adapter, "phone-test")
     phone_tools = [tool for tool in captured_tools if tool.card.name in _REGISTRATION_NAMES]
     assert len(phone_tools) == expected_count

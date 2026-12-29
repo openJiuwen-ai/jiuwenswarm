@@ -135,7 +135,8 @@ def test_prune_preserves_concurrently_replaced_token(tmp_path, monkeypatch):
     assert store.get("expired") == token("replacement")
 
 
-def test_runtime_initialization_prunes_persisted_expired_tokens(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_runtime_initialization_prunes_persisted_expired_tokens(tmp_path, monkeypatch):
     from jiuwenswarm.agents.harness.common.a4p import runtime as a4p_runtime
     from jiuwenswarm.agents.harness.common.a4p.cron_token_store import CRON_INTENT_TOKENS_DB_FILENAME
 
@@ -145,4 +146,4 @@ def test_runtime_initialization_prunes_persisted_expired_tokens(tmp_path, monkey
     instance = A4PRuntime({"a4p": {"enabled": True}})
     with closing(sqlite3.connect(store.path)) as connection:
         assert connection.execute("SELECT cron_job_id FROM cron_intent_tokens").fetchall() == [("valid",)]
-    assert instance.cron_tokens.get("valid") == token()
+    assert await instance.cron_tokens.get("valid") == token()

@@ -205,10 +205,14 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
     const message = String(error && error.message || error);
     return `${code}${message}`;
   };
-  const mapConcurrent = async (items, fn, concurrency = 8) => {
+  const validateMapInputs = (items, fn) => {
     if (!Array.isArray(items)) throw new TypeError('PTC_HELPERS_INVALID_ITEMS');
     if (typeof fn !== 'function') throw new TypeError('PTC_HELPERS_INVALID_FN');
-    const limit = clamp(concurrency, 8, 8);
+  };
+  const mapLimit = concurrency => clamp(concurrency, 8, 8);
+  const mapConcurrent = async (items, fn, concurrency = 8) => {
+    validateMapInputs(items, fn);
+    const limit = mapLimit(concurrency);
     const ok = [];
     const failed = [];
     let next = 0;
@@ -230,6 +234,37 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
       ok: ok.map(entry => ({index: entry.index, item: items[entry.index], value: entry.value})),
       failed: failed.map(entry => ({...entry, error: compactError(entry.error)})),
     };
+  };
+  const mapConcurrentStream = async function* (items, fn, concurrency = 8) {
+    validateMapInputs(items, fn);
+    const limit = mapLimit(concurrency);
+    const active = new Map();
+    let next = 0;
+    const start = () => {
+      while (active.size < limit && next < items.length) {
+        const index = next++;
+        const pending = Promise.resolve()
+          .then(() => fn(items[index], index))
+          .then(
+            value => ({ok: true, index, item: items[index], value}),
+            error => ({ok: false, index, item: items[index], error: compactError(error)})
+          );
+        active.set(index, pending);
+      }
+    };
+    start();
+    try {
+      while (active.size > 0) {
+        const completed = await Promise.race(
+          Array.from(active, ([index, pending]) => pending.then(result => ({index, result})))
+        );
+        active.delete(completed.index);
+        start();
+        yield completed.result;
+      }
+    } finally {
+      active.clear();
+    }
   };
   const firstSuccess = async (fns) => {
     if (!Array.isArray(fns) || fns.length === 0) {
@@ -329,7 +364,7 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
     if (encoded.length <= limit) return result;
     return {preview: encoded.slice(0, limit - 1), truncated: true};
   };
-  const helpers = Object.freeze({mapConcurrent, firstSuccess, parseResult, paginate, extractUrls, preview});
+  const helpers = Object.freeze({mapConcurrent, mapConcurrentStream, firstSuccess, parseResult, paginate, extractUrls, preview});
   Object.defineProperty(globalThis, 'helpers', {
     value: helpers,
     writable: false,

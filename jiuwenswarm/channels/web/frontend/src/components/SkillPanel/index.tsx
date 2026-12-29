@@ -30,7 +30,11 @@ import { SourceManagerModal } from '../../features/SourceManagerModal';
 import { SkillNetSearchModal } from '../../features/SkillNetSearchModal';
 import { ClawHubSearchModal } from '../../features/ClawHubSearchModal';
 import { TeamSkillsHubModal } from '../../features/TeamSkillsHubModal';
-import { normalizeSkillNetUrl, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import {
+  builtinCapabilityForMarketplaceSkill,
+  normalizeSkillNetUrl,
+  resolveMarketplaceInstalledLocalName,
+} from '../../utils/skillNetUrl';
 import { computeMySkills, filterEnabledMySkills } from '../../utils/mySkills';
 import { Switch } from '../Switch';
 import {
@@ -61,7 +65,7 @@ import {
   visibleBatchUninstallableSkills,
   type BatchUninstallResultItem,
 } from './skillBatchUninstall';
-import { FilterDropdown, MySkillGoTryButton, TopAnchorTooltip } from './SkillPanelWidgets';
+import { FilterDropdown, MySkillGoTryButton } from './SkillPanelWidgets';
 import { SkillToasts } from './SkillToasts';
 import { SkillGraphTab } from './SkillGraphTab';
 import { MarketplaceView } from './MarketplaceView';
@@ -308,7 +312,6 @@ export function SkillPanel({
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
   const [exportingSkill, setExportingSkill] = useState(false);
-  const [synthesizeTooltip, setSynthesizeTooltip] = useState<{ left: number; top: number } | null>(null);
 
   // 企业版：模板未开启「上传本地Skill」时关闭已打开的上传弹窗。
   useEffect(() => {
@@ -794,7 +797,12 @@ export function SkillPanel({
   }, []);
 
   // 新建会话并将技能选中到输入框：只有集群技能进集群模式，其余（普通技能、技能包等）固定单 agent
-  const handleGoToChat = useCallback((skillName: string, skillType?: string, resetAttachmentDrafts = false) => {
+  const handleGoToChat = useCallback((
+    skillName: string,
+    skillType?: string,
+    resetAttachmentDrafts = false,
+    capability?: string,
+  ) => {
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
@@ -802,6 +810,9 @@ export function SkillPanel({
           mode: skillType === 'swarm_skill' ? ('team' as const) : ('agent' as const),
           preserveDraft: true,
           resetAttachmentDrafts,
+          ...(capability
+            ? { metadata: { scene: 'use_builtin_capability', capability } }
+            : {}),
         },
       }),
     );
@@ -811,9 +822,15 @@ export function SkillPanel({
     (skill: MarketplacePluginItem) => {
       const localName = resolveMarketplaceInstalledLocalName(skill, skills, installedSkillNames);
       if (localName) {
+        const capability = builtinCapabilityForMarketplaceSkill(skill, localName);
         return {
           icon: <NewConversationIcon aria-hidden />,
-          onClick: () => handleGoToChat(localName, skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined),
+          onClick: () => handleGoToChat(
+            localName,
+            skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+            false,
+            capability,
+          ),
           tooltip: t('skills.actions.goTry'),
         };
       }
@@ -2190,7 +2207,6 @@ export function SkillPanel({
           onClose={() => setDocToSkillModalOpen(false)}
         />
       )}
-      {synthesizeTooltip && <TopAnchorTooltip pos={synthesizeTooltip} text={t('skills.actions.synthesizeTooltip')} />}
       {batchConfirmOpen ? (
         <ConfirmDialog
           title={t('skills.batchUninstall.confirmTitle')}
@@ -2333,7 +2349,6 @@ export function SkillPanel({
           onEvolutionDeleteEntry={handleEvolutionDeleteEntry}
           rebuildLoading={rebuildLoading}
           onRebuild={handleRebuild}
-          setSynthesizeTooltip={setSynthesizeTooltip}
           onBack={handleBackOneLevel}
           onEditSkill={handleEditSkill}
           onUninstall={handleUninstall}
@@ -2418,7 +2433,7 @@ export function SkillPanel({
           )}
           {batchSelecting && !selectedSkill ? (
             <div
-              className="page-shell sticky bottom-0 z-10 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3"
+              className="page-shell sticky bottom-0 z-10 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-popover px-4 py-3"
               data-testid="skill-panel-my-batch-bar"
             >
               <div className="flex min-w-0 flex-col gap-1">

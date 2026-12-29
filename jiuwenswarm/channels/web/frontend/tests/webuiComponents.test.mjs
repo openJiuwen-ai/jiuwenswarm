@@ -557,7 +557,7 @@ test('Box rejects props that are not in the catalog rule', () => {
     [{ flex: -1 }, /invalid flex/],
     [{ flex: '1' }, /invalid flex/],
     [{ style: { zIndex: 5 } }, /invalid style: unknown field: zIndex/],
-    [{ className: 'x' }, /props not allowed for Box: className/],
+    [{ className: 1 }, /invalid className/],
   ];
   for (const [props, pattern] of invalid) {
     const result = pipeline.processRenderFrame(renderFrame({ component: 'Box', props }));

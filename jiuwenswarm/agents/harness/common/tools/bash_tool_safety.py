@@ -13,10 +13,12 @@ import contextlib
 import os
 from typing import Any, Awaitable, Callable
 
+from jiuwenswarm.agents.harness.common.tools.windows_elevation import check_elevation, report_child_status
+
 _installed = False
 
 
-def _pre_execute_shell_command(command: str) -> str | None:
+def _pre_execute_shell_command(command: str, *, foreground_shell: bool = False) -> str | None:
     """Return an error string when *command* must not run; else None."""
     from openjiuwen.core.sys_operation.shell_process_registry import (
         resolve_shell_session_id,
@@ -37,7 +39,12 @@ def _pre_execute_shell_command(command: str) -> str | None:
     spawn_block = _enforce_tui_spawn_budget(command, resolve_shell_session_id() or "")
     if spawn_block:
         return f"[ERROR]: {spawn_block}"
-    return None
+    return check_elevation(command, foreground_shell=foreground_shell)
+
+
+def _foreground_powershell(parsed: Any) -> bool:
+    background = getattr(parsed, "run_in_background", False) or getattr(parsed, "background", False)
+    return not background and getattr(parsed, "shell_type", "powershell") in {"auto", "powershell"}
 
 
 def _wrap_invoke(
@@ -48,10 +55,11 @@ def _wrap_invoke(
     async def invoke(self: Any, inputs: dict[str, Any], **kwargs: Any) -> Any:
         parsed = getattr(self, "_parse_inputs")(inputs)
         if parsed.command:
-            err = _pre_execute_shell_command(parsed.command)
+            err = _pre_execute_shell_command(parsed.command, foreground_shell=_foreground_powershell(parsed))
             if err:
                 return ToolOutput(success=False, error=err)
-        return await original(self, inputs, **kwargs)
+        result = await original(self, inputs, **kwargs)
+        return report_child_status(parsed.command, result)
 
     invoke.jiuwenswarm_safety_wrapped = True
     return invoke
@@ -65,12 +73,12 @@ def _wrap_stream(
     async def stream(self: Any, inputs: dict[str, Any], **kwargs: Any):
         parsed = getattr(self, "_parse_inputs")(inputs)
         if parsed.command:
-            err = _pre_execute_shell_command(parsed.command)
+            err = _pre_execute_shell_command(parsed.command, foreground_shell=_foreground_powershell(parsed))
             if err:
                 yield ToolOutput(success=False, error=err)
                 return
         async for item in original(self, inputs, **kwargs):
-            yield item
+            yield report_child_status(parsed.command, item)
 
     stream.jiuwenswarm_safety_wrapped = True
     return stream

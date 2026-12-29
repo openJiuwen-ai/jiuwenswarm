@@ -117,6 +117,20 @@ test('period heatmap keeps subminute work visible by using hourly task counts', 
   assert.equal(row.cells[10].level, 1);
 });
 
+test('period heatmap uses hourly minutes when a slot also has tasks', () => {
+  const hourly = hourlyActivity([
+    { date: '2026-10-12', hour: 10, minutes: 30, tasks: 3, tokens: 100 },
+    { date: '2026-10-12', hour: 11, minutes: 4, tasks: 2, tokens: 20 },
+  ], '2026-10-12', today);
+  const row = periodHeatmap('2026-10-12', '2026-10-12', today, hourly)[0];
+
+  assert.equal(row.cells[10].value, 30);
+  assert.equal(row.cells[10].level, 2);
+  assert.equal(row.cells[11].value, 4);
+  assert.equal(row.cells[11].level, 1);
+  assert.equal(row.hours, 0.6);
+});
+
 test('summary and token formatting follow the design', () => {
   const summary = activitySummary(activities, 2, [{ tokens: 108000 }, { tokens: 112000 }, { tokens: 8000 }]);
   assert.deepEqual(summary, { members: 2, activeDays: 2, tasks: 132, tokens: 220000 });

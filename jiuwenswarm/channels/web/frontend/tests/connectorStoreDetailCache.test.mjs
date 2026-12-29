@@ -103,6 +103,14 @@ const params = {
   url: 'https://new.example.com/mcp',
 };
 
+// #8191：registerCustom 只 await 保存，绿 Toast 由后台 connect 的 .then() 决定；
+// 断言 successMessage 前等它落地（纯微任务链，一个宏任务 tick 即可排空）。
+async function waitForBackgroundToast() {
+  for (let i = 0; i < 50 && useConnectorStore.getState().successMessage == null; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 test('registerCustom drops stale detail cache when connect stops at credentials_required (#8215)', async () => {
   resetStore();
   presetStaleCache();
@@ -117,7 +125,8 @@ test('registerCustom drops stale detail cache when connect stops at credentials_
     assert.equal(state.detailCache['src1:demo-mcp'], undefined);
     // 其他连接器的缓存不受牵连。
     assert.equal(state.detailCache.other?.url, 'https://other.example.com/mcp');
-    assert.equal(state.successMessage, 'connectorMarket.toast.mcpCreated');
+    await waitForBackgroundToast();
+    assert.equal(useConnectorStore.getState().successMessage, 'connectorMarket.toast.mcpCreated');
   } finally {
     timer.restore();
   }
@@ -135,7 +144,8 @@ test('registerCustom keeps invalidating detail cache on the connected path (#821
     assert.equal(state.detailCache['demo-mcp'], undefined);
     assert.equal(state.detailCache['src1:demo-mcp'], undefined);
     assert.equal(state.detailCache.other?.url, 'https://other.example.com/mcp');
-    assert.equal(state.successMessage, 'connectorMarket.toast.mcpCreatedAndConnected');
+    await waitForBackgroundToast();
+    assert.equal(useConnectorStore.getState().successMessage, 'connectorMarket.toast.mcpCreatedAndConnected');
   } finally {
     timer.restore();
   }

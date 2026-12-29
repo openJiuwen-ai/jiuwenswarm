@@ -5,6 +5,8 @@ from threading import Thread
 import pytest
 import yaml
 
+pytest.importorskip("jiuwen_memory_entry.local", reason="Local is retained but inactive with HTTP 0.2.2")
+
 from jiuwen_memory_entry.local import discovery, install
 from jiuwen_memory_entry.local.home import resolve_home
 from jiuwen_memory_entry.local.service import LocalService
@@ -30,7 +32,6 @@ def test_first_local_startup_repairs_credentials_and_syncs_model(tmp_path, monke
     path.write_text(yaml.safe_dump(host), encoding="utf-8")
     monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", path)
     monkeypatch.setattr(managed, "get_config", lambda: host)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     services = []
     threads = []
 

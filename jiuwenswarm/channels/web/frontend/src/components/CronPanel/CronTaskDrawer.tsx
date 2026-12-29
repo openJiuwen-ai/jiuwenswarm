@@ -341,7 +341,7 @@ export default function CronTaskDrawer({
       }}
     >
       <div
-        className="relative flex h-full w-[560px] flex-col bg-card/100 p-6 shadow-xl animate-slide-in-right"
+        className="relative flex h-full w-[560px] flex-col bg-popover p-6 shadow-xl animate-slide-in-right"
         data-testid="cron-drawer"
         data-variant={mode}
         onClick={(e) => e.stopPropagation()}

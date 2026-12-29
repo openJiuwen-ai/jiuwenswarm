@@ -1,21 +1,20 @@
+import input from '@webui-resources/components/input.json';
+import password from '@webui-resources/components/input-password.json';
 import textArea from '@webui-resources/components/textarea.json';
 import type { WebUIComponentRule } from '../types.ts';
-import { bool, component, inputProps, integer, object, text, token, valueData } from './shared.ts';
-import { localizedTextRule } from './localizedText.ts';
+import { prepareSize } from './shared.ts';
 
-export const inputRule = component('Input', {
-  ...inputProps, ariaLabel: localizedTextRule, value: text, defaultValue: text, placeholder: text, maxLength: integer(),
-  allowClear: bool, showCount: bool, type: token('text', 'email', 'tel', 'url', 'password'), readOnly: bool,
-  autoComplete: text,
-}, {
-  defaults: { defaultValue: '', size: 'medium', variant: 'outlined', type: 'text' },
-  events: {
-    'ui.click': valueData(text),
-    'ui.change': object({ value: text, isComposing: bool }, ['value', 'isComposing']),
-    'ui.press_enter': valueData(text),
-  },
+export const inputRule: WebUIComponentRule = {
+  ...(input as WebUIComponentRule),
+  prepare: prepareSize,
   validateEvent: validateTextEvent,
-});
+};
+
+export const passwordRule: WebUIComponentRule = {
+  ...(password as WebUIComponentRule),
+  prepare: prepareSize,
+  validateEvent: validateTextEvent,
+};
 
 export const textAreaRule: WebUIComponentRule = {
   ...(textArea as WebUIComponentRule),

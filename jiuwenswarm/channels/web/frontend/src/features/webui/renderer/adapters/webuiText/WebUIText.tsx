@@ -4,21 +4,34 @@
  * 不考虑作为通用 UI 组件复用。
  */
 
+import type { TypographySemanticType } from 'antd/es/typography/Base';
+import { clsx } from 'clsx';
 import { Typography, theme } from 'antd';
 import type { TextProps } from 'antd/es/typography/Text';
-import type { CSSProperties } from 'react';
 import type { WebUIAdapterProps } from '../../types.ts';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { useLocalizedText } from '../../useLocalizedText.ts';
 
-export function WebUIText({ node, appearance }: WebUIAdapterProps) {
+export function WebUIText({ node, hostStyle }: WebUIAdapterProps) {
   const p = node.props as Pick<
     TextProps,
-    'type' | 'disabled' | 'mark' | 'code' | 'keyboard' | 'underline' | 'delete' | 'strong' | 'italic' | 'ellipsis'
-  > & {
-    value?: LocalizedText;
-    size?: 'small' | 'medium' | 'large' | 'sm' | 'md' | 'lg';
-  };
+    | 'type'
+    | 'disabled'
+    | 'mark'
+    | 'code'
+    | 'keyboard'
+    | 'underline'
+    | 'delete'
+    | 'strong'
+    | 'italic'
+    | 'ellipsis'
+    | 'className'
+    | 'style'
+  > &
+    TypographySemanticType & {
+      value?: LocalizedText;
+      size?: 'small' | 'medium' | 'large' | 'sm' | 'md' | 'lg';
+    };
   const value = useLocalizedText(p.value) ?? '';
   const { token } = theme.useToken();
   const size = {
@@ -28,10 +41,6 @@ export function WebUIText({ node, appearance }: WebUIAdapterProps) {
     small: token.fontSizeSM,
     medium: token.fontSize,
     large: token.fontSizeLG,
-  };
-  const style: CSSProperties = {
-    fontSize: size[p.size as keyof typeof size] ?? token.fontSize,
-    ...appearance?.style,
   };
   return (
     <Typography.Text
@@ -45,8 +54,10 @@ export function WebUIText({ node, appearance }: WebUIAdapterProps) {
       strong={p.strong}
       italic={p.italic}
       ellipsis={p.ellipsis}
-      className={appearance?.className}
-      style={style}
+      className={clsx(p.className, hostStyle?.className)}
+      style={{ ...p.style, ...hostStyle?.style }}
+      classNames={p.classNames}
+      styles={{ ...p.styles, root: { fontSize: size[p.size as keyof typeof size] ?? token.fontSize, ...p.styles?.root } }}
       data-testid="webui-text"
     >
       {value}

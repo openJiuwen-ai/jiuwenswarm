@@ -1,3 +1,6 @@
+import { withPopupScope } from '../../presentation.ts';
+import type { TreeSelectSemanticType } from 'antd/es/tree-select';
+import { clsx } from 'clsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TreeSelect, type TreeSelectProps } from 'antd';
 import { fieldAttributes, type WebUIAdapterProps } from '../../types.ts';
@@ -23,11 +26,30 @@ function prepareTree(items: TreeOption[]): TreeOption[] {
   }));
 }
 
-export function WebUITreeSelect({ node, context, emit, appearance, fieldControl }: WebUIAdapterProps) {
-  const p = node.props as Pick<TreeSelectProps<Selection>, 'value' | 'defaultValue' | 'disabled' | 'placeholder'
-    | 'allowClear' | 'multiple' | 'treeCheckable' | 'showSearch' | 'treeDefaultExpandAll' | 'treeDefaultExpandedKeys'
-    | 'size' | 'status' | 'variant' | 'maxTagCount'> & {
-      treeData: TreeOption[]; showCheckedStrategy: CheckedStrategy; ariaLabel?: string;
+export function WebUITreeSelect({ node, context, emit, hostStyle, fieldControl }: WebUIAdapterProps) {
+  const p = node.props as Pick<
+    TreeSelectProps<Selection>,
+    | 'value'
+    | 'defaultValue'
+    | 'disabled'
+    | 'placeholder'
+    | 'allowClear'
+    | 'multiple'
+    | 'treeCheckable'
+    | 'showSearch'
+    | 'treeDefaultExpandAll'
+    | 'treeDefaultExpandedKeys'
+    | 'size'
+    | 'status'
+    | 'variant'
+    | 'maxTagCount'
+    | 'className'
+    | 'style'
+  > &
+    TreeSelectSemanticType & {
+      treeData: TreeOption[];
+      showCheckedStrategy: CheckedStrategy;
+      ariaLabel?: string;
     };
   const treeData = useMemo(() => prepareTree(p.treeData), [p.treeData]);
   const [value, setValue] = useState<Selection>(
@@ -68,7 +90,10 @@ export function WebUITreeSelect({ node, context, emit, appearance, fieldControl 
   }, [node]);
   const disabled = context.connected ? p.disabled : true;
   return <TreeSelect<Selection>
-    className={appearance?.className} style={appearance?.style}
+    className={clsx(p.className, hostStyle?.className)}
+    style={{ ...p.style, ...hostStyle?.style }}
+    classNames={withPopupScope(p.classNames, context.styleScope)}
+    styles={p.styles}
     {...fieldAttributes(fieldControl)}
     data-testid="webui-tree-select" aria-label={p.ariaLabel} treeData={treeData}
     value={fieldControl?.onChange ? (fieldControl.value as Selection) : value} disabled={disabled}

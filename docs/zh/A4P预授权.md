@@ -26,20 +26,20 @@ a4p:
 会话任务使用流程：
 
 1. 向 Agent 描述任务，明确涉及的文件、目录或操作目标。
-2. Agent 规划任务后发起授权申请，卡片展示授权原因、工具和参数范围。
+2. Agent 只为 A4P 支持的工具申请预授权，卡片展示授权原因、工具和参数范围。其他工具直接调用，接受普通权限护栏检查。
 3. 用户可以批准全部或部分操作，也可以拒绝；未选操作不会因本次确认获得授权。
 4. 授权通过后，Agent 继续执行，后续自动校验匹配的调用。
 
 定时任务使用流程：
 
 1. 向 Agent 描述任务，明确执行时间、周期、持续时间及操作目标。
-2. Agent 创建未启用的定时任务，并申请覆盖未来执行所需范围的授权，卡片展示任务信息、授权原因、工具和参数范围。
-3. 用户确认授权范围，可以批准全部或部分操作，也可以拒绝；只有取得覆盖任务所需操作的授权后，Agent 才启用任务。
+2. Agent 创建未启用的定时任务，用返回的任务 ID 作为 `cronJobId`，申请覆盖未来执行所需操作的 A4P 授权。
+3. 用户可以批准全部或部分操作，也可以拒绝。只有未来操作全部获批后，Agent 才按普通会话权限申请启用任务。部分批准时，任务保持禁用，系统不返回启用建议 `nextAction`。
 4. 定时任务执行时，先按权限规则判断：`allow` 直接放行，`deny` 直接拒绝，`ask` 自动查找该任务绑定的授权并校验工具调用，不弹出交互审批卡片。
 
 ## 授权流程
 
-以下流程中，工具调用时序以权限规则判定为 `ask`、进入 A4P 权限确认环节为前提，省略此前 `allow` 直接放行、`deny` 直接拒绝的权限规则决策。
+以下流程以权限规则判定为 `ask` 为前提，省略 `allow` 直接放行、`deny` 直接拒绝的分支。
 
 ### 会话预授权
 
@@ -53,7 +53,7 @@ Agent 集中申请当前已明确的操作范围。用户在 Web 卡片中确认
 - `unapprovedActions`：仍缺少授权的操作，包括用户未选中、拒绝、授权失败，或因存在禁止项而尚未申请的操作。
 - `deniedActions`：当前权限规则明确禁止的操作，不能通过 A4P 授权放行。
 
-Agent 只能尝试执行 `permittedActions` 中的操作；定时计划中仍有未批准或禁止的操作时保持任务禁用。全部操作均已满足权限时返回 `ok=true`、`authorizationRequired=false`、`approved=false`，不签发新 token。预检结果只反映检查时的状态，实际执行仍使用真实参数重新检查规则和 token。定时任务申请保持完整未来范围，不根据当前会话临时权限或会话 token 过滤。SDK、Runtime 与 Web 卡片的授权协议字段保持不变。
+对于提交给 A4P 的操作，Agent 只能尝试执行 `permittedActions` 中的操作。全部操作均已满足权限时返回 `ok=true`、`authorizationRequired=false`、`approved=false`，不签发新 token。预检结果只反映检查时的状态，实际执行仍使用真实参数重新检查规则和 token。定时任务申请保持完整未来范围，不根据当前会话临时权限或会话 token 过滤。SDK、Runtime 与 Web 卡片的授权协议字段保持不变。
 
 
 ```mermaid
@@ -106,14 +106,14 @@ sequenceDiagram
         Server-->>Runtime: valid=True
         Runtime-->>Rail: approved=True
         Rail-->>Agent: 工具正常执行
-    else 无有效 token且本轮未申请 A4P
+    else 无有效 token 且本轮未申请会话授权
         Runtime-->>Rail: 无匹配 token
         Rail->>Front: 走现有工具护栏 permission interrupt
         Front->>User: 展示普通工具审批卡片
         User-->>Front: 批准/拒绝
         Front-->>Rail: 返回结果
         Rail-->>Agent: 放行或拒绝
-    else 无有效 token且本轮 A4P 已拒绝/失败或 scope 不匹配
+    else 无有效 token 且本轮会话授权已拒绝、失败或范围不匹配
         Runtime-->>Rail: 授权状态与失败原因
         Rail-->>Agent: 直接拒绝并返回 A4P 错误
     end
@@ -123,20 +123,20 @@ sequenceDiagram
 
 #### 阶段一：创建任务并提前授权
 
-先创建未启用的任务，在用户在线时申请完整的未来操作范围。授权凭证与任务绑定并持久化，取得所需授权后启用任务。
+例如，定时向 `1.txt` 写入 `11`，且所有工具均设为 `ask` 时，先通过普通审批调用 `cron_create_job(enabled=false)`。随后用 `cronJobId` 为未来的 `write_file` 申请写入 `1.txt` 的授权。凭证与任务绑定并持久化。授权通过后，再通过普通审批调用 `cron_toggle_job` 启用任务。创建和启用都不提交给 A4P。若用户拒绝启用，任务保持禁用。
 
 ```mermaid
 sequenceDiagram
     participant Agent as LLM Agent
-    participant Cron as cron_create_job
+    participant Cron as 定时任务工具
     participant Tool as 意图授权工具
     participant Runtime as A4P Runtime
     participant Server as A4P Server
     participant Front as Web 前端
     participant User as 用户
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
 
-    Agent->>Cron: 创建 disabled cron job(enabled=false)
+    Agent->>Cron: 普通审批通过后调用 cron_create_job(..., enabled=false)
     Cron-->>Agent: job.id
     Agent->>Tool: request_a4p_intent_authorization(cronJobId=job.id, actions=...)
     Tool->>Runtime: request_intent_authorization(session_id, identity, actions, cron_job_id)
@@ -155,7 +155,7 @@ sequenceDiagram
         Runtime-->>Agent: {ok, approved=false, rejectReason}
     end
     alt 授权成功且范围覆盖任务所需操作
-        Agent->>Cron: cron_toggle_job(job.id, enabled=true)
+        Agent->>Cron: 普通审批通过后调用 cron_toggle_job(job_id=job.id, enabled=true)
         Cron-->>Agent: job enabled
     else 授权拒绝/失败/超时或范围不足
         Note over Agent,Cron: job 保持 disabled，不得启用
@@ -172,7 +172,7 @@ sequenceDiagram
 sequenceDiagram
     participant Cron as Cron Scheduler
     participant Rail as PermissionInterruptRail
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
     participant Runtime as A4P Runtime
     participant Server as A4P Server
     participant Agent as LLM Agent
@@ -210,7 +210,23 @@ sequenceDiagram
 | 创建终端 | `create_terminal` | 命令 `cmd` |
 | 调用其他 Agent | `acp_chat` | 目标 `agent` |
 
-文件范围可使用具体文件或固定目录下的文件名模式。`read_file` 的文件名模式不覆盖子目录。目录浏览和搜索使用明确的路径，不使用目录通配；批准浏览或文件名搜索不等于批准读取正文。
+### 文件和目录授权
+
+仅在任务明确涉及子目录时申请递归范围。授权卡会标明包含子目录的操作。浏览目录、读取、新建或写入、修改各自独立授权，可在同一张卡上逐项确认。
+
+| 工具与参数 | 授权示例 | 覆盖范围 |
+|---|---|---|
+| `list_files.path` | `/project` | 仅浏览指定目录 |
+| `list_files.path` | `/project/**` | 浏览指定目录及所有子目录 |
+| `read_file`、`write_file`、`edit_file` 的 `file_path` | `/project/a.md` 或 `/project/*.md` | 指定文件或该目录本层匹配的文件 |
+| 同上 | `/project/**` | 指定目录及所有子目录中的文件 |
+| 同上 | `/project/**/a.md` 或 `/project/**/*.md` | 指定目录及所有子目录中匹配文件名或模式的文件 |
+
+例如，要求“汇总当前目录下的 Markdown 文件”时，若当前工作目录为 `/project`，Agent 可一次申请 `list_files` 的 `/project` 和 `read_file` 的 `/project/*.md`。如果没有匹配的文件，Agent 应告知结果，不自行扩大到父目录或同级目录。若明确要求包含子目录，可分别申请 `/project/**` 和 `/project/**/*.md`。获批后，Agent 直接使用具体路径执行，无需逐个文件重新申请。
+
+递归范围的 `**` 前须为固定的绝对目录，不能使用文件系统根目录。禁止 `..` 路径段和通过符号链接越界。旧凭证不会自动获得递归权限，需要时请重新授权。文件名模式也可能匹配隐藏文件和授权有效期内新增的文件，确认前请核对目录和操作。
+
+非递归写入和修改仍可使用相对文件路径。搜索工具 `glob` 和 `grep` 保持原有规则，授权时指定明确的搜索路径。批准浏览或文件名搜索不包含读取文件正文的权限。
 
 `read_file`、`list_files`、`glob`、`grep` 在申请和执行时都要求显式绝对路径，不接受省略路径、相对路径、`~` 或 `..` 路径段。搜索关键词、结果数量等未列入授权约束的普通参数可以在获批范围内变化。
 
@@ -219,7 +235,7 @@ sequenceDiagram
 | 授权类型 | 默认有效期 | 保存方式 |
 |---|---|---|
 | 会话授权 | 1 小时 | 当前服务进程内保存；重启服务或关闭 A4P 后不保留 |
-| 定时任务授权 | 30 天 | 与具体任务绑定并持久化保存 |
+| 定时任务授权 | 30 天 | 与具体任务绑定并持久化保存。个人版写入本地 `cron_intent_tokens.sqlite3`；企业版写入网关库 `a4p_cron_intent_token`，任意 AgentServer 都能读取 |
 
 申请时可指定有效期，定时任务应覆盖计划执行的持续时间。用户确认等待时间为 3 分钟。
 
@@ -236,4 +252,5 @@ sequenceDiagram
 ## 使用边界
 
 - A4P 与现有权限护栏协作：`allow` 直接放行且不校验 A4P token，`deny` 直接拒绝且不能被 token 覆盖，只有 `ask` 调用进入 A4P 校验。**企业版**关闭 A4P 时定时任务仍保留权限护栏，`ask` 改为直接拒绝；**个人版**关闭 A4P 时定时任务恢复默认不挂该护栏。关闭权限护栏时，A4P 不会单独启用该护栏。ACP、TUI、CLI 的权限行为不变。
-- Web 会话本轮未申请 A4P 且无匹配凭证时，仍可走普通审批；已申请但没有可用授权时，不会靠普通审批自动绕过失败。
+- 对于 A4P 支持的工具，Web 会话本轮未申请会话授权且无匹配凭证时，仍可走普通审批。授权被拒绝或失败后，不要原样重复申请。不得改走普通审批绕过拒绝、失败或范围不匹配。定时任务授权与当前会话授权相互独立。
+- 误将不支持的工具提交给 A4P 会返回 `A4P_ACTION_SCOPE_UNSUPPORTED`，不改变本轮已有的会话授权决定。这些工具在 Web 会话中仍走普通权限护栏。若未来执行依赖这类工具的 `ask` 审批，任务应保持禁用，因为无人值守时无法交互审批。

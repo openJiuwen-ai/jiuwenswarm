@@ -135,8 +135,15 @@ export function collectMentionedNodes(
     .map((node) => ({ nodeId: node.id, label: String(node.label).trim(), type: outputKind(node), uri: outputUri(node) }));
 }
 
+/**
+ * A mention worth showing as a reference chip above the composer: any node
+ * with a real (non-placeholder) output, whatever its type. Image and video
+ * get an actual thumbnail (``designerAssetPreviewUrl``); every other type
+ * (text, table, audio) still gets a chip, just with a kind icon instead of
+ * a thumbnail -- #8056 (only image/video used to get a chip at all).
+ */
 export function isPreviewableMention(item: DesignerMentionOption): boolean {
-  return Boolean(item.uri) && (item.type === 'image' || item.type === 'video');
+  return Boolean(item.uri);
 }
 
 function displayPath(uri: string): string {
@@ -157,10 +164,26 @@ export function buildMentionAppendix(nodes: DesignerMentionOption[]): string {
     const output = node.uri ? `, output=${displayPath(node.uri)}` : ', output=(not generated yet)';
     return `- @${node.label} → node_id=${node.nodeId}, type=${node.type || 'unknown'}${output}`;
   });
+  // #8123: multiple @mentions in one message are each their own edit, scoped
+  // to the text after that node's own @label -- spell this out explicitly or
+  // the leader tends to merge them into a single combined edit and silently
+  // drop every node but the first.
+  const multiNodeNote =
+    nodes.length > 1
+      ? [
+          "The message above mentions more than one node: each @mention is its own edit request, scoped "
+            + "to the text that follows that node's own @label. Treat them as independent edits -- do not "
+            + 'merge them into a single combined edit, and do not silently drop any of them. Apply each '
+            + "node's own edit and rerun each mentioned node (one swarmflow(node_id=<id>) call per node, "
+            + 'still no cascade), even when some of them share an upstream node such as a character sheet: '
+            + "editing that shared node for one mention never excuses skipping another mention's own edit.",
+        ]
+      : [];
   return [
     DESIGNER_REFS_MARKER,
     'The user referenced these canvas nodes with @; apply the request to these node ids:',
     ...lines,
+    ...multiNodeNote,
     'Referencing a node with @ together with a change request is the user\'s approval to regenerate it: '
       + 'after updating a node, rerun just that node with swarmflow(node_id=<id>) '
       + '(no cascade) without asking first (no ask_user). Rerun it even if its prompt already '

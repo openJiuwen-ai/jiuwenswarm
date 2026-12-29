@@ -60,6 +60,11 @@ async def _register(root: RenderNode) -> ActiveRenderRegistry:
     RenderNode("Form", children=(RenderNode("Box", children=(RenderNode("Form"),)),)),
     RenderNode("Box", children=(RenderNode("Form", {"id": "x"}), RenderNode("Form", {"name": "x"}))),
     _field("x", RenderNode("Input")),
+    RenderNode("Form", children=(_field("x", RenderNode("Title")),)),
+    RenderNode("Form", children=(_field("x", RenderNode("Input.Password", {"value": False})),)),
+    RenderNode("Title", children=(RenderNode("Text"),)),
+    RenderNode("Title", events=CLICK),
+    RenderNode("Input.Password", children=(RenderNode("Text"),)),
     RenderNode("Form", children=(_field("x", RenderNode("Text")),)),
     RenderNode("Form", children=(_field("constructor", RenderNode("Input")),)),
     RenderNode("Form", children=(_field("x", RenderNode("Switch", {"preference": {"key": "a"}})),)),
@@ -98,6 +103,7 @@ async def test_modal_footer_submits_only_its_form_with_typed_values() -> None:
     fields = (
         _field("title", RenderNode("Input")),
         _field("body", RenderNode("TextArea")),
+        _field("password", RenderNode("Input.Password")),
         _field("enabled", RenderNode("Switch")),
         _field("agree", RenderNode("Checkbox")),
         _field("level", RenderNode("Slider", {"step": 2})),
@@ -112,8 +118,12 @@ async def test_modal_footer_submits_only_its_form_with_typed_values() -> None:
     ]
     other = RenderNode("Form", {"name": "other"}, (_field("secret", RenderNode("Input")),))
     registry = await _register(RenderNode("Modal", {"open": True, "footer": footer}, (form, other)))
-    values = {"title": "", "body": "a\nb", "enabled": False, "agree": True, "level": 0, "option": None, "tags": []}
+    values = {
+        "title": "", "body": "a\nb", "password": "example", "enabled": False,
+        "agree": True, "level": 0, "option": None, "tags": [],
+    }
     assert validate_upstream(_action("0.footer.0", values), registry) is None
+    assert validate_upstream(_action("0.footer.0", {**values, "password": 0}), registry) is not None
     for invalid in ({"level": 3}, {"enabled": 0}, {"option": 2}, {"tags": ["b"]}, {"secret": ""}):
         assert validate_upstream(_action("0.footer.0", {**values, **invalid}), registry) is not None
     for path in ("0.footer.1", "0.footer.2"):

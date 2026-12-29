@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Platform defaults for the seven public, event-backed session queries."""
+"""Platform defaults for the public, event-backed session queries."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from jiuwenswarm.server.runtime.session.model_selection_store import (
     SESSION_MODEL_INFO_KEY, get_session_model_info, sanitize_model_info,
 )
 from jiuwenswarm.server.runtime.session.query_messages import read_session_messages_view
+from jiuwenswarm.server.runtime.session.query_metadata import read_session_metadata_view
 from jiuwenswarm.server.runtime.session.query_repo import read_session_repo_view
 from jiuwenswarm.server.runtime.session.session_statistics import (
     SESSION_USAGE_INFO_KEY, read_session_turns, read_session_usage, select_usage_breakdown,
@@ -131,4 +132,6 @@ async def read_session_query(event_type: str, arguments: Mapping[str, object], c
         return await asyncio.to_thread(read_session_turns, context.session_id)
     if event_type == "session.usage":
         return await _usage(arguments, context)
+    if event_type == "session.metadata":
+        return await asyncio.to_thread(read_session_metadata_view, context)
     raise SessionQueryError("UNKNOWN_QUERY")

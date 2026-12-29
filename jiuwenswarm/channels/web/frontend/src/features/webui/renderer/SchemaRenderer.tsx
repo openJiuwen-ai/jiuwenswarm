@@ -30,7 +30,22 @@ export function WebUISchemaRenderer({
   renderGeneration,
   bindNode,
 }: WebUISchemaRendererProps) {
-  return <Fragment key={renderGeneration}><WebUIFormsProvider><RenderNode node={tree} registry={registry} context={context} bindNode={bindNode} /></WebUIFormsProvider></Fragment>;
+  const content = (
+    <WebUIFormsProvider>
+      <RenderNode node={tree} registry={registry} context={context} bindNode={bindNode} />
+    </WebUIFormsProvider>
+  );
+  return (
+    <Fragment key={renderGeneration}>
+      {context.styleScope ? (
+        <div className={context.styleScope} style={{ display: 'contents' }}>
+          {content}
+        </div>
+      ) : (
+        content
+      )}
+    </Fragment>
+  );
 }
 
 function RenderNode({ node, registry, context, bindNode, ...fieldControl }: {
@@ -66,7 +81,15 @@ function RenderNode({ node, registry, context, bindNode, ...fieldControl }: {
   };
 
   return (
-    <Adapter key={node.key} node={node} context={context} fieldControl={fieldControl} appearance={context.styles?.[node.component]} emit={emit} contentGroups={contentGroups}>
+    <Adapter
+      key={node.key}
+      node={node}
+      context={context}
+      fieldControl={fieldControl}
+      hostStyle={context.styles?.[node.component]}
+      emit={emit}
+      contentGroups={contentGroups}
+    >
       {children}
     </Adapter>
   );

@@ -97,17 +97,20 @@ symphony:
 # 存储路径：~/.jiuwenswarm/projects/{sanitized-project-path}/memory/
 auto_memory_enabled: false
 
-# 日志目录：~/.jiuwenswarm/agent/.logs/
-# gateway.log / channel.log / agent_server.log 按源码路径分流；full.log 为汇总（不含 gateway 日志）。
-# level：未单独指定时的默认级别。console_level：控制台；可省略则用 level。
-# 环境变量 LOG_LEVEL 仅覆盖控制台级别（不覆盖各日志文件）。
+# 日志配置。修改后重启服务。级别依次取文件、服务和全局的设置。
+# 每个服务可覆盖 dir、level、max_bytes 和 backup_count。例如：
+#   worker:
+#     dir: worker-logs
+#     files:
+#       llm.log: WARNING
+# unified_dir 设置日志根目录。相对路径从数据目录算起。
+# 环境变量 LOG_LEVEL 覆盖控制台级别。
 logging:
   level: INFO
   console_level: INFO
-  gateway: INFO
-  channel: INFO
-  agent_server: INFO
-  full: INFO
+  # preview_user_content: false  # 关闭用户内容预览，默认开启
+  # max_bytes: 20971520  # 单文件的轮转阈值，单位字节
+  # backup_count: 20    # 保留的时间戳归档份数，0 表示关闭轮转
 
 memory:
   # ============================================================
@@ -796,7 +799,6 @@ channels:
     # SSH channel -> MessageHandler（北向）；南向经 gateway.agent_client
     # （type=agentos_router 时由 AgentOS Router 创建 ADX Environment并
     # 通过 ADX Environment CONNECT 接口转发 SSH）。
-    # 启用前请安装可选依赖: pip install "workswarm[ssh]" 或 uv sync --extra ssh
     # 客户端: ssh -p <listen_port> user@<gateway-host>
     # 南向连接参数见 gateway.agentos.ssh；agent_type 跟随用户当前值（3rdagent.switch）。
     enabled: true

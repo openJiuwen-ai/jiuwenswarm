@@ -189,6 +189,18 @@
   display: none;
 }
 
+/* Static export: always show full message text and hide collapse controls. */
+.share-image-document .chat-collapsible__body--clamped {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+
+.share-image-document .chat-collapsible__toggle {
+  display: none;
+}
+
 /* Export only the rendered diagram, without the interactive viewer chrome. */
 .share-image-document .diagram-container {
   border: 0;

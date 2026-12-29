@@ -17,7 +17,6 @@ from jiuwenswarm.server.control.methods import (
     CONTROL_CONFIG_METHODS,
     CONTROL_HEALTH_METHODS,
     CONTROL_HISTORY_METHODS,
-    CONTROL_HUB_METHODS,
     CONTROL_PROJECT_METHODS,
     CONTROL_SESSION_METHODS,
 )
@@ -35,6 +34,13 @@ CONTROL_METHODS = ALL_CONTROL_METHODS
 # the execution plane can build; the control plane answers with the Web panel.
 _TUI_CHANNEL_ID = "tui"
 _TUI_EXECUTION_PLANE_METHODS = frozenset({ReqMethod.CONFIG_GET.value})
+# 会话状态帧回放只服务于「客户端重新回到会话」：这类查询由用户界面在
+# 切换/刷新页面时发起，channel 为 web。Gateway 自身为每个非 web 入站轮次
+# 读取会话模型（登录提示判定）也会发同一个方法，channel 为 gateway；
+# 视频任务内部读元数据为 video_tool。二者都是例行查询，不是恢复查询，
+# 若一并回放，会把该会话窗口里已经结束的 request 状态帧反复重推给渠道，
+# 追加型 IM 渠道（每个状态帧渲染成一条消息）会因此重复出气泡。
+_REPLAY_CHANNEL_IDS = frozenset({"web"})
 
 
 _HANDLE_SESSION = None
@@ -221,9 +227,7 @@ class MethodRouter:
         if is_control_method(request):
             self._active_controls += 1
             try:
-                if request.req_method.value in CONTROL_HUB_METHODS:
-                    await self._dispatch_hub_catalog(ws, request, send_lock)
-                elif request.req_method == ReqMethod.HEALTH_CHECK_GET_CONF:
+                if request.req_method == ReqMethod.HEALTH_CHECK_GET_CONF:
                     await self._dispatch_health(ws, request, send_lock)
                 elif (request.req_method == ReqMethod.HISTORY_GET and request.is_stream
                       and "artifact_sha256" not in (request.params or {})):
@@ -234,22 +238,6 @@ class MethodRouter:
                 self._active_controls -= 1
             return
         await self._admission.dispatch(ws, request, send_lock)
-
-    async def _dispatch_hub_catalog(
-        self,
-        ws: Any,
-        request: AgentRequest,
-        send_lock: Any,
-    ) -> None:
-        # Keep the cluster catalog outside user tenant binding and execution admission.
-        from jiuwenswarm.server.control.hub_catalog_service import handle_hub_catalog_request
-
-        try:
-            response = await handle_hub_catalog_request(request)
-        except Exception as exc:
-            logger.exception("[Front] Hub catalog query failed")
-            response = build_error_response(request, str(exc), code="INTERNAL_ERROR")
-        await self._send(ws, send_lock, encode_response(response, response_id=request.request_id))
 
     async def _dispatch_health(
         self,
@@ -321,12 +309,38 @@ class MethodRouter:
                                     and projection.state in {"succeeded", "failed", "cancelled", "interrupted"}):
                                 snapshot["recovery_pending"] = False
                                 snapshot["history_required"] = True
+                        can_resume = projection is not None and projection.state in (
+                            "waiting_for_control", "interrupted",
+                        )
+                        worker_ready = bool(snapshot.get("worker_instance")) and not snapshot.get("recovery_pending")
+                        if request.channel_id == "web" and can_resume and worker_ready:
+                            from jiuwenswarm.enterprise.edition import is_enterprise
+                            from jiuwenswarm.server.web_approval import restore_snapshot
+
+                            if is_enterprise() and await asyncio.to_thread(
+                                restore_snapshot, session_id, snapshot, request,
+                            ):
+                                foreign_unfinished = False
                         if foreign_unfinished:
                             snapshot = {**snapshot, "recovery_pending": True,
                                         "recovery_reason": "previous_worker_unresolved"}
                         if not isinstance(snapshot.get("is_processing"), bool):
                             snapshot = {**snapshot, "recovery_pending": True,
                                         "recovery_reason": snapshot.get("recovery_reason") or "state_unavailable"}
+                        if session_id:
+                            from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+                            from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
+
+                            try:
+                                team_recovery = await asyncio.to_thread(recovery_snapshot, session_id)
+                            except (LifecycleError, OSError, ValueError):
+                                logger.warning(
+                                    "[Front] metadata team recovery state unavailable session_id=%s",
+                                    session_id, exc_info=True,
+                                )
+                            else:
+                                if team_recovery:
+                                    snapshot = {**snapshot, "team_recovery": team_recovery}
                         response.payload = {**response.payload, "runtime": snapshot}
                         if snapshot.get("recovery_pending") is True:
                             # Metadata contains session facts, not a
@@ -378,10 +392,17 @@ class MethodRouter:
             # revision 单调门保证幂等。recovery_pending 期间不回放：快照
             # 语义是「当前状态不可信」，回放旧状态帧与之矛盾；待快照
             # 确定后的下一次查询自然补齐。
+            # 只有 UI 侧的恢复查询才回放：channel 已在请求上，例行内部读取
+            # （gateway 读模型、video_tool 读任务元数据）不是重连信号，见
+            # _REPLAY_CHANNEL_IDS。
             session_id = str(
                 (request.params or {}).get("session_id") or request.session_id or ""
             )
-            if session_id and not metadata_recovery_pending:
+            if (
+                session_id
+                and not metadata_recovery_pending
+                and request.channel_id in _REPLAY_CHANNEL_IDS
+            ):
                 replay = getattr(self._admission, "replay_committed_state", None)
                 if callable(replay):
                     await replay(ws, send_lock, session_id)

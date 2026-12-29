@@ -61,7 +61,7 @@
 - 前端页面：`jiuwenswarm/channels/web/frontend/src/features/reaSetup/ReaSetupPage.tsx`
 - 状态图标：`jiuwenswarm/channels/web/frontend/src/features/reaSetup/reaSetup.css`
 - 剩余时间算法：`jiuwenswarm/channels/web/frontend/src/features/reaSetup/reaSetupProgress.ts`
-- 安装任务与 RPC：`jiuwenswarm/gateway/channel_manager/web/rea_setup_handlers.py`
+- 安装任务与 RPC：`jiuwenswarm/extensions/rea_setup/handlers.py`
 - 组件安装与验证：`jiuwenswarm/common/rea_setup.py`
 - 能力卡投影：`jiuwenswarm/common/rea_capability.py`
 

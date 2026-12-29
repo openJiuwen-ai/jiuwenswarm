@@ -164,6 +164,21 @@ class SkillAdapter:
     def _generate_windows_start(self, run_type: str, status_mode: str) -> str:
         if run_type != "static":
             return self._legacy_windows_start(run_type, status_mode)
+        # The call operator hands the wrapper's own stdout/stderr handles to the
+        # application, so the market's app.log keeps its output. Starting it through
+        # ProcessStartInfo without redirection drops those handles and loses every line.
+        return (
+            '$ErrorActionPreference = "Stop"\n'
+            '$appServer = Join-Path $PSScriptRoot "app_server.py"\n'
+            'if (-not (Test-Path -LiteralPath $appServer -PathType Leaf)) { '
+            '$appServer = $env:WORKSWARM_STATIC_SERVER }\n'
+            '& $env:WORKSWARM_PYTHON $appServer\n'
+            'exit $LASTEXITCODE\n'
+        )
+
+    @staticmethod
+    def _processinfo_windows_static_start() -> str:
+        """The wrapper that started the application without inheriting log handles."""
         return (
             '$ErrorActionPreference = "Stop"\n'
             '$appServer = Join-Path $PSScriptRoot "app_server.py"\n'
@@ -216,12 +231,13 @@ class SkillAdapter:
         generated_templates = {legacy("static", manifest.status_mode)}
         if pk == "windows":
             generated_templates.add(self._previous_windows_static_start())
+            generated_templates.add(self._processinfo_windows_static_start())
         if original in generated_templates:
             content = self._generate_windows_start if pk == "windows" else self._generate_unix_start
             path.write_text(content("static", manifest.status_mode), encoding="utf-8")
 
     def has_generated_static_start(self, manifest: AppManifest) -> bool:
-        """Check that a distributed app still uses the market-owned entry script."""
+        """Check that a distributed app still uses a market-owned entry script."""
         from pathlib import Path
 
         pk = platform_key()
@@ -232,10 +248,18 @@ class SkillAdapter:
         path = root / relative
         if not path.is_file() or path.resolve() != path:
             return False
-        template = self._generate_windows_start if pk == "windows" else self._generate_unix_start
-        expected = template("static", manifest.status_mode)
+        if pk == "windows":
+            # Every accepted wrapper is market-generated; packages cannot ship one.
+            accepted = {
+                self._generate_windows_start("static", manifest.status_mode),
+                self._processinfo_windows_static_start(),
+                self._previous_windows_static_start(),
+            }
+        else:
+            accepted = {self._generate_unix_start("static", manifest.status_mode)}
+        limit = max(len(template) for template in accepted) + 1
         with path.open(encoding="utf-8-sig", errors="replace") as script:
-            return script.read(len(expected) + 1) == expected
+            return script.read(limit) in accepted
 
     @staticmethod
     def _legacy_windows_start(run_type: str, status_mode: str) -> str:

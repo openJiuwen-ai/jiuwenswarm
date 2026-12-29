@@ -136,17 +136,59 @@ symphony:
 # 启用 jiuwen 不跳过此任务；它仍写旧主题文件，与新文档记忆的 sync_turn 独立。
 auto_memory_enabled: false
 
-# 日志目录：~/.jiuwenswarm/agent/.logs/
-# gateway.log / channel.log / agent_server.log 按源码路径分流；full.log 为汇总（不含 gateway 日志）。
-# level：未单独指定时的默认级别。console_level：控制台；可省略则用 level。
-# 环境变量 LOG_LEVEL 仅覆盖控制台级别（不覆盖各日志文件）。
+# 日志配置。修改后重启服务。文件级别按 files > 服务 level > 全局 level 解析。
+# 每个服务都可以设置 dir、level、max_bytes 和 backup_count。共写文件使用落盘目录所属服务的配置。
+# Runtime SDK 的 runtime.log 由各自的 gateway、server、worker 段配置。
+# SDK 与普通日志使用同一套服务目录。
 logging:
-  level: INFO
-  console_level: INFO
-  gateway: INFO
-  channel: INFO
-  agent_server: INFO
-  full: INFO
+  level: INFO          # 日志文件的默认最低级别
+  console_level: INFO  # JiuwenSwarm 控制台的最低级别，可用 LOG_LEVEL 覆盖
+
+  # preview_user_content: false  # 关闭用户内容预览，默认开启
+  # max_bytes: 20971520  # 单文件的轮转阈值，单位字节，默认 20 MiB
+  # backup_count: 20    # 每个日志保留的时间戳归档份数，0 表示关闭轮转
+
+  # unified_dir: ""  # 受管日志的根目录，默认 <数据目录>/logs，例如 logs-qa
+
+  # dir 留空时用 <日志根目录>/<服务名>。自定义路径末尾没有服务名时会补上。相对路径从数据目录算起。
+  # files 的键可写文件名或去掉 .log 的名字。旧的服务段内直接写法仍可用。
+  # launcher:
+  #   dir: ""
+
+  # gateway:
+  #   dir: ""
+  #   level: INFO
+  #   files:
+  #     gateway.log: INFO
+  #     runtime.log: INFO
+
+  # server:
+  #   dir: ""
+  #   files:
+  #     agent_server.log: INFO
+  #     permissions.log: ERROR  # 省略时跟随 agent_server.log
+  #     runtime.log: INFO
+
+  # worker:
+  #   dir: ""  # 包含 stderr、最新启动错误及 Supervisor 快照。三项可用 JIUWEN_WORKER_LOG_DIR 覆盖目录
+  #   max_bytes: 10485760  # 同时用于每个 Worker 的 stderr 归档
+  #   backup_count: 5
+  #   files:
+  #     llm.log: WARNING
+  #     runtime.log: INFO
+  #     jiuwen_memory.log: INFO
+  #     browser_agent.log: INFO
+
+  # channel:
+  #   dir: ""
+  #   files:
+  #     channel.log: INFO
+  #     jiuwen.log: INFO
+  #     ws-dev.log: INFO
+  #     desktop.log: INFO
+
+  # video:
+  #   dir: ""  # 音视频诊断目录
 
 memory:
   plugin:
@@ -175,11 +217,11 @@ memory:
 
   # ------------------------------------------------------------
   # Work/Code 主 Agent 的记忆插件沿用 builtin.jiuwen 的身份、模型和存储配置。
-  # Work 使用 JiuwenMemoryRail，Code 使用 JiuwenMemoryCodingRail。
-  # 会话插件开关控制装配；关闭后不会回退旧入口。
+  # Work/Code 主 Agent 由 agent-memory 系统插件订阅 turn.start / prompt.compose / turn.complete。
+  # 内置包自动加载，memory.plugin.default_enabled 默认开启，支持 TUI 会话开关。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
-  # 默认通过 Local 接入同级目录的 agent-memory，可用 connect 登记安装 ID 和项目。
-  # 选择 local 后，未配置安装 ID 或依赖不支持 Local 时，对话照常运行，此轮不挂载记忆插件。
+  # Migrate legacy sdk/http to Local once. Later explicit mode changes persist.
+  # managed: true means Worker owns a Swarm-specific Local home and service process.
   # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
@@ -191,12 +233,16 @@ memory:
   # modes.team.*.memory.enabled, single-agent memory switches and memory.mode/engine.
   # Same identity shares USER.md; project/team keys isolate facts/conclusions.
   # SDK reuses one runtime per root;
-  # first runtime config wins until all users release it. HTTP stays remote.
+  # Local is the default for new installs and migrated sdk/http configs.
   builtin:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
-      mode: ${JIUWEN_MEMORY_MODE:-local}   # local = 本机服务；sdk / http = 兼容接入
-      allow_capture_all: true     # Auto-connect and save user prompts and final answers; set false to opt out.
+      mode: local                          # Default to the Swarm-managed Local service.
+      transport_migrated: true             # Keep this marker when changing mode after upgrade.
+      # Local service requires the bundled agent-memory version with local.swarm support.
+      # home: D:/JiuwenData/swarm-memory  # Optional dedicated home override.
+      managed: true                       # Worker starts and owns the Local service.
+      # HTTP-only settings below are ignored by Local mode.
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer
@@ -379,9 +425,10 @@ models:
     - model_id: mdl_default_primary
       model_client_config:
         api_base: ${API_BASE}
-        # api_key 支持三种写法：明文、${VAR}（环境变量）、exec: 引用式声明（详见
-        # docs/配置信息.md「引用式密钥声明」）。exec:<命令> 启动时执行一次、取 stdout
-        # 作密钥，明文不落盘；轮换需重启；仅 config.yaml 支持（企业模板不解析）。
+        # api_key 支持四种写法：明文、${VAR}（环境变量）、exec: 命令引用、
+        # sg:// security-gateway 密文引用（详见 docs/配置信息.md「引用式密钥声明」）。
+        # exec:<命令> 启动时执行一次、取 stdout 作密钥；sg://<record> 从
+        # openjiuwen-security 的加密库读取。两种引用都不在 config.yaml 落明文。
         api_key: ${API_KEY}
         model_name: ${MODEL_NAME}
         client_provider: ${MODEL_PROVIDER}
@@ -641,8 +688,10 @@ telemetry:
 # 可观测性配置（OTel；Team 与单 Agent / Coding Agent 共用）
 # ============================================================
 # 与 Gateway 使用的 telemetry 不同，本段配置 Agent / Team / Code 共用的
-# OTel provider 与导出目标；enabled 只控制导出。轨迹 UI、演进和插件
-# 可以在 enabled=false 时独立申请 span 采集，不触发导出。
+# OTel provider 与导出目标；enabled 只控制导出（file jsonl / OTLP /
+# Langfuse）。轨迹 UI、演进和插件可以在 enabled=false 时独立申请 span
+# 采集，不触发导出；SQLite 轨迹数据面（见 trajectory_ui 段）恒记录，
+# 不依赖本开关。模板默认 false：只落 SQLite，不产 jsonl。
 # 其余字段是各路径共用的导出配置。OTel 一个进程只允许一个全局
 # TracerProvider，所以导出配置只有一份；Team 与 Agent 各自登记 demand，
 # 一方关闭不会拆掉另一方仍在使用的 provider。
@@ -657,7 +706,7 @@ telemetry:
 # 即使 enabled 为 false，也会自动 acquire 以采集演进所需轨迹 span。
 # ============================================================
 observability:
-  enabled: true                    # 导出开关（Team / Agent / Code 共用）
+  enabled: false                    # 导出开关（Team / Agent / Code 共用）；SQLite 轨迹记录不受此开关影响
   exporter: file                    # otlp_grpc / otlp_http / langfuse / console / file
   endpoint: http://localhost:4317   # OTLP endpoint（file 模式不需要）
   service_name: jiuwenswarm         # 服务名称（OTel resource service.name）
@@ -668,7 +717,25 @@ observability:
   langfuse_public_key: ""           # Langfuse OTLP 认证 public key（可选）
   langfuse_secret_key: ""           # Langfuse OTLP 认证 secret key（可选）
   traces_dir: ""                    # file exporter 输出目录，默认 ~/.jiuwenswarm/.trace
-  file_retention_days: 7            # file exporter 文件保留天数
+  file_retention_days: 7            # file 模式旧文件保留天数（按 mtime 惰性清理，默认 7 天）
+  # ---- 插件遥测记录（telemetry.log / telemetry.mark → OTel Logs 信号）----
+  # 出厂模板显式开启（SDK 层缺省仍是关闭：省略 enabled 视为 false）。
+  # 整个 telemetry_logs 子节省略时，ops.telemetry.log / mark 保持可调用
+  # 但静默返回 None，不产生任何输出。
+  # exporter 等导出配置独立于上面的 trace；总开关 observability.enabled
+  # 仍需开启（trace / trajectory / evolution 任一需求拉起 provider 均可）。
+  # exporter: file 时：目录在开关打开时创建；telemetry-<YYYY-MM-DD>.jsonl
+  # 文件在首条记录提交时才生成（零插件 / 零调用 = 只有空目录，无文件、无轮询）。
+  telemetry_logs:
+    enabled: true
+    exporter: file                  # otlp_grpc / otlp_http / file / console
+    # logs_dir: ""                  # file 输出目录；默认 ~/.jiuwenswarm/.trace/.telemetry-logs
+    #                               # （与 trace 观测数据同根）；空值视为未配置；
+    #                               # 显式相对路径相对 ~/.jiuwenswarm 解析，绝对路径原样使用
+    # file_retention_days: 7        # file 模式旧文件保留天数（按 mtime 惰性清理，默认 7 天）
+    # endpoint: ""                  # 仅 otlp_* 使用；空值视为未配置，回退上面 trace 的 endpoint，
+    #                               # 单一 Collector 时无需填写（otlp_http 常配 4318 端口，
+    #                               # 如 http://localhost:4318/v1/logs）
 
 session_cleanup:
   # Automatic expiry only; explicit session archive/delete operations remain available.
@@ -710,9 +777,12 @@ runtime_observability:
 # ============================================================
 # 单 Agent 轨迹观测 Web 数据面
 # ============================================================
-# enabled=true 只作为 provider 的采集需求：拉起 Agent / Team OTel provider
-# 供 record processor 把数据写入本地 SQLite，本身不触发 observability 段的导出
-# （file jsonl / OTLP / Langfuse）。
+# SQLite 轨迹数据面恒记录：每个会话都写入本地 SQLite，不再由本段开关
+# 控制。diagnosis_enabled 只控制「诊断与归因」入口与诊断服务是否展示/
+# 可用；enabled 为兼容保留的旧键，不影响录制。
+# enabled=true 曾经作为 provider 的采集需求：拉起 Agent / Team OTel
+# provider 供 record processor 把数据写入本地 SQLite；现在该需求恒在，
+# 本段不再触发 observability 段的导出（file jsonl / OTLP / Langfuse）。
 # 注意：导出开关目前按进程生效，Agent 与 Team 共用同一个 exporter。只要
 # observability.enabled 或 debug 追踪任一项要求导出，进程内所有 span
 # （含仅为轨迹诊断采集的另一方）都会被导出。
@@ -721,8 +791,8 @@ runtime_observability:
 # auto_harness 不向 Web 暴露轨迹。
 # ============================================================
 trajectory_ui:
-  enabled: false                     # 数据面开关；由 diagnosis_enabled 同步写入，勿单独依赖实验设置
-  diagnosis_enabled: false           # 启用「诊断与归因」入口并记录轨迹数据；关闭后隐藏轨迹相关页面
+  enabled: false                     # 兼容保留的旧键：数据面已恒记录，此值不影响录制
+  diagnosis_enabled: false           # 仅控制「诊断与归因」入口展示与诊断服务；轨迹数据始终记录
   db_path: ""                       # Session database root; defaults to ~/.jiuwenswarm/.trace/sessions
   retention_days: 7                 # SQLite retention in days; 0 disables record expiry and database sweeping.
   queue_size: 4096                  # Agent 主线程非阻塞写入队列上限
@@ -927,18 +997,21 @@ react:
     dialogue_compressor_config:
       trigger_context_ratio: 0.8      # 上下文占用达到该比例时触发压缩
       min_target_context_ratio: 0.1   # 压缩目标下限（占窗口比例）
+      use_streaming: true             # 流式调用压缩模型，避免大请求非流式超时
 
     # 当前轮次压缩器：单轮对话（含工具调用链）过长时压缩当前轮
     current_round_compressor_config:
       trigger_context_ratio: 0.8      # 上下文占用达到该比例时触发压缩
       min_target_context_ratio: 0.1   # 压缩目标下限（占窗口比例）
       keep_recent_messages: 4         # 保留最近消息数
+      use_streaming: true             # 流式调用压缩模型，避免大请求非流式超时
 
     # 轮次级别压缩器：多轮长对话的三轮渐进式压缩（最强力，最后触发）
     round_level_compressor_config:
       trigger_context_ratio: 0.8      # 上下文占用达到该比例时触发压缩
       min_target_context_ratio: 0.1   # 压缩目标下限（占窗口比例）
       keep_recent_messages: 0         # 保留最近消息数
+      use_streaming: true             # 流式调用压缩模型，避免大请求非流式超时
   # Skills 在线自演进配置
   evolution:
     skill_evolution: false     # true = 启用技能演进与创建（自动及手动）
@@ -952,6 +1025,7 @@ react:
   ttse:
     enabled: false           # 仅控制 agent/work 内置 TTSE，不在 code 注入 Rail
     evolve_enabled: true    # 是否从轨迹归纳 FACT/TIP
+    review_interval: 5      # 每多少次普通任务插入一次自检；小于 1 时按 5
     inject_enabled: true    # 是否注入系统 prompt
     # Auto-dream（经验库卫生：TTL 剪枝 / 近重合并 / TIP 清洗）
     dream_enabled: true     # 是否启用静默 Auto-dream
@@ -989,6 +1063,7 @@ email_settings:
   port: ${EMAIL_PORT:-587}
 
 embed:
+  embed_enabled: ${EMBED_ENABLED:-true}
   embed_api_key: ${EMBED_API_KEY}
   embed_base_url: ${EMBED_API_BASE}
   embed_model: ${EMBED_MODEL}
@@ -1133,6 +1208,36 @@ health_check:
     start: 08:00
     end: 22:00
 
+# Cloud-document co-editing (co-scribe): the agent joins shared Google and Feishu
+# documents as a collaborator. Off by default. A connection needs an account with
+# edit rights on its documents: with comment rights only, the platform hides the
+# revision id and the concurrency check has nothing to compare.
+clouddoc:
+  enabled: false
+  # One connection per account (a Google service-account key or a Feishu app key).
+  # A document belongs to one connection only. The older single-connection form,
+  # a top-level credentials_file plus documents, is still read.
+  connections: []
+  # - credentials_file: ""      # key file path; an empty path leaves the connection off
+  #   documents: []             # document ids or full links
+  # direct = editing without receipts and without unattended turns; mandate (the
+  # default) = the full machinery. Any other value is read as mandate.
+  mode: mandate
+  # The working-style file read on every turn. Empty = config/clouddoc-workmode.md
+  # in the workspace; the builtin template when that file is missing.
+  workmode_file: ""
+  # Open ids of other agents in the same documents. A Feishu comment carries a bare
+  # user id with no account type, so this list is how an agent's comment is told
+  # from a person's. Google service accounts are recognised by address.
+  agent_roster: []
+  # The range rail: limits enforced in code on every write.
+  rail:
+    adjacent_budget: 200
+    # Drive cuts a quoted anchor at about 418 characters; this is the backstop.
+    max_quote_chars: 400
+    max_insert_chars: 2000
+    max_edits: 10
+
 # 执行护栏：工具循环检测与主动中断
 execution_guard:
   # cron 失控防御（issue #5018）：仅对调度 run（带调度器签发 run_token 的请求）
@@ -1213,15 +1318,14 @@ execution_guard:
 
 # AgentSSAS 安全态势感知系统配置
 ssas:
-  # 总开关. 关闭后不注册 AgentSSASSecurityRail. 基础模板面向单机默认部署
-  # (单进程常驻), 默认开启安全感知; 若同机多进程并发运行(如 web 与 CLI
-  # 同时常驻)且未隔离 ssas_home, 多进程将解析到同一 ssas_core.db 并发写入
-  # (留空时按 SSAS_HOME -> JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME ->
-  # ~/.jiuwenswarm 顺序自动解析), 可能触发 SQLite 文件锁冲突、安全事件
-  # 混库——该场景请为各进程显式配置不同 ssas_home(或按进程设置 SSAS_HOME
-  # 环境变量)隔离数据目录, 或切换 mode=http 指向同一 AgentSSAS HTTP 服务
-  # 集中统一感知(分布式 leader/teammate 模板因该冲突默认关闭, 详见模板注释)
-  enabled: true
+  # 总开关. 关闭后不注册 AgentSSASSecurityRail. 默认关闭; 如需开启安全感知,
+  # 若同机多进程并发运行(如 web 与 CLI 同时常驻), 须先隔离 ssas_home,
+  # 否则多进程将解析到同一 ssas_core.db 并发写入 (留空时按 SSAS_HOME ->
+  # JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME -> ~/.jiuwenswarm 顺序自动解析),
+  # 可能触发 SQLite 文件锁冲突、安全事件混库——请为各进程显式配置不同
+  # ssas_home(或按进程设置 SSAS_HOME 环境变量)隔离数据目录, 或切换
+  # mode=http 指向同一 AgentSSAS HTTP 服务集中统一感知
+  enabled: false
   # 运行模式: inprocess (进程内) / http (独立 HTTP 服务)
   mode: inprocess
   # HTTP 模式配置 (默认 mode=inprocess 不启用; 切换 mode=http 时需显式取消注释并配置,
@@ -1420,7 +1524,6 @@ channels:
     # SSH channel -> MessageHandler（北向）；南向经 gateway.agent_client
     # （type=agentos_router 时由 AgentOS Router 创建 ADX 实例并
     # 通过 ADX Environment CONNECT 接口转发 SSH）。
-    # 启用前请安装可选依赖: pip install "workswarm[ssh]" 或 uv sync --extra ssh
     # 客户端: ssh -p <listen_port> user@<gateway-host>
     # 南向连接参数见 gateway.agentos.ssh；agent_type 跟随用户当前值（3rdagent.switch）。
     enabled: false
@@ -1511,6 +1614,10 @@ permissions:
     urls:
   # manual keeps the existing approval flow; auto enables Smart Approval.
   mode: manual
+  # Optional Smart Approval character limits. Lower values tighten review eligibility.
+  auto:
+    intent_max_turn_chars: 16000
+    intent_max_total_chars: 48000
 
   defaults:
     "*": "allow"
@@ -1572,6 +1679,22 @@ permissions:
     heartbeat_run_now: allow
     heartbeat_cancel_run: allow
     acp_chat: ask
+    # Co-scribe. Listed so the write tools ask in chat instead of taking the "*"
+    # default. An unattended turn is decided by its closed set before this table
+    # is consulted; these values apply to chat turns.
+    clouddoc_read: allow
+    clouddoc_list_comments: allow
+    clouddoc_reply_comment: allow
+    clouddoc_list_documents: allow
+    clouddoc_workmode_get: allow
+    clouddoc_batch_edit: ask
+    clouddoc_write_region: ask
+    clouddoc_add_page: ask
+    clouddoc_create_document: ask
+    clouddoc_share_document: ask
+    clouddoc_trash_document: ask
+    clouddoc_apply_for_comment: ask
+    clouddoc_workmode_edit: ask
 
   rules:
     - id: shell_allow_dir

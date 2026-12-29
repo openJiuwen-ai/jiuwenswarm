@@ -9,6 +9,7 @@ import { useSettingsFormDialogClose } from '../../services/useSettingsFormDialog
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { ModelNameField } from '../models/ModelNameField';
 import { ModelProviderSelect } from '../models/ModelProviderSelect';
+import { useCustomModelDiscovery } from '../models/useCustomModelDiscovery';
 import { type ModelConfigDialogExtension } from './modelConfigDialogExtension';
 import {
   CUSTOM_VENDOR_SELECTION,
@@ -193,6 +194,14 @@ export function GenerationModelConfigDialog({
 
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
+  // A saved entry reads as "custom" until the catalog maps it back to its vendor.
+  const customDiscovery = useCustomModelDiscovery({
+    active: custom && !catalogLoading,
+    apiBase: values.api_base,
+    apiKey: values.api_key,
+    protocol: values.protocol,
+    request,
+  });
   // API 地址：自定义、密钥分区域的厂商（MiniMax / 火山引擎 / 百炼）和自部署厂商（vLLM-Omni）让用户填/改；
   // 其余厂商用预设地址，不展示。
   const showApiBase = custom || isEditableBaseVendor(preset?.vendor_key);
@@ -343,6 +352,12 @@ export function GenerationModelConfigDialog({
       : [];
 
   const optionalCredentials = credentialsOptional(values.protocol);
+  // For a custom address the fetched list comes first, then the built-in candidates the
+  // address might be compatible with; both only replace the model name when picked.
+  const customModelOptions = [
+    ...customDiscovery.options,
+    ...modelOptions.filter((model) => !customDiscovery.options.includes(model)),
+  ];
 
   const errors = useMemo(() => {
     const next: Partial<Record<keyof GenerationDraft, string>> = {};
@@ -418,6 +433,7 @@ export function GenerationModelConfigDialog({
       required: true,
       placeholder: t('settingsPanel.fields.api_base.placeholder'),
       helpTips: isEditableBaseVendor(preset?.vendor_key) ? t(regionalHintKey(preset?.vendor_key)) : undefined,
+      onBlur: customDiscovery.onConnectionFieldBlur,
     });
   }
 
@@ -433,6 +449,7 @@ export function GenerationModelConfigDialog({
         hide: t('settingsPanel.common.hideValue'),
       },
       placeholder: t('settingsPanel.fields.api_key.placeholder'),
+      onBlur: customDiscovery.onConnectionFieldBlur,
     },
     {
       name: 'model_name',
@@ -446,18 +463,39 @@ export function GenerationModelConfigDialog({
           value={String(value ?? '')}
           mode={custom ? 'manual' : 'options'}
           allowCustomValue
-          options={modelOptions}
+          options={custom ? customModelOptions : modelOptions}
           disabled={fieldDisabled || !values.vendor_selection}
           invalid={Boolean(error)}
-          fetchStatus={arkSelection && fetchStatus?.key === fetchKey ? fetchStatus.text : ''}
-          fetching={arkSelection && fetchingKey === fetchKey}
-          showRefresh={arkSelection}
-          fetchDisabled={!isConnected || !values.api_key.trim() || fetchingKey === fetchKey}
+          fetchStatus={
+            custom
+              ? customDiscovery.status
+              : arkSelection && fetchStatus?.key === fetchKey
+                ? fetchStatus.text
+                : ''
+          }
+          fetchStatusTone={custom ? customDiscovery.statusTone : 'neutral'}
+          fetching={custom ? customDiscovery.fetching : arkSelection && fetchingKey === fetchKey}
+          showRefresh={arkSelection || customDiscovery.supported}
+          fetchDisabled={
+            custom
+              ? !isConnected || customDiscovery.fetching
+              : !isConnected || !values.api_key.trim() || fetchingKey === fetchKey
+          }
           emptyText={t('settingsPanel.models.noModelResults')}
           onOpen={() => {
+            if (custom) {
+              customDiscovery.ensureLoaded();
+              return;
+            }
             if (arkSelection && attemptedFetchKey !== fetchKey && fetchingKey !== fetchKey) void fetchGenerationModels();
           }}
-          onFetch={() => { void fetchGenerationModels(); }}
+          onFetch={() => {
+            if (custom) {
+              customDiscovery.refresh();
+              return;
+            }
+            void fetchGenerationModels();
+          }}
           onChange={(model) => {
             onChange(model);
             // 选了别的家族的模型，协议跟着切过去（协议下拉里会带上这个值）。

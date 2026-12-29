@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,22 +21,20 @@ DOMAIN_GATEWAY = "gateway"
 DOMAIN_WEBUI = "webui"
 
 
-class WebUIStartupCandidates:
-    """The installed choices used before Core selects versions and resolves dependencies."""
+def legacy_webui_enabled(records: Sequence[ExtensionInstallRecord]) -> Callable[[Manifest], bool]:
+    """Only direct hosts without installation preparation still need the old WebUI switches."""
+    copies = {(row.package_id, row.version): row for row in records if row.domain == DOMAIN_WEBUI}
+    known = {package_id for package_id, _ in copies}
+    active = {row.package_id: row.version for row in copies.values() if row.active and row.enabled}
 
-    def __init__(self, records: Sequence[ExtensionInstallRecord]) -> None:
-        self.existing = {(item.package_id, item.version): item for item in records if item.domain == DOMAIN_WEBUI}
-        self._known = {key[0] for key in self.existing}
-        self._pinned = {
-            item.package_id: item.version for item in self.existing.values() if item.active and item.enabled
-        }
-
-    def eligible(self, manifest: Manifest) -> bool:
+    def legacy_enabled(manifest: Manifest) -> bool:
         package_id = manifest.package_id
-        if package_id in self._pinned:
-            return self._pinned[package_id] == manifest.version
-        record = self.existing.get((package_id, manifest.version))
-        return record.enabled if record is not None else package_id not in self._known and manifest.enable
+        if package_id in active:
+            return active[package_id] == manifest.version
+        record = copies.get((package_id, manifest.version))
+        return record.enabled if record is not None else package_id not in known and manifest.enable
+
+    return legacy_enabled
 
 
 def has_manifest(root: Path) -> bool:

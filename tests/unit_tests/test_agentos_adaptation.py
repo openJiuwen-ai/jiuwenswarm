@@ -257,7 +257,7 @@ class CodeGraphTest(unittest.IsolatedAsyncioTestCase):
         adapter._workspace_dir = "/projects/test"
         adapter._code_graph_settings = None
         adapter._code_graph_warmup_task = None
-        adapter._instance = SimpleNamespace(deep_config=SimpleNamespace(), ensure_initialized=AsyncMock(),
+        adapter._instance = SimpleNamespace(deep_config=SimpleNamespace(), is_initialized=False, ensure_initialized=AsyncMock(),
                                             find_rails_by_type=lambda types: [], register_rail=AsyncMock())
         manager = SimpleNamespace(stats=lambda *a, **kw: {"state": "unavailable"})
         modules = {
@@ -315,7 +315,7 @@ def test_launch_binding_preserves_workspace_and_refreshes_node(tmp_path, monkeyp
               'env': {'ADX_TOKEN': 'stale', 'LANG': 'C'}}
     if runtime == 'runsc':
         stored['rootfs'] = {'type': 'local', 'path': '/objects/prepared/rootfs'}
-    monkeypatch.setattr(config, '_read_with_retry', lambda _: {'sandbox': stored.copy()})
+    monkeypatch.setattr(config, '_read_with_retry', lambda _, **__: {'sandbox': stored.copy()})
     context = tmp_path / 'node.json'
     context.write_text(json.dumps({'ingress_url': 'https://current:8443'}))
     monkeypatch.setenv('NODE_CONTEXT', str(context))
@@ -335,7 +335,9 @@ def test_launch_binding_preserves_workspace_and_refreshes_node(tmp_path, monkeyp
 @pytest.mark.parametrize('kind,reason', [('yuanrong', 'deployment migration'), ('adx-environment', 'launcher-injected')])
 def test_invalid_workspace_cannot_use_stale_connection(monkeypatch, managed_workspace, kind, reason):
     monkeypatch.delenv('NODE_URL', raising=False)
-    monkeypatch.setattr(config, '_read_with_retry', lambda _: {'sandbox': {'type': kind, 'url': 'http://old'}})
+    monkeypatch.setattr(
+        config, '_read_with_retry', lambda _, **__: {'sandbox': {'type': kind, 'url': 'http://old'}},
+    )
     with pytest.raises(ValueError, match=reason):
         config.get_config()
 

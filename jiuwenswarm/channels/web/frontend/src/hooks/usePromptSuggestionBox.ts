@@ -2,13 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { webClient, webRequest } from '../services/webClient';
 import { useChatStore } from '../stores';
 import type { ChatInputProvenance } from '../types';
+import {
+  committedBusyEndsSuggestion,
+  nextCommittedRevision,
+  readCommittedRevision,
+} from './promptSuggestionStatus';
 
 // The user's likely next input after the answer the session just completed, as the gateway pushed it.
 type Suggestion = { sessionId: string; requestId: string; suggestionId: string; text: string };
 
 type CompletedPayload = { session_id?: unknown; request_id?: unknown };
 type ReadyPayload = CompletedPayload & { suggestion_id?: unknown; text?: unknown };
-type ProcessingPayload = CompletedPayload & { is_processing?: unknown };
+type ProcessingPayload = CompletedPayload & {
+  is_processing?: unknown;
+  runtime_state_revision?: unknown;
+  metadata?: unknown;
+};
+type SnapshotPayload = { session_id?: unknown; revision?: unknown; recovery_pending?: unknown };
 
 function record(event_type: 'shown' | 'accepted' | 'ignored' | 'suppressed', suggestion: Suggestion, fields: object = {}) {
   void webRequest('prompt_suggestion.event', {
@@ -38,6 +48,8 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
   const accepted = useRef<Suggestion | null>(null);
   const unshown = useRef(new Map<string, Suggestion[]>());
   const completedRequests = useRef(new Map<string, string | null>());
+  // Snapshot revision for a session. Status frames only advance a baseline the snapshot already set.
+  const committedRevisions = useRef(new Map<string, number>());
   const enabled = useRef(false);
   // The session this page just sent in, until its request is running: a push meanwhile follows the
   // request before the send.
@@ -60,17 +72,24 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
     for (const item of items) finished.current.add(item.suggestionId);
   }, []);
 
-  // Closes every chip still open. Each that showed is recorded ignored for ``reason``.
-  const close = useCallback((reason: 'dismissed' | 'sent_other' | 'typed' | null) => {
+  // Closes one session's chips. A send, a typed draft, or a dismiss ends only the session
+  // the user is acting in. Leaving a conversation hides its chips and does not call this.
+  const close = useCallback((reason: 'dismissed' | 'sent_other' | 'typed' | null, sessionId?: string) => {
     const showing = current.current;
+    const target = sessionId ?? showing[0]?.sessionId;
+    if (!target) {
+      if (showing.length) replace([]);
+      return;
+    }
+    const held = showing[0]?.sessionId === target ? showing : (unshown.current.get(target) ?? []);
     if (reason) {
-      for (const closing of showing) {
+      for (const closing of held) {
         if (shownIds.current.has(closing.suggestionId)) record('ignored', closing, { reason });
       }
     }
-    finish(showing);
-    if (showing[0]) unshown.current.delete(showing[0].sessionId);
-    replace([]);
+    if (held.length) finish(held);
+    unshown.current.delete(target);
+    if (!showing.length || showing[0]?.sessionId === target) replace([]);
   }, [finish, replace]);
 
   const setEnabled = useCallback((next: boolean) => {
@@ -94,7 +113,7 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
       completedRequests.current.set(sessionId, requestId);
       setRefreshVersion(value => value + 1);
       if (unshown.current.get(sessionId)?.[0]?.requestId !== requestId) unshown.current.delete(sessionId);
-      if (current.current[0]?.sessionId === sessionId && current.current[0]?.requestId !== requestId) close(null);
+      if (current.current[0]?.sessionId === sessionId && current.current[0]?.requestId !== requestId) close(null, sessionId);
     });
     receiveReady.current = (payload: ReadyPayload) => {
       const { session_id: sessionId, request_id: requestId, suggestion_id: suggestionId, text } = payload;
@@ -131,21 +150,38 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
       }
       receiveReady.current(payload);
     });
+    // A metadata snapshot is the revision baseline, including after a runtime restart.
+    const stopSnapshot = webClient.on<SnapshotPayload>('runtime.snapshot', ({ payload }) => {
+      const sessionId = payload.session_id;
+      if (typeof sessionId !== 'string' || payload.recovery_pending === true) return;
+      if (typeof payload.revision !== 'number' || !Number.isSafeInteger(payload.revision)) return;
+      committedRevisions.current.set(sessionId, payload.revision);
+    });
     // A new request in the session, from anywhere, ends the suggestion for the one before it. The
     // page also turns a session busy for late output of the request it just completed; that only
     // hides the suggestion until the page settles.
     const stopProcessing = webClient.on<ProcessingPayload>('chat.processing_status', ({ payload }) => {
       const { session_id: sessionId, request_id: requestId, is_processing: processing } = payload;
-      if (processing !== true || typeof sessionId !== 'string' || typeof requestId !== 'string'
-        || completedRequests.current.get(sessionId) === requestId) return;
+      const revision = readCommittedRevision(payload as Record<string, unknown>);
+      const known = typeof sessionId === 'string' ? committedRevisions.current.get(sessionId) : undefined;
+      if (typeof sessionId === 'string') {
+        const next = nextCommittedRevision(known, revision);
+        if (next !== undefined) committedRevisions.current.set(sessionId, next);
+      }
+      if (processing !== true || typeof sessionId !== 'string' || typeof requestId !== 'string') return;
+      if (!committedBusyEndsSuggestion(revision, known)) return;
+      if (completedRequests.current.get(sessionId) === requestId) return;
       if (completedRequests.current.has(sessionId)) completedRequests.current.set(sessionId, null);
       unshown.current.delete(sessionId);
-      if (current.current[0]?.sessionId === sessionId) close(null);
+      if (current.current[0]?.sessionId === sessionId) close(null, sessionId);
     });
-    return () => { stopFinal(); stopReady(); stopProcessing(); };
+    return () => { stopFinal(); stopReady(); stopSnapshot(); stopProcessing(); };
   }, [replace, close, pageActive]);
 
   useEffect(() => {
+    // Leaving hides the previous conversation's chips without finishing them, so coming back
+    // can show the ones still open. A later send or keystroke must not find those chips here.
+    if (current.current.length && current.current[0].sessionId !== activeSessionId) replace([]);
     if (!enabled.current || !pageActive || !activeSessionId || !hasConversation || isProcessing || !composerEmpty
       || cancelledDrafts.current.has(activeSessionId) || sending.current === activeSessionId) return;
     const next = unshown.current.get(activeSessionId);
@@ -207,7 +243,7 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
       || sending.current === sessionId || cancelledDrafts.current.has(sessionId)) return;
     if (runtime.inputValue === before?.inputValue && !before?.isProcessing) return;
     cancelledDrafts.current.add(sessionId);
-    close('typed');
+    close('typed', sessionId);
     void webRequest('prompt_suggestion.event', { event_type: 'input_changed', session_id: sessionId }).catch(() => {});
   }), [close]);
 
@@ -249,7 +285,7 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
     const showing = current.current;
     if (!suggestionId) {
       const had = showing.length > 0;
-      close('dismissed');
+      close('dismissed', showing[0]?.sessionId);
       return had;
     }
     const target = showing.find(item => item.suggestionId === suggestionId);
@@ -270,8 +306,8 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
   // A send ends the suggestion. When the composer holds an accepted suggestion the message carries
   // its id and whether it was edited; a failed send restores the draft and, with it, that link.
   const takeSubmission = useCallback((content: string) => {
-    close('sent_other');
     const { activeSessionId: sessionId, runtimes } = useChatStore.getState();
+    if (sessionId) close('sent_other', sessionId);
     if (sessionId && !runtimes[sessionId]?.isProcessing) sending.current = sessionId;
     const taken = accepted.current?.sessionId === sessionId ? accepted.current : null;
     if (taken) accepted.current = null;

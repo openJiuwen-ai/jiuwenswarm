@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import FrozenInstanceError
 from inspect import Parameter, signature
 from unittest.mock import Mock
@@ -70,6 +71,32 @@ def test_list_filters_before_sorting_and_pagination(
     assert [item.session_id for item in result.sessions] == ["b"]
     assert result.sessions[0].mode == "agent.code.normal"
     assert "must-not-leak" not in str(result.to_dict())
+
+
+@pytest.mark.parametrize(
+    "timestamp", ["nan", "inf", "-inf", "1e999", pytest.param(10**400, id="overflowing-int")]
+)
+def test_non_finite_session_timestamps_use_the_missing_value_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    timestamp: str | int,
+) -> None:
+    old = _metadata("a-old", last_message_at=timestamp)
+    old["created_at"] = timestamp
+    current = _metadata("z-current", last_message_at=10)
+    monkeypatch.setattr(session_catalog, "_collect_session_metadata", lambda: [old, current])
+    monkeypatch.setattr(session_catalog, "_read_session_metadata", lambda _session_id: old)
+
+    first = list_sessions(SessionListInput(channel_id="process_cli", limit=1))
+    second = list_sessions(SessionListInput(channel_id="process_cli", limit=1, offset=1))
+    single = get_session(SessionGetInput(channel_id="process_cli", session_id="a-old"))
+
+    assert first.total == second.total == 2
+    assert [item.session_id for item in first.sessions] == ["z-current"]
+    assert [item.session_id for item in second.sessions] == ["a-old"]
+    assert single == second.sessions[0]
+    assert single is not None
+    assert single.created_at == single.last_message_at == 0.0
+    json.dumps(second.to_dict(), allow_nan=False)
 
 
 def test_list_searches_owned_sessions_before_pagination(monkeypatch):

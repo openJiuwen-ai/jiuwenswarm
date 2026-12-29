@@ -5,6 +5,7 @@ import { beginFederatedSession } from './federationExpiry';
 export interface FederationConnection {
   connection_id: string;
   name: string;
+  surface?: 'manager' | 'user' | 'manager,user' | null;
   flow: 'browser_pkce' | 'server_code';
 }
 
@@ -76,7 +77,7 @@ export function setFederationToken(token?: TokenBundle['federation']): void {
 
 export const AuthApi = {
   async signIn(username: string, password: string): Promise<void> {
-    saveSession(await request<TokenBundle>('/token?surface=user', {
+    saveSession(await request<TokenBundle>('/token', {
       method: 'POST',
       body: new URLSearchParams({ username, password }),
     }));
@@ -84,22 +85,23 @@ export const AuthApi = {
     localStorage.removeItem('openjiuwen_oidc_renew');
   },
   async federationConnections(): Promise<FederationConnection[]> {
-    return (await request<{ connections: FederationConnection[] }>('/federation/connections?surface=user')).connections;
+    const { connections } = await request<{ connections: FederationConnection[] }>('/federation/connections');
+    return connections.filter((connection) => connection.surface !== 'manager');
   },
   federationConfiguration(connectionId: string): Promise<FederationConfiguration> {
-    return request(`/federation/${encodeURIComponent(connectionId)}/configuration?surface=user`);
+    return request(`/federation/${encodeURIComponent(connectionId)}/configuration`);
   },
   beginFederatedLogin(connectionId: string): void {
-    window.location.assign(`${AUTH}/federation/${encodeURIComponent(connectionId)}/login?surface=user`);
+    window.location.assign(`${AUTH}/federation/${encodeURIComponent(connectionId)}/login`);
   },
   async confirmFederationToken(connectionId: string, token: string): Promise<void> {
     saveSession(await request<TokenBundle>(
-      `/federation/${encodeURIComponent(connectionId)}/token-login?surface=user`,
+      `/federation/${encodeURIComponent(connectionId)}/token-login`,
       json({}, `Bearer ${token}`),
     ), token);
   },
   async exchangeFederationCode(code: string): Promise<void> {
-    saveSession(await request<TokenBundle>('/federation/exchange?surface=user', json({ code })));
+    saveSession(await request<TokenBundle>('/federation/exchange', json({ code })));
     localStorage.removeItem('openjiuwen_oidc_connection');
     localStorage.removeItem('openjiuwen_oidc_renew');
   },

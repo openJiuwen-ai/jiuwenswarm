@@ -3,44 +3,134 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import sys
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
+from types import FunctionType, MethodType
 from typing import Any, Literal
 
+from openjiuwen.agent_teams.paths import get_agent_teams_home as get_agent_teams_dir
+from openjiuwen.core.foundation.tool.utils.callable_schema_extractor import (
+    CallableSchemaExtractor,
+)
 from openjiuwen.core.sys_operation import (
     LocalWorkConfig,
     OperationMode,
     SandboxGatewayConfig,
+    SysOperation,
     SysOperationCard,
 )
+from openjiuwen.core.sys_operation import base as sysop_base
 from openjiuwen.core.sys_operation.config import (
     ContainerScope,
     PreDeployLauncherConfig,
     SandboxIsolationConfig,
 )
+from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
+from pydantic import PrivateAttr
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import (
     get_sandbox_endpoint,
     get_sandbox_network_mode,
     get_sandbox_runtime,
     get_sandbox_startup_mode,
 )
-from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-from jiuwenswarm.common.paths import get_profile_data_dir
-from jiuwenswarm.common.projectless_workspace import ProjectlessTaskWorkspace, get_projectless_tasks_dir
 from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_sessions_dir,
     get_agent_teams_dir,
     get_agent_workspace_dir,
     get_config_file,
+    get_profile_data_dir,
     get_user_workspace_dir,
+)
+from jiuwenswarm.common.projectless_workspace import (
+    ProjectlessTaskWorkspace,
+    get_projectless_tasks_dir,
 )
 from jiuwenswarm.enterprise.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
+
+
+class TurnOperationSpec(SysOperationSpec):
+    """Share the turn-owned operation with SDK tools without global registration."""
+
+    _operation: SysOperation | None = PrivateAttr(default=None)
+
+    @classmethod
+    def bind(cls, card: SysOperationCard, operation: SysOperation) -> TurnOperationSpec:
+        spec = cls(id=card.id, mode=card.mode, work_config=card.work_config, gateway_config=card.gateway_config)
+        spec._operation = operation
+        return spec
+
+    def resolve(self) -> SysOperation:
+        if self._operation is None:
+            self._operation = SysOperation(self.build_card())
+        return self._operation
+
+
+_BUILTIN_OPERATION_MODULES = frozenset(
+    f"openjiuwen.core.sys_operation.{backend}.{kind}_operation"
+    for backend in ("local", "sandbox")
+    for kind in ("fs", "shell", "code")
+)
+
+
+def _builtin_method(method: Any) -> FunctionType | None:
+    if not isinstance(method, MethodType):
+        return None
+    function = method.__func__
+    owner = type(method.__self__)
+    if (
+        owner.__module__ in _BUILTIN_OPERATION_MODULES
+        and isinstance(function, FunctionType)
+        and function.__module__ == owner.__module__
+    ):
+        if vars(owner).get(function.__name__) is function:
+            return function
+    return None
+
+
+@lru_cache(maxsize=128)
+def _builtin_schema(function: FunctionType) -> dict[str, Any]:
+    # Core skips self when inspecting an unbound function. Never retain the
+    # bound operation, which owns the session's workspace or sandbox config.
+    return CallableSchemaExtractor.generate_schema(function)
+
+
+@lru_cache(maxsize=128)
+def _builtin_description(function: FunctionType) -> str:
+    return CallableSchemaExtractor.extract_function_description(function)
+
+
+class _OperationSchemaExtractor(CallableSchemaExtractor):
+    """Reuse reflection results only for Core's fixed operation methods."""
+
+    @classmethod
+    def generate_schema(cls, callable_obj: Any) -> dict[str, Any]:
+        function = _builtin_method(callable_obj)
+        if function is not None:
+            return deepcopy(_builtin_schema(function))
+        return super().generate_schema(callable_obj)
+
+    @staticmethod
+    def extract_function_description(callable_obj: Any) -> str:
+        function = _builtin_method(callable_obj)
+        if function is not None:
+            return _builtin_description(function)
+        return CallableSchemaExtractor.extract_function_description(callable_obj)
+
+
+# Scope the compatibility hook to BaseOperation's module. Leave the shared
+# tool extractor, custom adapters and Runner registration lifecycle intact.
+if getattr(sysop_base, "CallableSchemaExtractor", None) is CallableSchemaExtractor:
+    sysop_base.CallableSchemaExtractor = _OperationSchemaExtractor
 
 
 PreserveFileSharingMode = Literal["mount"]
@@ -48,6 +138,8 @@ _PRESERVE_FILE_SHARING_MODE: PreserveFileSharingMode = "mount"
 # Bump when auto bind mounts / filesystem_policy shape changes so idle
 # sandboxes with the previous mount set are not reused.
 _SANDBOX_MOUNT_POLICY_SUFFIX = "profile_cron_ro_sessions_ro"
+_TOOL_HOME_MOUNT_POLICY_SUFFIX = "tool_home"
+_TOOL_HOME_DIR_NAME = ".tool-home"
 
 
 def _normalize_fs_entry(entry: Any) -> dict[str, str] | None:
@@ -379,12 +471,45 @@ def _resolve_agent_root_dir() -> Path | None:
     return agent_root
 
 
-def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
+def _as_posix_id_int(value: str | int | None) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _chown_sandbox_paths(
+    paths: list[Path], uid: str | int | None, gid: str | int | None,
+) -> None:
+    """Align bind sources/mountpoints with the tool UID when the server runs as root."""
+    uid_int = _as_posix_id_int(uid)
+    gid_int = _as_posix_id_int(gid)
+    if uid_int is None and gid_int is None:
+        return
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    target_uid = -1 if uid_int is None else uid_int
+    target_gid = -1 if gid_int is None else gid_int
+    for path in paths:
+        try:
+            os.chown(path, target_uid, target_gid)
+        except OSError as exc:
+            logger.warning("[sysop_builder] could not chown sandbox directory %s: %s", path, exc)
+
+
+def _build_agentos_workspace_mounts(
+    *, uid: str | int | None = None, gid: str | int | None = None,
+) -> tuple[list[dict[str, Any]], str]:
     """Port agent_os's workspace and host user-directory mapping."""
     workspace = _resolve_workspace_dir()
     project = Path("~/workspace").expanduser().resolve()
     if workspace is None:
         raise ValueError("ADX sandbox requires a resolvable workspace directory")
+    home = Path.home()
+    home_target = str(project.parent)
     real_workspace = None
     real_project = None
     user_dir = os.environ.get("JIUWENSWARM_USER_DIRECTORY", None)
@@ -394,18 +519,39 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
 
     workspace_str = str(workspace)
     project_str = str(project)
-    mounts: list[dict[str, Any]] = [
-        {
-            "source": str(real_workspace) if real_workspace else workspace_str,
-            "target": workspace_str,
+    tool_home_local: Path | None = None
+    if user_dir:
+        # The agent server runs in a sandbox where its home is mounted at
+        # Path.home() while ADX bind sources use the host-side user directory.
+        tool_home_local = home / _TOOL_HOME_DIR_NAME
+        tool_home_local.mkdir(parents=True, exist_ok=True)
+    mounts: list[dict[str, Any]] = []
+    if tool_home_local is not None:
+        mounts.append({
+            "source": str(Path(user_dir) / _TOOL_HOME_DIR_NAME),
+            "target": home_target,
             "readonly": False,
-        }
-    ]
+        })
+
+    def _add_mount(source: Path | str, target: str, *, readonly: bool = False) -> None:
+        if target in {entry["target"] for entry in mounts}:
+            return
+        mounts.append({"source": str(source), "target": target, "readonly": readonly})
+        if tool_home_local is None:
+            return
+        try:
+            relative = Path(target).resolve().relative_to(Path(home_target))
+        except ValueError:
+            return
+        if str(relative) == ".":
+            return
+        (tool_home_local / relative).mkdir(parents=True, exist_ok=True)
+
+    _add_mount(real_workspace if real_workspace is not None else workspace, workspace_str)
 
     # Team roster, tasks and member workspaces. Target is the directory the
     # server already resolves; the host source keeps that path with the
     # process home rewritten to JIUWENSWARM_USER_DIRECTORY.
-    home = Path.home()
     agent_teams = Path(get_agent_teams_dir()).expanduser().resolve()
     if agent_teams == Path(agent_teams.anchor):
         logger.warning(
@@ -417,21 +563,11 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
         real_agent_teams = agent_teams
         if user_dir and agent_teams.is_relative_to(home):
             real_agent_teams = Path(user_dir) / agent_teams.relative_to(home)
-        agent_teams_str = str(agent_teams)
-        if agent_teams_str not in {entry["target"] for entry in mounts}:
-            mounts.append({
-                "source": str(real_agent_teams),
-                "target": agent_teams_str,
-                "readonly": False,
-            })
+        _add_mount(real_agent_teams, str(agent_teams))
 
     if real_project is not None:
         if project.is_dir():
-            mounts.append({
-                "source": str(real_project),
-                "target": project_str,
-                "readonly": False,
-            })
+            _add_mount(real_project, project_str)
         else:
             logger.warning(
                 "[sysop_builder] project dir %s does not exist; skipping mount",
@@ -444,9 +580,12 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
     real_tasks = tasks
     if user_dir and tasks.is_relative_to(home):
         real_tasks = Path(user_dir) / tasks.relative_to(home)
-    if str(tasks) not in {entry["target"] for entry in mounts}:
-        mounts.append({"source": str(real_tasks), "target": str(tasks), "readonly": False})
+    _add_mount(real_tasks, str(tasks))
 
+    if tool_home_local is not None:
+        tree = [tool_home_local]
+        tree.extend(path for path in sorted(tool_home_local.rglob("*")) if path.is_dir())
+        _chown_sandbox_paths(tree, uid, gid)
     return mounts, workspace_str
 
 
@@ -497,7 +636,34 @@ def _build_adx_extra_params() -> dict[str, Any]:
             gid = _resolve_posix_id(group, kind="group")
             if uid is not None and gid is not None:
                 extra.update(user=uid, group=gid)
-        workspace_mounts, default_workdir = _build_agentos_workspace_mounts()
+        # Match the ADX provider's legacy rootfs runtime without changing the create request.
+        runtime = extra.get("runtime")
+        if not runtime:
+            rootfs = extra.get("rootfs")
+            if isinstance(rootfs, str) and rootfs.lstrip().startswith("{"):
+                rootfs = json.loads(rootfs)
+            runtime = rootfs.get("runtime") if isinstance(rootfs, dict) else None
+        # Managed runsc uses the service UID, but its image may lack a passwd entry.
+        can_resolve_user = not user or "user" in extra
+        if runtime == "runsc" and can_resolve_user and hasattr(os, "geteuid"):
+            tool_uid = int(extra["user"]) if "user" in extra else os.geteuid()
+            env = extra.get("env") or {}
+            if tool_uid and not (env.get("USER") or env.get("LOGNAME")):
+                try:
+                    import pwd
+
+                    name = pwd.getpwuid(tool_uid).pw_name
+                except (ImportError, KeyError, OverflowError):
+                    logger.warning("Cannot resolve runsc tool UID %s", tool_uid)
+                else:
+                    extra["env"] = {**env, "USER": name, "LOGNAME": name}
+        # Keep the sandbox HOME aligned with the writable persistent home mount.
+        env = dict(extra.get("env") or {})
+        env["HOME"] = str(Path("~/workspace").expanduser().resolve().parent)
+        extra["env"] = env
+        workspace_mounts, default_workdir = _build_agentos_workspace_mounts(
+            uid=extra.get("user"), gid=extra.get("group"),
+        )
     else:
         agent_root = _resolve_agent_root_dir()
         if agent_root is None:
@@ -1139,6 +1305,8 @@ def create_sandbox_sysop_card(
                 project_dir,
                 consultation_mount=consultation_mount,
             )
+            # Do not reattach to a pre-upgrade sandbox using the old mount policy.
+            custom_id = f"{custom_id}_{_TOOL_HOME_MOUNT_POLICY_SUFFIX}"
             connection = extra_params.pop("connection", None) or {}
             # The HTTP provider gets the endpoint from the launcher and authentication from the card.
             token = connection.get("token")
@@ -1332,7 +1500,7 @@ def create_sandbox_sysop_card(
 
 def create_local_sysop_card() -> SysOperationCard:
     """构造本地模式 SysOperationCard."""
-    logger.info("[sysop_builder] local SysOperationCard created (mode=LOCAL)")
+    logger.debug("[sysop_builder] local SysOperationCard created (mode=LOCAL)")
     return SysOperationCard(
         mode=OperationMode.LOCAL,
         work_config=LocalWorkConfig(shell_allowlist=None),

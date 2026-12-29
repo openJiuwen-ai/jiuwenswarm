@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Pure memory configuration readers shared by routing and assembly."""
 import os
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from jiuwenswarm.common.edition import is_enterprise
@@ -17,6 +17,23 @@ def uses_personal_memory_service() -> bool:
     return not external_memory_enabled() and not is_enterprise()
 
 
+def team_memory_route(
+    config: dict[str, Any], mode: str,
+) -> Literal["native", "personal", "external", "disabled"]:
+    """Select a Team backend once, keeping an unavailable Jiuwen service off native memory."""
+    from agent_gateway.common.mode_matrix import deprecate_mode, is_team_mode
+
+    normalized = deprecate_mode(mode) or ""
+    if is_enterprise() and normalized.startswith("team.work."):
+        return "external" if external_memory_enabled() else "disabled"
+    if not is_team_mode(normalized) or normalized.startswith("team.design"):
+        return "native"
+    if get_builtin_memory_provider(config) != "jiuwen":
+        return "native"
+    # The personal Bearer endpoint has no collective membership authority.
+    return "personal" if uses_personal_memory_service() else "disabled"
+
+
 def _valid_memory_url(url: str) -> bool:
     if not url or any(char.isspace() for char in url):
         return False
@@ -29,10 +46,16 @@ def _valid_memory_url(url: str) -> bool:
     return endpoint.username is None and not endpoint.query and not endpoint.fragment
 
 
-def external_memory_connection(key: str) -> tuple[str, str] | None:
-    """Validate the deployment endpoint and the caller's own Bearer credential."""
+def external_memory_url() -> str | None:
+    """Read the deployment endpoint without accepting credentials in the URL."""
     url = os.getenv("JIUWEN_MEMORY_BASE_URL", "").strip().rstrip("/")
-    if not _valid_memory_url(url) or not key or " " in key:
+    return url if _valid_memory_url(url) else None
+
+
+def external_memory_connection(key: str) -> tuple[str, str] | None:
+    """Validate the deployment URL and the Bearer credential for external HTTP."""
+    url = external_memory_url()
+    if not url or not key or " " in key:
         return None
     if not key.isascii() or not key.isprintable():
         return None

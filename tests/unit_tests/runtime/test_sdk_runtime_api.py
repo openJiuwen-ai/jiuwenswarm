@@ -575,7 +575,7 @@ async def test_runtime_catalogs_require_one_started_lifecycle(
         "agent.work.plan",
         "agent.code.normal",
         "agent.code.plan",
-        "minimal",
+        "normal",
     ]
     assert (
         runtime.get_session(

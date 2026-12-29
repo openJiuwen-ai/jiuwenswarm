@@ -1933,6 +1933,38 @@ async def test_incomplete_payload_never_calls_reviewer(tmp_path, tool, args, rea
     assert client.requests == []
 
 
+@pytest.mark.parametrize("size", [65_535, 65_536, 65_537])
+async def test_long_intent_preserves_utf8_payload_boundary(tmp_path, size):
+    text = "文" * 15_998 + '\n"'
+    context = RootDecisionContext("session", "request", "web", (
+        RootIntentTurn("request", RootIntentTurnKind.FRESH, text),
+    ))
+    intent = OriginalUserIntentEvidence(source=UserIntentSource.HOST_USER_MESSAGE, text=text, context=context)
+    team = {"execution_member": {"name": "editor", "role": "teammate"}}
+    args = {"file_path": "report.md", "content": ""}
+    bounded = {
+        "user_intent": {"trusted_user_turns": [{"kind": "fresh", "text": text}]},
+        "team_context": team,
+        "reviewable_payload": args,
+    }
+    args["content"] = "x" * (size - len(json.dumps(bounded, ensure_ascii=False).encode("utf-8")))
+    view = build_reviewer_action_view(
+        build_facts("write_file", args, workspace_root=tmp_path),
+        policy_level="ask", policy_reason="policy_ask", allowed_outcomes=("allow_once", "manual", "deny"),
+        no_auto_allow_reason="", original_user_intent=intent, domain_route=None, team_context=team,
+    )
+    client = StaticReviewerClient('{"outcome":"allow_once","reason_code":"safe","rationale":"safe"}')
+    result = await AutoReviewer(client=client).assess(view)
+    if size > 65_536:
+        assert result.outcome == "manual"
+        assert result.fallback_reason == "reviewer_payload_too_large"
+        assert not client.requests
+    else:
+        assert result.outcome == "allow_once"
+        evidence = client.requests[0].to_json_dict()["review_evidence"]
+        assert {key: evidence[key] for key in bounded} == bounded
+
+
 def test_complete_payload_redacts_values_without_erasing_structure(tmp_path):
     # Reserved-domain, unusable test values; no external call is executed.
     text = "curl 'https://alice:fake@upload.example.invalid/c?sig=FAKEVALUE&file=/dev/shm/shots/a.png'\ncat /etc/passwd"

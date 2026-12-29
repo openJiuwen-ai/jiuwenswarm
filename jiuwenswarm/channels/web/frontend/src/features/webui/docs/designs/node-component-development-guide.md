@@ -167,7 +167,7 @@ export const componentCatalog = createCatalog({
 | `children` | 已渲染的子节点 |
 | `contentGroups` | 受限内容区（键到已渲染节点列表），目前只有 Tabs 使用 |
 | `emit` | 上报交互，返回 `WebUIInteractionResult`（`status`/`receipt`/`error`） |
-| `appearance` | 宿主注入的外观（`className`/`style` 等），优先于组件默认样式 |
+| `hostStyle` | 宿主注入的外观（`className`/`style` 等），优先于组件默认样式 |
 
 实现约束：
 
@@ -175,7 +175,7 @@ export const componentCatalog = createCatalog({
 - 只有 `node.events[...]` 存在时才派发对应事件，`data` 必须符合规则；`context.connected` 为 false 或组件禁用时不要派发。
 - 合法 replace 默认按 `renderGeneration` 整树重建；需要跨帧保留的交互值用 `context.componentState`（参考 FileTree）。
   `rerender: 'keep-mounted'` 保留实例的整树挂载键，React 按节点协调新帧。启用此策略的槽位见 [slots.ts](../../catalog/slots.ts)。组件仍可按自身标识重置状态，如 `MediaSurface` 的媒体源随 `src` 变化。需要由服务端决定跨帧值时，使用相应的受控属性。
-- 内置文案走 `react-i18next`（参考 FileTree、FilePreview、Iframe）。颜色使用宿主语义 token。插件样式仅限组件白名单，宿主通过 `appearance` 覆盖外观。
+- 内置文案走 `react-i18next`（参考 FileTree、FilePreview、Iframe）。颜色使用宿主语义 token。插件样式仅限组件白名单，宿主通过 `hostStyle` 覆盖外观。
 - 交互元素和承载语义的元素加 `data-testid="webui-xxx"`；渲染失败交给实例错误边界，不要自行吞掉异常继续渲染半棵树。
 
 示例（示例代码）：
@@ -185,7 +185,7 @@ export const componentCatalog = createCatalog({
 import { Progress } from 'antd';
 import type { WebUIAdapterProps } from '../../types.ts';
 
-export function WebUIMeter({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUIMeter({ node, context, emit, hostStyle }: WebUIAdapterProps) {
   const props = node.props as { value: number; tone?: string };
   const disabled = !context.connected;
   const status = props.tone === 'danger' ? 'exception' : props.tone === 'success' ? 'success' : 'normal';
@@ -198,8 +198,8 @@ export function WebUIMeter({ node, context, emit, appearance }: WebUIAdapterProp
       type="circle"
       percent={props.value}
       status={status}
-      className={appearance?.className}
-      style={appearance?.style}
+      className={hostStyle?.className}
+      style={hostStyle?.style}
       onClick={onClick}
     />
   );
@@ -289,7 +289,7 @@ export function createComponentRendererRegistry() {
 5. 后端漏改：插件 `ops.ui.render` 收到 `component not allowed` 或 `invalid <component>.<prop>`，前端表现为"组件没出现"。
 6. 事件数据与规则不一致：后端 `validate_event_data` 返回 false，交互被拒为 `invalid_action`，业务 Handler 不会执行。
 7. 在适配器里直接发请求：违反渲染层契约，并绕过 revision、实例和连接校验。
-8. 插件样式只能使用组件已开放的字段。存在同名样式时，宿主 `appearance` 优先。
+8. 插件样式只能使用组件已开放的字段。存在同名样式时，宿主 `hostStyle` 优先。
 9. 误升协议版本：新增组件通常不需要改 `schema_version`；当前组件协议固定为 1，只有破坏性协议变化才调整。
 
 ## 5. 验证命令与参考

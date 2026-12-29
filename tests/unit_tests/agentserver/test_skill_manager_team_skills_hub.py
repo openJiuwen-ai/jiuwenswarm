@@ -375,6 +375,36 @@ async def test_handle_skills_team_skills_hub_install_success(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_handle_skills_team_skills_hub_install_uses_installed_catalog_capability(tmp_path):
+    catalog = tmp_path / "skills" / "workswarm-builtin"
+    capability = catalog / "references" / "capabilities" / "swarmskill-creator"
+    capability.mkdir(parents=True)
+    (catalog / "SKILL.md").write_text("---\nname: workswarm-builtin\ndescription: catalog\n---\n", encoding="utf-8")
+    (capability / "SKILL.md").write_text("---\nname: swarmskill-creator\ndescription: creator\n---\n", encoding="utf-8")
+    manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
+    zip_bytes = _build_skill_zip_bytes(skill_name="swarmskill-creator")
+
+    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+        return {
+            "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
+            "checksum_sha256": "",
+            "version": "1.0.0",
+        }
+
+    async def _fake_download(url, **kwargs):  # noqa: ANN001
+        return zip_bytes
+
+    manager.set_mock_get_data(_fake_get_data)
+    manager.set_mock_download(_fake_download)
+
+    payload = await manager.handle_skills_team_skills_hub_install({"asset_id": "creator-asset"})
+    assert payload["success"] is True
+    assert payload["already_available"] is True
+    assert payload["skill"] == {"name": "workswarm-builtin", "capability": "swarmskill-creator"}
+    assert not (tmp_path / "skills" / "swarmskill-creator").exists()
+
+
+@pytest.mark.asyncio
 async def test_handle_skills_team_skills_hub_install_normalizes_mirror_permissions(tmp_path, monkeypatch):
     """镜像目录同样要归一化权限，否则沙箱读 mirror 中的 SKILL.md 仍会 409。"""
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))

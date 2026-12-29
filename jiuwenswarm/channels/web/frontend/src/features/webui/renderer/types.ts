@@ -40,6 +40,7 @@ export interface WebUIAdapterContext {
   /** Optional state port; each component owns the values it chooses to retain. */
   componentState?: WebUIComponentStateStore;
   styles?: WebUIStyleOverrides;
+  styleScope?: string;
   selected?: boolean;
   /** Explicit navigation to an existing right-panel instance owned by this package and session. */
   openPanel?: (instanceKey: string) => void;
@@ -61,7 +62,7 @@ export interface WebUIAdapterProps {
   context: WebUIAdapterContext;
   children: ReactNode;
   /** Host styles take precedence over component defaults. */
-  appearance?: WebUIComponentStyle;
+  hostStyle?: WebUIComponentStyle;
   emit: (event: string, data: Record<string, unknown>) => Promise<WebUIInteractionResult>;
   contentGroups: Readonly<Record<string, ReactNode>>;
 }

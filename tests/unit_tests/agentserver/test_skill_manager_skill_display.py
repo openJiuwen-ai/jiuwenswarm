@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -378,6 +380,90 @@ async def test_skills_list_and_detail_follow_config_changes_without_recreating_m
 
     for filename, original in originals.items():
         assert (skill_dir / filename).read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_shipped_agent_creator_localizes_display_and_keeps_english_instructions(monkeypatch, tmp_path):
+    from openjiuwen.harness.prompts import SystemPromptBuilder
+    from openjiuwen.harness.rails import SkillUseRail
+
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+
+    name = "agent-creator"
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    # Install only the shipped skill under test; the enterprise startup no longer installs builtins.
+    assert manager._install_builtin_skill_sync(name)["success"]
+    installed = SkillManager._parse_skill_md(tmp_path / "skills" / name / "SKILL.md")
+    assert installed is not None
+    assert "修改专家" not in installed["description"]
+    assert "create agent template" in installed["description"]
+    assert "update expert" in installed["description"]
+    assert "创建一个 XX 专家" in installed["description_cn"]
+    assert "修改专家" in installed["description_cn"]
+
+    # The model uses cn, while the UI uses zh. Exercise both on the same installation.
+    rail = SkillUseRail(skills_dir=str(tmp_path / "skills"))
+    for language, key in (("en", "description"), ("cn", "description_cn"), ("en", "description")):
+        rail.system_prompt_builder = SystemPromptBuilder(language=language)
+        await rail.reload_skills()
+        (skill,) = [skill for skill in rail.skills if skill.name == name]
+        assert skill.description == installed[key].strip()
+
+    for language, title, summary in (
+        ("en", "Agent Creator", "custom expert"),
+        ("zh", "专家创建与编辑", "自定义专家"),
+        ("en", "Agent Creator", "custom expert"),
+    ):
+        with bind_preferred_language_memo(user_id="test", language=language, preference_language=language):
+            listed = await manager.handle_skills_list({})
+            detail = await manager.handle_skills_get({"name": name})
+        (card,) = [item for item in listed["skills"] if item["name"] == name]
+        for item in (card, detail):
+            assert item["name"] == name
+            assert item["source_type"] == "builtin"
+            assert item["display_name"] == title
+            assert summary in item["description"]
+        assert card["description"] == detail["description"]
+        assert detail["content"].startswith("# Create or update a JiuwenSwarm agent template")
+        preview = await manager.handle_skills_files_get({"name": name, "path": "references/fill-package.md"})
+        assert preview["content"].startswith("# Step 3.")
+
+
+def test_agent_creator_english_guides_and_bilingual_scaffold(monkeypatch, tmp_path):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    assert manager._install_builtin_skill_sync("agent-creator")["success"]
+    root = tmp_path / "skills" / "agent-creator"
+    guide = (root / "SKILL.md").read_text(encoding="utf-8")
+    for topic in ("fill-package", "manifest-spec", "persona-spec", "skill-spec", "tool-spec", "rail-spec", "code-quality"):
+        path = f"references/{topic}.md"
+        assert path in guide
+        heading = (root / path).read_text(encoding="utf-8").splitlines()[0]
+        assert heading.startswith("# ") and heading.isascii()
+
+    def run_script(script):
+        return subprocess.run(
+            [sys.executable, "-B", str(root / "scripts" / script), "meeting-notes"],
+            cwd=tmp_path,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+
+    initialized = run_script("init_template.py")
+    assert initialized.returncode == 0, initialized.stderr
+    package = tmp_path / "plugins" / "agent_templates" / "local" / "meeting-notes"
+    assert "## Core capabilities" in (package / "README.md").read_text(encoding="utf-8")
+    assert "## 工作流程" in (package / "persona/zh/meeting-notes.md").read_text(encoding="utf-8")
+    assert "## Workflow" in (package / "persona/en/meeting-notes.md").read_text(encoding="utf-8")
+    invalid = run_script("validate_template.py")
+    assert invalid.returncode == 1 and "RESULT: FAIL" in invalid.stdout
+    assert "unresolved [TODO]" in invalid.stdout and "L2=SKIP" in invalid.stdout
+    rejected = run_script("register_template.py")
+    assert rejected.returncode == 1 and "Replace the remaining [TODO]" in rejected.stdout
+    assert not (package.parent.parent / "marketplace.json").exists()
 
 
 def test_marketplace_scan_uses_configured_display_language(monkeypatch, tmp_path, preferred_language):

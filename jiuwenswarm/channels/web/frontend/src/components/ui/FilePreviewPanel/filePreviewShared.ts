@@ -2,6 +2,7 @@
  * 文件预览共享纯工具（SkillPanel 与 AgentManagementPanel 共用）
  */
 import { executeDesktopSave, type DesktopSaveApiResult } from '../../../utils/desktopSave';
+import { formatJsonPreview } from '../../../utils/jsonPreview';
 
 export type FilePreviewStatus = 'idle' | 'loading' | 'success' | 'error';
 
@@ -63,11 +64,7 @@ export function splitMarkdownFrontMatter(content: string): { frontMatter: string
 
 /** JSON 美化（非法 JSON 时原样返回） */
 export function formatJsonContent(content: string): string {
-  try {
-    return JSON.stringify(JSON.parse(content), null, 2);
-  } catch {
-    return content;
-  }
+  return formatJsonPreview(content, 'json') ?? content;
 }
 
 /**

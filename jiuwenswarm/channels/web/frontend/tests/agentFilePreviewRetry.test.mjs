@@ -126,6 +126,83 @@ afterEach(async () => {
   delete globalThis.__webRequestImpl;
 });
 
+async function searchCatalog(value) {
+  const input = q('agent-management-search-input');
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+  await act(async () => {
+    setter.call(input, value);
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+  // Let the panel's debounced search issue its RPC.
+  if (value.trim()) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)); });
+  }
+  await flush();
+}
+
+test('专家广场搜索只显示服务端命中项，安装后保留搜索，清空后恢复完整目录', async () => {
+  const finance = { ...ITEM, id: 'finance', runtimePackageName: 'finance', displayName: '财务专家', installed: true };
+  const hit = { ...ITEM, displayName: '行程助手', tags: ['旅行'], installed: false };
+  const queries = [];
+  globalThis.__webRequestImpl = async (method, params = {}) => {
+    if (method === 'agent_templates.install') {
+      hit.installed = true;
+      return { success: true };
+    }
+    if (method !== 'agent_templates.list') return { skills: [] };
+    if (params.filter === 'mine') return { templates: [finance, ...(hit.installed ? [hit] : [])] };
+    queries.push(params.query);
+    return { templates: !params.query ? [finance, hit] : params.query === '旅行' ? [hit] : [] };
+  };
+  const cards = () => Array.from(document.querySelectorAll('[data-testid="agent-card"]'));
+  await act(async () => { rootEl.render(React.createElement(AgentManagementPanel)); });
+  await flush();
+  assert.equal(cards().length, 2);
+  await searchCatalog(' 旅行 ');
+  assert.equal(cards().length, 1);
+  assert.match(cards()[0].textContent, /行程助手/);
+  const install = Array.from(cards()[0].querySelectorAll('button')).find((button) => button.textContent === '安装');
+  assert.ok(install);
+  await act(async () => { install.click(); });
+  await flush();
+  assert.equal(hit.installed, true);
+  assert.deepEqual(queries.slice(-2), ['旅行', '旅行']);
+  assert.equal(cards().length, 1);
+  assert.match(cards()[0].textContent, /使用/);
+  await searchCatalog('无结果');
+  assert.equal(cards().length, 0);
+  assert.equal(q('agent-management-catalog-loading'), null);
+  await searchCatalog('');
+  assert.equal(cards().length, 2);
+});
+
+test('搜索命中其他分类时清除失效分类，切到我的专家仍保留全部已安装项', async () => {
+  const finance = {
+    ...ITEM, id: 'finance', runtimePackageName: 'finance', displayName: '财务专家', category: '财务', installed: true,
+  };
+  const travel = { ...ITEM, displayName: '旅行专家', category: '旅行', installed: true };
+  const mineQueries = [];
+  globalThis.__webRequestImpl = async (method, params = {}) => {
+    if (method !== 'agent_templates.list') return { skills: [] };
+    if (params.filter === 'mine') mineQueries.push(params.query);
+    return { templates: params.query ? [travel] : [finance, travel] };
+  };
+  await act(async () => { rootEl.render(React.createElement(AgentManagementPanel)); });
+  await flush();
+  const category = Array.from(q('categoryTabs').querySelectorAll('button')).find((el) => el.textContent === '财务');
+  assert.ok(category);
+  await act(async () => { category.click(); });
+  assert.match(q('agent-card').textContent, /财务专家/);
+  await searchCatalog('旅行');
+  assert.deepEqual(mineQueries, [undefined, undefined]);
+  assert.equal(document.querySelectorAll('[data-testid="agent-card"]').length, 1);
+  assert.match(q('agent-card').textContent, /旅行专家/);
+  const mine = document.querySelector('[data-testid="agent-management-primary-tab"][data-variant="mine"]');
+  await act(async () => { mine.click(); });
+  await flush();
+  assert.equal(document.querySelectorAll('[data-testid="agent-card"]').length, 2);
+});
+
 // 专家广场专家走 Hub 预览（source=hub, installed=false）。此前详情页「重试」以
 // local/installed 为前置条件，广场专家点了没有任何请求，红色错误一直挂着。
 test('专家广场专家：文件列表首次加载失败后点重试会重新拉取并恢复', async () => {
