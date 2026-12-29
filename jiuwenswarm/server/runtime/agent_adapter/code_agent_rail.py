@@ -22,6 +22,9 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.harness.workspace.workspace import Workspace
 
+from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import (
+    SubagentToolActivityRail,
+)
 from jiuwenswarm.server.runtime.debug_trace import invoke_subagent_with_trace
 
 if TYPE_CHECKING:
@@ -32,8 +35,10 @@ _SUB_AGENTS_DIR = "sub_agents"
 
 # ── Tool names that must never be delegated to a sub-agent ──────────────
 DISALLOWED_FOR_SUBAGENTS: set[str] = {
-    "Agent", "task", "enter_plan_mode", "exit_plan_mode",
-    "ask_user_question", "task_stop", "switch_mode",
+    "Agent", "task", "task_tool", "task_stop", "sessions_spawn",
+    "subagent_spawn", "subagent_wait", "subagent_list", "subagent_send_input",
+    "subagent_close", "subagent_resume",
+    "enter_plan_mode", "exit_plan_mode", "ask_user_question", "switch_mode",
 }
 
 # ── User-facing tool groups for agent-definition UI ────────────────────
@@ -210,13 +215,12 @@ class AgentTool(Tool):
                 if isinstance(ability, ToolCard) and ability.name not in DISALLOWED_FOR_SUBAGENTS:
                     all_tool_cards.append(ability)
 
-        # 根据 agent 定义的 tools 字段进一步过滤
-        # 注意：_agent_def_to_subagent_config() 已将 disallowed_tools 合并进 spec.tools，
-        # 所以这里的 disallowed_tools 传 None。
+        # 根据 agent 定义的 tools 字段进一步过滤；通配符场景下 disallowed_tools
+        # 不会在 _agent_def_to_subagent_config() 中展开，需要在这里统一排除。
         parent_tool_cards = _filter_tool_cards(
             all_tool_cards,
-            allowed_tools=list(spec.tools) if spec.tools else ["*"],
-            disallowed_tools=None,
+            allowed_tools=list(spec.tools or []),
+            disallowed_tools=list(agent_def.disallowed_tools or []) or None,
         )
 
         # 构建 workspace（对齐 DeepAgent.create_subagent 的逻辑）
@@ -237,6 +241,7 @@ class AgentTool(Tool):
             "system_prompt": spec.system_prompt,
             "tools": parent_tool_cards,
             "mcps": spec.mcps,
+            "rails": [SubagentToolActivityRail()],
             "enable_task_loop": spec.enable_task_loop,
             "max_iterations": spec.max_iterations if spec.max_iterations is not None else parent_config.max_iterations,
             "workspace": workspace,
