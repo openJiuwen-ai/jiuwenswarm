@@ -27,6 +27,7 @@ from jiuwenswarm.runtime.session_provisioner import (
     SessionSwitchInput,
 )
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
+from jiuwenswarm.server.control.responses import parse_session_list_page
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from jiuwenswarm.server.runtime.session.session_history import (
@@ -529,26 +530,7 @@ async def handle_session_list(ctx: RequestContext) -> None:
     request = ctx.request
     # 解析 limit/offset(与 Web fallback 一致的宽松解析)
     params = request.params if isinstance(request.params, dict) else {}
-    limit = 20
-    offset = 0
-    raw_limit = params.get("limit")
-    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool):
-        limit = raw_limit
-    elif isinstance(raw_limit, float) and raw_limit.is_integer():
-        limit = int(raw_limit)
-    elif isinstance(raw_limit, str) and raw_limit.strip().isdigit():
-        limit = int(raw_limit.strip())
-
-    raw_offset = params.get("offset")
-    if isinstance(raw_offset, int) and not isinstance(raw_offset, bool):
-        offset = raw_offset
-    elif isinstance(raw_offset, float) and raw_offset.is_integer():
-        offset = int(raw_offset)
-    elif isinstance(raw_offset, str) and raw_offset.strip().isdigit():
-        offset = int(raw_offset.strip())
-
-    limit = max(1, min(limit, 200))
-    offset = max(0, offset)
+    limit, offset = parse_session_list_page(params)
 
     from jiuwenswarm.server.control.repositories.session_repository import (
         parse_session_list_channel,

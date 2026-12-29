@@ -15,11 +15,11 @@ def parse_int_param(
     default: int,
     *,
     minimum: int,
-    maximum: int,
+    maximum: int | None,
 ) -> int:
     """宽松解析整型参数（与 Web fallback 一致：int/整型 float/数字字符串）。
 
-    非法值回落到 ``default``，随后夹取到 ``[minimum, maximum]``。
+    非法值回落到 ``default``，随后夹取到 ``[minimum, maximum]``。maximum 为 None 时不限制上界。
     """
     value = default
     raw = (params or {}).get(key)
@@ -33,8 +33,14 @@ def parse_int_param(
         except ValueError:
             # Non-decimal Unicode digits (e.g. "²") or overlong digit strings.
             value = default
-    value = max(minimum, min(value, maximum))
-    return value
+    return max(minimum, min(value, maximum) if maximum is not None else value)
+
+
+def parse_session_list_page(params: dict[str, Any]) -> tuple[int, int]:
+    """Parse the handler and management session.list window without capping the offset."""
+    limit = parse_int_param(params, "limit", 20, minimum=1, maximum=200)
+    offset = parse_int_param(params, "offset", 0, minimum=0, maximum=None)
+    return limit, offset
 
 
 def build_error_response(
