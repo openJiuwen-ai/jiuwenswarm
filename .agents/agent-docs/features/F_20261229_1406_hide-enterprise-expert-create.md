@@ -38,13 +38,13 @@ design_note: 发布分支上隐藏前端入口的局部改动，无独立设计�
 
 ## 验证
 
-环境为 Windows、Node 18.20.8。先执行 `npm run test:agent-management` 和 `npm run test:agent-group-management` 生成构建产物，再临时把产物目录标为 ES 模块并预加载 `navigator`、`crypto` 后运行。
+前端用例对应 `npm run test:agent-management` 和 `npm run test:agent-group-management`。
 
 - `tests/agentManagement.test.mjs`、`tests/agentManagementLayout.test.mjs`：122 条，121 通过。
 - `tests/agentGroupManagement.test.mjs`：14 条，13 通过。
 - 新增用例通过：在 JSDOM 中挂载 `AgentManagementPanel`，个人版显示三处入口，企业版全部隐藏。
 - 两条失败用例在本次改动前已存在，分别检查 `InputArea.tsx` 的选择禁用条件和卸载确认框。
-- `.venv/Scripts/python.exe -m pytest tests/unit_tests/channels/web/test_web_server_catalog.py -q --no-cov`：31 条通过，覆盖 `upload_local_expert` 列为真时上下文字段仍为 `false`。
+- `pytest tests/unit_tests/channels/web/test_web_server_catalog.py -q --no-cov`：31 条通过，覆盖 `upload_local_expert` 列为真时上下文字段仍为 `false`。
 
 ## 遗留
 
