@@ -269,6 +269,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin-system-plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
+| [F_20261229_1023_jiuwendive](F_20261229_1023_jiuwendive.md) | F | jiuwendive 桌面语音控制 | chuangw494-boop | [D-20261229-0812-jiuwendive](../designs/proposals/D-20261229-0812-jiuwendive/design.md) |
 
 <a id="module-docker-jiuwenswarm-ee"></a>
 
@@ -1291,6 +1292,7 @@ generated: true
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
 | [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 | [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+| [F_20261229_1023_jiuwendive](F_20261229_1023_jiuwendive.md) | F | jiuwendive 桌面语音控制 | chuangw494-boop | [D-20261229-0812-jiuwendive](../designs/proposals/D-20261229-0812-jiuwendive/design.md) |
 
 <a id="module-work-agent"></a>
 

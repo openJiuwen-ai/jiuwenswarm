@@ -1,4 +1,4 @@
-const { app, systemPreferences, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, screen, session, shell, Tray, WebContentsView } = require('electron');
+const { app, systemPreferences, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, screen, session, shell, Tray, WebContentsView } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { inspect } = require('node:util');
@@ -16,6 +16,7 @@ const { desktopLogsDir: desktopLogsDirFromConfig } = require('./logging_dir.cjs'
 const { createShareImageExporter } = require('./share_image_export.cjs');
 const { registerDisplayMediaHandler } = require('./display_media_picker.cjs');
 const { registerMediaDevicePermissions } = require('./media_device_permissions.cjs');
+const { registerJiuwenDive, hasLocalSpeech } = require('./jiuwendive.cjs');
 const { createStartupStore } = require('./startup_store.cjs');
 const { startSurface, startupErrorDetails } = require('./startup_surface.cjs');
 let startupSurface;
@@ -181,6 +182,7 @@ if (cdpPort > 0) {
 }
 
 let mainWindow = null;
+let stopJiuwenDive;
 let applicationPresentation = null;
 let tray = null;
 let closePromptPromise = null;
@@ -3483,6 +3485,7 @@ async function createMainWindow() {
     icon: resolveIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: hasLocalSpeech ? ['--jiuwendive-local-speech'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -3501,6 +3504,11 @@ async function createMainWindow() {
   });
   mainWindow.webContents.on('render-process-gone', () => applicationPresentation?.close('workspace_renderer_gone'));
   registerMediaDevicePermissions({ window: mainWindow, app, dialog, getFrontendUrl: () => currentFrontendUrl });
+  if (!isFrontendOnly) {
+    stopJiuwenDive = registerJiuwenDive({
+      window: mainWindow, app, ipcMain, dialog, BrowserWindow, screen, powerMonitor, getFrontendUrl: () => currentFrontendUrl,
+    });
+  }
   registerDisplayMediaHandler({
     session: mainWindow.webContents.session,
     desktopCapturer,
@@ -3697,7 +3705,8 @@ app.on('before-quit', event => {
   saveSessionLastUrls();
   // 冲刷下载历史，保证重启后下载记录完整。
   saveStoredDownloads();
-  finalShutdownPromise = recordShutdownOutcome(updateShutdownReceipt, () => Promise.all([abortAllBlobSaves(), stopServices()]))
+  finalShutdownPromise = recordShutdownOutcome(updateShutdownReceipt, () =>
+    Promise.all([abortAllBlobSaves(), stopJiuwenDive?.(), stopServices()]))
     .catch(error => {
       requestedExitCode = Math.max(1, requestedExitCode);
       console.error('[electron] final shutdown incomplete; update is blocked', error);

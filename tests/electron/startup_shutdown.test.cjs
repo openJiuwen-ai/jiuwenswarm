@@ -53,7 +53,7 @@ function fixture(platform, frontendOnly = false) {
     STARTUP_TIMEOUT_MS: 300000,
     backendExecutable: () => 'backend', serviceWorkingDirectory: () => '.', logStreamFor: () => 'ignore',
     updateShutdownReceipt: null, recordShutdownOutcome, saveSessionLastUrls() {}, saveStoredDownloads() {},
-    abortAllBlobSaves: async () => {}, destroyTray() {}, setTimeout, clearTimeout,
+    abortAllBlobSaves: async () => {}, stopJiuwenDive: undefined, destroyTray() {}, setTimeout, clearTimeout,
     console: { log() {}, warn() {}, error: (...args) => errors.push(args) },
     waitForTcp: async () => {}, waitForAgentReady: async () => {}, applyPackagedPtcEnvironment: env => env, watchBackendPair: () => { watched += 1; },
     spawn(command, args, options) {

@@ -701,6 +701,25 @@ test('screen selection does not report idle before voice starts', () => {
 });
 
 
+test('the composer reserves voice control across conversations until duplex releases the microphone', async () => {
+  const states = [];
+  const onVoiceActivityChange = active => states.push(active);
+  await act(async () => root.render(null));
+  await act(async () => root.render(createElement('div', null,
+    createElement(TaskFullDuplexRuntime, props),
+    createElement(TaskFullDuplexAction, {
+      eligible: false, sessionId: 'other', onVoiceActivityChange,
+      ensureSession: async () => 'other', fallback: null,
+      labels: { start: 'start', stop: 'stop', starting: 'starting' },
+    }),
+  )));
+  assert.equal(states.at(-1), false);
+  await start();
+  assert.equal(states.at(-1), true);
+  await act(async () => stopTaskFullDuplex());
+  assert.equal(states.at(-1), false);
+});
+
 test('typing keeps the native send button alongside the active orb and accessible exit controls', async () => {
   await act(async () => root.render(null));
   await act(async () => root.render(createElement('div', { className: 'chat-input-frame' },
