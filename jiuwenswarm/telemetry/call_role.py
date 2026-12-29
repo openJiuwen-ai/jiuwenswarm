@@ -27,6 +27,7 @@ team_member / team_reviewer）、compact 等用户触发命令、cron 定时任�
 
 from collections.abc import Mapping
 from contextvars import ContextVar
+import logging
 from typing import Optional
 from weakref import WeakSet
 
@@ -57,6 +58,8 @@ except Exception:  # pragma: no cover - agent-core 缺失时仅禁用判定，�
 
 CALL_ROLE_PRIMARY = "primary"
 CALL_ROLE_AUXILIARY = "auxiliary"
+
+logger = logging.getLogger(__name__)
 
 # 内置支撑子代理名（AgentCard.name；含 span 名 agent.<name>.invoke / .task_iteration.N）。
 AUXILIARY_AGENT_NAMES = frozenset(
@@ -91,14 +94,23 @@ def is_auxiliary_run(session_id: Optional[str], params) -> bool:
 
 
 def stamp_agent_run_call_role(run_span, *, session_id: Optional[str] = None, params=None) -> bool:
-    """在 run root 打开点打调用角色；返回是否写入成功。"""
+    """在 run root 打开点打调用角色；返回是否写入成功。
+
+    引擎 ``open_agent_run_span`` 返回原始 OTel span（句柄经
+    set_root_span / register_run_root_span 注册，本身不带 ``root_span``
+    属性），因此句柄即 root，直接写句柄；仅当上游传入带 ``root_span``
+    属性的 wrapper 句柄时才解包。
+    """
+    if run_span is None:
+        return False
     root = getattr(run_span, "root_span", None)
     if root is None:
-        return False
+        root = run_span
     role = CALL_ROLE_AUXILIARY if is_auxiliary_run(session_id, params) else CALL_ROLE_PRIMARY
     try:
         root.set_attribute(JIUWENCLAW_CALL_ROLE, role)
-    except Exception:
+    except Exception as exc:
+        logger.warning("[CallRole] stamp jiuwenclaw.call.role failed: %s", exc)
         return False
     return True
 

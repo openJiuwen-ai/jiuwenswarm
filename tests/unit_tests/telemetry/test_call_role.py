@@ -210,11 +210,21 @@ def test_rail_tolerates_missing_extra():
 
 
 def test_stamp_agent_run_call_role_matrix():
-    # run_span 为 None / root_span 缺失 → False。
+    # run_span 为 None（观测未启用等）→ False。
     assert cr.stamp_agent_run_call_role(None, session_id="s1") is False
-    assert cr.stamp_agent_run_call_role(SimpleNamespace(root_span=None), session_id="s1") is False
 
-    # 普通会话 → primary。
+    # 引擎真实形态：open_agent_run_span 返回原始 OTel span，句柄本身不带
+    # root_span 属性——stamp 必须直接写句柄，而不是静默 no-op（回归：
+    # 旧实现 getattr(run_span, "root_span") 恒为 None，根 span 永不写入）。
+    bare = _FakeSpan("agent.agent.s1")
+    assert cr.stamp_agent_run_call_role(bare, session_id="s1") is True
+    assert bare.attributes[JIUWENCLAW_CALL_ROLE] == cr.CALL_ROLE_PRIMARY
+
+    bare = _FakeSpan("agent.agent.hb")
+    assert cr.stamp_agent_run_call_role(bare, session_id="heartbeat:r9") is True
+    assert bare.attributes[JIUWENCLAW_CALL_ROLE] == cr.CALL_ROLE_AUXILIARY
+
+    # wrapper 句柄形态（root_span 属性）：解包后写 root。
     run_span = SimpleNamespace(root_span=_FakeSpan("agent.agent.s1"))
     assert cr.stamp_agent_run_call_role(run_span, session_id="s1") is True
     assert run_span.root_span.attributes[JIUWENCLAW_CALL_ROLE] == cr.CALL_ROLE_PRIMARY
@@ -234,7 +244,17 @@ def test_stamp_agent_run_call_role_matrix():
     )
     assert run_span.root_span.attributes[JIUWENCLAW_CALL_ROLE] == cr.CALL_ROLE_AUXILIARY
 
-    # set_attribute 抛异常 → False 且不外抛。
+    # wrapper 声明 root_span=None：回退写句柄自身；句柄不可写 → False 且不外抛。
+    unwritable = SimpleNamespace(root_span=None)
+    assert cr.stamp_agent_run_call_role(unwritable, session_id="s1") is False
+
+    # set_attribute 抛异常 → False 且不外抛（裸句柄与 wrapper 均覆盖）。
+    class _BoomSpan(_FakeSpan):
+        def set_attribute(self, key, value):
+            raise RuntimeError("boom")
+
+    assert cr.stamp_agent_run_call_role(_BoomSpan("agent.agent.s1"), session_id="s1") is False
+
     class _Boom:
         root_span = SimpleNamespace(set_attribute=lambda *a, **k: (_ for _ in ()).throw(RuntimeError))
 
