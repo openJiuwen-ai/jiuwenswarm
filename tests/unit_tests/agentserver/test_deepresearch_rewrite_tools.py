@@ -13,6 +13,7 @@ from openjiuwen.core.runner.callback.events import ToolCallEvents
 from jiuwenswarm.agents.harness.common.tools.deepresearch import rewrite_tools as rt
 from jiuwenswarm.agents.harness.common.tools.deepresearch import get_deepresearch_tools
 from jiuwenswarm.agents.harness.common.tools.deepresearch.tools import (
+    _write_report_markdown_once,
     push_deepresearch_route,
     reset_deepresearch_route,
 )
@@ -83,6 +84,81 @@ def _structured_result(prepared: dict, text: str = "新句。") -> dict:
         ],
         "facts_added": False,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "citation_fields",
+    [
+        pytest.param({}, id="missing-field"),
+        pytest.param({"citation_messages": None}, id="null-field"),
+        pytest.param({"citation_messages": {}}, id="empty-object"),
+        pytest.param({"citation_messages": {"data": None}}, id="null-data"),
+        pytest.param({"citation_messages": {"data": []}}, id="empty-list"),
+    ],
+)
+async def test_published_report_with_empty_citations_can_be_polished(
+    tmp_path, monkeypatch, citation_fields
+):
+    body = "原句。\n\n保留原段。\n"
+    deliver = AsyncMock(return_value=True)
+    monkeypatch.setattr(rt, "_deliver_report", deliver)
+    token = push_deepresearch_route("R1", "officeclaw", "S1", output_dir=str(tmp_path))
+    try:
+        report = Path(_write_report_markdown_once(
+            {
+                "response_content": body,
+                "infer_messages": [],
+                "chart_messages": [],
+                **citation_fields,
+            },
+            "研究报告",
+            "C1",
+            None,
+            [],
+        ))
+        provenance_path = report.with_suffix(".provenance.json")
+        snapshot_path = report.with_suffix(".final-result.json")
+        original_files = {
+            path: path.read_bytes()
+            for path in (report, provenance_path, snapshot_path)
+        }
+        parent = json.loads(original_files[provenance_path])
+        assert original_files[report] == body.encode("utf-8")
+        assert parent["citations"] == []
+        assert hashlib.sha256(original_files[snapshot_path]).hexdigest() == parent["final_result_sha256"]
+
+        prepared = json.loads(await rt.deepresearch_prepare_rewrite.invoke({
+            "report_path": str(report), "action": "polish", "selection": _selection(),
+        }))
+        assert prepared["status"] == "prepared", prepared
+        assert prepared["allowed_source_ids"] == []
+        assert prepared["citation_evidence"] == []
+
+        rewritten = json.loads(await rt.deepresearch_commit_rewrite.invoke({
+            "context_token": prepared["context_token"],
+            "structured_result": _structured_result(prepared),
+        }))
+        assert rewritten["status"] == "completed"
+        assert rewritten["report_delivered"] is True
+        child_path = Path(rewritten["report_path"])
+        assert child_path != report
+        expected = body.replace("原句。", "新句。", 1).encode("utf-8")
+        assert child_path.read_bytes() == expected
+        child = json.loads(Path(rewritten["provenance_path"]).read_bytes())
+        assert child["document_id"] == parent["document_id"]
+        assert child["parent_revision_id"] == parent["revision_id"]
+        assert child["revision_id"] != parent["revision_id"]
+        assert child["content_sha256"] == hashlib.sha256(expected).hexdigest()
+        assert child["final_result_sha256"] == parent["final_result_sha256"]
+        assert {path: path.read_bytes() for path in original_files} == original_files
+        assert set(tmp_path.glob("*.md")) == {report, child_path}
+        deliver.assert_awaited_once()
+        assert deliver.await_args.args[:2] == (
+            rewritten["report_path"], rewritten["provenance_path"],
+        )
+    finally:
+        reset_deepresearch_route(token)
 
 
 @pytest.mark.asyncio

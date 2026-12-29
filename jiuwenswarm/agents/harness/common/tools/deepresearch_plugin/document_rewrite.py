@@ -515,8 +515,18 @@ def _load_final_result_snapshot(
 
 def _load_final_result_citations(report_path: Path, provenance: dict, root: Path) -> list[dict]:
     snapshot = _load_final_result_snapshot(report_path, provenance, root)
-    citation_messages = snapshot.get("citation_messages") if isinstance(snapshot, dict) else None
-    citations = citation_messages.get("data") if isinstance(citation_messages, dict) else None
+    if not isinstance(snapshot, dict):
+        raise RewriteError("DOCUMENT_NOT_FOUND", "report citation data is invalid")
+    citation_messages = snapshot.get("citation_messages")
+    # SDK 无引用结果可能省略 data；只兼容缺失或 None，不吞掉其他错误类型。
+    if citation_messages is None:
+        citations = []
+    elif isinstance(citation_messages, dict):
+        citations = citation_messages.get("data")
+        if citations is None:
+            citations = []
+    else:
+        citations = None
     if (
         not isinstance(citations, list)
         or len(citations) > CITATION_COUNT_MAX

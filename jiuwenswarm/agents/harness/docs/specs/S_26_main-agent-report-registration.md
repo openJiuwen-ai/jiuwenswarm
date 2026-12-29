@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_26 / main-agent-report-registration |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/deepresearch`、`jiuwenswarm/agents/harness/common/tools/deepresearch_plugin`、`jiuwenswarm/agents/harness/common/rails` |
-| 最近一次修订日期 | 2026-12-15 |
+| 最近一次修订日期 | 2026-12-28 |
 | 关联 feature | [F_01_main-agent-report-rewrite.md](../features/F_01_main-agent-report-rewrite.md) |
 
 ## 范围 / 边界
@@ -22,6 +22,7 @@
 - **N4** 首次登记先发布快照，再发布版本记录。若发布阶段出现可捕获的失败，按逆序清理本次创建的文件。登记完成前复读正文并比对字节。
 - **N5** 若中断后只剩同名快照，重试以快照的精确字节比较决定是否续做。同一份正文生成的登记快照须保持确定性。字节一致时复用快照补齐版本记录，字节不同时保留它并报告冲突。
 - **N6** 初始登记沿用现有 provenance schema v2，`parent_revision_id` 为空。选区改写通过现有准备和提交入口生成独立版本，并保留文档 ID 和父版本关系。
+- **N7** 共用引用读取入口兼容 SDK 和历史报告的空引用表示：快照主体须为对象，`citation_messages` 缺失或为 `null`、对象中的 `data` 缺失或为 `null` 时按空列表读取，不重写快照或版本记录。其他非对象引用字段、非列表 `data`、损坏或超量引用仍拒绝；路径、哈希和引用白名单校验继续执行。
 
 ## 接口契约
 
@@ -75,11 +76,14 @@
 | 技能激活前后调用登记工具 | 仅激活后可调用，按请求绑定并释放工作区上下文。 | 工具泄露到其他场景或沿用前一个请求的工作区。 | `test_skill_required_tool_visibility.py::test_report_registration_tool_requires_skill_and_binds_request_workspace` |
 | 报告正文含原生 HTML 图注（引擎路径） | 发布链 `build_report_bundle` 归一化为纯 Markdown 图注段落，图注可正常选区改写；HTML 转换产物经互逆还原保留图注样式。 | 归一化破坏正文结构或快照哈希失配。 | `test_deepresearch_caption_normalization.py` |
 | 主 Agent 自写报告偶发含 HTML 图注 | 登记保留原字节，该图注整块不可改写（预期降级）；Skill 指示要求纯 Markdown 图注。 | 误把降级当登记失败阻断交付。 | RelayClaw `office-claw-skills/deepresearch/tests/test_skill_contract.py` 图注格式断言 |
+| SDK/历史快照为合法空引用表示 | prepare/commit 可改写无引用正文，保留原稿和快照，发布独立子版本。 | 发布端接受但改写端拒绝，或通过改写旧快照破坏哈希。 | `test_published_report_with_empty_citations_can_be_polished` |
+| 空引用兼容输入混入损坏类型，或正文引用不在权威白名单中 | 损坏类型返回 `DOCUMENT_NOT_FOUND`；不在白名单的引用仍在 commit 返回 `FORMAT_CONFLICT`。 | 将任意假值当空列表，或绕过引用来源校验。 | `test_prepare_rejects_malformed_empty_citation_snapshot`、`test_commit_rejects_unlisted_citation_with_empty_snapshot` |
 
 ## 修改检查单
 
 - 改 `serialize_final_result_snapshot` 或快照字段 → 检查序列化字节确定性，复跑遗留快照一致和冲突两条用例。
 - 改 provenance schema、同名路径或哈希字段 → 连带检查登记、改写准备、改写提交及 OfficeAce 预览解析。
+- 改 `_load_final_result_citations` 的兼容口径 → 同时检查 prepare、commit 引用校验与已有报告登记三个调用点；覆盖合法空引用、损坏类型、快照哈希冲突和空白名单引用拒绝。参见 [B_40](../bugfix/B_40_empty-citation-rewrite.md)。
 - 改请求工作区、技能门控或工具注册 → 连带检查 `before_tool_call` / `after_tool_call` 对称性，复跑工具可见性、注册清单和工作区边界用例。
 - 改发布顺序、文件锁或失败清理 → 检查失败回滚的文件归属、遗留快照重试、重复登记和正文复读校验。
 - 改 RelayClaw Skill 的调用时机或降级规则 → 验证登记成功后的原文件交付，以及旧引擎、登记失败时的文档交付。
