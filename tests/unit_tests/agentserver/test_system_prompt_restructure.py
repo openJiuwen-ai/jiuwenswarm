@@ -1441,6 +1441,15 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 'complete exact commands',
                 'must not absorb whitespace, Shell operators, redirections, or extra arguments',
                 'a filename glob under a fixed directory',
+                'The current directory is `runtime.paths.cwd`',
+                'submit list_files and read_file together',
+                'without expanding to parents or siblings',
+                '`/dir/*`, one level',
+                'Only if the user requests subdirectories, use `/dir/**` for list_files',
+                'read_file/write_file/edit_file (files at every level',
+                '`/dir/**/*.md`',
+                'a fixed absolute base below the filesystem root',
+                'Reuse approved scopes directly with concrete values',
                 'never a bare *',
                 'Use dedicated file tools for writes',
                 'Choose a feasible plan once and proceed',
@@ -1494,6 +1503,16 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 '默认授权完整精确命令',
                 '不得覆盖空白、Shell 运算符、重定向或额外参数',
                 '固定目录下的文件名 glob',
+                '当前目录以 `runtime.paths.cwd` 为准',
+                '合并申请 list_files 和 read_file',
+                '不自行扩大到父目录或兄弟目录',
+                '`/dir/*` 仅限同层',
+                '仅当用户要求包含子目录时申请 `/dir/**`',
+                'list_files 覆盖该目录及所有子目录',
+                'read_file/write_file/edit_file 覆盖各层文件',
+                '`/dir/**/*.md`',
+                '文件系统根目录之下的固定绝对路径',
+                '复用已批准范围，直接用具体参数执行',
                 '不得使用裸 *',
                 '使用专用文件工具写入',
                 '选定可行计划后执行',
@@ -1737,7 +1756,16 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", ["__cron__", "web"])
-async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, channel):
+@pytest.mark.parametrize(
+    ("language", "heading", "path_guidance"),
+    [
+        ("en", "A4P Cron Authorization Scope", "Use concrete paths"),
+        ("cn", "A4P 定时任务授权范围", "使用已批准模式内的具体路径"),
+    ],
+)
+async def test_cron_a4p_scope_is_injected_as_runtime_attachment(
+    monkeypatch, channel, language, heading, path_guidance,
+):
     class _Runtime:
         @staticmethod
         async def cron_intent_authorization_summary(job_id):
@@ -1748,7 +1776,11 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
                     {
                         "name": "write_file",
                         "params": {"file_path": "/workspace/reports/*.md"},
-                    }
+                    },
+                    {
+                        "name": "edit_file",
+                        "params": {"file_path": "/workspace/reports/**/*.md"},
+                    },
                 ],
                 "expireAt": "2099-01-01T00:00:00Z",
             }
@@ -1761,22 +1793,25 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
         "jiuwenswarm.agents.harness.common.a4p.runtime.get_a4p_runtime",
         lambda: _Runtime(),
     )
-    builder = SystemPromptBuilder(language="en")
+    builder = SystemPromptBuilder(language=language)
     agent = _FakeAgent(builder)
-    rail = RuntimePromptRail(language="en", channel=channel)
+    rail = RuntimePromptRail(language=language, channel=channel)
     rail.init(agent)
     rail.set_request_metadata({"cron": {"job_id": "job-1"}})
     ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
 
     await rail._sync_a4p_cron_authorization_scope_attachment(ctx)
 
-    assert "A4P Cron Authorization Scope" not in builder.build()
+    assert heading not in builder.build()
     rendered = agent.prompt_attachment_manager.render(
         await agent.prompt_attachment_manager.collect_for_session("sess1")
     )
-    assert "# A4P Cron Authorization Scope" in rendered
+    assert f"# {heading}" in rendered
     assert '"name": "write_file"' in rendered
     assert "/workspace/reports/*.md" in rendered
+    assert '"name": "edit_file"' in rendered
+    assert "/workspace/reports/**/*.md" in rendered
+    assert path_guidance in rendered
 
 
 @pytest.mark.asyncio
