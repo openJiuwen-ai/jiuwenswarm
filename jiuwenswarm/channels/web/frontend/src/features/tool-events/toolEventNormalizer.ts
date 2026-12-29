@@ -393,8 +393,8 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
         : typeof rawOutputData?.status === 'string'
           ? rawOutputData.status.trim().toLowerCase()
           : '';
-  // Video results describe the ingest job; a pending job does not keep the
-  // submit/status call running. An explicit execution status still takes priority.
+  // Historical video results may describe an ingest job. Keep those completed
+  // calls replayable; current submissions wait for the native add result.
   const videoMemoryTool = toolName === 'agent_memory_video_submit' || toolName === 'agent_memory_video_status';
   const pending = status === 'pending' &&
     (!videoMemoryTool || typeof toolResultPayload.status === 'string');
@@ -415,12 +415,14 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     isPermissionFailureResult(result);
   const permissionFailure = reviewerIndicatesFailure(reviewer);
   const effectivePending = pending && !permissionFailure;
+  const videoResultFailed = videoMemoryTool &&
+    (rawOutputRecord?.success === false || rawOutputData?.success === false);
   const baseSuccess = pending
     ? true
     : hasExplicitSuccess
       ? toolResultPayload.success === true && !timedOut
       : status ? !statusFailed : true;
-  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure && !legacyErrorFailure &&
+  const success = baseSuccess && !videoResultFailed && !permissionFailure && !legacyMarkerFailure && !legacyErrorFailure &&
     !(reviewerStatus && !pending && isFailureStatus(status));
   const toolCallId = resolveToolCallId(toolResultPayload, payload);
   const summary =

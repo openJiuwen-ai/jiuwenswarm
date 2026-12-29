@@ -60,9 +60,9 @@ SDK 模式会在进程内自动装配记忆内核。三个后端是记忆引擎�
 
 ### 1.4 在 Web 会话中导入视频记忆
 
-**个人版内置 HTTP**。使用提供 `configure_video_models` 的 JiuwenMemory 时，打开「设置 → 记忆 → 记忆管理」，在侧栏「记忆 → 配置」分别设置视频理解、音频处理和 Embedding。首次配齐视频和音频后重启服务，开关可用时可直接启停。未设置 Embedding 时沿用原来的向量配置（模板为 64 维 hashing）。更换 Embedding 需重启，维度必须与现有索引一致。即使维度相同，更换模型也可能需要重建索引，Portal 不自动迁移已有向量。
+**个人版内置 HTTP**。使用提供 `configure_video_models` 的 JiuwenMemory 时，打开「设置 → 记忆 → 记忆管理」，在侧栏「记忆 → 配置」分别设置视频理解、音频处理和 Embedding。支持图片记忆的版本还提供独立的图片理解配置。首次配齐视频和音频后重启服务，开关可用时可直接启停。未设置 Embedding 时沿用原来的向量配置（模板为 64 维 hashing）。更换 Embedding 需重启，维度必须与现有索引一致。即使维度相同，更换模型也可能需要重建索引，Portal 不自动迁移已有向量。
 
-**HTTP 和 Local 服务**。Work 需要配套的 JiuwenMemory 客户端和服务端，当前锁定的 0.2.2 仅支持 SDK 视频工具。服务启动前请配齐视频理解、ASR、Embedding、FFmpeg/FFprobe 和授权导入目录。内置 HTTP 可复用下方的模型设置和完全访问模式下的会话上传目录。重启服务，确认 `GET /healthz` 返回 `video_ingest: true`，再打开新会话。外置 HTTP 的 `file:///` 指向服务端文件，不会自动上传客户端文件。当前个人版默认使用内置 HTTP，Local 适配器仅供已接入本机服务的宿主使用。
+**HTTP 和 Local 服务**。Work 需要配套的 JiuwenMemory 客户端和服务端，当前锁定的 0.2.2 仅支持 SDK 视频工具。服务启动前请配齐视频理解、ASR、Embedding、FFmpeg/FFprobe 和授权导入目录。内置 HTTP 可复用下方的模型设置和完全访问模式下的会话上传目录。重启服务，确认 `GET /healthz` 返回 `video_ingest: true`，再打开新会话。使用三模态版本时，以已认证的 `/v1/media/capabilities` 为准。托管 HTTP 直接提交授权 URI，外置 HTTP 和 Local 仅从宿主授权目录上传文件。当前个人版默认使用内置 HTTP，Local 适配器仅供已接入本机服务的宿主使用。
 
 **进程内 SDK**。以下步骤适用于 SDK 连接。
 
@@ -71,7 +71,7 @@ SDK 模式会在进程内自动装配记忆内核。三个后端是记忆引擎�
 Swarm 默认将 64 维本地 hashing embedder 传给内置 JiuwenMemory SDK，用于解析结果的文本向量化，无需单独配置 embedding 服务。部署侧可在 `memory.builtin.jiuwen.sdk.embedder.default` 配置其他 embedder，并在同一 SDK 配置的 `globals.embedder_dim` 中设置对应维度。
 
 1. 在 **设置 → 智能体 → 工具** 为部署尚未提供的能力填写并启用 **视频理解** 或 **音频处理**，保存模型、API 地址和 API Key。视频端点须兼容 OpenAI 视觉对话接口，音频端点须兼容 OpenAI 转写接口并返回分段时间戳。
-2. 在本地 Web 工作模式下选择 **完全访问权限**，点输入框旁的 **+**，选择本地视频，再发送「请记住这个视频」。Swarm 会把浏览器上传的文件保存到当前会话的上传目录，生成 `file:///` URI 供 `agent_memory_video_submit` 使用。工具返回的 `job_id` 可通过 `agent_memory_video_status` 查询。
+2. 在本地 Web 工作模式下选择 **完全访问权限**，点输入框旁的 **+**，选择本地视频，再发送「请记住这个视频」。Swarm 会把浏览器上传的文件保存到当前会话的上传目录，生成 `file:///` URI 供 `agent_memory_video_submit` 使用。工具等待记忆引擎完成解析并返回实际 `unit_ids` 和 `written`，不创建摄入任务，也无需调用 `agent_memory_video_status`。长视频可能耗时较久；超时、取消或部分写入后，先核对已保存结果再重试。
 3. 也可继续手动提交 URI，文件需位于部署配置的导入目录，或在 **完全访问权限** 下位于自动授权的项目目录或会话工作区。
 
 请在首次使用记忆前配齐视频与音频模型。若部署侧已配置其中一组，网页只需配置另一组。配置为完全访问时，首次创建共享 Runtime 就会授权当前用户／租户的 `<agent目录>/sessions`，不必先上传视频；Work、Code、Team 谁先初始化均使用这份基础配置。后续新会话上传的视频可直接导入，不会额外创建 Runtime 或看门狗。
@@ -607,3 +607,6 @@ add(content, infer, tags):
 
 - [返回文档首页](../README.md)
 - [返回项目首页](../../README_CN.md)
+
+
+Swarm 设置中的图片、视频、音频连接或音视频开关发生变化时，托管服务通过既有配置服务更新 Portal 及后续媒体请求；Portal 重新读取或重新打开配置页后显示最新值。以来源指纹识别变化，未变化的 Swarm 配置不覆盖 Portal 的单独修改；下一次 Swarm 对应项变化优先。Embedding 独立保存，Portal 不反向修改 Swarm。未保存草稿保留，版本冲突须先重新读取。

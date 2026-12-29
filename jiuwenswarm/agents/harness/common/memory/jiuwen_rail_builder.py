@@ -92,7 +92,7 @@ _DOCUMENT_TOOLS = {
     "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
 }
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
-    "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
+    "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit", "agent_memory_image_submit", "agent_memory_audio_submit",
 }
 # Several SDK Rails ask the same provider to prefetch for one user message.
 # Keep their shared result only for the current turn so a memory write can
@@ -351,9 +351,16 @@ def get_jiuwen_sdk_media_globals(
     caller opt-in, but its path is never used to choose the authorized parent.
     """
     del agent_name
+    image = get_enabled_multimodal_model_config(runtime_config, "vision")
     video = get_enabled_multimodal_model_config(runtime_config, "video")
     audio = get_enabled_multimodal_model_config(runtime_config, "audio")
-    has_web_models = bool(video or audio)
+    from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
+        complete_multimodal_model_configured,
+    )
+
+    # Disabled capabilities still need scoped storage and existing Portal cards.
+    has_web_models = any(complete_multimodal_model_configured(runtime_config, kind)
+                         for kind in ("vision", "video", "audio"))
     jiuwen = get_jiuwen_builtin_config(config)
     sdk_globals = _custom_sdk_config_dict(jiuwen).get("globals")
     settings = sdk_globals if isinstance(sdk_globals, dict) else {}
@@ -391,7 +398,7 @@ def get_jiuwen_sdk_media_globals(
             binding = _session_import_binding(config)
             if binding is not None:
                 globals_config["local_media_roots"] = roots if binding in roots else [*roots, binding]
-    for prefix, model in (("video", video), ("asr", audio)):
+    for prefix, model in (("image", image), ("video", video), ("asr", audio)):
         if not model:
             continue
         globals_config.update({
@@ -758,6 +765,45 @@ def load_memory_config() -> Dict[str, Any]:
     return _load_config()
 
 
+def _http_media_roots(config: dict[str, Any], options: dict[str, str]) -> list[dict[str, Any]]:
+    """Bind trusted local upload directories for remote media delivery.
+
+    The binding identity axes (org/user) mirror the HTTP client's authenticated
+    scope payload; space/agent/session stay open for the identity's scenes.
+    Files outside these roots are never read or uploaded by the provider.
+    """
+    roots: list[dict[str, Any]] = []
+    workspace = None
+    try:
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
+
+        workspace = str(Path(get_agent_workspace_dir()).resolve())
+    except (OSError, RuntimeError, ValueError):
+        workspace = None
+    if workspace:
+        roots.append({"scope": _http_media_scope(options), "root": workspace})
+    try:
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
+
+        sessions = Path(get_agent_sessions_dir()).resolve()
+        if sessions != sessions.parent:
+            roots.append({"scope": _http_media_scope(options), "root": str(sessions)})
+    except (OSError, RuntimeError, ValueError):
+        logger.warning("[JiuwenRailBuilder] session uploads unavailable for media delivery")
+    del config
+    return roots
+
+
+def _http_media_scope(options: dict[str, str]) -> dict[str, str]:
+    return {
+        "org": options.get("identity_org", "local"),
+        "space": "",
+        "user": options.get("identity_user", "developer"),
+        "agent": "",
+        "session": "",
+    }
+
+
 def memory_connection_options(config, *, sdk_media_globals=None, security_provider_factory=None):
     settings = get_jiuwen_builtin_config(config)
     mode = get_jiuwen_builtin_mode(config)
@@ -770,14 +816,16 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
         return {
             "connection": "local", "install_id": install_id, "local_scene": True,
             "local_home": settings.get("local_home") or settings.get("home"),
+            "media_roots": _http_media_roots(config, {}),
         }, None
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
         options = _http_memory_options(config)
+        media_roots = _http_media_roots(config, options)
         if managed_memory_http.owns_url(options["base_url"]):
-            return {**options, "managed_http": True}, None
-        return options, None
+            return {**options, "managed_http": True, "media_roots": media_roots}, None
+        return {**options, "media_roots": media_roots}, None
 
     from .document_runtime_holder import DOCUMENT_RUNTIME_HOLDER
 
@@ -883,7 +931,12 @@ def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -
     base_url = options["base_url"]
 
     class ManagedHttpClient(_HttpClient):
-        """Wrap the transport where the adapter creates it, before the first request."""
+        """Wrap the transport where the adapter creates it, before the first request.
+
+        Capability discovery stays on the shared authenticated protocol
+        (``/v1/media/capabilities``); this wrapper only coordinates writes with
+        the in-process listener that serves the same URL.
+        """
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             self._transport: Any = None
@@ -903,6 +956,8 @@ def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -
     kwargs = {key: options[key] for key in ("api_key", "identity_org", "identity_user") if key in options}
     if "managed_http" in signature(_HttpClient).parameters:
         kwargs["managed_http"] = True
+    if "media_roots" in signature(_HttpClient).parameters and options.get("media_roots"):
+        kwargs["media_roots"] = options["media_roots"]
     client = ManagedHttpClient(base_url, **kwargs)
     bind_coordinates = getattr(client, "bind_collective_coordinates", None)
     if coordinates.get("team") and callable(bind_coordinates):
@@ -951,6 +1006,9 @@ def _instantiate_memory_provider(
                 if not self._video_tools_enabled():
                     return
                 rail = self._video_rail()
+                # Current adapters expose media tools during the first schema read.
+                if "agent_memory_video_submit" in getattr(rail, "_owned_tool_cards", {}):
+                    return
                 agent = getattr(rail, "_agent", None)
                 register = getattr(rail, "_register_provider_tools", None)
                 if agent is None or not callable(register):
@@ -1136,7 +1194,8 @@ def _instantiate_memory_provider(
             kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
             generation = self._prefetch_generation()
             cache = self._prefetch_dedupe()
-            key = self._prefetch_key(generation, query, kwargs)
+            # Team membership can be revoked by a different principal between calls.
+            key = None if scene == "team" else self._prefetch_key(generation, query, kwargs)
             if key is not None:
                 hit, value = cache.lookup(key)
                 if hit:

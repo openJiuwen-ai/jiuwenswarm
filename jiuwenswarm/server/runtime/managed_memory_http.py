@@ -303,11 +303,12 @@ def _media_settings(
     overrides = {}
     if hasattr(HttpServer, "configure_video_models") and globals_source.get("video_archive") is not False:
         portal_models = PortalModels(root, get_jiuwen_memory_scope(media_config))
+        portal_models.seed(source, host_config)
         overrides = portal_models.media_globals()
         jiuwen["sdk"] = {**source, "globals": {**globals_source, **overrides}}
     media = {
         k: v for k, v in globals_source.items()
-        if k.startswith(("video_", "asr_")) or k == "local_media_roots"
+        if k.startswith(("video_", "image_", "asr_")) or k == "local_media_roots"
     }
     media.update(_initial_sdk_media_globals(media_config))
     if portal_models is not None:
@@ -321,7 +322,12 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
 
     try:
         media, portal_models = _media_settings(host_config, options, root)
-        sdk = _merge_config_over_default({"globals": media})
+        if media.get("image_model"):
+            media["image_media_db"] = str(root / "content.sqlite3")
+        sdk = _merge_config_over_default({
+            "globals": media,
+            "markdown_store": {"default": {"params": {"root": str(root)}}},
+        })
         if portal_models is not None or media or "video_vision" in sdk["llm"]:
             return _build_configured_server(host_config, options, root, key, sdk, portal_models)
     except Exception as exc:
@@ -363,7 +369,9 @@ def _build_configured_server(
         sdk["llm"]["default"] = {"target": inherited["llm.default.target"]}
     _validate_sdk_extraction({"sdk": sdk})
     sdk["markdown_store"]["default"]["params"]["root"] = str(root)
-    sdk["kv_store"]["default"] = {"target": "sqlite", "params": {"db_path": str(root / "content.sqlite3")}}
+    default_store = sdk["kv_store"]["default"]
+    if not isinstance(default_store, dict) or default_store.get("target") != "media_revision":
+        sdk["kv_store"]["default"] = {"target": "sqlite", "params": {"db_path": str(root / "content.sqlite3")}}
     sdk["audit"]["default"]["params"]["db_path"] = str(root / "audit.sqlite3")
     _inject_sdk_creds_and_root(sdk, host_config)
     deferred_video = portal_models is not None and portal_models.prepare_deferred_video(sdk)
@@ -387,7 +395,7 @@ def _build_configured_server(
     llm_instances = document_llm_instances(sdk)
     if portal_models is not None:
         # The media panel owns this client, including its key and hot updates.
-        llm_instances = [name for name in llm_instances if name != "video_vision"]
+        llm_instances = [name for name in llm_instances if name not in {"video_vision", "image_vision"}]
     server = HttpServer.build_personal(
         config,
         llm_instances=llm_instances,
@@ -507,8 +515,6 @@ class ManagedMemoryHttp:
 
     def schedule_default_model(self, host_config: dict[str, Any]) -> None:
         """Coalesce pending updates without waiting for Memory during chat reload."""
-        if not _default_model_settings(host_config):
-            return
         with self._model_queue_lock:
             # Connection resolution reads package configuration, so defer it too.
             self._pending_model = (self._listener, deepcopy(host_config))
@@ -534,9 +540,35 @@ class ManagedMemoryHttp:
                 if bundled_memory_uses_local(pending[1]):
                     _sync_bundled_local_model(pending[1])
                 else:
-                    self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
+                    try:
+                        self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
+                    finally:
+                        # An unrelated text-model failure must not suppress media updates.
+                        self._sync_media_settings(pending[0], pending[1])
             except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
                 logger.warning("Memory default model update failed (%s)", type(exc).__name__)
+
+    def _sync_media_settings(self, expected: _Listener | None, host_config: dict[str, Any]) -> None:
+        from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import _build_security_provider
+        from .managed_memory_models import sync_swarm_media_models
+
+        if expected is None:
+            return
+        with self._model_lock:
+            with self._lock:
+                listener = self._listener
+                if listener is not expected or not listener.thread.is_alive():
+                    return
+                library = getattr(listener.server, "video_library", None)
+                models = getattr(library, "models", None)
+                if models is None:
+                    return
+                listener.httpd.begin_management_call()
+            try:
+                security = _build_security_provider(listener.identity_org, listener.identity_user)()
+                sync_swarm_media_models(models, host_config, security)
+            finally:
+                listener.httpd.end_management_call()
 
     def sync_default_model(self, host_config: dict[str, Any]) -> None:
         """Update only the inherited base; Portal overrides keep their priority."""

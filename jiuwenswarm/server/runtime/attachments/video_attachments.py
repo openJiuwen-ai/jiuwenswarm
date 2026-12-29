@@ -50,10 +50,14 @@ def session_video_upload_root(session_id: str | None) -> Path | None:
         return None
 
 
-def video_upload_prompt_files(files: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+def video_upload_prompt_files(
+    files: dict[str, Any], session_id: str | None, *, language: str = "en",
+) -> dict[str, Any]:
     """Derive video URIs from server-side files in the current session only."""
     # Never accept a caller's precomputed URI or routing hint.
     files = {key: value for key, value in files.items() if key != "video_memory_attachments"}
+    files = image_upload_prompt_files(files, session_id, language=language)
+    files = audio_upload_prompt_files(files, session_id, language=language)
     documents = files.get("uploaded_documents")
     if not isinstance(documents, list):
         return files
@@ -82,7 +86,80 @@ def video_upload_prompt_files(files: dict[str, Any], session_id: str | None) -> 
             "videos": videos,
             "usage": (
                 "When the user asks to remember an attached video, call agent_memory_video_submit "
-                "with its uri if the tool is available. A video attachment alone does not request storage."
+                "with its uri if the tool is available and wait for the actual memory IDs and written count. "
+                "No ingest job is created. Do not poll video status or blindly retry a timeout. "
+                "A video attachment alone does not request storage."
+            ) if language not in {"zh", "cn"} else (
+                "仅在用户明确要求记住附件视频时，才调用可用的 agent_memory_video_submit，"
+                "传入该 uri 并等待实际记忆 ID 和写入条数。不会创建摄入任务，"
+                "无需轮询视频状态，超时后不得盲目重试。仅上传附件不代表请求保存记忆。"
             ),
         }
+    return files
+
+
+def image_upload_prompt_files(files: dict[str, Any], session_id: str | None, *, language: str = "en") -> dict[str, Any]:
+    """Expose image memory selectors only for server-stored files in this session."""
+    files = {key: value for key, value in files.items() if key != "image_memory_attachments"}
+    root = _session_upload_root(session_id)
+    if root is None:
+        return files
+    images = files.get("uploaded_images")
+    if not isinstance(images, list):
+        return files
+    configured_root = get_agent_sessions_dir() / root.parent.name / "uploads"
+    allowed = {root, configured_root, configured_root.absolute()}
+    trusted = []
+    for image in images:
+        raw = image.get("path") if isinstance(image, dict) else None
+        if not isinstance(raw, str) or Path(raw).parent not in allowed:
+            continue
+        path = root / Path(raw).name
+        if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+            continue
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve(strict=True) != path:
+                continue
+        except (OSError, ValueError, RuntimeError):
+            continue
+        trusted.append({"filename": path.name, "uri": path.as_uri()})
+    if trusted:
+        files["image_memory_attachments"] = {"images": trusted, "usage": (
+            "仅当用户明确要求记住图片时，调用 agent_memory_image_submit 并传入该 uri，等待实际记忆 ID；超时先核对结果再重试。图片上传本身不代表请求保存记忆。"
+            if language in {"zh", "cn"} else
+            "Only when the user explicitly asks to remember an image, call agent_memory_image_submit with its uri and wait for actual memory IDs. Reconcile before retrying a timeout. Uploading alone does not request memory storage."
+        )}
+    return files
+
+
+def audio_upload_prompt_files(files: dict[str, Any], session_id: str | None, *, language: str = "en") -> dict[str, Any]:
+    """Expose only regular audio files persisted in the current session."""
+    files = {key: value for key, value in files.items() if key != "audio_memory_attachments"}
+    root = _session_upload_root(session_id)
+    if root is None:
+        return files
+    configured = get_agent_sessions_dir() / root.parent.name / "uploads"
+    allowed = {root, configured, configured.absolute()}
+    trusted = []
+    for document in files.get("uploaded_documents", []) if isinstance(files.get("uploaded_documents"), list) else []:
+        raw = document.get("path") if isinstance(document, dict) else None
+        if not isinstance(raw, str) or Path(raw).parent not in allowed:
+            continue
+        path = root / Path(raw).name
+        if path.suffix.lower() not in {".wav", ".mp3", ".m4a"}:
+            continue
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve(strict=True) != path:
+                continue
+        except (OSError, ValueError, RuntimeError):
+            continue
+        trusted.append({"filename": path.name, "uri": path.as_uri()})
+    if trusted:
+        files["audio_memory_attachments"] = {"audios": trusted, "usage": (
+            "仅当用户明确要求记住音频时，调用 agent_memory_audio_submit 并传入该 uri，等待实际记忆 ID；超时先核对结果再重试。音频上传本身不代表请求保存记忆。"
+            if language in {"zh", "cn"} else
+            "Only when explicitly asked to remember audio, call agent_memory_audio_submit with its trusted uri and wait for memory IDs. Reconcile before retrying a timeout. Uploading alone does not request storage."
+        )}
     return files

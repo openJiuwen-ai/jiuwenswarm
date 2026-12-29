@@ -21,7 +21,7 @@ files:
 | --- | --- |
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/common/prompt`、`jiuwenswarm/agents/harness/common/rails`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
-| 最近一次修订日期 | 2026-12-10 |
+| 最近一次修订日期 | 2026-12-24 |
 | 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../feature-impl/F_20261210_1702_request-time-runtime-attachment.md) |
 | 修复依据 | [B_20261026_1602_code-multimodal-loading](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261026_1602_code-multimodal-loading.md) |
 
@@ -81,3 +81,23 @@ SDK 按文档根复用 Runtime，首份模型与授权配置持续有效。Rail 
 - 配置解析和 ownership：`tests/unit_tests/agents/harness/test_multimodal_config.py`、`tests/unit_tests/agentserver/test_deep_adapter_tool_ownership.py`。
 - 用户原文与请求元信息、原生图片和视觉工具回退、会话历史兼容：`tests/unit_tests/agents/harness/test_native_image_run_context.py`。
 - 内置记忆 SDK 装配、目录和身份边界、配置变更重建：`tests/unit_tests/agentserver/memory/test_jiuwen_rail_builder.py`。
+
+## 视频记忆直接写入
+
+聊天视频继续经 document.persist 保存原字节，由服务端复核当前会话 uploads 路径并生成
+可信 file URI；附件使用说明按回合语言输出中英文。上传不自动表示用户请求记忆。
+
+保留 agent_memory_video_submit 名称以兼容调用方，实际语义为等待 MemoryAPI.add_async
+完成同一 Engine.write 链路，返回 success/status/written/unit_ids，无 accepted/job_id。
+新会话不注册 agent_memory_video_status。旧历史任务回执仍可回放，不代表新请求创建任务。
+超时、取消、部分写入须如实交付，未知提交结果先对账，不自动重试。
+工具分发、项目绑定、Scope 和媒体根授权保持原有边界。普通 Work SDK 提供此工具，
+Code/Team 的工具集合沿用各自场景，不因附件提示词推断工具可用。
+
+
+托管 HTTP 的装配和工具补注册见 [S_04](S_04_coding-document-memory.md)。
+
+Swarm 记忆入口打开同一服务的 Portal，聊天视频与 Portal 上传共用视频资源库和图片归档。Portal 解析返回实际 add 结果，截图/雪碧图维护不重复解析；模型及权限变更后的装配仍遵循重启边界。
+
+
+Swarm 设置中的图片、视频、音频连接或音视频开关发生变化时，托管服务通过既有配置服务更新 Portal 及后续媒体请求；Portal 重新读取或重新打开配置页后显示最新值。以来源指纹识别变化，未变化的 Swarm 配置不覆盖 Portal 的单独修改；下一次 Swarm 对应项变化优先。Embedding 独立保存，Portal 不反向修改 Swarm。未保存草稿保留，版本冲突须先重新读取。

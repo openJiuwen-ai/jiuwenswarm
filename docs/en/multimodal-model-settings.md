@@ -75,3 +75,16 @@ uv run --locked jiuwenswarm-app
 ```
 
 Update the main source, pyproject.toml, and uv.lock together. For debug startup, use `uv run --locked jiuwenswarm-start debug --skip-build`. The dependency commits are in `xiaoyao42/agent-protocol` and `xiaoyao42/agent-gateway`; this change does not push or merge into upstream.
+
+## Image memories and Portal
+
+In personal chat, upload JPEG, PNG, or WebP using **+**, then explicitly ask to save the image to memory. The plugin waits for actual memory IDs. Uploading or asking about an image alone does not invoke the explicit save tool. Memory also requires local CLIP weights (image_clip_path or IMAGE_CLIP_PATH); other memory features remain available when image ingestion is unavailable.
+
+Open **Memory → Memory repository → Image memories** to view or upload images. Cards contain the original-image preview, tags, and full memory text. Large previews are compressed and stored in the same KV revision while original evidence is retained. If a result is unknown, refresh and reconcile the list before retrying.
+
+Portal keeps separate image, video, audio, and embedding settings, inheriting the matching Swarm model purposes. Reread Portal settings after a host configuration change. Portal does not write settings back to Swarm. Image model changes require a restart and do not reprocess historical memories. Blurred small text may be misrecognized by OCR.
+
+
+## Audio memories
+
+Attach WAV, MP3 or M4A using the chat plus button and explicitly ask to remember it. Enable the memory plugin and configure audio understanding and a text model. The tool waits for actual memory IDs. Portal accepts audio uploads up to 32 MiB. Compact cards offer playback, a brief summary and collapsed tags; details include seeking, full content and tag editing. Portal uploads retain the original for playback after restart. Historical memories without an original still retain text and transcript evidence.

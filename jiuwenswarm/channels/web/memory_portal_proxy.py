@@ -22,7 +22,7 @@ STREAM_CHUNK_BYTES = 64 * 1024
 PORTAL_DOCUMENT_CSP = (
     "sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-downloads; "
     "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+    "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; "
     "frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
 )
 _RESPONSE_HEADERS = frozenset({
@@ -31,6 +31,14 @@ _RESPONSE_HEADERS = frozenset({
 })
 _VIDEO_RESOURCE = r"/v1/portal-videos/resources/[a-zA-Z0-9_-]{1,128}"
 _VIDEO_ROUTES = (
+    (r"/v1/portal-audios/capabilities", frozenset({"GET"})),
+    (r"/v1/portal-audios/memories", frozenset({"GET"})),
+    (r"/v1/portal-audios/uploads/[a-f0-9-]{36}", frozenset({"PUT"})),
+    (r"/v1/portal-audios/(?:original|evidence)/[a-f0-9-]{36}", frozenset({"GET"})),
+    (r"/v1/portal-images/capabilities", frozenset({"GET"})),
+    (r"/v1/portal-images/memories", frozenset({"GET"})),
+    (r"/v1/portal-images/uploads/[a-fA-F0-9-]{32,36}", frozenset({"PUT"})),
+    (r"/v1/portal-images/preview/[a-f0-9]{64}/[a-f0-9]{32}", frozenset({"GET"})),
     (r"/v1/portal-videos/capabilities", frozenset({"GET"})),
     (r"/v1/portal-videos/settings", frozenset({"GET", "POST"})),
     (r"/v1/portal-videos/resources", frozenset({"GET", "POST"})),
@@ -225,6 +233,6 @@ def dispatch_portal_proxy(handler: _SpaStaticHandler, *, same_origin: bool) -> b
         return True
     _forward(
         handler, port, handler.path, API_TIMEOUT if api or video_methods else PAGE_TIMEOUT,
-        stream_response=bool(video_methods and "/media/" in path),
+        stream_response=bool(video_methods and ("/media/" in path or "/preview/" in path or "/original/" in path)),
     )
     return True

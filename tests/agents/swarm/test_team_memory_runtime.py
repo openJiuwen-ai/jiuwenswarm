@@ -5,6 +5,7 @@ import json
 import re
 import threading
 from copy import copy
+from inspect import signature
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -24,6 +25,16 @@ def legacy_team_membership(monkeypatch):
         return membership_client(*args, **{**kwargs, "managed_only": False})
 
     monkeypatch.setattr(team_memory_members, "_membership_client", legacy_lease)
+
+
+def _team_document(root, team):
+    """Check the exact path for both legacy and project-scoped document layouts."""
+    from jiuwen_memory.storage.markdown_impl._md_path import collective_document_path
+
+    parent = root / "memory/team_memory"
+    if "project" in signature(collective_document_path).parameters:
+        parent = parent / "projects/repo"
+    return parent / "teams" / team / "MEMORY.md"
 
 
 class Resource:
@@ -293,7 +304,7 @@ async def test_real_sdk_members_share_runtime_and_survive_leader_exit(tmp_path, 
         await asyncio.gather(*(p.sync_turn("", "", sources=[
             {"id": str(index), "role": "assistant", "text": f"ocean plan {index}"},
         ]) for index, p in enumerate(providers)))
-        document = (tmp_path / "memory/team_memory/teams" / ("repo--" + "a" * 24) / "MEMORY.md").read_text()
+        document = _team_document(tmp_path, "repo--" + "a" * 24).read_text()
         assert all(f"ocean plan {index}" in document for index in range(2))
         await providers[0].shutdown()
         assert "ocean plan" in await providers[1].prefetch("ocean")
@@ -392,6 +403,8 @@ async def test_swarm_http_registers_and_revokes_through_separate_principal(
     cfg["markdown_store"] = {"default": {"target": "local", "params": {"root": str(tmp_path)}}}
     cfg["security"] = {"default": {"target": "standard", "params": {
         "authenticator": "gateway", "authorizer": "default",
+        # Three parallel recall rounds share the same loopback peer.
+        "rate_limiter": {"target": "token_bucket", "params": {"capacity": 100}},
     }}}
     cfg["authenticator"] = {"gateway": {"target": "trusted", "params": {
         "key_store": "principals", "gateway_key": gateway_key,
@@ -441,7 +454,7 @@ async def test_swarm_http_registers_and_revokes_through_separate_principal(
             {"id": "delivery", "role": "assistant", "text": "ocean architecture"},
         ])
         assert result and result["stored"]
-        document = tmp_path / "memory" / "team_memory" / "teams" / "studio-team" / "MEMORY.md"
+        document = _team_document(tmp_path, "studio-team")
         assert "# Decision\nocean architecture" in document.read_text(encoding="utf-8")
         assert "ocean architecture" in await rail._provider.prefetch("ocean")
         project = Dimension("local", "", "project", "repo")
@@ -595,7 +608,7 @@ async def test_public_swarm_rail_runs_core_agent_and_persists_team_memory(
         for name in ("team_memory_search", "team_memory_read", "team_memory_write", "team_memory_edit"):
             assert any(name in tools for tools in tool_history)
         assert all("collect_team_conclusions" not in tools for tools in tool_history)
-        document = (tmp_path / "memory/team_memory/teams" / team / "MEMORY.md").read_text()
+        document = _team_document(tmp_path, team).read_text()
         assert "confirmed ocean plan" in document
     finally:
         await rail.aclose()
@@ -774,7 +787,9 @@ async def test_shared_sdk_video_imports_later_sessions(tmp_path, monkeypatch, fi
             providers.append(provider)
             if scene == "agent":
                 names = {schema["name"] for schema in provider.get_tool_schemas()}
-                assert {"agent_memory_video_submit", "agent_memory_video_status"} <= names
+                assert "agent_memory_video_submit" in names
+                direct = hasattr(adapter._HttpClient, "media_tool_schema_available")
+                assert ("agent_memory_video_status" in names) is not direct
             await provider.initialize(scope_id="local", user_id="developer",
                                       agent_id="main_agent", session_id="")
             assert provider.runtime is providers[0].runtime
@@ -788,6 +803,12 @@ async def test_shared_sdk_video_imports_later_sessions(tmp_path, monkeypatch, fi
             result = json.loads(await provider.handle_tool_call(
                 "agent_memory_video_submit", {"uri": video.as_uri()},
             ))
+            if direct:
+                assert result["success"] and "job_id" not in result, result
+                assert result["status"] == "succeeded"
+                assert result["written"] == len(result["unit_ids"]) == 2
+                continue
+            # JiuwenMemory 0.2.2 still returns a job for SDK imports.
             assert "job_id" in result, result
             async with asyncio.timeout(10):
                 while True:

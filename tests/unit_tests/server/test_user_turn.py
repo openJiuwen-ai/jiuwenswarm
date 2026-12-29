@@ -122,6 +122,7 @@ def test_browser_video_upload_reaches_agent_prompt(tmp_path, monkeypatch, relati
     assert attachments["videos"] == [{"filename": path.name, "uri": path.as_uri()}]
     assert "%23" in attachments["videos"][0]["uri"]
     assert "agent_memory_video_submit" in attachments["usage"]
+    assert "摄入任务" in attachments["usage"] or "No ingest job" in attachments["usage"]
 
 
 def test_video_prompt_only_uses_current_session_uploads(tmp_path, monkeypatch):
@@ -445,3 +446,38 @@ def test_prefer_mcp_directive_defaults_to_en_when_language_missing():
 
     assert 'MCP "天气"' in envelope["prefer_mcp"]
     assert "MCP「天气」" not in envelope["prefer_mcp"]
+
+
+@pytest.mark.parametrize("language, expected", [("zh", "等待实际记忆 ID"), ("en", "actual memory IDs")])
+def test_video_attachment_usage_waits_for_native_result(tmp_path, monkeypatch, language, expected):
+    from jiuwenswarm.server.runtime.attachments import video_attachments
+
+    monkeypatch.setattr(video_attachments, "get_agent_sessions_dir", lambda: tmp_path)
+    upload = tmp_path / "web_session" / "uploads" / "video.mp4"
+    upload.parent.mkdir(parents=True)
+    upload.write_bytes(b"video")
+    files = {"uploaded_documents": [{"path": str(upload)}]}
+    attached = video_attachments.video_upload_prompt_files(files, "web_session", language=language)
+    assert expected in attached["video_memory_attachments"]["usage"]
+    assert attached["video_memory_attachments"]["videos"][0]["uri"] == upload.as_uri()
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_image_memory_selector_only_uses_current_session_uploads(tmp_path, monkeypatch, language):
+    from jiuwenswarm.server.runtime.attachments import video_attachments
+
+    monkeypatch.setattr(video_attachments, "get_agent_sessions_dir", lambda: tmp_path)
+    folder = tmp_path / "web_session" / "uploads"
+    folder.mkdir(parents=True)
+    image = folder / "table.png"
+    image.write_bytes(b"stored upload; Ingest validates actual image bytes")
+    outside = tmp_path / "other.png"
+    outside.write_bytes(b"outside")
+    files = {"uploaded_images": [{"path": str(image)}, {"path": str(outside)}],
+             "image_memory_attachments": {"images": [{"uri": outside.as_uri()}]}}
+    attached = video_attachments.video_upload_prompt_files(files, "web_session", language=language)
+    assert attached["image_memory_attachments"]["images"] == [{"filename": image.name, "uri": image.as_uri()}]
+    usage = attached["image_memory_attachments"]["usage"]
+    assert "agent_memory_image_submit" in usage
+    assert ("明确要求" if language == "zh" else "explicitly") in usage
+    assert "video_memory_attachments" not in attached

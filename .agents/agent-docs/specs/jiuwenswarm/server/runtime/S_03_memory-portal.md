@@ -10,7 +10,7 @@ files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memo
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-18
+最近一次修订日期：2026-12-21
 
 ## 边界与请求
 
@@ -92,7 +92,7 @@ HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不�
 
 ## 身份与实例
 
-当前版本依赖发行包 `JiuwenMemory==0.2.2`，个人版恢复托管 HTTP Portal。Local Operator 会话代码保留但不启用；遗留 Local 配置不签发 Operator 会话、不发现或启动 Local 服务。
+当前版本依赖发行包 `JiuwenMemory==0.2.2`，个人版恢复托管 HTTP Portal。使用支持 Local 的版本并显式选择 Local 时连接已运行的服务。含 HTTP 地址的遗留配置仍使用 HTTP。
 
 个人版默认托管路径共用内置 Memory HTTP 服务；以下 Provider 选择规则适用于显式独立连接及企业版。
 
@@ -167,7 +167,7 @@ Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integr
 重启或先创建会话；会话内选择模型不改变记忆默认值。调用在工作线程执行，保留服务
 生命周期保护，失败只记录异常类型，不阻塞聊天模型配置更新。
 
-当前 HTTP 回退版本不执行 Local 模型同步。以下为保留但停用的实现约束：Local 连接在 provider 首次成功初始化后，以及全局模型配置重载时，异步通过当前安装凭证
+显式 Local 连接在 provider 首次成功初始化后，以及全局模型配置重载时，异步通过当前安装凭证
 调用 Local 服务的 `update_model_defaults`，更新 agent-memory 的默认模型配置。
 Local `sync_turn` 不解析会话模型，不自动附加 `request_model`；会话与回合标识仍随写入传递。
 重复初始化已就绪的 provider 不再次安排模型同步；记忆插件关闭时不因模型同步启动 Local 服务。
@@ -175,3 +175,19 @@ Local `sync_turn` 不解析会话模型，不自动附加 `request_model`；会�
 
 Portal 保存的模型覆盖优先于宿主默认值；恢复整组连接后使用最新默认模型。保存覆盖、
 凭据保护及客户端切换由 Memory 负责。独立远端服务仍使用自身的配置，不推送宿主密钥。
+
+## 图片上传、模型同步与 Portal 卡片
+
+个人版聊天加号上传的图片仅在服务端确认属于当前会话上传目录、为常规单链接文件时生成可信引用；剔除外部伪造的 image_memory_attachments。模型只有在用户明确要求保存时调用 agent_memory_image_submit。工具等待 /v1/add 的实际记忆 ID；超时和部分失败不自动重试。
+图片写入按 SDK 能力或已认证的服务端能力和宿主上传目录授权执行。普通文本和经验记忆继续复用既有构建器，图片 KV 复用原 content.sqlite3，不更换普通持久数据位置。
+
+同源代理允许 GET /v1/portal-images/capabilities、memories、preview/{64位ID}/{32位revision} 与 PUT uploads/{UUID}。页面静态资源允许 image.js；上传和预览仍经认证、Origin、大小和精确路由校验，不能扩大为任意文件代理。失败结果未知时先核对列表。
+
+Portal 图片分类和原图预览、标签、正文由 Memory 提供，位于视频记忆之后。Swarm models.vision 的图片连接对应 Portal image，models.video 对应 vision，models.audio 对应 asr，Embedding 独立。来源指纹按项同步；宿主项改变才覆盖对应 Portal 配置，未改变时保留 Portal 独立覆盖，不反写 Swarm。图片理解重启后生效，不重解析历史图片；运行时仍保留 image_vision/video_vision 具名端口。
+
+
+## 音频上传与记忆卡片
+
+聊天加号的 WAV/MP3/M4A 从当前会话持久上传目录派生可信 audio_memory_attachments，拒绝伪造提示、外部路径和硬链接。仅在用户明确要求记忆时调用 agent_memory_audio_submit，等待原生记忆 ID，超时或部分成功须核对。
+Portal 通过精确 /v1/portal-audios/ 路由代理能力、列表、上传、原件与证据；原件响应流式转发。CSP 仅允许同源及 blob 媒体。卡片为播放器、两行摘要和三个标签加省略；详情包含完整标签编辑、正文和可定位的播放器。
+音频工具由 Memory 的完整音频能力装配决定，未开放本机准入的远端连接不注册。图像、视频、经验与普通文本继续沿用既有接口；音频原件与附件持久化在 scoped KV。
