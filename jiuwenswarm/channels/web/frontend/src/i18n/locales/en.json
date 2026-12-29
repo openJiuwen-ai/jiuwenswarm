@@ -9651,8 +9651,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }
