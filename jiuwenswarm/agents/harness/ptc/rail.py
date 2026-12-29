@@ -124,9 +124,17 @@ class PTCRail(DeepAgentRail):
     @staticmethod
     def _expose_outer_tools(agent: Any) -> None:
         """Keep registered outer-only tools directly visible on this PTC agent."""
-        for card in _list_ability_tool_cards(getattr(agent, "ability_manager", None)):
-            if is_outer_direct_tool(_get_tool_name(card), card):
+        manager = getattr(agent, "ability_manager", None)
+        # openjiuwen restores stateless cards from a per-manager exposure cache
+        # on get/list. Keep that cache in sync without changing other agents'
+        # policies for the shared card.
+        stateless_exposures = getattr(manager, "_stateless_tool_exposures", None)
+        for card in _list_ability_tool_cards(manager):
+            name = _get_tool_name(card)
+            if is_outer_direct_tool(name, card):
                 card.exposure = ToolExposure.DIRECT
+                if isinstance(stateless_exposures, dict) and name in stateless_exposures:
+                    stateless_exposures[name] = ToolExposure.DIRECT
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         """Resolve outer exposure before progressive discovery caches its catalog."""

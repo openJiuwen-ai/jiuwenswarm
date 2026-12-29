@@ -5,6 +5,7 @@
 from types import SimpleNamespace
 
 import pytest
+from openjiuwen.core.single_agent.ability_manager import AbilityManager
 from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
 from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
 
@@ -91,3 +92,35 @@ def test_coding_memory_tools_are_outer_only_when_registered():
 
     # The allowlist must not create tools when the memory provider is absent.
     assert not PTCTypeDeclarationGenerator.partition_tools([]).outer_direct_names
+
+
+@pytest.mark.asyncio
+async def test_stateless_outer_tools_stay_direct_after_manager_reads():
+    manager = AbilityManager()
+    manager.set_tool_exposure_policy(True)
+    names = {"generate_video", "check_video_status", "generate_visual", "video_understanding"}
+    for name in sorted(names | {"memory_search"}):
+        manager.add(ToolCard(id=name, name=name, description=name, stateless=True))
+    agent = SimpleNamespace(ability_manager=manager)
+    ctx = SimpleNamespace(agent=agent, session=None, inputs=SimpleNamespace(tools=[]))
+    rail = PTCRail()
+    await rail.before_invoke(ctx)
+    await rail.before_model_call(ctx)
+
+    assert names <= {tool.name for tool in ctx.inputs.tools}
+    assert all(manager.get(name).exposure == ToolExposure.DIRECT for name in names)
+    documents = ProgressiveToolRail(config=None)._list_registered_deferred_tool_documents(agent)
+    assert {doc.tool_info.name for doc in documents} == {"memory_search"}
+    assert not names.intersection(rail.frozen_partition.all_script_tool_names)
+
+    other_manager = AbilityManager()
+    other_manager.set_tool_exposure_policy(True)
+    other_manager.add(manager.get("generate_video"))
+    assert other_manager.get("generate_video").exposure == ToolExposure.DEFERRED
+    assert manager.get("generate_video").exposure == ToolExposure.DIRECT
+
+    manager.add(ToolCard(id="generate_image", name="generate_image", description="image", stateless=True))
+    ctx.inputs.tools = []
+    await rail.before_model_call(ctx)
+    assert manager.get("generate_image").exposure == ToolExposure.DIRECT
+    assert "generate_image" in {tool.name for tool in ctx.inputs.tools}
