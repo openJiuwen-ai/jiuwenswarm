@@ -9355,8 +9355,11 @@
       "cancelled": "已撤回"
     },
     "business": {
-      "workspace_quota_expand": "工作区扩容"
+      "workspace_quota_expand": "工作区扩容",
+      "skill_upload": "技能上传"
     },
+    "workspaceExpandTitle": "工作区扩容",
+    "skillUploadTitle": "上传技能 {{name}}",
     "summary": {
       "quotaExpand": "申请配额 {{size}}"
     }
