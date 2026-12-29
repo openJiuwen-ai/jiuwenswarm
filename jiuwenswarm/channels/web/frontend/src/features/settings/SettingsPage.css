@@ -331,6 +331,42 @@
   justify-content: flex-end;
 }
 
+.settings-model-dialog__reasoning-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.settings-model-dialog__reasoning-form
+  > .form-item:not([data-variant='reasoning_template'], [data-variant='reasoning_value']) {
+  grid-column: 1 / -1;
+}
+
+.settings-model-dialog__reasoning-form [data-variant='reasoning_template'] .ui-select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-model-dialog__reasoning-preview {
+  margin-top: 14px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.settings-model-dialog__reasoning-preview summary {
+  cursor: pointer;
+}
+
+.settings-model-dialog__reasoning-preview pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+}
+
 .settings-model-dialog__catalog-status {
   display: flex;
   align-items: flex-start;

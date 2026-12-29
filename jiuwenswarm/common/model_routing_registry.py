@@ -13,8 +13,13 @@ from agent_gateway.common.model_selection import (
     ResolvedSelection,
 )
 
+from jiuwenswarm.common.custom_reasoning import get_profile
 from jiuwenswarm.common.model_catalog import ModelCatalog
-from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
+from jiuwenswarm.common.model_config_validation import (
+    apply_global_model_stream_timeouts,
+    validate_profile_budget,
+    validate_profile_route,
+)
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.common.model_errors import (
     MODEL_GROUP_INVALID,
@@ -89,6 +94,8 @@ class ModelSelectionResolver:
             raise ModelSelectionError(MODEL_SELECTION_DISABLED, f"model {model_id!r} is disabled")
         excluded_client_options = {"model_name", "client_provider", "api_base", "api_key"}
         options = {key: value for key, value in mcc.items() if key not in excluded_client_options}
+        if get_profile(mcc) is not None:
+            validate_profile_budget(mcc, mco)
         defaults = build_reasoning_model_request_kwargs(
             model_client_config=mcc,
             model_config_obj=mco,
@@ -153,6 +160,11 @@ class ModelSelectionResolver:
         ]
         if not routes:
             raise ModelSelectionError(MODEL_GROUP_INVALID, f"model group {selected.id!r} has no routes")
+        # Direct YAML edits may bypass catalog write validation.
+        for route in routes:
+            if get_profile(route.model.client_options) is not None:
+                client = {**route.model.client_options, "client_provider": route.model.provider}
+                validate_profile_route(client, group.get("request_config"), route.request_overrides)
         return ResolvedModelGroup(
             model_group_id=selected.id,
             routes=routes,

@@ -1397,6 +1397,7 @@
       }
     },
     "models": {
+      "reasoningProfileInvalid": "Invalid reasoning configuration. Check the template and API value.",
       "affinityCapability": "This service supports Ascend KV-Cache affinity",
       "affinityCapabilityDescription": "Only for custom services implementing the agent_hint protocol. This is a manual declaration; connection tests do not verify affinity support.",
       "affinityAutoDisabled": "Model configuration saved. KV-Cache affinity was automatically disabled because a control model no longer supports it. Restart if required.",
@@ -1553,6 +1554,29 @@
       },
       "reasoning": {
         "auto": "Use default",
+        "template": "Reasoning template",
+        "apiValue": "API value",
+        "preview": "Reasoning parameter preview",
+        "loading": "Generating preview…",
+        "previewFailed": "Preview unavailable. Close and reopen the preview to retry.",
+        "templateHint": "Provider names identify request formats. Available levels depend on your model and endpoint.",
+        "templates": {
+          "openai": "OpenAI",
+          "deepseek": "DeepSeek",
+          "zai": "Z.ai GLM",
+          "qwen": "Alibaba Cloud Model Studio",
+          "openrouter": "OpenRouter",
+          "together": "Together AI",
+          "vllm": "vLLM",
+          "thinking-budget": "Alibaba Cloud Model Studio (token budget)",
+          "string-thinking": "Legacy (thinking)",
+          "anthropic": "Anthropic",
+          "anthropic-deepseek": "DeepSeek",
+          "anthropic-zai": "Z.ai GLM",
+          "anthropic-budget": "Anthropic (token budget)",
+          "anthropic-qwen": "Alibaba Cloud Model Studio (compatible)",
+          "anthropic-qwen-budget": "Alibaba Cloud Model Studio (token budget)"
+        },
         "options": {
           "off": "Off",
           "on": "On",
@@ -1602,6 +1626,10 @@
         "vendorSelectionRequired": "Select a model provider. Re-select the provider plan for a historical configuration that has no plan data",
         "vendorSelectionInvalid": "This provider plan is not in the server catalog. Select it again",
         "anthropicUnavailable": "This provider plan does not support the Anthropic protocol. Use OpenAI or select another provider",
+        "anthropicBudgetInvalid": "Enter a whole number from 1024 to 999999999.",
+        "reasoningBudgetTooLarge": "The reasoning budget must be less than the maximum output tokens.",
+        "reasoningBudgetInvalid": "Enter a whole number from 1 to 999999999.",
+        "reasoningValueInvalid": "Enter 1 to 64 characters using letters A–Z or a–z, digits, periods, underscores or hyphens.",
         "reasoningUnsupported": "The reasoning option “{{value}}” is unsupported. Select another option or use the default",
         "reasoningUnavailable": "Reasoning options have not loaded. Retry before saving",
         "contextWindowInvalid": "Enter a valid positive context window, such as 256K, 1M, or 1310720",

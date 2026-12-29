@@ -27,6 +27,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, PlainScalarString
 
 from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
+from jiuwenswarm.common.custom_reasoning import prepare_profile_update
 from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
     KV_CACHE_AFFINITY_ENABLED_KEY,
@@ -2743,6 +2744,8 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
         value = saved.pop(key)
         if value or value in (None, ""):
             mcc[key] = str(value) if value else value
+    if "extensions" in saved:
+        mcc["extensions"] = saved.pop("extensions")
     temp = saved.pop("temperature", None)
     # An empty string means "unset" (same as models.replace_all); float("") raises.
     if temp is not None and not (isinstance(temp, str) and not temp.strip()):
@@ -2872,10 +2875,12 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
                 _protect_model_key(saved, current)
                 saved = _merge_model_update(current, saved)
                 prepare_model_affinity_update(saved, current, entry)
+                prepare_profile_update(saved, current, client_update)
                 defaults[index] = saved
                 break
         else:
             prepare_model_affinity_update(saved, {}, entry)
+            prepare_profile_update(saved, {}, client_update)
             defaults.append(saved)
             _remove_initial_model_placeholder(candidate, saved)
             _protect_model_key(saved, {})

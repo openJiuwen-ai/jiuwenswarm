@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { act, createElement } from 'react';
 import { JSDOM } from 'jsdom';
 import i18next from 'i18next';
+import { modelErrorDetail } from '../node_modules/.cache/model-reasoning/modelValidation.js';
 import {
   buildReasoningOptions,
   isReasoningLevelSupported,
@@ -262,6 +263,7 @@ test('loaded capabilities normalize only the draft and never mutate the saved mo
 let createRoot;
 let ModelDialog;
 let parseModelResource;
+let buildModelResourcePayload;
 let SettingsServicesProvider;
 let I18nextProvider;
 let dom;
@@ -293,7 +295,10 @@ before(async () => {
     stdin: {
       contents: `
         export { ModelDialog } from './src/features/settings/modules/models/ModelDialog';
-        export { parseModelResource } from './src/features/settings/modules/models/ModelsSettings';
+        export {
+          buildModelResourcePayload,
+          parseModelResource,
+        } from './src/features/settings/modules/models/ModelsSettings';
         export { SettingsServicesProvider } from './src/features/settings/services/SettingsServicesProvider';
       `,
       resolveDir: fileURLToPath(new URL('../', import.meta.url)),
@@ -312,7 +317,7 @@ before(async () => {
   const compiled = { exports: {} };
   const require = createRequire(import.meta.url);
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(require, compiled, compiled.exports);
-  ({ ModelDialog, parseModelResource, SettingsServicesProvider } = compiled.exports);
+  ({ ModelDialog, buildModelResourcePayload, parseModelResource, SettingsServicesProvider } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   await i18n.init({
     lng: 'en',
@@ -331,7 +336,7 @@ after(() => {
   }
 });
 
-async function mountDialog(t, modelOverrides = {}, propOverrides = {}) {
+async function mountDialog(t, modelOverrides = {}, propOverrides = {}, handlePreview) {
   const model = Object.freeze({
     model_name: 'glm-5.2',
     model_provider: 'OpenAI',
@@ -366,6 +371,9 @@ async function mountDialog(t, modelOverrides = {}, propOverrides = {}) {
   };
   const request = async (method, params) => {
     requests.push({ method, params });
+    if (method === 'config.validate_model' && params?.operation === 'preview_reasoning' && handlePreview) {
+      return handlePreview(params);
+    }
     if (method === 'config.validate_model') return {};
     if (method === 'vendors.fetch_models') return { source: 'remote', models: ['glm-5.2', 'glm-new'] };
     if (method === 'openai_account.auth.pending_login') return { status: 'none', auth: { authenticated: true } };
@@ -455,6 +463,326 @@ async function selectValue(element, value) {
   assert.ok(option, `Option not found: ${value}`);
   await click(option);
 }
+
+const customModel = { vendor_key: undefined, plan: undefined, reasoning_level: '', model_id: 'mdl_1' };
+const field = (name) => document.querySelector(`[data-testid="settings-model-dialog-field-input"][data-variant="${name}"]`);
+const previewToggle = () => document.querySelector('[data-testid="settings-model-dialog-reasoning-preview-toggle"]');
+const probe = (ui) => ui.requests.find(({ method, params }) => method === 'config.validate_model' && !params.operation);
+
+function assertSavedReasoning(ui, provider, profile) {
+  assert.equal(ui.saved.length, 1);
+  const { model_client_config: client, model_config_obj: config } = buildModelResourcePayload(ui.saved[0]);
+  assert.equal(client.client_provider, provider);
+  assert.deepEqual(client.extensions.reasoning_profile, profile);
+  assert.equal(config.reasoning_level, '');
+  assert.equal('reasoning_profile' in config, false);
+}
+
+async function enterValue(input, value) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+}
+
+test('custom reasoning translates both the structured error and its forwarded code', () => {
+  const key = 'settingsPanel.models.reasoningProfileInvalid';
+  const t = (k) => i18n.t(k);
+  assert.equal(modelErrorDetail({ payload: { detail_key: key } }, t), t(key));
+  assert.equal(modelErrorDetail({ code: 'MODEL_REASONING_INVALID' }, t), t(key));
+  assert.equal(modelErrorDetail(new Error('unrelated'), t), 'unrelated');
+});
+
+test('a custom draft without an ID probes defaults without inheriting a same-name model', async (t) => {
+  const ui = await mountDialog(t, { ...customModel, model_id: undefined });
+  await click(dialogButton('common.confirm'));
+  assert.equal(probe(ui).params.reasoning_profile, null);
+  assert.equal(ui.saved[0].extensions?.reasoning_profile, undefined);
+});
+
+for (const [provider, template, key, value] of [
+  ['OpenAI', 'deepseek', 'api_base', 'https://new.example/v1'],
+  ['Anthropic', 'anthropic-deepseek', 'model_name', 'renamed-model'],
+]) {
+  test(`editing custom ${key} keeps the explicit ${provider} profile for validation and save`, async (t) => {
+    const profile = { template, level: 'low', value: 'LOW' };
+    const ui = await mountDialog(t, {
+      ...customModel,
+      model_provider: provider,
+      extensions: { reasoning_profile: profile, other: true },
+    });
+    const nameInput = document.querySelector('[data-testid="settings-model-name-field-input"]');
+    await enterValue(key === 'model_name' ? nameInput : field(key), value);
+    assert.equal(await selectCurrentValue(reasoningSelect()), profile.level);
+    assert.equal(await selectCurrentValue(field('reasoning_template')), template);
+    assert.equal(field('reasoning_value').value, profile.value);
+    await click(dialogButton('common.confirm'));
+    assert.deepEqual(probe(ui).params.reasoning_profile, profile);
+    assertSavedReasoning(ui, provider, profile);
+    assert.equal(ui.saved[0][key], value);
+    assert.equal(ui.saved[0].extensions.other, true);
+  });
+}
+
+test('an invalid custom on level requires an explicit choice and can be corrected', async (t) => {
+  const profile = { template: 'openai', level: 'on', value: 'old' };
+  const ui = await mountDialog(t, { ...customModel, extensions: { reasoning_profile: profile } });
+  await click(dialogButton('common.confirm'));
+  assert.equal(probe(ui), undefined);
+  assert.equal(ui.saved.length, 0);
+  await selectValue(reasoningSelect(), 'medium');
+  await click(dialogButton('common.confirm'));
+  assertSavedReasoning(ui, 'OpenAI', { template: 'openai', level: 'medium', value: 'medium' });
+});
+
+test('custom Chat starts at default and sends just the selected mapping for validation and save', async (t) => {
+  const ui = await mountDialog(t, customModel);
+  assert.equal(await selectCurrentValue(reasoningSelect()), '');
+  assert.deepEqual(await selectOptions(reasoningSelect()), ['', 'off', 'low', 'medium', 'high']);
+  assert.equal(field('reasoning_template'), null);
+  assert.equal(previewToggle(), null);
+
+  await selectValue(reasoningSelect(), 'low');
+  const template = field('reasoning_template');
+  assert.equal(await selectCurrentValue(template), 'openai');
+  assert.equal(field('reasoning_value').value, 'low');
+  assert.deepEqual(await selectOptions(template), [
+    'openai', 'deepseek', 'zai', 'qwen', 'openrouter', 'together', 'thinking-budget',
+  ]);
+  await selectValue(template, 'deepseek');
+  await selectValue(reasoningSelect(), 'high');
+  assert.equal(field('reasoning_value').value, 'high');
+  await enterValue(field('reasoning_value'), 'MAX_1');
+  assert.ok(previewToggle());
+  assert.equal(ui.requests.some(({ params }) => params.operation === 'preview_reasoning'), false);
+
+  await click(dialogButton('common.confirm'));
+  const expected = { template: 'deepseek', level: 'high', value: 'MAX_1' };
+  assert.deepEqual(probe(ui).params.reasoning_profile, expected);
+  assert.equal(probe(ui).params.reasoning_level, '');
+  assert.deepEqual(ui.saved[0].extensions.reasoning_profile, expected);
+  assert.equal(ui.saved[0].reasoning_level, '');
+  assertSavedReasoning(ui, 'OpenAI', expected);
+});
+
+test('reopening restores the edited API value and selecting default clears only the mapping', async (t) => {
+  const profile = { template: 'openrouter', level: 'high', value: 'ultra' };
+  const extensions = { reasoning_profile: profile, kv_cache: { mode: 'affinity' } };
+  const ui = await mountDialog(t, { ...customModel, extensions });
+  assert.equal(await selectCurrentValue(reasoningSelect()), 'high');
+  assert.equal(await selectCurrentValue(field('reasoning_template')), 'openrouter');
+  assert.equal(field('reasoning_value').value, 'ultra');
+  await selectValue(reasoningSelect(), '');
+  assert.equal(field('reasoning_value'), null);
+  assert.equal(previewToggle(), null);
+  await click(dialogButton('common.confirm'));
+  assert.equal(probe(ui).params.reasoning_profile, null);
+  assert.deepEqual(ui.saved[0].extensions, { reasoning_profile: null, kv_cache: { mode: 'affinity' } });
+  assertSavedReasoning(ui, 'OpenAI', null);
+  assert.deepEqual(extensions.reasoning_profile, profile);
+});
+
+test('switching custom protocols retains the level and resets the template and its API value', async (t) => {
+  await mountDialog(t, customModel);
+  await selectValue(reasoningSelect(), 'high');
+  await selectValue(field('reasoning_template'), 'thinking-budget');
+  await enterValue(field('reasoning_value'), '512');
+  await selectValue(protocolSelect(), 'anthropic');
+  assert.deepEqual(await selectOptions(reasoningSelect()), ['', 'off', 'low', 'medium', 'high']);
+  assert.equal(await selectCurrentValue(reasoningSelect()), 'high');
+  assert.equal(await selectCurrentValue(field('reasoning_template')), 'anthropic');
+  assert.deepEqual(await selectOptions(field('reasoning_template')), [
+    'anthropic', 'anthropic-deepseek', 'anthropic-zai', 'anthropic-budget', 'anthropic-qwen-budget',
+  ]);
+  assert.equal(field('reasoning_value').value, 'high');
+  await selectValue(field('reasoning_template'), 'anthropic-deepseek');
+  await enterValue(field('reasoning_value'), 'ultra');
+  await selectValue(protocolSelect(), 'openai');
+  assert.equal(await selectCurrentValue(reasoningSelect()), 'high');
+  assert.equal(await selectCurrentValue(field('reasoning_template')), 'openai');
+  assert.equal(field('reasoning_value').value, 'high');
+});
+
+test('Anthropic off defaults to disabled and sends the same profile for validation and save', async (t) => {
+  const ui = await mountDialog(t, { ...customModel, model_provider: 'Anthropic' });
+  assert.equal(await selectCurrentValue(reasoningSelect()), '');
+  assert.equal(field('reasoning_template'), null);
+  await selectValue(reasoningSelect(), 'medium');
+  await selectValue(field('reasoning_template'), 'anthropic-zai');
+  await selectValue(reasoningSelect(), 'off');
+  assert.deepEqual(await selectOptions(field('reasoning_template')), ['anthropic', 'anthropic-qwen']);
+  assert.equal(field('reasoning_value').value, 'disabled');
+  assert.equal(field('reasoning_value').disabled, true);
+  await click(dialogButton('common.confirm'));
+  const expected = { template: 'anthropic', level: 'off', value: 'disabled' };
+  assert.equal(probe(ui).params.model_provider, 'Anthropic');
+  assert.deepEqual(probe(ui).params.reasoning_profile, expected);
+  assert.deepEqual(ui.saved[0].extensions.reasoning_profile, expected);
+  assertSavedReasoning(ui, 'Anthropic', expected);
+});
+
+for (const [model_provider, offTemplate, budgetTemplate] of [
+  ['OpenAI', 'vllm', 'thinking-budget'],
+  ['Anthropic', 'anthropic-qwen', 'anthropic-qwen-budget'],
+]) {
+  test(`${offTemplate} is fixed to false and only available when off`, async (t) => {
+    const ui = await mountDialog(t, { ...customModel, model_provider });
+    await selectValue(reasoningSelect(), 'off');
+    const template = field('reasoning_template');
+    const input = field('reasoning_value');
+    await selectValue(template, offTemplate);
+    assert.equal(input.disabled, true);
+    assert.equal(input.value, 'false');
+    await selectValue(reasoningSelect(), 'low');
+    assert.equal(await selectCurrentValue(template), model_provider.toLowerCase());
+    assert.equal(input.disabled, false);
+    assert.equal(input.value, 'low');
+    await selectValue(reasoningSelect(), 'off');
+    await selectValue(template, offTemplate);
+    await click(dialogButton('common.confirm'));
+    const expected = { template: offTemplate, level: 'off', value: 'false' };
+    assert.deepEqual(probe(ui).params.reasoning_profile, expected);
+    assert.deepEqual(ui.saved[0].extensions.reasoning_profile, expected);
+  });
+
+  test(`${budgetTemplate} restores the saved value and checks the output limit before probing`, async (t) => {
+    const ui = await mountDialog(t, {
+      ...customModel, model_provider, max_tokens: 8192,
+      extensions: { reasoning_profile: { template: budgetTemplate, level: 'medium', value: '512' } },
+    });
+    const input = field('reasoning_value');
+    assert.equal(await selectCurrentValue(field('reasoning_template')), budgetTemplate);
+    assert.equal(input.value, '512');
+    for (const [level, budget] of [['low', '1024'], ['medium', '4096'], ['high', '8192']]) {
+      await selectValue(reasoningSelect(), level);
+      assert.equal(input.value, budget);
+    }
+    for (const value of ['8192', '8193', '0', '1.5', '1000000000']) {
+      await enterValue(input, value);
+      await click(dialogButton('common.confirm'));
+      assert.equal(input.getAttribute('aria-invalid'), 'true');
+    }
+    assert.equal(probe(ui), undefined);
+    await enterValue(input, '1');
+    await click(dialogButton('common.confirm'));
+    const expected = { template: budgetTemplate, level: 'high', value: '1' };
+    assert.deepEqual(probe(ui).params.reasoning_profile, expected);
+    assert.deepEqual(ui.saved[0].extensions.reasoning_profile, expected);
+  });
+}
+
+test('Anthropic budgets restore and validate the minimum and output token limit before probing', async (t) => {
+  const ui = await mountDialog(t, {
+    ...customModel, model_provider: 'Anthropic', max_tokens: 16384,
+    extensions: { reasoning_profile: { template: 'anthropic-budget', level: 'medium', value: '4567' } },
+  });
+  const input = field('reasoning_value');
+  assert.equal(await selectCurrentValue(reasoningSelect()), 'medium');
+  assert.equal(await selectCurrentValue(field('reasoning_template')), 'anthropic-budget');
+  assert.equal(input.value, '4567');
+  for (const [level, budget] of [['low', '2048'], ['medium', '8192'], ['high', '16384']]) {
+    await selectValue(reasoningSelect(), level);
+    assert.equal(input.value, budget);
+  }
+  for (const value of ['16384', '16385', '1023', '1.5', '1000000000']) {
+    await enterValue(input, value);
+    await click(dialogButton('common.confirm'));
+    assert.equal(input.getAttribute('aria-invalid'), 'true');
+  }
+  assert.equal(probe(ui), undefined);
+  await enterValue(input, '1024');
+  await click(dialogButton('common.confirm'));
+  const expected = { template: 'anthropic-budget', level: 'high', value: '1024' };
+  assert.deepEqual(probe(ui).params.reasoning_profile, expected);
+  assert.deepEqual(ui.saved[0].extensions.reasoning_profile, expected);
+});
+
+test('legacy labels map to the nearest visible level without changing the saved API value', () => {
+  for (const [old, level] of [['minimal', 'low'], ['xhigh', 'high'], ['max', 'high'], ['off', 'off']]) {
+    const template = old === 'off' ? 'zai' : 'openai';
+    const value = old === 'off' ? 'disabled' : old;
+    const saved = {
+      ...customModel, model_provider: 'OpenAI', model_name: 'legacy', api_base: vendor.api_base, api_key: '',
+      extensions: { reasoning_profile: { template, level: old, value } },
+    };
+    const draft = createModelDraft(saved, catalog);
+    assert.equal(draft.custom_reasoning_level, level);
+    assert.deepEqual(modelDraftToEntry(draft, saved, catalog, true).extensions.reasoning_profile, {
+      template: old === 'off' ? 'deepseek' : template, level, value,
+    });
+  }
+});
+
+test('an existing string-thinking format remains editable', async (t) => {
+  const profile = { template: 'string-thinking', level: 'medium', value: 'old' };
+  const ui = await mountDialog(t, { ...customModel, extensions: { reasoning_profile: profile } });
+  assert.equal(await selectCurrentValue(field('reasoning_template')), 'string-thinking');
+  assert.equal(field('reasoning_value').value, 'old');
+  await enterValue(field('reasoning_value'), 'custom');
+  await click(dialogButton('common.confirm'));
+  assert.deepEqual(ui.saved[0].extensions.reasoning_profile, { ...profile, value: 'custom' });
+});
+
+test('invalid values block probes, budget and off modes use only compatible defaults', async (t) => {
+  const ui = await mountDialog(t, customModel);
+  await selectValue(reasoningSelect(), 'high');
+  const template = field('reasoning_template');
+  const input = field('reasoning_value');
+  await enterValue(input, 'no spaces');
+  await click(dialogButton('common.confirm'));
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  await selectValue(template, 'thinking-budget');
+  assert.equal(input.value, '8192');
+  for (const value of ['0', '-1', '1.5', '1000000000']) {
+    await enterValue(input, value);
+    await click(dialogButton('common.confirm'));
+    assert.equal(input.getAttribute('aria-invalid'), 'true');
+  }
+  assert.equal(probe(ui), undefined);
+  await selectValue(reasoningSelect(), 'off');
+  assert.equal(await selectCurrentValue(template), 'openai');
+  assert.equal(input.value, 'none');
+  assert.deepEqual(await selectOptions(template), ['openai', 'deepseek', 'qwen', 'openrouter', 'together', 'vllm']);
+  await selectValue(template, 'deepseek');
+  assert.equal(input.disabled, true);
+  assert.equal(input.value, 'disabled');
+  await selectValue(template, 'qwen');
+  assert.equal(input.value, 'false');
+  await selectValue(reasoningSelect(), 'medium');
+  assert.equal(input.disabled, false);
+  assert.equal(input.value, 'medium');
+});
+
+test('preview sends no credentials and discards a superseded response', async (t) => {
+  const pending = [];
+  const ui = await mountDialog(t, customModel, {}, () => new Promise((resolve) => pending.push(resolve)));
+  await selectValue(reasoningSelect(), 'low');
+  await click(previewToggle());
+  const waitForPreview = () => act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  await waitForPreview();
+  assert.deepEqual(ui.requests.at(-1).params, {
+    operation: 'preview_reasoning',
+    model_provider: 'OpenAI',
+    reasoning_profile: { template: 'openai', level: 'low', value: 'low' },
+  });
+  await selectValue(protocolSelect(), 'anthropic');
+  await waitForPreview();
+  assert.deepEqual(ui.requests.at(-1).params, {
+    operation: 'preview_reasoning',
+    model_provider: 'Anthropic',
+    reasoning_profile: { template: 'anthropic', level: 'low', value: 'low' },
+  });
+  const previews = ui.requests.filter(({ params }) => params?.operation === 'preview_reasoning');
+  assert.deepEqual(previews.map(({ method }) => method), ['config.validate_model', 'config.validate_model']);
+  const expected = { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } };
+  await act(async () => pending[1]({ reasoning_params: expected }));
+  await act(async () => pending[0]({ reasoning_params: { reasoning_effort: 'low' } }));
+  const content = document.querySelector('[data-testid="settings-model-dialog-reasoning-preview-content"]');
+  assert.deepEqual(JSON.parse(content.textContent), expected);
+  assert.equal(probe(ui), undefined);
+  assert.equal(ui.saved.length, 0);
+});
 
 test('reopening model details retains the API key and fetches remote models without re-entry', async (t) => {
   const model = parseModelResource({ model: {
