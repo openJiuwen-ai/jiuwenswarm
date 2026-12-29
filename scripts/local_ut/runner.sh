@@ -16,6 +16,23 @@ ut_runner_platform() {
         *) echo 'Unsupported Docker server architecture.' >&2; return 1 ;;
     esac
 }
+ut_runner_digest() {
+    python -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$1"
+}
+# The tag names the Dockerfile content, so an unchanged file is never rebuilt.
+ut_runner_tag() {
+    local digest
+    digest=$(ut_runner_digest "$1") || return 1
+    printf 'swarm-ut-runner:%s\n' "${digest:0:16}"
+}
+# Print the local runner image, building it on first use. Build output goes to stderr.
 ut_runner_image() {
-    python "$1/proof.py" image --policy "$1/policy.json" --platform "$2"
+    local digest tag
+    digest=$(ut_runner_digest "$1") || return 1
+    tag=$(ut_runner_tag "$1") || return 1
+    if ! docker image inspect "$tag" >/dev/null 2>&1; then
+        echo "Building $tag once from $1" >&2
+        docker build --platform "$2" --build-arg "UT_DOCKERFILE_SHA256=$digest" -t "$tag" - < "$1" >&2 || return 1
+    fi
+    printf '%s\n' "$tag"
 }

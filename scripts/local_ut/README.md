@@ -4,27 +4,25 @@
 
 ## 首次准备
 
-需要 Bash、Git >= 2.38、Docker；Windows 使用 WSL2。运行器按 Docker 服务端原生架构选择经策略认可的 `linux/amd64` 或 `linux/arm64` 固定镜像，Apple Silicon 使用原生 ARM64。产品工作区需干净，源提交已在本地提交；origin 指向来源 fork，upstream 指向官方仓库。发布指令会在证明上传成功后推送已测 feature 提交，禁止推送主干或证据分支作为产品分支。所有本地入口需要本仓 `.venv` 中的 Python 3.11+，只有标准库依赖，不需要本地安装产品依赖。
+需要 Bash、Git >= 2.38、Docker；Windows 使用 WSL2。运行器按 Docker 服务端原生架构使用 `linux/amd64` 或 `linux/arm64`，Apple Silicon 使用原生 ARM64。产品工作区需干净，源提交已在本地提交；origin 指向来源 fork，upstream 指向官方仓库。发布指令会在证明上传成功后推送已测 feature 提交，禁止推送主干或证据分支作为产品分支。所有本地入口需要本仓 `.venv` 中的 Python 3.11+，只有标准库依赖，不需要本地安装产品依赖。
 
 全量入口要求 Docker 至少有 7 GiB 实际可用内存；Docker Desktop 应配置为 8 GiB 或更多，低于要求会在启动测试前报错。建议虚拟磁盘至少保留 16 GiB 可用空间，容纳下载缓存、独立虚拟环境及数万项用例的临时数据。诊断容器和卷会重复占用空间；运行前核对磁盘余量，只清理已确认不需要的本任务临时数据，不用全局 prune 清空其他项目资源。框架不会自动修改宿主机的 Docker 全局配置。
 
-维护者构建一次认可镜像，记录不可变 image ID，生成策略并评审后发布。不要每次测试或 CI 时重新认可策略：
+测试镜像由 [`.agents/skills/local-ut/assets/Dockerfile`](../../.agents/skills/local-ut/assets/Dockerfile) 在开发者本机构建，不发布、不分发。`runner.sh` 以该文件的 SHA-256 命名标签，首次运行时构建，内容不变则一直复用，变化后自动构建新镜像。构建时把摘要写入镜像，证明记录该摘要，CI 核对它与策略一致；手工构建的镜像没有摘要，不能签发证明。
+
+策略绑定 Dockerfile 和执行程序的摘要，不绑定镜像 ID。基础镜像固定 digest，uv 固定版本，产品依赖由 `uv.lock` 锁定；apt 安装的系统包没有锁版本，不同时间构建的镜像可能有小版本差异，这是不分发镜像的代价。
+
+修改框架程序或 Dockerfile 后，更新策略并随 PR 评审：
 
 ```bash
-docker build --platform linux/amd64 -t swarm-ut-runner:amd64-v1 scripts/local_ut
-docker build --platform linux/arm64 -t swarm-ut-runner:arm64-v1 scripts/local_ut
-uv venv .venv
 source .venv/bin/activate
 export PYTHONPATH=.:${PYTHONPATH:-}
 python scripts/local_ut/proof.py policy \
-  --runner "linux/amd64=$(docker image inspect swarm-ut-runner:amd64-v1 --format '{{.Id}}')" \
-  --runner "linux/arm64=$(docker image inspect swarm-ut-runner:arm64-v1 --format '{{.Id}}')" \
+  --dockerfile .agents/skills/local-ut/assets/Dockerfile \
   --output scripts/local_ut/policy.json
 ```
 
-通过 `docker save/load` 共享同一个镜像，保持 image ID 一致；若接入镜像仓库，先增加并评审 registry digest 的分发配置。基础镜像固定 digest，框架策略同时绑定 Dockerfile 和执行程序摘要。
-
-策略 v2 的 profiles 显式列出每个获准架构及其镜像。维护者可以只认可所需架构；没有原生架构配置时入口失败，不自动退回模拟执行。证明分别记录实际架构和镜像，CI 验证二者的配对关系，不要求 CI 自身与本地运行器同架构。
+策略 v3 的 `platforms` 列出获准架构。没有原生架构配置时入口失败，不自动退回模拟执行。证明记录实际架构，不要求 CI 自身与本地运行器同架构。
 
 ## 原子操作
 
@@ -49,7 +47,7 @@ bash scripts/local_ut/local.sh publish develop  # 生成、发布证明，再推
 
 保留 all-extras、旧 telemetry fixture（仅目录存在时）与初始化命令回退。固定 Python 3.12 镜像自带 SQLite >= 3.35，直接使用标准库并在启动时验证版本，不再强制替换为旧 pysqlite3 扩展。uv sync 增加 `--locked` 并使用锁文件登记的源（不替换镜像源而重新解析），锁文件过期会失败。测试工具、fastmcp、rich、httpx2 等均使用项目锁定版本，不在 sync 后进行额外的非锁定安装或降级；夹具也显式声明并锁定所需测试依赖。补充记录实际依赖；取消 OBS 凭据、上传与流水线变量写入，由 fork 证据分支替代。
 
-用户态 QEMU 会让父子进程读到不同的启动计数和可执行文件，不适用于本仓依赖真实进程身份的 UT。原生镜像选择避免这种环境差异，不放宽 PID 防复用检查、功能断言或测试超时。镜像保留的 QEMU 地址布局参数不参与原生执行。
+用户态 QEMU 会让父子进程读到不同的启动计数和可执行文件，不适用于本仓依赖真实进程身份的 UT。使用原生架构避免这种环境差异，不放宽 PID 防复用检查、功能断言或测试超时。镜像保留的 QEMU 地址布局参数不参与原生执行。
 
 不能把上游既有失败改成成功、跳过额外用例或把小样本测试当作全量证明。
 
@@ -71,13 +69,17 @@ export UT_APPROVED_POLICY=/opt/approved-ut-framework/policy.json
 bash "$UT_APPROVED_FRAMEWORK/ci.sh"
 ```
 
-验证器核对 source/base/tree、源提交身份、uv.lock blob、策略、镜像和平台、90 天有效期、全部报告摘要、两 worker 完整一致的收集及全部 JUnit suite；失败/错误不为 0、零用例或全部跳过均拒绝。
+目标分支更新后，已有证明不会立刻失效：策略的 `max_base_lag_hours`（当前 24）规定基线最多落后多久。从该基线被下一个合入取代时起算，不按基线提交自身的时间，因此目标分支长时间无合入不会使证明过期。基线还必须曾是目标分支的最新提交（位于 first-parent 主线），且源提交与当前目标分支合并无冲突。设为 0 或不配置时，只接受当前最新基线。发布时使用同一规则。
+
+放宽后的代价：证明只说明 PR 与所测基线合并后通过，不能发现它与其后合入改动之间的语义冲突，需要由目标分支的定时全量 UT 兜底。源提交变化仍然必须重跑。
+
+验证器核对 source/base/tree、源提交身份、uv.lock blob、策略、Dockerfile 摘要和平台、90 天有效期、全部报告摘要、两 worker 完整一致的收集及全部 JUnit suite；失败/错误不为 0、零用例或全部跳过均拒绝。
 
 pytest 9 的 JUnit 汇总会计算 subtest，却复用父用例的 `<testcase>`。控制端独立记录 subtest 成功、跳过和失败数量，验证器要求这些数量精确解释汇总与用例元素之差；失败 subtest 同样拒绝。`statistics.tests` 对应收集的主用例及收集阶段跳过，`subtests` 单独记录子用例，`reported_tests` 保留 JUnit 原始总数。
 
-证据拉取使用浅克隆、部分克隆和稀疏检出，只请求匹配 source/base 的目录；服务器不支持过滤时可能退化成下载整棵证据树，需要结合实际 fork 体积监测。
+证据拉取使用浅克隆、部分克隆和稀疏检出，只请求匹配 source 的目录；服务器不支持过滤时可能退化成下载整棵证据树，需要结合实际 fork 体积监测。
 
-合入由平台执行，不由验证器操作。源或目标分支变化后必须使检查失效并重跑，在合入时要求当前最新 source/base 的成功检查，避免校验后分支变化。须在实际 GitCode 流水线和分支保护配置中落实此项；本仓只提供入口，不自动变更远端配置。
+合入由平台执行，不由验证器操作。源提交变化后必须使检查失效并重新执行，在合入时要求当前最新 source 的成功检查，避免校验后分支变化。目标分支变化只影响基线落后时长，允许在策略时限内沿用；平台需保证检查结果本身不会无限期有效，例如合入前重新执行该检查。须在实际 GitCode 流水线和分支保护配置中落实此项；本仓只提供入口，不自动变更远端配置。
 
 ## 双容器端到端模拟
 

@@ -55,7 +55,9 @@ cat >> fixture_app.py <<'PY'
 def increment(value: int) -> int:
     return value + 1
 PY
-mkdir -p tests/unit_tests scripts/local_ut
+assets=.agents/skills/local-ut/assets
+mkdir -p tests/unit_tests scripts/local_ut "$assets"
+cp "$product/$assets/Dockerfile" "$assets/"
 cat > tests/unit_tests/test_fixture.py <<'PY'
 from fixture_app import increment
 
@@ -67,12 +69,12 @@ PY
 for file in "$framework/"*; do
     [ ! -f "$file" ] || cp "$file" scripts/local_ut/
 done
-git add fixture_app.py tests/unit_tests scripts/local_ut
+git add fixture_app.py tests/unit_tests scripts/local_ut "$assets"
 git -c core.hooksPath=/dev/null commit --quiet --no-gpg-sign -m 'test: add executable protocol fixture'
 echo "Executable fixture only; not the swarm full-suite acceptance: $exchange"
 bash scripts/local_ut/local.sh publish develop
 platform=$(ut_runner_platform)
-image=$(ut_runner_image "$framework" "$platform")
+image=$(ut_runner_image "$assets/Dockerfile" "$platform")
 docker run --rm --name "swarm-ut-protocol-ci-$$" --platform "$platform" \
     --mount "type=bind,source=$framework,target=/framework,readonly" \
     --mount "type=bind,source=$exchange,target=$exchange" \

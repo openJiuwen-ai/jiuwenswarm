@@ -54,6 +54,7 @@
   - [Desktop auto-update design](WindowsAutoUpdateDesign.md)
   - [Logging System](Logs.md)
   - [Debug Trace](DebugTrace.md)
+  - [Local UT and PR Workflow](LocalUTWorkflow.md)
 - [Development practices](development-practices/README.md)
   - [Daily report generator practice](development-practices/JiuwenSwarm-Daily-Report-Generator.md)
   - [Code review assistant practice](development-practices/JiuwenSwarm-Code-Review-Assistant.md)
