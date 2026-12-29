@@ -15,6 +15,10 @@ import {
   type ApprovalStatus,
 } from '../../features/approvals/approvalsApi';
 import {
+  WORKSPACE_QUOTA_EXPAND,
+  approvalDisplayTitle,
+} from '../../features/approvals/approvalDisplayTitle';
+import {
   createWorkspaceExpandRequest,
   fetchWorkspaceUsage,
   isPendingWorkspaceExpandExistsError,
@@ -36,11 +40,13 @@ import { TableColumnFilter } from '../common/TableColumnFilter';
 import { ApproverPicker } from '../common/ApproverPicker';
 import { copyHistoryText } from '../../utils/copyHistoryText';
 
-const WORKSPACE_QUOTA_EXPAND = 'workspace_quota_expand';
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 const DEFAULT_PAGE_SIZE = 20;
 const STATUS_FILTERS: ApprovalStatus[] = ['pending', 'approved', 'rejected', 'cancelled'];
-function businessLabel(businessType: string, t: (key: string) => string): string {
+function businessLabel(
+  businessType: string,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
   const key = `approvals.business.${businessType}`;
   const translated = t(key);
   return translated === key ? businessType : translated;
@@ -642,7 +648,7 @@ export function ApprovalsPanel() {
               <tbody>
                 {pagedItems.map((item) => {
                   const typeLabel = businessLabel(item.business_type, t);
-                  const title = item.title || typeLabel;
+                  const title = approvalDisplayTitle(t, item) || typeLabel;
                   const quota = requestedQuotaText(item);
                   const reason = item.reason?.trim() || '—';
                   return (
@@ -762,7 +768,7 @@ export function ApprovalsPanel() {
 
       {resubmitItem ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop-strong"
           onClick={closeResubmit}
         >
           <div

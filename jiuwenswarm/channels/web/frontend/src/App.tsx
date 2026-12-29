@@ -53,6 +53,7 @@ import { reenterJiuwenMate } from './features/jiuwenmate/publicNav';
 import type { JiuwenMateExistingPage } from './features/jiuwenmate/types';
 import { SkillPanel } from './components/SkillPanel';
 import { AgentManagementPanel } from './components/AgentManagementPanel';
+import { resolveChatCreateSkill } from './features/agentManagement/port';
 import { WorkspacePanel } from './components/WorkspacePanel/index';
 import { ApprovalsPanel } from './components/ApprovalsPanel/index';
 import { useWorkspaceQuotaEnabled } from './features/workspace/useWorkspaceQuotaEnabled';
@@ -155,10 +156,12 @@ import {
 import { useDesktopBrowserAutoOpen } from './features/desktopBrowserFile';
 import { useBrowserAgentActivity } from './features/browserAgentActivity';
 import {
+  ApplicationMenuProvider,
   useAppearancePart,
   WebUISlotProvider,
   WebUIPageHost,
   useWebUIPanels,
+  type WebUIModeSelection,
   type WebUIPageTarget,
   type WebUIStyleOverrides,
 } from './features/webui';
@@ -280,7 +283,8 @@ import { actionKey } from './features/a2ui/actionDefaults';
 import { submitForTurn, syncSubmissionTurns } from './features/a2ui/submission';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
+import { pruneEnabledExtensions, restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
+import { useConnectorStore } from './stores/connectorStore';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -762,6 +766,7 @@ function AppContent({
   const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
   const [webUIPageRefreshKey, setWebUIPageRefreshKey] = useState(0);
+  const [webUIModeSelection, setWebUIModeSelection] = useState<WebUIModeSelection | null>(null);
   const closeWebUIPage = useCallback(() => {
     setWebUIPage(null);
     setActiveNav((nav) => (nav === 'webui' ? 'chat' : nav));
@@ -2529,7 +2534,11 @@ function AppContent({
           turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
           extensionsHydrated: localExtensionsHydrated,
         })) {
-          restoreSessionEquipment(targetSessionId, session.session_equipment);
+          restoreSessionEquipment(
+            targetSessionId,
+            session.session_equipment,
+            isEnterprise() ? { retainMcps: true } : undefined,
+          );
         }
       }
       if (sessionIdRef.current === targetSessionId) {
@@ -4289,6 +4298,14 @@ function AppContent({
     setActiveNav('chat');
     requestComposerFocus();
   }, [disposeInFlightHistoryHandles, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject]);
+
+  useEffect(() => {
+    if (!isEnterprise() || sessionId !== NEW_CONVERSATION_ID) return;
+    const silent = useConnectorStore.getState().myConnectors.length > 0;
+    void useConnectorStore.getState().loadList('local', { silent }).then(() => {
+      pruneEnabledExtensions(NEW_CONVERSATION_ID);
+    });
+  }, [sessionId]);
 
   // 监听从 SkillPanel 发来的"新建会话并插入技能"事件
   useEffect(() => {
@@ -6240,28 +6257,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     }
   }, [activeNav, sessionId, webUIPage]);
 
-  if (isJiuwenMate) {
-    return (
-      <>
-        <JiuwenMateApp
-          onExit={() => {
-            setIsJiuwenMate(false);
-            if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
-          }}
-          groupId={route.kind === 'group-chat' ? route.groupId : undefined}
-          onSelectGroup={(groupId) => navigate(groupId ? { kind: 'group-chat', groupId } : { kind: 'chat-new' })}
-          renderExistingPage={renderJiuwenMateExistingPage}
-          hiddenExistingPages={jiuwenMateHiddenPages}
-          useInstalledExpertRef={openInstalledExpertRef}
-          confirmDiscardSettings={confirmDiscardSettings}
-        />
-        <LoginDialog />
-      </>
-    );
-  }
-
   const webUIPageSection =
-    webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
+    !isJiuwenMate && webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
       <div
         key={webUIPageRefreshKey}
         className={`app-section flex min-h-0 min-w-0 flex-col overflow-y-auto${activeNav === 'webui' ? '' : ' is-hidden'}`}
@@ -6272,15 +6269,39 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     ) : null;
 
   return (
-    <WebUISlotProvider
-      sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
-      activePage={activeNav === 'webui' ? webUIPage : null}
-      onOpenPage={(target) => {
-        if (handleNavigate('webui')) setWebUIPage(target);
-      }}
-      onClosePage={closeWebUIPage}
-    >
-    {webUIPanels.localViews}
+    <ApplicationMenuProvider appMode={isJiuwenMate ? 'team' : 'personal'}>
+      {isJiuwenMate ? (
+        <>
+          <JiuwenMateApp
+            onExit={() => {
+              setIsJiuwenMate(false);
+              if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
+            }}
+            groupId={route.kind === 'group-chat' ? route.groupId : undefined}
+            onSelectGroup={(groupId) => navigate(groupId ? { kind: 'group-chat', groupId } : { kind: 'chat-new' })}
+            renderExistingPage={renderJiuwenMateExistingPage}
+            hiddenExistingPages={jiuwenMateHiddenPages}
+            useInstalledExpertRef={openInstalledExpertRef}
+            confirmDiscardSettings={confirmDiscardSettings}
+          />
+          <LoginDialog />
+        </>
+      ) : (
+        <WebUISlotProvider
+          sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
+          workMode={workspaceWorkMode}
+          activePage={activeNav === 'webui' ? webUIPage : null}
+          selectedMode={webUIModeSelection}
+          onSelectMode={setWebUIModeSelection}
+          onOpenPage={(target) => {
+            if (!handleNavigate('webui')) return false;
+            setWebUIPage(target);
+            return true;
+          }}
+          onOpenNativeChat={() => activeNav === 'chat' || handleNavigate('chat')}
+          onClosePage={closeWebUIPage}
+        >
+        {webUIPanels.localViews}
     <div
       className={`shell shell--icon-rail ${activeNav === 'agents' ? 'shell--agent-management' : ''}`}
       data-testid="app-shell"
@@ -6304,6 +6325,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       <SessionSidebar
         webUIReady={initialDataLoaded && isConnected}
         activeNav={activeNav}
+        openWebUIPage={webUIPage}
         onNavigate={handleNavItemClick}
         onNewSession={handleNewSession}
         showNewSession={false}
@@ -6321,6 +6343,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           if (key === sidebarPeek) peekSurfaceProps.onPointerDownCapture();
         }}
         onToggleJiuwenMate={isEnterprise() ? undefined : () => {
+          if (!confirmLeaveSettings()) return;
           setIsJiuwenMate(reenterJiuwenMate({ isJiuwenMate, activeNav }).isJiuwenMate);
         }}
       />
@@ -6367,6 +6390,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 activeSessionId={route.kind === 'group-chat'
                   ? route.groupId ?? null
                   : activeNav === 'cron' || sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                hideActiveSessionSelection={activeNav === 'webui'
+                  && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main')}
                 revealSessionId={activeNav === 'chat' ? appEditSessionToReveal : null}
                 onSessionRevealed={handleAppEditSessionRevealed}
                 onNew={(options) => requestSessionNavigation('new', options)}
@@ -6679,11 +6704,12 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               onUseGroupPrompt={handleUseGroupPrompt}
               onCreateViaChat={() => requestSessionNavigation('new', {
                 initialInputValue: t('agentManagement.actions.createViaChatPrompt'),
-                initialSelectedSkills: ['workswarm-builtin'],
+                initialSelectedSkills: [resolveChatCreateSkill('agent', isEnterprise())],
+                forceMode: 'agent',
               })}
               onCreateGroupViaChat={() => requestSessionNavigation('new', {
                 initialInputValue: t('agentManagement.group.actions.createViaChatPrompt'),
-                initialSelectedSkills: ['workswarm-builtin'],
+                initialSelectedSkills: [resolveChatCreateSkill('group', isEnterprise())],
                 forceMode: 'agent',
               })}
               navigationRequest={agentManagementNavigationRequest}
@@ -6798,7 +6824,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           >
             {activeNav === 'webui' && (
               <ConversationSidebar
-                activeSessionId={null}
+                activeSessionId={route.kind === 'group-chat'
+                  ? route.groupId ?? null
+                  : sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                hideActiveSessionSelection
                 onNew={(options) => requestSessionNavigation('new', options)}
                 onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
@@ -7031,6 +7060,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       <LoginDialog />
     </div>
     </WebUISlotProvider>
+      )}
+    </ApplicationMenuProvider>
   );
 }
 

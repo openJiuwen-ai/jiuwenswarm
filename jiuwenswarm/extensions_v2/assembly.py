@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.events import (
-    EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
+    Event, EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
 )
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
@@ -23,6 +23,7 @@ from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompacti
 from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
 from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
+from jiuwenswarm.extensions_v2.event_types.server_start import SERVER_START, ServerStartInput
 from jiuwenswarm.extensions_v2.event_types.session_create import SESSION_CREATE_EVENT, creation_handler
 from jiuwenswarm.extensions_v2.event_types.session_measure import SESSION_MEASURE_EVENT
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
@@ -33,6 +34,7 @@ from jiuwenswarm.extensions_v2.config import (
     resolve_install_report_path, resolve_install_report_settings,
 )
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartEventBus
+from jiuwenswarm.extensions_v2.event_types.server_end import SERVER_END, ServerEndInput, register_server_end_event
 from jiuwenswarm.extensions_v2.management import ExtensionManager
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
@@ -167,6 +169,7 @@ def _host_registrations(
 
     def register_event_types(bus: ExtensionEventBus) -> None:
         bootstrap.register_event_types(bus, assembly.webui, state_reader=assembly.state_reader)
+        register_server_end_event(bus)
 
     def register_handlers(bus: ExtensionEventBus) -> None:
         bootstrap.register_handlers(
@@ -295,6 +298,14 @@ def get_extension_bus() -> _AgentServerEventBus | None:
     return _ASSEMBLY.bus if _ASSEMBLY is not None else None
 
 
+async def notify_server_start() -> None:
+    """Notify active packages without binding a session or delaying admission."""
+    bus = get_extension_bus()
+    if bus is None:
+        return
+    await bus.trigger(Event(SERVER_START, ServerStartInput()))
+
+
 def get_webui_runtime() -> WebUIRuntime | None:
     return _ASSEMBLY.webui if _ASSEMBLY is not None else None
 
@@ -358,6 +369,10 @@ async def shutdown_extensions() -> None:
         assembly = _ASSEMBLY
         if assembly is None:
             return
+        try:
+            await assembly.bus.trigger(Event(SERVER_END, ServerEndInput(reason="worker_exit")))
+        except Exception:
+            logger.exception("[ExtensionsV2] server.end handler failed")
         if _LOCAL_CLI is not None:
             await _LOCAL_CLI.close()
             _LOCAL_CLI = None

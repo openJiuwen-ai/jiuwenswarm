@@ -1315,10 +1315,8 @@ async def test_delete_cleans_runs_kept_under_the_outer_team_home(service, monkey
 
 @pytest.mark.asyncio
 async def test_auto_reply_defaults_and_settings_persist(service, monkeypatch):
-    from jiuwenswarm.server.runtime import group_auto_reply
     from jiuwenswarm.server.runtime import model_routing_registry as registry
 
-    monkeypatch.setattr(group_auto_reply, "AUTO_REPLY_FEATURE_ENABLED", True)
     group = await create(service, members=[
         {"kind": "agent_template", "id": "leader", "member_name": "writer"},
         {"kind": "agent_group", "id": "team", "member_name": "lab"},
@@ -1362,7 +1360,7 @@ async def test_auto_reply_defaults_and_settings_persist(service, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("saved_auto_reply", [None, {"enabled": True, "model_selection": None}])
-async def test_auto_reply_is_hidden_for_existing_groups(service, saved_auto_reply):
+async def test_auto_reply_restores_existing_group_preference(service, saved_auto_reply):
     group = await create(service, members=[{"kind": "agent_template", "id": "leader", "member_name": "writer"}])
     path = gs.group_path(group["group_id"])
     state = json.loads(path.read_text(encoding="utf-8"))
@@ -1375,8 +1373,9 @@ async def test_auto_reply_is_hidden_for_existing_groups(service, saved_auto_repl
     path.write_text(json.dumps(state), encoding="utf-8")
 
     restored = service.get(group["group_id"], user_id="owner", channel_id="web")
-    assert restored["auto_reply"] == {"enabled": False, "model_selection": None}
-    assert gs.read_group(group["group_id"])["auto_reply"] == (saved_auto_reply or restored["auto_reply"])
+    expected = saved_auto_reply or {"enabled": False, "model_selection": None}
+    assert restored["auto_reply"] == expected
+    assert gs.read_group(group["group_id"])["auto_reply"] == expected
     assert "reply_rules" not in restored
     history = await service.history(group["group_id"], {}, user_id="owner", channel_id="web")
     assert history["auto_replies"] == {}

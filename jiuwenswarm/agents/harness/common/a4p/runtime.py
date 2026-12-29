@@ -33,9 +33,10 @@ from jiuwenswarm.agents.harness.common.a4p.cron_token_store import (
 )
 from jiuwenswarm.agents.harness.common.a4p.execution_context import AuthorizerRoute
 from jiuwenswarm.agents.harness.common.a4p.file_scope import (
-    READ_PATH_FIELDS,
-    normalize_read_path_params,
-    read_scope_matches,
+    FILE_PATH_FIELDS,
+    display_path_action,
+    path_verification_params,
+    search_stays_inside,
 )
 from jiuwenswarm.agents.harness.common.a4p.token_expiry import token_expired
 from jiuwenswarm.common.permission_mode import is_auto_permission_mode
@@ -364,7 +365,8 @@ class A4PRuntime:
             return WebAuthorizationRequest(
                 request_id=request_id, mandate=prepared.mandate,
                 signing_options=signing_options, ui_context=ui_context,
-                route=authorizer_route, original_actions=deepcopy(original_actions),
+                route=authorizer_route,
+                original_actions=[display_path_action(a) for a in deepcopy(original_actions)],
                 prepared_action_indexes=list(prepared_indexes),
                 reprepare=reprepare, replaces_request_id=replaces,
             )
@@ -530,9 +532,12 @@ class A4PRuntime:
         params: dict[str, Any] | None,
     ) -> bool:
         try:
-            normalized = normalize_read_path_params(
-                action, normalize_a4p_action_params(action, params),
-            )
+            normalized = normalize_a4p_action_params(action, params)
+            if action in FILE_PATH_FIELDS:
+                expected = await asyncio.to_thread(path_verification_params, token, action, normalized)
+                if expected is None:
+                    return False
+                normalized = expected
         except (ValueError, OSError, RuntimeError):
             return False
         result = await self.server.verify_intent_token(
@@ -548,10 +553,10 @@ class A4PRuntime:
         )
         if not result.valid:
             return False
-        if action not in READ_PATH_FIELDS:
+        if action not in {"glob", "grep"}:
             return True
         try:
-            return await asyncio.to_thread(read_scope_matches, token, action, normalized)
+            return await asyncio.to_thread(search_stays_inside, action, normalized)
         except (ValueError, OSError, RuntimeError):
             return False
 
@@ -569,7 +574,7 @@ class A4PRuntime:
         return {
             "cronJobId": job_id,
             "tokenId": str(token.get("tokenId") or "")[:12],
-            "actions": deepcopy(intent.get("actions") or []),
+            "actions": [display_path_action(a) for a in deepcopy(intent.get("actions") or [])],
             "expireAt": token.get("expireAt"),
         }
 

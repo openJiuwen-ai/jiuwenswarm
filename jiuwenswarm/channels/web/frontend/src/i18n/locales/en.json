@@ -190,6 +190,7 @@
     "rea": "Reverse engineering",
     "connectorMarket": "Extensions",
     "more": "More",
+    "restoreDefaultMenu": "Restore default menu",
     "settings": "Settings",
     "logs": "Logs",
     "update": "Updates",
@@ -2094,7 +2095,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
-        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Trajectory data is always recorded automatically; this switch only controls whether the entry is shown. When off, trajectory pages are hidden, and recorded data can still be diagnosed after re-enabling."
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",
@@ -7227,15 +7228,6 @@
         "url": "MCP service URL",
         "key": "API key"
       },
-      "memoryAccess": {
-        "managedHttp": "Built-in HTTP service",
-        "serviceRunning": "Service running",
-        "serviceStopped": "Service not running",
-        "localService": "Local memory service",
-        "localConfigured": "Configured. The service starts when memory is used.",
-        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
-        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
-      },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
       "mcpDisconnectedBannerSelf": "Not connected yet. Connect to start using it",
@@ -8348,6 +8340,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8358,6 +8351,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"
@@ -9657,8 +9652,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

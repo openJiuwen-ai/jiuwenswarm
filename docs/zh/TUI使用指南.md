@@ -448,7 +448,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | --- | --- |
 | `/memory edit` | 列出当前用户画像、项目长期记忆及日记、共享项目文档；团队场景增加团队文档。Enter 用编辑器打开，缺失的允许文件可创建。保存后由 Memory 看门狗更新索引。 |
 | `/memory status` | 显示 Provider、会话插件状态、实际文档根、项目／团队键和文件统计。 |
-| `/memory toggle memory_enabled` | 开关当前会话的 `agent-memory-plugin`，保留其它装备，下一回合生效；关闭后不回退旧记忆。 |
+| `/memory toggle memory_enabled` | 开关当前会话的自动记忆，保留其它装备，下一回合生效；关闭后不回退旧记忆。 |
 | `/memory toggle memory_forbidden_enabled` | 沿用现有敏感内容过滤配置，与插件开关分别管理。 |
 | `/memory open` | 打开当前文档目录；无图形环境时显示路径。 |
 

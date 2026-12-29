@@ -55,5 +55,5 @@
 .user-login-card input:focus { outline: none; box-shadow: var(--effect-focus-ring); }
 .user-login-primary { background: var(--color-action-primary); color: var(--color-text-inverse); }
 .user-login-card button:disabled { opacity: .5; }
-.user-login-card [role='alert'] { color: var(--color-text-danger, var(--color-text-primary)); font-size: 13px; }
+.user-login-card [role='alert'] { color: var(--color-feedback-danger); font-size: 13px; }
 .user-login-federation { margin-top: 16px; text-align: center; font-size: 12px; color: var(--color-text-secondary); }
