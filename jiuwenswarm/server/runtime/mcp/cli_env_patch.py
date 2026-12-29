@@ -44,37 +44,69 @@ _PATCHED = False
 # errors) must not affect the command itself. Bash cannot set ``-i`` with
 # ``set``, so it is started as ``bash --norc -i`` to give ``$-`` an ``i``;
 # POSIX sh uses ``sh -i`` (``ENV=`` avoids an unrelated startup file). A
-# non-empty ``PS1`` handles ``[ -z "$PS1" ] && return`` guards, while an EXIT
-# trap emits ``export -p`` on a dedicated fd (3) even when a profile calls
-# ``exit`` and redirects stdout. Both rc files are read from the original HOME
-# before connector overrides. Only the exported variables are evaluated in the
-# command shell, so cwd and shell options never leak; noise/failures are
-# suppressed.
+# non-empty ``PS1`` handles ``[ -z "$PS1" ] && return`` guards. The child shell
+# path is captured before rc files can change PATH, and an EXIT trap emits
+# sanitized exports on a dedicated fd (3) even when rc calls ``exit``,
+# redirects stdout, or sets its own EXIT trap. Only plain ``export`` statements
+# are evaluated in the command shell (readonly attributes from ``export -p``
+# are stripped), so connector overrides remain writable; cwd and shell options
+# never leak and noise/failures are suppressed.
 def _profile_source_snippet(filename: str) -> str:
-    script = (
-        'exec 3>&1; PS1=1; '
-        'trap "unset PWD OLDPWD SHLVL _ 2>/dev/null; export -p >&3" 0; '
-        f'. "$HOME/{filename}" >/dev/null 2>&1 || :'
+    def child_script(dump_cmd: str, trap_guard: str) -> str:
+        script = (
+            '__jw_dump() { '
+            'if [ "${__jw_dumped-}" = 1 ]; then return 0; fi; '
+            '__jw_dumped=1; '
+            'unset PWD OLDPWD SHLVL _ 2>/dev/null || :; '
+            f'{dump_cmd}; '
+            '}; '
+            'exec 3>&1; PS1=1; '
+            'trap "__jw_dump" 0; '
+            f'{trap_guard}; '
+            f'. "$HOME/{filename}" >/dev/null 2>&1 || :; '
+            '__jw_dump'
+        )
+        return f"'{script}'"
+
+    bash_script = child_script(
+        'builtin compgen -e | while IFS= builtin read -r __jw_name; do '
+        'case "$__jw_name" in [A-Za-z_]*) ;; *) continue ;; esac; '
+        'case "$__jw_name" in *[!A-Za-z0-9_]*) continue ;; esac; '
+        'builtin printf "export %s=%q\\n" "$__jw_name" "${!__jw_name}" >&3; '
+        'done',
+        'trap() { :; }',
     )
-    quoted = f"'{script}'"
+    sh_script = child_script(
+        'export -p >&3',
+        '__jw_guard_trap() { :; }; alias trap=__jw_guard_trap',
+    )
     return (
         f'if [ -r "$__jw_home/{filename}" ]; then '
         'eval "$( if [ -n "${BASH_VERSION-}" ]; then '
-        f'HOME="$__jw_home" bash --norc -i -c {quoted} </dev/null 2>/dev/null; '
-        f'else HOME="$__jw_home" ENV= sh -i -c {quoted} </dev/null 2>/dev/null; fi )" '
-        '>/dev/null 2>&1 || :; fi'
+        f'HOME="$__jw_home" "$__jw_child_shell" --norc -i -c {bash_script} '
+        '</dev/null 2>/dev/null; '
+        f'else HOME="$__jw_home" ENV= "$__jw_child_shell" -i -c {sh_script} '
+        '</dev/null 2>/dev/null; fi )" >/dev/null 2>&1 || :; fi'
     )
 
 
 _PROFILE_SOURCE_SNIPPET = (
     "__jw_home=$HOME; "
+    'if [ -n "${BASH_VERSION-}" ]; then '
+    '__jw_child_shell=$(command -v bash 2>/dev/null) || __jw_child_shell=/bin/bash; '
+    'case "$__jw_child_shell" in /*) ;; *) __jw_child_shell=/bin/bash ;; esac; '
+    '[ -x "$__jw_child_shell" ] || __jw_child_shell=/bin/bash; '
+    'else '
+    '__jw_child_shell=$(command -v sh 2>/dev/null) || __jw_child_shell=/bin/sh; '
+    'case "$__jw_child_shell" in /*) ;; *) __jw_child_shell=/bin/sh ;; esac; '
+    'fi; '
     + "; ".join(
         (
             _profile_source_snippet(".profile"),
             _profile_source_snippet(".bashrc"),
         )
     )
-    + "; unset __jw_home"
+    + "; unset __jw_home __jw_child_shell"
 )
 
 # Credential keys come from a package's token-schema.json, which is
