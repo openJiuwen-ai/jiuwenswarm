@@ -60,6 +60,8 @@ SDK 侧 provider demand / export gate 机制（capture-only demand、`_ExportGat
 
 ## 验证
 
+[!13135](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13135/discuss) 的自动检视记录（评论 `213318083`）单独报告了 R2 增量复测。对比基线为 `19547a49f30`，候选为 `34544e1854b9`。在独立工作树中运行轨迹 HTTP、公共观测配置及指定的调试、插件释放和会话用量用例，共 71 项通过。该轮结果只覆盖上述候选，不能据此确定下列各次本地测试的提交。最终合入差异可用 `git diff 7c3f7b5c5 175dff136` 查看。
+
 - `uv run pytest tests/unit_tests/observability/test_trajectory_config.py`：7 passed（开关组合恒启用、路径与限额解析、retention 边界）。
 - `uv run pytest tests/unit_tests/agentserver/test_trajectory_runtime_wiring.py`：18 passed（capture-only demand、旧开关惰性、显式导出并存）。
 - `uv run pytest tests/unit_tests/agentserver/test_observability_hot_reload.py`：26 passed（导出热切换、sink 恒续不重启、plugin lease 边界）。

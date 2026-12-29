@@ -23,4 +23,8 @@ design_note: 沿用根上下文和已安装的自动审批策略，直接落实�
 
 ## 验证
 
+据 [!13152 的验证说明](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13152/discuss)，对照基线为 develop 的 `96c89ff34a`，使用隔离 Linux 环境、Python 3.11 和该分支冻结依赖。对照组关闭覆盖率，修复组沿用默认配置。40 项聚焦用例通过。扩大回归范围后，修复组 2533 项通过，对照组 2502 项通过，两组均有 5 项跳过、6 项失败，失败与跳过集合相同。未在该基线上重跑真实模型端到端测试。
+
+可在合入版本 `a8fa729df` 用 `python -m pytest tests/unit_tests/agentserver/permissions/test_auto_reviewer.py -k long_intent_preserves_utf8_payload_boundary` 单独复查字节边界。此命令仅对应其中一个参数化用例。
+
 针对单轮 16,000、累计 48,000 字符与 65,536 字节载荷分别覆盖边界内、边界值和超限场景。验证 Team 的指令末尾限制完整到达 Reviewer，超限时不调用模型，旧会话自动确认不会绕过收紧后的限制。
