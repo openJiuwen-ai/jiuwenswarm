@@ -56,11 +56,13 @@ async def test_gateway_session_events_carry_project_id(archive, monkeypatch):
                 await service.session(sid, "archive", "web")
                 for sid in params["session_ids"]
             ]
-            return True, dict(
-                succeeded_count=len(results), failed_count=0, results=results
-            )
+            return True, {
+                "succeeded_count": len(results),
+                "failed_count": 0,
+                "results": results,
+            }
         if method == "session.delete":
-            return True, dict(session_id=params["session_id"], project_id="default")
+            return True, {"session_id": params["session_id"], "project_id": "default"}
         return True, {}
 
     monkeypatch.setattr(lifecycle_handlers, "fetch_agent_unary", fetch)
@@ -141,9 +143,7 @@ async def test_session_delete_forwards_group_and_bot(monkeypatch):
             "bot_id": "bot-1",
         }
     )
-    await methods["session.delete"](
-        ws, "req", {"session_id": "sess_a"}, None, "zxy"
-    )
+    await methods["session.delete"](ws, "req", {"session_id": "sess_a"}, None, "zxy")
     assert seen["metadata"]["user_id"] == "zxy"
     assert seen["metadata"]["routing"] == {"group_id": "group-1", "bot_id": "bot-1"}
 
@@ -181,6 +181,7 @@ def archive(tmp_path, monkeypatch):
                 return
             done = await asyncio.gather(*tasks, return_exceptions=True)
             await asyncio.sleep(0)
+
     original_session = service.session
     original_batch = service.project_batch
     original_cron_delete = service.delete_cron_sessions
@@ -252,7 +253,9 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail_reindex", [False, True])
-async def test_unarchive_operation_fields_preserve_pin_reindex_and_failure(archive, monkeypatch, fail_reindex):
+async def test_unarchive_operation_fields_preserve_pin_reindex_and_failure(
+    archive, monkeypatch, fail_reindex
+):
     service, create, root, _ = archive
     create(pinned=True, pin_order=1)
     original_history = (root / "sessions/sess_a/history.json").read_bytes()
@@ -262,14 +265,22 @@ async def test_unarchive_operation_fields_preserve_pin_reindex_and_failure(archi
 
     def reindex(*, include_blocked=None):
         operation = lc.state("session", "sess_a")["operation"]
-        seen.append((include_blocked, operation["operation_id"], operation["pin_reindex_required"]))
+        seen.append(
+            (
+                include_blocked,
+                operation["operation_id"],
+                operation["pin_reindex_required"],
+            )
+        )
         if fail_reindex:
             raise OSError("controlled unarchive reindex failure")
         return reindex_pins(include_blocked=include_blocked)
 
     monkeypatch.setattr(service, "reindex_pins", reindex)
     if fail_reindex:
-        with pytest.raises(lc.LifecycleError, match="controlled unarchive reindex failure") as failure:
+        with pytest.raises(
+            lc.LifecycleError, match="controlled unarchive reindex failure"
+        ) as failure:
             await service.session("sess_a", "unarchive", "web")
         assert failure.value.code == "RESTORE_FAILED"
         assert isinstance(failure.value.__cause__, OSError)
@@ -304,7 +315,7 @@ async def test_listing_skips_unusable_entries_instead_of_failing(archive):
     # 非法资源 ID（前后空白）：validate_id 拒绝，但目录在两个平台都能创建。
     stray = root / "sessions_archived/ bad_name"
     stray.mkdir()
-    lc.atomic_json(stray / "metadata.json", dict(session_id=" bad_name", title="x"))
+    lc.atomic_json(stray / "metadata.json", {"session_id": " bad_name", "title": "x"})
     # 损坏的 metadata.json：JSON 解析失败。
     corrupt = root / "sessions_archived/sess_corrupt"
     corrupt.mkdir()
@@ -359,7 +370,7 @@ async def test_listing_skips_junction_escaping_managed_root(archive, tmp_path):
     outside.mkdir()
     lc.atomic_json(
         outside / "metadata.json",
-        dict(session_id="sess_escape", title="escape", project_id="default"),
+        {"session_id": "sess_escape", "title": "escape", "project_id": "default"},
     )
     junction = root / "sessions_archived" / "sess_escape"
     _winapi.CreateJunction(str(outside), str(junction))
@@ -511,28 +522,34 @@ async def test_session_delete_completed_emits_fixed_format_log(archive, caplog):
     )
 
 
-@pytest.mark.parametrize("state", ["queued", "running", "waiting_for_control", "succeeded", "failed", "cancelled"])
+@pytest.mark.parametrize(
+    "state",
+    ["queued", "running", "waiting_for_control", "succeeded", "failed", "cancelled"],
+)
 def test_runtime_running_check_counts_only_running(state, monkeypatch):
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.runtime.session.model import SessionExecutionState
     from jiuwenswarm.agents.harness.team import team_manager
 
     state = SessionExecutionState(state)
-    snapshot = SimpleNamespace(
-        executions=[SimpleNamespace(state=state, team=None)]
-    )
+    snapshot = SimpleNamespace(executions=[SimpleNamespace(state=state, team=None)])
     runtime = SimpleNamespace(
         _session_coordinator=SimpleNamespace(snapshot_session=lambda sid: snapshot)
     )
     monkeypatch.setattr(team_manager, "_team_manager", None)
-    assert AgentRuntime.is_session_running(runtime, "sess_a") is (state is SessionExecutionState.RUNNING)
+    assert AgentRuntime.is_session_running(runtime, "sess_a") is (
+        state is SessionExecutionState.RUNNING
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["archive", "delete"])
 @pytest.mark.parametrize("phase", ["running", "pausing", "idle", "paused"])
 async def test_local_runner_team_execution_controls_lifecycle_busy(
-    archive, monkeypatch, action, phase,
+    archive,
+    monkeypatch,
+    action,
+    phase,
 ):
     from openjiuwen.agent_teams.agent.member_activity import MemberActivityRegistry
     from openjiuwen.agent_teams.agent.stream_controller import StreamController
@@ -556,16 +573,22 @@ async def test_local_runner_team_execution_controls_lifecycle_busy(
     agent._stream_controller._resources = SimpleNamespace(
         harness=SimpleNamespace(state=HarnessState(phase)),
     )
-    agent._configurator = SimpleNamespace(harness=agent._stream_controller._resources.harness)
+    agent._configurator = SimpleNamespace(
+        harness=agent._stream_controller._resources.harness
+    )
     agent._state = SimpleNamespace(member_registry=MemberActivityRegistry("leader"))
     # Ordinary Teams live in the Runner pool, not the local/distributed cache.
     await runner.pool.add(ActiveTeam("team", agent, "sess_a"))
     assert manager.get_team_agent("sess_a") is None
-    assert not await manager.attach_distributed_hooks_for_runner_runtime("team", "sess_a", "web")
+    assert not await manager.attach_distributed_hooks_for_runner_runtime(
+        "team", "sess_a", "web"
+    )
     assert manager.get_team_agent("sess_a") is agent
     manager.begin_round("sess_a", "old-owner")
     runtime._session_coordinator = SimpleNamespace(snapshot_session=lambda sid: None)
-    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(runtime, sid)
+    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(
+        runtime, sid
+    )
 
     result = await service.session("sess_a", action, "web")
     assert result["ok"] is True
@@ -583,7 +606,10 @@ async def test_local_runner_team_execution_controls_lifecycle_busy(
 @pytest.mark.parametrize("action", ["archive", "delete"])
 @pytest.mark.parametrize("state", ["queued", "waiting_for_control", "succeeded"])
 async def test_nonexecuting_session_with_orphan_team_round_can_be_removed(
-    archive, monkeypatch, action, state,
+    archive,
+    monkeypatch,
+    action,
+    state,
 ):
     from jiuwenswarm.agents.harness.team import team_manager
     from jiuwenswarm.runtime.service import AgentRuntime
@@ -604,7 +630,9 @@ async def test_nonexecuting_session_with_orphan_team_round_can_be_removed(
             executions=[SimpleNamespace(state=SessionExecutionState(state))],
         ),
     )
-    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(runtime, sid)
+    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(
+        runtime, sid
+    )
     try:
         assert not runtime.is_session_running("sess_a")
         assert (await service.session("sess_a", action, "web"))["ok"]
@@ -628,7 +656,9 @@ async def test_chat_preparation_does_not_block_archive(archive, monkeypatch):
     monkeypatch.setattr(team_manager, "_team_manager", None)
     runtime._pending_chat_requests = {}
     runtime._session_coordinator = SimpleNamespace(snapshot_session=lambda sid: None)
-    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(runtime, sid)
+    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(
+        runtime, sid
+    )
 
     AgentRuntime.begin_chat_request(runtime, "sess_a", "first")
     AgentRuntime.begin_chat_request(runtime, "sess_a", "second")
@@ -642,7 +672,9 @@ async def test_chat_preparation_does_not_block_archive(archive, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_admission_does_not_mark_session_busy_before_team_binding(archive, monkeypatch):
+async def test_chat_admission_does_not_mark_session_busy_before_team_binding(
+    archive, monkeypatch
+):
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.server import agent_ws_server as module
@@ -653,9 +685,15 @@ async def test_chat_admission_does_not_mark_session_busy_before_team_binding(arc
     monkeypatch.setattr(team_manager, "_team_manager", None)
     runtime._pending_chat_requests = {}
     runtime._session_coordinator = SimpleNamespace(snapshot_session=lambda sid: None)
-    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(runtime, sid)
-    runtime.begin_chat_request = lambda sid, rid: AgentRuntime.begin_chat_request(runtime, sid, rid)
-    runtime.end_chat_request = lambda sid, rid: AgentRuntime.end_chat_request(runtime, sid, rid)
+    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(
+        runtime, sid
+    )
+    runtime.begin_chat_request = lambda sid, rid: AgentRuntime.begin_chat_request(
+        runtime, sid, rid
+    )
+    runtime.end_chat_request = lambda sid, rid: AgentRuntime.end_chat_request(
+        runtime, sid, rid
+    )
     entered = asyncio.Event()
     release = asyncio.Event()
     request = SimpleNamespace(
@@ -667,7 +705,11 @@ async def test_chat_admission_does_not_mark_session_busy_before_team_binding(arc
         metadata={},
         is_stream=True,
     )
-    monkeypatch.setattr(module.E2AEnvelope, "from_dict", lambda data: (_ for _ in ()).throw(ValueError()))
+    monkeypatch.setattr(
+        module.E2AEnvelope,
+        "from_dict",
+        lambda data: (_ for _ in ()).throw(ValueError()),
+    )
     monkeypatch.setattr(module, "_payload_to_request", lambda data: request)
     server = module.AgentWebSocketServer.__new__(module.AgentWebSocketServer)
     server._execution_runtime = lambda: runtime
@@ -769,7 +811,9 @@ async def test_delete_cron_sessions_accepts_running_child(archive):
 
 
 @pytest.mark.asyncio
-async def test_delete_cron_sessions_continues_after_permission_error(archive, monkeypatch):
+async def test_delete_cron_sessions_continues_after_permission_error(
+    archive, monkeypatch
+):
     service, create, _, _ = archive
     for sid in ("cron_first", "cron_second"):
         create(sid, cron_id="job_a")
@@ -1029,7 +1073,10 @@ async def test_unarchive_linked_restore_conflicts_with_same_name_in_same_dir(arc
     assert failure.value.code == "PROJECT_NAME_CONFLICT"
 
     # 项目保持隐藏,会话留在归档区,用户可以先把占用方改名再重试
-    assert project_store.get_project_by_id(project.project_id, cache_bust=True).hidden is True
+    assert (
+        project_store.get_project_by_id(project.project_id, cache_bust=True).hidden
+        is True
+    )
     assert (root / "sessions_archived" / "sess_a").exists()
     assert not (root / "sessions" / "sess_a").exists()
 
@@ -1137,9 +1184,7 @@ async def test_archive_retry_preserves_pin_reindex_requirement(archive, monkeypa
     restarted = SessionArchiveService(runtime)
     result = await restarted.session("first", "archive", "web")
     assert result["ok"] is True
-    await asyncio.gather(
-        *list(restarted._finalizing.values()), return_exceptions=True
-    )
+    await asyncio.gather(*list(restarted._finalizing.values()), return_exceptions=True)
     assert lc.raw_metadata("second")["pin_order"] == 1
     operation = lc.state("session", "first")["operation"]
     assert operation["status"] == "completed"
@@ -1195,7 +1240,9 @@ async def test_parked_team_stream_archive_proceeds_without_touching_stream(
     monkeypatch.setattr(team_manager, "_team_manager", manager)
     runtime._pending_chat_requests = {"sess_a": {"req_1"}}
     runtime._session_coordinator = SimpleNamespace(snapshot_session=lambda sid: None)
-    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(runtime, sid)
+    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(
+        runtime, sid
+    )
     assert not runtime.is_session_running("sess_a")
 
     original_begin = lc.begin
@@ -1219,14 +1266,18 @@ async def test_parked_team_stream_archive_proceeds_without_touching_stream(
 
 
 @pytest.mark.asyncio
-async def test_parked_team_stream_delete_proceeds_and_stops_runtime(archive, monkeypatch):
+async def test_parked_team_stream_delete_proceeds_and_stops_runtime(
+    archive, monkeypatch
+):
     from jiuwenswarm.agents.harness.team import team_manager
     from jiuwenswarm.runtime.service import AgentRuntime
 
     service, create, _, runtime = archive
     create()
     manager = SimpleNamespace(
-        get_team_agent=lambda sid: SimpleNamespace(is_agent_running=lambda: sid == "sess_b"),
+        get_team_agent=lambda sid: SimpleNamespace(
+            is_agent_running=lambda: sid == "sess_b"
+        ),
         find_background_task_controller=lambda sid: None,
         get_workflow_handler=lambda sid: None,
         has_stream_task=lambda sid: True,
@@ -1238,7 +1289,9 @@ async def test_parked_team_stream_delete_proceeds_and_stops_runtime(archive, mon
     monkeypatch.setattr(team_manager, "_team_manager", manager)
     runtime._pending_chat_requests = {"sess_a": {"req_1"}, "sess_b": {"req_2"}}
     runtime._session_coordinator = SimpleNamespace(snapshot_session=lambda sid: None)
-    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(runtime, sid)
+    runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(
+        runtime, sid
+    )
 
     payload = await service.session("sess_a", "delete", "web")
 
@@ -1396,7 +1449,9 @@ async def test_cancelled_restore_marks_failed_and_recovers_promptly(archive):
     await service.close()
 
 
-def test_recovery_scan_skips_invalid_operation_id_until_file_is_repaired(archive, caplog):
+def test_recovery_scan_skips_invalid_operation_id_until_file_is_repaired(
+    archive, caplog
+):
     service, _, _, _ = archive
     valid = lc.begin("session", "valid", "archive")
     path = lc.resource_path("session", "repair")
@@ -1416,13 +1471,18 @@ def test_recovery_scan_skips_invalid_operation_id_until_file_is_repaired(archive
     lc.atomic_json(path, {"operation": operation})
     os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
     assert path.stat().st_size == previous.st_size
-    assert {item["operation_id"] for item in service._scan_recovery_operations(parsed)} == {
-        valid["operation_id"], "fixed-id",
+    assert {
+        item["operation_id"] for item in service._scan_recovery_operations(parsed)
+    } == {
+        valid["operation_id"],
+        "fixed-id",
     }
 
 
 @pytest.mark.asyncio
-async def test_cancelled_archive_admission_finishes_under_its_owner(archive, monkeypatch):
+async def test_cancelled_archive_admission_finishes_under_its_owner(
+    archive, monkeypatch
+):
     service, create, root, _ = archive
     create()
     started, release = threading.Event(), threading.Event()
@@ -1436,7 +1496,9 @@ async def test_cancelled_archive_admission_finishes_under_its_owner(archive, mon
         return mark_finalizing(*args, **kwargs)
 
     monkeypatch.setattr(lc, "mark_finalizing", stalled_write)
-    task = asyncio.create_task(SessionArchiveService.session(service, "sess_a", "archive", "web"))
+    task = asyncio.create_task(
+        SessionArchiveService.session(service, "sess_a", "archive", "web")
+    )
     try:
         assert await asyncio.to_thread(started.wait, 3)
         for _ in range(2):
@@ -1449,7 +1511,9 @@ async def test_cancelled_archive_admission_finishes_under_its_owner(archive, mon
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await _wait_until(lambda: lc.state("session", "sess_a")["operation"]["status"] == "completed")
+        await _wait_until(
+            lambda: lc.state("session", "sess_a")["operation"]["status"] == "completed"
+        )
         assert (root / "sessions_archived" / "sess_a" / "metadata.json").is_file()
     finally:
         release.set()
@@ -1484,8 +1548,13 @@ async def test_recovery_candidate_disk_io_yields(archive, monkeypatch, action):
         await asyncio.sleep(0)
         assert lc.state("session", "sess_a")["operation"]["status"] == "running"
         release.set()
-        await _wait_until(lambda: lc.state("session", "sess_a")["operation"]["status"] == "completed")
-        assert lc.state("session", "sess_a")["operation"]["operation_id"] == operation["operation_id"]
+        await _wait_until(
+            lambda: lc.state("session", "sess_a")["operation"]["status"] == "completed"
+        )
+        assert (
+            lc.state("session", "sess_a")["operation"]["operation_id"]
+            == operation["operation_id"]
+        )
         destination = "sessions_archived" if action == "archive" else "sessions"
         assert (root / destination / "sess_a" / "metadata.json").is_file()
     finally:
@@ -1494,7 +1563,9 @@ async def test_recovery_candidate_disk_io_yields(archive, monkeypatch, action):
 
 
 @pytest.mark.asyncio
-async def test_recovery_scan_yields_and_cannot_finalize_a_replacement(archive, monkeypatch):
+async def test_recovery_scan_yields_and_cannot_finalize_a_replacement(
+    archive, monkeypatch
+):
     service, create, root, _ = archive
     create()
     lc.begin("session", "sess_a", "archive")
@@ -1681,15 +1752,17 @@ async def test_team_round_finishing_after_flow_probe(monkeypatch):
     manager._workflow_handlers["sess_a"] = handler
 
     async def broadcast_flow_terminal(status="stopped"):
-        await manager.broadcast_event("sess_a", {
-            "event_type": "workflow.updated",
-            "workflow": {"id": "wf_1", "status": status},
-        })
+        await manager.broadcast_event(
+            "sess_a",
+            {
+                "event_type": "workflow.updated",
+                "workflow": {"id": "wf_1", "status": status},
+            },
+        )
 
     # 无活跃 round：终态事件不置位，探测不成立。
     await broadcast_flow_terminal()
     assert not team_manager.team_round_finishing_after_flow("sess_a")
-
 
     # 新回合带着上一回合遗留的终态 run：run 状态跨回合保留，但本回合
     # 未见证过 flow 终态，不得误判为收尾（回归：P2 误判场景）。
@@ -1786,7 +1859,9 @@ async def test_non_terminal_without_waiters_skips_server_push(monkeypatch):
     manager.begin_round("sess_a", "req_1", terminal_armed=True)
 
     await manager.broadcast_event(
-        "sess_a", {"event_type": "chat.delta", "content": "hi"}, channel_id="web",
+        "sess_a",
+        {"event_type": "chat.delta", "content": "hi"},
+        channel_id="web",
     )
 
     push.assert_not_awaited()
@@ -1812,13 +1887,20 @@ async def test_terminal_team_task_without_waiters_uses_session_live(monkeypatch)
 
     await manager.broadcast_event(
         "sess_a",
-        {"event_type": "team.task", "event": {
-            "type": "team.task.created", "task_id": "task_1", "status": "pending",
-        }},
+        {
+            "event_type": "team.task",
+            "event": {
+                "type": "team.task.created",
+                "task_id": "task_1",
+                "status": "pending",
+            },
+        },
         channel_id="web",
     )
     await manager.broadcast_event(
-        "sess_a", {"event_type": "chat.delta", "content": "hi"}, channel_id="web",
+        "sess_a",
+        {"event_type": "chat.delta", "content": "hi"},
+        channel_id="web",
     )
     completed = {
         "event_type": "team.task",
@@ -1895,13 +1977,21 @@ async def test_unarmed_terminal_is_dropped_before_waiterless_fallback(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", [
-    {"event_type": "chat.tool_call", "tool_call": {"name": "shell"}},
-    {"event_type": "chat.ask_user_question"},
-    {"event_type": "team.task", "event": {
-        "type": "team.task.created", "task_id": "task_1", "status": "pending",
-    }},
-])
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"event_type": "chat.tool_call", "tool_call": {"name": "shell"}},
+        {"event_type": "chat.ask_user_question"},
+        {
+            "event_type": "team.task",
+            "event": {
+                "type": "team.task.created",
+                "task_id": "task_1",
+                "status": "pending",
+            },
+        },
+    ],
+)
 async def test_flow_finishing_excludes_subsequent_work(monkeypatch, event):
     from jiuwenswarm.agents.harness.team import team_manager
 
@@ -1911,14 +2001,22 @@ async def test_flow_finishing_excludes_subsequent_work(monkeypatch, event):
     manager._workflow_handlers["sess_a"] = SimpleNamespace(
         get_run_states=lambda: {"wf_1": SimpleNamespace(is_terminal=True)},
     )
-    terminal = {"event_type": "workflow.updated", "workflow": {
-        "id": "wf_1", "status": "completed",
-    }}
+    terminal = {
+        "event_type": "workflow.updated",
+        "workflow": {
+            "id": "wf_1",
+            "status": "completed",
+        },
+    }
     manager.begin_round("sess_a", "req_1", defer_terminal_release=True)
     await manager.broadcast_event("sess_a", terminal)
-    await manager.broadcast_event("sess_a", {
-        "event_type": "chat.delta", "content": "Reporting the result",
-    })
+    await manager.broadcast_event(
+        "sess_a",
+        {
+            "event_type": "chat.delta",
+            "content": "Reporting the result",
+        },
+    )
     assert team_manager.team_round_finishing_after_flow("sess_a")
     await manager.broadcast_event("sess_a", event)
     assert not team_manager.team_round_finishing_after_flow("sess_a")
@@ -1943,21 +2041,43 @@ async def test_flow_finishing_waits_for_existing_team_task(monkeypatch, status):
         get_run_states=lambda: {"wf_1": SimpleNamespace(is_terminal=True)},
     )
     manager.begin_round("sess_a", "req_1", defer_terminal_release=True)
-    await manager.broadcast_event("sess_a", {"event_type": "team.task", "event": {
-        "type": "team.task.created", "task_id": "task_1", "status": "pending",
-    }})
-    await manager.broadcast_event("sess_a", {
-        "event_type": "workflow.updated", "workflow": {"id": "wf_1", "status": "stopped"},
-    })
+    await manager.broadcast_event(
+        "sess_a",
+        {
+            "event_type": "team.task",
+            "event": {
+                "type": "team.task.created",
+                "task_id": "task_1",
+                "status": "pending",
+            },
+        },
+    )
+    await manager.broadcast_event(
+        "sess_a",
+        {
+            "event_type": "workflow.updated",
+            "workflow": {"id": "wf_1", "status": "stopped"},
+        },
+    )
     assert not team_manager.team_round_finishing_after_flow("sess_a")
-    await manager.broadcast_event("sess_a", {"event_type": "team.task", "event": {
-        "type": "team.task.updated", "task_id": "task_1", "status": status,
-    }})
+    await manager.broadcast_event(
+        "sess_a",
+        {
+            "event_type": "team.task",
+            "event": {
+                "type": "team.task.updated",
+                "task_id": "task_1",
+                "status": status,
+            },
+        },
+    )
     assert team_manager.team_round_finishing_after_flow("sess_a")
 
 
 @pytest.mark.asyncio
-async def test_archive_fences_admission_while_flushing_accepted_writes(archive, monkeypatch):
+async def test_archive_fences_admission_while_flushing_accepted_writes(
+    archive, monkeypatch
+):
     service, create, root, _ = archive
     create()
     generation = lc.state("session", "sess_a").get("generation", 0)
@@ -2004,7 +2124,9 @@ async def test_delete_stops_heartbeat_instead_of_reporting_busy(archive, monkeyp
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.runtime.session import SessionWorkKind
     from jiuwenswarm.runtime.session.model import SessionExecutionState
-    from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import SessionRunAdmission
+    from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import (
+        SessionRunAdmission,
+    )
 
     service, create, _, runtime = archive
     create("heartbeat_run")
@@ -2041,13 +2163,19 @@ async def test_delete_stops_heartbeat_instead_of_reporting_busy(archive, monkeyp
         _admission_controller=admission,
         _pending_chat_requests={},
         _session_coordinator=SimpleNamespace(
-            snapshot_session=lambda sid: SimpleNamespace(generation=1, executions=(execution,)),
+            snapshot_session=lambda sid: SimpleNamespace(
+                generation=1, executions=(execution,)
+            ),
             cancel_execution=cancel_execution,
         ),
     )
     runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(probe, sid)
-    runtime.has_parked_team_streams = lambda sid: AgentRuntime.has_parked_team_streams(probe, sid)
-    runtime.stop_heartbeat_runs = lambda sid: AgentRuntime.stop_heartbeat_runs(probe, sid)
+    runtime.has_parked_team_streams = lambda sid: AgentRuntime.has_parked_team_streams(
+        probe, sid
+    )
+    runtime.stop_heartbeat_runs = lambda sid: AgentRuntime.stop_heartbeat_runs(
+        probe, sid
+    )
     assert await admission.try_begin_heartbeat("heartbeat_run", "run-1")
     assert admission.is_heartbeat_active("heartbeat_run")
     assert runtime.is_session_running("heartbeat_run")
@@ -2066,7 +2194,9 @@ async def test_delete_proceeds_when_heartbeat_refuses_to_stop(archive, monkeypat
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.runtime.session import SessionWorkKind
     from jiuwenswarm.runtime.session.model import SessionExecutionState
-    from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import SessionRunAdmission
+    from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import (
+        SessionRunAdmission,
+    )
 
     service, create, _, runtime = archive
     create("heartbeat_run")
@@ -2086,13 +2216,19 @@ async def test_delete_proceeds_when_heartbeat_refuses_to_stop(archive, monkeypat
         _admission_controller=admission,
         _pending_chat_requests={},
         _session_coordinator=SimpleNamespace(
-            snapshot_session=lambda sid: SimpleNamespace(generation=1, executions=(execution,)),
+            snapshot_session=lambda sid: SimpleNamespace(
+                generation=1, executions=(execution,)
+            ),
             cancel_execution=AsyncMock(),
         ),
     )
     runtime.is_session_running = lambda sid: AgentRuntime.is_session_running(probe, sid)
-    runtime.has_parked_team_streams = lambda sid: AgentRuntime.has_parked_team_streams(probe, sid)
-    runtime.stop_heartbeat_runs = lambda sid: AgentRuntime.stop_heartbeat_runs(probe, sid)
+    runtime.has_parked_team_streams = lambda sid: AgentRuntime.has_parked_team_streams(
+        probe, sid
+    )
+    runtime.stop_heartbeat_runs = lambda sid: AgentRuntime.stop_heartbeat_runs(
+        probe, sid
+    )
     assert await admission.try_begin_heartbeat("heartbeat_run", "run-1")
     result = await service.session("heartbeat_run", "delete", "web")
     # A refused heartbeat no longer blocks the user-visible deletion.  The
@@ -2203,13 +2339,13 @@ async def test_archive_releases_subagents_through_the_session_own_channel(archiv
     directory = create("cli_subagent")
     lc.atomic_json(
         directory / "metadata.json",
-        dict(
-            session_id="cli_subagent",
-            channel_id="cli",
-            title="cli_subagent",
-            work_mode="work",
-            project_id="default",
-        ),
+        {
+            "session_id": "cli_subagent",
+            "channel_id": "cli",
+            "title": "cli_subagent",
+            "work_mode": "work",
+            "project_id": "default",
+        },
     )
     sm._METADATA_CACHE.clear()
     seen: list[str] = []
@@ -2264,14 +2400,19 @@ async def test_repeated_archive_reports_completed_acceptance(archive):
     assert result["accepted"] is True
     assert result["finalizing"] is False
     assert result["stop_pending"] is False
-    assert lc.state("session", "sess_a")["operation"]["operation_id"] == previous["operation_id"]
+    assert (
+        lc.state("session", "sess_a")["operation"]["operation_id"]
+        == previous["operation_id"]
+    )
     runtime.stop_session_for_archive.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("attempts", [1, 5])
 async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
-    archive, monkeypatch: pytest.MonkeyPatch, attempts: int,
+    archive,
+    monkeypatch: pytest.MonkeyPatch,
+    attempts: int,
 ) -> None:
     service, create, _, _ = archive
     create()
@@ -2291,6 +2432,7 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
     cleanup = None
     try:
         assert await asyncio.to_thread(entered.wait, 1)
+
         # Only the event loop can release the competing lock. A synchronous
         # acquisition here would block this callback until the lock timed out.
         def release_from_loop() -> None:
@@ -2298,9 +2440,15 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
             loop_released.set()
 
         timer = asyncio.get_running_loop().call_later(0.01, release_from_loop)
-        cleanup = asyncio.create_task(service._record_finalize_failure(
-            "sess_a", "archive", attempts, RuntimeError("retry"), operation["operation_id"],
-        ))
+        cleanup = asyncio.create_task(
+            service._record_finalize_failure(
+                "sess_a",
+                "archive",
+                attempts,
+                RuntimeError("retry"),
+                operation["operation_id"],
+            )
+        )
         await asyncio.wait_for(loop_released.wait(), 1)
         # Measure loop responsiveness separately from filesystem persistence.
         # Slow CI storage must not cancel an otherwise responsive cleanup.
@@ -2319,7 +2467,8 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
 
 @pytest.mark.asyncio
 async def test_cancelled_lease_release_keeps_owner_until_write_finishes(
-    archive, monkeypatch: pytest.MonkeyPatch,
+    archive,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, create, _, runtime = archive
     create()
@@ -2369,14 +2518,17 @@ async def test_cancelled_lease_release_keeps_owner_until_write_finishes(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retry_mode", ["recovery", "manual", "exhausted"])
 async def test_deleted_session_retries_mailbox_cleanup_without_repeating_delete(
-    archive, retry_mode: str,
+    archive,
+    retry_mode: str,
 ) -> None:
     service, create, _, runtime = archive
     directory = create()
     mailbox = SimpleNamespace(
         block_target_delete=Mock(),
         begin_target_delete=AsyncMock(),
-        on_target_deleted=AsyncMock(side_effect=lc.LifecycleError("STOP_TIMEOUT", "mailbox busy")),
+        on_target_deleted=AsyncMock(
+            side_effect=lc.LifecycleError("STOP_TIMEOUT", "mailbox busy")
+        ),
         abort_target_delete=AsyncMock(),
     )
     runtime.session_message_service = mailbox
@@ -2403,11 +2555,15 @@ async def test_deleted_session_retries_mailbox_cleanup_without_repeating_delete(
             await restarted.session("sess_a", "delete", "web")
             await asyncio.gather(*restarted._finalizer_tasks)
         else:
-            await restarted._finalize_session("sess_a", "delete", "web", "default", None)
+            await restarted._finalize_session(
+                "sess_a", "delete", "web", "default", None
+            )
         assert lc.state("session", "sess_a")["operation"]["status"] == "completed"
     else:
         for _ in range(4):
-            await restarted._finalize_session("sess_a", "delete", "web", "default", None)
+            await restarted._finalize_session(
+                "sess_a", "delete", "web", "default", None
+            )
         operation = lc.state("session", "sess_a")["operation"]
         assert operation["status"] == "abandoned"
         assert operation["cleanup_attempts"] == 5
@@ -2500,7 +2656,9 @@ async def test_unarchive_restores_active_listing(archive):
     await service.session("sess_a", "archive", "web")
     assert [item["session_id"] for item in collect_all_sessions_metadata()] == []
     await service.session("sess_a", "unarchive", "web")
-    assert [item["session_id"] for item in collect_all_sessions_metadata()] == ["sess_a"]
+    assert [item["session_id"] for item in collect_all_sessions_metadata()] == [
+        "sess_a"
+    ]
 
 
 @pytest.mark.asyncio
@@ -2526,12 +2684,12 @@ async def test_unarchive_after_failed_archive_restores_active_listing(
     # The failed archive is logically archived: hidden from the active list.
     assert [item["session_id"] for item in collect_all_sessions_metadata()] == []
 
-    monkeypatch.setattr(
-        SessionArchiveService, "_move_session_directory", original
-    )
+    monkeypatch.setattr(SessionArchiveService, "_move_session_directory", original)
     result = await service.session("sess_a", "unarchive", "web")
     assert result["restored"] is True
-    assert [item["session_id"] for item in collect_all_sessions_metadata()] == ["sess_a"]
+    assert [item["session_id"] for item in collect_all_sessions_metadata()] == [
+        "sess_a"
+    ]
 
 
 @pytest.mark.asyncio
@@ -2561,7 +2719,9 @@ async def test_unarchive_after_moved_but_failed_archive_restores_listing(
     )
     await service.session("sess_a", "unarchive", "web")
     assert (root / "sessions/sess_a").exists()
-    assert [item["session_id"] for item in collect_all_sessions_metadata()] == ["sess_a"]
+    assert [item["session_id"] for item in collect_all_sessions_metadata()] == [
+        "sess_a"
+    ]
 
 
 @pytest.mark.asyncio
@@ -2624,9 +2784,7 @@ async def test_unarchive_after_failed_archive_restores_hidden_project(
     assert result["ok"] is True
     assert lc.state("session", "sess_a")["operation"]["status"] == "failed"
     assert (
-        project_store.get_project_by_id(
-            project.project_id, cache_bust=True
-        ).hidden
+        project_store.get_project_by_id(project.project_id, cache_bust=True).hidden
         is True
     )
 
@@ -2636,9 +2794,7 @@ async def test_unarchive_after_failed_archive_restores_hidden_project(
     assert result["restored"] is True
     # Undo restores the project even though the directory never moved.
     assert (
-        project_store.get_project_by_id(
-            project.project_id, cache_bust=True
-        ).hidden
+        project_store.get_project_by_id(project.project_id, cache_bust=True).hidden
         is False
     )
     assert "sess_a" in service.project_sessions(project.project_id)
@@ -2647,7 +2803,8 @@ async def test_unarchive_after_failed_archive_restores_hidden_project(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tracked_retry", [False, True])
 async def test_queued_archive_retry_cannot_take_over_new_operation(
-    archive, tracked_retry: bool,
+    archive,
+    tracked_retry: bool,
 ) -> None:
     service, create, root, runtime = archive
     create()
@@ -2662,13 +2819,24 @@ async def test_queued_archive_retry_cannot_take_over_new_operation(
     service._finalize_semaphore = asyncio.Semaphore(0)
     if tracked_retry:
         old_task = service._spawn_finalizer(
-            "sess_a", "archive", "web", "default", 1, operation_id=old_operation["operation_id"]
+            "sess_a",
+            "archive",
+            "web",
+            "default",
+            1,
+            operation_id=old_operation["operation_id"],
         )
     else:
-        old_task = asyncio.create_task(service._finalize_session(
-            "sess_a", "archive", "web", "default", 1,
-            operation_id=old_operation["operation_id"],
-        ))
+        old_task = asyncio.create_task(
+            service._finalize_session(
+                "sess_a",
+                "archive",
+                "web",
+                "default",
+                1,
+                operation_id=old_operation["operation_id"],
+            )
+        )
     await asyncio.sleep(0)
     try:
         # Bypass the fixture's synchronous drain while both tasks are queued.
@@ -2701,11 +2869,18 @@ async def test_queued_archive_retry_cannot_take_over_new_operation(
 
 @pytest.mark.asyncio
 async def test_stuck_mailbox_consumers_release_finalizer_slots(
-    archive, monkeypatch: pytest.MonkeyPatch,
+    archive,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from jiuwenswarm.server.runtime.session import session_message_service as mailbox_module
-    from jiuwenswarm.server.runtime.session.session_message_service import SessionMessageService
-    from jiuwenswarm.server.runtime.session.session_message_store import SessionMessageStore
+    from jiuwenswarm.server.runtime.session import (
+        session_message_service as mailbox_module,
+    )
+    from jiuwenswarm.server.runtime.session.session_message_service import (
+        SessionMessageService,
+    )
+    from jiuwenswarm.server.runtime.session.session_message_store import (
+        SessionMessageStore,
+    )
 
     service, create, root, runtime = archive
     monkeypatch.setattr(mailbox_module, "_TARGET_DELETE_STOP_TIMEOUT_SECONDS", 0.01)
@@ -2738,11 +2913,13 @@ async def test_stuck_mailbox_consumers_release_finalizer_slots(
     await asyncio.sleep(0)
     try:
         for index in range(4):
-            await SessionArchiveService.session(service, f"delete_{index}", "delete", "web")
-        await SessionArchiveService.session(service, "unrelated_archive", "archive", "web")
-        await asyncio.wait_for(
-            asyncio.gather(*list(service._finalizing.values())), 2
+            await SessionArchiveService.session(
+                service, f"delete_{index}", "delete", "web"
+            )
+        await SessionArchiveService.session(
+            service, "unrelated_archive", "archive", "web"
         )
+        await asyncio.wait_for(asyncio.gather(*list(service._finalizing.values())), 2)
 
         assert (root / "sessions_archived/unrelated_archive").exists()
         runtime.delete_session.assert_not_awaited()
@@ -2784,7 +2961,10 @@ async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager
     import hashlib
     import shutil
 
-    from jiuwenswarm.server.runtime import offline_session_cleanup, tool_revert_runtime as revert
+    from jiuwenswarm.server.runtime import (
+        offline_session_cleanup,
+        tool_revert_runtime as revert,
+    )
 
     service, create, _, runtime = archive
     session_id = "snapshots-a"
@@ -2794,7 +2974,9 @@ async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager
     (work / "order.txt").write_text("keep")
     data = tmp_path / "tool-revert"
     monkeypatch.setattr(revert, "storage_dir", lambda: data)
-    monkeypatch.setattr(revert, "_KV_STORE", revert_kv_store_factory(data / "revert.db"))
+    monkeypatch.setattr(
+        revert, "_KV_STORE", revert_kv_store_factory(data / "revert.db")
+    )
     monkeypatch.setattr(revert, "_SESSIONS", {})
     manager = revert._persisted_manager(session_id)
     manager.bind_workspace(work, sandboxed=False)
@@ -2821,15 +3003,29 @@ async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager
     monkeypatch.delenv(revert.ENV_FLAG, raising=False)
     with monkeypatch.context() as m:
         # Lose the worker between reclaiming files and committing the KV deletion.
-        m.setattr(type(manager._revert_store()), "delete_session", AsyncMock(side_effect=OSError("disk busy")))
+        m.setattr(
+            type(manager._revert_store()),
+            "delete_session",
+            AsyncMock(side_effect=OSError("disk busy")),
+        )
         if offline:
-            result = await offline_session_cleanup.delete_offline_session(channel_id="web", session_id=session_id)
+            result = await offline_session_cleanup.delete_offline_session(
+                channel_id="web", session_id=session_id
+            )
             assert not result.ok and result.recovery_required
         else:
             assert (await service.session(session_id, "delete", "web"))["accepted"]
     op = lc.state("session", session_id)["operation"]
-    assert op["runtime_deleted"] and op["status"] == "failed" and op["phase"] == "cleanup_revert"
-    assert not session_dir.exists() and not objects.exists() and await revert.has_stored_session(session_id)
+    assert (
+        op["runtime_deleted"]
+        and op["status"] == "failed"
+        and op["phase"] == "cleanup_revert"
+    )
+    assert (
+        not session_dir.exists()
+        and not objects.exists()
+        and await revert.has_stored_session(session_id)
+    )
 
     resumed = SessionArchiveService(runtime)
     await resumed._finalize_session(session_id, "delete", "web", "default", None)
@@ -2848,22 +3044,34 @@ def eval_archive(archive, monkeypatch, tmp_path):
     monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
     monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(registry))
-    monkeypatch.setattr(eval_sessions, "get_agent_sessions_dir", lambda: tmp_path / "agent" / "sessions")
+    monkeypatch.setattr(
+        eval_sessions, "get_agent_sessions_dir", lambda: tmp_path / "agent" / "sessions"
+    )
     monkeypatch.setattr(eval_sessions, "_recent", type(eval_sessions._recent)())
     return registry
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("persisted, sid", [
-    (False, "web_eval"), (True, "web_eval"), (False, "web+eval"), (True, "a" * 60),
-])
-async def test_delete_evaluation_removes_only_its_workspace(archive, eval_archive, persisted, sid):
+@pytest.mark.parametrize(
+    "persisted, sid",
+    [
+        (False, "web_eval"),
+        (True, "web_eval"),
+        (False, "web+eval"),
+        (True, "a" * 60),
+    ],
+)
+async def test_delete_evaluation_removes_only_its_workspace(
+    archive, eval_archive, persisted, sid
+):
     from jiuwenswarm.common import eval_sessions, projectless_workspace
     from jiuwenswarm.runtime.service import AgentRuntime
 
     service, create, _, runtime = archive
     registry = eval_archive
-    binding = registry / (projectless_workspace.slugify(sid, fallback="default") + ".json")
+    binding = registry / (
+        projectless_workspace.slugify(sid, fallback="default") + ".json"
+    )
     if persisted:
         create(sid)
     eval_sessions.register(sid, {"channel_id": "web"})
@@ -2898,4 +3106,6 @@ async def test_eval_delete_retries_cleanup_after_stop(archive, eval_archive):
     marker.write_text(sid)
     assert (await service.session(sid, "delete", "web"))["ok"]
     assert not folder.exists()
-    runtime.stop_session_for_archive.assert_awaited_once_with(session_id=sid, channel_id="owner")
+    runtime.stop_session_for_archive.assert_awaited_once_with(
+        session_id=sid, channel_id="owner"
+    )

@@ -23,10 +23,14 @@ class AdapterHookServices(Protocol):
     async def after_memory(self, request: Any, assistant_message: str) -> None:
         """Commit the completed assistant turn to the memory provider."""
 
-    async def install_task_rail(self, harness: Any, rail: Any, *, reload: bool = False) -> Any:
+    async def install_task_rail(
+        self, harness: Any, rail: Any, *, reload: bool = False
+    ) -> Any:
         """Return the host-managed task callback rail for this harness."""
 
-    def bind_task_execution(self, request: Any, adapter: Any, inputs: dict) -> AbstractAsyncContextManager:
+    def bind_task_execution(
+        self, request: Any, adapter: Any, inputs: dict
+    ) -> AbstractAsyncContextManager:
         """Bind managed-task execution for exactly one invocation."""
 
     async def bind_task_output(self, rail: Any, request: Any, stream: Any) -> None:
@@ -38,24 +42,32 @@ class AdapterHookServices(Protocol):
 
 class ExtensionAdapterHookServices:
     async def sync_conversation_context(self, harness: Any, session_id: str) -> None:
-        from jiuwenswarm.server.runtime.session.conversation_context import sync_conversation_context
+        from jiuwenswarm.server.runtime.session.conversation_context import (
+            sync_conversation_context,
+        )
 
         await sync_conversation_context(harness, session_id)
 
-    async def install_task_rail(self, harness: Any, rail: Any, *, reload: bool = False) -> Any:
+    async def install_task_rail(
+        self, harness: Any, rail: Any, *, reload: bool = False
+    ) -> Any:
         from jiuwenswarm.server.runtime.video_task.rail import install_task_rail
 
         return await install_task_rail(harness, rail, reload=reload)
 
     @asynccontextmanager
     async def bind_task_execution(self, request: Any, adapter: Any, inputs: dict):
-        from jiuwenswarm.agents.harness.common.memory.system_plugin import bind_memory_request
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import (
+            bind_memory_request,
+        )
 
         async with bind_memory_request(request, adapter):
             if request.channel_id != "video_tool":
                 yield
                 return
-            from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
+            from jiuwenswarm.server.runtime.video_task.execution import (
+                bind_task_execution,
+            )
 
             async with bind_task_execution(request, adapter, inputs):
                 yield
@@ -79,14 +91,14 @@ class ExtensionAdapterHookServices:
         from jiuwenswarm.common.paths import get_agent_home_dir
         from e2a.hooks import MemoryHookContext
 
-        fields = dict(
-            session_id=request.session_id or "default",
-            request_id=request.request_id or "",
-            channel_id=request.channel_id,
-            agent_name="main_agent",
-            workspace_dir=str(get_agent_home_dir()),
-            extra=request.params,
-        )
+        fields = {
+            "session_id": request.session_id or "default",
+            "request_id": request.request_id or "",
+            "channel_id": request.channel_id,
+            "agent_name": "main_agent",
+            "workspace_dir": str(get_agent_home_dir()),
+            "extra": request.params,
+        }
         if assistant_message is not None:
             fields["assistant_message"] = assistant_message
         return MemoryHookContext(**fields)

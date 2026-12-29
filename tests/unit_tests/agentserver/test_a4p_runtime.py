@@ -154,19 +154,24 @@ def test_a4p_default_disabled() -> None:
 def test_a4p_enabled_is_the_only_feature_flag() -> None:
     assert is_a4p_enabled({"a4p": {"enabled": True}}) is True
     assert (
-        is_a4p_enabled({"a4p": {"enabled": True, "intent_authorization_enabled": False}})
+        is_a4p_enabled(
+            {"a4p": {"enabled": True, "intent_authorization_enabled": False}}
+        )
         is True
     )
 
 
-@pytest.mark.parametrize("permissions,expected", [
-    ({}, True),
-    ({"enabled": True, "mode": "manual"}, True),
-    ({"enabled": True, "mode": "auto"}, False),
-    ({"enabled": True, "mode": " AUTO "}, False),
-    ({"enabled": False, "mode": "manual"}, False),
-    ({"enabled": False, "mode": "auto"}, False),
-])
+@pytest.mark.parametrize(
+    "permissions,expected",
+    [
+        ({}, True),
+        ({"enabled": True, "mode": "manual"}, True),
+        ({"enabled": True, "mode": "auto"}, False),
+        ({"enabled": True, "mode": " AUTO "}, False),
+        ({"enabled": False, "mode": "manual"}, False),
+        ({"enabled": False, "mode": "auto"}, False),
+    ],
+)
 def test_a4p_preauthorization_requires_default_permissions(permissions, expected):
     config = {"a4p": {"enabled": True}, "permissions": permissions}
     assert a4p_runtime.is_a4p_preauthorization_active(config) is expected
@@ -176,13 +181,17 @@ def test_a4p_preauthorization_requires_default_permissions(permissions, expected
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("permissions", [
-    {"enabled": True, "mode": "auto"},
-    {"enabled": False, "mode": "manual"},
-])
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        {"enabled": True, "mode": "auto"},
+        {"enabled": False, "mode": "manual"},
+    ],
+)
 async def test_a4p_tool_rejects_nondefault_permissions(monkeypatch, permissions):
     monkeypatch.setattr(
-        a4p_tools_module, "get_config",
+        a4p_tools_module,
+        "get_config",
         lambda: {"a4p": {"enabled": True}, "permissions": permissions},
     )
     result = await request_a4p_intent_authorization(
@@ -202,7 +211,9 @@ def test_a4p_tool_schema_exposes_only_security_critical_params(monkeypatch) -> N
     actions_schema = tool_card.input_params["properties"]["actions"]
     action_schema = actions_schema["items"]
     properties = action_schema["properties"]
-    assert properties["name"]["enum"] == list(a4p_tools_module.get_a4p_supported_action_names())
+    assert properties["name"]["enum"] == list(
+        a4p_tools_module.get_a4p_supported_action_names()
+    )
     assert len(properties["name"]["enum"]) == 10
     assert "cron_toggle_job" not in properties["name"]["enum"]
 
@@ -252,16 +263,27 @@ def test_a4p_tool_schema_exposes_only_security_critical_params(monkeypatch) -> N
     assert "write_file -> file_path" in params_description
     assert "edit_file -> file_path" in params_description
     assert "acp_chat -> agent" in params_description
-    assert "file_path must be a concrete filename or a filename glob under a fixed directory" in params_description
+    assert (
+        "file_path must be a concrete filename or a filename glob under a fixed directory"
+        in params_description
+    )
     assert "a directory path alone is invalid" in params_description
-    assert "Other ordinary call parameters are allowed automatically" in params_description
+    assert (
+        "Other ordinary call parameters are allowed automatically" in params_description
+    )
     assert "/project/**" in params_description
     assert "/project/**/*.md" in params_description
     assert "all subdirectories" in params_description
     assert "authorize each complete exact command by default" in params_description
-    assert "cannot absorb whitespace, Shell operators, redirections, or extra arguments" in params_description
+    assert (
+        "cannot absorb whitespace, Shell operators, redirections, or extra arguments"
+        in params_description
+    )
     assert "Never use a bare * as the entire parameter" in params_description
-    assert "Runtime values need not be known yet if their allowed scope can already be expressed" in params_description
+    assert (
+        "Runtime values need not be known yet if their allowed scope can already be expressed"
+        in params_description
+    )
     assert "consolidate related operations" not in params_description
     assert "&&" not in params_description
     assert set(tool_card.input_params["properties"]) == {
@@ -270,14 +292,22 @@ def test_a4p_tool_schema_exposes_only_security_critical_params(monkeypatch) -> N
         "cronJobId",
         "reason",
     }
-    assert "executionPolicy" not in inspect.signature(
-        request_a4p_intent_authorization
-    ).parameters
-    cron_description = get_tools()[0].card.input_params["properties"]["cronJobId"]["description"]
+    assert (
+        "executionPolicy"
+        not in inspect.signature(request_a4p_intent_authorization).parameters
+    )
+    cron_description = get_tools()[0].card.input_params["properties"]["cronJobId"][
+        "description"
+    ]
     assert "existing job must be disabled" in cron_description
     assert "cron_toggle_job" not in cron_description
-    reason_description = get_tools()[0].card.input_params["properties"]["reason"]["description"]
-    assert reason_description == "Optional display-only explanation; it does not constrain the token."
+    reason_description = get_tools()[0].card.input_params["properties"]["reason"][
+        "description"
+    ]
+    assert (
+        reason_description
+        == "Optional display-only explanation; it does not constrain the token."
+    )
 
 
 def test_a4p_file_scope_description_uses_turn_language(monkeypatch) -> None:
@@ -290,13 +320,20 @@ def test_a4p_file_scope_description_uses_turn_language(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("language, guidance", [("cn", "固定绝对目录"), ("en", "fixed absolute directory")])
-async def test_invalid_recursive_scope_reports_localized_guidance(monkeypatch, language, guidance):
+@pytest.mark.parametrize(
+    "language, guidance", [("cn", "固定绝对目录"), ("en", "fixed absolute directory")]
+)
+async def test_invalid_recursive_scope_reports_localized_guidance(
+    monkeypatch, language, guidance
+):
     monkeypatch.setattr(a4p_tools_module, "resolved_runtime_language", lambda: language)
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
     _activate_execution_context()
     result = await request_a4p_intent_authorization(
-        [{"name": "write_file", "params": {"file_path": "reports/**/*.md"}}], _session_id="session-1",
+        [{"name": "write_file", "params": {"file_path": "reports/**/*.md"}}],
+        _session_id="session-1",
     )
     assert result["code"] == "A4P_ACTION_SCOPE_INVALID"
     assert result["actionIndex"] == 0
@@ -305,11 +342,22 @@ async def test_invalid_recursive_scope_reports_localized_guidance(monkeypatch, l
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("optional_arguments", [{}, {"validitySeconds": 120, "cronJobId": "job-1"}])
-async def test_a4p_tool_translates_wire_parameter_names(monkeypatch, optional_arguments) -> None:
+@pytest.mark.parametrize(
+    "optional_arguments", [{}, {"validitySeconds": 120, "cronJobId": "job-1"}]
+)
+async def test_a4p_tool_translates_wire_parameter_names(
+    monkeypatch, optional_arguments
+) -> None:
     received = {}
 
-    async def _request(actions, validity_seconds=None, cron_job_id=None, reason=None, *, _session_id=None):
+    async def _request(
+        actions,
+        validity_seconds=None,
+        cron_job_id=None,
+        reason=None,
+        *,
+        _session_id=None,
+    ):
         received.update(
             actions=actions,
             validity_seconds=validity_seconds,
@@ -364,8 +412,12 @@ def test_a4p_identity_metadata_agent_overrides_agent_name() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_signature", [False, True])
-async def test_a4p_runtime_prepares_unsigned_intent_mandate(legacy_signature, tmp_path) -> None:
-    runtime = A4PRuntime({"a4p": {"enabled": True, "require_user_signature": legacy_signature}})
+async def test_a4p_runtime_prepares_unsigned_intent_mandate(
+    legacy_signature, tmp_path
+) -> None:
+    runtime = A4PRuntime(
+        {"a4p": {"enabled": True, "require_user_signature": legacy_signature}}
+    )
     assert not (tmp_path / "a4p" / "webauthn_credentials.json").exists()
 
     prepared = await runtime.server.prepare_intent_authorization(
@@ -429,6 +481,7 @@ async def test_a4p_pending_authorization_is_scoped_to_logical_route() -> None:
         agent_ref_mode="agent",
         agent_ref_id="agent-1",
     )
+
     async def _send(*_args, **_kwargs) -> None:
         return None
 
@@ -456,15 +509,21 @@ async def test_a4p_pending_authorization_is_scoped_to_logical_route() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_mode,canonical_mode", [
-    ("agent", "agent.work.normal"),
-    ("agent.plan", "agent.work.plan"),
-    ("code.normal", "agent.code.normal"),
-    ("team", "team.work.normal"),
-])
+@pytest.mark.parametrize(
+    "legacy_mode,canonical_mode",
+    [
+        ("agent", "agent.work.normal"),
+        ("agent.plan", "agent.work.plan"),
+        ("code.normal", "agent.code.normal"),
+        ("team", "team.work.normal"),
+    ],
+)
 @pytest.mark.parametrize("decision", ["complete", "reject"])
 async def test_a4p_rpc_recovers_and_resolves_canonical_chat_authorization(
-    monkeypatch, legacy_mode, canonical_mode, decision,
+    monkeypatch,
+    legacy_mode,
+    canonical_mode,
+    decision,
 ) -> None:
     runtime = A4PRuntime({"a4p": {"enabled": True}})
     monkeypatch.setattr(a4p_rpc, "is_a4p_enabled", lambda *args, **kwargs: True)
@@ -475,38 +534,57 @@ async def test_a4p_rpc_recovers_and_resolves_canonical_chat_authorization(
 
     monkeypatch.setattr(runtime.authorizer, "_send_push", send_push)
     chat = AgentRequest(
-        request_id="chat-1", channel_id="web", session_id="session-1",
-        req_method=ReqMethod.CHAT_SEND, params={},
+        request_id="chat-1",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.CHAT_SEND,
+        params={},
         agent_ref={"mode": canonical_mode, "id": "default"},
         metadata={"app_id": "default", "ws_id": "old-connection"},
     )
     route = build_authorization_execution_context(
-        chat, agent_id="default", mode=canonical_mode,
+        chat,
+        agent_id="default",
+        mode=canonical_mode,
     ).authorizer_route
-    task = asyncio.create_task(runtime.authorizer.request_authorization(
-        WebAuthorizationRequest(
-            request_id="intent-1",
-            mandate={"mandateId": "intent-1", "intent": {"actions": []}},
-            signing_options={}, ui_context={"sessionId": "session-1"}, route=route,
+    task = asyncio.create_task(
+        runtime.authorizer.request_authorization(
+            WebAuthorizationRequest(
+                request_id="intent-1",
+                mandate={"mandateId": "intent-1", "intent": {"actions": []}},
+                signing_options={},
+                ui_context={"sessionId": "session-1"},
+                route=route,
+            )
         )
-    ))
+    )
     await asyncio.sleep(0)
     try:
+
         def rpc(method):
             return AgentRequest(
-                request_id="rpc-1", channel_id="web", session_id="session-1",
-                req_method=method, params={"requestId": "intent-1"},
+                request_id="rpc-1",
+                channel_id="web",
+                session_id="session-1",
+                req_method=method,
+                params={"requestId": "intent-1"},
                 metadata={
-                    "app_id": "default", "ws_id": "new-connection",
+                    "app_id": "default",
+                    "ws_id": "new-connection",
                     "agent_ref": {"mode": legacy_mode, "id": "default"},
                 },
             )
 
-        recovered = await a4p_rpc.dispatch_a4p_request(rpc(ReqMethod.A4P_AUTHORIZATION_PENDING))
+        recovered = await a4p_rpc.dispatch_a4p_request(
+            rpc(ReqMethod.A4P_AUTHORIZATION_PENDING)
+        )
         assert recovered.ok
         assert recovered.payload["pending"]["requestId"] == "intent-1"
-        method = (ReqMethod.A4P_AUTHORIZATION_COMPLETE if decision == "complete"
-                  else ReqMethod.A4P_AUTHORIZATION_REJECT)
+        method = (
+            ReqMethod.A4P_AUTHORIZATION_COMPLETE
+            if decision == "complete"
+            else ReqMethod.A4P_AUTHORIZATION_REJECT
+        )
         resolved = await a4p_rpc.dispatch_a4p_request(rpc(method))
         assert resolved.ok
         assert (await task).approved is (decision == "complete")
@@ -517,16 +595,21 @@ async def test_a4p_rpc_recovers_and_resolves_canonical_chat_authorization(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("different_field,value", [
-    ("session_id", "other-session"),
-    ("app_id", "other-app"),
-    ("agent_ref_id", "other-agent"),
-    ("agent_ref_mode", "team.work.normal"),
-    ("agent_ref_mode", "agent.code.normal"),
-    ("agent_ref_mode", "agent.work.plan"),
-])
+@pytest.mark.parametrize(
+    "different_field,value",
+    [
+        ("session_id", "other-session"),
+        ("app_id", "other-app"),
+        ("agent_ref_id", "other-agent"),
+        ("agent_ref_mode", "team.work.normal"),
+        ("agent_ref_mode", "agent.code.normal"),
+        ("agent_ref_mode", "agent.work.plan"),
+    ],
+)
 async def test_a4p_mode_alias_matching_preserves_route_isolation(
-    monkeypatch, different_field, value,
+    monkeypatch,
+    different_field,
+    value,
 ) -> None:
     broker = WebAuthorizerBroker()
 
@@ -534,13 +617,22 @@ async def test_a4p_mode_alias_matching_preserves_route_isolation(
         return None
 
     monkeypatch.setattr(broker, "_send_push", send_push)
-    fields = dict(session_id="session-1", app_id="default", agent_ref_id="default")
+    fields = {"session_id": "session-1", "app_id": "default", "agent_ref_id": "default"}
     route = AuthorizerRoute(**fields, agent_ref_mode="agent.work.normal")
-    other = AuthorizerRoute(**{**fields, "agent_ref_mode": "agent", different_field: value})
-    task = asyncio.create_task(broker.request_authorization(WebAuthorizationRequest(
-        request_id="intent-1", mandate={}, signing_options={},
-        ui_context={"sessionId": "session-1"}, route=route,
-    )))
+    other = AuthorizerRoute(
+        **{**fields, "agent_ref_mode": "agent", different_field: value}
+    )
+    task = asyncio.create_task(
+        broker.request_authorization(
+            WebAuthorizationRequest(
+                request_id="intent-1",
+                mandate={},
+                signing_options={},
+                ui_context={"sessionId": "session-1"},
+                route=route,
+            )
+        )
+    )
     await asyncio.sleep(0)
     try:
         assert broker.pending_for_route(other)["pending"] is None
@@ -570,10 +662,17 @@ async def test_a4p_route_match_skips_empty_inbound_dims_only(monkeypatch) -> Non
         agent_ref_mode="agent.work.normal",
         agent_ref_id="agent-1",
     )
-    task = asyncio.create_task(broker.request_authorization(WebAuthorizationRequest(
-        request_id="intent-1", mandate={}, signing_options={},
-        ui_context={"sessionId": "session-1"}, route=pending_route,
-    )))
+    task = asyncio.create_task(
+        broker.request_authorization(
+            WebAuthorizationRequest(
+                request_id="intent-1",
+                mandate={},
+                signing_options={},
+                ui_context={"sessionId": "session-1"},
+                route=pending_route,
+            )
+        )
+    )
     await asyncio.sleep(0)
     try:
         http_unknown = AuthorizerRoute(
@@ -582,7 +681,9 @@ async def test_a4p_route_match_skips_empty_inbound_dims_only(monkeypatch) -> Non
             agent_ref_mode="",
             agent_ref_id="",
         )
-        assert broker.pending_for_route(http_unknown)["pending"]["requestId"] == "intent-1"
+        assert (
+            broker.pending_for_route(http_unknown)["pending"]["requestId"] == "intent-1"
+        )
         other_agent = AuthorizerRoute(
             session_id="session-1",
             app_id="default",
@@ -600,9 +701,13 @@ async def test_a4p_route_match_skips_empty_inbound_dims_only(monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("extra", [{"signedMandate": {"untrusted": True}}, {"assertion": {"id": "untrusted"}}])
+@pytest.mark.parametrize(
+    "extra",
+    [{"signedMandate": {"untrusted": True}}, {"assertion": {"id": "untrusted"}}],
+)
 async def test_a4p_complete_rpc_rejects_external_authorization(
-    monkeypatch: pytest.MonkeyPatch, extra,
+    monkeypatch: pytest.MonkeyPatch,
+    extra,
 ) -> None:
     calls: list[str] = []
 
@@ -612,7 +717,12 @@ async def test_a4p_complete_rpc_rejects_external_authorization(
             request_id: str,
             route: AuthorizerRoute,
         ) -> dict:
-            assert route.logical_key == ("session-1", "default", "agent.work.normal", "agent-1")
+            assert route.logical_key == (
+                "session-1",
+                "default",
+                "agent.work.normal",
+                "agent-1",
+            )
             calls.append(request_id)
             return {"ok": True, "requestId": request_id}
 
@@ -649,7 +759,12 @@ async def test_a4p_pending_rpc_returns_only_current_route(
 ) -> None:
     class _Authorizer:
         def pending_for_route(self, route: AuthorizerRoute) -> dict:
-            assert route.logical_key == ("session-1", "default", "agent.work.normal", "agent-1")
+            assert route.logical_key == (
+                "session-1",
+                "default",
+                "agent.work.normal",
+                "agent-1",
+            )
             return {"ok": True, "pending": {"requestId": "intent-1"}}
 
     class _Runtime:
@@ -696,8 +811,12 @@ async def test_a4p_pending_rpc_clears_stale_card_when_disabled(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("cron_job_id", "validity_seconds", "expected_validity"),
-    [(None, None, 3600), ("cron-1", None, 2592000),
-     (None, 60, 60), ("cron-1", 120, 120)],
+    [
+        (None, None, 3600),
+        ("cron-1", None, 2592000),
+        (None, 60, 60),
+        ("cron-1", 120, 120),
+    ],
 )
 async def test_a4p_request_intent_authorization_uses_action_only_intent(
     monkeypatch: pytest.MonkeyPatch,
@@ -782,7 +901,10 @@ async def test_a4p_request_intent_authorization_uses_explicit_prepare_complete(
     assert payload["requestId"] == seen["completeRequest"]["signedMandate"]["mandateId"]
     assert seen["completeRequest"]["signedMandate"]["signatures"]["user"] == {}
     assert payload["approved"] is True
-    assert runtime._session_tokens["session-1"][0]["tokenId"] == payload["intentToken"]["tokenId"]
+    assert (
+        runtime._session_tokens["session-1"][0]["tokenId"]
+        == payload["intentToken"]["tokenId"]
+    )
 
 
 @pytest.mark.asyncio
@@ -795,9 +917,7 @@ async def test_a4p_request_intent_authorization_rejection_skips_complete(
         {
             "agentId": "agent-1",
             "userId": INTERNAL_A4P_USER_ID,
-            "intent": {
-                "actions": [{"name": "bash", "params": {"command": "pwd"}}]
-            },
+            "intent": {"actions": [{"name": "bash", "params": {"command": "pwd"}}]},
             "validitySeconds": 60,
         }
     )
@@ -889,7 +1009,9 @@ async def test_a4p_cron_authorization_exposes_target_and_uses_cron_validity() ->
 async def test_a4p_tool_rejects_non_web_channel_without_waiting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
     _activate_execution_context(channel_id="__cron__")
     result = await request_a4p_intent_authorization(
         actions=[{"name": "bash", "params": {"command": "pwd"}}],
@@ -930,7 +1052,9 @@ async def test_a4p_tool_uses_context_activated_after_worker_task_started(
             _session_id="session-1",
         )
 
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
     monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: _Runtime())
     worker = asyncio.create_task(_long_lived_worker())
     await started.wait()
@@ -999,6 +1123,7 @@ async def test_disabling_a4p_cancels_pending_and_pushes_terminal_event(
             return _Server()
 
     from jiuwenswarm.common import host_services
+
     monkeypatch.setattr(host_services, "_runtime_push_handler", _Server().send_push)
     task = asyncio.create_task(
         runtime.authorizer.request_authorization(
@@ -1053,9 +1178,7 @@ async def test_disabling_a4p_cancels_pending_and_pushes_terminal_event(
 async def test_reconfigure_server_preserves_issued_session_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime = A4PRuntime(
-        {"a4p": {"enabled": True, "server_id": "local://first"}}
-    )
+    runtime = A4PRuntime({"a4p": {"enabled": True, "server_id": "local://first"}})
     runtime.store_intent_token(
         "session-1",
         {
@@ -1129,15 +1252,19 @@ async def test_a4p_cron_authorization_target_includes_job_description(
 
     async def _get_job(cron_job_id: str, **kwargs):
         assert kwargs["user_id"] == "owner"
-        return dict(
-            id=cron_job_id, name="daily report",
-            description="Write a daily report to the workspace", enabled=False,
-            cron_expr="0 9 * * *", timezone="Asia/Shanghai",
-        )
+        return {
+            "id": cron_job_id,
+            "name": "daily report",
+            "description": "Write a daily report to the workspace",
+            "enabled": False,
+            "cron_expr": "0 9 * * *",
+            "timezone": "Asia/Shanghai",
+        }
 
     monkeypatch.setattr(cron_runtime, "query_authoritative_cron_job", _get_job)
     target = await a4p_tools_module._resolve_cron_authorization_target(
-        "cron-job-1", user_id="owner",
+        "cron-job-1",
+        user_id="owner",
     )
 
     assert target is not None
@@ -1152,8 +1279,12 @@ async def test_a4p_tool_rejects_unknown_cron_job(
         _ = cron_job_id
         return None
 
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
-    monkeypatch.setattr(a4p_tools_module, "_resolve_cron_authorization_target", _missing_target)
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
+    monkeypatch.setattr(
+        a4p_tools_module, "_resolve_cron_authorization_target", _missing_target
+    )
     _activate_execution_context()
     result = await request_a4p_intent_authorization(
         actions=[{"name": "bash", "params": {"command": "pwd"}}],
@@ -1176,7 +1307,9 @@ async def test_a4p_tool_rejects_enabled_cron_job(
             "enabled": True,
         }
 
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
     monkeypatch.setattr(
         a4p_tools_module,
         "_resolve_cron_authorization_target",
@@ -1196,7 +1329,8 @@ async def test_a4p_tool_rejects_enabled_cron_job(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [False, True])
 async def test_a4p_cron_authorization_success_requires_explicit_enable(
-    monkeypatch: pytest.MonkeyPatch, partial: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
 ) -> None:
     async def _disabled_target(cron_job_id: str, **kwargs):
         return {
@@ -1220,7 +1354,9 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
                 },
             }
 
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
     monkeypatch.setattr(
         a4p_tools_module,
         "_resolve_cron_authorization_target",
@@ -1261,9 +1397,16 @@ async def test_a4p_intent_token_matches_session_action_and_identity(tmp_path) ->
         {
             "agentId": identity.agent_id,
             "userId": INTERNAL_A4P_USER_ID,
-            "intent": {"actions": _normalize_actions([
-                {"name": "read_file", "params": {"file_path": str(tmp_path / "a.txt")}},
-            ])},
+            "intent": {
+                "actions": _normalize_actions(
+                    [
+                        {
+                            "name": "read_file",
+                            "params": {"file_path": str(tmp_path / "a.txt")},
+                        },
+                    ]
+                )
+            },
             "validitySeconds": 60,
         }
     )
@@ -1335,24 +1478,33 @@ async def test_a4p_session_tokens_accumulate_across_authorization_stages() -> No
         first_token["tokenId"],
         second_token["tokenId"],
     ]
-    assert await runtime.find_valid_intent_token(
-        session_id="session-1",
-        identity=identity,
-        action="bash",
-        params={"command": first_command},
-    ) is not None
-    assert await runtime.find_valid_intent_token(
-        session_id="session-1",
-        identity=identity,
-        action="bash",
-        params={"command": second_command},
-    ) is not None
-    assert await runtime.find_valid_intent_token(
-        session_id="session-1",
-        identity=identity,
-        action="bash",
-        params={"command": "python scripts/unapproved.py"},
-    ) is None
+    assert (
+        await runtime.find_valid_intent_token(
+            session_id="session-1",
+            identity=identity,
+            action="bash",
+            params={"command": first_command},
+        )
+        is not None
+    )
+    assert (
+        await runtime.find_valid_intent_token(
+            session_id="session-1",
+            identity=identity,
+            action="bash",
+            params={"command": second_command},
+        )
+        is not None
+    )
+    assert (
+        await runtime.find_valid_intent_token(
+            session_id="session-1",
+            identity=identity,
+            action="bash",
+            params={"command": "python scripts/unapproved.py"},
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -1756,7 +1908,9 @@ def test_a4p_normalize_actions_uses_internal_subset_semantics() -> None:
     assert normalized == [
         {
             "name": "bash",
-            "params": {"command": "mkdir -p /Users/yukuan/.jiuwenswarm/agent/workspace/科幻小说"},
+            "params": {
+                "command": "mkdir -p /Users/yukuan/.jiuwenswarm/agent/workspace/科幻小说"
+            },
             "allowExtraParams": True,
         }
     ]
@@ -1804,7 +1958,13 @@ def test_a4p_action_scope_policy_accepts_registered_tools(action) -> None:
     ("actions", "code", "action_index", "action_name", "required_fields"),
     [
         ([], "A4P_ACTION_SCOPE_INVALID", None, None, []),
-        ([{"name": "bash", "params": {}}], "A4P_ACTION_SCOPE_INVALID", 0, "bash", ["command"]),
+        (
+            [{"name": "bash", "params": {}}],
+            "A4P_ACTION_SCOPE_INVALID",
+            0,
+            "bash",
+            ["command"],
+        ),
         (
             [{"name": "bash", "params": {"description": "list files"}}],
             "A4P_ACTION_SCOPE_INVALID",
@@ -1812,7 +1972,13 @@ def test_a4p_action_scope_policy_accepts_registered_tools(action) -> None:
             "bash",
             ["command"],
         ),
-        ([{"name": "bash", "params": "*"}], "A4P_ACTION_SCOPE_INVALID", 0, "bash", ["command"]),
+        (
+            [{"name": "bash", "params": "*"}],
+            "A4P_ACTION_SCOPE_INVALID",
+            0,
+            "bash",
+            ["command"],
+        ),
         (
             [{"name": "write_file", "params": {"path": "/workspace/a.txt"}}],
             "A4P_ACTION_SCOPE_INVALID",
@@ -1877,7 +2043,9 @@ async def test_a4p_tool_rejects_invalid_scope_before_runtime(
         async def request_intent_authorization(self, **kwargs):
             raise AssertionError("invalid scope must not reach the A4P runtime")
 
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    monkeypatch.setattr(
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
+    )
     monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: _Runtime())
     _activate_execution_context()
     result = await request_a4p_intent_authorization(
@@ -1896,7 +2064,9 @@ async def test_a4p_tool_rejects_invalid_scope_before_runtime(
 
 
 @pytest.mark.asyncio
-async def test_a4p_authorization_push_uses_session_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a4p_authorization_push_uses_session_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runtime = A4PRuntime({"a4p": {"enabled": True}})
     route = _activate_execution_context()
     sent: list[dict] = []
@@ -1911,6 +2081,7 @@ async def test_a4p_authorization_push_uses_session_channel(monkeypatch: pytest.M
             return _Server()
 
     from jiuwenswarm.common import host_services
+
     monkeypatch.setattr(host_services, "_runtime_push_handler", _Server().send_push)
     assert route is not None
     await runtime.authorizer._send_push(
@@ -1962,7 +2133,9 @@ async def test_recursive_grant_partial_approval_and_reuse(monkeypatch, tmp_path,
     monkeypatch.setattr(runtime.authorizer, "_send_push", send)
     monkeypatch.setattr(a4p_tools_module, "get_config", lambda: config)
     monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: runtime)
-    monkeypatch.setattr(a4p_tools_module, "_resolve_cron_authorization_target", cron_target)
+    monkeypatch.setattr(
+        a4p_tools_module, "_resolve_cron_authorization_target", cron_target
+    )
     monkeypatch.setattr(a4p_tools_module, "evaluate_action", ask)
     pattern = str(tmp_path.resolve() / "**" / "*.md")
     actions = [
@@ -1975,7 +2148,10 @@ async def test_recursive_grant_partial_approval_and_reuse(monkeypatch, tmp_path,
         arguments["cronJobId"] = "recursive-job"
     task = asyncio.create_task(tool.invoke(arguments))
     initial = await asyncio.wait_for(requests.get(), 2)
-    assert [a["params"]["file_path"] for a in initial.original_actions] == [pattern, pattern]
+    assert [a["params"]["file_path"] for a in initial.original_actions] == [
+        pattern,
+        pattern,
+    ]
     assert (await runtime.authorizer.reprepare(initial.request_id, route, [1]))["ok"]
     replacement = await asyncio.wait_for(requests.get(), 2)
     assert replacement.original_actions == initial.original_actions
@@ -1993,40 +2169,68 @@ async def test_recursive_grant_partial_approval_and_reuse(monkeypatch, tmp_path,
         summary = await reloaded.cron_intent_authorization_summary("recursive-job")
         assert summary["actions"][0]["params"]["file_path"] == pattern
         assert await reloaded.find_valid_cron_intent_token(
-            cron_job_id="recursive-job", identity=identity, action="edit_file", params=target,
+            cron_job_id="recursive-job",
+            identity=identity,
+            action="edit_file",
+            params=target,
         )
-        assert await reloaded.find_valid_cron_intent_token(
-            cron_job_id="recursive-job", identity=identity, action="write_file", params=target,
-        ) is None
+        assert (
+            await reloaded.find_valid_cron_intent_token(
+                cron_job_id="recursive-job",
+                identity=identity,
+                action="write_file",
+                params=target,
+            )
+            is None
+        )
     else:
         concrete = [{"name": "edit_file", "params": target}]
         reused = await asyncio.wait_for(tool.invoke({"actions": concrete}), 2)
         assert reused["permittedActions"] == concrete
         assert not reused["authorizationRequired"]
         assert requests.empty()
-        assert await runtime.find_valid_intent_token(
-            session_id="session-1", identity=identity, action="write_file", params=target,
-        ) is None
+        assert (
+            await runtime.find_valid_intent_token(
+                session_id="session-1",
+                identity=identity,
+                action="write_file",
+                params=target,
+            )
+            is None
+        )
 
 
 async def _start_partial_authorization(monkeypatch, *, cron=False, timeout=300):
     runtime = A4PRuntime({"a4p": {"enabled": True}})
     runtime.authorizer.timeout_seconds = timeout
     route = _activate_execution_context()
-    actions = [{"name": "bash", "params": {"command": cmd}} for cmd in ("pwd", "ls", "date")]
+    actions = [
+        {"name": "bash", "params": {"command": cmd}} for cmd in ("pwd", "ls", "date")
+    ]
     pushes = asyncio.Queue()
 
     async def send(request, *, event_type, terminal=None):
         await pushes.put((request, event_type, terminal))
 
     monkeypatch.setattr(runtime.authorizer, "_send_push", send)
-    task = asyncio.create_task(runtime.request_intent_authorization(
-        session_id="session-1", channel_id="web", authorizer_route=route,
-        identity=A4PIdentity(agent_id="agent-1"), actions=actions,
-        cron_job_id="cron-partial" if cron else None,
-        cron_authorization_target={"cronJobId": "cron-partial", "description": "test"} if cron else None,
-        validity_seconds=60, reason="partial test",
-    ))
+    task = asyncio.create_task(
+        runtime.request_intent_authorization(
+            session_id="session-1",
+            channel_id="web",
+            authorizer_route=route,
+            identity=A4PIdentity(agent_id="agent-1"),
+            actions=actions,
+            cron_job_id="cron-partial" if cron else None,
+            cron_authorization_target={
+                "cronJobId": "cron-partial",
+                "description": "test",
+            }
+            if cron
+            else None,
+            validity_seconds=60,
+            reason="partial test",
+        )
+    )
     initial, _, _ = await asyncio.wait_for(pushes.get(), 2)
     return runtime, route, actions, pushes, task, initial
 
@@ -2035,23 +2239,34 @@ async def _start_partial_authorization(monkeypatch, *, cron=False, timeout=300):
 @pytest.mark.parametrize("final_indexes", [[0, 1], [0, 1, 2], [0, 2]])
 @pytest.mark.parametrize("cron", [False, True])
 async def test_a4p_partial_round_trip(monkeypatch, final_indexes, cron):
-    runtime, route, actions, pushes, task, initial = await _start_partial_authorization(monkeypatch, cron=cron)
+    runtime, route, actions, pushes, task, initial = await _start_partial_authorization(
+        monkeypatch, cron=cron
+    )
     first = await runtime.authorizer.reprepare(initial.request_id, route, [1, 0])
     assert first["ok"]
     ab, _, _ = await asyncio.wait_for(pushes.get(), 2)
     assert ab.original_actions == actions
     assert ab.prepared_action_indexes == [0, 1]
-    assert ab.mandate["intent"]["actions"] == [{**a, "allowExtraParams": False} for a in actions[:2]]
+    assert ab.mandate["intent"]["actions"] == [
+        {**a, "allowExtraParams": False} for a in actions[:2]
+    ]
     assert ab.replaces_request_id == initial.request_id
     assert not runtime.authorizer.complete(initial.request_id, route)["ok"]
-    assert not (await runtime.authorizer.reprepare(initial.request_id, route, [0]))["ok"]
-    assert runtime.authorizer.pending_for_route(route)["pending"]["originalActions"] == actions
+    assert not (await runtime.authorizer.reprepare(initial.request_id, route, [0]))[
+        "ok"
+    ]
+    assert (
+        runtime.authorizer.pending_for_route(route)["pending"]["originalActions"]
+        == actions
+    )
     same = await runtime.authorizer.reprepare(ab.request_id, route, [1, 0])
     assert same["pending"]["requestId"] == ab.request_id
     assert pushes.empty()
     current = ab
     if final_indexes != [0, 1]:
-        assert (await runtime.authorizer.reprepare(ab.request_id, route, final_indexes))["ok"]
+        assert (
+            await runtime.authorizer.reprepare(ab.request_id, route, final_indexes)
+        )["ok"]
         current, _, _ = await asyncio.wait_for(pushes.get(), 2)
         assert not runtime.authorizer.complete(ab.request_id, route)["ok"]
     assert current.ui_context == initial.ui_context
@@ -2062,29 +2277,57 @@ async def test_a4p_partial_round_trip(monkeypatch, final_indexes, cron):
     assert result["approved"]
     assert result["partial"] is (len(final_indexes) < 3)
     assert result["authorizedActions"] == expected
-    assert result["unselectedActions"] == [a for i, a in enumerate(actions) if i not in final_indexes]
-    assert result["intentToken"]["intent"]["actions"] == [{**a, "allowExtraParams": False} for a in expected]
+    assert result["unselectedActions"] == [
+        a for i, a in enumerate(actions) if i not in final_indexes
+    ]
+    assert result["intentToken"]["intent"]["actions"] == [
+        {**a, "allowExtraParams": False} for a in expected
+    ]
     assert result["requestId"] == current.request_id
     assert runtime.authorizer.pending_for_route(route)["pending"] is None
     verifier = A4PRuntime({"a4p": {"enabled": True}}) if cron else runtime
     for index, action in enumerate(actions):
-        kwargs = dict(identity=A4PIdentity(agent_id="agent-1"), action=action["name"], params=action["params"])
-        token = (await verifier.find_valid_cron_intent_token(cron_job_id="cron-partial", **kwargs)
-                 if cron else await verifier.find_valid_intent_token(session_id="session-1", **kwargs))
+        kwargs = {
+            "identity": A4PIdentity(agent_id="agent-1"),
+            "action": action["name"],
+            "params": action["params"],
+        }
+        token = (
+            await verifier.find_valid_cron_intent_token(
+                cron_job_id="cron-partial", **kwargs
+            )
+            if cron
+            else await verifier.find_valid_intent_token(
+                session_id="session-1", **kwargs
+            )
+        )
         assert (token is not None) is (index in final_indexes)
 
 
 @pytest.mark.asyncio
 async def test_a4p_partial_rejects_invalid_selection_and_route(monkeypatch):
-    runtime, route, actions, pushes, task, initial = await _start_partial_authorization(monkeypatch)
+    runtime, route, actions, pushes, task, initial = await _start_partial_authorization(
+        monkeypatch
+    )
     for indexes in (None, [], [True], [0, 0], [-1], [3], ["0"], [[0]], {"0": True}):
         result = await runtime.authorizer.reprepare(initial.request_id, route, indexes)
         assert result["code"] == "A4P_INVALID_SELECTION"
-    other = AuthorizerRoute(session_id="other", app_id="default", agent_ref_mode="agent", agent_ref_id="agent-1")
-    assert "route mismatch" in (await runtime.authorizer.reprepare(initial.request_id, other, [0]))["error"]
+    other = AuthorizerRoute(
+        session_id="other",
+        app_id="default",
+        agent_ref_mode="agent",
+        agent_ref_id="agent-1",
+    )
+    assert (
+        "route mismatch"
+        in (await runtime.authorizer.reprepare(initial.request_id, other, [0]))["error"]
+    )
     snapshot = runtime.authorizer.pending_for_route(route)["pending"]
     snapshot["originalActions"][0]["params"]["command"] = "tampered"
-    assert runtime.authorizer.pending_for_route(route)["pending"]["originalActions"] == actions
+    assert (
+        runtime.authorizer.pending_for_route(route)["pending"]["originalActions"]
+        == actions
+    )
     assert pushes.empty()
     assert runtime.authorizer.reject(initial.request_id, route)["ok"]
     assert not (await asyncio.wait_for(task, 2))["approved"]
@@ -2094,7 +2337,8 @@ async def test_a4p_partial_rejects_invalid_selection_and_route(monkeypatch):
 @pytest.mark.parametrize("end", ["failure", "timeout", "disable", "cancel", "success"])
 async def test_a4p_partial_reprepare_races_fail_closed(monkeypatch, end):
     runtime, route, _, pushes, task, initial = await _start_partial_authorization(
-        monkeypatch, timeout=0.05 if end == "timeout" else 300,
+        monkeypatch,
+        timeout=0.05 if end == "timeout" else 300,
     )
     entered, release = asyncio.Event(), asyncio.Event()
     prepare = runtime.server.prepare_intent_authorization
@@ -2107,11 +2351,15 @@ async def test_a4p_partial_reprepare_races_fail_closed(monkeypatch, end):
         return await prepare(payload)
 
     monkeypatch.setattr(runtime.server, "prepare_intent_authorization", blocked)
-    modification = asyncio.create_task(runtime.authorizer.reprepare(initial.request_id, route, [0]))
+    modification = asyncio.create_task(
+        runtime.authorizer.reprepare(initial.request_id, route, [0])
+    )
     await asyncio.wait_for(entered.wait(), 2)
     assert runtime.authorizer.pending_for_route(route)["pending"]["repreparing"]
     assert not runtime.authorizer.complete(initial.request_id, route)["ok"]
-    assert not (await runtime.authorizer.reprepare(initial.request_id, route, [1]))["ok"]
+    assert not (await runtime.authorizer.reprepare(initial.request_id, route, [1]))[
+        "ok"
+    ]
     if end == "disable":
         await runtime.authorizer.cancel_all(reason="disabled", code="A4P_DISABLED")
     elif end == "timeout":
@@ -2136,7 +2384,9 @@ async def test_a4p_partial_reprepare_races_fail_closed(monkeypatch, end):
 
 @pytest.mark.asyncio
 async def test_a4p_partial_approval_bound_to_latest_mandate(monkeypatch):
-    runtime, route, _, pushes, task, initial = await _start_partial_authorization(monkeypatch)
+    runtime, route, _, pushes, task, initial = await _start_partial_authorization(
+        monkeypatch
+    )
     await runtime.authorizer.reprepare(initial.request_id, route, [0, 1])
     current, _, _ = await asyncio.wait_for(pushes.get(), 2)
     assert not runtime.authorizer.complete(initial.request_id, route)["ok"]
@@ -2147,16 +2397,28 @@ async def test_a4p_partial_approval_bound_to_latest_mandate(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a4p_partial_rpc_reprepare_and_unknown_fields(monkeypatch):
-    runtime, route, _, _, task, initial = await _start_partial_authorization(monkeypatch)
+    runtime, route, _, _, task, initial = await _start_partial_authorization(
+        monkeypatch
+    )
     monkeypatch.setattr(a4p_rpc, "is_a4p_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(a4p_rpc, "get_a4p_runtime", lambda: runtime)
 
     def rpc(params):
         return AgentRequest(
-            request_id="rpc-partial", channel_id="web", session_id="session-1",
+            request_id="rpc-partial",
+            channel_id="web",
+            session_id="session-1",
             req_method=ReqMethod.A4P_AUTHORIZATION_REPREPARE,
-            params={"requestId": initial.request_id, "selectedActionIndexes": [0, 2], **params},
-            metadata={"app_id": "default", "ws_id": "reconnected", "agent_ref": {"mode": "agent", "id": "agent-1"}},
+            params={
+                "requestId": initial.request_id,
+                "selectedActionIndexes": [0, 2],
+                **params,
+            },
+            metadata={
+                "app_id": "default",
+                "ws_id": "reconnected",
+                "agent_ref": {"mode": "agent", "id": "agent-1"},
+            },
         )
 
     invalid = await a4p_rpc.dispatch_a4p_request(rpc({"actions": [{"name": "bash"}]}))
@@ -2174,7 +2436,9 @@ async def test_a4p_partial_rpc_reprepare_and_unknown_fields(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a4p_partial_delivery_failure_closes_old_and_new_cards(monkeypatch):
-    runtime, route, _, _, task, initial = await _start_partial_authorization(monkeypatch)
+    runtime, route, _, _, task, initial = await _start_partial_authorization(
+        monkeypatch
+    )
     terminated = []
 
     async def fail_push(request, *, event_type, terminal=None):
@@ -2193,7 +2457,9 @@ async def test_a4p_partial_delivery_failure_closes_old_and_new_cards(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replaces", [None, "previous-mandate"])
-async def test_a4p_terminal_push_only_includes_existing_predecessor(monkeypatch, replaces):
+async def test_a4p_terminal_push_only_includes_existing_predecessor(
+    monkeypatch, replaces
+):
     from jiuwenswarm.common import host_services
 
     sent = []
@@ -2204,11 +2470,16 @@ async def test_a4p_terminal_push_only_includes_existing_predecessor(monkeypatch,
     monkeypatch.setattr(host_services, "_runtime_push_handler", send)
     broker = WebAuthorizerBroker()
     request = WebAuthorizationRequest(
-        request_id="current", mandate={}, signing_options={},
+        request_id="current",
+        mandate={},
+        signing_options={},
         ui_context={"sessionId": "session-1", "channelId": "web"},
-        route=_activate_execution_context(), replaces_request_id=replaces,
+        route=_activate_execution_context(),
+        replaces_request_id=replaces,
     )
-    await broker._send_terminal_push(request, reason="timeout", code="A4P_AUTHORIZATION_TIMEOUT")
+    await broker._send_terminal_push(
+        request, reason="timeout", code="A4P_AUTHORIZATION_TIMEOUT"
+    )
     payload = sent[0]["payload"]
     if replaces:
         assert payload["replacesRequestId"] == replaces
@@ -2229,10 +2500,14 @@ async def test_a4p_initial_mandate_tampering_is_rejected_before_push(monkeypatch
     async def unexpected_push(*args, **kwargs):
         pytest.fail("unverified mandate must not reach the browser")
 
-    monkeypatch.setattr(runtime.server, "prepare_intent_authorization", tampered_prepare)
+    monkeypatch.setattr(
+        runtime.server, "prepare_intent_authorization", tampered_prepare
+    )
     monkeypatch.setattr(runtime.authorizer, "_send_push", unexpected_push)
     result = await runtime.request_intent_authorization(
-        session_id="session-1", channel_id="web", identity=A4PIdentity(agent_id="agent-1"),
+        session_id="session-1",
+        channel_id="web",
+        identity=A4PIdentity(agent_id="agent-1"),
         actions=[{"name": "bash", "params": {"command": "pwd"}}],
         authorizer_route=_activate_execution_context(),
     )
@@ -2242,7 +2517,9 @@ async def test_a4p_initial_mandate_tampering_is_rejected_before_push(monkeypatch
 
 @pytest.mark.asyncio
 async def test_a4p_reprepared_mandate_tampering_ends_authorization(monkeypatch):
-    runtime, route, _, pushes, task, initial = await _start_partial_authorization(monkeypatch)
+    runtime, route, _, pushes, task, initial = await _start_partial_authorization(
+        monkeypatch
+    )
     prepare = runtime.server.prepare_intent_authorization
 
     async def tampered_prepare(payload):
@@ -2250,7 +2527,9 @@ async def test_a4p_reprepared_mandate_tampering_ends_authorization(monkeypatch):
         result.mandate["intent"]["actions"][0]["params"]["command"] = "tampered"
         return result
 
-    monkeypatch.setattr(runtime.server, "prepare_intent_authorization", tampered_prepare)
+    monkeypatch.setattr(
+        runtime.server, "prepare_intent_authorization", tampered_prepare
+    )
     result = await runtime.authorizer.reprepare(initial.request_id, route, [0])
     assert not result["ok"]
     assert not (await asyncio.wait_for(task, 2))["approved"]
@@ -2262,20 +2541,28 @@ async def test_a4p_reprepared_mandate_tampering_ends_authorization(monkeypatch):
 async def test_a4p_request_rejects_an_untrusted_server():
     runtime = A4PRuntime({"a4p": {"enabled": True}})
     other = A4PRuntime({"a4p": {"enabled": True, "server_id": "local://untrusted"}})
-    prepared = await other.server.prepare_intent_authorization({
-        "agentId": "agent-1", "userId": INTERNAL_A4P_USER_ID,
-        "intent": {"actions": [{"name": "bash", "params": {"command": "pwd"}}]},
-    })
+    prepared = await other.server.prepare_intent_authorization(
+        {
+            "agentId": "agent-1",
+            "userId": INTERNAL_A4P_USER_ID,
+            "intent": {"actions": [{"name": "bash", "params": {"command": "pwd"}}]},
+        }
+    )
     with pytest.raises(ValueError):
         runtime._verify_authorization_request(
-            mandate=prepared.mandate, signing_options=dict(prepared.signingOptions or {}),
+            mandate=prepared.mandate,
+            signing_options=dict(prepared.signingOptions or {}),
         )
 
 
 def test_a4p_registered_methods_contain_only_config_and_authorization():
     assert {method.value for method in a4p_rpc.get_a4p_req_methods()} == {
-        "a4p.config.get", "a4p.config.update", "a4p.authorization.complete",
-        "a4p.authorization.pending", "a4p.authorization.reject", "a4p.authorization.reprepare",
+        "a4p.config.get",
+        "a4p.config.update",
+        "a4p.authorization.complete",
+        "a4p.authorization.pending",
+        "a4p.authorization.reject",
+        "a4p.authorization.reprepare",
     }
 
 
@@ -2291,8 +2578,11 @@ def test_a4p_legacy_signature_config_is_kept_but_server_stays_unsigned(tmp_path)
 
 def test_web_cron_authorizer_is_request_scoped() -> None:
     request = SimpleNamespace(
-        request_id="cron-run", session_id="same-session", channel_id="web",
-        req_method=ReqMethod.CHAT_SEND, params={},
+        request_id="cron-run",
+        session_id="same-session",
+        channel_id="web",
+        req_method=ReqMethod.CHAT_SEND,
+        params={},
         metadata={"cron": {"job_id": "job-1"}, "ws_id": "connected-browser"},
     )
     cron = build_authorization_execution_context(request, agent_id="main", mode="agent")
@@ -2301,7 +2591,9 @@ def test_web_cron_authorizer_is_request_scoped() -> None:
     assert not cron.is_interactive_web
     request.request_id = "user-follow-up"
     request.metadata = {"ws_id": "connected-browser"}
-    follow_up = build_authorization_execution_context(request, agent_id="main", mode="agent")
+    follow_up = build_authorization_execution_context(
+        request, agent_id="main", mode="agent"
+    )
     assert not follow_up.is_cron_execution
     assert follow_up.authorizer_route is not None
     assert follow_up.is_interactive_web
@@ -2309,12 +2601,19 @@ def test_web_cron_authorizer_is_request_scoped() -> None:
 
 @pytest.mark.asyncio
 async def test_web_cron_cannot_request_authorization_even_with_stale_route(monkeypatch):
-    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
     monkeypatch.setattr(
-        a4p_tools_module, "get_a4p_runtime",
-        lambda: pytest.fail("cron must not reach the interactive authorization runtime"),
+        a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}}
     )
-    _activate_execution_context(session_id="cron-guard", metadata={"cron": {"job_id": "job-1"}})
+    monkeypatch.setattr(
+        a4p_tools_module,
+        "get_a4p_runtime",
+        lambda: pytest.fail(
+            "cron must not reach the interactive authorization runtime"
+        ),
+    )
+    _activate_execution_context(
+        session_id="cron-guard", metadata={"cron": {"job_id": "job-1"}}
+    )
     try:
         context = AUTHORIZATION_EXECUTION_CONTEXTS.get("cron-guard")
         assert context.authorizer_route is not None

@@ -121,12 +121,16 @@ class HistoryManagement:
         subagent_id = params.get("subagent_id")
         try:
             data = await asyncio.to_thread(
-                host.get_conversation_history, session_id=session_id, page_idx=page_idx,
+                host.get_conversation_history,
+                session_id=session_id,
+                page_idx=page_idx,
                 subagent_id=subagent_id if isinstance(subagent_id, str) else None,
             )
         except HistoryReplayError as exc:
             resp = AgentResponse(
-                request_id=request.request_id, channel_id=request.channel_id, ok=False,
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
                 payload={"error": str(exc), "code": exc.code},
             )
             wire = encode_agent_response_for_wire(resp, response_id=request.request_id)
@@ -194,23 +198,29 @@ class HistoryManagement:
         if timestamp <= 0:
             timestamp = _dt.datetime.now().timestamp()
         try:
-            from jiuwenswarm.server.runtime.session.history_events import try_append_platform_history
-            from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError
-
-            record_kwargs = dict(
-                session_id=session_id,
-                request_id=request_id,
-                channel_id=channel_id,
-                role=role,
-                content=content,
-                timestamp=timestamp,
-                event_type=event_type,
-                mode=mode,
-                extra={"cron_failure_record": True, "error": str(content)}
-                if params.get("cron_failure_record") is True else None,
+            from jiuwenswarm.server.runtime.session.history_events import (
+                try_append_platform_history,
             )
+            from jiuwenswarm.server.runtime.session.session_history_ops import (
+                SessionHistoryError,
+            )
+
+            record_kwargs = {
+                "session_id": session_id,
+                "request_id": request_id,
+                "channel_id": channel_id,
+                "role": role,
+                "content": content,
+                "timestamp": timestamp,
+                "event_type": event_type,
+                "mode": mode,
+                "extra": {"cron_failure_record": True, "error": str(content)}
+                if params.get("cron_failure_record") is True
+                else None,
+            }
             handled, append_result = await try_append_platform_history(
-                record_kwargs, source="history.append_record",
+                record_kwargs,
+                source="history.append_record",
                 idempotency_key=f"history.append_record:{request_id}:{role}",
             )
             if handled:
@@ -219,7 +229,9 @@ class HistoryManagement:
                 if append_result.status == "rejected":
                     raise SessionHistoryError("APPEND_REJECTED")
             else:
-                await run_history_io(append_history_record, wait_for_write=True, **record_kwargs)
+                await run_history_io(
+                    append_history_record, wait_for_write=True, **record_kwargs
+                )
             # Cron 失败补写可能落到尚未有标题的会话（会话分配失败的 run 写
             # 占位会话）。assistant 记录不触发 auto_title，这里按调用方传入
             # 的 title 回填空标题；已有标题（正常 run 的 auto_title）不覆盖。
@@ -380,7 +392,9 @@ class HistoryManagement:
         try:
             if cursor_protocol:
                 if request_cursor is not None and not isinstance(request_cursor, str):
-                    raise InvalidHistoryCursor("history cursor must be null or a string")
+                    raise InvalidHistoryCursor(
+                        "history cursor must be null or a string"
+                    )
                 # Query-string / gateway may pass "" for a dropped null; treat as first page.
                 if isinstance(request_cursor, str) and not request_cursor.strip():
                     request_cursor = None
@@ -398,9 +412,15 @@ class HistoryManagement:
                     page_idx=page_idx,
                     subagent_id=subagent_id if isinstance(subagent_id, str) else None,
                 )
-        except (InvalidHistoryCursor, HistorySnapshotChanged, HistoryReplayError) as exc:
+        except (
+            InvalidHistoryCursor,
+            HistorySnapshotChanged,
+            HistoryReplayError,
+        ) as exc:
             error_code = (
-                exc.code if isinstance(exc, HistoryReplayError) else (
+                exc.code
+                if isinstance(exc, HistoryReplayError)
+                else (
                     "HISTORY_SNAPSHOT_CHANGED"
                     if isinstance(exc, HistorySnapshotChanged)
                     else "INVALID_HISTORY_CURSOR"
@@ -528,8 +548,8 @@ class HistoryManagement:
                     sent_todo = await host.services.send(ws, wire_todo)
                 if not sent_todo:
                     logger.warning(
-                        '[AgentWebSocketServer] history todo.updated snapshot send failed (oversized or '
-                        'replaced): request_id=%s session_id=%s seq=%s todo_count=%s',
+                        "[AgentWebSocketServer] history todo.updated snapshot send failed (oversized or "
+                        "replaced): request_id=%s session_id=%s seq=%s todo_count=%s",
                         request.request_id,
                         session_id.strip(),
                         next_seq,
@@ -539,7 +559,9 @@ class HistoryManagement:
 
         session_usage = None
         if not subagent_id and isinstance(session_id, str) and session_id.strip():
-            from jiuwenswarm.server.control.history_service import load_history_session_usage
+            from jiuwenswarm.server.control.history_service import (
+                load_history_session_usage,
+            )
 
             session_usage = await asyncio.to_thread(
                 load_history_session_usage, session_id.strip()
@@ -558,8 +580,14 @@ class HistoryManagement:
             "snapshot_id": snapshot_id,
             "snapshot_end": snapshot_end,
         }
-        usage_revision = session_usage.get("revision") if isinstance(session_usage, dict) else None
-        if isinstance(usage_revision, int) and not isinstance(usage_revision, bool) and usage_revision > 0:
+        usage_revision = (
+            session_usage.get("revision") if isinstance(session_usage, dict) else None
+        )
+        if (
+            isinstance(usage_revision, int)
+            and not isinstance(usage_revision, bool)
+            and usage_revision > 0
+        ):
             done_payload["session_usage"] = session_usage
         # Parent history cold-start: advertise on-disk subagent buckets so the
         # frontend can fetch per-subagent transcripts even when parent history

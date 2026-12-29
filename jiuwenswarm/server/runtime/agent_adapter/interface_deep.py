@@ -24,7 +24,14 @@ import time
 import uuid
 import weakref
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Mapping,
+)
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import (
     ExitStack,
@@ -158,6 +165,7 @@ try:
         AgentSSASSecurityRail,
     )
     from agent_ssas.core.framework.config.settings import AgentSSASConfig
+
     _SSAS_AVAILABLE = True
 except Exception as _ssas_import_exc:
     AgentSSASSecurityRail = None  # type: ignore[assignment,misc]
@@ -312,9 +320,13 @@ from jiuwenswarm.server.runtime.agent_adapter.llm_usage_projection import (
     LlmUsageProjection,
 )
 
-build_code_agent_config = deferred("openjiuwen.harness.subagents.code_agent", "build_code_agent_config")
+build_code_agent_config = deferred(
+    "openjiuwen.harness.subagents.code_agent", "build_code_agent_config"
+)
 
-AutoHarnessService = deferred("jiuwenswarm.agents.harness.common.auto_harness.service", "AutoHarnessService")
+AutoHarnessService = deferred(
+    "jiuwenswarm.agents.harness.common.auto_harness.service", "AutoHarnessService"
+)
 
 
 from jiuwenswarm.agents.harness.code.rails.heartbeat.tools import HEARTBEAT_TOOL_NAMES
@@ -759,7 +771,9 @@ _TTSE_COMMIT_TOOL_NAME = "commit_ttse_induction"
 
 
 def _merge_ttse_config(
-    runtime_config: dict[str, Any] | None = None, *, config_base: dict[str, Any] | None = None,
+    runtime_config: dict[str, Any] | None = None,
+    *,
+    config_base: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Yaml ``react.ttse`` plus runtime overlay (runtime keys win).
 
@@ -769,7 +783,9 @@ def _merge_ttse_config(
     """
     merged: dict[str, Any] = {}
     try:
-        yaml_ttse = _get_ttse_config(get_config() if config_base is None else config_base)
+        yaml_ttse = _get_ttse_config(
+            get_config() if config_base is None else config_base
+        )
     except Exception:
         yaml_ttse = {}
     if isinstance(yaml_ttse, dict):
@@ -875,19 +891,32 @@ from jiuwenswarm.server.utils.stream_utils import (
     decode_stream_chunk as parse_common_stream_chunk,
 )
 
-build_browser_agent_config = deferred("openjiuwen.harness.subagents.browser_agent", "build_browser_agent_config")
+build_browser_agent_config = deferred(
+    "openjiuwen.harness.subagents.browser_agent", "build_browser_agent_config"
+)
 build_model_discovery_settings = deferred(
-    "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits", "build_model_discovery_settings")
+    "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits",
+    "build_model_discovery_settings",
+)
 is_skill_retrieval_enabled = deferred(
-    "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits", "is_skill_retrieval_enabled")
+    "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits",
+    "is_skill_retrieval_enabled",
+)
 skill_sources_from_manager = deferred(
-    "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits", "skill_sources_from_manager")
-SymphonyToolkit = deferred("jiuwenswarm.agents.harness.common.tools.symphony_toolkits", "SymphonyToolkit")
+    "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits",
+    "skill_sources_from_manager",
+)
+SymphonyToolkit = deferred(
+    "jiuwenswarm.agents.harness.common.tools.symphony_toolkits", "SymphonyToolkit"
+)
 symphony_retrieval_compact_processor_spec = deferred(
     "jiuwenswarm.agents.harness.common.rails.symphony.retrieval_context_processor",
-    "symphony_retrieval_compact_processor_spec")
+    "symphony_retrieval_compact_processor_spec",
+)
 build_permission_group = deferred(
-    "jiuwenswarm.server.runtime.agent_adapter.permission_rail_group", "build_permission_group")
+    "jiuwenswarm.server.runtime.agent_adapter.permission_rail_group",
+    "build_permission_group",
+)
 _UNLOADED_TTSE = object()
 TTSEConfig: Any = _UNLOADED_TTSE
 TTSERail: Any = _UNLOADED_TTSE
@@ -901,13 +930,17 @@ if TYPE_CHECKING:
         PermissionRailGroup,
     )
 else:
-    SessionTurnTracker = deferred("jiuwenswarm.observability.turn", "SessionTurnTracker")
+    SessionTurnTracker = deferred(
+        "jiuwenswarm.observability.turn", "SessionTurnTracker"
+    )
     PermissionRailGroup = deferred(
         "jiuwenswarm.server.runtime.agent_adapter.permission_rail_group",
         "PermissionRailGroup",
     )
     SkillRetrievalToolkit = deferred(
-        "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits", "SkillRetrievalToolkit")
+        "jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits",
+        "SkillRetrievalToolkit",
+    )
 
 
 def _permission_rail_types():
@@ -965,12 +998,14 @@ _CRON_TOOL_USER_ID: ContextVar[str | None] = ContextVar(
 
 def _clouddoc_request_context() -> tuple[bool, str | None, dict[str, Any] | None]:
     """The request binding co-scribe reads to recognise an unattended turn."""
-    return bool(_CRON_TOOL_BOUND.get()), _CRON_TOOL_CHANNEL_ID.get(), _CRON_TOOL_METADATA.get()
+    return (
+        bool(_CRON_TOOL_BOUND.get()),
+        _CRON_TOOL_CHANNEL_ID.get(),
+        _CRON_TOOL_METADATA.get(),
+    )
 
 
 install_default_request_context(_clouddoc_request_context)
-
-
 
 
 _TTSE_CLEANUP_WAIT_SECS = 600.0
@@ -1056,14 +1091,15 @@ def resolve_cron_execution_flag(
     if str(channel_id or "").strip() == "__cron__":
         return True
     return bool(
-        isinstance(config, dict)
-        and is_session_scoped
-        and config.get("cron_execution")
+        isinstance(config, dict) and is_session_scoped and config.get("cron_execution")
     )
 
 
 def _model_name_names_selection(
-    model_name: str, selection: ModelSelection, *, allow_ambiguous_name: bool = False,
+    model_name: str,
+    selection: ModelSelection,
+    *,
+    allow_ambiguous_name: bool = False,
 ) -> bool:
     """Whether an ordinary model name and a stable model selection pick the same catalog model.
 
@@ -1261,6 +1297,7 @@ def _audit_sandbox_created(
     except Exception:  # noqa: BLE001
         logger.warning("create_sandbox audit skipped", exc_info=True)
 
+
 # AgentSSAS backend 异步初始化 Task 的强引用集合:
 # asyncio Task 仅被弱引用持有, 未保存引用可能被 GC 中途销毁;
 # done callback 负责: 1) 从集合移除已完成 Task  2) 记录初始化异常(否则异常静默丢失)
@@ -1297,7 +1334,10 @@ def _log_ssas_close_result(task: "asyncio.Task[None]") -> None:
         return
     exc = task.exception()
     if exc is not None:
-        logger.warning("[JiuWenSwarmDeepAdapter] AgentSSAS backend background close failed: %s", exc)
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] AgentSSAS backend background close failed: %s",
+            exc,
+        )
 
 
 def _close_ssas_backend_in_fresh_loop(close: Any) -> None:
@@ -1367,9 +1407,7 @@ def _close_ssas_backend_in_background(
     except RuntimeError:
         running_loop = None
     if backend_loop.is_closed():
-        close_coro: Any = asyncio.to_thread(
-            _close_ssas_backend_in_fresh_loop, close
-        )
+        close_coro: Any = asyncio.to_thread(_close_ssas_backend_in_fresh_loop, close)
     else:
         close_coro = close()
 
@@ -1402,12 +1440,16 @@ def _log_ssas_init_result(task: "asyncio.Task[None]") -> None:
         _SSAS_INIT_TASKS.discard(task)
         entry = _SSAS_INIT_TASK_KEYS.pop(task, None)
         if task.cancelled():
-            logger.warning("[JiuWenSwarmDeepAdapter] AgentSSAS backend init task cancelled")
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] AgentSSAS backend init task cancelled"
+            )
             _evict_ssas_backend_locked(entry)
         else:
             exc = task.exception()
             if exc is not None:
-                logger.warning("[JiuWenSwarmDeepAdapter] AgentSSAS backend init failed: %s", exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] AgentSSAS backend init failed: %s", exc
+                )
                 _evict_ssas_backend_locked(entry)
     # 初始化失败/被取消的 backend 仅剔除缓存、不主动关闭: 它可能已被
     # 本次装配的 rail 经代理持有, 且 report_event 入口的
@@ -1465,9 +1507,7 @@ async def _await_ssas_init_tasks() -> None:
         ]
     if not pending:
         return
-    _done, still_pending = await asyncio.wait(
-        pending, timeout=_SSAS_INIT_WAIT_TIMEOUT
-    )
+    _done, still_pending = await asyncio.wait(pending, timeout=_SSAS_INIT_WAIT_TIMEOUT)
     if still_pending:
         logger.warning(
             "[JiuWenSwarmDeepAdapter] AgentSSAS backend init wait timeout after "
@@ -1586,9 +1626,13 @@ def _ssas_backend_fingerprint(ssas_cfg: dict[str, Any]) -> str:
         key: value for key, value in ssas_cfg.items() if key not in rail_level_keys
     }
     try:
-        return json.dumps(fingerprint_src, sort_keys=True, ensure_ascii=False, default=str)
+        return json.dumps(
+            fingerprint_src, sort_keys=True, ensure_ascii=False, default=str
+        )
     except (TypeError, ValueError):
-        return repr(sorted((key, repr(value)) for key, value in fingerprint_src.items()))
+        return repr(
+            sorted((key, repr(value)) for key, value in fingerprint_src.items())
+        )
 
 
 def _reset_context_variable(variable: ContextVar[Any], token: Token[Any]) -> None:
@@ -1609,7 +1653,7 @@ def _diag_auth_headers(cfg: Any) -> str:
     """
     headers = getattr(cfg, "auth_headers", None)
     if not isinstance(headers, dict) or not headers:
-        return f"{{no auth_headers; client_type={getattr(cfg,'client_type','?')}}}"
+        return f"{{no auth_headers; client_type={getattr(cfg, 'client_type', '?')}}}"
     parts: list[str] = []
     for k, v in headers.items():
         vs = str(v)
@@ -1640,7 +1684,9 @@ _SYS_OPERATION_REFCOUNTS: dict[str, int] = {}
 _SYS_OPERATION_REFCOUNT_LOCK = threading.Lock()
 
 _ACP_LOCAL_FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file"})
-_ACP_LOCAL_TERMINAL_TOOLS = frozenset({"bash", "code", "cmd", "powershell", "mcp_exec_command"})
+_ACP_LOCAL_TERMINAL_TOOLS = frozenset(
+    {"bash", "code", "cmd", "powershell", "mcp_exec_command"}
+)
 _TOOL_RETRIEVAL_TOOL_NAMES = frozenset(
     {
         "tool_search",
@@ -1715,7 +1761,9 @@ def _contains_client_artifact_field(params: dict[str, Any]) -> bool:
     return contains(params, top_level=True)
 
 
-def _stage_breakdown_logger(total_ms: float, threshold_ms: float) -> Callable[..., None]:
+def _stage_breakdown_logger(
+    total_ms: float, threshold_ms: float
+) -> Callable[..., None]:
     """Pick the level a stage breakdown should be reported at.
 
     Both branches go through ``server_logger`` on purpose. The quiet branch
@@ -1852,6 +1900,7 @@ def _resolve_stable_git_facts(
     run_git: Callable[[list[str]], str],
 ) -> _StableGitFacts:
     """Share stable facts across directories in one checkout, never across worktrees."""
+
     def discover() -> _StableGitFacts:
         probe = run_git(["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"])
         inside, _, git_dir = probe.partition("\n")
@@ -1863,11 +1912,29 @@ def _resolve_stable_git_facts(
             candidates = ("origin/main", "origin/master", "main", "master")
             prefixes = ("refs/heads/", "refs/remotes/", "refs/tags/")
             names = [prefix + name for name in candidates for prefix in prefixes]
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="git-config") as pool:
+            with ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="git-config"
+            ) as pool:
                 user = pool.submit(run_git, ["config", "user.name"])
-                refs = set(run_git(["for-each-ref", "--format=%(refname)", *names]).splitlines())
-            branch = next((name for name in candidates if any(p + name in refs for p in prefixes)), "")
-            return _StableGitFacts(True, user.result(), branch, str(Path(git_dir) / "HEAD") if git_dir else "")
+                refs = set(
+                    run_git(
+                        ["for-each-ref", "--format=%(refname)", *names]
+                    ).splitlines()
+                )
+            branch = next(
+                (
+                    name
+                    for name in candidates
+                    if any(p + name in refs for p in prefixes)
+                ),
+                "",
+            )
+            return _StableGitFacts(
+                True,
+                user.result(),
+                branch,
+                str(Path(git_dir) / "HEAD") if git_dir else "",
+            )
 
         if not git_dir:
             return checkout()
@@ -1898,23 +1965,49 @@ class _RailBuildInfo:
 
 _AGENT_BUILD_CONCURRENCY = 1
 _MCP_REGISTER_CONCURRENCY = 6
-_EVAL_WORK_RAILS = frozenset({
-    "_runtime_prompt_rail",
-    "_filesystem_rail",
-    "_stream_event_rail",
-    "_context_processor_rail",
-    "_multimodal_image_rail",
-    "_task_planning_rail",
-})
-_EVAL_TOOLS = frozenset({
-    "bash", "powershell", "read_file", "write_file", "edit_file", "glob", "grep", "list_files",
-    "todo_write", "tool_search", "tool_call",
-    # Local document readers restored for evaluation (see _get_tool_cards_sync):
-    # stateless, no network, and diff_files doubles as a self-check aid.
-    "read_pdf", "read_docx", "read_spreadsheet", "read_pptx",
-    "inspect_archive", "extract_archive", "diff_files",
-})
-_WORK_SHARED_TOOLS = (read_pdf, read_docx, read_spreadsheet, read_pptx, inspect_archive, extract_archive, diff_files)
+_EVAL_WORK_RAILS = frozenset(
+    {
+        "_runtime_prompt_rail",
+        "_filesystem_rail",
+        "_stream_event_rail",
+        "_context_processor_rail",
+        "_multimodal_image_rail",
+        "_task_planning_rail",
+    }
+)
+_EVAL_TOOLS = frozenset(
+    {
+        "bash",
+        "powershell",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "glob",
+        "grep",
+        "list_files",
+        "todo_write",
+        "tool_search",
+        "tool_call",
+        # Local document readers restored for evaluation (see _get_tool_cards_sync):
+        # stateless, no network, and diff_files doubles as a self-check aid.
+        "read_pdf",
+        "read_docx",
+        "read_spreadsheet",
+        "read_pptx",
+        "inspect_archive",
+        "extract_archive",
+        "diff_files",
+    }
+)
+_WORK_SHARED_TOOLS = (
+    read_pdf,
+    read_docx,
+    read_spreadsheet,
+    read_pptx,
+    inspect_archive,
+    extract_archive,
+    diff_files,
+)
 _AGENT_BUILD_SLOTS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]
 ] = weakref.WeakKeyDictionary()
@@ -1926,7 +2019,9 @@ _RUNTIME_WRITE_SLOTS: weakref.WeakKeyDictionary[
 
 
 def _loop_slots(
-    registry: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]],
+    registry: weakref.WeakKeyDictionary[
+        asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]
+    ],
     capacity: int,
 ) -> asyncio.Semaphore:
     """Keep loop-bound waiters out of other event loops and completed workers."""
@@ -1976,7 +2071,9 @@ class _PersistentAgentEventLoop:
             self._loop.run_forever()
         finally:
             try:
-                from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
+                from openjiuwen.core.foundation.llm.model_clients.openai_model_client import (
+                    OpenAIModelClient,
+                )
 
                 pending = asyncio.all_tasks(self._loop)
                 # Let concurrent model-config evictions finish on this loop.
@@ -1991,7 +2088,9 @@ class _PersistentAgentEventLoop:
                     )
                 self._loop.run_until_complete(self._loop.shutdown_asyncgens())
                 # Older core versions lack loop-scoped model cleanup.
-                close_model_clients = getattr(OpenAIModelClient, "aclose_current_loop", None)
+                close_model_clients = getattr(
+                    OpenAIModelClient, "aclose_current_loop", None
+                )
                 if close_model_clients is not None:
                     self._loop.run_until_complete(close_model_clients())
                 self._loop.run_until_complete(self._loop.shutdown_default_executor())
@@ -2343,7 +2442,10 @@ def _build_deep_agent_context_engine_config(
                     tokenizer_registry.append(spec)
                     known_keys.add(key)
         except (AttributeError, ImportError, KeyError, TypeError, ValueError) as exc:
-            logger.debug("[JiuWenSwarmDeepAdapter] tokenizer registry enrichment skipped: %s", exc)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] tokenizer registry enrichment skipped: %s",
+                exc,
+            )
 
     raw_spec = cec.get("tokenizer_spec")
     tokenizer_spec = None
@@ -2413,7 +2515,8 @@ def _build_deep_agent_context_engine_config(
     # legacy flag set to true.
     supported["enable_openrouter_model_context_window_tokens"] = False
     supported["enable_context_debug"] = _parse_bool(
-        cec.get("enable_context_debug"), bool(getattr(defaults, "enable_context_debug", False))
+        cec.get("enable_context_debug"),
+        bool(getattr(defaults, "enable_context_debug", False)),
     )
     if cec.get("context_debug_dir") not in (None, ""):
         supported["context_debug_dir"] = cec.get("context_debug_dir")
@@ -2427,7 +2530,9 @@ def _build_deep_agent_context_engine_config(
     )
     if not selected_model_name and model_state.model is not None:
         for candidate in (
-            getattr(getattr(model_state.model, "model_config", None), "model_name", None),
+            getattr(
+                getattr(model_state.model, "model_config", None), "model_name", None
+            ),
             getattr(
                 getattr(model_state.model, "model_client_config", None),
                 "model_name",
@@ -2444,13 +2549,11 @@ def _build_deep_agent_context_engine_config(
         # but not the cached context's usage identity.
         supported["model_name"] = selected_model_name
     selected_model_provider = (
-        model_provider(model_state.model)
-        if model_state.model is not None
-        else ""
+        model_provider(model_state.model) if model_state.model is not None else ""
     )
-    selected_tokenizer_provider = selected_model_provider or str(
-        cec.get("model_provider") or ""
-    ).strip()
+    selected_tokenizer_provider = (
+        selected_model_provider or str(cec.get("model_provider") or "").strip()
+    )
     if selected_model_provider:
         supported["model_provider"] = selected_model_provider
 
@@ -2474,7 +2577,9 @@ def _build_deep_agent_context_engine_config(
     # tables. Legacy AgentOS entries may expose the old private value; treat it
     # as a model-level override rather than a global value.
     selected_model_context_window = parse_positive_int(
-        getattr(getattr(model_state.model, "model_config", None), "context_window", None)
+        getattr(
+            getattr(model_state.model, "model_config", None), "context_window", None
+        )
         if model_state.model is not None
         else None
     )
@@ -2484,8 +2589,13 @@ def _build_deep_agent_context_engine_config(
         )
     if selected_model_context_window is not None:
         if "model_context_window_tokens_override" in ContextEngineConfig.model_fields:
-            supported["model_context_window_tokens_override"] = selected_model_context_window
-    if selected_model_name and "model_context_window_tokens" in ContextEngineConfig.model_fields:
+            supported["model_context_window_tokens_override"] = (
+                selected_model_context_window
+            )
+    if (
+        selected_model_name
+        and "model_context_window_tokens" in ContextEngineConfig.model_fields
+    ):
         model_context_windows = dict(model_context_windows or {})
         if selected_model_context_window is None:
             model_context_windows.setdefault(
@@ -2541,22 +2651,27 @@ def _deep_agent_kv_cache_affinity_config(
     )
 
 
-def _build_context_assemble_rail(*, compact: bool = False) -> ContextAssembleRail | None:
+def _build_context_assemble_rail(
+    *, compact: bool = False
+) -> ContextAssembleRail | None:
     """Build ContextAssembleRail."""
     try:
         context_assemble_rail = ContextAssembleRail(include_tools=not compact)
         logger.debug("[JiuWenSwarmDeepAdapter] ContextAssembleRail create success")
     except Exception as exc:
-        logger.warning("[JiuWenSwarmDeepAdapter] ContextAssembleRail create failed: %s", exc)
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] ContextAssembleRail create failed: %s", exc
+        )
         context_assemble_rail = None
     return context_assemble_rail
 
 
-def _resolve_session_memory_config(context_engine_cfg: dict[str, Any]) -> dict[str, Any] | None:
-    raw_config = (
-        context_engine_cfg.get("session_memory_config")
-        or context_engine_cfg.get("session_memory")
-    )
+def _resolve_session_memory_config(
+    context_engine_cfg: dict[str, Any],
+) -> dict[str, Any] | None:
+    raw_config = context_engine_cfg.get(
+        "session_memory_config"
+    ) or context_engine_cfg.get("session_memory")
     if raw_config is True:
         return {}
     if isinstance(raw_config, dict):
@@ -2565,7 +2680,9 @@ def _resolve_session_memory_config(context_engine_cfg: dict[str, Any]) -> dict[s
 
 
 def _build_context_processor_rail(
-    config: dict[str, Any], *, continuation: str = "",
+    config: dict[str, Any],
+    *,
+    continuation: str = "",
 ) -> ContextProcessorRail | None:
     """Build ContextProcessorRail with user config.
 
@@ -2577,7 +2694,9 @@ def _build_context_processor_rail(
     try:
         user_processors: List[Tuple[str, Any]] = []
         raw_context_engine_cfg = config.get("context_engine_config", {})
-        context_engine_cfg = raw_context_engine_cfg if isinstance(raw_context_engine_cfg, dict) else {}
+        context_engine_cfg = (
+            raw_context_engine_cfg if isinstance(raw_context_engine_cfg, dict) else {}
+        )
         session_memory_cfg = _resolve_session_memory_config(context_engine_cfg)
 
         offloader_cfg = context_engine_cfg.get("message_summary_offloader_config", {})
@@ -2585,9 +2704,16 @@ def _build_context_processor_rail(
             user_processors.append(("MessageSummaryOffloader", offloader_cfg))
 
         # 会话记忆：preset 链中默认为禁用，此处用配置覆盖启用
-        session_memory_compressor_cfg = context_engine_cfg.get("session_memory_compressor_config", {})
-        if isinstance(session_memory_compressor_cfg, dict) and session_memory_compressor_cfg:
-            user_processors.append(("SessionMemoryCompressor", session_memory_compressor_cfg))
+        session_memory_compressor_cfg = context_engine_cfg.get(
+            "session_memory_compressor_config", {}
+        )
+        if (
+            isinstance(session_memory_compressor_cfg, dict)
+            and session_memory_compressor_cfg
+        ):
+            user_processors.append(
+                ("SessionMemoryCompressor", session_memory_compressor_cfg)
+            )
 
         compressor_cfg = context_engine_cfg.get("dialogue_compressor_config", {})
         if isinstance(compressor_cfg, dict) and compressor_cfg:
@@ -2595,7 +2721,9 @@ def _build_context_processor_rail(
             compressor_cfg.setdefault("use_streaming", True)
             user_processors.append(("DialogueCompressor", compressor_cfg))
 
-        current_round_cfg = context_engine_cfg.get("current_round_compressor_config", {})
+        current_round_cfg = context_engine_cfg.get(
+            "current_round_compressor_config", {}
+        )
         if isinstance(current_round_cfg, dict) and current_round_cfg:
             current_round_cfg = dict(current_round_cfg)
             current_round_cfg.setdefault("use_streaming", True)
@@ -2638,7 +2766,9 @@ def _build_context_processor_rail(
         )
         return context_rail
     except Exception as exc:
-        logger.warning("[JiuWenSwarmDeepAdapter] ContextProcessorRail create failed: %s", exc)
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] ContextProcessorRail create failed: %s", exc
+        )
         return None
 
 
@@ -2702,7 +2832,9 @@ class _RuntimeCronToolContext:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] cron owner mismatch on session adapter: "
                 "session_id=%s existing=%s incoming=%s",
-                sid, self._fallback_user_id, uid,
+                sid,
+                self._fallback_user_id,
+                uid,
             )
             return
         self._fallback_user_id = uid
@@ -2930,11 +3062,15 @@ class JiuWenSwarmDeepAdapter:
             )
 
             assembler = self._session_assembler = SessionAssembler(
-                self, history_io=lambda *args, **kwargs: run_history_io(*args, **kwargs),
+                self,
+                history_io=lambda *args, **kwargs: run_history_io(*args, **kwargs),
                 configuration=lambda: get_config(),
                 load_binding=lambda sid: load_persisted_external_harness_binding(sid),
-                persist_binding=lambda sid, binding: persist_external_harness_binding(sid, binding),
-                resolve_cron_identity=lambda request, sid: _resolve_cron_session_identity(request, sid),
+                persist_binding=lambda sid, binding: persist_external_harness_binding(
+                    sid, binding
+                ),
+                resolve_cron_identity=lambda request,
+                sid: _resolve_cron_session_identity(request, sid),
             )
         return assembler
 
@@ -2972,7 +3108,9 @@ class JiuWenSwarmDeepAdapter:
                 ModelFactory,
             )
 
-            factory = self._model_factory = ModelFactory(lambda mcc, mco: build_model_from_entry(mcc, mco))
+            factory = self._model_factory = ModelFactory(
+                lambda mcc, mco: build_model_from_entry(mcc, mco)
+            )
         return factory
 
     @property
@@ -3009,7 +3147,9 @@ class JiuWenSwarmDeepAdapter:
 
     @property
     def _global_index_to_cache_key(self):
-        return self._get_model_factory().catalog.setdefault("_global_index_to_cache_key", {})
+        return self._get_model_factory().catalog.setdefault(
+            "_global_index_to_cache_key", {}
+        )
 
     @_global_index_to_cache_key.setter
     def _global_index_to_cache_key(self, value):
@@ -3054,6 +3194,7 @@ class JiuWenSwarmDeepAdapter:
         # (resourceUri + raw CallToolResult) for the web renderer. Idempotent.
         apply_mcp_apps_patch()
         from jiuwenswarm.runtime.project_lsp import install_project_lsp_leases
+
         install_project_lsp_leases()
         self._kernel_identity = None
         self._kernel_leases = {}
@@ -3124,7 +3265,9 @@ class JiuWenSwarmDeepAdapter:
         # Every live turn-local model maps back to its base, not just the last
         # one: a resolved-but-unapplied override replaces the slot above while
         # an older override can still be the remembered model.
-        self._acp_thinking_bases: weakref.WeakKeyDictionary[Model, Model] = weakref.WeakKeyDictionary()
+        self._acp_thinking_bases: weakref.WeakKeyDictionary[Model, Model] = (
+            weakref.WeakKeyDictionary()
+        )
         self._model_config_source: str = "config.yaml"
         self._enterprise_config: Any = None
         self._enterprise_config_resource_id: str | None = None
@@ -3148,7 +3291,9 @@ class JiuWenSwarmDeepAdapter:
         # (e.g., supplement while previous task still winding down) don't
         # prematurely remove the entry when the first task finishes.
         self._active_session_ids: Counter[str] = Counter()
-        self._permission_admission_reservations: Counter[tuple[str, asyncio.Task[Any] | None]] = Counter()
+        self._permission_admission_reservations: Counter[
+            tuple[str, asyncio.Task[Any] | None]
+        ] = Counter()
         # Provenance of assistant text currently forwarded on the shared
         # interaction stream. A late user-round chat.final must not be demoted
         # just because a goal round already became active.
@@ -3455,7 +3600,10 @@ class JiuWenSwarmDeepAdapter:
             adapter.set_heartbeat_service(service)
 
     def _is_cron_execution_session(
-        self, session_id: str | None, *, has_persisted_id: bool | None = None,
+        self,
+        session_id: str | None,
+        *,
+        has_persisted_id: bool | None = None,
     ) -> bool:
         """Whether this adapter serves a cron execution session (old or new link).
 
@@ -3481,7 +3629,9 @@ class JiuWenSwarmDeepAdapter:
             )
 
             session_metadata = get_session_metadata(
-                normalized, cache_bust=True, enable_writeback=False,
+                normalized,
+                cache_bust=True,
+                enable_writeback=False,
             )
             return bool(
                 isinstance(session_metadata, dict) and session_metadata.get("cron_id")
@@ -3497,7 +3647,10 @@ class JiuWenSwarmDeepAdapter:
         """
         from jiuwenswarm.server.runtime import tool_revert_runtime
 
-        if not tool_revert_runtime.tool_revert_enabled() or self._is_cron_execution_session(session_id):
+        if (
+            not tool_revert_runtime.tool_revert_enabled()
+            or self._is_cron_execution_session(session_id)
+        ):
             return
         await tool_revert_runtime.attach(self._instance, session_id, root)
 
@@ -3596,8 +3749,11 @@ class JiuWenSwarmDeepAdapter:
 
         task = asyncio.create_task(
             self._publish_runtime_state(
-                mode=mode, language=language, channel=channel,
-                session_id=session_id, project_dir=project_dir,
+                mode=mode,
+                language=language,
+                channel=channel,
+                session_id=session_id,
+                project_dir=project_dir,
             ),
             name=f"runtime-state-{session_id or 'default'}",
         )
@@ -3703,13 +3859,13 @@ class JiuWenSwarmDeepAdapter:
             payload = json.loads(path.read_text(encoding="utf-8"))
             if (
                 not isinstance(payload, dict)
-                or payload.get("schema_version") != SKILL_RETRIEVAL_SESSION_PROFILE_VERSION
+                or payload.get("schema_version")
+                != SKILL_RETRIEVAL_SESSION_PROFILE_VERSION
             ):
                 return _unrecoverable("invalid_profile_schema")
             checksum = str(payload.get("profile_checksum") or "")
-            if (
-                len(checksum) != 64
-                or checksum != cls._skill_retrieval_profile_checksum(payload)
+            if len(checksum) != 64 or checksum != cls._skill_retrieval_profile_checksum(
+                payload
             ):
                 return _unrecoverable("profile_checksum_mismatch")
             if str(payload.get("session_id") or "") != sid:
@@ -3733,7 +3889,9 @@ class JiuWenSwarmDeepAdapter:
             # replace an already restored profile with a newly inferred one.
             if self._restored_skill_retrieval_profile is not None:
                 return
-            profile: dict[str, Any] = {"schema_version": SKILL_RETRIEVAL_SESSION_PROFILE_VERSION}
+            profile: dict[str, Any] = {
+                "schema_version": SKILL_RETRIEVAL_SESSION_PROFILE_VERSION
+            }
         else:
             profile_builder = getattr(toolkit, "session_profile", None)
             if not callable(profile_builder):
@@ -3751,9 +3909,7 @@ class JiuWenSwarmDeepAdapter:
                 ),
             }
         )
-        profile["profile_checksum"] = self._skill_retrieval_profile_checksum(
-            profile
-        )
+        profile["profile_checksum"] = self._skill_retrieval_profile_checksum(profile)
         path = self._skill_retrieval_profile_path(self._parent_session_id)
         # Keep the temporary name independent of the session id. Long session
         # ids can make the legacy ``.<final-name>.<pid>.<thread>.tmp`` path
@@ -3981,8 +4137,7 @@ class JiuWenSwarmDeepAdapter:
             else self._get_cached_session_adapter(session_id)
         )
         return bool(
-            target is not None
-            and target._enable_auto_permission  # pylint: disable=protected-access
+            target is not None and target._enable_auto_permission  # pylint: disable=protected-access
         )
 
     # chat.send equipment: apply package load/unload at the fresh-turn boundary.
@@ -4010,9 +4165,14 @@ class JiuWenSwarmDeepAdapter:
         external_binding = getattr(self, "_external_harness_binding", None)
         if external_binding is not None:
             plugin_names = params.get("plugin_names")
-            if plugin_names is not None and (not isinstance(plugin_names, list) or any(
-                not isinstance(item, str) or not equipment.is_retired_agent_plugin(item) for item in plugin_names
-            )):
+            if plugin_names is not None and (
+                not isinstance(plugin_names, list)
+                or any(
+                    not isinstance(item, str)
+                    or not equipment.is_retired_agent_plugin(item)
+                    for item in plugin_names
+                )
+            ):
                 return self._equipment_error_response(
                     request,
                     "External Harness agent_template does not support plugins",
@@ -4096,15 +4256,20 @@ class JiuWenSwarmDeepAdapter:
         try:
             saved_equipment = {}
             if request.session_id and (
-                not explicit_plugin_selection or isinstance(params.get("plugin_names"), list)
+                not explicit_plugin_selection
+                or isinstance(params.get("plugin_names"), list)
             ):
                 from jiuwenswarm.server.runtime.session.session_metadata import (
                     get_session_equipment,
                 )
 
-                saved_equipment = get_session_equipment(request.session_id, cache_bust=True)
+                saved_equipment = get_session_equipment(
+                    request.session_id, cache_bust=True
+                )
             if not explicit_plugin_selection:
-                params["plugin_names"] = saved_equipment.get("plugin_names", self._current_plugin_names())
+                params["plugin_names"] = saved_equipment.get(
+                    "plugin_names", self._current_plugin_names()
+                )
             agent_template_name = params.get("agent_template_name")
             if isinstance(agent_template_name, str) and agent_template_name.strip():
                 params["agent_template_name"] = equipment.resolve_equipment_runtime_id(
@@ -4117,15 +4282,19 @@ class JiuWenSwarmDeepAdapter:
                     if isinstance(item, str) and item.strip()
                     else item
                     for item in plugin_names
-                    if not isinstance(item, str) or not equipment.is_retired_agent_plugin(item)
+                    if not isinstance(item, str)
+                    or not equipment.is_retired_agent_plugin(item)
                 ]
                 if request.session_id:
                     saved_plugins = saved_equipment.get("plugin_names")
                     # A refreshed client may echo equipment saved before uninstall.
                     # New invalid selections still reach the marketplace gate.
                     params["plugin_names"] = [
-                        name for name in params["plugin_names"]
-                        if not saved_plugins or name not in saved_plugins or equipment.is_plugin_allowed(name)
+                        name
+                        for name in params["plugin_names"]
+                        if not saved_plugins
+                        or name not in saved_plugins
+                        or equipment.is_plugin_allowed(name)
                     ]
         except (TypeError, ValueError) as exc:
             return self._equipment_error_response(request, str(exc))
@@ -4140,7 +4309,9 @@ class JiuWenSwarmDeepAdapter:
         if connector_error is not None:
             return self._equipment_error_response(request, connector_error)
 
-        non_fresh_turn = self._wants_attach_goal(params) or self._has_conflicting_inflight_turn(request.session_id)
+        non_fresh_turn = self._wants_attach_goal(
+            params
+        ) or self._has_conflicting_inflight_turn(request.session_id)
         # Rule3: can only load package at fresh turn(no peer in-flight turn / goal attached).
         # The current chat.send may already be reserved as busy for permission reload;
         # that self-reservation is not a conflicting turn.
@@ -4156,10 +4327,13 @@ class JiuWenSwarmDeepAdapter:
 
         try:
             async with get_plugin_runtime_manager(self).transition(
-                params, request.session_id or self._parent_session_id or "default",
+                params,
+                request.session_id or self._parent_session_id or "default",
             ) as unchanged_runtime:
                 skip_plugin_mount = unchanged_runtime is True and not (
-                    would_change or params["agent_template_name"] or app_package is not None
+                    would_change
+                    or params["agent_template_name"]
+                    or app_package is not None
                     or getattr(self, "_rsi_selected_plugin", None)
                     or getattr(self, "_rsi_displaced_plugins", None)
                     or self._requested_rsi_plugin(params["plugin_names"])
@@ -4178,7 +4352,8 @@ class JiuWenSwarmDeepAdapter:
             save_session_equipment,
         )
 
-        await asyncio.to_thread(save_session_equipment,
+        await asyncio.to_thread(
+            save_session_equipment,
             request.session_id or "",
             agent_template_name=params.get("agent_template_name"),
             plugin_names=params["plugin_names"],
@@ -4193,7 +4368,9 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.client_attachments import save_client_state
 
             try:
-                await asyncio.to_thread(save_client_state, request.session_id, params["client_state"])
+                await asyncio.to_thread(
+                    save_client_state, request.session_id, params["client_state"]
+                )
             except (ValueError, OSError) as exc:
                 return self._equipment_error_response(request, str(exc))
         return None
@@ -4287,13 +4464,19 @@ class JiuWenSwarmDeepAdapter:
         manager = getattr(self, "_plugin_runtime_manager", None)
         if manager is not None:
             slot = manager.slots.get(package_id)
-            if manager.transition_lock.locked() or (slot is not None and slot.recovery is not None):
-                raise PluginPackageBusy("Plugin is executing or closing; retry when idle")
+            if manager.transition_lock.locked() or (
+                slot is not None and slot.recovery is not None
+            ):
+                raise PluginPackageBusy(
+                    "Plugin is executing or closing; retry when idle"
+                )
         for adapter in list(getattr(self, "_session_adapters", {}).values()):
             if adapter is not self:
                 adapter.assert_plugin_replacement_idle(package_id)
 
-    def plugin_replacement_rollback(self, package_id: str) -> Callable[[], Awaitable[None]] | None:
+    def plugin_replacement_rollback(
+        self, package_id: str
+    ) -> Callable[[], Awaitable[None]] | None:
         """Capture this adapter's selection for restoring a failed replacement."""
         names = self._current_plugin_names()
         if package_id not in names:
@@ -4311,7 +4494,9 @@ class JiuWenSwarmDeepAdapter:
 
         return restore
 
-    async def prepare_plugin_replacement(self, package_id: str) -> Callable[[], Awaitable[None]]:
+    async def prepare_plugin_replacement(
+        self, package_id: str
+    ) -> Callable[[], Awaitable[None]]:
         """Detach idle live plugins and return a rollback for their selections."""
         self.assert_plugin_replacement_idle(package_id)
         rollbacks = []
@@ -4335,7 +4520,9 @@ class JiuWenSwarmDeepAdapter:
                 except Exception as exc:
                     errors.append(exc)
             if errors:
-                raise ExceptionGroup("Failed to restore live plugins after replacement", errors)
+                raise ExceptionGroup(
+                    "Failed to restore live plugins after replacement", errors
+                )
 
         try:
             await self.unload_equipment_if_loaded("plugin_packages", package_id)
@@ -4407,11 +4594,7 @@ class JiuWenSwarmDeepAdapter:
         pkg_dir = equipment.resolve_agent_template_dir(v)
         desired_version = await _agent_template_version(pkg_dir)
         current = self._loaded_agent_template
-        if (
-            current is not None
-            and current[0] == v
-            and current[2] == desired_version
-        ):
+        if current is not None and current[0] == v and current[2] == desired_version:
             return
         if self._instance is None:
             raise RuntimeError("DeepAgent instance not ready for equipment load")
@@ -4426,7 +4609,9 @@ class JiuWenSwarmDeepAdapter:
         self._requested_rsi_plugin(v)
         desired = set(v)
         displaced = getattr(self, "_rsi_displaced_plugins", {})
-        self._rsi_displaced_plugins = {name: entry for name, entry in displaced.items() if name in desired}
+        self._rsi_displaced_plugins = {
+            name: entry for name, entry in displaced.items() if name in desired
+        }
         to_unload: list[str] = []
         for name, (_record, loaded_version) in self._loaded_plugins.items():
             if name not in desired:
@@ -4447,7 +4632,9 @@ class JiuWenSwarmDeepAdapter:
                 # A prepared plugin transition already detached its old owner.
                 # Seeing it here means package/version observations drifted;
                 # never bypass its writer drain through the generic unloader.
-                raise RuntimeError("Plugin package changed after preflight; retry the equipment change")
+                raise RuntimeError(
+                    "Plugin package changed after preflight; retry the equipment change"
+                )
             if self._instance is not None:
                 await self._instance.unload_extension(entry[0])
             self._loaded_plugins.pop(name, None)
@@ -4459,15 +4646,22 @@ class JiuWenSwarmDeepAdapter:
             raise ValueError(f"plugin_names must be list, got {type(v).__name__}")
         for item in v:
             if not isinstance(item, str):
-                raise ValueError(f"plugin_names element must be str, got {type(item).__name__}")
+                raise ValueError(
+                    f"plugin_names element must be str, got {type(item).__name__}"
+                )
         selected = self._requested_rsi_plugin(v)
         await self._select_rsi_harness_for_request(selected)
         to_load: list[tuple[str, str, Path]] = []
         for name in v:
-            if name == selected or name in getattr(self, "_rsi_displaced_plugins", {}) or name in {
-                getattr(self, "_rsi_harness_package_id", None),
-                getattr(self, "_rsi_harness_install_id", None),
-            }:
+            if (
+                name == selected
+                or name in getattr(self, "_rsi_displaced_plugins", {})
+                or name
+                in {
+                    getattr(self, "_rsi_harness_package_id", None),
+                    getattr(self, "_rsi_harness_install_id", None),
+                }
+            ):
                 # The installed RSI version already supplies this plugin.
                 continue
             pkg_dir = equipment.resolve_plugin_dir(name)
@@ -4482,12 +4676,18 @@ class JiuWenSwarmDeepAdapter:
             raise RuntimeError("DeepAgent instance not ready for equipment load")
         for name, desired_version, pkg_dir in to_load:
             runtime_manager = getattr(self, "_plugin_runtime_manager", None)
-            record = await runtime_manager.load(name) if runtime_manager is not None else None
+            record = (
+                await runtime_manager.load(name)
+                if runtime_manager is not None
+                else None
+            )
             if record is None:
                 record = await self._instance.load_plugin(str(pkg_dir))
             self._loaded_plugins[name] = (record, desired_version)
 
-    def _get_cached_session_adapter(self, session_id: str | None) -> "JiuWenSwarmDeepAdapter | None":
+    def _get_cached_session_adapter(
+        self, session_id: str | None
+    ) -> "JiuWenSwarmDeepAdapter | None":
         sid = self._session_adapter_key(session_id)
         return self._session_adapters.get(sid)
 
@@ -4550,7 +4750,9 @@ class JiuWenSwarmDeepAdapter:
         return [(self._session_adapter_key(target_sid), adapter)]
 
     def _touch_session_adapter(self, session_id: str | None) -> None:
-        self._session_adapter_last_used[self._session_adapter_key(session_id)] = time.time()
+        self._session_adapter_last_used[self._session_adapter_key(session_id)] = (
+            time.time()
+        )
 
     @staticmethod
     def _session_has_live_subagent_runtime(
@@ -4690,7 +4892,8 @@ class JiuWenSwarmDeepAdapter:
                 permission_delta = permission_delta or failed_permission_delta
             if (
                 failed_version == current_version
-                and time.monotonic() - failed_at < self.SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC
+                and time.monotonic() - failed_at
+                < self.SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC
             ):
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] lazy session adapter reload retry suppressed: "
@@ -4822,7 +5025,9 @@ class JiuWenSwarmDeepAdapter:
                     adapter._uses_smart_permission_lifecycle(config_base)  # pylint: disable=protected-access
                     or adapter._permission_state.permission_isolated  # pylint: disable=protected-access
                 ):
-                    await self._evict_failed_permission_session_adapter(session_id, adapter)
+                    await self._evict_failed_permission_session_adapter(
+                        session_id, adapter
+                    )
                     raise
                 if (
                     isinstance(exc, RuntimeError)
@@ -4849,7 +5054,9 @@ class JiuWenSwarmDeepAdapter:
             self._idle_eviction_run_lock = lock
         return lock
 
-    async def evict_idle_session_adapters(self, *, batch_size: int | None = None) -> int:
+    async def evict_idle_session_adapters(
+        self, *, batch_size: int | None = None
+    ) -> int:
         """Evict idle session adapters, optionally overriding the batch size.
 
         Request-path sweeps keep ``SESSION_ADAPTER_EVICT_BATCH_SIZE``. The
@@ -4881,7 +5088,9 @@ class JiuWenSwarmDeepAdapter:
             if now - last_used < self.SESSION_ADAPTER_IDLE_TTL_SEC:
                 continue
             adapter = self._session_adapters.get(sid)
-            if adapter is not None and self._session_has_live_subagent_runtime(adapter, sid):
+            if adapter is not None and self._session_has_live_subagent_runtime(
+                adapter, sid
+            ):
                 continue
             lock = self._session_adapter_locks.get(sid)
             if lock is not None and (
@@ -5018,9 +5227,8 @@ class JiuWenSwarmDeepAdapter:
             # pruning the now-empty lock.  Without this, concurrent disconnect
             # cleanup calls leave an empty lock behind forever and
             # has_session_runtime() keeps reporting the session as retained.
-            if (
-                sid not in self._session_adapters
-                and self._is_session_lock_idle(sid, lock)
+            if sid not in self._session_adapters and self._is_session_lock_idle(
+                sid, lock
             ):
                 self._session_adapter_last_used.pop(sid, None)
                 self._session_adapter_versions.pop(sid, None)
@@ -5075,7 +5283,10 @@ class JiuWenSwarmDeepAdapter:
         if remove_lock_after_release and self._is_session_lock_idle(sid, lock):
             self._session_adapter_locks.pop(sid, None)
         if cleaned:
-            logger.info("[JiuWenSwarmDeepAdapter] session scoped DeepAgent removed: session_id=%s", sid)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] session scoped DeepAgent removed: session_id=%s",
+                sid,
+            )
         return cleaned
 
     def _session_has_live_work(self, adapter: Any, sid: str) -> bool:
@@ -5167,29 +5378,47 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.enterprise import is_enterprise
         from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
 
-        selection_supported = (request.channel_id == "web" and not is_enterprise()
-                               and self._auto_permission_profile_supported())
+        selection_supported = (
+            request.channel_id == "web"
+            and not is_enterprise()
+            and self._auto_permission_profile_supported()
+        )
         saved = raw_metadata(request.session_id) if selection_supported else None
         from jiuwenswarm.common.permission_mode import read_permission_selection
 
-        saved = read_permission_selection(saved) if saved and saved.get("channel_id") == "web" else None
+        saved = (
+            read_permission_selection(saved)
+            if saved and saved.get("channel_id") == "web"
+            else None
+        )
         # Evaluation does not coordinate permission reloads. Still validate
         # persisted selections above and respect an installed smart child.
         smart_lifecycle = False
         if not is_eval_mode():
             config = get_config()
             if isinstance(saved, dict):
-                config = {**config, "permissions": project_permission_profile(
-                    config.get("permissions", {}), saved["profile"],
-                )}
+                config = {
+                    **config,
+                    "permissions": project_permission_profile(
+                        config.get("permissions", {}),
+                        saved["profile"],
+                    ),
+                }
             smart_lifecycle = self._coordinates_smart_permission_lifecycle(
-                config, request.session_id,
+                config,
+                request.session_id,
             )
         smart_lifecycle = smart_lifecycle or (
             cached is not None and cached._enable_auto_permission  # pylint: disable=protected-access
         )
-        if smart_lifecycle and self._is_interrupt_resume_dispatch(request.params) and cached is None:
-            if request.channel_id != "ag-ui" or not is_client_tool_resume(request.params):
+        if (
+            smart_lifecycle
+            and self._is_interrupt_resume_dispatch(request.params)
+            and cached is None
+        ):
+            if request.channel_id != "ag-ui" or not is_client_tool_resume(
+                request.params
+            ):
                 raise RootPermissionQueueError("permission_resume_owner_missing")
 
         if not smart_lifecycle or not self._is_host_permission_update_input(request):
@@ -5201,16 +5430,30 @@ class JiuWenSwarmDeepAdapter:
                 external_harness_binding=external_harness_binding,
                 **(
                     {"model_selection": request.params["model_selection"]}
-                    if (request.params or {}).get("model_selection") is not None else {}
+                    if (request.params or {}).get("model_selection") is not None
+                    else {}
                 ),
-                **({"model_name": request.params["model_name"]} if (request.params or {}).get("model_name") else {}),
-                **({"moa_enabled": request.params["moa_enabled"]} if "moa_enabled" in (request.params or {}) else {}),
+                **(
+                    {"model_name": request.params["model_name"]}
+                    if (request.params or {}).get("model_name")
+                    else {}
+                ),
+                **(
+                    {"moa_enabled": request.params["moa_enabled"]}
+                    if "moa_enabled" in (request.params or {})
+                    else {}
+                ),
                 **(
                     {"moa_model_enabled": request.params["moa_model_enabled"]}
-                    if "moa_model_enabled" in (request.params or {}) else {}
+                    if "moa_model_enabled" in (request.params or {})
+                    else {}
                 ),
                 **self.moa_access_kwargs(request),
-                **({"retain_moa_snapshot": True} if self._is_interrupt_resume_dispatch(request.params) else {}),
+                **(
+                    {"retain_moa_snapshot": True}
+                    if self._is_interrupt_resume_dispatch(request.params)
+                    else {}
+                ),
             )
 
         selected: JiuWenSwarmDeepAdapter | None = None
@@ -5226,16 +5469,30 @@ class JiuWenSwarmDeepAdapter:
                 external_harness_binding=external_harness_binding,
                 **(
                     {"model_selection": request.params["model_selection"]}
-                    if (request.params or {}).get("model_selection") is not None else {}
+                    if (request.params or {}).get("model_selection") is not None
+                    else {}
                 ),
-                **({"model_name": request.params["model_name"]} if (request.params or {}).get("model_name") else {}),
-                **({"moa_enabled": request.params["moa_enabled"]} if "moa_enabled" in (request.params or {}) else {}),
+                **(
+                    {"model_name": request.params["model_name"]}
+                    if (request.params or {}).get("model_name")
+                    else {}
+                ),
+                **(
+                    {"moa_enabled": request.params["moa_enabled"]}
+                    if "moa_enabled" in (request.params or {})
+                    else {}
+                ),
                 **(
                     {"moa_model_enabled": request.params["moa_model_enabled"]}
-                    if "moa_model_enabled" in (request.params or {}) else {}
+                    if "moa_model_enabled" in (request.params or {})
+                    else {}
                 ),
                 **self.moa_access_kwargs(request),
-                **({"retain_moa_snapshot": True} if self._is_interrupt_resume_dispatch(request.params) else {}),
+                **(
+                    {"retain_moa_snapshot": True}
+                    if self._is_interrupt_resume_dispatch(request.params)
+                    else {}
+                ),
             )
 
         builder = self._permissions_external_input_context_builder
@@ -5270,7 +5527,9 @@ class JiuWenSwarmDeepAdapter:
             raise cancellation
 
     async def get_or_create_member_session_adapter(
-        self, session_id: str, binding: dict[str, Any],
+        self,
+        session_id: str,
+        binding: dict[str, Any],
     ) -> "JiuWenSwarmDeepAdapter":
         """Fetch or create the session-scoped adapter of an app_role member.
 
@@ -5278,7 +5537,8 @@ class JiuWenSwarmDeepAdapter:
         any adapter is built, so consultations cannot cross team boundaries.
         """
         return await self._get_or_create_session_adapter(
-            session_id, required_app_role_member=binding,
+            session_id,
+            required_app_role_member=binding,
         )
 
     async def _get_or_create_session_adapter(
@@ -5312,9 +5572,11 @@ class JiuWenSwarmDeepAdapter:
             permission_project_dir=permission_project_dir,
             execution_request=execution_request,
             external_harness_binding=external_harness_binding,
-            moa_enabled=moa_enabled, moa_model_enabled=moa_model_enabled,
+            moa_enabled=moa_enabled,
+            moa_model_enabled=moa_model_enabled,
             model_selection=model_selection,
-            moa_can_access=moa_can_access, retain_moa_snapshot=retain_moa_snapshot,
+            moa_can_access=moa_can_access,
+            retain_moa_snapshot=retain_moa_snapshot,
             reuse_without_reload=reuse_without_reload,
             required_app_role_member=required_app_role_member,
             speculative_prewarm=speculative_prewarm,
@@ -5343,7 +5605,11 @@ class JiuWenSwarmDeepAdapter:
         return self._is_session_live(session_id)
 
     def _has_live_root_permission_owner(self, session_id: str | None = None) -> bool:
-        root_session_id = self._resolve_interrupt_session_id(session_id) if session_id is not None else None
+        root_session_id = (
+            self._resolve_interrupt_session_id(session_id)
+            if session_id is not None
+            else None
+        )
         return self._permission_dispatch.has_live(root_session_id)
 
     def _has_permission_config_delta(self, config_base: dict[str, Any]) -> bool:
@@ -5351,9 +5617,7 @@ class JiuWenSwarmDeepAdapter:
 
         current_base = self._config_base_cache
         current_permissions = (
-            current_base.get("permissions")
-            if isinstance(current_base, dict)
-            else {}
+            current_base.get("permissions") if isinstance(current_base, dict) else {}
         )
         candidate_permissions = config_base.get("permissions")
         current_snapshot = (
@@ -5375,7 +5639,9 @@ class JiuWenSwarmDeepAdapter:
             return
         setattr(self._instance, "_jiuwen_a2x_client", self._a2x_client)
         setattr(self._instance, "_jiuwen_a2x_config", self._a2x_config)
-        setattr(self._instance, "_jiuwen_a2x_blank_service_id", self._a2x_blank_service_id)
+        setattr(
+            self._instance, "_jiuwen_a2x_blank_service_id", self._a2x_blank_service_id
+        )
         setattr(self._instance, "_jiuwen_a2x_blank_dataset", self._a2x_blank_dataset)
 
     # -- _active_session_ids helpers (Counter-based, not set) --
@@ -5394,7 +5660,9 @@ class JiuWenSwarmDeepAdapter:
         #     raise CompactionError("COMPACT_BUSY")
         self._active_session_ids[sid] += 1
 
-    def _unmark_session_active(self, session_id: str, *, cleanup_rail: bool = True) -> None:
+    def _unmark_session_active(
+        self, session_id: str, *, cleanup_rail: bool = True
+    ) -> None:
         """Decrement the active-task count for *session_id*; remove when zero.
 
         When the count drops to zero, optionally cleans up per-session rail state.
@@ -5426,21 +5694,26 @@ class JiuWenSwarmDeepAdapter:
                     preserve_tool_call_ids = (
                         not self._stream_event_rail.is_abort_requested(sid)
                         and self._deep_agent_loop_session_id() == sid
-                        and self._stream_completion_state(had_interaction=False) == "suspended"
+                        and self._stream_completion_state(had_interaction=False)
+                        == "suspended"
                     )
                 except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] cannot read suspension state for %s; "
-                        "preserving tool call IDs: %s", sid, exc,
+                        "preserving tool call IDs: %s",
+                        sid,
+                        exc,
                     )
                 try:
                     self._stream_event_rail.cleanup_session(
-                        sid, preserve_tool_call_ids=preserve_tool_call_ids,
+                        sid,
+                        preserve_tool_call_ids=preserve_tool_call_ids,
                     )
                 except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] cleanup_session(%s) failed: %s",
-                        sid, exc,
+                        sid,
+                        exc,
                     )
             if cleanup_rail:
                 circuit_breaker_rail = getattr(self, "_circuit_breaker_rail", None)
@@ -5450,7 +5723,8 @@ class JiuWenSwarmDeepAdapter:
                     except Exception as exc:
                         logger.warning(
                             "[JiuWenSwarmDeepAdapter] circuit_breaker cleanup_session(%s) failed: %s",
-                            sid, exc,
+                            sid,
+                            exc,
                         )
         else:
             self._active_session_ids[sid] = count - 1
@@ -5486,7 +5760,9 @@ class JiuWenSwarmDeepAdapter:
             or self._session_agent_tasks
         )
 
-    def get_session_workspace_paths(self, session_id: str) -> RuntimeWorkspacePaths | None:
+    def get_session_workspace_paths(
+        self, session_id: str
+    ) -> RuntimeWorkspacePaths | None:
         """Return only a selected session's immutable, already-bound paths."""
         sid = self._session_adapter_key(session_id)
         if self._is_session_scoped_adapter:
@@ -5496,7 +5772,9 @@ class JiuWenSwarmDeepAdapter:
                 return None
             return self._session_workspace_snapshot
         child = self._get_cached_session_adapter(session_id)
-        return child.get_session_workspace_paths(session_id) if child is not None else None
+        return (
+            child.get_session_workspace_paths(session_id) if child is not None else None
+        )
 
     def _session_has_registered_tasks(self, session_id: str) -> bool:
         tasks = getattr(self, "_session_agent_tasks", {}).get(session_id)
@@ -5565,7 +5843,11 @@ class JiuWenSwarmDeepAdapter:
                 else None
             )
             messages = list(context.get_messages() or []) if context is not None else []
-            last_calls = list(getattr(messages[-1], "tool_calls", None) or []) if messages else []
+            last_calls = (
+                list(getattr(messages[-1], "tool_calls", None) or [])
+                if messages
+                else []
+            )
             pending_signature = [
                 (getattr(tool_call, "id", None), getattr(tool_call, "name", None))
                 for tool_call in pending_calls
@@ -5597,15 +5879,21 @@ class JiuWenSwarmDeepAdapter:
         return True
 
     async def _discard_frozen_permission_continuation(
-        self, session_id: str | None, frozen_keys: tuple[ToolInvocationKeyV1, ...],
+        self,
+        session_id: str | None,
+        frozen_keys: tuple[ToolInvocationKeyV1, ...],
     ) -> bool:
         return await discard_permission_continuation(
-            self._instance, self._resolve_interrupt_session_id(session_id),
-            self._deep_agent_loop_session_id(), frozen_keys,
+            self._instance,
+            self._resolve_interrupt_session_id(session_id),
+            self._deep_agent_loop_session_id(),
+            frozen_keys,
         )
 
     async def _discard_pending_core_interrupt_for_fresh_input(
-        self, request: AgentRequest, inputs: dict[str, Any],
+        self,
+        request: AgentRequest,
+        inputs: dict[str, Any],
     ) -> bool:
         """Discard pending Core permission interrupt when fresh user chat arrives.
 
@@ -5645,11 +5933,15 @@ class JiuWenSwarmDeepAdapter:
         )
         if cleared:
             try:
-                await self._instance.cancel_round(reason="host_fresh_user_input_drops_pending_permission")
+                await self._instance.cancel_round(
+                    reason="host_fresh_user_input_drops_pending_permission"
+                )
             except Exception:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] cancel_round after manual fresh-input discard failed "
-                    "session=%s", request.session_id, exc_info=True,
+                    "session=%s",
+                    request.session_id,
+                    exc_info=True,
                 )
         return cleared
 
@@ -5671,14 +5963,15 @@ class JiuWenSwarmDeepAdapter:
 
     def _is_session_live(self, session_id: str) -> bool:
         sid = self._resolve_interrupt_session_id(session_id)
-        return (
-            self._is_session_active(sid)
-            or self._is_deep_agent_executing_for_session(sid)
-        )
+        return self._is_session_active(
+            sid
+        ) or self._is_deep_agent_executing_for_session(sid)
 
     def has_live_session_work(self, session_id: str) -> bool:
         """Include pending permission ownership when deciding whether to reuse a task."""
-        return self._is_session_live(session_id) or self._has_live_root_permission_owner(session_id)
+        return self._is_session_live(
+            session_id
+        ) or self._has_live_root_permission_owner(session_id)
 
     def _has_conflicting_inflight_turn(self, session_id: str) -> bool:
         """True when a peer turn is already executing for this session.
@@ -5693,7 +5986,9 @@ class JiuWenSwarmDeepAdapter:
                 task = asyncio.current_task()
             except RuntimeError:
                 task = None
-            if active_count > self._permission_admission_reservations.get((sid, task), 0):
+            if active_count > self._permission_admission_reservations.get(
+                (sid, task), 0
+            ):
                 return True
         if self._session_has_other_running_agent_tasks(sid):
             return True
@@ -5713,7 +6008,9 @@ class JiuWenSwarmDeepAdapter:
             return target_sid == other_sid
         if other_sid == target_sid:
             return True
-        return other_sid.startswith(f"{target_sid}_") or target_sid.startswith(f"{other_sid}_")
+        return other_sid.startswith(f"{target_sid}_") or target_sid.startswith(
+            f"{other_sid}_"
+        )
 
     def _other_active_sessions(self, session_id: str) -> int:
         """Return live tasks for sessions unrelated to *session_id*."""
@@ -5849,7 +6146,9 @@ class JiuWenSwarmDeepAdapter:
             # task.cancel() 只调度 CancelledError，不保证任务已停止。
             # 如果不等待，后续 interrupt 处理（rail.abort, instance.abort）
             # 可能与任务清理并发执行，且调用方可能在任务仍在运行时返回"成功"。
-            await asyncio.gather(*[t for t in tasks if t is not None], return_exceptions=True)
+            await asyncio.gather(
+                *[t for t in tasks if t is not None], return_exceptions=True
+            )
         return cancelled
 
     def _clear_a2x_runtime_state(self) -> None:
@@ -5915,11 +6214,17 @@ class JiuWenSwarmDeepAdapter:
         self._a2x_blank_dataset = ""
 
     @async_stage("a2x_preparation")
-    async def _try_init_a2x_client(self, config_base: dict[str, Any], *, reload: bool = False) -> None:
+    async def _try_init_a2x_client(
+        self, config_base: dict[str, Any], *, reload: bool = False
+    ) -> None:
         """Best-effort A2X client init that never blocks agent startup."""
         try:
             resolved_config = self._get_a2x_config(config_base)
-            if reload and self._a2x_client is not None and resolved_config == self._a2x_config:
+            if (
+                reload
+                and self._a2x_client is not None
+                and resolved_config == self._a2x_config
+            ):
                 try:
                     await register_blank_agent_if_teammate(
                         self._a2x_client,
@@ -5932,10 +6237,16 @@ class JiuWenSwarmDeepAdapter:
                         "reusing existing client: %s",
                         exc,
                     )
-                registration = getattr(self._a2x_client, "_jiuwen_blank_agent_registration", {})
+                registration = getattr(
+                    self._a2x_client, "_jiuwen_blank_agent_registration", {}
+                )
                 if isinstance(registration, dict):
-                    self._a2x_blank_service_id = str(registration.get("service_id") or "").strip()
-                    self._a2x_blank_dataset = str(registration.get("dataset") or "").strip()
+                    self._a2x_blank_service_id = str(
+                        registration.get("service_id") or ""
+                    ).strip()
+                    self._a2x_blank_dataset = str(
+                        registration.get("dataset") or ""
+                    ).strip()
                 self._sync_a2x_runtime_state()
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] A2X Client reused on reload: role=%s base_url=%s",
@@ -5949,9 +6260,13 @@ class JiuWenSwarmDeepAdapter:
                 self._a2x_config,
                 source="deep-agent-reload" if reload else "deep-agent-init",
             )
-            registration = getattr(self._a2x_client, "_jiuwen_blank_agent_registration", {})
+            registration = getattr(
+                self._a2x_client, "_jiuwen_blank_agent_registration", {}
+            )
             if isinstance(registration, dict):
-                self._a2x_blank_service_id = str(registration.get("service_id") or "").strip()
+                self._a2x_blank_service_id = str(
+                    registration.get("service_id") or ""
+                ).strip()
                 self._a2x_blank_dataset = str(registration.get("dataset") or "").strip()
             self._sync_a2x_runtime_state()
             logger.info(
@@ -6008,7 +6323,16 @@ class JiuWenSwarmDeepAdapter:
         channel = session_id.split("_", 1)[0]
         if channel == "sess":
             return "web"
-        if channel in {"acp", "cron", "heartbeat", "feishu", "web", "dingtalk", "wecom", "tui"}:
+        if channel in {
+            "acp",
+            "cron",
+            "heartbeat",
+            "feishu",
+            "web",
+            "dingtalk",
+            "wecom",
+            "tui",
+        }:
             return channel
         return "web"
 
@@ -6050,7 +6374,9 @@ class JiuWenSwarmDeepAdapter:
         """Normalize the user-facing locale for rails and error messages."""
         from jiuwenswarm.common.i18n import to_runtime_language
 
-        return resolve_language(to_runtime_language(self._resolve_user_facing_prompt_language()))
+        return resolve_language(
+            to_runtime_language(self._resolve_user_facing_prompt_language())
+        )
 
     def _resolve_configured_prompt_language(self) -> str:
         """Resolve configured prompt language for builder input.
@@ -6076,7 +6402,10 @@ class JiuWenSwarmDeepAdapter:
             return resolve_preferred_language()
         from jiuwenswarm.common.i18n import try_normalize_preferred_language
 
-        return try_normalize_preferred_language(config_base.get("preferred_language")) or "en"
+        return (
+            try_normalize_preferred_language(config_base.get("preferred_language"))
+            or "en"
+        )
 
     def _resolve_runtime_language(self) -> str:
         """Resolve normalized runtime language shared by rails and tools.
@@ -6094,7 +6423,9 @@ class JiuWenSwarmDeepAdapter:
 
     def _resolve_model_name(self) -> str:
         """Resolve the current model name, naming a failover model group."""
-        if self._model_request_config and hasattr(self._model_request_config, "model_name"):
+        if self._model_request_config and hasattr(
+            self._model_request_config, "model_name"
+        ):
             model_name = self._model_request_config.model_name
             if model_name:
                 return model_name
@@ -6145,7 +6476,9 @@ class JiuWenSwarmDeepAdapter:
 
         # Only cold snapshots issue subprocesses. Drain both probes even on
         # failure so a cancelled turn cannot leave Git processes behind.
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="git-snapshot") as probes:
+        with ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="git-snapshot"
+        ) as probes:
             branch = probes.submit(run_git, ["rev-parse", "--abbrev-ref", "HEAD"])
             commits = probes.submit(run_git, ["log", "--oneline", "-5"])
             status_lines = run_git(["status", "--short"]).splitlines()
@@ -6159,15 +6492,24 @@ class JiuWenSwarmDeepAdapter:
         return snapshot
 
     async def _publish_runtime_state(
-        self, *, mode: str, language: str, channel: str,
-        session_id: str | None, project_dir: str | None,
+        self,
+        *,
+        mode: str,
+        language: str,
+        channel: str,
+        session_id: str | None,
+        project_dir: str | None,
     ) -> None:
         """Finish prompt-visible state before the turn, without blocking the loop."""
+
         def publish() -> None:
             with self._RUNTIME_STATE_WRITE_LIMIT:
                 self._write_runtime_state(
-                    mode=mode, language=language, channel=channel,
-                    session_id=session_id, project_dir=project_dir,
+                    mode=mode,
+                    language=language,
+                    channel=channel,
+                    session_id=session_id,
+                    project_dir=project_dir,
                 )
 
         # Queue bursts on the loop rather than occupying default executor
@@ -6211,7 +6553,9 @@ class JiuWenSwarmDeepAdapter:
                     return result.stdout.strip() if result.returncode == 0 else ""
 
                 try:
-                    stable_facts = _resolve_stable_git_facts(git_bin, project_dir, _run_git)
+                    stable_facts = _resolve_stable_git_facts(
+                        git_bin, project_dir, _run_git
+                    )
                     if stable_facts.is_repo:
                         git_user = stable_facts.user_name
                         git_main_branch = stable_facts.main_branch
@@ -6251,7 +6595,9 @@ class JiuWenSwarmDeepAdapter:
             path = get_runtime_state_path(session_id)
             path.parent.mkdir(parents=True, exist_ok=True)
             # Serialize before opening the file so a dumper failure cannot truncate it.
-            payload = yaml.dump(state, Dumper=_RUNTIME_STATE_DUMPER, allow_unicode=True, sort_keys=False)
+            payload = yaml.dump(
+                state, Dumper=_RUNTIME_STATE_DUMPER, allow_unicode=True, sort_keys=False
+            )
             path.write_text(payload, encoding="utf-8")
         except Exception as exc:
             logger.debug("[JiuWenSwarmDeepAdapter] write runtime_state failed: %s", exc)
@@ -6328,7 +6674,8 @@ class JiuWenSwarmDeepAdapter:
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug(
-                "[JiuWenSwarmDeepAdapter] mcp credential sync skipped: %s", exc,
+                "[JiuWenSwarmDeepAdapter] mcp credential sync skipped: %s",
+                exc,
             )
             return False
         connected = list_connected_mcps()
@@ -6346,7 +6693,8 @@ class JiuWenSwarmDeepAdapter:
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] mcp '%s' tokens read failed: %s",
-                    n, exc,
+                    n,
+                    exc,
                 )
                 continue
             for key, value in tokens.items():
@@ -6369,6 +6717,7 @@ class JiuWenSwarmDeepAdapter:
                 CredentialStore,
                 required_tokens_from_schema,
             )
+
             store_keys = set(CredentialStore().get_all(n).keys())
             keys.update(store_keys)
             keys.update(required_tokens_from_schema(n))
@@ -6393,7 +6742,11 @@ class JiuWenSwarmDeepAdapter:
         runtime_enabled: bool | None = None,
     ) -> None:
         """Synchronize browser launch settings before browser runtimes are built."""
-        runtime_on = runtime_enabled if runtime_enabled is not None else self._browser_runtime_enabled()
+        runtime_on = (
+            runtime_enabled
+            if runtime_enabled is not None
+            else self._browser_runtime_enabled()
+        )
         from jiuwenswarm.agents.harness.common.electron_sideview import (
             electron_browser_selected,
         )
@@ -6486,7 +6839,9 @@ class JiuWenSwarmDeepAdapter:
         if not session_id:
             return True
         factory_kwargs = getattr(browser_spec, "factory_kwargs", None)
-        settings = factory_kwargs.get("settings") if isinstance(factory_kwargs, dict) else None
+        settings = (
+            factory_kwargs.get("settings") if isinstance(factory_kwargs, dict) else None
+        )
         if settings is None:
             return True
         bound = apply_session_browser_settings(settings, session_id)
@@ -6501,7 +6856,9 @@ class JiuWenSwarmDeepAdapter:
     @staticmethod
     def _is_subagent_enabled(subagent_cfg: Any) -> bool:
         """Treat only explicit `enabled: true` as enabled."""
-        return isinstance(subagent_cfg, dict) and bool(subagent_cfg.get("enabled", False))
+        return isinstance(subagent_cfg, dict) and bool(
+            subagent_cfg.get("enabled", False)
+        )
 
     @staticmethod
     def _is_subagent_default_enabled(subagent_cfg: Any) -> bool:
@@ -6512,7 +6869,9 @@ class JiuWenSwarmDeepAdapter:
 
     def _allows_general_purpose(self) -> bool:
         mode = self._session_instance_mode
-        return self._session_instance_sub_mode == "plan" or (isinstance(mode, str) and mode.startswith("agent"))
+        return self._session_instance_sub_mode == "plan" or (
+            isinstance(mode, str) and mode.startswith("agent")
+        )
 
     def _build_subagents_with_general_purpose(
         self,
@@ -6546,7 +6905,8 @@ class JiuWenSwarmDeepAdapter:
         if reload and not self._general_purpose_rail_snapshot and not add_general:
             return subagents
         smart = self._auto_permission_enabled_for_config(
-            config_base.get("permissions"), composition_scope="single_agent",
+            config_base.get("permissions"),
+            composition_scope="single_agent",
         )
         candidates = list(rails or [])
         if reload and smart:
@@ -6557,7 +6917,9 @@ class JiuWenSwarmDeepAdapter:
                 replacements.get(type(rail), rail)
                 for rail in self._general_purpose_rail_snapshot
             ]
-        self._general_purpose_rail_snapshot = tuple(self._general_purpose_rails(candidates, smart=smart))
+        self._general_purpose_rail_snapshot = tuple(
+            self._general_purpose_rails(candidates, smart=smart)
+        )
         effective_subagents = list(subagents or [])
         has_general_purpose = any(
             (
@@ -6568,7 +6930,9 @@ class JiuWenSwarmDeepAdapter:
             for spec in effective_subagents
         )
         if allow_general and add_general and not has_general_purpose:
-            builder = getattr(harness_factory, "build_general_purpose_agent_config", None)
+            builder = getattr(
+                harness_factory, "build_general_purpose_agent_config", None
+            )
             builder_kwargs = {
                 "resolved_language": workspace.language,
                 "rails": list(self._general_purpose_rail_snapshot),
@@ -6599,12 +6963,19 @@ class JiuWenSwarmDeepAdapter:
 
     def _general_purpose_rails(self, rails: list[Any], *, smart: bool) -> list[Any]:
         """Select child rails without copying root permission ownership."""
-        excluded = (SubagentRail, RootPermissionQueueRail, RootContextRail, RootPermissionCompletionRail)
+        excluded = (
+            SubagentRail,
+            RootPermissionQueueRail,
+            RootContextRail,
+            RootPermissionCompletionRail,
+        )
         candidates = []
         for rail in rails:
             if not getattr(rail, "inherit_to_subagents", True):
                 continue
-            if isinstance(rail, excluded) or (smart and isinstance(rail, _permission_rail_types())):
+            if isinstance(rail, excluded) or (
+                smart and isinstance(rail, _permission_rail_types())
+            ):
                 continue
             if smart and isinstance(rail, JiuSwarmStreamEventRail):
                 rail = _GeneralPurposeStreamRail()
@@ -6616,30 +6987,46 @@ class JiuWenSwarmDeepAdapter:
                 )
             candidates.append(rail)
         if not self._filesystem_rail_enabled_for_profile():
-            candidates = [rail for rail in candidates if not isinstance(rail, SysOperationRail)]
+            candidates = [
+                rail for rail in candidates if not isinstance(rail, SysOperationRail)
+            ]
         if not any(isinstance(rail, SysOperationRail) for rail in candidates):
             candidates.insert(0, SysOperationRail())
         return candidates
 
-    def _prepare_general_purpose_permission_update(self, expected: PermissionRailGroup, *, smart: bool):
+    def _prepare_general_purpose_permission_update(
+        self, expected: PermissionRailGroup, *, smart: bool
+    ):
         """Copy the SDK's existing GP definition; do not reconfigure other owners."""
         current = self._instance.deep_config.subagents
         if not current or not any(
-            isinstance(spec, SubAgentConfig) and spec.agent_card.name == "general-purpose"
+            isinstance(spec, SubAgentConfig)
+            and spec.agent_card.name == "general-purpose"
             for spec in current
         ):
             return current, self._general_purpose_rail_snapshot
         types = _permission_group_types()
         # Preserve only the GP's recorded ordinary rails. The SDK may mount
         # additional root-only defaults that were never part of this child.
-        retained = [rail for rail in self._general_purpose_rail_snapshot if not isinstance(rail, types)]
+        retained = [
+            rail
+            for rail in self._general_purpose_rail_snapshot
+            if not isinstance(rail, types)
+        ]
         rails = self._general_purpose_rails(
-            [*retained, *expected.rails()], smart=smart,
+            [*retained, *expected.rails()],
+            smart=smart,
         )
         prepared = [
-            replace(spec, rails=list(rails), workspace=self._instance.deep_config.workspace,
-                    sys_operation=self._sys_operation)
-            if isinstance(spec, SubAgentConfig) and spec.agent_card.name == "general-purpose" else spec
+            replace(
+                spec,
+                rails=list(rails),
+                workspace=self._instance.deep_config.workspace,
+                sys_operation=self._sys_operation,
+            )
+            if isinstance(spec, SubAgentConfig)
+            and spec.agent_card.name == "general-purpose"
+            else spec
             for spec in current
         ]
         return prepared, tuple(rails)
@@ -6697,7 +7084,9 @@ class JiuWenSwarmDeepAdapter:
         # The SDK builds general-purpose later, once the parent tools and rails are ready.
         reserve_general = should_add_general_purpose and self._allows_general_purpose()
         composed = await compose_roster(
-            roster, bus=extension_bus, language=language,
+            roster,
+            bus=extension_bus,
+            language=language,
             reserved_names=("general-purpose",) if reserve_general else (),
         )
         subagents = await run(
@@ -6708,7 +7097,9 @@ class JiuWenSwarmDeepAdapter:
             bus=extension_bus,
             language=language,
         )
-        return self._finalize_configured_subagents(subagents, should_add_general_purpose)
+        return self._finalize_configured_subagents(
+            subagents, should_add_general_purpose
+        )
 
     def _finalize_configured_subagents(
         self,
@@ -6729,6 +7120,7 @@ class JiuWenSwarmDeepAdapter:
         )
         if getattr(self, "_channel_id", None) == "ag-ui":
             from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
+
             for spec in subagents:
                 if isinstance(spec, SubAgentConfig):
                     spec.rails = [*(spec.rails or []), ApplicationInteractionRail()]
@@ -6834,7 +7226,9 @@ class JiuWenSwarmDeepAdapter:
                 roster.add("research_agent", build_research_agent)
 
         browser_agent_cfg = (
-            subagents_cfg.get("browser_agent") if isinstance(subagents_cfg, dict) else {}
+            subagents_cfg.get("browser_agent")
+            if isinstance(subagents_cfg, dict)
+            else {}
         )
 
         browser_enabled = self._browser_runtime_enabled()
@@ -6950,11 +7344,16 @@ class JiuWenSwarmDeepAdapter:
                 exc_info=True,
             )
         for custom_spec in custom_subagents:
-            custom_name = getattr(getattr(custom_spec, "agent_card", None), "name", None)
+            custom_name = getattr(
+                getattr(custom_spec, "agent_card", None), "name", None
+            )
             if not custom_name:
                 custom_name = getattr(getattr(custom_spec, "card", None), "name", None)
             if not custom_name or roster.has(custom_name):
-                logger.warning("Skipping custom subagent with missing or duplicate name: %r", custom_name)
+                logger.warning(
+                    "Skipping custom subagent with missing or duplicate name: %r",
+                    custom_name,
+                )
                 continue
             roster.add(
                 custom_name,
@@ -6978,12 +7377,16 @@ class JiuWenSwarmDeepAdapter:
         name = str(entry.get("name", "")).strip()
         resolver = build_mcp_credential_resolver(name)
         return build_mcp_server_config(
-            entry, server_id_scope="jiuwenswarm", credential_resolver=resolver,
+            entry,
+            server_id_scope="jiuwenswarm",
+            credential_resolver=resolver,
             resolve_node_launcher=True,
         )
 
     @staticmethod
-    def _extract_enabled_mcp_server_entries(config_base: dict[str, Any]) -> list[dict[str, Any]]:
+    def _extract_enabled_mcp_server_entries(
+        config_base: dict[str, Any],
+    ) -> list[dict[str, Any]]:
         return extract_enabled_mcp_server_entries(config_base)
 
     @staticmethod
@@ -6997,8 +7400,9 @@ class JiuWenSwarmDeepAdapter:
                 mcp_cfg = config_base.get("mcp", {})
                 if isinstance(mcp_cfg, dict):
                     servers = mcp_cfg.get("servers", []) or []
-        return [s for s in servers
-                if isinstance(s, dict) and bool(s.get("enabled", True))]
+        return [
+            s for s in servers if isinstance(s, dict) and bool(s.get("enabled", True))
+        ]
 
     @staticmethod
     def _state_enabled_mcp_entries() -> list[dict[str, Any]]:
@@ -7015,6 +7419,7 @@ class JiuWenSwarmDeepAdapter:
             list_tui_enabled_mcps,
             record_to_mcp_entry,
         )
+
         out: list[dict[str, Any]] = []
         try:
             for rec in list_tui_enabled_mcps():
@@ -7048,7 +7453,9 @@ class JiuWenSwarmDeepAdapter:
                 continue
             if str(entry.get("dynamic_token_url") or "").strip() != marker:
                 continue
-            url = resolve_managed_mcp_url(cfg.server_name, str(entry.get("url") or "").strip())
+            url = resolve_managed_mcp_url(
+                cfg.server_name, str(entry.get("url") or "").strip()
+            )
             if url and url == cfg.server_path:
                 return True
         return False
@@ -7060,7 +7467,9 @@ class JiuWenSwarmDeepAdapter:
         tag: str,
         dynamic_token_url: str | None = None,
     ) -> bool:
-        if not dynamic_token_url or not self._managed_user_gateway(cfg, dynamic_token_url):
+        if not dynamic_token_url or not self._managed_user_gateway(
+            cfg, dynamic_token_url
+        ):
             return await self._register_static_mcp_server(cfg, tag=tag)
         if self._instance is None:
             return False
@@ -7092,7 +7501,10 @@ class JiuWenSwarmDeepAdapter:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP server unreachable, skipping registration: "
                     "name=%s transport=%s path=%s reason=%s",
-                    cfg.server_name, cfg.client_type, cfg.server_path, reason,
+                    cfg.server_name,
+                    cfg.client_type,
+                    cfg.server_path,
+                    reason,
                 )
                 return False
             result = await Runner.resource_mgr.add_mcp_server(cfg, tag=tag)
@@ -7106,7 +7518,8 @@ class JiuWenSwarmDeepAdapter:
             if ok:
                 if not server_id:
                     logger.warning(
-                        "[JiuWenSwarmDeepAdapter] MCP server_id missing after registration: %s", cfg
+                        "[JiuWenSwarmDeepAdapter] MCP server_id missing after registration: %s",
+                        cfg,
                     )
                     return False
                 self._instance.ability_manager.add(cfg)
@@ -7117,7 +7530,9 @@ class JiuWenSwarmDeepAdapter:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server register failed: "
                 "%s (ok=False, result=%r, auth_headers_diag=%s)",
-                cfg.server_name, result, _diag_auth_headers(cfg),
+                cfg.server_name,
+                result,
+                _diag_auth_headers(cfg),
             )
             # Surface the runner's error reason so the connect handler can report
             # it to the frontend instead of a silent "connected". The runner
@@ -7146,7 +7561,8 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server '%s' register failed: %s",
-                cfg.server_name, exc,
+                cfg.server_name,
+                exc,
             )
             raise
         finally:
@@ -7169,6 +7585,7 @@ class JiuWenSwarmDeepAdapter:
         lease = getattr(self, "_mcp_kernel_leases", {}).pop(server_id, None)
         if lease is not None:
             from jiuwenswarm.runtime.kernel import process_kernel
+
             process_kernel().retire(lambda key: key == lease.key)
             await lease.release()
         else:
@@ -7177,7 +7594,9 @@ class JiuWenSwarmDeepAdapter:
             try:
                 self._instance.ability_manager.remove(server_name)
             except Exception as exc:
-                logger.warning("[JiuWenSwarmDeepAdapter] MCP ability remove failed: %s", exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] MCP ability remove failed: %s", exc
+                )
         self._registered_mcp_server_ids.discard(server_id)
         unmark_dynamic_token_server(server_id)
         self._registered_mcp_servers.pop(server_id, None)
@@ -7186,16 +7605,22 @@ class JiuWenSwarmDeepAdapter:
         """Run remove_mcp_server in a fresh task so its TaskGroup's cancel-scope
         errors stay contained (SSE clients raise 'exit cancel scope in a
         different task' on close)."""
+
         async def _do() -> None:
             try:
                 await Runner.resource_mgr.remove_mcp_server(server_id)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[JiuWenSwarmDeepAdapter] remove_mcp_server inner: %s", exc)
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] remove_mcp_server inner: %s", exc
+                )
+
         try:
             t = asyncio.create_task(_do())
             await asyncio.wait_for(t, timeout=10.0)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[JiuWenSwarmDeepAdapter] MCP remove timed out/errored: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] MCP remove timed out/errored: %s", exc
+            )
 
     # --- Targeted single-MCP control (no full reload) ---
     # The mcp connect/disconnect/enable/disable handlers call these instead
@@ -7259,9 +7684,9 @@ class JiuWenSwarmDeepAdapter:
             entry = self._cached_mcp_entry(name)
         if not entry:
             logger.debug(
-                "[JiuWenSwarmDeepAdapter] register_mcp_by_name: " \
+                "[JiuWenSwarmDeepAdapter] register_mcp_by_name: "
                 "'%s' has no MCP entry (CLI/skill-only, no-op)",
-                name
+                name,
             )
             return True
         applied_any = False
@@ -7283,7 +7708,11 @@ class JiuWenSwarmDeepAdapter:
                 # preset replaces it unless the live endpoint, headers, and
                 # dynamic-token marker already match.
                 same_target = self._registered_mcp_matches_entry(
-                    adapter, already_sid, already_cfg, cfg, entry,
+                    adapter,
+                    already_sid,
+                    already_cfg,
+                    cfg,
+                    entry,
                 )
                 if cached_entry is None or cfg is None or same_target:
                     applied_any = True
@@ -7293,7 +7722,8 @@ class JiuWenSwarmDeepAdapter:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] replace shadowed MCP '%s' failed: %s",
-                        name, exc,
+                        name,
+                        exc,
                     )
                     if not first_error:
                         first_error = mask_sensitive(str(exc) or repr(exc))
@@ -7301,14 +7731,17 @@ class JiuWenSwarmDeepAdapter:
             if cfg is None:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] register_mcp_by_name: '%s' invalid entry (adapter=%s)",
-                    name, "session" if adapter is not self else "parent",
+                    name,
+                    "session" if adapter is not self else "parent",
                 )
                 continue
             try:
                 # 条目级动态 token 端点（存在 = 该网关需要动态 token，随 mark
                 # 登记）——与 _sync_mcp_servers_for_runtime 的透传口径一致；
                 # 漏传会导致 web 会话网关永远走静态头。
-                dynamic_token_url = str(entry.get("dynamic_token_url") or "").strip() or None
+                dynamic_token_url = (
+                    str(entry.get("dynamic_token_url") or "").strip() or None
+                )
                 if await adapter.register_mcp_server(
                     cfg, tag=tag, dynamic_token_url=dynamic_token_url
                 ):
@@ -7375,7 +7808,8 @@ class JiuWenSwarmDeepAdapter:
         raw_token = str(entry.get("dynamic_token_url") or "").strip()
         desired_token = None
         managed = adapter._managed_user_gateway(  # pylint: disable=protected-access
-            desired_cfg, raw_token,
+            desired_cfg,
+            raw_token,
         )
         if raw_token and managed:
             desired_token = raw_token
@@ -7406,7 +7840,10 @@ class JiuWenSwarmDeepAdapter:
                         )
                     break
         if not removed_any:
-            logger.debug("[JiuWenSwarmDeepAdapter] unregister_mcp_by_name: '%s' not registered", name)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] unregister_mcp_by_name: '%s' not registered",
+                name,
+            )
         return removed_any
 
     def has_app_mcp_endpoint(self, name: str, entry: dict[str, Any]) -> bool:
@@ -7462,17 +7899,20 @@ class JiuWenSwarmDeepAdapter:
         switches back on. Personal and local-config failures leave the
         snapshot unchanged.
         """
-        if (
-            runtime_binding is not None
-            and (
-                runtime_binding.get("kind") in {"external_harness", "app_role"}
-                or runtime_binding.get("app_role_team")
-            )
+        if runtime_binding is not None and (
+            runtime_binding.get("kind") in {"external_harness", "app_role"}
+            or runtime_binding.get("app_role_team")
         ):
             return
         eval_mode = is_eval_mode()
         needed_set = (
-            set() if eval_mode else {str(n).strip() for n in (needed or []) if isinstance(n, str) and str(n).strip()}
+            set()
+            if eval_mode
+            else {
+                str(n).strip()
+                for n in (needed or [])
+                if isinstance(n, str) and str(n).strip()
+            }
         )
         session_adapter_kwargs: dict[str, Any] = {
             "model_name": model_name,
@@ -7486,10 +7926,20 @@ class JiuWenSwarmDeepAdapter:
         child = await self._get_or_create_session_adapter(
             session_id,
             **session_adapter_kwargs,
-            **({"model_selection": model_selection} if model_selection is not None else {}),
+            **(
+                {"model_selection": model_selection}
+                if model_selection is not None
+                else {}
+            ),
             **({"moa_enabled": moa_enabled} if moa_enabled is not None else {}),
-            **({"moa_model_enabled": moa_model_enabled} if moa_model_enabled is not None else {}),
-            **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
+            **(
+                {"moa_model_enabled": moa_model_enabled}
+                if moa_model_enabled is not None
+                else {}
+            ),
+            **(
+                {"moa_can_access": moa_can_access} if moa_can_access is not None else {}
+            ),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
         if eval_mode:
@@ -7504,10 +7954,14 @@ class JiuWenSwarmDeepAdapter:
             ConfigSource,
             resolve_config_source,
         )
+
         # 非企业请求不会进入下面的分支，但失败分流要读这个变量，
         # 因此必须在分支外先置空，避免 UnboundLocalError。
         enterprise_names: set[str] | None = None
-        if execution_request is not None and resolve_config_source() == ConfigSource.ENTERPRISE:
+        if (
+            execution_request is not None
+            and resolve_config_source() == ConfigSource.ENTERPRISE
+        ):
             enterprise_names = await child.load_enterprise_mcp_names(execution_request)
             exec_params = (
                 execution_request.params
@@ -7532,9 +7986,7 @@ class JiuWenSwarmDeepAdapter:
                 pending_holder.clear()
             return
         selected = child._session_selected_mcp  # pylint: disable=protected-access
-        pending_scan_names = set(
-            getattr(child, "_pending_skill_scan_mcp_names", set())
-        )
+        pending_scan_names = set(getattr(child, "_pending_skill_scan_mcp_names", set()))
         changed = False
         failed_names: set[str] = set()
         skipped_equipment_preset = False
@@ -7581,9 +8033,7 @@ class JiuWenSwarmDeepAdapter:
                 # preset with no local config that the caller did not list is
                 # not a switch the client can turn off, so skip it and continue.
                 # Keep the if-condition to <=3 boolean expressions (G.CTL.03).
-                caller_did_not_list = (
-                    caller_mcp is not None and name not in caller_mcp
-                )
+                caller_did_not_list = caller_mcp is not None and name not in caller_mcp
                 is_enterprise_preset = (
                     enterprise_names is not None and name in enterprise_names
                 )
@@ -7595,13 +8045,15 @@ class JiuWenSwarmDeepAdapter:
                     skipped_equipment_preset = True
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] reconcile skip equipment preset '%s': %s",
-                        name, exc,
+                        name,
+                        exc,
                     )
                     return
                 failed_names.add(name)
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] reconcile add '%s' failed: %s",
-                    name, exc,
+                    name,
+                    exc,
                 )
 
         if len(pending) == 1:
@@ -7621,7 +8073,8 @@ class JiuWenSwarmDeepAdapter:
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] reconcile remove '%s' failed: %s",
-                    name, exc,
+                    name,
+                    exc,
                 )
             selected.discard(name)
             changed = True
@@ -7640,7 +8093,8 @@ class JiuWenSwarmDeepAdapter:
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] refresh_skill_rails after "
-                    "reconcile failed: %s", exc,
+                    "reconcile failed: %s",
+                    exc,
                 )
         if failed_names or skipped_equipment_preset:
             # A construction-time MCP hint may put unavailable bundled Skills in
@@ -7669,7 +8123,9 @@ class JiuWenSwarmDeepAdapter:
                         preset_names.append(name)
             preset_names.sort()
             if preset_names:
-                await self._drop_unavailable_enterprise_presets(session_id, preset_names)
+                await self._drop_unavailable_enterprise_presets(
+                    session_id, preset_names
+                )
             raise RequestedMcpUnavailable(sorted(failed_names), preset_names)
 
     async def _drop_unavailable_enterprise_presets(
@@ -7684,7 +8140,11 @@ class JiuWenSwarmDeepAdapter:
         ``save_session_equipment``. Keep the expert and plugin fields as they
         are. A metadata failure must not replace the registration error.
         """
-        if not isinstance(session_id, str) or not session_id.strip() or not preset_names:
+        if (
+            not isinstance(session_id, str)
+            or not session_id.strip()
+            or not preset_names
+        ):
             return
         sid = session_id.strip()
         drop = set(preset_names)
@@ -7757,6 +8217,7 @@ class JiuWenSwarmDeepAdapter:
     async def _do_mcp_prewarm(self) -> None:
         """委托 ``prewarm_connected_mcps`` 建进程级缓存（启动预热任务的幂等兜底）。"""
         from jiuwenswarm.common.mcp_config import prewarm_connected_mcps
+
         await prewarm_connected_mcps()
 
     async def _register_mcp_servers_from_config(
@@ -7794,7 +8255,9 @@ class JiuWenSwarmDeepAdapter:
                 )
                 continue
             # Only managed entries may opt into per-request user authorization.
-            dynamic_token_url = str(entry.get("dynamic_token_url") or "").strip() or None
+            dynamic_token_url = (
+                str(entry.get("dynamic_token_url") or "").strip() or None
+            )
             server_name = str(getattr(cfg, "server_name", "") or "").strip()
             try:
                 ok = await self._register_mcp_server(
@@ -7822,6 +8285,7 @@ class JiuWenSwarmDeepAdapter:
                             get_mcp_record,
                             set_mcp_state,
                         )
+
                         rec = get_mcp_record(server_name)
                         if rec and rec.get("state") == "connecting":
                             set_mcp_state(server_name, state="connected")
@@ -7829,25 +8293,29 @@ class JiuWenSwarmDeepAdapter:
                         logger.debug(
                             "[JiuWenSwarmDeepAdapter] connecting→connected "
                             "promote for '%s' failed: %s",
-                            server_name, prom_exc,
+                            server_name,
+                            prom_exc,
                         )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP '%s' register failed on "
                     "startup, marking disconnected (one-shot; won't retry on "
                     "next restart): %s",
-                    server_name, exc,
+                    server_name,
+                    exc,
                 )
                 if server_name:
                     try:
                         from jiuwenswarm.server.runtime.mcp.state_store import (
                             set_mcp_state,
                         )
+
                         set_mcp_state(server_name, state="disconnected")
                     except Exception as degr_exc:  # noqa: BLE001
                         logger.debug(
                             "[JiuWenSwarmDeepAdapter] state degrade for '%s' failed: %s",
-                            server_name, degr_exc,
+                            server_name,
+                            degr_exc,
                         )
                 # continue to next MCP — one failure must not starve the rest
 
@@ -7938,17 +8406,20 @@ class JiuWenSwarmDeepAdapter:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP '%s' register failed on "
                     "reload, marking disconnected: %s",
-                    server_name, exc,
+                    server_name,
+                    exc,
                 )
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import (
                         set_mcp_state,
                     )
+
                     set_mcp_state(server_name, state="disconnected")
                 except Exception as degr_exc:  # noqa: BLE001
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] state degrade for '%s' failed: %s",
-                        server_name, degr_exc,
+                        server_name,
+                        degr_exc,
                     )
 
         for server_name in to_check:
@@ -7989,17 +8460,20 @@ class JiuWenSwarmDeepAdapter:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP '%s' re-register failed on "
                     "reload, marking disconnected: %s",
-                    server_name, exc,
+                    server_name,
+                    exc,
                 )
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import (
                         set_mcp_state,
                     )
+
                     set_mcp_state(server_name, state="disconnected")
                 except Exception as degr_exc:  # noqa: BLE001
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] state degrade for '%s' failed: %s",
-                        server_name, degr_exc,
+                        server_name,
+                        degr_exc,
                     )
 
     @staticmethod
@@ -8020,7 +8494,9 @@ class JiuWenSwarmDeepAdapter:
         base_url = resolved["api_base"]
         model_name = resolved["model_name"]
         if not api_key or not base_url or not model_name:
-            logger.debug("[JiuWenSwarmDeepAdapter] vision tools skipped: incomplete config")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] vision tools skipped: incomplete config"
+            )
             return None
         return VisionModelConfig(
             api_key=api_key,
@@ -8047,7 +8523,9 @@ class JiuWenSwarmDeepAdapter:
         base_url = resolved["api_base"]
         audio_model_name = resolved["model_name"]
         if not api_key or not base_url:
-            logger.debug("[JiuWenSwarmDeepAdapter] audio tools skipped: incomplete config")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] audio tools skipped: incomplete config"
+            )
             return None
         transcription_model = audio_model_name
         question_answering_model = audio_model_name
@@ -8091,7 +8569,9 @@ class JiuWenSwarmDeepAdapter:
             return None
         runtime_config = resolve_video_runtime_config(config_base)
         if runtime_config is None:
-            logger.info("[JiuWenSwarmDeepAdapter] video tools skipped: incomplete config")
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] video tools skipped: incomplete config"
+            )
             return None
         return runtime_config
 
@@ -8102,7 +8582,9 @@ class JiuWenSwarmDeepAdapter:
         """Build DeepAgent image generation config from service config/env mapping."""
         runtime_config = resolve_image_gen_runtime_config(config_base)
         if runtime_config is None:
-            logger.info("[JiuWenSwarmDeepAdapter] image_gen tool skipped: incomplete config")
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] image_gen tool skipped: incomplete config"
+            )
             return None
         return runtime_config
 
@@ -8113,10 +8595,14 @@ class JiuWenSwarmDeepAdapter:
         """Build DeepAgent video generation config from service config/env mapping."""
         _ = config_base
         if not video_gen_enabled():
-            logger.debug("[JiuWenSwarmDeepAdapter] video_gen tools skipped: Video processing disabled")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] video_gen tools skipped: Video processing disabled"
+            )
             return False
         if not video_gen_configured():
-            logger.debug("[JiuWenSwarmDeepAdapter] video_gen tools skipped: Video Model config incomplete")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] video_gen tools skipped: Video Model config incomplete"
+            )
             return False
         return True
 
@@ -8127,10 +8613,14 @@ class JiuWenSwarmDeepAdapter:
         """Build DeepAgent image generation config from service config/env mapping."""
         _ = config_base
         if not visual_gen_enabled():
-            logger.debug("[JiuWenSwarmDeepAdapter] visual_gen tool skipped: Visual processing disabled")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] visual_gen tool skipped: Visual processing disabled"
+            )
             return False
         if not visual_gen_configured():
-            logger.debug("[JiuWenSwarmDeepAdapter] visual_gen tool skipped: Visual processing config incomplete")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] visual_gen tool skipped: Visual processing config incomplete"
+            )
             return False
         return True
 
@@ -8208,13 +8698,17 @@ class JiuWenSwarmDeepAdapter:
                     attempted_tools.append(tool)
                     register_tool(tool, owner_id)
                     self._append_tool_card(tool.card)
-                    if self._instance is not None and hasattr(self._instance, "ability_manager"):
+                    if self._instance is not None and hasattr(
+                        self._instance, "ability_manager"
+                    ):
                         self._instance.ability_manager.add(tool.card)
                 return new_tools, bool(new_tools)
             except Exception as exc:
                 self._remove_registered_tools(attempted_tools)
                 self._prune_tool_cards({tool.card.name for tool in attempted_tools})
-                logger.warning("[JiuWenSwarmDeepAdapter] %s reload failed: %s", warn_label, exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] %s reload failed: %s", warn_label, exc
+                )
                 return [], False
         return current_tools, registered
 
@@ -8253,7 +8747,8 @@ class JiuWenSwarmDeepAdapter:
         if self._tool_cards is None:
             self._tool_cards = []
         existing_names = {
-            item.card.name if hasattr(item, "card") else item.name for item in self._tool_cards
+            item.card.name if hasattr(item, "card") else item.name
+            for item in self._tool_cards
         }
         if card.name not in existing_names:
             self._tool_cards.append(card)
@@ -8278,11 +8773,14 @@ class JiuWenSwarmDeepAdapter:
             (
                 idx
                 for idx, item in enumerate(remaining_cards)
-                if (item.card.name if hasattr(item, "card") else item.name) == "free_search"
+                if (item.card.name if hasattr(item, "card") else item.name)
+                == "free_search"
             ),
             0,
         )
-        self._tool_cards = remaining_cards[:free_index] + paid_cards + remaining_cards[free_index:]
+        self._tool_cards = (
+            remaining_cards[:free_index] + paid_cards + remaining_cards[free_index:]
+        )
 
     def _prune_tool_cards(self, tool_names: set[str]) -> None:
         """Remove tracked tool cards by tool name."""
@@ -8291,10 +8789,13 @@ class JiuWenSwarmDeepAdapter:
         self._tool_cards = [
             item
             for item in self._tool_cards
-            if (item.card.name if hasattr(item, "card") else item.name) not in tool_names
+            if (item.card.name if hasattr(item, "card") else item.name)
+            not in tool_names
         ]
 
-    def _drop_tool_names_from_runtime(self, tool_names: set[str] | frozenset[str]) -> None:
+    def _drop_tool_names_from_runtime(
+        self, tool_names: set[str] | frozenset[str]
+    ) -> None:
         """Best-effort removal for tool cards that may predate tracked tool instances."""
         if not tool_names:
             return
@@ -8329,7 +8830,9 @@ class JiuWenSwarmDeepAdapter:
         if not self._skill_retrieval_tools_enabled_for_runtime(
             self._skill_retrieval_config_snapshot()
         ):
-            logger.debug("[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit skipped: disabled")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit skipped: disabled"
+            )
             return []
         skill_retrieval_toolkit = self._get_or_create_skill_retrieval_toolkit()
         skill_retrieval_toolkit.bind_ability_manager(
@@ -8398,7 +8901,9 @@ class JiuWenSwarmDeepAdapter:
         ).strip()
         settings = build_model_discovery_settings(config_base, model=selected_model)
         self._skill_retrieval_context_model_name = model_name
-        self._skill_retrieval_context_window_tokens = settings.prompt.context_window_tokens
+        self._skill_retrieval_context_window_tokens = (
+            settings.prompt.context_window_tokens
+        )
         self._skill_retrieval_settings = settings
 
     def _live_skill_retrieval_disabled_skills(self) -> list[str]:
@@ -8413,8 +8918,13 @@ class JiuWenSwarmDeepAdapter:
 
         from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
 
-        return sorted({name for directory in self._skill_scan_dirs()
-                       for name in load_execution_disabled_skills(skills_dir=Path(directory))})
+        return sorted(
+            {
+                name
+                for directory in self._skill_scan_dirs()
+                for name in load_execution_disabled_skills(skills_dir=Path(directory))
+            }
+        )
 
     def _get_or_create_skill_retrieval_toolkit(self) -> SkillRetrievalToolkit:
         toolkit = self._skill_retrieval_toolkit
@@ -8427,7 +8937,9 @@ class JiuWenSwarmDeepAdapter:
         self._persist_skill_retrieval_session_profile()
         return toolkit
 
-    async def _prepare_skill_retrieval_toolkit(self, config_base: dict[str, Any]) -> None:
+    async def _prepare_skill_retrieval_toolkit(
+        self, config_base: dict[str, Any]
+    ) -> None:
         """Prepare the session view before synchronous spec and tool factories run."""
         if self._skill_retrieval_toolkit is not None:
             return
@@ -8441,12 +8953,15 @@ class JiuWenSwarmDeepAdapter:
         generation = getattr(self, "_skill_retrieval_generation", 0)
 
         def current() -> bool:
-            return (generation == getattr(self, "_skill_retrieval_generation", 0)
-                    and self._skill_retrieval_toolkit is None)
+            return (
+                generation == getattr(self, "_skill_retrieval_generation", 0)
+                and self._skill_retrieval_toolkit is None
+            )
 
         try:
             toolkit = await DiscoveryToolkit.create_async(
-                lambda: self._new_skill_retrieval_toolkit(auto_build_index=False), auto_build_index=True,
+                lambda: self._new_skill_retrieval_toolkit(auto_build_index=False),
+                auto_build_index=True,
                 is_current=current,
             )
         except Exception as exc:
@@ -8465,13 +8980,17 @@ class JiuWenSwarmDeepAdapter:
         self._skill_retrieval_toolkit = toolkit
         self._skill_retrieval_environment = toolkit.environment
 
-    def _new_skill_retrieval_toolkit(self, *, auto_build_index: bool) -> SkillRetrievalToolkit:
+    def _new_skill_retrieval_toolkit(
+        self, *, auto_build_index: bool
+    ) -> SkillRetrievalToolkit:
         return SkillRetrievalToolkit(
             # Match SkillUseRail exactly: selected MCP-bundled Skills are part
             # of this session's directory, while unselected MCPs stay hidden.
             skill_directories=self._skill_scan_dirs,
             disabled_skills=self._live_skill_retrieval_disabled_skills,
-            source_by_name=lambda: skill_sources_from_directories(self._skill_scan_dirs()),
+            source_by_name=lambda: skill_sources_from_directories(
+                self._skill_scan_dirs()
+            ),
             session_scope=self._skill_retrieval_session_scope(),
             config_base=self._skill_retrieval_config_snapshot(),
             settings=getattr(self, "_skill_retrieval_settings", None),
@@ -8509,10 +9028,9 @@ class JiuWenSwarmDeepAdapter:
         config_base: dict[str, Any] | None = None,
     ) -> bool:
         """Return the session profile under the current global kill switch."""
-        return (
-            self._freeze_skill_retrieval_session_enabled(config_base)
-            and is_skill_retrieval_enabled(config_base)
-        )
+        return self._freeze_skill_retrieval_session_enabled(
+            config_base
+        ) and is_skill_retrieval_enabled(config_base)
 
     def _sync_skill_retrieval_tools_for_runtime(
         self,
@@ -8558,24 +9076,34 @@ class JiuWenSwarmDeepAdapter:
         mcp_prefixes: tuple[str, ...] = ()
         live_mcp_ids: set[str] = set()
         instance = getattr(self, "_instance", None)
-        ability_manager = getattr(instance, "ability_manager", None) if instance is not None else None
+        ability_manager = (
+            getattr(instance, "ability_manager", None) if instance is not None else None
+        )
         list_abilities = getattr(ability_manager, "list", None)
         if callable(list_abilities):
             try:
                 abilities = list_abilities() or []
                 source_cards = [c for c in abilities if isinstance(c, ToolCard)]
                 mcp_prefixes = tuple(
-                    f"{server.server_id}.{server.server_name}." for server in abilities
+                    f"{server.server_id}.{server.server_name}."
+                    for server in abilities
                     if isinstance(server, McpServerConfig)
                 )
                 if mcp_prefixes:
-                    live_mcp_ids = {card.id for _, card in ability_manager.registered_mcp_tool_cards()}
+                    live_mcp_ids = {
+                        card.id
+                        for _, card in ability_manager.registered_mcp_tool_cards()
+                    }
             except Exception:
-                source_cards = list(cards) if cards is not None else list(self._tool_cards or [])
+                source_cards = (
+                    list(cards) if cards is not None else list(self._tool_cards or [])
+                )
         else:
             # Pre-init (toolkit built inside _get_tool_cards): the agent does
             # not exist yet, so fall back to the cards passed in.
-            source_cards = list(cards) if cards is not None else list(self._tool_cards or [])
+            source_cards = (
+                list(cards) if cards is not None else list(self._tool_cards or [])
+            )
         resolved_cards = [
             (card, resolve_tool_exposure(ability_manager, card))
             for card in source_cards
@@ -8654,25 +9182,45 @@ class JiuWenSwarmDeepAdapter:
             if not isinstance(pending, list):
                 return
             if not is_tool_retrieval_enabled(self._config_base_cache):
-                mode = deprecate_mode(getattr(self, "_session_instance_mode", None) or "")
+                mode = deprecate_mode(
+                    getattr(self, "_session_instance_mode", None) or ""
+                )
                 is_builtin_agent = (
                     not getattr(self, "_code_team_member", False)
                     and not getattr(self, "_custom_code_spec_active", False)
-                    and getattr(self, "_session_instance_agent_definition", None) is None
+                    and getattr(self, "_session_instance_agent_definition", None)
+                    is None
                 )
-                supported_modes = (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN, "agent.code.normal", "agent.code.plan")
+                supported_modes = (
+                    NEW_AGENT_WORK_NORMAL,
+                    NEW_AGENT_WORK_PLAN,
+                    "agent.code.normal",
+                    "agent.code.plan",
+                )
                 if mode in supported_modes and is_builtin_agent:
-                    progressive = next((rail for rail in pending if isinstance(rail, ProgressiveToolRail)), None)
+                    progressive = next(
+                        (
+                            rail
+                            for rail in pending
+                            if isinstance(rail, ProgressiveToolRail)
+                        ),
+                        None,
+                    )
                     if progressive is not None:
                         from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
                             DeferredToolCatalogPrefixRail,
                         )
 
                         progressive.enable_catalog_attachment()
-                        if not any(isinstance(rail, DeferredToolCatalogPrefixRail) for rail in pending):
+                        if not any(
+                            isinstance(rail, DeferredToolCatalogPrefixRail)
+                            for rail in pending
+                        ):
                             pending.append(DeferredToolCatalogPrefixRail())
                 return
-            kept = [rail for rail in pending if not isinstance(rail, ProgressiveToolRail)]
+            kept = [
+                rail for rail in pending if not isinstance(rail, ProgressiveToolRail)
+            ]
             if len(kept) != len(pending):
                 setattr(instance, "_pending_rails", kept)
                 logger.info(
@@ -8706,17 +9254,15 @@ class JiuWenSwarmDeepAdapter:
             pending = []
             setattr(instance, "_pending_rails", pending)
         pending.append(rail)
-        logger.debug(
-            "[JiuWenSwarmDeepAdapter] ToolRetrievalPromptRail queued"
-        )
+        logger.debug("[JiuWenSwarmDeepAdapter] ToolRetrievalPromptRail queued")
         return rail
 
     def _create_tool_retrieval_tools(self, cards: Any = None) -> list[Any]:
         """Create the session-local deferred-tool directory tool."""
-        if not self._tool_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
-        ):
-            logger.debug("[JiuWenSwarmDeepAdapter] ToolRetrievalToolkit skipped: disabled")
+        if not self._tool_retrieval_tools_enabled_for_runtime(self._config_base_cache):
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] ToolRetrievalToolkit skipped: disabled"
+            )
             return []
         tool_retrieval_toolkit = self._get_or_create_tool_retrieval_toolkit(cards)
         tools = tool_retrieval_toolkit.get_tools()
@@ -8915,8 +9461,12 @@ class JiuWenSwarmDeepAdapter:
         return allowed, skill_retrieval_artifact_root(config_base)
 
     def _invalidate_skill_preparation(self) -> None:
-        self._skill_retrieval_generation = getattr(self, "_skill_retrieval_generation", 0) + 1
-        self._skill_retrieval_prepare_error = "Skill discovery preparation was invalidated"
+        self._skill_retrieval_generation = (
+            getattr(self, "_skill_retrieval_generation", 0) + 1
+        )
+        self._skill_retrieval_prepare_error = (
+            "Skill discovery preparation was invalidated"
+        )
 
     async def _cancel_skill_retrieval_build_after_reload(
         self,
@@ -8927,9 +9477,7 @@ class JiuWenSwarmDeepAdapter:
 
         previous_allowed, previous_root = previous_profile
         current_allowed, current_root = self._skill_retrieval_build_profile(config_base)
-        if not previous_allowed or (
-            current_allowed and previous_root == current_root
-        ):
+        if not previous_allowed or (current_allowed and previous_root == current_root):
             return
         self._invalidate_skill_preparation()
         try:
@@ -8963,7 +9511,9 @@ class JiuWenSwarmDeepAdapter:
                 synced = False
                 continue
             desired = desired_groups[label]
-            if current and {tool.card.name for tool in current} != {tool.card.name for tool in desired}:
+            if current and {tool.card.name for tool in current} != {
+                tool.card.name for tool in desired
+            }:
                 self._remove_registered_tools(current)
                 self._prune_tool_cards({tool.card.name for tool in current})
                 current = []
@@ -8974,7 +9524,9 @@ class JiuWenSwarmDeepAdapter:
                 create_fn=lambda group=desired: group,
                 warn_label=label,
             )
-            if {tool.card.name for tool in tools} != {tool.card.name for tool in desired}:
+            if {tool.card.name for tool in tools} != {
+                tool.card.name for tool in desired
+            }:
                 synced = False
             active.extend(tools)
         self._set_multimodal_runtime_state(active)
@@ -8988,7 +9540,10 @@ class JiuWenSwarmDeepAdapter:
         updated = WebPaidSearchTool(
             language=self._resolve_runtime_language(), agent_id=self._tool_owner_id()
         ).card
-        if current.description == updated.description and current.input_params == updated.input_params:
+        if (
+            current.description == updated.description
+            and current.input_params == updated.input_params
+        ):
             return
         self._remove_registered_tools([self._paid_search_tool])
         self._prune_tool_cards({current.name})
@@ -9010,7 +9565,9 @@ class JiuWenSwarmDeepAdapter:
             registered=self._paid_search_registered,
             enabled=is_paid_search_enabled(),
             create_fn=lambda: [
-                WebPaidSearchTool(language=self._resolve_runtime_language(), agent_id=agent_id)
+                WebPaidSearchTool(
+                    language=self._resolve_runtime_language(), agent_id=agent_id
+                )
             ],
             warn_label="paid search tool",
         )
@@ -9025,7 +9582,11 @@ class JiuWenSwarmDeepAdapter:
             return
         try:
             enabled = load_symphony_config(config_base).orchestration.enabled
-            desired = mark_stateless(SymphonyToolkit().get_tools(config_base)) if enabled else []
+            desired = (
+                mark_stateless(SymphonyToolkit().get_tools(config_base))
+                if enabled
+                else []
+            )
         except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] symphony config reload failed: %s",
@@ -9033,10 +9594,14 @@ class JiuWenSwarmDeepAdapter:
             )
             desired = []
         desired_names = {tool.card.name for tool in desired}
-        removed = [tool for tool in self._symphony_tools if tool.card.name not in desired_names]
+        removed = [
+            tool for tool in self._symphony_tools if tool.card.name not in desired_names
+        ]
         self._remove_registered_tools(removed)
         self._prune_tool_cards({tool.card.name for tool in removed})
-        retained = [tool for tool in self._symphony_tools if tool.card.name in desired_names]
+        retained = [
+            tool for tool in self._symphony_tools if tool.card.name in desired_names
+        ]
         retained_names = {tool.card.name for tool in retained}
         missing = [tool for tool in desired if tool.card.name not in retained_names]
         added, _ = self._sync_tool_group(
@@ -9128,7 +9693,8 @@ class JiuWenSwarmDeepAdapter:
         self._a4p_tools, self._a4p_tools_registered = self._sync_tool_group(
             current_tools=self._a4p_tools,
             registered=self._a4p_tools_registered,
-            enabled=is_a4p_preauthorization_active(config_base) and authorizer_available,
+            enabled=is_a4p_preauthorization_active(config_base)
+            and authorizer_available,
             create_fn=lambda: get_tools(session_id=session_id),
             warn_label="A4P intent authorization tool",
         )
@@ -9144,7 +9710,9 @@ class JiuWenSwarmDeepAdapter:
         session bind never runs. Cron token checks then fall through to process
         ``get_config()``, where enterprise A4P is often still off.
         """
-        from jiuwenswarm.agents.harness.common.a4p.runtime import bind_session_a4p_config
+        from jiuwenswarm.agents.harness.common.a4p.runtime import (
+            bind_session_a4p_config,
+        )
 
         config_base = self._a4p_runtime_config()
         a4p_slice = (
@@ -9202,7 +9770,9 @@ class JiuWenSwarmDeepAdapter:
     @classmethod
     def _stable_reload_fingerprint(cls, value: Any) -> str:
         normalized = cls._normalize_reload_value(value)
-        payload = json.dumps(normalized, sort_keys=True, ensure_ascii=False, default=str)
+        payload = json.dumps(
+            normalized, sort_keys=True, ensure_ascii=False, default=str
+        )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     @classmethod
@@ -9220,7 +9790,9 @@ class JiuWenSwarmDeepAdapter:
                 },
                 "enable_task_loop": getattr(deep_cfg, "enable_task_loop", False),
                 "max_iterations": getattr(deep_cfg, "max_iterations", None),
-                "context_engine_config": getattr(deep_cfg, "context_engine_config", None),
+                "context_engine_config": getattr(
+                    deep_cfg, "context_engine_config", None
+                ),
             }
         )
 
@@ -9275,7 +9847,9 @@ class JiuWenSwarmDeepAdapter:
         system_prompt = getattr(deep_cfg, "system_prompt", None)
         prompt_fingerprint = self._system_prompt_reload_fingerprint(deep_cfg)
         if prompt_fingerprint is not None:
-            previous_prompt_fingerprint = self._previous_system_prompt_reload_fingerprint()
+            previous_prompt_fingerprint = (
+                self._previous_system_prompt_reload_fingerprint()
+            )
             if previous_prompt_fingerprint == prompt_fingerprint:
                 omitted_fields["system_prompt"] = system_prompt
                 deep_cfg.system_prompt = None
@@ -9351,7 +9925,6 @@ class JiuWenSwarmDeepAdapter:
             "定时任务指定的模型已被删除，请编辑任务并重新选择模型",
         )
 
-
     def _opencode_go_scope(self) -> str:
         """Resolve the OpenCode Go session scope for this adapter instance.
 
@@ -9381,7 +9954,11 @@ class JiuWenSwarmDeepAdapter:
         )
 
     def configure_initial_execution(
-        self, *, model_name: str | None, request: AgentRequest | None = None, can_access: Callable | None = None,
+        self,
+        *,
+        model_name: str | None,
+        request: AgentRequest | None = None,
+        can_access: Callable | None = None,
     ) -> None:
         """Keep first-turn model and authorization context with its child owner."""
         self._initial_execution_model_name = str(model_name or "").strip()
@@ -9415,11 +9992,13 @@ class JiuWenSwarmDeepAdapter:
         if name in recipes:
             return self._materialize_model_recipe(name)
         alias = getattr(self, "_model_alias_to_key", {}).get(name)
-        candidates = ([alias] if alias is not None else [])
+        candidates = [alias] if alias is not None else []
         candidates.extend(self._model_name_to_keys.get(name, ()))
         # Invalid entries used to be skipped during eager construction. Keep
         # that routing behavior for duplicate names and colliding aliases.
-        candidates.extend(key for key, entry in recipes.items() if entry.get("alias") == name)
+        candidates.extend(
+            key for key, entry in recipes.items() if entry.get("alias") == name
+        )
         for key in dict.fromkeys(candidates):
             model = self._materialize_model_recipe(key)
             if model is not None:
@@ -9428,7 +10007,9 @@ class JiuWenSwarmDeepAdapter:
         return None
 
     def _build_model_cache_from_defaults(self, config: dict) -> None:
-        return self._get_model_factory().register_catalog(self, config, available_models=get_available_models)
+        return self._get_model_factory().register_catalog(
+            self, config, available_models=get_available_models
+        )
 
     def _build_model_cache_legacy(self, config: dict) -> None:
         return self._get_model_factory().build_legacy(self, config)
@@ -9439,9 +10020,12 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.common.openrouter_attribution import (
             inject_attribution_to_config,
         )
+
         inject_attribution_to_config(config)
 
-    def _build_kernel_model(self, mcc: dict, mco: dict, *, resource_id: str = "") -> Model:
+    def _build_kernel_model(
+        self, mcc: dict, mco: dict, *, resource_id: str = ""
+    ) -> Model:
         from jiuwenswarm.runtime.kernel import KernelIdentity
 
         identity = getattr(self, "_kernel_identity", None)
@@ -9450,10 +10034,13 @@ class JiuWenSwarmDeepAdapter:
                 project_dir=str(getattr(self, "_project_dir", "") or ""),
                 work_mode=str(getattr(self, "_session_instance_mode", "agent")),
                 definition=getattr(self, "_session_instance_agent_definition", None),
-                capabilities={}, configuration=getattr(self, "_config_base_cache", {}),
+                capabilities={},
+                configuration=getattr(self, "_config_base_cache", {}),
             )
             self._kernel_identity = identity
-        return self._get_model_factory().acquire(identity, mcc, mco, resource_id=resource_id)
+        return self._get_model_factory().acquire(
+            identity, mcc, mco, resource_id=resource_id
+        )
 
     def _fixed_model_group_model(self) -> Model | None:
         """Return the session's fixed MoA or failover group model, if any."""
@@ -9470,7 +10057,9 @@ class JiuWenSwarmDeepAdapter:
         if fixed is not None:
             return fixed
         return self._get_model_factory().configure(
-            self, config, is_placeholder=is_placeholder_model_entry,
+            self,
+            config,
+            is_placeholder=is_placeholder_model_entry,
             client_view=model_client_config_view,
         )
 
@@ -9498,7 +10087,8 @@ class JiuWenSwarmDeepAdapter:
 
                 factory = self._get_model_factory()
                 cached = factory.resolve_selection(
-                    self, f"model_group:{group_id}",
+                    self,
+                    f"model_group:{group_id}",
                     catalog=ModelCatalog(factory.configuration),
                 )
                 self._model_group_cache[group_id] = cached
@@ -9519,7 +10109,8 @@ class JiuWenSwarmDeepAdapter:
 
                     factory = self._get_model_factory()
                     model = factory.resolve_selection(
-                        self, f"model:{model_id}",
+                        self,
+                        f"model:{model_id}",
                         catalog=ModelCatalog(factory.configuration),
                     )
                 except Exception as exc:
@@ -9549,7 +10140,9 @@ class JiuWenSwarmDeepAdapter:
                     "model_config_obj": react.get("model_config_obj"),
                 },
             },
-            sort_keys=True, default=str, ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+            ensure_ascii=False,
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -9676,6 +10269,7 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.runtime.opencode_zen import (
                 get_zen_free_model_entries,
             )
+
             for zent in get_zen_free_model_entries():
                 zmcc = zent.get("model_client_config") or {}
                 if (zmcc.get("model_name") or "") == requested:
@@ -9687,7 +10281,8 @@ class JiuWenSwarmDeepAdapter:
         except Exception:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] resolve zen free model %s failed",
-                requested, exc_info=True,
+                requested,
+                exc_info=True,
             )
         # 显式请求的模型全部未命中（不在 config / model_cache / Zen 免费缓存）：
         # 打 warning 暴露配置漂移（如 cron job 引用已下线模型、两进程缓存分歧），
@@ -9705,7 +10300,9 @@ class JiuWenSwarmDeepAdapter:
         )
         return fallback
 
-    def _requested_model_name(self, request: AgentRequest, *, catalog_config: dict[str, Any] | None = None) -> str:
+    def _requested_model_name(
+        self, request: AgentRequest, *, catalog_config: dict[str, Any] | None = None
+    ) -> str:
         """Resolve the model name this request should use.
 
         Stable explicit/session selections win over legacy display names.
@@ -9721,8 +10318,11 @@ class JiuWenSwarmDeepAdapter:
         if raw_selection is not None:
             try:
                 from agent_gateway.common.model_selection import ModelSelection
+
                 selection = ModelSelection.model_validate(raw_selection)
-                if self._is_cron_execution_session(getattr(request, "session_id", None)):
+                if self._is_cron_execution_session(
+                    getattr(request, "session_id", None)
+                ):
                     from jiuwenswarm.server.runtime.model_routing_registry import (
                         ModelSelectionResolver,
                     )
@@ -9744,15 +10344,17 @@ class JiuWenSwarmDeepAdapter:
             # ``#login`` can only mean the login model. A stored selection must not
             # replace it, or the turn runs on the user's own same-named model.
             return explicit_legacy
-        if is_team_mode(getattr(self, "_session_instance_mode", "agent")) and selects_login_model(
-            explicit_legacy, has_login_auth=self._scoped_login_auth(request) is not None,
+        if is_team_mode(
+            getattr(self, "_session_instance_mode", "agent")
+        ) and selects_login_model(
+            explicit_legacy,
+            has_login_auth=self._scoped_login_auth(request) is not None,
         ):
             # Check the model the Team will run on, not the selection it is leaving.
             return explicit_legacy
-        single_agent = (
-            not is_team_mode(getattr(self, "_session_instance_mode", "agent"))
-            and not self._is_cron_execution_session(session_id)
-        )
+        single_agent = not is_team_mode(
+            getattr(self, "_session_instance_mode", "agent")
+        ) and not self._is_cron_execution_session(session_id)
         # AgentOS clients select models by legacy name only. An explicit name
         # must win over a selection left in metadata, otherwise the switch
         # silently keeps resolving to the stored selection.
@@ -9762,27 +10364,38 @@ class JiuWenSwarmDeepAdapter:
                 from jiuwenswarm.server.runtime.session.model_selection_store import (
                     get_session_model_selection,
                 )
+
                 selection = get_session_model_selection(session_id)
                 if selection is not None:
                     from jiuwenswarm.common.model_catalog import ModelCatalog
 
-                    catalog = ModelCatalog(catalog_config) if catalog_config is not None else ModelCatalog()
+                    catalog = (
+                        ModelCatalog(catalog_config)
+                        if catalog_config is not None
+                        else ModelCatalog()
+                    )
                     if catalog.has_selection(selection):
                         suffix = f":{selection.route_id}" if selection.route_id else ""
                         return f"{selection.type}:{selection.id}{suffix}"
                     logger.info(
                         "session %s selects deleted %s %s; using current default",
-                        session_id, selection.type, selection.id,
+                        session_id,
+                        selection.type,
+                        selection.id,
                     )
                     from jiuwenswarm.server.runtime.model_routing_registry import (
                         ModelExecutionContext,
                         ModelSelectionResolver,
                     )
 
-                    default = ModelSelectionResolver(catalog).choose(None, ModelExecutionContext())
+                    default = ModelSelectionResolver(catalog).choose(
+                        None, ModelExecutionContext()
+                    )
                     return f"{default.type}:{default.id}"
             except ValueError:
-                logger.warning("invalid session id while resolving model selection: %r", session_id)
+                logger.warning(
+                    "invalid session id while resolving model selection: %r", session_id
+                )
         from agent_gateway.common.model_selection import ModelSelection
 
         from jiuwenswarm.common.model_catalog import ModelCatalog
@@ -9791,17 +10404,34 @@ class JiuWenSwarmDeepAdapter:
             ModelSelectionResolver,
         )
 
-        catalog = ModelCatalog(catalog_config) if catalog_config is not None else ModelCatalog()
+        catalog = (
+            ModelCatalog(catalog_config)
+            if catalog_config is not None
+            else ModelCatalog()
+        )
         definition = getattr(self, "_session_instance_agent_definition", None) or {}
         instance_config = getattr(self, "_session_instance_config", None) or {}
-        raw_spec_selection = definition.get("model_selection", instance_config.get("model_selection"))
-        spec_selection = ModelSelection.model_validate(raw_spec_selection) if raw_spec_selection is not None else None
-        requested = explicit_legacy or self._session_stored_model_name(getattr(request, "session_id", None))
+        raw_spec_selection = definition.get(
+            "model_selection", instance_config.get("model_selection")
+        )
+        spec_selection = (
+            ModelSelection.model_validate(raw_spec_selection)
+            if raw_spec_selection is not None
+            else None
+        )
+        requested = explicit_legacy or self._session_stored_model_name(
+            getattr(request, "session_id", None)
+        )
         if is_qualified_login_model_name(requested):
             # The session chose the login model; a default group must not take over.
             return requested
-        context = ModelExecutionContext(spec_selection=spec_selection, legacy_model_name=requested)
-        has_default_group = any(g.get("is_default") and g.get("enabled", True) for g in catalog.snapshot["groups"])
+        context = ModelExecutionContext(
+            spec_selection=spec_selection, legacy_model_name=requested
+        )
+        has_default_group = any(
+            g.get("is_default") and g.get("enabled", True)
+            for g in catalog.snapshot["groups"]
+        )
         matches = []
         for model in catalog.list_public_models():
             if requested and requested in {model["model_name"], model["alias"]}:
@@ -9817,7 +10447,11 @@ class JiuWenSwarmDeepAdapter:
                 MODEL_GROUP_INVALID,
                 ModelSelectionError,
             )
-            raise ModelSelectionError(MODEL_GROUP_INVALID, "ambiguous legacy model name; select a stable model_id")
+
+            raise ModelSelectionError(
+                MODEL_GROUP_INVALID,
+                "ambiguous legacy model name; select a stable model_id",
+            )
         if spec_selection is not None or has_default_group or matches:
             selection = ModelSelectionResolver(catalog).choose(None, context)
             suffix = f":{selection.route_id}" if selection.route_id else ""
@@ -9837,7 +10471,10 @@ class JiuWenSwarmDeepAdapter:
     async def _attach_moa_product_rails(self) -> None:
         """Prepare the consultation baseline and attach JEV-only task capture."""
         instance = self._instance
-        if instance is None or getattr(self, "_moa_product_rails_instance", None) is instance:
+        if (
+            instance is None
+            or getattr(self, "_moa_product_rails_instance", None) is instance
+        ):
             return
         skill_dir = self._consultation_skill_dir()
         if skill_dir is None:
@@ -9855,14 +10492,15 @@ class JiuWenSwarmDeepAdapter:
                 PolicyTaskOwner,
             )
 
-            owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
+            owner = PolicyTaskOwner(
+                ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator
+            )
             # Core's MoA retirement hook reads this optional host-owned binding.
             setattr(instance, "_moa_scope_owner", owner)
             capture = PolicyCaptureRail(owner)
             instance.add_rail(capture)
             self._moa_root_rails += (capture,)
         self._moa_product_rails_instance = instance
-
 
     def _resolve_model_for_request(self, request: AgentRequest) -> Model:
         model = self._resolve_base_model_for_request(request)
@@ -9908,7 +10546,8 @@ class JiuWenSwarmDeepAdapter:
                 )
 
                 resolve_authorized_moa_group(
-                    self._instance_overrides.get("moa_config_snapshot") or self._config_base_cache,
+                    self._instance_overrides.get("moa_config_snapshot")
+                    or self._config_base_cache,
                     self._instance_overrides.get("moa_model_selection"),
                     can_access=access["moa_can_access"],
                 )
@@ -9930,7 +10569,6 @@ class JiuWenSwarmDeepAdapter:
         # 模型组 / 模型稳定 ID 路由（模型ID迁移后的 model_selection 语义）：
         # requested 形如 "model:<model_id>" 或 "model_group:<group_id>[:<route_id>]"。
         if requested.startswith(("model:", "model_group:")):
-
             checker = getattr(self, "_model_selection_can_access", None)
             if callable(checker):
                 return self._resolve_stable_model(requested, partial(checker, request))
@@ -9945,7 +10583,9 @@ class JiuWenSwarmDeepAdapter:
         return model
 
     @staticmethod
-    def _with_execution_deadline(inputs: dict[str, Any], request: AgentRequest) -> dict[str, Any]:
+    def _with_execution_deadline(
+        inputs: dict[str, Any], request: AgentRequest
+    ) -> dict[str, Any]:
         deadline = (request.metadata or {}).get("execution_deadline_at")
         if not isinstance(deadline, (int, float)) or deadline <= 0:
             return inputs
@@ -9996,21 +10636,29 @@ class JiuWenSwarmDeepAdapter:
         模式的追问（不重建模型）也能把在跑成员的 token 续上。
         """
         from jiuwenswarm.runtime.run_context import CURRENT_RUN_CONTEXT
+
         context = CURRENT_RUN_CONTEXT.get()
-        same_request = (context is not None and context.request_id == request.request_id
-                        and context.session_id == str(request.session_id or ""))
+        same_request = (
+            context is not None
+            and context.request_id == request.request_id
+            and context.session_id == str(request.session_id or "")
+        )
         if same_request and context.credential_context is not None:
             return context.credential_context
         from jiuwenswarm.common.auth.login_credentials import login_auth_from_params
 
         return login_auth_from_params(request.params)
 
-    def _selected_login_auth(self, request: AgentRequest, requested: str) -> LoginAuth | None:
+    def _selected_login_auth(
+        self, request: AgentRequest, requested: str
+    ) -> LoginAuth | None:
         """Share model source selection between preflight and model construction."""
         if requested.startswith(("model:", "model_group:")):
             return None
         auth = self._scoped_login_auth(request)
-        if auth is not None and (not requested or selects_login_model(requested, has_login_auth=True)):
+        if auth is not None and (
+            not requested or selects_login_model(requested, has_login_auth=True)
+        ):
             return auth
         return None
 
@@ -10031,7 +10679,9 @@ class JiuWenSwarmDeepAdapter:
         except ValidationError:
             # An explicit login-model request can replace malformed saved metadata.
             return True
-        return not _model_name_names_selection(model_name, saved, allow_ambiguous_name=True)
+        return not _model_name_names_selection(
+            model_name, saved, allow_ambiguous_name=True
+        )
 
     @staticmethod
     def _note_session_model(request: AgentRequest, *, uses_login_model: bool) -> None:
@@ -10047,9 +10697,13 @@ class JiuWenSwarmDeepAdapter:
             and not str(params.get("model_name") or "").strip()
         ):
             return
-        note_session_model(getattr(request, "session_id", None), uses_login_model=uses_login_model)
+        note_session_model(
+            getattr(request, "session_id", None), uses_login_model=uses_login_model
+        )
 
-    def _is_uncredentialed_login_model(self, request: AgentRequest, requested: str) -> bool:
+    def _is_uncredentialed_login_model(
+        self, request: AgentRequest, requested: str
+    ) -> bool:
         if not requested or self._scoped_login_auth(request) is not None:
             return False
         if is_qualified_login_model_name(requested):
@@ -10058,15 +10712,21 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.common.auth.login_credentials import bare_model_name
 
         bare_name = bare_model_name(requested)
-        if (bare_name in self._model_cache or self._model_name_to_keys.get(bare_name)
-                or bare_name in getattr(self, "_model_alias_to_key", {})):
+        if (
+            bare_name in self._model_cache
+            or self._model_name_to_keys.get(bare_name)
+            or bare_name in getattr(self, "_model_alias_to_key", {})
+        ):
             return False
         try:
             from jiuwenswarm.common.auth.model_catalog import get_models
 
             return bare_name in {m.model_name for m in get_models(allow_refresh=False)}
         except Exception:  # noqa: BLE001 — 目录读不到就按普通模型处理
-            logger.debug("[JiuWenSwarmDeepAdapter] login model catalog unavailable", exc_info=True)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] login model catalog unavailable",
+                exc_info=True,
+            )
             return False
 
     @staticmethod
@@ -10098,7 +10758,9 @@ class JiuWenSwarmDeepAdapter:
             return None
         return (name or "").strip() or bot_id
 
-    def _set_main_agent_trace_name(self, request: AgentRequest, run_span: Span | None) -> None:
+    def _set_main_agent_trace_name(
+        self, request: AgentRequest, run_span: Span | None
+    ) -> None:
         """Bind the matching resource name to this recorded turn."""
         try:
             if run_span is None or not run_span.is_recording():
@@ -10106,7 +10768,9 @@ class JiuWenSwarmDeepAdapter:
             params = request.params
             if not isinstance(params, dict):
                 return
-            if not is_single_agent_mode(deprecate_mode(params.get("mode", "agent"))) or is_team_params(params):
+            if not is_single_agent_mode(
+                deprecate_mode(params.get("mode", "agent"))
+            ) or is_team_params(params):
                 return
             if (
                 self._session_instance_agent_definition is not None
@@ -10126,7 +10790,9 @@ class JiuWenSwarmDeepAdapter:
                     rail.bind_template_name(run_span, name)
                     return
         except Exception:  # Telemetry must not interrupt a chat.
-            logger.warning("Could not set the Agent resource name for tracing", exc_info=True)
+            logger.warning(
+                "Could not set the Agent resource name for tracing", exc_info=True
+            )
 
     def _model_config_error(self, request: AgentRequest) -> tuple[str, str] | None:
         if _is_attach_only_subscription(request.params):
@@ -10150,16 +10816,24 @@ class JiuWenSwarmDeepAdapter:
         self._note_session_model(request, uses_login_model=login_auth is not None)
         if login_auth is not None:
             if is_placeholder_api_base(login_auth.api_base):
-                from jiuwenswarm.common.auth.chat_model_errors import FREE_MODEL_ENDPOINT_ERROR
+                from jiuwenswarm.common.auth.chat_model_errors import (
+                    FREE_MODEL_ENDPOINT_ERROR,
+                )
 
-                return FREE_MODEL_ENDPOINT_ERROR, "免费模型调用地址配置有误，请改用已配置的模型。"
+                return (
+                    FREE_MODEL_ENDPOINT_ERROR,
+                    "免费模型调用地址配置有误，请改用已配置的模型。",
+                )
             return None
         if self._is_uncredentialed_login_model(request, requested):
             return "login_required", self._login_required_message(request)
         if not self._has_valid_model_config(requested):
             # 包括默认模型还是 .env 模板占位值的情况（新装、没配过模型）。Opencode Zen 停用后
             # 没有免费模型兜底了，所以要把"登录拿免费模型"这条路也告诉用户。
-            return "model_not_configured", "还没有配置可用的模型：请在设置里配置模型，或登录获取限时免费模型"
+            return (
+                "model_not_configured",
+                "还没有配置可用的模型：请在设置里配置模型，或登录获取限时免费模型",
+            )
         return None
 
     def _request_scoped_login_model(
@@ -10184,19 +10858,23 @@ class JiuWenSwarmDeepAdapter:
         auth = self._selected_login_auth(request, requested)
         if auth is None:
             return None
-        entry = build_model_entry(model_name=bare_name, api_base=auth.api_base, api_key=auth.api_key)
+        entry = build_model_entry(
+            model_name=bare_name, api_base=auth.api_base, api_key=auth.api_key
+        )
         client = entry["model_client_config"]
-        mode = deprecate_mode(getattr(self, "_session_instance_mode", "agent") or "agent")
+        mode = deprecate_mode(
+            getattr(self, "_session_instance_mode", "agent") or "agent"
+        )
         if is_single_agent_mode(mode):
             from jiuwenswarm.common.model_config_validation import (
                 apply_global_model_stream_timeouts,
             )
 
-            client = apply_global_model_stream_timeouts(client, getattr(self, "_config_base_cache", {}) or {})
-        try:
-            model = build_model_from_entry(
-                client, entry["model_config_obj"]
+            client = apply_global_model_stream_timeouts(
+                client, getattr(self, "_config_base_cache", {}) or {}
             )
+        try:
+            model = build_model_from_entry(client, entry["model_config_obj"])
         except Exception:  # noqa: BLE001 — 构建失败就退回普通解析路径
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] 请求级登录模型构建失败 model=%r，"
@@ -10252,7 +10930,8 @@ class JiuWenSwarmDeepAdapter:
         )
 
         return prepare_image_tool_inputs(
-            request.params, inputs,
+            request.params,
+            inputs,
             enable_read_image_multimodal=enable_read_image_multimodal,
             vision_tool_available=vision_tool_available,
             image_input_status=image_input_status,
@@ -10293,7 +10972,9 @@ class JiuWenSwarmDeepAdapter:
         )
         model_label = label_template.format(model_name=model_name) if model_name else ""
         content = JiuWenSwarmDeepAdapter._image_input_status_message(
-            image_input_status, model_label, language=language,
+            image_input_status,
+            model_label,
+            language=language,
         )
         if english:
             content += " " + (
@@ -10324,7 +11005,10 @@ class JiuWenSwarmDeepAdapter:
 
     @staticmethod
     def _native_image_input_enabled(config: dict[str, Any], model: Any | None) -> bool:
-        return JiuWenSwarmDeepAdapter._native_image_input_status(config, model) == "supported"
+        return (
+            JiuWenSwarmDeepAdapter._native_image_input_status(config, model)
+            == "supported"
+        )
 
     @staticmethod
     def _image_input_status_message(
@@ -10438,7 +11122,9 @@ class JiuWenSwarmDeepAdapter:
                 )
                 config.context_engine_config = context_config
                 context_engine = getattr(react_agent, "context_engine", None)
-                rebind_context_model = getattr(context_engine, "rebind_context_model", None)
+                rebind_context_model = getattr(
+                    context_engine, "rebind_context_model", None
+                )
                 binding = (
                     context_config.model_dump(mode="python"),
                     model.model_config.model_dump(mode="python"),
@@ -10570,7 +11256,9 @@ class JiuWenSwarmDeepAdapter:
             rail = ResponsePromptRail()
             logger.debug("[JiuWenSwarmDeepAdapter] ResponsePromptRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] ResponsePromptRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] ResponsePromptRail create failed: %s", exc
+            )
             rail = None
         return rail
 
@@ -10620,20 +11308,30 @@ class JiuWenSwarmDeepAdapter:
             is_code_agent=self._is_code_agent,
             startup_mode=startup_mode,
             consultation_skill_dir=self._consultation_skill_dir(),
-            session_workspace=self._resolve_windows_sandbox_task_workspace(project_dir, startup_mode),
+            session_workspace=self._resolve_windows_sandbox_task_workspace(
+                project_dir, startup_mode
+            ),
         )
 
     def _resolve_windows_sandbox_task_workspace(
-        self, project_dir: str | None, startup_mode: str,
+        self,
+        project_dir: str | None,
+        startup_mode: str,
     ) -> ProjectlessTaskWorkspace | None:
         session_id = getattr(self, "_parent_session_id", None)
         if sys.platform != "win32" or startup_mode != "internal" or project_dir:
             return None
-        if not session_id or not self._is_projectless_agent_mode(getattr(self, "_session_instance_mode", None)):
+        if not session_id or not self._is_projectless_agent_mode(
+            getattr(self, "_session_instance_mode", None)
+        ):
             return None
         # Bind the same managed task directories that command and file tools use.
         request = getattr(self, "_initial_execution_request", None)
-        task_name = self._resolve_request_task_name(request, {}) if request is not None else None
+        task_name = (
+            self._resolve_request_task_name(request, {})
+            if request is not None
+            else None
+        )
         return get_projectless_task_workspace(session_id, task_name)
 
     def _resolve_project_dir_for_sandbox(self) -> str | None:
@@ -10780,7 +11478,10 @@ class JiuWenSwarmDeepAdapter:
         previously_retained = list(self._retained_sys_operation_ids)
         sys_operation = self._resolve_sys_operation()
         if sys_operation is not None:
-            if not (getattr(self, "_single_use_evaluation", False) and sys_operation.mode == OperationMode.LOCAL):
+            if not (
+                getattr(self, "_single_use_evaluation", False)
+                and sys_operation.mode == OperationMode.LOCAL
+            ):
                 self._retain_sys_operation(str(sys_operation.id))
             try:
                 from jiuwenswarm.enterprise.capabilities.workspace.fs_quota_guard import (
@@ -10808,7 +11509,9 @@ class JiuWenSwarmDeepAdapter:
                 _SYS_OPERATION_REFCOUNTS.get(sys_operation_id, 0) + 1
             )
 
-    def _release_sys_operations(self, sys_operation_ids: list[str] | None = None) -> None:
+    def _release_sys_operations(
+        self, sys_operation_ids: list[str] | None = None
+    ) -> None:
         """Drop adapter-held references and unregister the ones left unused.
 
         Removing a sys operation also removes the ~16 fs/shell/code tools derived
@@ -10913,16 +11616,22 @@ class JiuWenSwarmDeepAdapter:
             else:
                 sysop_card = create_local_sysop_card()
             if sysop_card is None:
-                logger.warning("[JiuWenSwarmDeepAdapter] add sys_operation failed: sysop_card is None")
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] add sys_operation failed: sysop_card is None"
+                )
                 return None
             self._sys_operation_card = sysop_card
-            if getattr(self, "_single_use_evaluation", False) and sysop_card.mode == OperationMode.LOCAL:
+            if (
+                getattr(self, "_single_use_evaluation", False)
+                and sysop_card.mode == OperationMode.LOCAL
+            ):
                 return SysOperation(sysop_card)
             # LOCAL has no isolation key. Avoid constructing an unregistered
             # SysOperation only to discover that before the real registration.
             isolation_key_template = (
                 JiuWenSwarmDeepAdapter._sys_operation_isolation_key(sysop_card)
-                if sysop_card.mode == OperationMode.SANDBOX else None
+                if sysop_card.mode == OperationMode.SANDBOX
+                else None
             )
             registered_sys_operation = (
                 JiuWenSwarmDeepAdapter._get_registered_sys_operation_by_isolation_key(
@@ -10939,10 +11648,8 @@ class JiuWenSwarmDeepAdapter:
 
             result = Runner.resource_mgr.add_sys_operation(sysop_card)
             if result.is_err():
-                registered_sys_operation = (
-                    JiuWenSwarmDeepAdapter._get_registered_sys_operation_by_isolation_key(
-                        isolation_key_template
-                    )
+                registered_sys_operation = JiuWenSwarmDeepAdapter._get_registered_sys_operation_by_isolation_key(
+                    isolation_key_template
                 )
                 if registered_sys_operation is not None:
                     logger.info(
@@ -10951,7 +11658,10 @@ class JiuWenSwarmDeepAdapter:
                     )
                     self._sync_card_to_reused_sys_operation(registered_sys_operation)
                     return registered_sys_operation
-                logger.warning("[JiuWenSwarmDeepAdapter] add sys_operation failed: %s", result.msg())
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] add sys_operation failed: %s",
+                    result.msg(),
+                )
                 return None
             created = Runner.resource_mgr.get_sys_operation(sysop_card.id)
             if created is not None and runtime.get("enabled"):
@@ -11013,8 +11723,7 @@ class JiuWenSwarmDeepAdapter:
                     )
                 except Exception as exc:
                     logger.warning(
-                        "[JiuWenSwarmDeepAdapter] delete_adx_sandbox import "
-                        "failed: %s",
+                        "[JiuWenSwarmDeepAdapter] delete_adx_sandbox import failed: %s",
                         exc,
                     )
                     return
@@ -11060,14 +11769,21 @@ class JiuWenSwarmDeepAdapter:
             is_code_agent=self._is_code_agent,
             startup_mode=startup_mode,
             consultation_skill_dir=skill_dir,
-            session_workspace=self._resolve_windows_sandbox_task_workspace(project_dir, startup_mode),
+            session_workspace=self._resolve_windows_sandbox_task_workspace(
+                project_dir, startup_mode
+            ),
         )
         conch = (extra.get("policy") or {}).get("conch")
         if skill_dir is not None and isinstance(conch, dict):
             extra["fallback_on_failure"] = False
             policy_mounts = new_policy["filesystem_policy"].get("bind_mounts", [])
-            directory_mounts = [mount for mount in policy_mounts if Path(mount["host_path"]).is_dir()]
-            new_policy = {"conch": conch | {"filesystem_policy": {"bind_mounts": directory_mounts}}}
+            directory_mounts = [
+                mount for mount in policy_mounts if Path(mount["host_path"]).is_dir()
+            ]
+            new_policy = {
+                "conch": conch
+                | {"filesystem_policy": {"bind_mounts": directory_mounts}}
+            }
         extra["policy"] = new_policy
         # provider 侧契约: 沙箱 sysop 永远带这两个 key, mode 固定 ``mount``,
         # upload_list 当前一定是空 list。
@@ -11101,13 +11817,19 @@ class JiuWenSwarmDeepAdapter:
                 if skill_dir is not None:
                     isolation_key = self._sys_operation_isolation_key(card)
                     if not isolation_key:
-                        logger.warning("Cannot recreate the consultation Skill sandbox without an isolation key")
+                        logger.warning(
+                            "Cannot recreate the consultation Skill sandbox without an isolation key"
+                        )
                         return
-                    shared_key = build_jiuwenbox_shared_scope_key(str(launcher.base_url), isolation_key)
+                    shared_key = build_jiuwenbox_shared_scope_key(
+                        str(launcher.base_url), isolation_key
+                    )
                 new_sandbox_id = await force_recreate_jiuwenbox_sandbox(
                     launcher.base_url,
                     shared_key=shared_key,
-                    sandbox_runtime=extra.get("api_sandbox_runtime") if skill_dir is not None else None,
+                    sandbox_runtime=extra.get("api_sandbox_runtime")
+                    if skill_dir is not None
+                    else None,
                     policy=new_policy,
                     policy_mode=extra.get("policy_mode", "append"),
                     preserve_files_upload=upload_list,
@@ -11131,7 +11853,9 @@ class JiuWenSwarmDeepAdapter:
             fs_rail = SysOperationRail()
             logger.debug("[JiuWenSwarmDeepAdapter] SysOperationRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SysOperationRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SysOperationRail create failed: %s", exc
+            )
             fs_rail = None
         return fs_rail
 
@@ -11273,7 +11997,9 @@ class JiuWenSwarmDeepAdapter:
             store = RsiHarnessActivationStore(get_rsi_dir() / "tasks")
             active = store.get_active()
         except Exception as exc:  # noqa: BLE001 - startup must remain available
-            logger.warning("[JiuWenSwarmDeepAdapter] RSI Harness state unavailable: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] RSI Harness state unavailable: %s", exc
+            )
             return None
         if not active:
             return None
@@ -11283,7 +12009,9 @@ class JiuWenSwarmDeepAdapter:
             return None
         try:
             return await self.apply_rsi_harness_install_local(
-                "activate", config_path=config_path, installation_id=installation_id,
+                "activate",
+                config_path=config_path,
+                installation_id=installation_id,
             )
         except Exception as exc:  # noqa: BLE001 - a bad active package must not kill startup
             logger.error(
@@ -11308,9 +12036,13 @@ class JiuWenSwarmDeepAdapter:
             result = {"status": "SKIPPED", "resources": []}
         else:
             result = await self._replace_rsi_harness_local(
-                operation, config_path=config_path, installation_id=installation_id,
+                operation,
+                config_path=config_path,
+                installation_id=installation_id,
             )
-        self._rsi_default_harness = (config_path, installation_id) if operation == "activate" else None
+        self._rsi_default_harness = (
+            (config_path, installation_id) if operation == "activate" else None
+        )
         return result
 
     async def _apply_rsi_harness_install_local(
@@ -11466,7 +12198,9 @@ class JiuWenSwarmDeepAdapter:
             self._extension_skill_dirs = ()
             self._extension_skill_dirs_resolved = True
             return
-        from jiuwenswarm.agents.harness.common.skill_register import resolve_extension_skill_dirs
+        from jiuwenswarm.agents.harness.common.skill_register import (
+            resolve_extension_skill_dirs,
+        )
 
         self._extension_skill_dirs = await resolve_extension_skill_dirs(
             self._skill_scan_dirs(),
@@ -11479,7 +12213,11 @@ class JiuWenSwarmDeepAdapter:
         self._extension_skill_dirs_resolved = True
 
     def _build_skill_rail(
-        self, config: dict[str, Any], include_tools: bool = False, *, catalog_attachment: bool = False,
+        self,
+        config: dict[str, Any],
+        include_tools: bool = False,
+        *,
+        catalog_attachment: bool = False,
     ) -> SkillUseRail | None:
         """Build SkillUseRail.
 
@@ -11488,13 +12226,17 @@ class JiuWenSwarmDeepAdapter:
         sees connected MCP skills immediately.
         """
         try:
-            from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
+            from jiuwenswarm.agents.harness.common.skill_register import (
+                prepend_unique_skill_dirs,
+            )
 
             config_base = self._skill_retrieval_config_snapshot()
             skill_mode = self._resolve_skill_mode(
                 config,
                 config_base,
-                retrieval_enabled=self._skill_retrieval_tools_enabled_for_runtime(config_base),
+                retrieval_enabled=self._skill_retrieval_tools_enabled_for_runtime(
+                    config_base
+                ),
             )
             logger.debug("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
             skills_dirs = prepend_unique_skill_dirs(
@@ -11508,19 +12250,24 @@ class JiuWenSwarmDeepAdapter:
                 catalog_attachment=catalog_attachment,
                 disabled_skills=(
                     self._skill_manager.list_execution_disabled_skills()
-                    if self._skill_manager is not None else None
+                    if self._skill_manager is not None
+                    else None
                 ),
             )
             logger.debug("[JiuWenSwarmDeepAdapter] SkillUseRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SkillUseRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SkillUseRail create failed: %s", exc
+            )
             skill_rail = None
         return skill_rail
 
     def _skill_read_roots(self) -> list[str]:
         """The folders the skill rail lists now; the permission rail lets the agent read them."""
         skill_rail = getattr(self, "_skill_rail", None)
-        roots = getattr(skill_rail, "skills_dir", None) if skill_rail is not None else None
+        roots = (
+            getattr(skill_rail, "skills_dir", None) if skill_rail is not None else None
+        )
         if isinstance(roots, (str, Path)):
             return [Path(roots).as_posix()]
         # posix 归一：豁免比较按 root + "/" 前缀匹配，Windows str(Path) 反斜杠
@@ -11594,16 +12341,16 @@ class JiuWenSwarmDeepAdapter:
             roots: list[str] = []
         else:
             roots = [str(get_agent_skills_dir())]
-            for project_root in get_project_skills_dirs(getattr(self, "_project_dir", None)):
+            for project_root in get_project_skills_dirs(
+                getattr(self, "_project_dir", None)
+            ):
                 if project_root not in roots:
                     roots.append(project_root)
         if not getattr(self, "_is_session_scoped_adapter", False):
             return roots
         try:
             selected = set(getattr(self, "_session_selected_mcp", set()) or ())
-            selected.update(
-                getattr(self, "_pending_skill_scan_mcp_names", set()) or ()
-            )
+            selected.update(getattr(self, "_pending_skill_scan_mcp_names", set()) or ())
             for entry in self._skill_manager._mcp_skills_dirs():  # pylint: disable=protected-access
                 if str(entry.get("name", "")).strip() not in selected:
                     continue
@@ -11614,7 +12361,9 @@ class JiuWenSwarmDeepAdapter:
             pass
         return roots
 
-    def _build_skill_evolution_rail(self, config: dict[str, Any]) -> SkillEvolutionRail | None:
+    def _build_skill_evolution_rail(
+        self, config: dict[str, Any]
+    ) -> SkillEvolutionRail | None:
         """Build SkillEvolutionRail."""
         if not get_skill_evolution_enabled(config):
             return None
@@ -11639,7 +12388,9 @@ class JiuWenSwarmDeepAdapter:
             self._skill_evolution_rail = skill_evolution_rail
             logger.debug("[JiuWenSwarmDeepAdapter] SkillEvolutionRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SkillEvolutionRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SkillEvolutionRail create failed: %s", exc
+            )
             skill_evolution_rail = None
         return skill_evolution_rail
 
@@ -11649,13 +12400,21 @@ class JiuWenSwarmDeepAdapter:
         Each profile (work / code) gets its own store path, so induce, consult
         and dream never cross banks (``shared_store`` is keyed by path).
         """
-        return str(self._ttse_bank_root() / ".ttse" / self._TTSE_BANK_PROFILE / "bank.json")
+        return str(
+            self._ttse_bank_root() / ".ttse" / self._TTSE_BANK_PROFILE / "bank.json"
+        )
 
     def _resolved_ttse_config(
-        self, config: dict[str, Any] | None = None, *, config_base: dict[str, Any] | None = None,
+        self,
+        config: dict[str, Any] | None = None,
+        *,
+        config_base: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """User yaml ``react.ttse`` plus adapter cache (runtime cache wins)."""
-        return _merge_ttse_config(config if config is not None else self._config_cache, config_base=config_base)
+        return _merge_ttse_config(
+            config if config is not None else self._config_cache,
+            config_base=config_base,
+        )
 
     @staticmethod
     def _ttse_consult_knobs(ttse_cfg: dict[str, Any]) -> tuple[int, str]:
@@ -11671,6 +12430,7 @@ class JiuWenSwarmDeepAdapter:
                 normalize_consult_retrieve_mode,
             )
         except ImportError:
+
             def normalize_consult_retrieve_mode(value: Any) -> str:
                 raw = str(value or "").strip().lower()
                 return raw if raw in ("hybrid", "embed", "bm25") else "hybrid"
@@ -11683,7 +12443,9 @@ class JiuWenSwarmDeepAdapter:
     def _ttse_review_interval(ttse_cfg: dict[str, Any]) -> int:
         """Parse ``react.ttse.review_interval``; non-positive values fall back to 5."""
         try:
-            review_interval = int(ttse_cfg.get("review_interval", _TTSE_REVIEW_INTERVAL_DEFAULT))
+            review_interval = int(
+                ttse_cfg.get("review_interval", _TTSE_REVIEW_INTERVAL_DEFAULT)
+            )
         except (TypeError, ValueError):
             return _TTSE_REVIEW_INTERVAL_DEFAULT
         if review_interval < 1:
@@ -11897,7 +12659,9 @@ class JiuWenSwarmDeepAdapter:
 
     def _mark_named_tool_direct(self, tool_name: str) -> None:
         """Force one registered tool to stay in the model's direct tool list."""
-        ability_manager = getattr(getattr(self, "_instance", None), "ability_manager", None)
+        ability_manager = getattr(
+            getattr(self, "_instance", None), "ability_manager", None
+        )
         if ability_manager is None:
             return
         card = None
@@ -11948,9 +12712,7 @@ class JiuWenSwarmDeepAdapter:
         """
         if self._instance is None or self._ttse_rail is None:
             return
-        if not get_progressive_tool_enabled(
-            self._config_base_cache or get_config()
-        ):
+        if not get_progressive_tool_enabled(self._config_base_cache or get_config()):
             return
         config = self._config_base_cache or self._config_cache
         if _ttse_consult_should_be_eager(config):
@@ -11991,9 +12753,13 @@ class JiuWenSwarmDeepAdapter:
             ttse_cfg.get("trajectory_export_enabled"),
             False,
         )
-        trajectory_export_path = str(ttse_cfg.get("trajectory_export_path") or "").strip()
+        trajectory_export_path = str(
+            ttse_cfg.get("trajectory_export_path") or ""
+        ).strip()
         consult_direct_exposure = _ttse_consult_should_be_eager(
-            config if isinstance(config, dict) else (self._config_base_cache or self._config_cache)
+            config
+            if isinstance(config, dict)
+            else (self._config_base_cache or self._config_cache)
         )
         payload: dict[str, Any] = {
             "store_path": store_path,
@@ -12104,9 +12870,7 @@ class JiuWenSwarmDeepAdapter:
             return
         if self._evolution_manager.get_module(TTSE_MODULE_ID) is None:
             return
-        if not get_progressive_tool_enabled(
-            self._config_base_cache or get_config()
-        ):
+        if not get_progressive_tool_enabled(self._config_base_cache or get_config()):
             return
         config = self._config_base_cache or self._config_cache
         if _ttse_consult_should_be_eager(config):
@@ -12129,7 +12893,9 @@ class JiuWenSwarmDeepAdapter:
             await unregister(rail)
             logger.info("[JiuWenSwarmDeepAdapter] TTSERail unregistered")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] TTSERail unregister failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] TTSERail unregister failed: %s", exc
+            )
 
     async def _cleanup_ttse_background_tasks(self, rid: str, session_id: str) -> None:
         """Wait for TTSE background induction without draining approval events."""
@@ -12186,7 +12952,11 @@ class JiuWenSwarmDeepAdapter:
         )
         want_ttse = (
             get_ttse_enabled(
-                {"react": {"ttse": self._resolved_ttse_config(config_base=config_scope)}}
+                {
+                    "react": {
+                        "ttse": self._resolved_ttse_config(config_base=config_scope)
+                    }
+                }
             )
             if include_ttse is None
             else bool(include_ttse)
@@ -12230,10 +13000,9 @@ class JiuWenSwarmDeepAdapter:
         except AttributeError:
             model_name = ""
         if not model_name or model_name == "unknown":
-            model_name = (
-                getattr(self, "_default_model_name", None)
-                or (self._config_cache or {}).get("model_name", "gpt-4")
-            )
+            model_name = getattr(self, "_default_model_name", None) or (
+                self._config_cache or {}
+            ).get("model_name", "gpt-4")
         skills_dirs: str | list[str]
         try:
             scanned_dirs = self._skill_scan_dirs()
@@ -12247,7 +13016,9 @@ class JiuWenSwarmDeepAdapter:
         )
 
         if self._evolution_manager is not None:
-            existing_unified = self._instance.find_rails_by_type((UnifiedEvolutionRail,))
+            existing_unified = self._instance.find_rails_by_type(
+                (UnifiedEvolutionRail,)
+            )
             if existing_unified:
                 manager = self._evolution_manager
                 if manager.language != resolved_language:
@@ -12292,7 +13063,9 @@ class JiuWenSwarmDeepAdapter:
 
                 if want_ttse:
                     if manager.get_module(TTSE_MODULE_ID) is None:
-                        ttse_module = self._build_ttse_evolution_module(self._config_cache)
+                        ttse_module = self._build_ttse_evolution_module(
+                            self._config_cache
+                        )
                         if ttse_module is not None:
                             manager.register_module(ttse_module)
                             self._ttse_evolution_module = ttse_module
@@ -12307,7 +13080,10 @@ class JiuWenSwarmDeepAdapter:
                     self._ttse_evolution_module = None
 
                 strategy = getattr(manager.trigger_gate, "strategy", None)
-                if getattr(strategy, "fallback_interval", None) != desired_fallback_interval:
+                if (
+                    getattr(strategy, "fallback_interval", None)
+                    != desired_fallback_interval
+                ):
                     manager.trigger_gate.strategy = SignalUnionTriggerGate(
                         fallback_interval=desired_fallback_interval,
                     )
@@ -12399,11 +13175,13 @@ class JiuWenSwarmDeepAdapter:
         self._evolution_auto_save_deferred = False
         if auto_save:
             replay_requires_approval = (
-                interrupt is not None and not interrupt.auto_save
+                interrupt is not None
+                and not interrupt.auto_save
                 and getattr(self._instance, "is_invoke_active", False) is True
             )
-            self._evolution_auto_save_deferred = replay_requires_approval or has_pending_skill_evolution_approval(
-                self._instance
+            self._evolution_auto_save_deferred = (
+                replay_requires_approval
+                or has_pending_skill_evolution_approval(self._instance)
             )
             auto_save = not self._evolution_auto_save_deferred
         for rail in (self._skill_evolution_rail, self._evolution_interrupt_rail):
@@ -12497,7 +13275,9 @@ class JiuWenSwarmDeepAdapter:
             self._refresh_active_evolution_rail_refs()
             return
 
-        if not get_skill_evolution_enabled(self._config_base_cache or self._config_cache):
+        if not get_skill_evolution_enabled(
+            self._config_base_cache or self._config_cache
+        ):
             return
         if self._skill_evolution_rail is None:
             return
@@ -12511,7 +13291,9 @@ class JiuWenSwarmDeepAdapter:
 
         self._refresh_active_evolution_rail_refs()
 
-    def _build_skill_create_rail(self, config: dict[str, Any]) -> SkillCreateRail | None:
+    def _build_skill_create_rail(
+        self, config: dict[str, Any]
+    ) -> SkillCreateRail | None:
         """Build SkillCreateRail for new skill creation proposals.
 
         SkillCreateRail requires task-loop mode (enable_task_loop=True) to function
@@ -12521,7 +13303,9 @@ class JiuWenSwarmDeepAdapter:
         """
         try:
             if not get_skill_evolution_enabled(config):
-                logger.debug("[JiuWenSwarmDeepAdapter] SkillCreateRail disabled by config")
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] SkillCreateRail disabled by config"
+                )
                 return None
 
             from openjiuwen.extensions.observability.demand import (
@@ -12536,9 +13320,13 @@ class JiuWenSwarmDeepAdapter:
                 trajectory_span_processor=get_trajectory_span_processor(),
             )
             self._skill_create_rail = rail
-            logger.debug("[JiuWenSwarmDeepAdapter] SkillCreateRail created with auto_trigger=True")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] SkillCreateRail created with auto_trigger=True"
+            )
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SkillCreateRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SkillCreateRail create failed: %s", exc
+            )
             rail = None
         return rail
 
@@ -12546,10 +13334,17 @@ class JiuWenSwarmDeepAdapter:
     def _build_stream_event_rail() -> JiuSwarmStreamEventRail | None:
         """Build JiuSwarmStreamEventRail."""
         try:
-            stream_event_rail = JiuSwarmStreamEventRail(project_interruption_snapshots=True)
-            logger.debug("[JiuWenSwarmDeepAdapter] JiuSwarmStreamEventRail create success")
+            stream_event_rail = JiuSwarmStreamEventRail(
+                project_interruption_snapshots=True
+            )
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] JiuSwarmStreamEventRail create success"
+            )
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] JiuSwarmStreamEventRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] JiuSwarmStreamEventRail create failed: %s",
+                exc,
+            )
             stream_event_rail = None
         return stream_event_rail
 
@@ -12627,7 +13422,9 @@ class JiuWenSwarmDeepAdapter:
             )
             logger.info("[JiuWenSwarmDeepAdapter] MultimodalImageRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] MultimodalImageRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] MultimodalImageRail create failed: %s", exc
+            )
             multimodal_image_rail = None
         return multimodal_image_rail
 
@@ -12641,7 +13438,9 @@ class JiuWenSwarmDeepAdapter:
             task_planning_rail.todo_storage_lock = todo_storage_lock
             logger.info("[JiuWenSwarmDeepAdapter] TaskPlanningRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] TaskPlanningRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] TaskPlanningRail create failed: %s", exc
+            )
             task_planning_rail = None
         return task_planning_rail
 
@@ -12657,24 +13456,30 @@ class JiuWenSwarmDeepAdapter:
         switch can reach the rail — without it the runtime tools silently fall
         back to ``task_tool``.
         """
+
         def symphony_tasks_enabled() -> bool:
             from jiuwenswarm.agents.harness.common.tools.symphony_toolkits import (
                 SymphonyToolkit as toolkit_type,
             )
 
-            return toolkit_type.is_enabled(getattr(self, "_config_base_cache", None) or config_base)
+            return toolkit_type.is_enabled(
+                getattr(self, "_config_base_cache", None) or config_base
+            )
 
         enable_runtime = self._resolve_enable_subagent_runtime(config_base)
         try:
             subagents_cfg = ((config_base or {}).get("react") or {}).get("subagents")
             cua_agent_enabled = is_cua_agent_enabled(
-                subagents_cfg.get("cua_agent") if isinstance(subagents_cfg, dict) else None
+                subagents_cfg.get("cua_agent")
+                if isinstance(subagents_cfg, dict)
+                else None
             )
             subagent_rail = BrowserTaskPromptRail(
                 enable_subagent_runtime=enable_runtime,
                 cua_agent_enabled=cua_agent_enabled,
                 symphony_tasks_enabled=(
-                    None if is_team_mode(getattr(self, "_session_instance_mode", "agent"))
+                    None
+                    if is_team_mode(getattr(self, "_session_instance_mode", "agent"))
                     else symphony_tasks_enabled
                 ),
             )
@@ -12685,7 +13490,9 @@ class JiuWenSwarmDeepAdapter:
                 cua_agent_enabled,
             )
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SubagentRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SubagentRail create failed: %s", exc
+            )
             subagent_rail = None
         return subagent_rail
 
@@ -12696,7 +13503,9 @@ class JiuWenSwarmDeepAdapter:
                 language=self._resolve_user_facing_runtime_language(),
             )
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] StructuredAskUserRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] StructuredAskUserRail create failed: %s", exc
+            )
             return None
 
     @staticmethod
@@ -12706,7 +13515,9 @@ class JiuWenSwarmDeepAdapter:
             security_prompt_rail = SecurityRail()
             logger.debug("[JiuWenSwarmDeepAdapter] SecurityPromptRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SecurityPromptRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SecurityPromptRail create failed: %s", exc
+            )
             security_prompt_rail = None
         return security_prompt_rail
 
@@ -12727,13 +13538,19 @@ class JiuWenSwarmDeepAdapter:
                 current thread runs the loop.
         """
         if not _SSAS_AVAILABLE:
-            logger.debug("[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail not available (agent-ssas not installed)")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail not available (agent-ssas not installed)"
+            )
             return None
         try:
             config_base = config_base or get_config()
-            ssas_cfg = config_base.get("ssas", {}) if isinstance(config_base, dict) else {}
+            ssas_cfg = (
+                config_base.get("ssas", {}) if isinstance(config_base, dict) else {}
+            )
             if ssas_cfg.get("enabled", False) is not True:
-                logger.debug("[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail disabled by config")
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail disabled by config"
+                )
                 return None
             ssas_config = AgentSSASConfig.from_dict(ssas_cfg)
             # 同步创建 backend: INPROCESS 模式直接构造 + initialize; 复用见下方缓存
@@ -12744,6 +13561,7 @@ class JiuWenSwarmDeepAdapter:
                 AgentSSASRemoteBackend,
             )
             from agent_ssas.core.framework.config.settings import AgentSSASMode
+
             # backend 进程级复用: 同一(事件循环, ssas 配置指纹)内 reload/
             # 逐 agent 创建/team member 装配共享同一 backend, 避免每次装配
             # 新建 SQLite 连接与重复初始化; 共享 backend 经 _SharedSSASBackendProxy
@@ -12769,20 +13587,18 @@ class JiuWenSwarmDeepAdapter:
                     key for key in _SSAS_BACKEND_CACHE if key[0].is_closed()
                 ]:
                     stale_backend = _SSAS_BACKEND_CACHE.pop(stale_key, None)
-                    if stale_backend is not None and id(stale_backend) not in stale_seen:
+                    if (
+                        stale_backend is not None
+                        and id(stale_backend) not in stale_seen
+                    ):
                         stale_seen.add(id(stale_backend))
                         stale_close_pairs.append((stale_backend, stale_key[0]))
                 for stale_task in [
-                    task
-                    for task in _SSAS_INIT_TASKS
-                    if task.get_loop().is_closed()
+                    task for task in _SSAS_INIT_TASKS if task.get_loop().is_closed()
                 ]:
                     _SSAS_INIT_TASKS.discard(stale_task)
                     stale_entry = _SSAS_INIT_TASK_KEYS.pop(stale_task, None)
-                    if (
-                        stale_entry is not None
-                        and id(stale_entry[1]) not in stale_seen
-                    ):
+                    if stale_entry is not None and id(stale_entry[1]) not in stale_seen:
                         stale_seen.add(id(stale_entry[1]))
                         stale_close_pairs.append((stale_entry[1], stale_entry[0][0]))
                 # close Task 同策略清扫(与 init Task 治理对称): 挂在已关闭
@@ -12791,9 +13607,7 @@ class JiuWenSwarmDeepAdapter:
                 # (已关闭循环无法调度 cancel 回调); 其目标 backend 的资源
                 # 释放无从推进, 由进程退出兜底
                 for stale_close_task in [
-                    task
-                    for task in _SSAS_CLOSE_TASKS
-                    if task.get_loop().is_closed()
+                    task for task in _SSAS_CLOSE_TASKS if task.get_loop().is_closed()
                 ]:
                     _SSAS_CLOSE_TASKS.discard(stale_close_task)
                 # 待派发条目同策略清扫: 所属循环已关闭的条目永远不会被
@@ -12890,7 +13704,9 @@ class JiuWenSwarmDeepAdapter:
             )
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail create failed: %s", exc
+            )
             return None
 
     # 重索引延时（秒）：embedding 配置变更后，延后这段时间再跑一次全量重索引。
@@ -12938,7 +13754,10 @@ class JiuWenSwarmDeepAdapter:
                 )
                 return
             self._MEMORY_REINDEX_KEYS.add(reindex_key)
-        if self._memory_reindex_task is not None and not self._memory_reindex_task.done():
+        if (
+            self._memory_reindex_task is not None
+            and not self._memory_reindex_task.done()
+        ):
             self._memory_reindex_task.cancel()
         self._memory_reindex_task = asyncio.create_task(
             self._do_memory_reindex(reindex_key)
@@ -12981,7 +13800,9 @@ class JiuWenSwarmDeepAdapter:
             return None
         embedding_config = getattr(rail, "_embedding_config", None)
         workspace = self._get_memory_workspace()
-        agent_id = getattr(getattr(self._instance, "card", None), "id", None) or "default"
+        agent_id = (
+            getattr(getattr(self._instance, "card", None), "id", None) or "default"
+        )
         try:
             return await init_memory_manager_async(
                 workspace=workspace,
@@ -12994,20 +13815,28 @@ class JiuWenSwarmDeepAdapter:
             return None
 
     def _get_memory_workspace(
-        self, language: str | None = None, *, config: dict[str, Any] | None = None,
+        self,
+        language: str | None = None,
+        *,
+        config: dict[str, Any] | None = None,
     ) -> Workspace:
         resolved_language = (
             language
             or getattr(self, "_resolved_language", None)
             or self._resolve_runtime_language()
         )
-        workspace = Workspace(root_path=self._workspace_dir or "./", language=resolved_language)
-        effective_config = config if config is not None else getattr(self, "_config_base_cache", None)
+        workspace = Workspace(
+            root_path=self._workspace_dir or "./", language=resolved_language
+        )
+        effective_config = (
+            config if config is not None else getattr(self, "_config_base_cache", None)
+        )
         if is_jiuwen_builtin_memory(effective_config):
             for node in workspace.directories:
                 if node["name"] == WorkspaceNode.MEMORY.value:
                     node["children"] = [
-                        child for child in node["children"]
+                        child
+                        for child in node["children"]
                         if child["name"] != WorkspaceNode.MEMORY_MD.value
                     ]
         return workspace
@@ -13024,7 +13853,9 @@ class JiuWenSwarmDeepAdapter:
             resolve_coding_memory_project_name,
         )
 
-        project_dir = getattr(getattr(self, "_instance", None), "_jiuwenswarm_memory_project_dir", None)
+        project_dir = getattr(
+            getattr(self, "_instance", None), "_jiuwenswarm_memory_project_dir", None
+        )
         return resolve_coding_memory_project_name(project_dir)
 
     def _jiuwen_memory_media_globals(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -13043,12 +13874,18 @@ class JiuWenSwarmDeepAdapter:
         if not allow_uploads:
             workspace = None
         return get_jiuwen_sdk_media_globals(
-            config, runtime_config, workspace=workspace, agent_name=self._agent_name,
+            config,
+            runtime_config,
+            workspace=workspace,
+            agent_name=self._agent_name,
             allow_session_uploads=allow_uploads,
         )
 
     def _build_memory_rail(
-        self, mode: str, config: dict[str, Any], sdk_media_globals: dict[str, Any] | None = None,
+        self,
+        mode: str,
+        config: dict[str, Any],
+        sdk_media_globals: dict[str, Any] | None = None,
     ) -> Any | None:
         try:
             # jiuwen 变体：memory.builtin.provider=jiuwen 时用 JiuwenMemoryRail +
@@ -13076,12 +13913,20 @@ class JiuWenSwarmDeepAdapter:
             if not isinstance(embed_config, dict) or not is_embed_enabled(embed_config):
                 embed_config = {}
             has_api_key = (
-                embed_config.get("embed_api_key") if isinstance(embed_config, dict) else None
+                embed_config.get("embed_api_key")
+                if isinstance(embed_config, dict)
+                else None
             )
             has_base_url = (
-                embed_config.get("embed_base_url") if isinstance(embed_config, dict) else None
+                embed_config.get("embed_base_url")
+                if isinstance(embed_config, dict)
+                else None
             )
-            has_model = embed_config.get("embed_model") if isinstance(embed_config, dict) else None
+            has_model = (
+                embed_config.get("embed_model")
+                if isinstance(embed_config, dict)
+                else None
+            )
             if not all([has_api_key, has_base_url, has_model]):
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MemoryRail create failed: No available embedding config"
@@ -13113,7 +13958,9 @@ class JiuWenSwarmDeepAdapter:
             logger.debug("[JiuWenSwarmDeepAdapter] AvatarPromptRail create success")
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] AvatarPromptRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] AvatarPromptRail create failed: %s", exc
+            )
             return None
 
     def _build_cron_storage_rail(self) -> Any:
@@ -13126,9 +13973,13 @@ class JiuWenSwarmDeepAdapter:
             session_id = self._parent_session_id or request_session_id
             # Reuse the turn's metadata only for the session it was read for.
             has_persisted_id = (
-                _CRON_TOOL_HAS_PERSISTED_ID.get() if session_id == request_session_id else None
+                _CRON_TOOL_HAS_PERSISTED_ID.get()
+                if session_id == request_session_id
+                else None
             )
-            return self._is_cron_execution_session(session_id, has_persisted_id=has_persisted_id)
+            return self._is_cron_execution_session(
+                session_id, has_persisted_id=has_persisted_id
+            )
 
         return CronStorageRail(is_cron_session, lambda: self._sys_operation_card)
 
@@ -13140,7 +13991,9 @@ class JiuWenSwarmDeepAdapter:
 
             return CloudDocFileGuardRail()
         except Exception as exc:  # noqa: BLE001 - a missing guard must not stop assembly
-            logger.warning("[JiuWenSwarmDeepAdapter] CloudDocFileGuardRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] CloudDocFileGuardRail create failed: %s", exc
+            )
             return None
 
     @staticmethod
@@ -13155,7 +14008,9 @@ class JiuWenSwarmDeepAdapter:
             logger.debug("[JiuWenSwarmDeepAdapter] MemoryForbiddenRail create success")
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] MemoryForbiddenRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] MemoryForbiddenRail create failed: %s", exc
+            )
             return None
 
     def _build_model_anomaly_detection_rail(
@@ -13187,7 +14042,9 @@ class JiuWenSwarmDeepAdapter:
             logger.info("[JiuWenSwarmDeepAdapter] CronBudgetRail create success")
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] CronBudgetRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] CronBudgetRail create failed: %s", exc
+            )
             return None
 
     def _build_circuit_breaker_rail(
@@ -13204,12 +14061,18 @@ class JiuWenSwarmDeepAdapter:
                 config_cache=getattr(self, "_config_base_cache", None),
             )
             if cb_cfg.get("enabled", False) is not True:
-                logger.debug("[JiuWenSwarmDeepAdapter] CircuitBreakerRail disabled by config")
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] CircuitBreakerRail disabled by config"
+                )
                 return None
             defaults = CircuitBreakerConfig()
             config = CircuitBreakerConfig(
-                warning_threshold=cb_cfg.get("warning_threshold", defaults.warning_threshold),
-                critical_threshold=cb_cfg.get("critical_threshold", defaults.critical_threshold),
+                warning_threshold=cb_cfg.get(
+                    "warning_threshold", defaults.warning_threshold
+                ),
+                critical_threshold=cb_cfg.get(
+                    "critical_threshold", defaults.critical_threshold
+                ),
                 global_breaker_threshold=cb_cfg.get(
                     "global_breaker_threshold", defaults.global_breaker_threshold
                 ),
@@ -13217,11 +14080,15 @@ class JiuWenSwarmDeepAdapter:
                     "unknown_tool_threshold", defaults.unknown_tool_threshold
                 ),
             )
-            rail = CircuitBreakerRail(config, language=self._resolve_user_facing_runtime_language())
+            rail = CircuitBreakerRail(
+                config, language=self._resolve_user_facing_runtime_language()
+            )
             logger.debug("[JiuWenSwarmDeepAdapter] CircuitBreakerRail create success")
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] CircuitBreakerRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] CircuitBreakerRail create failed: %s", exc
+            )
             return None
 
     @staticmethod
@@ -13254,7 +14121,9 @@ class JiuWenSwarmDeepAdapter:
             )
             logger.debug("[JiuWenSwarmDeepAdapter] RuntimePromptRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] RuntimePromptRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] RuntimePromptRail create failed: %s", exc
+            )
             rail = None
         return rail
 
@@ -13263,16 +14132,25 @@ class JiuWenSwarmDeepAdapter:
         """Mount an inert Rail; a Session request flag activates it later."""
         try:
             rail = EternalConversationRail()
-            logger.debug("[JiuWenSwarmDeepAdapter] EternalConversationRail created (disabled)")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] EternalConversationRail created (disabled)"
+            )
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] EternalConversationRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] EternalConversationRail create failed: %s",
+                exc,
+            )
             return None
 
     @staticmethod
-    def shutdown_context_session_memory(context_processor_rail: ContextProcessorRail) -> bool:
+    def shutdown_context_session_memory(
+        context_processor_rail: ContextProcessorRail,
+    ) -> bool:
         """Stop overlapping semantic session memory through a stable Adapter API."""
-        session_memory_manager = getattr(context_processor_rail, "_session_memory_mgr", None)
+        session_memory_manager = getattr(
+            context_processor_rail, "_session_memory_mgr", None
+        )
         if session_memory_manager is None:
             return False
         session_memory_manager.shutdown()
@@ -13293,7 +14171,10 @@ class JiuWenSwarmDeepAdapter:
                 owns_toolkit=False,  # The adapter shares it with the registered tool across rail replacements.
             )
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] SkillRetrievalPromptRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] SkillRetrievalPromptRail create failed: %s",
+                exc,
+            )
             return None
 
     async def refresh_skill_rails(self) -> None:
@@ -13325,7 +14206,9 @@ class JiuWenSwarmDeepAdapter:
         # remained visible to the agent. Rebuilding via _skill_scan_dirs makes
         # the roots reflect the live connection state — disconnected MCPs drop
         # out — and stays in sync with _build_skill_rail's init-time roots.
-        from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
+        from jiuwenswarm.agents.harness.common.skill_register import (
+            prepend_unique_skill_dirs,
+        )
 
         skills_dirs = prepend_unique_skill_dirs(
             getattr(self, "_extension_skill_dirs", ()),
@@ -13338,7 +14221,9 @@ class JiuWenSwarmDeepAdapter:
         instance = getattr(self, "_instance", None)
         bound = getattr(getattr(instance, "deep_config", None), "skills", None)
         if bound:
-            seen = {str(Path(item).expanduser().resolve()) for item in skills_dirs if item}
+            seen = {
+                str(Path(item).expanduser().resolve()) for item in skills_dirs if item
+            }
             extra: list[str] = []
             for raw in [bound] if isinstance(bound, str) else list(bound):
                 text = str(raw or "").strip()
@@ -13362,7 +14247,9 @@ class JiuWenSwarmDeepAdapter:
             try:
                 await self._skill_rail.reload_skills()
             except Exception as exc:
-                logger.warning("[JiuWenSwarmDeepAdapter] skill rail reload failed: %s", exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] skill rail reload failed: %s", exc
+                )
             # Clear the session's persisted skill baseline (skill_use state).
             # SkillUseRail snapshots self.skills into the session at first use
             # (_ensure_session_baseline) and get_skills_for_session merges that
@@ -13384,7 +14271,10 @@ class JiuWenSwarmDeepAdapter:
                 self._skill_evolution_rail.skills_dir = skills_dirs
             except (AttributeError, TypeError):
                 pass
-            if getattr(self._skill_evolution_rail, "disabled_skills", None) != new_disabled:
+            if (
+                getattr(self._skill_evolution_rail, "disabled_skills", None)
+                != new_disabled
+            ):
                 try:
                     self._skill_evolution_rail.disabled_skills = new_disabled
                 except (AttributeError, TypeError):
@@ -13395,7 +14285,9 @@ class JiuWenSwarmDeepAdapter:
         # but session child rails won't see them until reloaded.
         # getattr guards bare __new__-constructed adapters (tests) that skipped
         # __init__ and so lack _is_session_scoped_adapter / _session_adapters.
-        if not getattr(self, "_is_session_scoped_adapter", False) and getattr(self, "_session_adapters", {}):
+        if not getattr(self, "_is_session_scoped_adapter", False) and getattr(
+            self, "_session_adapters", {}
+        ):
             for _sid, child in list(self._session_adapters.items()):
                 if child is self:
                     continue
@@ -13404,7 +14296,8 @@ class JiuWenSwarmDeepAdapter:
                 except Exception as exc:  # noqa: BLE001
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] session skill rail reload %s failed: %s",
-                        _sid, exc,
+                        _sid,
+                        exc,
                     )
 
     def _clear_skill_session_baseline(self) -> None:
@@ -13430,7 +14323,9 @@ class JiuWenSwarmDeepAdapter:
             pass
 
     def _build_symphony_orchestration_rail(
-        self, *, compact: bool = False,
+        self,
+        *,
+        compact: bool = False,
     ) -> SymphonyOrchestrationRail | None:
         """Build dynamic Symphony orchestration prompt guidance."""
         try:
@@ -13441,13 +14336,19 @@ class JiuWenSwarmDeepAdapter:
             return SymphonyOrchestrationRail(
                 config_base=lambda: self._config_base_cache,
                 compact=compact,
-                automatic_skillpack_enabled=lambda: get_symphony_evolution_enabled(get_config()),
-                enable_expert_task_dispatch=not is_team_mode(getattr(self, "_session_instance_mode", "agent")),
+                automatic_skillpack_enabled=lambda: get_symphony_evolution_enabled(
+                    get_config()
+                ),
+                enable_expert_task_dispatch=not is_team_mode(
+                    getattr(self, "_session_instance_mode", "agent")
+                ),
                 skillpack_router=SkillPackRouter(
                     manager=lambda: self._skill_manager,
                     toolkit=lambda: self._get_or_create_skill_retrieval_toolkit(),
                     model=lambda: self._model,
-                    skills_for_session=lambda session: self._skill_rail.get_skills_for_session(session),
+                    skills_for_session=lambda session: self._skill_rail.get_skills_for_session(
+                        session
+                    ),
                 ),
             )
         except Exception as exc:
@@ -13514,7 +14415,9 @@ class JiuWenSwarmDeepAdapter:
             else:
                 if info.attr_name in _REQUIRED_AGENT_RAIL_ATTR_NAMES:
                     setattr(self, info.attr_name, None)
-                logger.warning("%s Rail %s build returned None", log_prefix, info.attr_name)
+                logger.warning(
+                    "%s Rail %s build returned None", log_prefix, info.attr_name
+                )
 
         if is_eval_mode():
             return rails_list
@@ -13579,7 +14482,11 @@ class JiuWenSwarmDeepAdapter:
 
                 trace_rail = MainAgentObservabilityRail(self._parent_session_id)
         except Exception as exc:
-            logger.warning("%s Using the default observability rail after template tracing failed: %s", log_prefix, exc)
+            logger.warning(
+                "%s Using the default observability rail after template tracing failed: %s",
+                log_prefix,
+                exc,
+            )
         try:
             if trace_rail is None:
                 from openjiuwen.harness.observability import AgentObservabilityRail
@@ -13587,7 +14494,9 @@ class JiuWenSwarmDeepAdapter:
                 trace_rail = AgentObservabilityRail()
             rails_list.append(trace_rail)
         except Exception as exc:
-            logger.warning("%s Failed to attach AgentObservabilityRail: %s", log_prefix, exc)
+            logger.warning(
+                "%s Failed to attach AgentObservabilityRail: %s", log_prefix, exc
+            )
         stage_timer.mark("observability_rail")
 
         total_ms = stage_timer.total_ms()
@@ -13615,12 +14524,17 @@ class JiuWenSwarmDeepAdapter:
 
             rail = WorkAgentModeRail(language=self._resolve_runtime_language())
             if compact:
-                rail.set_normal_prompt_sections(lambda language: build_work_normal_sections(
-                    language, localize_progress=self._is_personal_work_mode(),
-                ))
+                rail.set_normal_prompt_sections(
+                    lambda language: build_work_normal_sections(
+                        language,
+                        localize_progress=self._is_personal_work_mode(),
+                    )
+                )
             return rail
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] WorkAgentModeRail create failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] WorkAgentModeRail create failed: %s", exc
+            )
             return None
 
     @staticmethod
@@ -13634,13 +14548,17 @@ class JiuWenSwarmDeepAdapter:
             return PlanApprovalInterruptRail()
         except Exception as exc:
             logger.warning(
-                "[JiuWenSwarmDeepAdapter] PlanApprovalInterruptRail create failed: %s", exc
+                "[JiuWenSwarmDeepAdapter] PlanApprovalInterruptRail create failed: %s",
+                exc,
             )
             return None
 
     def _auto_permission_capability_enabled(self) -> bool:
         """Only a session-owned Deep runtime may install Smart permission rails."""
-        return self._is_session_scoped_adapter and self._auto_permission_profile_supported()
+        return (
+            self._is_session_scoped_adapter
+            and self._auto_permission_profile_supported()
+        )
 
     def _auto_permission_profile_supported(self) -> bool:
         """Keep profile eligibility separate from the router's execution ownership."""
@@ -13681,13 +14599,19 @@ class JiuWenSwarmDeepAdapter:
     ) -> None:
         """Validate candidates, then check this adapter's attribute bindings."""
         group = PermissionRailGroup(
-            permission_rail, queue_rail, root_context_rail, completion_rail,
-            stream_event_rail, getattr(self, self._user_interaction_rail_attribute(), None),
+            permission_rail,
+            queue_rail,
+            root_context_rail,
+            completion_rail,
+            stream_event_rail,
+            getattr(self, self._user_interaction_rail_attribute(), None),
         )
         group.validate_composition(rails, smart=True, sys_operation=self._sys_operation)
         for attr_name, expected_rail in self._permission_group_bindings(group).items():
             if getattr(self, attr_name, None) is not expected_rail:
-                raise RuntimeError(f"required_agent_rail_attr_identity_mismatch:{attr_name}")
+                raise RuntimeError(
+                    f"required_agent_rail_attr_identity_mismatch:{attr_name}"
+                )
 
     def _build_agent_rails(
         self,
@@ -13718,19 +14642,26 @@ class JiuWenSwarmDeepAdapter:
         self._enable_auto_permission = (
             not is_eval_mode()
             and self._auto_permission_enabled_for_config(
-                permission_config, composition_scope=composition_scope,
+                permission_config,
+                composition_scope=composition_scope,
             )
         )
         group = None
         if self._enable_auto_permission:
             if self._sys_operation is None:
                 raise RuntimeError("required_agent_sys_operation_unavailable")
-            group = self._permission_group_bindings(self._build_session_permission_group(
-                config_base, smart=True, installed_permissions=self._permission_state.pending_installed_permissions,
-                model_name=config_base.get("models", {}).get("default", {})
-                .get("model_client_config", {}).get("model_name", "gpt-4"),
-                workspace_root=self._permission_workspace_root,
-            ))
+            group = self._permission_group_bindings(
+                self._build_session_permission_group(
+                    config_base,
+                    smart=True,
+                    installed_permissions=self._permission_state.pending_installed_permissions,
+                    model_name=config_base.get("models", {})
+                    .get("default", {})
+                    .get("model_client_config", {})
+                    .get("model_name", "gpt-4"),
+                    workspace_root=self._permission_workspace_root,
+                )
+            )
         else:
             self._root_permission_queue_rail = None
             self._root_context_rail = None
@@ -13738,15 +14669,25 @@ class JiuWenSwarmDeepAdapter:
 
         rail_infos = [
             _RailBuildInfo("_runtime_prompt_rail", self._build_runtime_prompt_rail),
-            _RailBuildInfo("_web_research_budget_rail", self._build_web_research_budget_rail),
-            *([] if self._leaves_out(Capability.MESSAGE_RULES) else [
-                _RailBuildInfo("_response_prompt_rail", self._build_response_prompt_rail),
-            ]),
+            _RailBuildInfo(
+                "_web_research_budget_rail", self._build_web_research_budget_rail
+            ),
+            *(
+                []
+                if self._leaves_out(Capability.MESSAGE_RULES)
+                else [
+                    _RailBuildInfo(
+                        "_response_prompt_rail", self._build_response_prompt_rail
+                    ),
+                ]
+            ),
             _RailBuildInfo(
                 "_multimodal_image_rail",
                 self._build_multimodal_image_rail,
                 {
-                    "enable_image_multimodal": self._resolve_enable_read_image_multimodal(config),
+                    "enable_image_multimodal": self._resolve_enable_read_image_multimodal(
+                        config
+                    ),
                 },
             ),
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
@@ -13775,19 +14716,30 @@ class JiuWenSwarmDeepAdapter:
             _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_avatar_rail", self._build_avatar_rail),
             _RailBuildInfo("_memory_forbidden_rail", self._build_memory_forbidden_rail),
-            _RailBuildInfo("_clouddoc_file_guard_rail", self._build_clouddoc_file_guard_rail),
+            _RailBuildInfo(
+                "_clouddoc_file_guard_rail", self._build_clouddoc_file_guard_rail
+            ),
             _RailBuildInfo("_cron_storage_rail", self._build_cron_storage_rail),
-            *([] if self._leaves_out(Capability.SUBAGENTS) else [_RailBuildInfo(
-                "_subagent_rail",
-                self._build_subagent_rail,
-                {"config_base": config_base},
-            )]),
+            *(
+                []
+                if self._leaves_out(Capability.SUBAGENTS)
+                else [
+                    _RailBuildInfo(
+                        "_subagent_rail",
+                        self._build_subagent_rail,
+                        {"config_base": config_base},
+                    )
+                ]
+            ),
             _RailBuildInfo(
                 "_cua_delegation_approval_rail",
                 self._build_cua_delegation_approval_rail,
             ),
-            *([_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
-              if group is not None else self._permission_interrupt_rail_infos(config_base)),
+            *(
+                [_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
+                if group is not None
+                else self._permission_interrupt_rail_infos(config_base)
+            ),
             _RailBuildInfo(
                 "_context_processor_rail",
                 _build_context_processor_rail,
@@ -13804,7 +14756,9 @@ class JiuWenSwarmDeepAdapter:
         # MemoryRail 不在冷启动时挂载，由 _update_rails_for_mode 按 mode 按需注册/注销
 
         if self._filesystem_rail_enabled_for_profile():
-            rail_infos.insert(1, _RailBuildInfo("_filesystem_rail", self._build_filesystem_rail))
+            rail_infos.insert(
+                1, _RailBuildInfo("_filesystem_rail", self._build_filesystem_rail)
+            )
         else:
             self._filesystem_rail = None
         rail_infos.insert(
@@ -13813,14 +14767,17 @@ class JiuWenSwarmDeepAdapter:
                 "_skill_rail",
                 self._build_skill_rail,
                 {
-                    "config": config, "include_tools": self._skill_include_tools_for_profile(),
+                    "config": config,
+                    "include_tools": self._skill_include_tools_for_profile(),
                     "catalog_attachment": compact_prompt,
                 },
             ),
         )
         rail_infos.insert(
             3 if self._filesystem_rail_enabled_for_profile() else 2,
-            _RailBuildInfo("_skill_retrieval_prompt_rail", self._build_skill_retrieval_prompt_rail),
+            _RailBuildInfo(
+                "_skill_retrieval_prompt_rail", self._build_skill_retrieval_prompt_rail
+            ),
         )
         rail_infos.insert(
             4 if self._filesystem_rail_enabled_for_profile() else 3,
@@ -13838,7 +14795,9 @@ class JiuWenSwarmDeepAdapter:
             ),
         )
         if isinstance(mode, str) and (mode.startswith("agent") or mode == "ptc"):
-            rail_infos.append(_RailBuildInfo("_ask_user_rail", self._build_structured_ask_user_rail))
+            rail_infos.append(
+                _RailBuildInfo("_ask_user_rail", self._build_structured_ask_user_rail)
+            )
 
             # work 单 agent 常挂 plan rails，与 code 侧一致：plan 是会话运行期状态，
             # 不是另一种 agent 装配，所以不能按 sub_mode 决定挂不挂——否则开关 Plan
@@ -13847,16 +14806,26 @@ class JiuWenSwarmDeepAdapter:
             # 非 plan 态它们几乎不做事：``AgentModeRail.before_model_call`` 会把
             # enter/exit_plan_mode 从模型可见工具里滤掉（``WorkAgentModeRail`` 再补上
             # switch_mode），审批 rail 只拦 ``exit_plan_mode``，普通模式下不会触发。
-            rail_infos.append(_RailBuildInfo(
-                "_work_agent_mode_rail",
-                self._build_work_agent_mode_rail,
-                {"compact": compact_prompt and (
-                    deprecate_mode(mode) != NEW_AGENT_WORK_NORMAL
-                    or self._client_app_package(getattr(self, "_parent_session_id", None)) is not None
-                )},
-            ))
             rail_infos.append(
-                _RailBuildInfo("_work_plan_approval_rail", self._build_work_plan_approval_rail)
+                _RailBuildInfo(
+                    "_work_agent_mode_rail",
+                    self._build_work_agent_mode_rail,
+                    {
+                        "compact": compact_prompt
+                        and (
+                            deprecate_mode(mode) != NEW_AGENT_WORK_NORMAL
+                            or self._client_app_package(
+                                getattr(self, "_parent_session_id", None)
+                            )
+                            is not None
+                        )
+                    },
+                )
+            )
+            rail_infos.append(
+                _RailBuildInfo(
+                    "_work_plan_approval_rail", self._build_work_plan_approval_rail
+                )
             )
         if mode == "ptc":
             from jiuwenswarm.agents.harness.ptc.rail import PTCRail
@@ -13875,39 +14844,54 @@ class JiuWenSwarmDeepAdapter:
             # Keep develop's non-permission order; substitute the shared recipe.
             rail_infos = [
                 _RailBuildInfo(info.attr_name, lambda rail=group[info.attr_name]: rail)
-                if info.attr_name in group else info for info in rail_infos
+                if info.attr_name in group
+                else info
+                for info in rail_infos
             ]
             rail_infos[:0] = [
-                _RailBuildInfo("_root_permission_queue_rail", lambda: group["_root_permission_queue_rail"]),
-                _RailBuildInfo("_root_context_rail", lambda: group["_root_context_rail"]),
+                _RailBuildInfo(
+                    "_root_permission_queue_rail",
+                    lambda: group["_root_permission_queue_rail"],
+                ),
+                _RailBuildInfo(
+                    "_root_context_rail", lambda: group["_root_context_rail"]
+                ),
             ]
             permission_index = next(
-                index for index, info in enumerate(rail_infos)
+                index
+                for index, info in enumerate(rail_infos)
                 if info.attr_name == "_permission_rail"
             )
-            rail_infos.insert(permission_index + 1, _RailBuildInfo(
-                "_root_permission_completion_rail", lambda: group["_root_permission_completion_rail"],
-            ))
+            rail_infos.insert(
+                permission_index + 1,
+                _RailBuildInfo(
+                    "_root_permission_completion_rail",
+                    lambda: group["_root_permission_completion_rail"],
+                ),
+            )
 
         if is_eval_mode():
             rail_infos = [
-                info for info in rail_infos
-                if info.attr_name in _EVAL_WORK_RAILS
+                info for info in rail_infos if info.attr_name in _EVAL_WORK_RAILS
             ]
 
         rails = self._instantiate_rails(rail_infos, config_base)
         self._bind_skill_read_roots()
-        self._skill_authorization_rail = self._build_skill_authorization_rail(config_base)
+        self._skill_authorization_rail = self._build_skill_authorization_rail(
+            config_base
+        )
         if self._skill_authorization_rail is not None:
             rails.append(self._skill_authorization_rail)
         if group is not None:
             if group["_stream_event_rail"] is None or group["_permission_rail"] is None:
                 raise RuntimeError("required_agent_rail_missing:smart_permission")
             self._validate_required_agent_rails(
-                rails, queue_rail=group["_root_permission_queue_rail"],
+                rails,
+                queue_rail=group["_root_permission_queue_rail"],
                 completion_rail=group["_root_permission_completion_rail"],
                 root_context_rail=group["_root_context_rail"],
-                stream_event_rail=group["_stream_event_rail"], permission_rail=group["_permission_rail"],
+                stream_event_rail=group["_stream_event_rail"],
+                permission_rail=group["_permission_rail"],
             )
         if getattr(self, "_channel_id", None) == "ag-ui":
             from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
@@ -13916,7 +14900,8 @@ class JiuWenSwarmDeepAdapter:
         return rails
 
     def _permission_interrupt_rail_infos(
-        self, config_base: dict[str, Any],
+        self,
+        config_base: dict[str, Any],
     ) -> list[_RailBuildInfo]:
         """Non-Smart/Code recipe; enterprise cron mounts the same rail as chat."""
         if self._skip_cron_permission_rail(config_base):
@@ -13971,8 +14956,12 @@ class JiuWenSwarmDeepAdapter:
             True if task-loop should be enabled, False otherwise.
         """
         config_base = config_base or get_config()
-        evolution_enabled = not is_eval_mode() and get_skill_evolution_enabled(config_base)
-        ttse_cfg = _merge_ttse_config(config_base if isinstance(config_base, dict) else None)
+        evolution_enabled = not is_eval_mode() and get_skill_evolution_enabled(
+            config_base
+        )
+        ttse_cfg = _merge_ttse_config(
+            config_base if isinstance(config_base, dict) else None
+        )
         ttse_evolution_enabled = (
             not is_eval_mode()
             and get_ttse_enabled({"ttse": ttse_cfg})
@@ -13997,7 +14986,9 @@ class JiuWenSwarmDeepAdapter:
         config_base: dict[str, Any] | None = None,
     ) -> bool:
         """Return whether persistent subagent runtime tools should be enabled."""
-        if getattr(self, "_channel_id", None) == "ag-ui" or not getattr(self, "_subagent_runtime_supported", True):
+        if getattr(self, "_channel_id", None) == "ag-ui" or not getattr(
+            self, "_subagent_runtime_supported", True
+        ):
             return False
         return is_subagent_runtime_enabled(config_base or get_config())
 
@@ -14015,7 +15006,9 @@ class JiuWenSwarmDeepAdapter:
         """与 create_deep_agent() 中 DeepAgentConfig 构造保持一致."""
         resolved_language = self._resolve_runtime_language()
         config_base = config_base or get_config()
-        workspace_obj = self._get_memory_workspace(resolved_language, config=config_base)
+        workspace_obj = self._get_memory_workspace(
+            resolved_language, config=config_base
+        )
         normalized_tool_cards = [
             tool.card if hasattr(tool, "card") else tool for tool in (tool_cards or [])
         ]
@@ -14023,17 +15016,21 @@ class JiuWenSwarmDeepAdapter:
             apply_discovery_metadata(card) for card in normalized_tool_cards
         ]
         eval_mode = is_eval_mode()
-        configured_subagents = [] if eval_mode else self._build_subagents_with_general_purpose(
-            model=model,
-            config=config,
-            config_base=config_base,
-            rails=rails,
-            tools=normalized_tool_cards,
-            workspace=workspace_obj,
-            sys_operation=self._sys_operation,
-            reload=True,
-            allow_general=self._allows_general_purpose(),
-            composed=composed_subagents,
+        configured_subagents = (
+            []
+            if eval_mode
+            else self._build_subagents_with_general_purpose(
+                model=model,
+                config=config,
+                config_base=config_base,
+                rails=rails,
+                tools=normalized_tool_cards,
+                workspace=workspace_obj,
+                sys_operation=self._sys_operation,
+                reload=True,
+                allow_general=self._allows_general_purpose(),
+                composed=composed_subagents,
+            )
         )
         subagent_registration_plan = resolve_subagent_registration_plan(
             configured_subagents,
@@ -14049,13 +15046,18 @@ class JiuWenSwarmDeepAdapter:
             config,
             model_state=context_model_state,
         )
-        if (
-            getattr(self, "_single_use_evaluation", False)
-            and hasattr(context_engine_config, "enable_iteration_checkpoint")
+        if getattr(self, "_single_use_evaluation", False) and hasattr(
+            context_engine_config, "enable_iteration_checkpoint"
         ):
-            context_engine_config = context_engine_config.model_copy(update={"enable_iteration_checkpoint": False})
-        kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(config_base, model)
-        self._kv_cache_affinity_enabled = kv_cache_affinity_config.enable_kv_cache_affinity
+            context_engine_config = context_engine_config.model_copy(
+                update={"enable_iteration_checkpoint": False}
+            )
+        kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(
+            config_base, model
+        )
+        self._kv_cache_affinity_enabled = (
+            kv_cache_affinity_config.enable_kv_cache_affinity
+        )
         subagent_kwargs: dict[str, Any] = {}
         if subagent_registration_plan.mode == "event":
             subagent_kwargs = {
@@ -14065,22 +15067,31 @@ class JiuWenSwarmDeepAdapter:
         previous_config = getattr(getattr(self, "_instance", None), "deep_config", None)
         prompt_language = self._resolve_prompt_language()
         prompt_sections = (
-            build_work_normal_sections(prompt_language, localize_progress=self._is_personal_work_mode())
-            if getattr(previous_config, "system_prompt_sections", None) is not None else None
+            build_work_normal_sections(
+                prompt_language, localize_progress=self._is_personal_work_mode()
+            )
+            if getattr(previous_config, "system_prompt_sections", None) is not None
+            else None
         )
         return DeepAgentConfig(
             model=model,
             **deep_agent_timeout_kwargs(config),
-            moa=self._moa_runtime.config if getattr(self, "_moa_runtime", None) is not None else None,
+            moa=self._moa_runtime.config
+            if getattr(self, "_moa_runtime", None) is not None
+            else None,
             card=agent_card,
             tool_owner_id=self._tool_owner_id(),
-            system_prompt=self._build_identity_prompt() if prompt_sections is None else None,
+            system_prompt=self._build_identity_prompt()
+            if prompt_sections is None
+            else None,
             system_prompt_sections=prompt_sections,
             context_engine_config=context_engine_config,
             kv_cache_affinity_config=kv_cache_affinity_config,
             enable_task_loop=self._resolve_enable_task_loop(config, config_base),
             enable_subagent_runtime=(
-                False if eval_mode else self._resolve_enable_subagent_runtime(config_base)
+                False
+                if eval_mode
+                else self._resolve_enable_subagent_runtime(config_base)
             ),
             max_iterations=parse_optional_int(config.get("max_iterations")),
             subagents=[] if eval_mode else subagent_registration_plan.static_subagents,
@@ -14099,7 +15110,9 @@ class JiuWenSwarmDeepAdapter:
             progressive_tool_enabled=get_progressive_tool_enabled(config_base),
             vision_model_config=self._vision_model_config,
             audio_model_config=self._audio_model_config,
-            enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(config),
+            enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(
+                config
+            ),
             completion_timeout=resolve_task_loop_completion_timeout(config),
             **subagent_kwargs,
         )
@@ -14109,14 +15122,15 @@ class JiuWenSwarmDeepAdapter:
         """Return the on-disk config identity captured with a pending reload."""
         from jiuwenswarm.common.paths import get_config_file
 
-
         try:
             stat_result = get_config_file().stat()
         except OSError:
             return None
         return stat_result.st_mtime_ns, stat_result.st_size
 
-    def _permissions_from_newer_disk(self, config_base: dict[str, Any]) -> dict[str, Any]:
+    def _permissions_from_newer_disk(
+        self, config_base: dict[str, Any]
+    ) -> dict[str, Any]:
         """Keep a just-built session on disk permissions when the snapshot is older.
 
         An existing session still receives the published snapshot. This only
@@ -14125,7 +15139,11 @@ class JiuWenSwarmDeepAdapter:
         """
         pending_stamp = self._pending_session_reload_config_stamp
         current_stamp = self._current_config_file_stamp()
-        if pending_stamp is None or current_stamp is None or pending_stamp >= current_stamp:
+        if (
+            pending_stamp is None
+            or current_stamp is None
+            or pending_stamp >= current_stamp
+        ):
             return self._session_permission_config(config_base)
         live = get_config()
         permissions = live.get("permissions", {}) if isinstance(live, dict) else {}
@@ -14153,18 +15171,24 @@ class JiuWenSwarmDeepAdapter:
         detached_rail: Any | None = None,
     ) -> None:
         """Drop a manual rail from the running instance when permissions turn off."""
-        disabled = self._permissions_explicitly_disabled(config_base) and not permission_rail_required(
+        disabled = self._permissions_explicitly_disabled(
+            config_base
+        ) and not permission_rail_required(
             (config_base or {}).get("permissions"),
         )
         if not (self._skip_cron_permission_rail(config_base) or disabled):
             return
-        if isinstance(config_base, dict) and self._uses_smart_permission_lifecycle(config_base):
+        if isinstance(config_base, dict) and self._uses_smart_permission_lifecycle(
+            config_base
+        ):
             return
         rail = self._permission_rail if detached_rail is None else detached_rail
         if detached_rail is None:
             self._permission_rail = None
         instance = getattr(self, "_instance", None)
-        unregister = getattr(instance, "unregister_rail", None) if instance is not None else None
+        unregister = (
+            getattr(instance, "unregister_rail", None) if instance is not None else None
+        )
         if rail is None or not callable(unregister):
             return
         try:
@@ -14191,20 +15215,33 @@ class JiuWenSwarmDeepAdapter:
         permission_config = config_base.get("permissions", {}) if config_base else {}
         if not isinstance(permission_config, dict):
             permission_config = {}
-        session_id = str(getattr(self, "_parent_session_id", None) or "").strip() or None
+        session_id = (
+            str(getattr(self, "_parent_session_id", None) or "").strip() or None
+        )
         required = permission_rail_required(permission_config)
-        if self._permission_rail is not None and not required and self._permissions_explicitly_disabled(config_base):
+        if (
+            self._permission_rail is not None
+            and not required
+            and self._permissions_explicitly_disabled(config_base)
+        ):
             self._permission_rail = None
             logger.info(
                 "[JiuWenSwarmDeepAdapter] _permission_rail removed because permissions are disabled"
             )
             return
         if self._permission_rail is not None:
-            replacer = getattr(self._permission_rail, "replace_installed_global_permissions", None)
-            previous_global = replacer(copy.deepcopy(permission_config)) if callable(replacer) else None
+            replacer = getattr(
+                self._permission_rail, "replace_installed_global_permissions", None
+            )
+            previous_global = (
+                replacer(copy.deepcopy(permission_config))
+                if callable(replacer)
+                else None
+            )
             from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import (
                 AutoPermissionInterruptRail,
             )
+
             try:
                 from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
                     compose_host_effective_permissions,
@@ -14213,22 +15250,27 @@ class JiuWenSwarmDeepAdapter:
                     permission_storage_lock,
                     read_permission_layers_locked,
                 )
+
                 with permission_storage_lock(session_id):
                     _, user, session = read_permission_layers_locked(
-                        session_id, global_permissions=permission_config,
+                        session_id,
+                        global_permissions=permission_config,
                     )
                     effective = compose_host_effective_permissions(
                         global_permissions=permission_config,
                         user_permissions=user,
                         session_permissions=session,
                         session_id=session_id,
-                        auto_mode=isinstance(self._permission_rail, AutoPermissionInterruptRail),
+                        auto_mode=isinstance(
+                            self._permission_rail, AutoPermissionInterruptRail
+                        ),
                     )
                 # 发布口收敛（P3-6 / 硬约束 7）：热更新统一走 update_permission_config，
                 # 落到 rail.update_config → manager.update_config(cfg, key)。
                 from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
                     update_permission_config,
                 )
+
                 update_permission_config(self._permission_rail, effective)
             except BaseException:
                 if callable(replacer):
@@ -14249,18 +15291,23 @@ class JiuWenSwarmDeepAdapter:
             )
             if self._permission_rail is not None:
                 self._bind_skill_read_roots()
-                logger.info("[JiuWenSwarmDeepAdapter] _permission_rail newly created on hot-reload")
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] _permission_rail newly created on hot-reload"
+                )
 
     def _uses_smart_permission_lifecycle(self, config_base: dict[str, Any]) -> bool:
         return self._auto_permission_capability_enabled() and (
             self._enable_auto_permission
             or self._auto_permission_enabled_for_config(
-                config_base.get("permissions"), composition_scope="single_agent",
+                config_base.get("permissions"),
+                composition_scope="single_agent",
             )
         )
 
     def _coordinates_smart_permission_lifecycle(
-        self, config_base: dict[str, Any], target_sid: str | None = None,
+        self,
+        config_base: dict[str, Any],
+        target_sid: str | None = None,
     ) -> bool:
         """A router publishes D for children without acquiring their capability."""
         if is_eval_mode() or self._is_session_scoped_adapter:
@@ -14277,39 +15324,57 @@ class JiuWenSwarmDeepAdapter:
         )
 
     def has_smart_permission_lifecycle(self, config: dict[str, Any]) -> bool:
-        return self._uses_smart_permission_lifecycle(config) or self._coordinates_smart_permission_lifecycle(config)
+        return self._uses_smart_permission_lifecycle(
+            config
+        ) or self._coordinates_smart_permission_lifecycle(config)
 
-    def _is_permission_only_reload(self, config: dict[str, Any], env: dict[str, Any] | None) -> bool:
+    def _is_permission_only_reload(
+        self, config: dict[str, Any], env: dict[str, Any] | None
+    ) -> bool:
         return not env and (
             {k: v for k, v in config.items() if k != "permissions"}
             == {k: v for k, v in self._config_base_cache.items() if k != "permissions"}
         )
 
-    async def notify_permissions_changed(self, config: dict[str, Any], *, include_legacy: bool) -> None:
+    async def notify_permissions_changed(
+        self, config: dict[str, Any], *, include_legacy: bool
+    ) -> None:
         config = self._session_permission_config(config)
         if include_legacy:
             if self._is_session_scoped_adapter:
                 await self.reload_agent_config(config, {})
             else:
-                await self._reload_agent_config(config, {}, permission_notification=True)
+                await self._reload_agent_config(
+                    config, {}, permission_notification=True
+                )
         else:
             # Admission captures the three layers; grants do not change the
             # global child dirty version or the installed SDK graph.
             self._config_base_cache = {
-                **self._config_base_cache, "permissions": copy.deepcopy(config.get("permissions", {})),
+                **self._config_base_cache,
+                "permissions": copy.deepcopy(config.get("permissions", {})),
             }
 
     def _build_session_permission_group(
-        self, config: dict[str, Any], *, smart: bool,
-        installed_permissions: dict[str, Any] | None, model_name: str, workspace_root: Any,
+        self,
+        config: dict[str, Any],
+        *,
+        smart: bool,
+        installed_permissions: dict[str, Any] | None,
+        model_name: str,
+        workspace_root: Any,
         prepare_only: bool = False,
     ) -> PermissionRailGroup:
         artifact_paths = getattr(self, "_session_artifact_paths", None)
         group = build_permission_group(
-            config, permission_builder=build_permission_rail,
+            config,
+            permission_builder=build_permission_rail,
             permission_inputs={
-                "llm": self._model, "model_name": model_name, "session_id": self._parent_session_id,
-                "enable_auto_permission": smart, "installed_permissions": installed_permissions,
+                "llm": self._model,
+                "model_name": model_name,
+                "session_id": self._parent_session_id,
+                "enable_auto_permission": smart,
+                "installed_permissions": installed_permissions,
                 "workspace_root": workspace_root,
                 "platform_trusted_root": self._platform_trusted_root if smart else None,
                 "sys_operation": self._sys_operation,
@@ -14320,30 +15385,42 @@ class JiuWenSwarmDeepAdapter:
                 "unattended_clouddoc": self._clouddoc.turn_snapshot,
             },
             trusted_search_urls=self._trusted_search_urls if smart else None,
-            queue=self._root_permission_queue, answer_claimed=self._permission_dispatch.close_claimed,
-            sandboxed=getattr(self._sys_operation_card, "mode", None) == OperationMode.SANDBOX,
+            queue=self._root_permission_queue,
+            answer_claimed=self._permission_dispatch.close_claimed,
+            sandboxed=getattr(self._sys_operation_card, "mode", None)
+            == OperationMode.SANDBOX,
             language=self._resolve_user_facing_runtime_language(),
         )
         if group.stream_event_rail is not None:
             group.stream_event_rail.project_interruption_snapshots = True
         if not prepare_only:
-            self._configure_session_artifact_paths(config, smart=smart, workspace_root=workspace_root)
+            self._configure_session_artifact_paths(
+                config, smart=smart, workspace_root=workspace_root
+            )
         return group
 
     def _configure_session_artifact_paths(
-        self, config: dict[str, Any], *, smart: bool, workspace_root: Any,
+        self,
+        config: dict[str, Any],
+        *,
+        smart: bool,
+        workspace_root: Any,
     ) -> None:
         """Publish evidence boundaries for the permission group being installed."""
         artifact_paths = getattr(self, "_session_artifact_paths", None)
         if artifact_paths is not None:
             if smart:
                 permissions = config.get("permissions")
-                raw_auto = permissions.get("auto") if isinstance(permissions, dict) else None
+                raw_auto = (
+                    permissions.get("auto") if isinstance(permissions, dict) else None
+                )
                 auto_options = normalize_auto_permission_options(raw_auto)
                 artifact_paths.configure(
                     workspace_root,
                     host_visible=self._artifact_workspace_host_visible(workspace_root),
-                    protected_paths=auto_options.get("bounded_write_excluded_paths", ()),
+                    protected_paths=auto_options.get(
+                        "bounded_write_excluded_paths", ()
+                    ),
                 )
             else:
                 artifact_paths.configure(None, host_visible=False)
@@ -14351,7 +15428,9 @@ class JiuWenSwarmDeepAdapter:
     def _artifact_workspace_host_visible(self, workspace_root: Any) -> bool:
         card = getattr(self, "_sys_operation_card", None)
         return artifact_workspace_host_visible(
-            getattr(card, "mode", None), getattr(card, "gateway_config", None), workspace_root,
+            getattr(card, "mode", None),
+            getattr(card, "gateway_config", None),
+            workspace_root,
         )
 
     def _permission_group_bindings(self, group: PermissionRailGroup) -> dict[str, Any]:
@@ -14370,8 +15449,10 @@ class JiuWenSwarmDeepAdapter:
 
         if getattr(self, "_channel_id", None) != "web" or is_enterprise():
             return False
-        return (self._auto_permission_capability_enabled()
-                and getattr(self, "_external_harness_binding", None) is None)
+        return (
+            self._auto_permission_capability_enabled()
+            and getattr(self, "_external_harness_binding", None) is None
+        )
 
     def _session_permission_selection(self) -> dict[str, Any] | None:
         if not self._allows_session_permission_selection():
@@ -14381,7 +15462,11 @@ class JiuWenSwarmDeepAdapter:
         metadata = raw_metadata(self._parent_session_id)
         from jiuwenswarm.common.permission_mode import read_permission_selection
 
-        return read_permission_selection(metadata) if metadata.get("channel_id") == "web" else None
+        return (
+            read_permission_selection(metadata)
+            if metadata.get("channel_id") == "web"
+            else None
+        )
 
     def _session_permission_config(self, config: dict[str, Any]) -> dict[str, Any]:
         selection = self._session_permission_selection()
@@ -14389,11 +15474,14 @@ class JiuWenSwarmDeepAdapter:
             return config
         return {
             **config,
-            "permissions": project_permission_profile(config.get("permissions", {}), selection["profile"]),
+            "permissions": project_permission_profile(
+                config.get("permissions", {}), selection["profile"]
+            ),
         }
 
     def _capture_permission_version(
-        self, profile: str | None = None,
+        self,
+        profile: str | None = None,
     ) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """Capture graph authority; User/Session overlays refresh per tool call."""
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
@@ -14411,22 +15499,29 @@ class JiuWenSwarmDeepAdapter:
         global_layer = project_permission_profile(global_layer, profile)
         layers = [resolve_env_vars(layer) for layer in (global_layer, user, session)]
         effective = compose_host_effective_permissions(
-            global_permissions=layers[0], user_permissions=layers[1],
-            session_permissions=layers[2], session_id=sid,
+            global_permissions=layers[0],
+            user_permissions=layers[1],
+            session_permissions=layers[2],
+            session_id=sid,
             auto_mode=is_auto_permission_enabled(layers[0]),
         )
-        epoch = self._stable_reload_fingerprint({
-            "session_id": sid,
-            "workspace": str(
-                self._require_permission_workspace_binding().runtime_workspace_root
-                if is_auto_permission_enabled(layers[0]) and self._auto_permission_capability_enabled()
-                else self._permission_workspace_root
-            ),
-            "global": layers[0],
-        })
+        epoch = self._stable_reload_fingerprint(
+            {
+                "session_id": sid,
+                "workspace": str(
+                    self._require_permission_workspace_binding().runtime_workspace_root
+                    if is_auto_permission_enabled(layers[0])
+                    and self._auto_permission_capability_enabled()
+                    else self._permission_workspace_root
+                ),
+                "global": layers[0],
+            }
+        )
         return epoch, layers[0], effective
 
-    def _permission_work_pending(self, session_id: str, *, include_core_interrupt: bool = True) -> bool:
+    def _permission_work_pending(
+        self, session_id: str, *, include_core_interrupt: bool = True
+    ) -> bool:
         """Keep callbacks, interrupted turns and background children on E."""
         if self._has_live_root_permission_owner(session_id):
             return True
@@ -14469,7 +15564,10 @@ class JiuWenSwarmDeepAdapter:
                 await instance.stop()
             except BaseException as exc:
                 failures.append(exc)
-            rails = [*instance.configured_rails(), *self._permission_state.permission_cleanup_candidates]
+            rails = [
+                *instance.configured_rails(),
+                *self._permission_state.permission_cleanup_candidates,
+            ]
             seen: set[int] = set()
             for rail in rails:
                 if id(rail) in seen:
@@ -14509,10 +15607,16 @@ class JiuWenSwarmDeepAdapter:
             failures.append(exc)
         self._permission_state.finish_cleanup(complete=not failures)
         if failures:
-            logger.error("[JiuWenSwarmDeepAdapter] isolated permission cleanup incomplete: %s", failures)
+            logger.error(
+                "[JiuWenSwarmDeepAdapter] isolated permission cleanup incomplete: %s",
+                failures,
+            )
 
     async def _replace_permission_group(
-        self, config_base: dict[str, Any], *, snapshot: tuple[str, dict, dict] | None = None,
+        self,
+        config_base: dict[str, Any],
+        *,
+        snapshot: tuple[str, dict, dict] | None = None,
         profile: str | None = None,
     ) -> None:
         """Replace under session admission; callers must have settled old work."""
@@ -14521,29 +15625,46 @@ class JiuWenSwarmDeepAdapter:
             capture_version = partial(capture_version, profile)
         touched = False
         try:
-            if not self._enable_auto_permission and self._uses_smart_permission_lifecycle(config_base):
+            if (
+                not self._enable_auto_permission
+                and self._uses_smart_permission_lifecycle(config_base)
+            ):
                 self._prepare_permission_workspace_binding()
             for _ in range(3):
                 epoch, global_layer, effective = snapshot or capture_version()
                 smart = is_auto_permission_enabled(global_layer)
                 workspace_root = (
                     self._require_permission_workspace_binding().runtime_workspace_root
-                    if smart else self._workspace_dir
+                    if smart
+                    else self._workspace_dir
                 )
                 candidate_config = {**config_base, "permissions": global_layer}
                 expected = self._build_session_permission_group(
-                    candidate_config, smart=smart, installed_permissions=effective if smart else None,
-                    model_name=self._default_model_name, workspace_root=workspace_root,
+                    candidate_config,
+                    smart=smart,
+                    installed_permissions=effective if smart else None,
+                    model_name=self._default_model_name,
+                    workspace_root=workspace_root,
                     prepare_only=True,
                 )
-                if permission_rail_required(global_layer) and expected.permission_rail is None:
+                if (
+                    permission_rail_required(global_layer)
+                    and expected.permission_rail is None
+                ):
                     raise RuntimeError("permission_rail_candidate_unavailable")
-                subagents, gp_snapshot = self._prepare_general_purpose_permission_update(expected, smart=smart)
+                subagents, gp_snapshot = (
+                    self._prepare_general_purpose_permission_update(
+                        expected, smart=smart
+                    )
+                )
                 # No live mutation has occurred if candidate construction raises.
                 old = self._instance.find_rails_by_type(_permission_group_types())
-                self._permission_state.track_cleanup([
-                    *old, *expected.rails(),
-                ])
+                self._permission_state.track_cleanup(
+                    [
+                        *old,
+                        *expected.rails(),
+                    ]
+                )
                 touched = True
                 for rail in old:
                     await self._instance.unregister_rail(rail)
@@ -14551,7 +15672,9 @@ class JiuWenSwarmDeepAdapter:
                     await self._instance.register_rail(rail)
                 await self._instance.ensure_initialized()
                 expected.verify(
-                    self._instance, smart=smart, queue=self._root_permission_queue,
+                    self._instance,
+                    smart=smart,
+                    queue=self._root_permission_queue,
                     sys_operation=self._sys_operation,
                 )
                 latest = capture_version()
@@ -14560,14 +15683,21 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 # Admission remains closed through validation and publication.
                 self._configure_session_artifact_paths(
-                    candidate_config, smart=smart, workspace_root=workspace_root,
+                    candidate_config,
+                    smart=smart,
+                    workspace_root=workspace_root,
                 )
                 for attr, rail in self._permission_group_bindings(expected).items():
                     setattr(self, attr, rail)
                 self._instance.deep_config.subagents = subagents
                 self._general_purpose_rail_snapshot = gp_snapshot
-                self._config_base_cache = {**self._config_base_cache, "permissions": global_layer}
-                self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(candidate_config))
+                self._config_base_cache = {
+                    **self._config_base_cache,
+                    "permissions": global_layer,
+                }
+                self._set_active_evolution_auto_save(
+                    get_evolution_auto_save_enabled(candidate_config)
+                )
                 self._enable_auto_permission = smart
                 if smart:
                     self._permission_workspace_root = workspace_root
@@ -14599,32 +15729,49 @@ class JiuWenSwarmDeepAdapter:
         """Expose only existing session installation and work state to Host controls."""
         if not self._is_session_scoped_adapter:
             adapter = self._get_cached_session_adapter(session_id)
-            return adapter.session_permission_status(session_id) if adapter is not None else None
+            return (
+                adapter.session_permission_status(session_id)
+                if adapter is not None
+                else None
+            )
         state = self._permission_state
         if state.permission_isolated and state.permission_cleanup_complete:
             return None
         if self._instance is None and not state.permission_isolated:
             return None
-        return {"profile": self._installed_permission_profile(),
-                "busy": self._permission_work_pending(session_id),
-                "isolated": state.permission_isolated}
+        return {
+            "profile": self._installed_permission_profile(),
+            "busy": self._permission_work_pending(session_id),
+            "isolated": state.permission_isolated,
+        }
 
     @asynccontextmanager
-    async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):
+    async def _permission_request_admission(
+        self, request: AgentRequest, inputs: dict[str, Any]
+    ):
         """Guard cached child references at the last supported Host execution entry."""
-        if self._evolution_auto_save_deferred and not isinstance(inputs.get("query"), InteractiveInput):
-            self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(self._config_base_cache))
+        if self._evolution_auto_save_deferred and not isinstance(
+            inputs.get("query"), InteractiveInput
+        ):
+            self._set_active_evolution_auto_save(
+                get_evolution_auto_save_enabled(self._config_base_cache)
+            )
         params = request.params if isinstance(request.params, dict) else {}
         if "permission_selection" in params:
             raise ValueError("permission_control_required")
-        if not self._is_session_scoped_adapter or self._external_harness_binding is not None:
+        if (
+            not self._is_session_scoped_adapter
+            or self._external_harness_binding is not None
+        ):
             yield
             return
         if self._permission_state.permission_isolated:
             raise RuntimeError("permission_session_isolated")
-        if (not self._allows_session_permission_selection()
-                and not self._permission_state.permission_update_in_progress
-                and not self._uses_smart_permission_lifecycle(get_config())):
+        if (
+            not self._allows_session_permission_selection()
+            and not self._permission_state.permission_update_in_progress
+            and not self._uses_smart_permission_lifecycle(get_config())
+        ):
             yield
             return
         sid = self._session_adapter_key(self._parent_session_id)
@@ -14646,48 +15793,86 @@ class JiuWenSwarmDeepAdapter:
                     from jiuwenswarm.server.runtime.session.session_metadata import (
                         commit_session_permission_selection,
                     )
+
                     metadata = raw_metadata(sid)
                     if metadata.get("channel_id") == "web":
                         selection = read_permission_selection(metadata)
                         if selection is None:
                             selection = commit_session_permission_selection(
-                                sid, self._installed_permission_profile(), None, metadata,
+                                sid,
+                                self._installed_permission_profile(),
+                                None,
+                                metadata,
                             )
                 profile = selection["profile"] if selection else None
                 config = get_config()
-                scoped_config = {**config, "permissions": project_permission_profile(
-                    config.get("permissions", {}), profile,
-                )}
+                scoped_config = {
+                    **config,
+                    "permissions": project_permission_profile(
+                        config.get("permissions", {}),
+                        profile,
+                    ),
+                }
                 smart_lifecycle = self._uses_smart_permission_lifecycle(scoped_config)
-                reconcile = profile is not None and self._installed_permission_profile() != profile
+                reconcile = (
+                    profile is not None
+                    and self._installed_permission_profile() != profile
+                )
                 if smart_lifecycle:
                     if self._session_adapter_key(request.session_id) != sid:
-                        raise RootPermissionQueueError("auto_permission_session_owner_mismatch")
-                    self._validate_auto_permission_workspace_request(request, activating=True)
+                        raise RootPermissionQueueError(
+                            "auto_permission_session_owner_mismatch"
+                        )
+                    self._validate_auto_permission_workspace_request(
+                        request, activating=True
+                    )
                 if smart_lifecycle and resume and not self._enable_auto_permission:
                     query = inputs["query"]
                     loop_session = getattr(self._instance, "loop_session", None)
-                    if self._deep_agent_loop_session_id() != sid or query.raw_inputs is not None:
-                        raise RootPermissionQueueError("interaction_resume_state_missing")
+                    if (
+                        self._deep_agent_loop_session_id() != sid
+                        or query.raw_inputs is not None
+                    ):
+                        raise RootPermissionQueueError(
+                            "interaction_resume_state_missing"
+                        )
                     validate_manual_resume(loop_session, query)
                 if not resume and (smart_lifecycle or reconcile):
                     if smart_lifecycle and not self._enable_auto_permission:
                         if self._permission_work_pending(sid):
-                            raise RuntimeError("permission_session_busy:retry_after_settlement")
+                            raise RuntimeError(
+                                "permission_session_busy:retry_after_settlement"
+                            )
                         self._prepare_permission_workspace_binding()
-                    snapshot = (self._capture_permission_version(profile) if profile is not None
-                                else self._capture_permission_version())
-                    if reconcile or snapshot[0] != self._permission_state.permission_epoch:
+                    snapshot = (
+                        self._capture_permission_version(profile)
+                        if profile is not None
+                        else self._capture_permission_version()
+                    )
+                    if (
+                        reconcile
+                        or snapshot[0] != self._permission_state.permission_epoch
+                    ):
                         if self._permission_work_pending(sid):
-                            raise RuntimeError("permission_session_busy:retry_after_settlement")
+                            raise RuntimeError(
+                                "permission_session_busy:retry_after_settlement"
+                            )
                         if not self._is_host_permission_update_input(request):
-                            raise RuntimeError("permission_update_requires_external_input")
+                            raise RuntimeError(
+                                "permission_update_requires_external_input"
+                            )
                         with self._permission_state.updating():
-                            await self._replace_permission_group(scoped_config, snapshot=snapshot, profile=profile)
+                            await self._replace_permission_group(
+                                scoped_config, snapshot=snapshot, profile=profile
+                            )
                 self._mark_session_active(sid)
 
         builder = self._permissions_external_input_context_builder
-        if not resume and self._is_host_permission_update_input(request) and builder is not None:
+        if (
+            not resume
+            and self._is_host_permission_update_input(request)
+            and builder is not None
+        ):
             async with builder(admit)():
                 pass
         else:
@@ -14718,13 +15903,17 @@ class JiuWenSwarmDeepAdapter:
                 existing_session_store,
             )
 
-            store = existing_session_store(session_id, sessions_root=getattr(gate, "sessions_root", None))
+            store = existing_session_store(
+                session_id, sessions_root=getattr(gate, "sessions_root", None)
+            )
             if store is not None:
                 store.sync_feature_state(session_id, enabled=False)
             return None
         permission = getattr(self, "_permission_rail", None)
         base = getattr(permission, "base_rail", permission)
-        if base is None or not is_skill_authorization_enabled(base.get_permissions_snapshot()):
+        if base is None or not is_skill_authorization_enabled(
+            base.get_permissions_snapshot()
+        ):
             return None
         from openjiuwen.harness.rails.skills.skill_authorization_rail import (
             build_skill_registry_resolver,
@@ -14749,21 +15938,30 @@ class JiuWenSwarmDeepAdapter:
         )
 
         resolve_skill, resolve_trust = skill_resolvers(
-            registry, lambda: self._skill_manager.list_skill_installations(), get_agent_skills_dir,
+            registry,
+            lambda: self._skill_manager.list_skill_installations(),
+            get_agent_skills_dir,
         )
         rail = SkillAuthorizationRail(
             permission_key=base.permission_key,
             grant_store=store,
             skill_resolver=resolve_skill,
             trust_resolver=resolve_trust,
-            config_provider=lambda: overlay_run_permissions(base.get_permissions_snapshot()),
-            scene_bypass=lambda: getattr(TOOL_PERMISSION_CONTEXT.get(), "scene", None) == "group_digital_avatar",
+            config_provider=lambda: overlay_run_permissions(
+                base.get_permissions_snapshot()
+            ),
+            scene_bypass=lambda: getattr(TOOL_PERMISSION_CONTEXT.get(), "scene", None)
+            == "group_digital_avatar",
         )
-        rail.bind_session(str(getattr(self, "_parent_session_id", "") or ""), get_agent_sessions_dir())
+        rail.bind_session(
+            str(getattr(self, "_parent_session_id", "") or ""), get_agent_sessions_dir()
+        )
 
         def resolve_skill_scope(ctx):
             owner = getattr(self, "_instance", None)
-            if ctx.agent is not owner and ctx.agent is not getattr(owner, "react_agent", None):
+            if ctx.agent is not owner and ctx.agent is not getattr(
+                owner, "react_agent", None
+            ):
                 return None
             return rail.resolve_scope(ctx)
 
@@ -14784,8 +15982,11 @@ class JiuWenSwarmDeepAdapter:
             is_skill_authorization_enabled,
         )
 
-        if (previous is None or not previous.uses_permission_engine(base)
-                or not is_skill_authorization_enabled(config_base.get("permissions", {}))):
+        if (
+            previous is None
+            or not previous.uses_permission_engine(base)
+            or not is_skill_authorization_enabled(config_base.get("permissions", {}))
+        ):
             if previous is not None:
                 await instance.unregister_rail(previous)
             rail = self._build_skill_authorization_rail(config_base)
@@ -14814,7 +16015,8 @@ class JiuWenSwarmDeepAdapter:
         limit = resolve_stale_invoke_limit(config_base)
         if lifecycle is None:
             lifecycle = SkillActiveStateRail(
-                session_id=rail.session_id, sessions_root=rail.sessions_root,
+                session_id=rail.session_id,
+                sessions_root=rail.sessions_root,
                 stale_invoke_limit=limit,
             )
             self._skill_active_state_rail = lifecycle
@@ -14909,7 +16111,8 @@ class JiuWenSwarmDeepAdapter:
                 catalog_attachment=(
                     deprecate_mode(getattr(self, "_session_instance_mode", None) or "")
                     in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN)
-                    and getattr(self, "_session_instance_agent_definition", None) is None
+                    and getattr(self, "_session_instance_agent_definition", None)
+                    is None
                 ),
             )
         else:
@@ -14941,7 +16144,9 @@ class JiuWenSwarmDeepAdapter:
         rails_list = []
         if self._skill_rail is not None:
             rails_list.append(self._skill_rail)
-        self._skill_authorization_rail = self._build_skill_authorization_rail(config_base)
+        self._skill_authorization_rail = self._build_skill_authorization_rail(
+            config_base
+        )
         if self._skill_authorization_rail is not None:
             rails_list.append(self._skill_authorization_rail)
         if self._context_assemble_rail is not None:
@@ -14956,7 +16161,10 @@ class JiuWenSwarmDeepAdapter:
             rails_list.append(self._memory_forbidden_rail)
         if self._clouddoc_file_guard_rail is not None:
             rails_list.append(self._clouddoc_file_guard_rail)
-        if not self._permission_state.permission_update_in_progress and self._permission_rail is not None:
+        if (
+            not self._permission_state.permission_update_in_progress
+            and self._permission_rail is not None
+        ):
             self._bind_skill_read_roots()
             rails_list.append(self._permission_rail)
         if self._heartbeat_rail is not None:
@@ -15005,7 +16213,10 @@ class JiuWenSwarmDeepAdapter:
             # The root is a router; the DeepAgent is created on first stream
             # in a session child. Apply there after selection, before model I/O.
             from jiuwenswarm.runtime.run_context import RunContext
-            self._process_cli_run_options = RunContext(max_turns=max_turns, host_tools=host_tools)
+
+            self._process_cli_run_options = RunContext(
+                max_turns=max_turns, host_tools=host_tools
+            )
             return
         if self._instance is None:
             raise ValueError("process CLI session Agent is not ready")
@@ -15022,7 +16233,9 @@ class JiuWenSwarmDeepAdapter:
             # report the limit. The rail prevents that iteration's model call.
             config.max_iterations = iteration_limit + 1
             react.configure(config)
-            await self._instance.register_rail(ProcessCliIterationLimitRail(iteration_limit))
+            await self._instance.register_rail(
+                ProcessCliIterationLimitRail(iteration_limit)
+            )
         manager = self._instance.ability_manager
         existing_names = {card.name for card in manager.list()}
         for tool in host_tools:
@@ -15076,8 +16289,11 @@ class JiuWenSwarmDeepAdapter:
                 tool.card.name,
             )
         register_tool(tool, owner_id)
-        if (self._instance is None and not tool.card.stateless
-                and self._uses_smart_permission_lifecycle(self._config_base_cache or {})):
+        if (
+            self._instance is None
+            and not tool.card.stateless
+            and self._uses_smart_permission_lifecycle(self._config_base_cache or {})
+        ):
             # Keep the existing card list usable by owner teardown even when
             # discovery raises before returning its completed list.
             if self._tool_cards is None:
@@ -15157,7 +16373,9 @@ class JiuWenSwarmDeepAdapter:
     async def _create_sys_operation_locked(self) -> SysOperation | None:
         return await _run_history_io_with_result(
             self._create_sys_operation,
-            on_result=lambda sys_operation: setattr(self, "_sys_operation", sys_operation),
+            on_result=lambda sys_operation: setattr(
+                self, "_sys_operation", sys_operation
+            ),
         )
 
     async def _prepare_eval_tools_and_operation(self) -> SysOperation | None:
@@ -15218,7 +16436,9 @@ class JiuWenSwarmDeepAdapter:
         multimodal_tools = self._register_multimodal_tools(agent_id)
         self._set_multimodal_runtime_state(multimodal_tools)
         tool_cards.extend(tool.card for tool in multimodal_tools)
-        if self._instance is None and self._uses_smart_permission_lifecycle(self._config_base_cache or {}):
+        if self._instance is None and self._uses_smart_permission_lifecycle(
+            self._config_base_cache or {}
+        ):
             for tool in multimodal_tools:
                 self._append_tool_card(tool.card)
 
@@ -15227,7 +16447,9 @@ class JiuWenSwarmDeepAdapter:
         if config_base is None:
             config_base = get_config()
         xiaoyi_phone_tools_enabled = (
-            config_base.get("channels", {}).get("xiaoyi", {}).get("phone_tools_enabled", False)
+            config_base.get("channels", {})
+            .get("xiaoyi", {})
+            .get("phone_tools_enabled", False)
         )
         if xiaoyi_phone_tools_enabled and not self._xiaoyi_phone_tools_registered:
             try:
@@ -15241,11 +16463,13 @@ class JiuWenSwarmDeepAdapter:
                     tool_cards.append(xt.card)
                 self._xiaoyi_phone_tools_registered = True
                 logger.debug(
-                    "[JiuWenSwarmDeepAdapter] %d xiaoyi phone tools registered", len(_xiaoyi_tools)
+                    "[JiuWenSwarmDeepAdapter] %d xiaoyi phone tools registered",
+                    len(_xiaoyi_tools),
                 )
             except Exception as exc:
                 logger.warning(
-                    "[JiuWenSwarmDeepAdapter] xiaoyi phone tools registration failed: %s", exc
+                    "[JiuWenSwarmDeepAdapter] xiaoyi phone tools registration failed: %s",
+                    exc,
                 )
 
         try:
@@ -15260,11 +16484,11 @@ class JiuWenSwarmDeepAdapter:
                 skill_tool_names,
             )
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] skill tools registration failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] skill tools registration failed: %s", exc
+            )
 
-        if self._skill_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
-        ):
+        if self._skill_retrieval_tools_enabled_for_runtime(self._config_base_cache):
             try:
                 self._skill_retrieval_tools = self._create_skill_retrieval_tools()
                 skill_retrieval_tool_names: list[str] = []
@@ -15275,7 +16499,9 @@ class JiuWenSwarmDeepAdapter:
                     self._register_agent_owned_tool(tool, self._tool_owner_id())
                     tool_cards.append(tool.card)
                     skill_retrieval_tool_names.append(tool.card.name)
-                self._skill_retrieval_tools_registered = bool(self._skill_retrieval_tools)
+                self._skill_retrieval_tools_registered = bool(
+                    self._skill_retrieval_tools
+                )
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit registered: tools=%s",
                     skill_retrieval_tool_names,
@@ -15283,11 +16509,16 @@ class JiuWenSwarmDeepAdapter:
             except Exception as exc:
                 self._skill_retrieval_tools = []
                 self._skill_retrieval_tools_registered = False
-                logger.warning("[JiuWenSwarmDeepAdapter] skill retrieval tools registration failed: %s", exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] skill retrieval tools registration failed: %s",
+                    exc,
+                )
         else:
             self._skill_retrieval_tools = []
             self._skill_retrieval_tools_registered = False
-            logger.debug("[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit skipped: disabled")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit skipped: disabled"
+            )
 
         try:
             symphony_toolkit = SymphonyToolkit()
@@ -15319,7 +16550,9 @@ class JiuWenSwarmDeepAdapter:
                 tool_cards.append(acp_chat.card)
                 logger.debug("[JiuWenSwarmDeepAdapter] acp_chat tool registered")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] acp_chat registration failed: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] acp_chat registration failed: %s", exc
+            )
 
         # 动态加载环境变量配置的非侵入式工具扩展（AGENT_EXTRA_TOOLS，仅企业版）
         self._append_extra_tool_cards(tool_cards)
@@ -15327,9 +16560,7 @@ class JiuWenSwarmDeepAdapter:
         # tool_search: progressive disclosure of explicitly-deferred tools.
         # Registered last so the session-frozen deferred snapshot covers every
         # card assembled above.
-        if self._tool_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
-        ):
+        if self._tool_retrieval_tools_enabled_for_runtime(self._config_base_cache):
             try:
                 self._tool_retrieval_tools = self._create_tool_retrieval_tools(
                     tool_cards
@@ -15342,9 +16573,7 @@ class JiuWenSwarmDeepAdapter:
                     self._register_agent_owned_tool(tool, self._tool_owner_id())
                     tool_cards.append(tool.card)
                     tool_retrieval_tool_names.append(tool.card.name)
-                self._tool_retrieval_tools_registered = bool(
-                    self._tool_retrieval_tools
-                )
+                self._tool_retrieval_tools_registered = bool(self._tool_retrieval_tools)
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] ToolRetrievalToolkit registered: tools=%s",
                     tool_retrieval_tool_names,
@@ -15359,7 +16588,9 @@ class JiuWenSwarmDeepAdapter:
         else:
             self._tool_retrieval_tools = []
             self._tool_retrieval_tools_registered = False
-            logger.debug("[JiuWenSwarmDeepAdapter] ToolRetrievalToolkit skipped: disabled")
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] ToolRetrievalToolkit skipped: disabled"
+            )
 
         return tool_cards
 
@@ -15370,7 +16601,10 @@ class JiuWenSwarmDeepAdapter:
         cards = []
         for tool in _WORK_SHARED_TOOLS:
             card = tool.card
-            if not getattr(card, "stateless", False) or manager.get_tool(card.id) is not tool:
+            if (
+                not getattr(card, "stateless", False)
+                or manager.get_tool(card.id) is not tool
+            ):
                 return None
             cards.append(card)
         return cards
@@ -15492,15 +16726,23 @@ class JiuWenSwarmDeepAdapter:
         """Only an actual multi-model session needs request-bound plan preparation."""
         from jiuwenswarm.common.model_catalog import ModelCatalog
         from jiuwenswarm.common.model_errors import ModelSelectionError
-        from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+        from jiuwenswarm.server.runtime.model_routing_registry import (
+            ModelSelectionResolver,
+        )
         from jiuwenswarm.server.runtime.moa_runtime import read_session_model_selection
-        from jiuwenswarm.server.runtime.model_group_failover import resolve_model_group_mode
-        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+        from jiuwenswarm.server.runtime.model_group_failover import (
+            resolve_model_group_mode,
+        )
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+        )
 
         sid = request.session_id or "default"
         params = request.params if isinstance(request.params, dict) else {}
         mode = self._session_instance_mode
-        if is_team_mode(mode) or self._is_cron_execution_session(sid, has_persisted_id=False):
+        if is_team_mode(mode) or self._is_cron_execution_session(
+            sid, has_persisted_id=False
+        ):
             return False
         existing = self._get_cached_session_adapter(sid)
         if existing is not None:
@@ -15519,11 +16761,17 @@ class JiuWenSwarmDeepAdapter:
             selection = read_session_model_selection(explicit, model_name, None)
             if not restoring and (selection is None or selection.type != "model_group"):
                 return False
-            metadata = await run_history_io(get_session_metadata, sid, cache_bust=True, enable_writeback=False)
-            if self._is_cron_execution_session(sid, has_persisted_id=bool(metadata.get("cron_id"))):
+            metadata = await run_history_io(
+                get_session_metadata, sid, cache_bust=True, enable_writeback=False
+            )
+            if self._is_cron_execution_session(
+                sid, has_persisted_id=bool(metadata.get("cron_id"))
+            ):
                 return False
             if restoring:
-                selection = read_session_model_selection(None, None, metadata.get("model_selection"))
+                selection = read_session_model_selection(
+                    None, None, metadata.get("model_selection")
+                )
             if selection is None:
                 return False
             config = await run_history_io(get_config)
@@ -15533,21 +16781,35 @@ class JiuWenSwarmDeepAdapter:
             explicit_intent = params.get("moa_model_enabled")
             stored_intent = metadata.get("moa_model_enabled")
             intent = (
-                explicit_intent if isinstance(explicit_intent, bool)
-                else stored_intent if isinstance(stored_intent, bool) else None
+                explicit_intent
+                if isinstance(explicit_intent, bool)
+                else stored_intent
+                if isinstance(stored_intent, bool)
+                else None
             )
-            if resolve_model_group_mode(
-                config, selection, mode=mode, moa_model_enabled=intent,
-            ) != "moa":
+            if (
+                resolve_model_group_mode(
+                    config,
+                    selection,
+                    mode=mode,
+                    moa_model_enabled=intent,
+                )
+                != "moa"
+            ):
                 return False
             group = catalog.get_group(selection.id)
         except (ModelSelectionError, OSError, ValidationError, ValueError):
             # Keep invalid selections or unavailable metadata on the ordinary admission path.
             return False
-        return group.get("enabled", True) and sum(
-            route.get("enabled") is not False
-            for route in (group.get("routes") or ()) if isinstance(route, dict)
-        ) > 1
+        return (
+            group.get("enabled", True)
+            and sum(
+                route.get("enabled") is not False
+                for route in (group.get("routes") or ())
+                if isinstance(route, dict)
+            )
+            > 1
+        )
 
     async def prepare_live_session_instance(
         self,
@@ -15623,12 +16885,17 @@ class JiuWenSwarmDeepAdapter:
             return self._instance
 
     async def create_instance(
-        self, config: dict[str, Any] | None = None, *, mode: str = "agent", sub_mode: str | None = None,
+        self,
+        config: dict[str, Any] | None = None,
+        *,
+        mode: str = "agent",
+        sub_mode: str | None = None,
         agent_definition: dict[str, Any] | None = None,
     ) -> None:
         try:
-            await self._create_instance(config, mode=mode, sub_mode=sub_mode,
-                                        agent_definition=agent_definition)
+            await self._create_instance(
+                config, mode=mode, sub_mode=sub_mode, agent_definition=agent_definition
+            )
         except BaseException:
             await self.close_moa_runtime(suppress_errors=True)
             if self._uses_smart_permission_lifecycle(self._config_base_cache or {}):
@@ -15637,7 +16904,11 @@ class JiuWenSwarmDeepAdapter:
 
     @async_stage("agent_construction")
     async def _create_instance(
-        self, config: dict[str, Any] | None = None, *, mode: str = "agent", sub_mode: str | None = None,
+        self,
+        config: dict[str, Any] | None = None,
+        *,
+        mode: str = "agent",
+        sub_mode: str | None = None,
         agent_definition: dict[str, Any] | None = None,
     ) -> None:
         """初始化 DeepAgent 实例.
@@ -15650,7 +16921,9 @@ class JiuWenSwarmDeepAdapter:
             mode: 实例化模式，默认 "agent"，使用 create_deep_agent。
             sub_mode: 子模式
         """
-        self._session_instance_config = dict(config or {}) if isinstance(config, dict) else None
+        self._session_instance_config = (
+            dict(config or {}) if isinstance(config, dict) else None
+        )
         self._session_instance_mode = mode
         self._session_instance_sub_mode = sub_mode
         self._enterprise_session_models_applied = False
@@ -15663,8 +16936,7 @@ class JiuWenSwarmDeepAdapter:
         # the web channel loads nothing on init (session-level via chat.send's
         # ``mcp`` field). Session children inherit this from the root.
         self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
-            or ""
+            (config or {}).get("channel_id") if isinstance(config, dict) else "" or ""
         ).strip() or getattr(self, "_channel_id", "")
         self._is_cron_execution = resolve_cron_execution_flag(
             channel_id=self._channel_id,
@@ -15689,11 +16961,16 @@ class JiuWenSwarmDeepAdapter:
             self._dreaming_mode = "code"
         else:
             self._dreaming_mode = "agent"
-        self._instance_overrides = dict(config or {}) if isinstance(config, dict) else {}
-        if "moa_enabled" in self._instance_overrides and not isinstance(self._instance_overrides["moa_enabled"], bool):
+        self._instance_overrides = (
+            dict(config or {}) if isinstance(config, dict) else {}
+        )
+        if "moa_enabled" in self._instance_overrides and not isinstance(
+            self._instance_overrides["moa_enabled"], bool
+        ):
             raise ValueError("moa_enabled must be a boolean")
         if "moa_model_enabled" in self._instance_overrides and not isinstance(
-            self._instance_overrides["moa_model_enabled"], bool,
+            self._instance_overrides["moa_model_enabled"],
+            bool,
         ):
             raise ValueError("moa_model_enabled must be a boolean")
         eval_mode = is_eval_mode()
@@ -15717,7 +16994,8 @@ class JiuWenSwarmDeepAdapter:
         if self._instance_overrides.get("run_permissions_enabled"):
             config_base = copy.deepcopy(config_base)
             config_base["permissions"] = {
-                **(config_base.get("permissions") or {}), "enabled": True,
+                **(config_base.get("permissions") or {}),
+                "enabled": True,
             }
         self._config_base_cache = config_base.copy()
         from jiuwenswarm.runtime.agent_kernel import agent_recipe
@@ -15725,19 +17003,32 @@ class JiuWenSwarmDeepAdapter:
 
         prompt_language = self._resolve_prompt_language()
         self._agent_kernel = agent_recipe(
-            KernelIdentity.for_agent(project_dir=str(getattr(self, "_project_dir", "") or ""),
-                work_mode=mode, definition=agent_definition, capabilities=self._instance_overrides,
-                configuration=config_base),
-            definition=agent_definition, language=prompt_language,
+            KernelIdentity.for_agent(
+                project_dir=str(getattr(self, "_project_dir", "") or ""),
+                work_mode=mode,
+                definition=agent_definition,
+                capabilities=self._instance_overrides,
+                configuration=config_base,
+            ),
+            definition=agent_definition,
+            language=prompt_language,
             rail_config=config_base.get("react", {}),
             prompt_factory=lambda language: build_agent_identity_prompt(
-                language=language, localize_progress=self._is_personal_work_mode()))
-        self._session_instance_agent_definition = self._agent_kernel.definition_snapshot()
+                language=language, localize_progress=self._is_personal_work_mode()
+            ),
+        )
+        self._session_instance_agent_definition = (
+            self._agent_kernel.definition_snapshot()
+        )
         if not eval_mode:
             self._freeze_skill_retrieval_session_enabled(config_base)
             self._refresh_multimodal_configs(config_base)
         recipe_config = self._agent_kernel.rail_configuration()
-        config = recipe_config if recipe_config is not None else config_base.get("react", {}).copy()
+        config = (
+            recipe_config
+            if recipe_config is not None
+            else config_base.get("react", {}).copy()
+        )
         self._config_cache = config.copy()
         self._agent_name = self._instance_overrides.get(
             "agent_name", config.get("agent_name", "main_agent")
@@ -15747,7 +17038,9 @@ class JiuWenSwarmDeepAdapter:
         self._project_dir = self._instance_overrides.get(
             "project_dir", config.get("project_dir")
         )
-        self._workspace_dir = config.get("workspace_dir", str(get_agent_workspace_dir()))
+        self._workspace_dir = config.get(
+            "workspace_dir", str(get_agent_workspace_dir())
+        )
         if not eval_mode:
             await self._sync_enterprise_skill_prebuilt()
         if self._uses_smart_permission_lifecycle(config_base):
@@ -15755,7 +17048,9 @@ class JiuWenSwarmDeepAdapter:
         self._permission_workspace_root = self._resolve_permission_workspace_root()
         from jiuwenswarm.runtime.kernel import canonical_path
 
-        self._platform_trusted_root = Path(await asyncio.to_thread(canonical_path, get_agent_workspace_dir()))
+        self._platform_trusted_root = Path(
+            await asyncio.to_thread(canonical_path, get_agent_workspace_dir())
+        )
         if self._skip_own_instance_build():
             if _deprecated_mode in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN):
                 for language in ("en", "cn"):
@@ -15790,9 +17085,11 @@ class JiuWenSwarmDeepAdapter:
             await self._try_init_a2x_client(config_base)
         agent_card = (
             AgentCard(
-                name=self._agent_name, id=_AGENT_CARD_ID,
+                name=self._agent_name,
+                id=_AGENT_CARD_ID,
                 description=agent_definition.get("description") or "",
-            ) if agent_definition is not None
+            )
+            if agent_definition is not None
             else AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
         )
 
@@ -15812,17 +17109,29 @@ class JiuWenSwarmDeepAdapter:
 
         sys_operation = await self._create_sys_operation_off_loop()
         if sys_operation is None:
-            raise RuntimeError("sys_operation is not available, maybe task is not running")
+            raise RuntimeError(
+                "sys_operation is not available, maybe task is not running"
+            )
         self._sys_operation = sys_operation
 
         resolved_language = self._resolve_runtime_language()
-        workspace_obj = self._get_memory_workspace(resolved_language, config=config_base)
-        is_work_normal = composition_scope == "single_agent" and deprecate_mode(mode) == NEW_AGENT_WORK_NORMAL
+        workspace_obj = self._get_memory_workspace(
+            resolved_language, config=config_base
+        )
+        is_work_normal = (
+            composition_scope == "single_agent"
+            and deprecate_mode(mode) == NEW_AGENT_WORK_NORMAL
+        )
         prompt_sections = None
         system_prompt = None
-        if is_work_normal and agent_definition is None and self._client_app_package(self._parent_session_id) is None:
+        if (
+            is_work_normal
+            and agent_definition is None
+            and self._client_app_package(self._parent_session_id) is None
+        ):
             prompt_sections = build_work_normal_sections(
-                prompt_language, localize_progress=self._is_personal_work_mode(),
+                prompt_language,
+                localize_progress=self._is_personal_work_mode(),
             )
         else:
             system_prompt = self._agent_kernel.identity_prompt
@@ -15837,29 +17146,35 @@ class JiuWenSwarmDeepAdapter:
                     system_prompt, agent_definition.get("tools", "*")
                 )
 
-        common_kwargs = dict(
-            model=model,
-            card=agent_card,
-            tool_owner_id=self._tool_owner_id(),
-            system_prompt=system_prompt,
-            system_prompt_sections=prompt_sections,
-            tools=tool_cards if tool_cards else [],
-            skills=list(agent_definition.get("skills") or ()) if agent_definition and not eval_mode else None,
+        common_kwargs = {
+            "model": model,
+            "card": agent_card,
+            "tool_owner_id": self._tool_owner_id(),
+            "system_prompt": system_prompt,
+            "system_prompt_sections": prompt_sections,
+            "tools": tool_cards if tool_cards else [],
+            "skills": list(agent_definition.get("skills") or ())
+            if agent_definition and not eval_mode
+            else None,
             # Enables AbilityManager deferred-tool assignment (whitelist-based).
             # The bundled ProgressiveToolRail this also mounts is replaced in
             # create_instance with our ToolRetrievalPromptRail.
-            progressive_tool_enabled=get_progressive_tool_enabled(config_base),
-            enable_task_loop=self._resolve_enable_task_loop(config, config_base),
-            enable_subagent_runtime=not eval_mode and self._resolve_enable_subagent_runtime(config_base),
-            add_general_purpose_agent=False,
-            max_iterations=(agent_definition.get("max_iterations") if agent_definition
-                            and agent_definition.get("max_iterations") is not None
-                            else parse_optional_int(config.get("max_iterations"))),
-            workspace=workspace_obj,
-            sys_operation=sys_operation,
-            language=resolved_language,
-            auto_create_workspace=False,
-        )
+            "progressive_tool_enabled": get_progressive_tool_enabled(config_base),
+            "enable_task_loop": self._resolve_enable_task_loop(config, config_base),
+            "enable_subagent_runtime": not eval_mode
+            and self._resolve_enable_subagent_runtime(config_base),
+            "add_general_purpose_agent": False,
+            "max_iterations": (
+                agent_definition.get("max_iterations")
+                if agent_definition
+                and agent_definition.get("max_iterations") is not None
+                else parse_optional_int(config.get("max_iterations"))
+            ),
+            "workspace": workspace_obj,
+            "sys_operation": sys_operation,
+            "language": resolved_language,
+            "auto_create_workspace": False,
+        }
         context_model_state = _ContextEngineModelState(
             full_config=config_base,
             model_name=getattr(getattr(model, "model_config", None), "model_name", ""),
@@ -15870,20 +17185,29 @@ class JiuWenSwarmDeepAdapter:
             config,
             model_state=context_model_state,
         )
-        if (
-            getattr(self, "_single_use_evaluation", False)
-            and hasattr(context_engine_config, "enable_iteration_checkpoint")
+        if getattr(self, "_single_use_evaluation", False) and hasattr(
+            context_engine_config, "enable_iteration_checkpoint"
         ):
-            context_engine_config = context_engine_config.model_copy(update={"enable_iteration_checkpoint": False})
-        kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(config_base, model)
-        self._kv_cache_affinity_enabled = kv_cache_affinity_config.enable_kv_cache_affinity
+            context_engine_config = context_engine_config.model_copy(
+                update={"enable_iteration_checkpoint": False}
+            )
+        kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(
+            config_base, model
+        )
+        self._kv_cache_affinity_enabled = (
+            kv_cache_affinity_config.enable_kv_cache_affinity
+        )
 
         # Resolve immutable build policy before taking the shared registry lock.
         enable_images = self._resolve_enable_read_image_multimodal(config)
         completion_timeout = resolve_task_loop_completion_timeout(config)
-        from jiuwenswarm.agents.harness.common.skill_register import normalize_skill_register_mode
+        from jiuwenswarm.agents.harness.common.skill_register import (
+            normalize_skill_register_mode,
+        )
 
-        await self._prepare_extension_skill_dirs(mode=normalize_skill_register_mode(mode))
+        await self._prepare_extension_skill_dirs(
+            mode=normalize_skill_register_mode(mode)
+        )
         build_loop = asyncio.get_running_loop()
         async with _agent_build_registry_guard():
             rails_list = await run_history_io(
@@ -15894,7 +17218,9 @@ class JiuWenSwarmDeepAdapter:
                 composition_scope=composition_scope,
                 event_loop=build_loop,
             )
-            if eval_mode or (agent_definition is not None and agent_definition.get("tools") != "*"):
+            if eval_mode or (
+                agent_definition is not None and agent_definition.get("tools") != "*"
+            ):
                 # Do not build delegates with a broader tool set than the root.
                 configured_subagents = []
             else:
@@ -15930,11 +17256,14 @@ class JiuWenSwarmDeepAdapter:
                 build_rail_registration_meta,
                 resolve_rail_registration_bus,
             )
+
             rail_bus = resolve_rail_registration_bus(eval_mode=eval_mode)
             if rail_bus is not None:
                 common_kwargs.setdefault("extension_bus", rail_bus)
                 common_kwargs["rail_registration_mode"] = "event"
-                common_kwargs["rail_registration_meta"] = build_rail_registration_meta(mode)
+                common_kwargs["rail_registration_meta"] = build_rail_registration_meta(
+                    mode
+                )
             self._instance = await _run_history_io_with_result(
                 create_deep_agent,
                 **common_kwargs,
@@ -15945,10 +17274,20 @@ class JiuWenSwarmDeepAdapter:
                 vision_model_config=self._vision_model_config,
                 audio_model_config=self._audio_model_config,
                 enable_read_image_multimodal=enable_images,
-                **({"enable_security_rail": False, "enable_tool_resilience_rail": False} if eval_mode else {}),
-                enable_model_anomaly_detection_rail=not eval_mode and (
-                    (config_base.get("execution_guard") or {})
-                    .get("model_anomaly_detection_rail") or {}
+                **(
+                    {
+                        "enable_security_rail": False,
+                        "enable_tool_resilience_rail": False,
+                    }
+                    if eval_mode
+                    else {}
+                ),
+                enable_model_anomaly_detection_rail=not eval_mode
+                and (
+                    (config_base.get("execution_guard") or {}).get(
+                        "model_anomaly_detection_rail"
+                    )
+                    or {}
                 ).get("enabled", False),
                 completion_timeout=completion_timeout,
                 on_result=lambda instance: setattr(self, "_instance", instance),
@@ -15972,22 +17311,28 @@ class JiuWenSwarmDeepAdapter:
 
         # Group attachments only for the built-in Work Normal prompt.
         if prompt_sections is not None:
-            attachment_manager = getattr(self._instance, "prompt_attachment_manager", None)
+            attachment_manager = getattr(
+                self._instance, "prompt_attachment_manager", None
+            )
             if attachment_manager is not None:
                 attachment_manager.group_after_user_message = True
 
         # Install Work's section priority registry before initializing its rails.
         if _deprecated_mode in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN):
             prompt_builder = getattr(self._instance, "system_prompt_builder", None)
-            set_priority_registry = getattr(prompt_builder, "set_priority_registry", None)
+            set_priority_registry = getattr(
+                prompt_builder, "set_priority_registry", None
+            )
             if callable(set_priority_registry):
                 set_priority_registry(SYSTEM_PROMPT_PRIORITY_REGISTRY)
 
         if self._enable_auto_permission:
             initial_runtime_workspace = str(self._permission_workspace_root)
         elif self._is_projectless_agent_mode(mode):
-            initial_runtime_workspace = self._project_dir or self._workspace_dir or str(
-                get_agent_workspace_dir()
+            initial_runtime_workspace = (
+                self._project_dir
+                or self._workspace_dir
+                or str(get_agent_workspace_dir())
             )
         else:
             initial_runtime_workspace = self._project_dir or str(
@@ -16020,7 +17365,9 @@ class JiuWenSwarmDeepAdapter:
             previous_guard = getattr(self, "_dll_guard_manager", None)
             if previous_guard is not None:
                 await previous_guard.close(permanent=True)
-            self._dll_guard_manager = assemble_guarded_agent(self, initial_runtime_workspace)
+            self._dll_guard_manager = assemble_guarded_agent(
+                self, initial_runtime_workspace
+            )
 
         self._sync_a2x_runtime_state()
         # Cron tools belong to the agent's standing toolset, not to any one
@@ -16036,10 +17383,18 @@ class JiuWenSwarmDeepAdapter:
         # from chat.send's ``mcp`` field via reconcile_session_mcp (None and
         # [] both mean "no MCP this turn"). Skipping init keeps web's
         # default-False contract.
-        if not eval_mode and getattr(self, "_channel_id", "") not in {"web", "process_cli"}:
-            await self._register_mcp_servers_from_config(config_base, tag=f"agent.{mode}")
+        if not eval_mode and getattr(self, "_channel_id", "") not in {
+            "web",
+            "process_cli",
+        }:
+            await self._register_mcp_servers_from_config(
+                config_base, tag=f"agent.{mode}"
+            )
         logger.info(
-            "[JiuWenSwarmDeepAdapter] 初始化完成: agent_name=%s, mode=%s, sub_mode=%s", self._agent_name, mode, sub_mode
+            "[JiuWenSwarmDeepAdapter] 初始化完成: agent_name=%s, mode=%s, sub_mode=%s",
+            self._agent_name,
+            mode,
+            sub_mode,
         )
 
         if not eval_mode:
@@ -16058,19 +17413,29 @@ class JiuWenSwarmDeepAdapter:
         await self._ensure_skill_authorization_registered()
         if self._enable_auto_permission:
             expected = PermissionRailGroup(
-                self._permission_rail, self._root_permission_queue_rail,
-                self._root_context_rail, self._root_permission_completion_rail,
-                self._stream_event_rail, self._ask_user_rail,
+                self._permission_rail,
+                self._root_permission_queue_rail,
+                self._root_context_rail,
+                self._root_permission_completion_rail,
+                self._stream_event_rail,
+                self._ask_user_rail,
             )
             expected.verify(
-                self._instance, smart=True, queue=self._root_permission_queue,
+                self._instance,
+                smart=True,
+                queue=self._root_permission_queue,
                 sys_operation=self._sys_operation,
             )
             self._permission_state.publish(
                 self._permission_state.pending_permission_epoch
             )
-            if self._capture_permission_version()[0] != self._permission_state.permission_epoch:
-                await self.reload_agent_config(config_base, reload_scopes={"permissions"})
+            if (
+                self._capture_permission_version()[0]
+                != self._permission_state.permission_epoch
+            ):
+                await self.reload_agent_config(
+                    config_base, reload_scopes={"permissions"}
+                )
         self._permission_state.clear_pending_permission()
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -16082,7 +17447,9 @@ class JiuWenSwarmDeepAdapter:
             ):
                 self._enterprise_session_models_applied = True
 
-    def _install_startup_tool_allowlist(self, agent_definition: dict[str, Any] | None) -> None:
+    def _install_startup_tool_allowlist(
+        self, agent_definition: dict[str, Any] | None
+    ) -> None:
         """Apply the requested tool boundary before initializing startup rails."""
         tools = "*" if agent_definition is None else agent_definition["tools"]
         if is_eval_mode():
@@ -16228,7 +17595,9 @@ class JiuWenSwarmDeepAdapter:
                 # the full agent/model reload remains lazy at the request boundary.
                 for _, adapter in self._iter_session_adapters_for_reload(None):
                     adapter.refresh_paid_search_tool_for_runtime()
-        smart_targets = self._coordinates_smart_permission_lifecycle(config_base, target_sid)
+        smart_targets = self._coordinates_smart_permission_lifecycle(
+            config_base, target_sid
+        )
         mark_all_stale = not target_sid
         if target_sid and smart_targets:
             mark_all_stale = permission_delta or reload_scopes == {"permissions"}
@@ -16255,9 +17624,13 @@ class JiuWenSwarmDeepAdapter:
         reload_scopes: set[str] | None = None,
     ) -> None:
         """Keep develop reload unchanged except at a Smart session boundary."""
-        if self._is_session_scoped_adapter and target_session_id and (
-            self._session_adapter_key(target_session_id)
-            != self._session_adapter_key(self._parent_session_id)
+        if (
+            self._is_session_scoped_adapter
+            and target_session_id
+            and (
+                self._session_adapter_key(target_session_id)
+                != self._session_adapter_key(self._parent_session_id)
+            )
         ):
             return
         if self._permission_state.permission_isolated:
@@ -16267,17 +17640,26 @@ class JiuWenSwarmDeepAdapter:
             raise TypeError("config_base must be a dict when provided")
         scopes = set(reload_scopes or ())
         if scopes == {"permissions"} and self._coordinates_smart_permission_lifecycle(
-            candidate, target_session_id,
+            candidate,
+            target_session_id,
         ):
             # A notification publishes desired state; it never waits for answers
             # or rebuilds model/MCP/memory just to update permission settings.
             self._config_base_cache = {
-                **self._config_base_cache, "permissions": copy.deepcopy(candidate.get("permissions", {})),
+                **self._config_base_cache,
+                "permissions": copy.deepcopy(candidate.get("permissions", {})),
             }
-            self._mark_session_adapters_stale_for_reload(candidate, env_overrides, scopes)
+            self._mark_session_adapters_stale_for_reload(
+                candidate, env_overrides, scopes
+            )
             return
-        if not self._uses_smart_permission_lifecycle(candidate) or self._instance is None:
-            await self._reload_agent_config(candidate, env_overrides, target_session_id, reload_scopes)
+        if (
+            not self._uses_smart_permission_lifecycle(candidate)
+            or self._instance is None
+        ):
+            await self._reload_agent_config(
+                candidate, env_overrides, target_session_id, reload_scopes
+            )
             return
         sid = self._session_adapter_key(self._parent_session_id)
         lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
@@ -16288,7 +17670,8 @@ class JiuWenSwarmDeepAdapter:
                 raise RuntimeError("permission_session_busy:retry_after_settlement")
             # Package handlers can change the subagent roster without changing config or env.
             only_permissions = scopes == {"permissions"} or (
-                "packages" not in scopes and self._is_permission_only_reload(candidate, env_overrides)
+                "packages" not in scopes
+                and self._is_permission_only_reload(candidate, env_overrides)
             )
             with self._permission_state.updating():
                 full_reload_started = False
@@ -16297,15 +17680,24 @@ class JiuWenSwarmDeepAdapter:
                         # Full reload retains develop's owner and providers, with
                         # all fallible live changes behind the same admission lock.
                         full_reload_started = True
-                        await self._reload_agent_config(candidate, env_overrides, target_session_id, reload_scopes)
+                        await self._reload_agent_config(
+                            candidate, env_overrides, target_session_id, reload_scopes
+                        )
                     await self._replace_permission_group(candidate)
                 except BaseException:
-                    if full_reload_started and not self._permission_state.permission_isolated:
+                    if (
+                        full_reload_started
+                        and not self._permission_state.permission_isolated
+                    ):
                         await self._isolate_permission_instance()
                     raise
         if only_permissions:
             await self._fan_out_reload_to_session_adapters(
-                candidate, env_overrides, target_session_id, scopes, permission_delta=True,
+                candidate,
+                env_overrides,
+                target_session_id,
+                scopes,
+                permission_delta=True,
             )
 
     async def _reload_agent_config(
@@ -16355,21 +17747,23 @@ class JiuWenSwarmDeepAdapter:
                 scope_set,
                 permission_notification=permission_notification,
             )
-            logger.info(
-                "[JiuWenSwarmDeepAdapter] multimodal tools hot-reloaded"
-            )
+            logger.info("[JiuWenSwarmDeepAdapter] multimodal tools hot-reloaded")
             return
-        previous_skill_retrieval_build_profile = (
-            self._skill_retrieval_build_profile(self._config_base_cache)
+        previous_skill_retrieval_build_profile = self._skill_retrieval_build_profile(
+            self._config_base_cache
         )
         if self._instance is None:
             if self._is_session_scoped_adapter:
-                raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+                raise RuntimeError(
+                    "JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()"
+                )
             # Root adapter whose lazily-built DeepAgent nobody has needed yet:
             # it has nothing of its own to reconfigure, but the cached config
             # snapshot still has to move forward and the live session adapters
             # still have to be reloaded.
-            config_base = await self._apply_reload_config_snapshot(config_base, env_overrides)
+            config_base = await self._apply_reload_config_snapshot(
+                config_base, env_overrides
+            )
             await self._cancel_skill_retrieval_build_after_reload(
                 previous_skill_retrieval_build_profile,
                 config_base,
@@ -16386,7 +17780,9 @@ class JiuWenSwarmDeepAdapter:
             )
             return
 
-        config_base = await self._apply_reload_config_snapshot(config_base, env_overrides)
+        config_base = await self._apply_reload_config_snapshot(
+            config_base, env_overrides
+        )
         await self._cancel_skill_retrieval_build_after_reload(
             previous_skill_retrieval_build_profile,
             config_base,
@@ -16397,7 +17793,9 @@ class JiuWenSwarmDeepAdapter:
         if self._is_session_scoped_adapter:
             await self._try_init_a2x_client(config_base, reload=True)
             self._sync_a2x_runtime_state()
-        self._agent_name = self._instance_overrides.get("agent_name", config.get("agent_name", "main_agent"))
+        self._agent_name = self._instance_overrides.get(
+            "agent_name", config.get("agent_name", "main_agent")
+        )
         if self._session_instance_agent_definition is not None:
             self._agent_name = self._session_instance_agent_definition["name"]
         agent_card = AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
@@ -16410,12 +17808,16 @@ class JiuWenSwarmDeepAdapter:
         self._sync_tool_retrieval_tools_for_runtime(config_base)
         await self._sync_tool_retrieval_prompt_rail_for_runtime(config_base)
 
-        if not self._filesystem_rail_enabled_for_profile() and self._filesystem_rail is not None:
+        if (
+            not self._filesystem_rail_enabled_for_profile()
+            and self._filesystem_rail is not None
+        ):
             try:
                 await self._instance.unregister_rail(self._filesystem_rail)
             except Exception as exc:
                 logger.warning(
-                    "[JiuWenSwarmDeepAdapter] ACP filesystem rail unregister failed: %s", exc
+                    "[JiuWenSwarmDeepAdapter] ACP filesystem rail unregister failed: %s",
+                    exc,
                 )
             self._filesystem_rail = None
 
@@ -16446,9 +17848,13 @@ class JiuWenSwarmDeepAdapter:
             model = active_model
             self._model_client_config = model.model_client_config
             self._model_request_config = model.model_config
-            self._selected_model_context_window_tokens = getattr(model.model_config, "context_window", None)
+            self._selected_model_context_window_tokens = getattr(
+                model.model_config, "context_window", None
+            )
 
-        composed_subagents = await self._compose_configured_subagents(model, config, config_base)
+        composed_subagents = await self._compose_configured_subagents(
+            model, config, config_base
+        )
         deep_cfg = self._make_deep_agent_config(
             model=model,
             config=config,
@@ -16458,9 +17864,15 @@ class JiuWenSwarmDeepAdapter:
             rails=rails_list,
             # Passed only when extension packages took part, so the call is
             # unchanged for hosts without the roster events.
-            **({"composed_subagents": composed_subagents} if composed_subagents is not None else {}),
+            **(
+                {"composed_subagents": composed_subagents}
+                if composed_subagents is not None
+                else {}
+            ),
         )
-        omitted_fields, reload_fingerprints = self._omit_unchanged_reload_fields(deep_cfg)
+        omitted_fields, reload_fingerprints = self._omit_unchanged_reload_fields(
+            deep_cfg
+        )
         if preserve_active_model:
             omitted_fields["model"] = model
             deep_cfg.model = None
@@ -16468,6 +17880,7 @@ class JiuWenSwarmDeepAdapter:
             build_rail_registration_meta,
             resolve_rail_registration_bus,
         )
+
         rail_bus = resolve_rail_registration_bus(eval_mode=is_eval_mode())
         if rail_bus is not None:
             set_bus = getattr(self._instance, "set_extension_bus", None)
@@ -16490,7 +17903,9 @@ class JiuWenSwarmDeepAdapter:
         # create_instance drop here.
         self._drop_pending_progressive_tool_rail()
         if rail_bus is not None:
-            apply_reload_rails = getattr(self._instance, "apply_pending_rails_for_reload", None)
+            apply_reload_rails = getattr(
+                self._instance, "apply_pending_rails_for_reload", None
+            )
             if callable(apply_reload_rails):
                 await apply_reload_rails()
         self._commit_reload_fingerprints(reload_fingerprints)
@@ -16509,7 +17924,9 @@ class JiuWenSwarmDeepAdapter:
             await self.install_voice_task_rail(reload=True)
         self._sync_active_evolution_review_agent_after_reload()
         if not self._permission_state.permission_update_in_progress:
-            self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(config_base))
+            self._set_active_evolution_auto_save(
+                get_evolution_auto_save_enabled(config_base)
+            )
 
         await self._sync_mcp_servers_for_runtime(config_base, tag="agent.reload")
 
@@ -16555,8 +17972,12 @@ class JiuWenSwarmDeepAdapter:
             set_shell_session_id,
         )
 
-        normalized_channel = str(channel_id or "").strip() or CronTargetChannel.WEB.value
-        normalized_mode = str(mode).strip() if isinstance(mode, str) and mode.strip() else None
+        normalized_channel = (
+            str(channel_id or "").strip() or CronTargetChannel.WEB.value
+        )
+        normalized_mode = (
+            str(mode).strip() if isinstance(mode, str) and mode.strip() else None
+        )
         normalized_metadata = dict(metadata) if isinstance(metadata, dict) else None
         if normalized_metadata is None:
             normalized_metadata = {}
@@ -16579,7 +18000,9 @@ class JiuWenSwarmDeepAdapter:
                     get_session_metadata,
                 )
 
-                loaded_metadata = get_session_metadata(session_id.strip(), cache_bust=True)
+                loaded_metadata = get_session_metadata(
+                    session_id.strip(), cache_bust=True
+                )
                 if isinstance(loaded_metadata, dict):
                     session_metadata = loaded_metadata
                     has_persisted_id = bool(session_metadata.get("cron_id"))
@@ -16641,7 +18064,9 @@ class JiuWenSwarmDeepAdapter:
         _CRON_TOOL_CHANNEL_ID.reset(tokens.channel)
         _CRON_TOOL_USER_ID.reset(tokens.user_id)
 
-    async def _update_rails_for_mode(self, mode: str, *, config_base: dict[str, Any] | None = None) -> None:
+    async def _update_rails_for_mode(
+        self, mode: str, *, config_base: dict[str, Any] | None = None
+    ) -> None:
         """装配 agent 模式 rails。
 
         plan / fast 已合并为单一 ``agent`` 模式：统一挂载 plan 档能力
@@ -16656,7 +18081,13 @@ class JiuWenSwarmDeepAdapter:
         """Return whether this request mode uses the embedded Core Rail."""
 
         supported_modes = (
-            {"agent.code.normal", "agent.code.plan", "ptc", "ptc.code.normal", "ptc.code.plan"}
+            {
+                "agent.code.normal",
+                "agent.code.plan",
+                "ptc",
+                "ptc.code.normal",
+                "ptc.code.plan",
+            }
             if self._is_code_agent
             else {
                 NEW_AGENT_WORK_NORMAL,
@@ -16750,7 +18181,8 @@ class JiuWenSwarmDeepAdapter:
                     return
                 self._personal_context_rail = rail
                 logger.debug(
-                    "[JiuWenSwarmDeepAdapter] PersonalContextRail registered for %s", mode
+                    "[JiuWenSwarmDeepAdapter] PersonalContextRail registered for %s",
+                    mode,
                 )
 
     @staticmethod
@@ -16781,18 +18213,24 @@ class JiuWenSwarmDeepAdapter:
                 "for non-interactive request"
             )
 
-    async def _update_agent_rails(self, *, config_base: dict[str, Any] | None = None) -> None:
+    async def _update_agent_rails(
+        self, *, config_base: dict[str, Any] | None = None
+    ) -> None:
         """agent 模式：注册 agent 专属 rails（原 plan 档能力并集）。"""
         if self._task_planning_rail is None:
             self._task_planning_rail = self._build_task_planning_rail()
             if self._task_planning_rail is not None:
                 await self._instance.register_rail(self._task_planning_rail)
-                logger.debug("[JiuWenSwarmDeepAdapter] TaskPlanningRail registered for agent mode")
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] TaskPlanningRail registered for agent mode"
+                )
         if self._ask_user_rail is None and not is_eval_mode():
             self._ask_user_rail = self._build_structured_ask_user_rail()
             if self._ask_user_rail is not None:
                 await self._instance.register_rail(self._ask_user_rail)
-                logger.debug("[JiuWenSwarmDeepAdapter] StructuredAskUserRail registered for agent mode")
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] StructuredAskUserRail registered for agent mode"
+                )
         # 卸载 multi-session 工具
         for existing in list(self._instance.ability_manager.list() or []):
             if getattr(existing, "name", "") in {"session_new", "session_cancel"}:
@@ -16807,27 +18245,38 @@ class JiuWenSwarmDeepAdapter:
             # 外接记忆 rail（mode-independent，注册一次，跨 reload 持久）
             await self._handle_external_memory_rail_by_config()
         # 上下文 rail
-        context_enabled = self._config_cache.get("context_engine_config", {}).get("enabled", False)
+        context_enabled = self._config_cache.get("context_engine_config", {}).get(
+            "enabled", False
+        )
 
-        if self._context_assemble_rail is None or self._context_assemble_mode != "agent":
+        if (
+            self._context_assemble_rail is None
+            or self._context_assemble_mode != "agent"
+        ):
             if self._context_assemble_rail is not None:
                 await self._instance.unregister_rail(self._context_assemble_rail)
                 self._context_assemble_rail = None
-            self._context_assemble_rail = _build_context_assemble_rail(compact=(
-                deprecate_mode(getattr(self, "_session_instance_mode", None) or "")
-                in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN)
-                and getattr(self, "_session_instance_agent_definition", None) is None
-            ))
+            self._context_assemble_rail = _build_context_assemble_rail(
+                compact=(
+                    deprecate_mode(getattr(self, "_session_instance_mode", None) or "")
+                    in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN)
+                    and getattr(self, "_session_instance_agent_definition", None)
+                    is None
+                )
+            )
             self._context_assemble_mode = "agent"
             await self._instance.register_rail(self._context_assemble_rail)
             logger.debug(
-                "[JiuWenSwarmDeepAdapter] %s registered for agent mode", "ContextAssembleRail"
+                "[JiuWenSwarmDeepAdapter] %s registered for agent mode",
+                "ContextAssembleRail",
             )
 
         # ContextProcessorRail
         if context_enabled:
             if self._context_processor_rail is None:
-                self._context_processor_rail = _build_context_processor_rail(self._config_cache)
+                self._context_processor_rail = _build_context_processor_rail(
+                    self._config_cache
+                )
                 if self._context_processor_rail is not None:
                     await self._instance.register_rail(self._context_processor_rail)
                     logger.debug(
@@ -16843,15 +18292,18 @@ class JiuWenSwarmDeepAdapter:
 
         # Unified EvolutionManager owns SkillEvolutionModule, SkillCreateModule, and TTSEEvolutionModule.
         # Each capability is independently toggled; disabling all tears down the stack cleanly.
-        evolution_enabled = (
-            not is_eval_mode()
-            and get_skill_evolution_enabled(self._config_base_cache or self._config_cache)
+        evolution_enabled = not is_eval_mode() and get_skill_evolution_enabled(
+            self._config_base_cache or self._config_cache
         )
-        ttse_wrap = {"react": {"ttse": self._resolved_ttse_config(config_base=config_base)}}
+        ttse_wrap = {
+            "react": {"ttse": self._resolved_ttse_config(config_base=config_base)}
+        }
         ttse_enabled = not is_eval_mode() and get_ttse_enabled(ttse_wrap)
 
         if evolution_enabled or ttse_enabled:
-            deep_config = getattr(self._instance, "deep_config", None) if self._instance else None
+            deep_config = (
+                getattr(self._instance, "deep_config", None) if self._instance else None
+            )
             if deep_config is not None and not deep_config.enable_task_loop:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] online evolution requires task_loop mode, "
@@ -16877,8 +18329,9 @@ class JiuWenSwarmDeepAdapter:
                 if not task.done():
                     task.cancel()
             self._evolution_watcher_tasks.clear()
-            logger.info("[JiuWenSwarmDeepAdapter] evolution stack unregistered (skill_evolution=false, ttse=false)")
-
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] evolution stack unregistered (skill_evolution=false, ttse=false)"
+            )
 
     @staticmethod
     def _acp_runtime_tools_enabled(
@@ -16936,9 +18389,13 @@ class JiuWenSwarmDeepAdapter:
                 }:
                     self._instance.ability_manager.remove(existing.name)
         except Exception as exc:
-            logger.debug("[JiuWenSwarmDeepAdapter] 清理 multi-session 工具失败: %s", exc)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] 清理 multi-session 工具失败: %s", exc
+            )
 
-    async def _ensure_cron_tools_registered_off_loop(self, session_id: str | None) -> None:
+    async def _ensure_cron_tools_registered_off_loop(
+        self, session_id: str | None
+    ) -> None:
         """Register startup cron tools without blocking the event loop."""
         async with _agent_build_registry_guard():
             await run_history_io(self._ensure_cron_tools_registered, session_id)
@@ -16973,16 +18430,16 @@ class JiuWenSwarmDeepAdapter:
         # cron 执行会话：老链路的 session ID 以 __cron__ 开头（channel
         # __cron__ 分配）；新版可能使用普通 session ID，以持久化 cron_id
         # 标识来源。初始化时尚未绑定运行时上下文，因此不能只检查 ContextVar。
-        cron_execution_session = bool(
-            session_id and session_id.startswith("__cron__")
-        )
+        cron_execution_session = bool(session_id and session_id.startswith("__cron__"))
         if session_id and not scheduler_session and not cron_execution_session:
             from jiuwenswarm.server.runtime.session.session_metadata import (
                 get_session_metadata,
             )
 
             session_metadata = get_session_metadata(
-                session_id, cache_bust=True, enable_writeback=False,
+                session_id,
+                cache_bust=True,
+                enable_writeback=False,
             )
             cron_execution_session = bool(
                 isinstance(session_metadata, dict) and session_metadata.get("cron_id")
@@ -17084,7 +18541,9 @@ class JiuWenSwarmDeepAdapter:
             eligible = False
         messaging_rail = getattr(self, "_session_messaging_route_rail", None)
         if messaging_rail is not None:
-            messaging_rail.set_service(runtime.session_message_service if eligible else None)
+            messaging_rail.set_service(
+                runtime.session_message_service if eligible else None
+            )
         if not eligible:
             if self._session_messaging_toolkit is not None:
                 registered_tools = [
@@ -17093,9 +18552,7 @@ class JiuWenSwarmDeepAdapter:
                     if tool.card.name in registered_names
                 ]
                 self._remove_registered_tools(registered_tools)
-                registered_names -= {
-                    tool.card.name for tool in registered_tools
-                }
+                registered_names -= {tool.card.name for tool in registered_tools}
             for name in {
                 "session_list",
                 "session_send_message",
@@ -17125,9 +18582,7 @@ class JiuWenSwarmDeepAdapter:
                 service=runtime.session_message_service
             )
         else:
-            self._session_messaging_toolkit.set_service(
-                runtime.session_message_service
-            )
+            self._session_messaging_toolkit.set_service(runtime.session_message_service)
         if required_names <= registered_names:
             return
         for tool in self._session_messaging_toolkit.get_tools(
@@ -17164,7 +18619,8 @@ class JiuWenSwarmDeepAdapter:
         if config_base is None:
             config_base = get_config()
         channel = (
-            str(channel_id or self._resolve_prompt_channel(session_id) or "web").strip() or "web"
+            str(channel_id or self._resolve_prompt_channel(session_id) or "web").strip()
+            or "web"
         )
         # cron 执行时 channel_id 是内部标识（如 "__cron__"），真实推送渠道由
         # _bind_runtime_cron_context 归一后写入 contextvar（= job.targets，与 cron
@@ -17173,23 +18629,22 @@ class JiuWenSwarmDeepAdapter:
             cron_channel = str(_CRON_TOOL_CHANNEL_ID.get() or "").strip()
             if cron_channel:
                 channel = cron_channel
-        if (
-            is_scheduled_task_supported(channel)
-            and not self._scheduled_task_unsupported_for_current_request(session_id)
-        ):
+        if is_scheduled_task_supported(
+            channel
+        ) and not self._scheduled_task_unsupported_for_current_request(session_id):
             self._ensure_cron_tools_registered(session_id)
         else:
             self._drop_cron_tools(channel)
         # 心跳工具按渠道能力下发：小艺渠道不下发（见 heartbeat_policy）。
         # 工具由 HeartbeatRail 在 agent 组装期注册，这里每请求兜一次摘除，
         # 覆盖 rail 已被缓存、首次构建时渠道尚未确定的情况。
-        if not is_heartbeat_supported(channel) or self._heartbeat_unsupported_for_current_request(
-            session_id
-        ):
+        if not is_heartbeat_supported(
+            channel
+        ) or self._heartbeat_unsupported_for_current_request(session_id):
             self._drop_heartbeat_tools(channel)
-        send_file_enabled = is_send_file_enabled(config_base, channel) and not self._leaves_out(
-            Capability.FILE_DELIVERY
-        )
+        send_file_enabled = is_send_file_enabled(
+            config_base, channel
+        ) and not self._leaves_out(Capability.FILE_DELIVERY)
         if send_file_enabled and request_id and session_id:
             require_send_authorization = self._enable_auto_permission
             channel_for_tool = _CRON_TOOL_CHANNEL_ID.get()
@@ -17210,7 +18665,9 @@ class JiuWenSwarmDeepAdapter:
                     require_execution_authorization=require_send_authorization,
                     language=send_file_language,
                 )
-                for sf_tool in self._send_file_toolkit.get_tools(language=self._resolve_runtime_language()):
+                for sf_tool in self._send_file_toolkit.get_tools(
+                    language=self._resolve_runtime_language()
+                ):
                     self._register_agent_owned_tool(sf_tool, self._tool_owner_id())
                     self._instance.ability_manager.add(sf_tool.card)
             else:
@@ -17234,7 +18691,9 @@ class JiuWenSwarmDeepAdapter:
             self._instance,
             session_id,
             config_base=config_base,
-            register=lambda tool: self._register_agent_owned_tool(tool, self._tool_owner_id()),
+            register=lambda tool: self._register_agent_owned_tool(
+                tool, self._tool_owner_id()
+            ),
             unregister=self._remove_registered_tools,
         )
 
@@ -17319,7 +18778,9 @@ class JiuWenSwarmDeepAdapter:
         )
         if can_register_acp_runtime_tools:
             for tool in get_acp_output_tools(
-                session_id=session_id, request_id=request_id, default_cwd=cwd,
+                session_id=session_id,
+                request_id=request_id,
+                default_cwd=cwd,
             ):
                 if tool.card.name in {"read_text_file", "write_text_file"}:
                     if not fs_enabled:
@@ -17363,8 +18824,11 @@ class JiuWenSwarmDeepAdapter:
             self._instance.deep_config.language = resolved_language
 
     def _seed_runtime_cwd(
-        self, cwd: str | None = None, workspace: str | None = None,
-        *, session_id: str | None = None,
+        self,
+        cwd: str | None = None,
+        workspace: str | None = None,
+        *,
+        session_id: str | None = None,
     ) -> None:
         """Seed Core's CwdState holder from the request/runtime cwd.
 
@@ -17388,7 +18852,8 @@ class JiuWenSwarmDeepAdapter:
         )
 
         capture_history_workspace(
-            session_id, cwd=runtime_cwd,
+            session_id,
+            cwd=runtime_cwd,
             project_root=workspace_root if self._project_dir else None,
         )
 
@@ -17441,9 +18906,8 @@ class JiuWenSwarmDeepAdapter:
     def _is_projectless_agent_mode(mode: str | None) -> bool:
         """Limit automatic task workspaces to the single-Agent work family."""
         normalized = str(mode or "").strip().lower()
-        return (
-            normalized.split(".", 1)[0] == "agent"
-            and not is_code_profile_mode(normalized)
+        return normalized.split(".", 1)[0] == "agent" and not is_code_profile_mode(
+            normalized
         )
 
     @dataclass
@@ -17555,7 +19019,9 @@ class JiuWenSwarmDeepAdapter:
         if getattr(self, "_external_harness_binding", None) is not None:
             return
         if self._instance is None:
-            raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+            raise RuntimeError(
+                "JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()"
+            )
 
         stage_timer = StageTimer()
         try:
@@ -17599,7 +19065,9 @@ class JiuWenSwarmDeepAdapter:
                 runtime_config.workspace
                 or runtime_config.project_dir
                 or self._project_dir
-                or str(get_default_project_session_workspace_dir(runtime_config.session_id))
+                or str(
+                    get_default_project_session_workspace_dir(runtime_config.session_id)
+                )
             )
             task_cwd = runtime_config.cwd or task_workspace
         else:
@@ -17668,7 +19136,9 @@ class JiuWenSwarmDeepAdapter:
             else None
         )
         deep_config = getattr(self._instance, "deep_config", None)
-        if deep_config is not None and self._is_projectless_agent_mode(runtime_config.mode):
+        if deep_config is not None and self._is_projectless_agent_mode(
+            runtime_config.mode
+        ):
             # Keep DeepAgentConfig.workspace pointed at the Agent's internal
             # data directory, while making shell/file path resolution use the
             # request's operational workspace. This also makes first-time lazy
@@ -17676,7 +19146,9 @@ class JiuWenSwarmDeepAdapter:
             # workspace.root_path (~/.jiuwenswarm/agent/workspace).
             deep_config.cwd = task_cwd
             deep_config.project_root = task_workspace
-        self._seed_runtime_cwd(task_cwd, workspace=task_workspace, session_id=runtime_config.session_id)
+        self._seed_runtime_cwd(
+            task_cwd, workspace=task_workspace, session_id=runtime_config.session_id
+        )
         # 外部记忆 rail 的 _resolve_project 读这两个属性做 coords.project 路由:
         # - 非 projectless mode (web/ide 等): task_workspace 来自 runtime_config.workspace /
         #   project_dir / self._project_dir / 默认会话目录,is_projectless=False → rail 返回
@@ -17696,7 +19168,9 @@ class JiuWenSwarmDeepAdapter:
             runtime_paths is not None
             and getattr(runtime_paths, "is_projectless", False)
         )
-        self._bind_jiuwen_memory_project_dir(runtime_config.project_dir or self._project_dir)
+        self._bind_jiuwen_memory_project_dir(
+            runtime_config.project_dir or self._project_dir
+        )
         # 外部记忆 rail 经 getattr(ctx.agent, "_jiuwenswarm_project_dir", ...) 读
         # 这两个属性做 coords.project 路由;真实 DeepAgent/ReActAgent 都带 __dict__,
         # setattr 必然成功。仅当 _instance 是无法承载实例属性的桩(如纯 object())时
@@ -17796,22 +19270,30 @@ class JiuWenSwarmDeepAdapter:
                 )
         circuit_breaker_rail = getattr(self, "_circuit_breaker_rail", None)
         if circuit_breaker_rail is not None:
-            circuit_breaker_rail.set_language(self._resolve_user_facing_runtime_language())
+            circuit_breaker_rail.set_language(
+                self._resolve_user_facing_runtime_language()
+            )
         if (
             self._evolution_manager is not None
             and self._evolution_manager.language != resolved_language
         ):
             self._evolution_manager.update_language(resolved_language)
-        model_anomaly_detection_rail = getattr(self, "_model_anomaly_detection_rail", None)
+        model_anomaly_detection_rail = getattr(
+            self, "_model_anomaly_detection_rail", None
+        )
         if model_anomaly_detection_rail is not None:
-            set_ui_language = getattr(model_anomaly_detection_rail, "set_ui_language", None)
+            set_ui_language = getattr(
+                model_anomaly_detection_rail, "set_ui_language", None
+            )
             if callable(set_ui_language):
                 set_ui_language(self._resolve_user_facing_runtime_language())
         stage_timer.mark("rail_setters")
 
         eternal_conversation_rail = getattr(self, "_eternal_conversation_rail", None)
         if eternal_conversation_rail is not None:
-            self._eternal_conversation_enabled = runtime_config.eternal_conversation_enabled
+            self._eternal_conversation_enabled = (
+                runtime_config.eternal_conversation_enabled
+            )
             eternal_conversation_rail.configure_runtime(
                 enabled=runtime_config.eternal_conversation_enabled,
                 session_id=runtime_config.session_id,
@@ -17859,13 +19341,17 @@ class JiuWenSwarmDeepAdapter:
         stage_timer.mark("runtime_state")
 
         self._memory_media_workspace = (
-            task_workspace if bind_request and runtime_config.channel_id == "web" else None
+            task_workspace
+            if bind_request and runtime_config.channel_id == "web"
+            else None
         )
         turn_config = get_config()
         await self._update_rails_for_mode(runtime_config.mode, config_base=turn_config)
         stage_timer.mark("rails_for_mode")
 
-        await self._set_user_interaction_enabled(runtime_config.supports_user_interaction)
+        await self._set_user_interaction_enabled(
+            runtime_config.supports_user_interaction
+        )
         stage_timer.mark("user_interaction")
 
         await self._update_tools_for_mode(
@@ -17901,7 +19387,9 @@ class JiuWenSwarmDeepAdapter:
         perm_ctx = TOOL_PERMISSION_CONTEXT.get() if bind_request else None
         if perm_ctx is not None:
             # 判断是否为群聊数字分身模式
-            is_group_digital_avatar = perm_ctx.group_digital_avatar and perm_ctx.avatar_mode
+            is_group_digital_avatar = (
+                perm_ctx.group_digital_avatar and perm_ctx.avatar_mode
+            )
 
             # 判断是否为记忆完全禁用（三个条件同时满足）
             should_disable_memory = (
@@ -17922,7 +19410,10 @@ class JiuWenSwarmDeepAdapter:
                 for tool_name in _all_memory_tools:
                     try:
                         self._instance.ability_manager.remove(tool_name)
-                        logger.info("[JiuWenSwarmDeepAdapter] 记忆系统已禁用，移除 %s", tool_name)
+                        logger.info(
+                            "[JiuWenSwarmDeepAdapter] 记忆系统已禁用，移除 %s",
+                            tool_name,
+                        )
                     except Exception:
                         pass
             # 场景1：群聊数字分身模式 - 只移除写入工具
@@ -17931,7 +19422,8 @@ class JiuWenSwarmDeepAdapter:
                     try:
                         self._instance.ability_manager.remove(tool_name)
                         logger.info(
-                            "[JiuWenSwarmDeepAdapter] 群聊模式下禁止写入记忆，移除 %s", tool_name
+                            "[JiuWenSwarmDeepAdapter] 群聊模式下禁止写入记忆，移除 %s",
+                            tool_name,
                         )
                     except Exception:
                         pass
@@ -17976,13 +19468,21 @@ class JiuWenSwarmDeepAdapter:
         speculative_prewarm: bool = False,
     ) -> None:
         """Create a session child and apply stable runtime state without input."""
-        smart_preparation = not is_eval_mode() and self._coordinates_smart_permission_lifecycle(
-            get_config(), session_id,
+        smart_preparation = (
+            not is_eval_mode()
+            and self._coordinates_smart_permission_lifecycle(
+                get_config(),
+                session_id,
+            )
         )
         adapter = await self._get_or_create_session_adapter(
             session_id,
             speculative_prewarm=speculative_prewarm,
-            **({"permission_project_dir": project_dir} if smart_preparation and project_dir is not None else {}),
+            **(
+                {"permission_project_dir": project_dir}
+                if smart_preparation and project_dir is not None
+                else {}
+            ),
         )
         await adapter.configure_session_runtime(
             session_id=session_id,
@@ -17995,19 +19495,29 @@ class JiuWenSwarmDeepAdapter:
             await adapter.prepare_speculative_rails(session_id, mode, project_dir)
 
     async def prepare_speculative_rails(
-        self, session_id: str, mode: str, project_dir: str | None,
+        self,
+        session_id: str,
+        mode: str,
+        project_dir: str | None,
     ) -> None:
         """Run the adapter-specific prewarm hook for an already configured session."""
         await self._prepare_speculative_rails(session_id, mode, project_dir)
 
     async def _prepare_speculative_rails(
-        self, session_id: str, mode: str, project_dir: str | None,
+        self,
+        session_id: str,
+        mode: str,
+        project_dir: str | None,
     ) -> None:
         """Allow subclasses to prewarm their own Rails without opening a turn."""
 
     async def prepare_kernel(self, *, config_base: dict[str, Any] | None = None) -> Any:
         """Prepare shared model resources without an artificial session/Agent."""
-        config = config_base if config_base is not None else self._config_base_cache or get_config()
+        config = (
+            config_base
+            if config_base is not None
+            else self._config_base_cache or get_config()
+        )
         return self._create_model(config)
 
     async def stop_interaction(self) -> None:
@@ -18030,7 +19540,9 @@ class JiuWenSwarmDeepAdapter:
             try:
                 await self.close_moa_runtime(suppress_errors=True)
             except asyncio.CancelledError:
-                logger.warning("MoA transport cleanup interrupted: reason=cleanup_cancelled")
+                logger.warning(
+                    "MoA transport cleanup interrupted: reason=cleanup_cancelled"
+                )
             raise
         else:
             await self.close_moa_runtime()
@@ -18099,7 +19611,7 @@ class JiuWenSwarmDeepAdapter:
         # compact = get_compaction_service()
         # context = getattr(self, "_extension_compact_context", None)
         # if compact is not None and context is not None:
-            # compact.unbind(context.session_id)
+        # compact.unbind(context.session_id)
         from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
             stop_external_harness,
         )
@@ -18114,7 +19626,8 @@ class JiuWenSwarmDeepAdapter:
                 await eternal_conversation_rail.close()
             except Exception as exc:
                 logger.warning(
-                    "[JiuWenSwarmDeepAdapter] eternal conversation cleanup failed: %s", exc
+                    "[JiuWenSwarmDeepAdapter] eternal conversation cleanup failed: %s",
+                    exc,
                 )
         if not self._is_session_scoped_adapter:
             await self._get_session_assembler().cleanup_children()
@@ -18171,7 +19684,10 @@ class JiuWenSwarmDeepAdapter:
         self._release_sys_operations()
         # 取消未到期的延时重索引 task，避免 adapter cleanup 后仍有孤儿 task
         # 去触发 manager.sync（此时 rail/manager 可能已失效）。
-        if self._memory_reindex_task is not None and not self._memory_reindex_task.done():
+        if (
+            self._memory_reindex_task is not None
+            and not self._memory_reindex_task.done()
+        ):
             self._memory_reindex_task.cancel()
         self._memory_reindex_task = None
         # 取消 MCP 预热后台 task，避免 cleanup 后孤儿 task 触发 probe。
@@ -18330,11 +19846,16 @@ class JiuWenSwarmDeepAdapter:
                 except Exception as exc:  # noqa: BLE001 - 单条失败不中止
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] session registry purge "
-                        "failed: id=%s error=%s", rid, exc,
+                        "failed: id=%s error=%s",
+                        rid,
+                        exc,
                     )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] session registry purged: owner=%s "
-                "removed=%d/%d", owner, removed, len(stale),
+                "removed=%d/%d",
+                owner,
+                removed,
+                len(stale),
             )
         except Exception as exc:  # noqa: BLE001 - 止血路径不阻塞 cleanup
             logger.warning(
@@ -18369,8 +19890,8 @@ class JiuWenSwarmDeepAdapter:
                     await instance_close()
                 except Exception as exc:  # noqa: BLE001 - 失败降级 DFS
                     logger.warning(
-                        "[JiuWenSwarmDeepAdapter] session instance aclose "
-                        "failed: %s", exc,
+                        "[JiuWenSwarmDeepAdapter] session instance aclose failed: %s",
+                        exc,
                     )
             from types import BuiltinFunctionType, FunctionType, MethodType, ModuleType
 
@@ -18385,7 +19906,8 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 seen.add(obj_id)
                 if isinstance(
-                    obj, (type, ModuleType, FunctionType, MethodType, BuiltinFunctionType)
+                    obj,
+                    (type, ModuleType, FunctionType, MethodType, BuiltinFunctionType),
                 ):
                     continue
                 if isinstance(obj, JiuWenSwarmDeepAdapter):
@@ -18442,12 +19964,15 @@ class JiuWenSwarmDeepAdapter:
                 except Exception as exc:  # noqa: BLE001 - 单个失败不中止
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] session agent callback release "
-                        "failed: error=%s", exc,
+                        "failed: error=%s",
+                        exc,
                     )
             if managers:
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] session agent callbacks released: "
-                    "%d/%d (session_id=%s)", released, len(managers),
+                    "%d/%d (session_id=%s)",
+                    released,
+                    len(managers),
                     self._parent_session_id,
                 )
             else:
@@ -18617,7 +20142,8 @@ class JiuWenSwarmDeepAdapter:
             else "unknown"
         )
         for tool_info in cancelled_tool_results:
-            await run_history_io(append_history_record,
+            await run_history_io(
+                append_history_record,
                 session_id=request.session_id,
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -18686,14 +20212,13 @@ class JiuWenSwarmDeepAdapter:
 
     def has_active_goal(self, session_id: str) -> bool:
         """Read the cached Goal owner, including between autonomous rounds."""
-        if (
-            self._is_session_scoped_adapter
-            and self._session_adapter_key(self._parent_session_id)
-            != self._session_adapter_key(session_id)
-        ):
+        if self._is_session_scoped_adapter and self._session_adapter_key(
+            self._parent_session_id
+        ) != self._session_adapter_key(session_id):
             return False
         adapter = (
-            self if self._is_session_scoped_adapter
+            self
+            if self._is_session_scoped_adapter
             else self._get_cached_session_adapter(session_id)
         )
         return bool(adapter and adapter.has_active_goal_interaction())
@@ -18806,7 +20331,9 @@ class JiuWenSwarmDeepAdapter:
             chunk_type = chunk.get("type")
         if chunk_type is None:
             return False
-        return str(getattr(chunk_type, "value", chunk_type)) in _ROUND_TERMINAL_CHUNK_TYPES
+        return (
+            str(getattr(chunk_type, "value", chunk_type)) in _ROUND_TERMINAL_CHUNK_TYPES
+        )
 
     async def _begin_visible_chat_content(
         self,
@@ -19141,7 +20668,9 @@ class JiuWenSwarmDeepAdapter:
             cancel_error = exc
         if not await self._permission_dispatch.complete_cutover(
             handoff,
-            discard=lambda keys: self._discard_frozen_permission_continuation(request.session_id, keys),
+            discard=lambda keys: self._discard_frozen_permission_continuation(
+                request.session_id, keys
+            ),
             discard_confirmed=cancel_error is None,
             keep_lock=True,
         ):
@@ -19241,7 +20770,9 @@ class JiuWenSwarmDeepAdapter:
         )
 
     def _input_guard_config(self) -> InputGuardConfig:
-        react_config = self._config_cache if isinstance(self._config_cache, dict) else {}
+        react_config = (
+            self._config_cache if isinstance(self._config_cache, dict) else {}
+        )
         return parse_input_guard_config(react_config.get("input_guard_config"))
 
     def _input_guard_language(self) -> str:
@@ -19398,7 +20929,9 @@ class JiuWenSwarmDeepAdapter:
                 try:
                     token_counter = context.token_counter()
                 except Exception:  # noqa: BLE001
-                    logger.debug("[InputGuard] token counter unavailable", exc_info=True)
+                    logger.debug(
+                        "[InputGuard] token counter unavailable", exc_info=True
+                    )
                     token_counter = None
 
         return (
@@ -19439,7 +20972,9 @@ class JiuWenSwarmDeepAdapter:
             resolved = self._resolve_model_name()
             model_name = "" if resolved == "unknown" else resolved
 
-        config_base = self._config_base_cache if isinstance(self._config_base_cache, dict) else {}
+        config_base = (
+            self._config_base_cache if isinstance(self._config_base_cache, dict) else {}
+        )
         models = config_base.get("models")
         if not isinstance(models, dict):
             return model_name, None
@@ -19463,7 +20998,9 @@ class JiuWenSwarmDeepAdapter:
                 model_client_config = (
                     model_client_config if isinstance(model_client_config, dict) else {}
                 )
-                entry_model_name = str(model_client_config.get("model_name") or "").strip()
+                entry_model_name = str(
+                    model_client_config.get("model_name") or ""
+                ).strip()
                 entry_alias = str(entry.get("alias") or "").strip()
                 entry_id = str(entry.get("model_id") or "").strip()
                 if selection_id and entry_id == selection_id:
@@ -19474,7 +21011,9 @@ class JiuWenSwarmDeepAdapter:
                     )
                 if model_name and model_name in {entry_model_name, entry_alias}:
                     model_config = entry.get("model_config_obj")
-                    return model_name, model_config if isinstance(model_config, dict) else None
+                    return model_name, model_config if isinstance(
+                        model_config, dict
+                    ) else None
         return model_name, None
 
     @staticmethod
@@ -19560,10 +21099,17 @@ class JiuWenSwarmDeepAdapter:
         rail = getattr(self, "_voice_agent_task_rail", None)
         bindings = getattr(rail, "managed_tasks", {})
         binding = bindings.get(request.session_id)
-        if (binding is not None and binding.request_id != request.request_id
-                and not (request.channel_id == "video_tool"
-                         and isinstance(inputs.get("query"), InteractiveInput))):
-            raise RuntimeError("全双工工具任务正在执行，请等待任务完成后再发送文字消息。")
+        if (
+            binding is not None
+            and binding.request_id != request.request_id
+            and not (
+                request.channel_id == "video_tool"
+                and isinstance(inputs.get("query"), InteractiveInput)
+            )
+        ):
+            raise RuntimeError(
+                "全双工工具任务正在执行，请等待任务完成后再发送文字消息。"
+            )
         if request.channel_id == "ag-ui":
             from jiuwenswarm.runtime.client_tools import (
                 _APPLICATION_RUNS,
@@ -19573,13 +21119,21 @@ class JiuWenSwarmDeepAdapter:
                 replace_application_tools,
                 validate_complete_client_answers,
             )
+
             pending = await self.pending_interactions(request.session_id)
             resume = is_client_tool_resume(request.params)
             if pending or resume:
                 if not resume:
-                    raise ValueError("pending application tools require their complete answers")
+                    raise ValueError(
+                        "pending application tools require their complete answers"
+                    )
                 validate_complete_client_answers(request.params.get("answers"), pending)
-            reference = inputs.get("run", {}).get("context", {}).get("extra", {}).get(APPLICATION_RUN_REF)
+            reference = (
+                inputs.get("run", {})
+                .get("context", {})
+                .get("extra", {})
+                .get(APPLICATION_RUN_REF)
+            )
             data = _APPLICATION_RUNS.get(reference)
             if data is None:
                 raise ValueError("application invocation context is unavailable")
@@ -19588,36 +21142,63 @@ class JiuWenSwarmDeepAdapter:
             for tool in data["tools"]:
                 existing = self._instance.ability_manager.get(tool.card.name)
                 if existing is not None and existing is not owned.get(tool.card.name):
-                    raise ValueError(f"client tool conflicts with an existing tool: {tool.card.name}")
+                    raise ValueError(
+                        f"client tool conflicts with an existing tool: {tool.card.name}"
+                    )
             if resume and not owned:
                 from jiuwenswarm.server.runtime.session.session_metadata import (
                     get_session_metadata,
                 )
-                metadata = get_session_metadata(request.session_id, enable_writeback=False)
-                saved_tools = parse_client_tools(metadata.get("application_client_tools", []))
+
+                metadata = get_session_metadata(
+                    request.session_id, enable_writeback=False
+                )
+                saved_tools = parse_client_tools(
+                    metadata.get("application_client_tools", [])
+                )
                 replace_application_tools(self._instance, saved_tools)
             if not resume:
                 replace_application_tools(self._instance, data["tools"])
             from jiuwenswarm.server.runtime.session.session_metadata import (
                 patch_session_metadata,
             )
-            patch_session_metadata(request.session_id, {"application_execution": {
-                "request_id": request.request_id, "state": "preparing",
-            }})
+
+            patch_session_metadata(
+                request.session_id,
+                {
+                    "application_execution": {
+                        "request_id": request.request_id,
+                        "state": "preparing",
+                    }
+                },
+            )
         if is_client_tool_resume(request.params):
-            validate_client_tool_answers(self._loop_session_of_instance(), inputs.get("query"))
+            validate_client_tool_answers(
+                self._loop_session_of_instance(), inputs.get("query")
+            )
         if getattr(request, "approval_handoff", None) is not None:
             from jiuwenswarm.server.web_approval import validate_checkpoint
 
-            if self._enable_auto_permission or not isinstance(inputs.get("query"), InteractiveInput):
+            if self._enable_auto_permission or not isinstance(
+                inputs.get("query"), InteractiveInput
+            ):
                 raise PermissionCardExpiredError()
-            validate_checkpoint(request, self.paused_interaction_events(), self._loop_session_of_instance())
-        if (self._enable_auto_permission
-                and str(request.params.get("source") or "").strip() == "permission_interrupt"):
+            validate_checkpoint(
+                request,
+                self.paused_interaction_events(),
+                self._loop_session_of_instance(),
+            )
+        if (
+            self._enable_auto_permission
+            and str(request.params.get("source") or "").strip()
+            == "permission_interrupt"
+        ):
             validate_permission_answer_items(request.params.get("answers"))
         # An interrupt resume must preserve the pending assistant/tool ordering.
         if not isinstance(inputs.get("query"), InteractiveInput):
-            await self._get_hook_services().sync_conversation_context(self._instance, request.session_id)
+            await self._get_hook_services().sync_conversation_context(
+                self._instance, request.session_id
+            )
         if not self._enable_auto_permission:
             await self._discard_pending_core_interrupt_for_fresh_input(request, inputs)
             return inputs
@@ -19643,19 +21224,26 @@ class JiuWenSwarmDeepAdapter:
         """Reserve one exact permission head or validate one ordinary ask answer."""
         root_session_id = self._resolve_interrupt_session_id(request.session_id)
         return self._permission_dispatch.prepare_resume(
-            inputs, root_session_id=root_session_id, loop_session=self._loop_session_of_instance(),
+            inputs,
+            root_session_id=root_session_id,
+            loop_session=self._loop_session_of_instance(),
             client_tool_resume=is_client_tool_resume(request.params),
         )
 
     def _should_refresh_cron_web_context(
-        self, request: AgentRequest, *, send_without_output: bool,
+        self,
+        request: AgentRequest,
+        *,
+        send_without_output: bool,
     ) -> bool:
         """Check whether the first Web follow-up can refresh an idle cron context."""
         if send_without_output or request.channel_id != "web":
             return False
         if (request.metadata or {}).get("cron"):
             return False
-        if not request.session_id or getattr(self, "_cron_web_context_refreshed", False):
+        if not request.session_id or getattr(
+            self, "_cron_web_context_refreshed", False
+        ):
             return False
         session_id = request.session_id
         if not self._is_cron_execution_session(session_id):
@@ -19685,11 +21273,16 @@ class JiuWenSwarmDeepAdapter:
         send_without_output: bool,
     ) -> tuple[Any | None, bool]:
         return await self._get_execution_driver().attach_and_send(
-            request, inputs, send_without_output=send_without_output,
+            request,
+            inputs,
+            send_without_output=send_without_output,
         )
 
     async def _send_input_with_permission_resume_guard(
-        self, request: SendInputRequest, *, send: Any = None,
+        self,
+        request: SendInputRequest,
+        *,
+        send: Any = None,
     ) -> bool:
         return await self._get_execution_driver().send(request, send=send)
 
@@ -19821,7 +21414,9 @@ class JiuWenSwarmDeepAdapter:
                     op[key] = int(value.strip())
         return op
 
-    async def _abort_shared_agent_if_safe(self, normalized_sid: str, intent: str) -> bool:
+    async def _abort_shared_agent_if_safe(
+        self, normalized_sid: str, intent: str
+    ) -> bool:
         """Global DeepAgent/scheduler abort when safe for unrelated sessions."""
         if self._instance is None:
             return True
@@ -19863,9 +21458,13 @@ class JiuWenSwarmDeepAdapter:
         intent: str,
         new_input: Any,
     ) -> "AgentResponse":
-        return await self._get_execution_driver().interrupt_interaction(request, intent, new_input)
+        return await self._get_execution_driver().interrupt_interaction(
+            request, intent, new_input
+        )
 
-    def _cancel_scheduler_running_tasks(self, execution_task: asyncio.Task | None = None) -> set[asyncio.Task]:
+    def _cancel_scheduler_running_tasks(
+        self, execution_task: asyncio.Task | None = None
+    ) -> set[asyncio.Task]:
         """Cancel in-flight asyncio.Tasks in the Controller's TaskScheduler.
 
         Cooperative abort (rail.abort + instance.abort) only stops at checkpoints,
@@ -19873,16 +21472,22 @@ class JiuWenSwarmDeepAdapter:
         at the await point to abort immediately.
         """
         try:
-            controller = getattr(self._instance, '_loop_controller', None)
-            scheduler = getattr(controller, '_task_scheduler', None)
-            running = getattr(scheduler, '_running_tasks', None) or {}
-            executions = {entry[1] for entry in list(running.values()) if entry[1] is not None}
+            controller = getattr(self._instance, "_loop_controller", None)
+            scheduler = getattr(controller, "_task_scheduler", None)
+            running = getattr(scheduler, "_running_tasks", None) or {}
+            executions = {
+                entry[1] for entry in list(running.values()) if entry[1] is not None
+            }
             # Permission continuations can run task_tool directly, outside the
             # scheduler map. Use the exact registered execution in that case.
             if execution_task is not None:
                 executions.add(execution_task)
             current_task = asyncio.current_task()
-            executions = {task for task in executions if task is not current_task and not task.done()}
+            executions = {
+                task
+                for task in executions
+                if task is not current_task and not task.done()
+            }
             cancelled_count = 0
             for exec_task in executions:
                 if not exec_task.cancelling():
@@ -19918,7 +21523,9 @@ class JiuWenSwarmDeepAdapter:
             await revoke_skill_authorization(
                 self._parent_session_id,
                 reason="gateway_disconnect",
-                sessions_root=getattr(self._skill_authorization_rail, "sessions_root", None),
+                sessions_root=getattr(
+                    self._skill_authorization_rail, "sessions_root", None
+                ),
             )
         else:
             for session_id, adapter in list(self._session_adapters.items()):
@@ -19942,7 +21549,9 @@ class JiuWenSwarmDeepAdapter:
         if self._stream_event_rail is not None:
             # Abort all active sessions on this shared adapter.
             # Use list() snapshot since abort() doesn't mutate the Counter.
-            active = [sid for sid, count in self._active_session_ids.items() if count > 0]
+            active = [
+                sid for sid, count in self._active_session_ids.items() if count > 0
+            ]
             if active:
                 for sid in active:
                     self._stream_event_rail.abort(sid)
@@ -19973,11 +21582,13 @@ class JiuWenSwarmDeepAdapter:
         mcc_obj = getattr(model, "model_client_config", None)
         if not isinstance(mcc_obj, ModelClientConfig):
             return False
-        return _mcc_looks_usable({
-            "api_key": mcc_obj.api_key,
-            "api_base": getattr(mcc_obj, "api_base", None),
-            "client_provider": getattr(mcc_obj, "client_provider", None),
-        })
+        return _mcc_looks_usable(
+            {
+                "api_key": mcc_obj.api_key,
+                "api_base": getattr(mcc_obj, "api_base", None),
+                "client_provider": getattr(mcc_obj, "client_provider", None),
+            }
+        )
 
     def _has_valid_model_config(self, requested_model_name: str = "") -> bool:
         """检查本次请求实际会使用的模型配置是否有效。"""
@@ -19989,16 +21600,24 @@ class JiuWenSwarmDeepAdapter:
         """Handle chat.user_answer request."""
         self.validate_auto_permission_workspace_request(request)
         if not self._is_session_scoped_adapter:
-            session_adapter = await self._get_or_create_session_adapter(request.session_id)
+            session_adapter = await self._get_or_create_session_adapter(
+                request.session_id
+            )
             try:
                 return await session_adapter.handle_user_answer(request)
             finally:
                 self._schedule_idle_session_eviction()
 
         request_id = (
-            request.params.get("request_id", "") if isinstance(request.params, dict) else ""
+            request.params.get("request_id", "")
+            if isinstance(request.params, dict)
+            else ""
         )
-        answers = request.params.get("answers", []) if isinstance(request.params, dict) else []
+        answers = (
+            request.params.get("answers", [])
+            if isinstance(request.params, dict)
+            else []
+        )
         session_id = request.session_id
         resolved = False
         response_payload: dict[str, Any] | None = None
@@ -20008,7 +21627,10 @@ class JiuWenSwarmDeepAdapter:
             )
 
             resolved = resolve_subagent_approval(
-                session_id=session_id, request_id=request_id, params=request.params, channel_id=request.channel_id,
+                session_id=session_id,
+                request_id=request_id,
+                params=request.params,
+                channel_id=request.channel_id,
             )
         elif request_id.startswith("symphony_experience_"):
             response_payload = await self._handle_symphony_experience_answer(
@@ -20035,7 +21657,9 @@ class JiuWenSwarmDeepAdapter:
             )
         elif request_id.startswith("skill_evolve_"):
             resolved = await self._handle_evolution_approval(request_id, answers)
-        elif self._is_interrupt_skill_evolution_approval_params(request_id, request.params):
+        elif self._is_interrupt_skill_evolution_approval_params(
+            request_id, request.params
+        ):
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] interrupt evolution approval received via "
                 "chat.user_answer; gateway should route it as chat.send: request_id=%s",
@@ -20154,7 +21778,9 @@ class JiuWenSwarmDeepAdapter:
         resolves the pending human-session future on the run's reply topic.
         """
         if not self._is_session_scoped_adapter:
-            session_adapter = await self._get_or_create_session_adapter(request.session_id)
+            session_adapter = await self._get_or_create_session_adapter(
+                request.session_id
+            )
             try:
                 return await session_adapter.handle_swarmflow_reply(request)
             finally:
@@ -20192,7 +21818,10 @@ class JiuWenSwarmDeepAdapter:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={"ok": False, "error": "missing session_id/correlation_id/answer"},
+                payload={
+                    "ok": False,
+                    "error": "missing session_id/correlation_id/answer",
+                },
                 metadata=request.metadata,
             )
 
@@ -20220,13 +21849,17 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] swarmflow skip reply rejected: "
                     "pinned agent-core lacks HUMAN_REPLY_SKIP, skip cannot take "
                     "effect; session_id=%s corr=%s",
-                    session_id, corr,
+                    session_id,
+                    corr,
                 )
                 return AgentResponse(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=False,
-                    payload={"ok": False, "error": "agent-core pin predates HUMAN_REPLY_SKIP"},
+                    payload={
+                        "ok": False,
+                        "error": "agent-core pin predates HUMAN_REPLY_SKIP",
+                    },
                     metadata=request.metadata,
                 )
             answer = HUMAN_REPLY_SKIP
@@ -20244,7 +21877,9 @@ class JiuWenSwarmDeepAdapter:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] swarmflow reply delivery failed: "
                 "session_id=%s corr=%s error=%s",
-                session_id, corr, exc,
+                session_id,
+                corr,
+                exc,
             )
             ok, reason = False, "exception"
 
@@ -20272,15 +21907,21 @@ class JiuWenSwarmDeepAdapter:
         )
 
     @staticmethod
-    def _is_interrupt_skill_evolution_approval_params(request_id: str, params: Any) -> bool:
+    def _is_interrupt_skill_evolution_approval_params(
+        request_id: str, params: Any
+    ) -> bool:
         if not isinstance(params, dict):
             return False
         if isinstance(request_id, str) and request_id.startswith("call_"):
-            return JiuWenSwarmDeepAdapter._is_regular_skill_evolution_approval_params(params)
+            return JiuWenSwarmDeepAdapter._is_regular_skill_evolution_approval_params(
+                params
+            )
         evolution_meta = evolution_meta_from_params(params)
         return (
             evolution_meta.get("approval_transport") == "interrupt"
-            and JiuWenSwarmDeepAdapter._is_regular_skill_evolution_approval_params(params)
+            and JiuWenSwarmDeepAdapter._is_regular_skill_evolution_approval_params(
+                params
+            )
         )
 
     @staticmethod
@@ -20302,7 +21943,11 @@ class JiuWenSwarmDeepAdapter:
             return False
         approval_kind = evolution_meta.get("approval_kind")
         rail_kind = evolution_meta.get("rail_kind")
-        return approval_kind in (None, "", "evolve") and rail_kind in (None, "", "regular")
+        return approval_kind in (None, "", "evolve") and rail_kind in (
+            None,
+            "",
+            "regular",
+        )
 
     async def handle_heartbeat(self, request: AgentRequest) -> AgentResponse | None:
         """Answer a HealthCheck probe without executing workspace user tasks."""
@@ -20332,7 +21977,9 @@ class JiuWenSwarmDeepAdapter:
         """
         rail = self._skill_evolution_rail
         if rail is None:
-            logger.warning("[JiuWenSwarmDeepAdapter] evolution approval failed: no SkillEvolutionRail")
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] evolution approval failed: no SkillEvolutionRail"
+            )
             return False
 
         record_ids_by_index = record_ids_from_pending_approval(rail, request_id)
@@ -20349,14 +21996,20 @@ class JiuWenSwarmDeepAdapter:
                 approved_record_ids,
                 legacy_fallback=True,
             )
-            logger.info("[JiuWenSwarmDeepAdapter] evolution approval accepted: request_id=%s", request_id)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] evolution approval accepted: request_id=%s",
+                request_id,
+            )
         else:
             await reject_evolution_records(
                 rail,
                 request_id,
                 legacy_fallback=True,
             )
-            logger.info("[JiuWenSwarmDeepAdapter] evolution approval rejected: request_id=%s", request_id)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] evolution approval rejected: request_id=%s",
+                request_id,
+            )
 
         return True
 
@@ -20372,7 +22025,10 @@ class JiuWenSwarmDeepAdapter:
                 find_team_skill_rail_across_managers,
                 get_team_manager,
             )
-            rail = get_team_manager(channel_id).find_team_skill_rail_for_request(request_id)
+
+            rail = get_team_manager(channel_id).find_team_skill_rail_for_request(
+                request_id
+            )
             if rail is not None:
                 return rail
             return find_team_skill_rail_across_managers(request_id)
@@ -20388,7 +22044,9 @@ class JiuWenSwarmDeepAdapter:
     ) -> bool:
         rail = self.find_team_skill_rail(request_id, channel_id)
         if rail is None:
-            logger.warning("[JiuWenSwarmDeepAdapter] team skill evolve approval failed: no TeamSkillEvolutionRail")
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] team skill evolve approval failed: no TeamSkillEvolutionRail"
+            )
             return False
 
         record_ids_by_index = record_ids_from_pending_approval(rail, request_id)
@@ -20400,16 +22058,16 @@ class JiuWenSwarmDeepAdapter:
 
         logger.info(
             "[JiuWenSwarmDeepAdapter] team skill evolve approval: request_id=%s, answers=%s, accepted=%s",
-            request_id, answers, accepted,
+            request_id,
+            answers,
+            accepted,
         )
 
         if accepted:
             await approve_evolution_records(rail, request_id, approved_record_ids)
             pop_continuation = getattr(rail, "pop_approval_continuation", None)
             continuation = (
-                pop_continuation(request_id)
-                if callable(pop_continuation)
-                else None
+                pop_continuation(request_id) if callable(pop_continuation) else None
             )
             if continuation:
                 from jiuwenswarm.agents.harness.team.team_manager import (
@@ -20429,10 +22087,16 @@ class JiuWenSwarmDeepAdapter:
                     )
             # Skills live in one physical library, so no workspace links need
             # refreshing after the approval has been persisted.
-            logger.info("[JiuWenSwarmDeepAdapter] team skill evolve accepted: request_id=%s", request_id)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] team skill evolve accepted: request_id=%s",
+                request_id,
+            )
         else:
             await reject_evolution_records(rail, request_id)
-            logger.info("[JiuWenSwarmDeepAdapter] team skill evolve rejected: request_id=%s", request_id)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] team skill evolve rejected: request_id=%s",
+                request_id,
+            )
 
         await self._push_team_skill_evolve_resolution_status(
             request_id,
@@ -20451,7 +22115,9 @@ class JiuWenSwarmDeepAdapter:
     ) -> bool:
         rail = self.find_team_skill_rail(request_id, channel_id)
         if rail is None:
-            logger.warning("[JiuWenSwarmDeepAdapter] team simplify approval failed: no TeamSkillEvolutionRail")
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] team simplify approval failed: no TeamSkillEvolutionRail"
+            )
             return False
 
         accepted = answers_select_option(answers, EVOLUTION_EXECUTE_LABELS)
@@ -20459,10 +22125,16 @@ class JiuWenSwarmDeepAdapter:
             await rail.on_approve_simplify(request_id)
             # No library-side fan-out is needed: the single Skill library is re-read by
             # SkillUseRail on every model call.
-            logger.info("[JiuWenSwarmDeepAdapter] team simplify accepted: request_id=%s", request_id)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] team simplify accepted: request_id=%s",
+                request_id,
+            )
         else:
             await rail.on_reject_simplify(request_id)
-            logger.info("[JiuWenSwarmDeepAdapter] team simplify rejected: request_id=%s", request_id)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] team simplify rejected: request_id=%s",
+                request_id,
+            )
 
         return True
 
@@ -20483,7 +22155,9 @@ class JiuWenSwarmDeepAdapter:
                 channel_id,
             )
         if rail_kind == "regular":
-            return await self._handle_governance_approval(request_id, answers, "simplify")
+            return await self._handle_governance_approval(
+                request_id, answers, "simplify"
+            )
 
         if self.find_team_skill_rail(request_id, channel_id) is not None:
             return await self._handle_team_simplify_approval(
@@ -20540,7 +22214,10 @@ class JiuWenSwarmDeepAdapter:
         if stream_chunk_writes_history(event):
             return None
         parsed = JiuWenSwarmDeepAdapter._parse_stream_chunk(event)
-        if not isinstance(parsed, dict) or parsed.get("event_type") != "chat.ask_user_question":
+        if (
+            not isinstance(parsed, dict)
+            or parsed.get("event_type") != "chat.ask_user_question"
+        ):
             return None
         request_id = parsed.get("request_id")
         questions = parsed.get("questions")
@@ -20582,7 +22259,9 @@ class JiuWenSwarmDeepAdapter:
         action_label: str,
     ) -> str:
         summaries = "\n".join(
-            f"  {i + 1}. {q.get('question', '')[:200]}" for i, q in enumerate(questions) if isinstance(q, dict)
+            f"  {i + 1}. {q.get('question', '')[:200]}"
+            for i, q in enumerate(questions)
+            if isinstance(q, dict)
         )
         return f"已为 Skill '{skill_name}' {action_label} {len(questions)} 条待审批内容：\n{summaries}"
 
@@ -20648,7 +22327,9 @@ class JiuWenSwarmDeepAdapter:
         """Unified handler for simplify governance approvals."""
         rail = self._skill_evolution_rail
         if rail is None:
-            logger.warning("[JiuWenSwarmDeepAdapter] governance approval failed: no SkillEvolutionRail")
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] governance approval failed: no SkillEvolutionRail"
+            )
             return False
 
         accept_labels = {"执行"} if kind == "simplify" else set()
@@ -20666,12 +22347,16 @@ class JiuWenSwarmDeepAdapter:
 
         logger.info(
             "[JiuWenSwarmDeepAdapter] governance %s %s: request_id=%s",
-            kind, "accepted" if accepted else "rejected", request_id,
+            kind,
+            "accepted" if accepted else "rejected",
+            request_id,
         )
         return True
 
     @staticmethod
-    def _followup_response(action: str, followup_prompt: str, skill_name: str) -> dict[str, Any]:
+    def _followup_response(
+        action: str, followup_prompt: str, skill_name: str
+    ) -> dict[str, Any]:
         return {
             "action": action,
             "followup_prompt": followup_prompt,
@@ -20703,12 +22388,16 @@ class JiuWenSwarmDeepAdapter:
         # code 系 / team 系（含 team.work.*）均不放行。不用 deprecate_mode，因为
         # 它会把 agent.fast 归一到 agent.work.normal 而误放行。
         if mode not in {
-            "agent", "agent.plan",
-            "agent.work.normal", "agent.work.plan",
+            "agent",
+            "agent.plan",
+            "agent.work.normal",
+            "agent.work.plan",
         }:
             display_mode = str(mode or "当前").strip() or "当前"
             return f"{display_mode} 模式下演进功能不可用。"
-        if not get_skill_evolution_enabled(self._config_base_cache or self._config_cache):
+        if not get_skill_evolution_enabled(
+            self._config_base_cache or self._config_cache
+        ):
             return "演进功能未启用。"
         await self._ensure_active_evolution_rails_registered()
         if self._evolution_manager is None and self._skill_evolution_rail is None:
@@ -20728,7 +22417,12 @@ class JiuWenSwarmDeepAdapter:
         )
 
         return await run_adapter_slash_command(
-            self, query, session_id, mode, channel_id, self._handle_native_slash_command,
+            self,
+            query,
+            session_id,
+            mode,
+            channel_id,
+            self._handle_native_slash_command,
         )
 
     async def _handle_native_slash_command(
@@ -20793,7 +22487,11 @@ class JiuWenSwarmDeepAdapter:
     @staticmethod
     def _format_goal_control_message(action: str, goal: dict[str, Any] | None) -> str:
         if action == "get":
-            return "No goal in this session." if goal is None else f"Goal: {goal.get('objective', '')}"
+            return (
+                "No goal in this session."
+                if goal is None
+                else f"Goal: {goal.get('objective', '')}"
+            )
         if action == "pause":
             return "Goal paused." if goal is not None else "No goal in this session."
         if action == "clear":
@@ -20818,7 +22516,10 @@ class JiuWenSwarmDeepAdapter:
         """忙碌插队：上一轮 user 仍在，或同 session 另有并发任务（如 chat.send）。"""
         if self._current_interaction_run_kind() == "user":
             return True
-        if self._stream_content_run_kind == "user" or self._stream_round_kind_latch == "user":
+        if (
+            self._stream_content_run_kind == "user"
+            or self._stream_round_kind_latch == "user"
+        ):
             return True
         sid = self._resolve_interrupt_session_id(session_id)
         # 本 stream 已 _mark_session_active，count>1 表示还有别的请求在跑
@@ -20835,7 +22536,8 @@ class JiuWenSwarmDeepAdapter:
         pending = _pending_goal_objective_history.pop(sid, None)
         if not pending:
             return
-        await run_history_io(append_history_record,
+        await run_history_io(
+            append_history_record,
             timestamp=float(timestamp if timestamp is not None else time.time()),
             **pending,
         )
@@ -20876,14 +22578,18 @@ class JiuWenSwarmDeepAdapter:
             },
         }
         should_defer = (
-            defer if defer is not None else self._should_defer_goal_objective_history(sid)
+            defer
+            if defer is not None
+            else self._should_defer_goal_objective_history(sid)
         )
         resolved = self._resolve_interrupt_session_id(sid)
         if should_defer:
             _pending_goal_objective_history[resolved] = record_kwargs
             return
         _pending_goal_objective_history.pop(resolved, None)
-        await run_history_io(append_history_record, timestamp=time.time(), **record_kwargs)
+        await run_history_io(
+            append_history_record, timestamp=time.time(), **record_kwargs
+        )
 
     @staticmethod
     def _goal_completed_history_exists(session_id: str, goal_id: str) -> bool:
@@ -20895,7 +22601,10 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 if str(rec.get("id") or "") == message_id:
                     return True
-                if rec.get("is_goal_completed_message") and str(rec.get("goal_id") or "") == goal_id:
+                if (
+                    rec.get("is_goal_completed_message")
+                    and str(rec.get("goal_id") or "") == goal_id
+                ):
                     return True
         except Exception:
             logger.debug(
@@ -20926,7 +22635,9 @@ class JiuWenSwarmDeepAdapter:
         if not goal_id:
             return
         sid = (session_id or "default").strip() or "default"
-        if await run_history_io(JiuWenSwarmDeepAdapter._goal_completed_history_exists, sid, goal_id):
+        if await run_history_io(
+            JiuWenSwarmDeepAdapter._goal_completed_history_exists, sid, goal_id
+        ):
             return
 
         evidence = ""
@@ -20935,9 +22646,12 @@ class JiuWenSwarmDeepAdapter:
             evidence = str(last_assessment.get("evidence") or "").strip()
         # Keep the existing frontend GoalCompletedCard wire format so history
         # restore / localStorage merge keep working without a content-parser fork.
-        content = "goal.completed:" + json.dumps({"evidence": evidence}, ensure_ascii=False)
+        content = "goal.completed:" + json.dumps(
+            {"evidence": evidence}, ensure_ascii=False
+        )
         message_id = f"goal-completed-{goal_id}"
-        await run_history_io(append_history_record,
+        await run_history_io(
+            append_history_record,
             session_id=sid,
             request_id=message_id,
             channel_id=channel_id,
@@ -21162,7 +22876,9 @@ class JiuWenSwarmDeepAdapter:
             else "goal_control",
             "action": normalized_action,
             "goal": goal_payload,
-            "output": self._format_goal_control_message(normalized_action, goal_payload),
+            "output": self._format_goal_control_message(
+                normalized_action, goal_payload
+            ),
         }
 
     async def handle_goal_command_structured(
@@ -21193,10 +22909,14 @@ class JiuWenSwarmDeepAdapter:
             return None
         args = text[5:].strip()
         if not args:
-            return await self._dispatch_goal_control(action="get", session_id=session_id)
+            return await self._dispatch_goal_control(
+                action="get", session_id=session_id
+            )
         lower = args.lower()
         if lower in {"pause", "resume", "clear"}:
-            return await self._dispatch_goal_control(action=lower, session_id=session_id)
+            return await self._dispatch_goal_control(
+                action=lower, session_id=session_id
+            )
         if lower.startswith("set "):
             objective = args[4:].strip()
         elif lower == "set":
@@ -21242,56 +22962,96 @@ class JiuWenSwarmDeepAdapter:
         request_params = request.params if isinstance(request.params, dict) else {}
         from jiuwenswarm.runtime.run_context import CURRENT_RUN_CONTEXT, RunContext
         from jiuwenswarm.runtime.run_permissions import RUN_PERMISSIONS
+
         run_permissions = (
             request_params.get("run_permissions")
-            if request.channel_id == "process_cli" else None
+            if request.channel_id == "process_cli"
+            else None
         )
-        tool_levels = run_permissions.get("tools", {}) if isinstance(run_permissions, dict) else None
-        if (tool_levels is not None and self._permission_rail is None
-                and self._is_session_scoped_adapter):
-            raise ValueError("run permissions require an enabled Runtime permission rail")
+        tool_levels = (
+            run_permissions.get("tools", {})
+            if isinstance(run_permissions, dict)
+            else None
+        )
+        if (
+            tool_levels is not None
+            and self._permission_rail is None
+            and self._is_session_scoped_adapter
+        ):
+            raise ValueError(
+                "run permissions require an enabled Runtime permission rail"
+            )
         inherited = CURRENT_RUN_CONTEXT.get()
         context = RunContext(
             request_id=str(request.request_id or ""),
             session_id=str(request.session_id or ""),
-            max_turns=inherited.max_turns if inherited and inherited.request_id == request.request_id else None,
+            max_turns=inherited.max_turns
+            if inherited and inherited.request_id == request.request_id
+            else None,
             max_budget_usd=inherited.max_budget_usd
             if inherited and inherited.request_id == request.request_id
             else None,
-            host_tools=inherited.host_tools if inherited and inherited.request_id == request.request_id else (),
-            tool_permissions=tuple(tool_levels.items()) if isinstance(tool_levels, dict) else None,
+            host_tools=inherited.host_tools
+            if inherited and inherited.request_id == request.request_id
+            else (),
+            tool_permissions=tuple(tool_levels.items())
+            if isinstance(tool_levels, dict)
+            else None,
             credential_context=self._scoped_login_auth(request),
             supports_permission_approval=(
-                request.channel_id != "ag-ui" and request_params.get("supports_permission_approval",
-                                   request_params.get("supports_user_interaction", True)) is True
+                request.channel_id != "ag-ui"
+                and request_params.get(
+                    "supports_permission_approval",
+                    request_params.get("supports_user_interaction", True),
+                )
+                is True
             ),
         )
         permission_rail = self._permission_rail
         approval_rail = (
             getattr(permission_rail, "base_rail", permission_rail)
-            if request.channel_id in {"process_cli", "ag-ui"} else None
+            if request.channel_id in {"process_cli", "ag-ui"}
+            else None
         )
-        previous_approval_support = getattr(approval_rail, "supports_permission_approval", None)
+        previous_approval_support = getattr(
+            approval_rail, "supports_permission_approval", None
+        )
         previous_rail_levels = (
             getattr(permission_rail, "run_permission_levels", None)
-            if permission_rail is not None else None
+            if permission_rail is not None
+            else None
         )
         with ExitStack() as cleanup:
             if approval_rail is not None:
                 # SDK tool callbacks can run in tasks created before this request's
                 # ContextVars. Bind this restriction to the session's rail as well.
-                cleanup.callback(setattr, approval_rail, "supports_permission_approval", previous_approval_support)
-                approval_rail.supports_permission_approval = context.supports_permission_approval
+                cleanup.callback(
+                    setattr,
+                    approval_rail,
+                    "supports_permission_approval",
+                    previous_approval_support,
+                )
+                approval_rail.supports_permission_approval = (
+                    context.supports_permission_approval
+                )
             if permission_rail is not None:
-                cleanup.callback(setattr, permission_rail, "run_permission_levels", previous_rail_levels)
+                cleanup.callback(
+                    setattr,
+                    permission_rail,
+                    "run_permission_levels",
+                    previous_rail_levels,
+                )
                 permission_rail.run_permission_levels = tool_levels
             run_permissions_token = RUN_PERMISSIONS.set(tool_levels)
-            cleanup.callback(_reset_context_variable, RUN_PERMISSIONS, run_permissions_token)
+            cleanup.callback(
+                _reset_context_variable, RUN_PERMISSIONS, run_permissions_token
+            )
             runtime_mode = str(request_params.get("mode") or "agent").strip().lower()
             root_invocation_token = bind_root_permission_request(
                 root_session_id=self._resolve_interrupt_session_id(request.session_id),
                 request_id=str(request.request_id or "").strip(),
-                enabled=self._enable_auto_permission and not is_team_params(request_params)
+                enabled=self._enable_auto_permission
+                and not is_team_params(request_params)
                 and runtime_mode != "auto_harness",
                 queue=self._root_permission_queue,
             )
@@ -21299,11 +23059,15 @@ class JiuWenSwarmDeepAdapter:
             channel_token = TOOL_PERMISSION_CHANNEL_ID.set(
                 (request.channel_id or "").strip()
             )
-            cleanup.callback(_reset_context_variable, TOOL_PERMISSION_CHANNEL_ID, channel_token)
+            cleanup.callback(
+                _reset_context_variable, TOOL_PERMISSION_CHANNEL_ID, channel_token
+            )
             request_token = TOOL_PERMISSION_REQUEST_ID.set(
                 (request.request_id or "").strip()
             )
-            cleanup.callback(_reset_context_variable, TOOL_PERMISSION_REQUEST_ID, request_token)
+            cleanup.callback(
+                _reset_context_variable, TOOL_PERMISSION_REQUEST_ID, request_token
+            )
             if self._is_session_scoped_adapter and self._sys_operation is not None:
                 command_token = bind_command_execution(
                     self._sys_operation,
@@ -21314,11 +23078,16 @@ class JiuWenSwarmDeepAdapter:
                 )
                 cleanup.callback(reset_command_execution, command_token)
             context_token = CURRENT_RUN_CONTEXT.set(context)
-            cleanup.callback(_reset_context_variable, CURRENT_RUN_CONTEXT, context_token)
+            cleanup.callback(
+                _reset_context_variable, CURRENT_RUN_CONTEXT, context_token
+            )
             yield
 
     async def _ensure_extension_session_started(
-        self, request: AgentRequest, inputs: dict[str, Any], model_info: dict[str, object] | None,
+        self,
+        request: AgentRequest,
+        inputs: dict[str, Any],
+        model_info: dict[str, object] | None,
     ) -> None:
         """Notify new activations after trusted runtime binding, before input."""
         if request.req_method is not ReqMethod.CHAT_SEND:
@@ -21338,11 +23107,15 @@ class JiuWenSwarmDeepAdapter:
             metadata["project_root"] = get_project_root()
         if model_info is not None:
             metadata[SESSION_MODEL_INFO_KEY] = dict(model_info)
-        context = SessionContext(request.session_id or "default", cwd=get_cwd(), metadata=metadata)
+        context = SessionContext(
+            request.session_id or "default", cwd=get_cwd(), metadata=metadata
+        )
         # Native compaction: Keep session.start unchanged; native compaction binding is deferred.
         # self._bind_extension_compaction(context.session_id, context=context)
         await manager.ensure_session_started(
-            context, request_id=request.request_id or "", channel_id=request.channel_id or "",
+            context,
+            request_id=request.request_id or "",
+            channel_id=request.channel_id or "",
             is_interactive=inputs.get("supports_user_interaction", True) is True,
             surface="desktop" if request.channel_id == "web" else None,
         )
@@ -21352,6 +23125,7 @@ class JiuWenSwarmDeepAdapter:
         from openjiuwen.core.events import SessionContext
 
         from jiuwenswarm.extensions_v2.assembly import get_compaction_service
+
         service = get_compaction_service()
         if service is None:
             return None
@@ -21367,8 +23141,11 @@ class JiuWenSwarmDeepAdapter:
             context = getattr(self, "_extension_compact_context", None)
             if context is None or context.session_id != session_id:
                 root = getattr(self, "_project_dir", None)
-                context = SessionContext(session_id, cwd=str(root) if root else None,
-                                         metadata={"project_root": str(root)} if root else {})
+                context = SessionContext(
+                    session_id,
+                    cwd=str(root) if root else None,
+                    metadata={"project_root": str(root)} if root else {},
+                )
         self._extension_compact_context = context
 
         async def after_commit(trigger, result):
@@ -21377,20 +23154,29 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.runtime.session.session_history import (
                 append_compact_history_records,
             )
+
             native = engine.get_context(session_id=session_id)
             state = getattr(native, "_last_compaction", {})
             summary = state.get("compact_summary", "")
             if summary:
                 await asyncio.to_thread(
-                    append_compact_history_records, session_id=session_id,
+                    append_compact_history_records,
+                    session_id=session_id,
                     request_id=state.get("operation_id", "compact"),
                     channel_id=str(context.metadata.get("channel_id") or "web"),
-                    summary=summary, timestamp=time.time(), trigger="plugin",
-                    stats={"raw_total_tokens": result.tokens_before, "total_tokens": result.tokens_after},
+                    summary=summary,
+                    timestamp=time.time(),
+                    trigger="plugin",
+                    stats={
+                        "raw_total_tokens": result.tokens_before,
+                        "total_tokens": result.tokens_after,
+                    },
                     mode="agent",
                 )
+
         service.bind(
-            engine, context,
+            engine,
+            context,
             busy=lambda: bool(self._active_session_ids.get(session_id, 0))
             or self._session_has_other_running_agent_tasks(session_id),
             after_commit=after_commit,
@@ -21413,20 +23199,31 @@ class JiuWenSwarmDeepAdapter:
     ) -> AgentResponse:
         if request.channel_id == "ag-ui":
             payload = {}
-            async with aclosing(self.process_message_stream_impl(request, inputs)) as stream:
+            async with aclosing(
+                self.process_message_stream_impl(request, inputs)
+            ) as stream:
                 async for chunk in stream:
                     payload = chunk.payload or payload
             return AgentResponse(
-                request_id=request.request_id, channel_id=request.channel_id,
-                ok=payload.get("state") in {"completed", "waiting_client_tools"}, payload=payload,
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=payload.get("state") in {"completed", "waiting_client_tools"},
+                payload=payload,
             )
         async with self._permission_request_admission(request, inputs):
             self.validate_auto_permission_workspace_request(request)
 
-            with self._bind_permission_request_context(request), history_context_scope(
-                request.session_id or "default", request_id=request.request_id, request=request,
+            with (
+                self._bind_permission_request_context(request),
+                history_context_scope(
+                    request.session_id or "default",
+                    request_id=request.request_id,
+                    request=request,
+                ),
             ):
-                async with self._get_hook_services().bind_task_execution(request, self, inputs):
+                async with self._get_hook_services().bind_task_execution(
+                    request, self, inputs
+                ):
                     return await self._process_message_impl(request, inputs)
 
     async def _process_message_impl(
@@ -21436,7 +23233,10 @@ class JiuWenSwarmDeepAdapter:
             return await self._run_message(request, inputs, trace_scope)
 
     async def _run_message(
-        self, request: AgentRequest, inputs: dict[str, Any], trace_scope: ExitStack,
+        self,
+        request: AgentRequest,
+        inputs: dict[str, Any],
+        trace_scope: ExitStack,
     ) -> AgentResponse:
         """Execute a single non-streaming request and return the response.
 
@@ -21453,12 +23253,16 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.agent_observability import (
                 set_parent_request_context,
             )
+
             set_parent_request_context(
                 session_id=request.session_id or "default",
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                mode=(request.params.get("mode", "agent")
-                      if isinstance(request.params, dict) else "agent"),
+                mode=(
+                    request.params.get("mode", "agent")
+                    if isinstance(request.params, dict)
+                    else "agent"
+                ),
             )
         except Exception:
             pass
@@ -21505,7 +23309,9 @@ class JiuWenSwarmDeepAdapter:
             )
 
         if self._instance is None:
-            raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+            raise RuntimeError(
+                "JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()"
+            )
 
         await self._ensure_enterprise_models(request)
         _model_error = self._model_config_error(request)
@@ -21523,9 +23329,7 @@ class JiuWenSwarmDeepAdapter:
         mode = request.params.get("mode", "agent")
 
         slash_result = None
-        if not isinstance(
-            request.params.get(SESSION_MESSAGE_INTERNAL_KEY), dict
-        ):
+        if not isinstance(request.params.get(SESSION_MESSAGE_INTERNAL_KEY), dict):
             slash_result = await self._handle_slash_command(
                 query,
                 session_id,
@@ -21623,7 +23427,11 @@ class JiuWenSwarmDeepAdapter:
             metadata=request.metadata,
             request_id=request.request_id,
             mode=mode,
-            project_dir=(request.params.get("project_dir") if isinstance(request.params, dict) else None),
+            project_dir=(
+                request.params.get("project_dir")
+                if isinstance(request.params, dict)
+                else None
+            ),
             user_id=getattr(request, "user_id", None),
         )
         session_message_context_token = bind_session_messaging_route(
@@ -21673,11 +23481,10 @@ class JiuWenSwarmDeepAdapter:
             main_agent_trace_turn,
             sync_agent_observability,
         )
+
         inputs = self._with_symphony_request_model(inputs, resolved_model)
         inputs = self._with_execution_deadline(inputs, request)
-        inputs = with_session_messaging_route(
-            inputs, current_session_messaging_route()
-        )
+        inputs = with_session_messaging_route(inputs, current_session_messaging_route())
         AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
         try:
             await self._prepare_turn_runtime(
@@ -21698,10 +23505,14 @@ class JiuWenSwarmDeepAdapter:
                     eternal_conversation_enabled=self._resolve_eternal_conversation_enabled(
                         request.params
                     ),
-                    interaction_resume=self._is_eternal_interaction_resume(request.params),
+                    interaction_resume=self._is_eternal_interaction_resume(
+                        request.params
+                    ),
                 )
             )
-            await self._ensure_extension_session_started(request, inputs, extension_start_model_info)
+            await self._ensure_extension_session_started(
+                request, inputs, extension_start_model_info
+            )
             inputs = dict(inputs)
             inputs = self._prepare_multimodal_image_inputs(
                 request,
@@ -21750,9 +23561,7 @@ class JiuWenSwarmDeepAdapter:
             # joins writer threads; keep that off the event loop.
             await asyncio.to_thread(sync_agent_observability)
             _trajectory_mode = deprecate_mode(
-                request.params.get("mode")
-                if isinstance(request.params, dict)
-                else mode
+                request.params.get("mode") if isinstance(request.params, dict) else mode
             )
             _turn = self._resolve_trajectory_turn(request.params)
             trace_scope.enter_context(main_agent_trace_turn(self._parent_session_id))
@@ -21778,34 +23587,43 @@ class JiuWenSwarmDeepAdapter:
                 gm = self._get_goal_manager()
                 peek = getattr(gm, "peek", None) if gm is not None else None
                 record = peek() if callable(peek) else None
-                status = getattr(getattr(record, "status", None), "value", getattr(record, "status", None))
+                status = getattr(
+                    getattr(record, "status", None),
+                    "value",
+                    getattr(record, "status", None),
+                )
                 if status != "active":
                     self._permission_dispatch.release(inputs)
                     return AgentResponse(
                         request_id=request.request_id,
                         channel_id=request.channel_id,
                         ok=True,
-                        payload={"event_type": "runtime.accepted", "request_id": request.request_id},
+                        payload={
+                            "event_type": "runtime.accepted",
+                            "request_id": request.request_id,
+                        },
                         metadata=request.metadata,
                     )
                 interaction_stream = await self._instance.attach_output()
                 self._permission_dispatch.release(inputs)
             elif self._should_inject_into_existing_interaction(request.params):
                 # Idle → become the reader; busy → inject into the existing stream.
-                interaction_stream, _permission_dispatched = (
-                    await self._attach_and_send_inputs(
-                        request,
-                        inputs,
-                        send_without_output=True,
-                    )
+                (
+                    interaction_stream,
+                    _permission_dispatched,
+                ) = await self._attach_and_send_inputs(
+                    request,
+                    inputs,
+                    send_without_output=True,
                 )
             else:
-                interaction_stream, permission_dispatched = (
-                    await self._attach_and_send_inputs(
-                        request,
-                        inputs,
-                        send_without_output=False,
-                    )
+                (
+                    interaction_stream,
+                    permission_dispatched,
+                ) = await self._attach_and_send_inputs(
+                    request,
+                    inputs,
+                    send_without_output=False,
                 )
                 if interaction_stream is None and not permission_dispatched:
                     self._permission_dispatch.release(inputs)
@@ -21825,12 +23643,16 @@ class JiuWenSwarmDeepAdapter:
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=True,
-                    payload={"event_type": "runtime.accepted", "request_id": request.request_id},
+                    payload={
+                        "event_type": "runtime.accepted",
+                        "request_id": request.request_id,
+                    },
                     metadata=request.metadata,
                 )
             logger.warning(
                 "[DeepAdapter] interaction attach rid=%s session_id=%s attach_streams=%s",
-                request.request_id, session_id,
+                request.request_id,
+                session_id,
                 interaction_stream is not None,
             )
             async for chunk in interaction_stream:
@@ -21858,7 +23680,9 @@ class JiuWenSwarmDeepAdapter:
 
                         error_text = localize_execution_guard_user_error(error_text)
                         continue
-                    if chunk.type == "llm_output" and is_model_retry_payload(chunk.payload):
+                    if chunk.type == "llm_output" and is_model_retry_payload(
+                        chunk.payload
+                    ):
                         continue
                     if chunk.type in ("llm_output", "answer"):
                         if terminal_failure is not None:
@@ -21903,7 +23727,11 @@ class JiuWenSwarmDeepAdapter:
                         if parsed.get("notice_type") == "model_retry":
                             continue
                         if parsed.get("event_type") in ("chat.error", ERROR_EVENT_TYPE):
-                            error_text = parsed.get("error") or parsed.get("message") or error_text
+                            error_text = (
+                                parsed.get("error")
+                                or parsed.get("message")
+                                or error_text
+                            )
                             continue
                         if parsed.get("event_type") in USER_INTERACTION_EVENTS:
                             pending_interaction = parsed
@@ -21930,7 +23758,9 @@ class JiuWenSwarmDeepAdapter:
                         abort_active_round=interaction_stream_abort,
                     )
                 except Exception:
-                    logger.debug("[Goal] interaction stream close failed", exc_info=True)
+                    logger.debug(
+                        "[Goal] interaction stream close failed", exc_info=True
+                    )
                 if not _is_attach_only_subscription(request.params):
                     await self._commit_round_state(session_id)
             close_agent_run_span(
@@ -22037,7 +23867,9 @@ class JiuWenSwarmDeepAdapter:
             # DeepAgent routes BEFORE_INVOKE to the outer agent only. Resume
             # queue binding must also run on the inner ReAct invocation.
             event = AgentCallbackEvent.BEFORE_INVOKE
-            await instance.react_agent.register_callback(event, guard.before_invoke, guard.callback_priority(event))
+            await instance.react_agent.register_callback(
+                event, guard.before_invoke, guard.callback_priority(event)
+            )
         except Exception as exc:
             # DeepAgent unregisters all of this rail's callbacks on both agents.
             await instance.unregister_rail(guard)
@@ -22092,7 +23924,9 @@ class JiuWenSwarmDeepAdapter:
             adapter = self._get_cached_session_adapter(session_id)
             if adapter is None:
                 raise RuntimeError("session has no active adapter")
-            async with aclosing(adapter.deliver_session_input_impl(request, inputs)) as stream:
+            async with aclosing(
+                adapter.deliver_session_input_impl(request, inputs)
+            ) as stream:
                 async for chunk in stream:
                     yield chunk
             return
@@ -22105,23 +23939,31 @@ class JiuWenSwarmDeepAdapter:
                 with self._bind_permission_request_context(request):
                     token_perm = setup_permission_context(request)
                     try:
-                        accepted = await self.deliver_active_session_input(request, inputs)
+                        accepted = await self.deliver_active_session_input(
+                            request, inputs
+                        )
                     finally:
                         cleanup_permission_context(token_perm)
             if accepted:
                 yield AgentResponseChunk(
-                    request_id=request.request_id, channel_id=request.channel_id,
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
                     payload={
                         "event_type": "runtime.accepted",
                         "request_id": request.request_id,
-                        **({"input_boundary": "stream"}
-                           if sdk_input_mode(request.params) is InputDispatchMode.STEER else {}),
+                        **(
+                            {"input_boundary": "stream"}
+                            if sdk_input_mode(request.params) is InputDispatchMode.STEER
+                            else {}
+                        ),
                     },
                     is_complete=False,
                 )
                 yield AgentResponseChunk(
-                    request_id=request.request_id, channel_id=request.channel_id,
-                    payload=None, is_complete=True,
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    payload=None,
+                    is_complete=True,
                 )
                 return
             # The original execution can finish between Runtime routing and
@@ -22151,11 +23993,16 @@ class JiuWenSwarmDeepAdapter:
                 if not response.ok:
                     raise RuntimeError(str(response.payload))
                 yield AgentResponseChunk(
-                    request_id=request.request_id, channel_id=request.channel_id,
-                    payload=response.payload, metadata=response.metadata, is_complete=True,
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    payload=response.payload,
+                    metadata=response.metadata,
+                    is_complete=True,
                 )
                 return
-            async with aclosing(self.process_message_stream_impl(request, inputs)) as stream:
+            async with aclosing(
+                self.process_message_stream_impl(request, inputs)
+            ) as stream:
                 async for chunk in stream:
                     yield chunk
         finally:
@@ -22169,7 +24016,9 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
         stream = self._process_stream_with_plugin_reservation(request, inputs)
-        with use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
+        with use_plugins(
+            self._plugin_turn_packages(request), on_owner_done=stream.aclose
+        ):
             async with aclosing(stream):
                 async for chunk in stream:
                     yield chunk
@@ -22181,15 +24030,22 @@ class JiuWenSwarmDeepAdapter:
         )
 
         params = request.params if isinstance(request.params, dict) else {}
-        saved = get_session_equipment(request.session_id, cache_bust=True) if request.session_id else {}
+        saved = (
+            get_session_equipment(request.session_id, cache_bust=True)
+            if request.session_id
+            else {}
+        )
         names = [*self._current_plugin_names(), *saved.get("plugin_names", [])]
         selected = params.get("plugin_names", [])
         if isinstance(selected, list):
             names.extend(name for name in selected if isinstance(name, str))
-        return list(dict.fromkeys(
-            equipment.resolve_equipment_runtime_id("plugin_packages", name) for name in names
-            if not equipment.is_retired_agent_plugin(name)
-        ))
+        return list(
+            dict.fromkeys(
+                equipment.resolve_equipment_runtime_id("plugin_packages", name)
+                for name in names
+                if not equipment.is_retired_agent_plugin(name)
+            )
+        )
 
     async def _process_stream_with_plugin_reservation(
         self, request: AgentRequest, inputs: dict[str, Any]
@@ -22197,19 +24053,31 @@ class JiuWenSwarmDeepAdapter:
         async with self._permission_request_admission(request, inputs):
             self.validate_auto_permission_workspace_request(request)
 
-            with self._bind_permission_request_context(request), history_context_scope(
-                request.session_id or "default", request_id=request.request_id, request=request,
+            with (
+                self._bind_permission_request_context(request),
+                history_context_scope(
+                    request.session_id or "default",
+                    request_id=request.request_id,
+                    request=request,
+                ),
             ):
-                async with self._get_hook_services().bind_task_execution(request, self, inputs):
+                async with self._get_hook_services().bind_task_execution(
+                    request, self, inputs
+                ):
                     stream_factory = self._process_message_stream_impl
-                    if request.channel_id == "ag-ui" and self._is_session_scoped_adapter:
+                    if (
+                        request.channel_id == "ag-ui"
+                        and self._is_session_scoped_adapter
+                    ):
                         stream_factory = self._stream_application_run
                     async with aclosing(stream_factory(request, inputs)) as stream:
                         async for chunk in stream:
                             yield chunk
 
     async def _stream_application_run(
-        self, request: AgentRequest, inputs: dict[str, Any],
+        self,
+        request: AgentRequest,
+        inputs: dict[str, Any],
     ) -> AsyncIterator[AgentResponseChunk]:
         """Project application execution facts around the existing session stream."""
         from jiuwenswarm.runtime.client_tools import (
@@ -22232,16 +24100,23 @@ class JiuWenSwarmDeepAdapter:
         try:
             metadata = get_session_metadata(request.session_id, enable_writeback=False)
             from jiuwenswarm.runtime.client_tools import validate_application_request
+
             validate_application_request(request, metadata)
             params = request.params or {}
             context = params.get("run_context", {})
             if not isinstance(context, dict):
                 raise ValueError("run_context must be an object")
-            invocation_data = {key: context[key] for key in ("state", "context") if key in context}
-            invocation_data = json.loads(json.dumps(invocation_data, ensure_ascii=False, allow_nan=False))
+            invocation_data = {
+                key: context[key] for key in ("state", "context") if key in context
+            }
+            invocation_data = json.loads(
+                json.dumps(invocation_data, ensure_ascii=False, allow_nan=False)
+            )
             tools = parse_client_tools(params.get("client_tools", []))
             data = {
-                "tools": tools, "data": invocation_data, "agent": self._instance,
+                "tools": tools,
+                "data": invocation_data,
+                "agent": self._instance,
                 "previous_names": set(application_tool_cards(self._instance)),
             }
             _APPLICATION_RUNS[reference] = data
@@ -22257,7 +24132,10 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.runtime.session.session_metadata import (
                 patch_session_metadata,
             )
-            async with aclosing(self._process_message_stream_impl(request, inputs)) as stream:
+
+            async with aclosing(
+                self._process_message_stream_impl(request, inputs)
+            ) as stream:
                 async for chunk in stream:
                     chunk = text_stream.project(chunk)
                     if chunk is None:
@@ -22265,16 +24143,32 @@ class JiuWenSwarmDeepAdapter:
                     payload = chunk.payload or {}
                     if payload.get("event_type") == "runtime.accepted" and not accepted:
                         accepted = True
-                        current_metadata = get_session_metadata(request.session_id, enable_writeback=False)
+                        current_metadata = get_session_metadata(
+                            request.session_id, enable_writeback=False
+                        )
                         current = current_metadata.get("application_execution", {})
-                        if current.get("state") != "cancelled" or current.get("request_id") != request.request_id:
-                            patch_session_metadata(request.session_id, {"application_execution": {
-                                "request_id": request.request_id, "state": "accepted",
-                            }})
+                        if (
+                            current.get("state") != "cancelled"
+                            or current.get("request_id") != request.request_id
+                        ):
+                            patch_session_metadata(
+                                request.session_id,
+                                {
+                                    "application_execution": {
+                                        "request_id": request.request_id,
+                                        "state": "accepted",
+                                    }
+                                },
+                            )
                         yield AgentResponseChunk(
-                            request_id=request.request_id, channel_id=request.channel_id,
-                            payload={"event_type": "execution.status", "request_id": request.request_id,
-                                     "state": "accepted"}, is_complete=False,
+                            request_id=request.request_id,
+                            channel_id=request.channel_id,
+                            payload={
+                                "event_type": "execution.status",
+                                "request_id": request.request_id,
+                                "state": "accepted",
+                            },
+                            is_complete=False,
                         )
                     elif payload.get("event_type") == "chat.error":
                         data["error"] = payload.get("error") or "execution failed"
@@ -22286,19 +24180,34 @@ class JiuWenSwarmDeepAdapter:
                 raise RuntimeError(data.get("error") or "input was not accepted")
             if data.get("error"):
                 raise RuntimeError(data["error"])
-            fact = get_session_metadata(request.session_id, enable_writeback=False).get("application_execution", {})
-            if fact.get("request_id") == request.request_id and fact.get("state") == "cancelled":
+            fact = get_session_metadata(request.session_id, enable_writeback=False).get(
+                "application_execution", {}
+            )
+            if (
+                fact.get("request_id") == request.request_id
+                and fact.get("state") == "cancelled"
+            ):
                 yield AgentResponseChunk(
-                    request_id=request.request_id, channel_id=request.channel_id, is_complete=True,
-                    payload={"event_type": "execution.status", "request_id": request.request_id,
-                             "state": "cancelled"},
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    is_complete=True,
+                    payload={
+                        "event_type": "execution.status",
+                        "request_id": request.request_id,
+                        "state": "cancelled",
+                    },
                 )
                 return
             result = data.get("round_result")
-            if not isinstance(result, dict) or result.get("result_type") in {"error", "goal_error"}:
+            if not isinstance(result, dict) or result.get("result_type") in {
+                "error",
+                "goal_error",
+            }:
                 raise RuntimeError("native round did not report success")
             pending = await self.pending_interactions(request.session_id)
-            if any(item.get("event_type") != "chat.client_tool_request" for item in pending):
+            if any(
+                item.get("event_type") != "chat.client_tool_request" for item in pending
+            ):
                 raise RuntimeError("unsupported host interaction")
             session = self._active_loop_session()
             if session is None:
@@ -22308,44 +24217,80 @@ class JiuWenSwarmDeepAdapter:
                 patch_session_metadata,
             )
 
-            patch_session_metadata(request.session_id, {
-                "application_client_tools": params.get("client_tools", []),
-            })
+            patch_session_metadata(
+                request.session_id,
+                {
+                    "application_client_tools": params.get("client_tools", []),
+                },
+            )
             state = "waiting_client_tools" if pending else "completed"
-            patch_session_metadata(request.session_id, {"application_execution": {
-                "request_id": request.request_id, "state": state,
-            }})
+            patch_session_metadata(
+                request.session_id,
+                {
+                    "application_execution": {
+                        "request_id": request.request_id,
+                        "state": state,
+                    }
+                },
+            )
             yield AgentResponseChunk(
-                request_id=request.request_id, channel_id=request.channel_id, is_complete=True,
-                payload={"event_type": "execution.status", "request_id": request.request_id,
-                         "state": state, "usage": data.get("usage", {}),
-                         "pending_client_tools": [
-                             {"request_id": item["request_id"], "interrupt_id": item["interrupt_id"]}
-                             for item in pending
-                         ]},
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                is_complete=True,
+                payload={
+                    "event_type": "execution.status",
+                    "request_id": request.request_id,
+                    "state": state,
+                    "usage": data.get("usage", {}),
+                    "pending_client_tools": [
+                        {
+                            "request_id": item["request_id"],
+                            "interrupt_id": item["interrupt_id"],
+                        }
+                        for item in pending
+                    ],
+                },
             )
         except Exception as exc:
-            state = "failed" if accepted or (data and data.get("submitted")) else "rejected"
+            state = (
+                "failed" if accepted or (data and data.get("submitted")) else "rejected"
+            )
             yield AgentResponseChunk(
-                request_id=request.request_id, channel_id=request.channel_id, is_complete=True,
-                payload={"event_type": "execution.status", "request_id": request.request_id,
-                         "state": state, "error": str(exc)},
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                is_complete=True,
+                payload={
+                    "event_type": "execution.status",
+                    "request_id": request.request_id,
+                    "state": state,
+                    "error": str(exc),
+                },
             )
         finally:
             try:
-                if data is not None and data.get("submitted") and data.get("round_result") is None:
+                if (
+                    data is not None
+                    and data.get("submitted")
+                    and data.get("round_result") is None
+                ):
                     stopping = self._cancel_scheduler_running_tasks()
                     try:
-                        await self._instance.cancel_round(reason="application_stream_closed")
+                        await self._instance.cancel_round(
+                            reason="application_stream_closed"
+                        )
                     except Exception:
-                        logger.exception("Failed to cancel application round request_id=%s", request.request_id)
+                        logger.exception(
+                            "Failed to cancel application round request_id=%s",
+                            request.request_id,
+                        )
                     stopping.update(self._cancel_scheduler_running_tasks())
                     if stopping:
                         _, remaining = await asyncio.wait(stopping, timeout=10)
                         if remaining:
                             logger.warning(
                                 "Application execution stop unconfirmed request_id=%s pending_tasks=%d",
-                                request.request_id, len(remaining),
+                                request.request_id,
+                                len(remaining),
                             )
             finally:
                 _APPLICATION_RUNS.pop(reference, None)
@@ -22357,12 +24302,17 @@ class JiuWenSwarmDeepAdapter:
         self, request: AgentRequest, inputs: dict[str, Any]
     ) -> AsyncIterator[AgentResponseChunk]:
         with ExitStack() as trace_scope:
-            async with aclosing(self._run_message_stream(request, inputs, trace_scope)) as stream:
+            async with aclosing(
+                self._run_message_stream(request, inputs, trace_scope)
+            ) as stream:
                 async for chunk in stream:
                     yield chunk
 
     async def _run_message_stream(
-        self, request: AgentRequest, inputs: dict[str, Any], trace_scope: ExitStack,
+        self,
+        request: AgentRequest,
+        inputs: dict[str, Any],
+        trace_scope: ExitStack,
     ) -> AsyncIterator[AgentResponseChunk]:
         """Execute a streaming request; yield response chunks.
 
@@ -22425,7 +24375,8 @@ class JiuWenSwarmDeepAdapter:
                     # Consume before applying so failed runs cannot leak callbacks.
                     self._process_cli_run_options = None
                     await session_adapter.configure_process_cli_run(
-                        max_turns=process_options.max_turns, host_tools=process_options.host_tools
+                        max_turns=process_options.max_turns,
+                        host_tools=process_options.host_tools,
                     )
                 from jiuwenswarm.server.runtime.agent_adapter.acp_mcp import (
                     declares_acp_mcp_tools,
@@ -22433,10 +24384,13 @@ class JiuWenSwarmDeepAdapter:
 
                 acp_tools = (
                     session_adapter.bind_acp_mcp_tools(request)
-                    if declares_acp_mcp_tools(request) else nullcontext()
+                    if declares_acp_mcp_tools(request)
+                    else nullcontext()
                 )
                 with acp_tools:
-                    child_stream = session_adapter.process_message_stream_impl(request, inputs)
+                    child_stream = session_adapter.process_message_stream_impl(
+                        request, inputs
+                    )
                     async with aclosing(child_stream):
                         async for chunk in child_stream:
                             yield chunk
@@ -22444,7 +24398,9 @@ class JiuWenSwarmDeepAdapter:
             finally:
                 logger.info(
                     "[DeepAdapter] stream_released session_id=%s request_id=%s elapsed_ms=%.1f",
-                    session_id, request.request_id, (asyncio.get_running_loop().time() - stream_started) * 1000,
+                    session_id,
+                    request.request_id,
+                    (asyncio.get_running_loop().time() - stream_started) * 1000,
                 )
                 session_adapter._unregister_session_agent_task(  # pylint: disable=protected-access
                     session_id
@@ -22467,9 +24423,7 @@ class JiuWenSwarmDeepAdapter:
                     },
                     is_complete=True,
                     metadata=(
-                        request.metadata
-                        if isinstance(request.metadata, dict)
-                        else {}
+                        request.metadata if isinstance(request.metadata, dict) else {}
                     ),
                 )
                 return
@@ -22515,7 +24469,9 @@ class JiuWenSwarmDeepAdapter:
             return
 
         if self._instance is None:
-            raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+            raise RuntimeError(
+                "JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()"
+            )
 
         await self._ensure_enterprise_models(request)
         _model_error = self._model_config_error(request)
@@ -22523,7 +24479,11 @@ class JiuWenSwarmDeepAdapter:
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                payload={"event_type": "chat.error", "error": _model_error[1], "code": _model_error[0]},
+                payload={
+                    "event_type": "chat.error",
+                    "error": _model_error[1],
+                    "code": _model_error[0],
+                },
                 is_complete=True,
             )
             return
@@ -22537,12 +24497,16 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.agent_observability import (
                 set_parent_request_context,
             )
+
             set_parent_request_context(
                 session_id=request.session_id or "default",
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                mode=(request.params.get("mode", "agent")
-                      if isinstance(request.params, dict) else "agent"),
+                mode=(
+                    request.params.get("mode", "agent")
+                    if isinstance(request.params, dict)
+                    else "agent"
+                ),
             )
         except Exception:
             pass
@@ -22559,10 +24523,10 @@ class JiuWenSwarmDeepAdapter:
         # Team 模式处理
         if is_team_mode(mode):
             from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
-            if (
-                not _is_attach_only_subscription(request.params)
-                and uses_jiuwen_team_memory(get_config(), mode)
-            ):
+
+            if not _is_attach_only_subscription(
+                request.params
+            ) and uses_jiuwen_team_memory(get_config(), mode):
                 await self._handle_memory_rail_by_config(mode)
 
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
@@ -22594,7 +24558,9 @@ class JiuWenSwarmDeepAdapter:
             # ``inputs["query"]``: team delivers ``turn.text`` re-rendered, so a
             # hint appended to the rendered envelope would be dropped.
             team_turn = inputs.get(TEAM_USER_TURN_KEY)
-            rewrite_turn_text = isinstance(team_turn, UserTurn) and isinstance(team_turn.text, str)
+            rewrite_turn_text = isinstance(team_turn, UserTurn) and isinstance(
+                team_turn.text, str
+            )
             rendered_query = inputs.get("query")
             if rewrite_turn_text:
                 inputs["query"] = team_turn.text
@@ -22645,7 +24611,10 @@ class JiuWenSwarmDeepAdapter:
             # inherit both bindings through the asyncio context snapshot.
             token_perm = setup_permission_context(request)
             resolved_language = self._resolve_runtime_language()
-            resolved_channel = str(cid or self._resolve_prompt_channel(session_id) or "web").strip() or "web"
+            resolved_channel = (
+                str(cid or self._resolve_prompt_channel(session_id) or "web").strip()
+                or "web"
+            )
             a4p_config_base = None
             if not _is_attach_only_subscription(request.params):
                 a4p_config_base = self._bind_team_turn_a4p_config(
@@ -22686,13 +24655,19 @@ class JiuWenSwarmDeepAdapter:
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
             try:
                 # Always replace caller data, even when this turn has no matching resource.
-                team_inputs = {**inputs, TRACE_AGENT_NAME_KEY: self._trace_resource_name(request)}
-                team_stream = process_team_message_stream(request, team_inputs, self._instance)
+                team_inputs = {
+                    **inputs,
+                    TRACE_AGENT_NAME_KEY: self._trace_resource_name(request),
+                }
+                team_stream = process_team_message_stream(
+                    request, team_inputs, self._instance
+                )
                 async with aclosing(team_stream):
                     async for chunk in team_stream:
                         if (
                             isinstance(chunk.payload, dict)
-                            and chunk.payload.get("event_type") == "chat.processing_status"
+                            and chunk.payload.get("event_type")
+                            == "chat.processing_status"
                         ):
                             is_terminal_status = (
                                 chunk.payload.get("is_processing") is False
@@ -22761,7 +24736,9 @@ class JiuWenSwarmDeepAdapter:
                     eternal_conversation_enabled=self._resolve_eternal_conversation_enabled(
                         request.params
                     ),
-                    interaction_resume=self._is_eternal_interaction_resume(request.params),
+                    interaction_resume=self._is_eternal_interaction_resume(
+                        request.params
+                    ),
                 )
             )
 
@@ -23014,27 +24991,46 @@ class JiuWenSwarmDeepAdapter:
                 own_llm_started = True
                 logger.warning(
                     "[DeepAdapter] run llm_call_start rid=%s session_id=%s deltas_before=%d",
-                    rid, session_id, len(run_answer_deltas),
+                    rid,
+                    session_id,
+                    len(run_answer_deltas),
                 )
             if event_type == "chat.input_received":
                 logger.warning(
                     "[DeepAdapter] run input_received rid=%s payload_rid=%r own_llm_started=%s",
-                    rid, payload.get("request_id") or payload.get("rid"), own_llm_started,
+                    rid,
+                    payload.get("request_id") or payload.get("rid"),
+                    own_llm_started,
                 )
-            is_context_usage = event_type == "context.usage" and payload.get("session_id") == session_id
-            is_primary_depth = payload.get("depth", 0) == 0 and not payload.get("parent_invocation_id")
-            has_no_team_identity = not payload.get("member_name") and not payload.get("team_id")
+            is_context_usage = (
+                event_type == "context.usage"
+                and payload.get("session_id") == session_id
+            )
+            is_primary_depth = payload.get("depth", 0) == 0 and not payload.get(
+                "parent_invocation_id"
+            )
+            has_no_team_identity = not payload.get("member_name") and not payload.get(
+                "team_id"
+            )
             if is_context_usage and is_primary_depth and has_no_team_identity:
                 # Capture the primary window before asynchronous notification;
                 # a later live window must not change this turn's observation.
                 latest_extension_context_usage = copy.deepcopy(payload)
-            if output_phase_id and isinstance(event_type, str) and event_type.startswith("chat."):
+            if (
+                output_phase_id
+                and isinstance(event_type, str)
+                and event_type.startswith("chat.")
+            ):
                 output_sequence += 1
-                payload = {**payload, "output_phase_id": output_phase_id,
-                           "output_order": {"request_id": rid, "sequence": output_sequence},
-                           "timestamp": time.time() * 1000}
+                payload = {
+                    **payload,
+                    "output_phase_id": output_phase_id,
+                    "output_order": {"request_id": rid, "sequence": output_sequence},
+                    "timestamp": time.time() * 1000,
+                }
                 if (
-                    pending_input_ids and not stream_end
+                    pending_input_ids
+                    and not stream_end
                     and event_type not in ("chat.input_received", "chat.output_phase")
                 ):
                     payload["output_suppressed"] = True
@@ -23069,7 +25065,10 @@ class JiuWenSwarmDeepAdapter:
                         logger.warning(
                             "[DeepAdapter] run delta append rid=%s own_llm_started=%s "
                             "deltas=%d text=%r",
-                            rid, own_llm_started, len(run_answer_deltas), text[:40],
+                            rid,
+                            own_llm_started,
+                            len(run_answer_deltas),
+                            text[:40],
                         )
                         if not payload.get("output_suppressed"):
                             visible_answer_deltas.append(text)
@@ -23086,7 +25085,9 @@ class JiuWenSwarmDeepAdapter:
                 await self._record_goal_completed_history_if_needed(
                     session_id=session_id,
                     channel_id=cid,
-                    channel_metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                    channel_metadata=request.metadata
+                    if isinstance(request.metadata, dict)
+                    else None,
                     mode=mode,
                     goal_payload=goal_obj if isinstance(goal_obj, dict) else None,
                 )
@@ -23121,7 +25122,11 @@ class JiuWenSwarmDeepAdapter:
             metadata=request.metadata,
             request_id=request.request_id,
             mode=mode,
-            project_dir=(request.params.get("project_dir") if isinstance(request.params, dict) else None),
+            project_dir=(
+                request.params.get("project_dir")
+                if isinstance(request.params, dict)
+                else None
+            ),
             user_id=getattr(request, "user_id", None),
         )
         session_message_context_token = bind_session_messaging_route(
@@ -23178,11 +25183,10 @@ class JiuWenSwarmDeepAdapter:
             main_agent_trace_turn,
             sync_agent_observability,
         )
+
         inputs = self._with_symphony_request_model(inputs, resolved_model)
         inputs = self._with_execution_deadline(inputs, request)
-        inputs = with_session_messaging_route(
-            inputs, current_session_messaging_route()
-        )
+        inputs = with_session_messaging_route(inputs, current_session_messaging_route())
         AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
         try:
             await self._prepare_turn_runtime(
@@ -23203,10 +25207,14 @@ class JiuWenSwarmDeepAdapter:
                     eternal_conversation_enabled=self._resolve_eternal_conversation_enabled(
                         request.params
                     ),
-                    interaction_resume=self._is_eternal_interaction_resume(request.params),
+                    interaction_resume=self._is_eternal_interaction_resume(
+                        request.params
+                    ),
                 )
             )
-            await self._ensure_extension_session_started(request, inputs, extension_model_info)
+            await self._ensure_extension_session_started(
+                request, inputs, extension_model_info
+            )
             if self._stream_event_rail is not None:
                 self._stream_event_rail.reset_abort(session_id)
             inputs = dict(inputs)
@@ -23261,6 +25269,7 @@ class JiuWenSwarmDeepAdapter:
                 debug_trace_file,
                 resolve_debug_trace_mode,
             )
+
             _debug_trace_mode = resolve_debug_trace_mode(
                 mode,
                 getattr(request, "_original_mode", None),
@@ -23330,6 +25339,7 @@ class JiuWenSwarmDeepAdapter:
                 from jiuwenswarm.server.runtime.debug_trace.stream_logger import (
                     DebugTraceLogger,
                 )
+
                 if _dbg_settings.enabled and _dbg_settings.dump_enabled:
                     _debug_logger = DebugTraceLogger(
                         file_path=debug_trace_file(_debug_trace_mode, session_id),
@@ -23355,7 +25365,9 @@ class JiuWenSwarmDeepAdapter:
                     # via get_debug_trace_logger_for_session.
                     register_debug_trace_logger(session_id, _debug_logger)
             except Exception as _dbg_exc:
-                logger.warning("[JiuWenSwarmDeepAdapter] debug trace init failed: %s", _dbg_exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] debug trace init failed: %s", _dbg_exc
+                )
                 _debug_logger = None
 
             async def _yield_runtime_accepted() -> AsyncIterator[AgentResponseChunk]:
@@ -23387,7 +25399,8 @@ class JiuWenSwarmDeepAdapter:
             except RootPermissionQueueError:
                 permission_prepare_rejected = (
                     self._enable_auto_permission
-                    and str(request.params.get("source") or "").strip() == "permission_interrupt"
+                    and str(request.params.get("source") or "").strip()
+                    == "permission_interrupt"
                 )
                 raise
             moa_progress = getattr(self._moa_runtime, "progress", None)
@@ -23397,14 +25410,18 @@ class JiuWenSwarmDeepAdapter:
             if pending_goal_op is not None:
                 self._permission_dispatch.release(inputs)
                 # dispatch 前采样：之后 active_round 可能已切到 goal
-                defer_goal_history = self._should_defer_goal_objective_history(session_id)
+                defer_goal_history = self._should_defer_goal_objective_history(
+                    session_id
+                )
                 interaction_stream = await self._instance.attach_output()
                 control = await self._dispatch_goal_control(
                     action=str(pending_goal_op.get("action") or "get"),
                     objective=pending_goal_op.get("objective")
                     if isinstance(pending_goal_op.get("objective"), str)
                     else None,
-                    overwrite_confirmed=bool(pending_goal_op.get("overwrite_confirmed", False)),
+                    overwrite_confirmed=bool(
+                        pending_goal_op.get("overwrite_confirmed", False)
+                    ),
                     token_budget=pending_goal_op.get("token_budget"),
                     max_attempts=pending_goal_op.get("max_attempts"),
                     session_id=session_id,
@@ -23468,7 +25485,9 @@ class JiuWenSwarmDeepAdapter:
                     request,
                     action=goal_action if isinstance(goal_action, str) else None,
                     result_type=result_type if isinstance(result_type, str) else None,
-                    goal_payload=goal_snapshot if isinstance(goal_snapshot, dict) else None,
+                    goal_payload=goal_snapshot
+                    if isinstance(goal_snapshot, dict)
+                    else None,
                     defer=defer_goal_history,
                 )
                 # Only keep the lease when set/resume left an ACTIVE goal to run.
@@ -23495,7 +25514,9 @@ class JiuWenSwarmDeepAdapter:
                     return
             elif goal_stream_request or attach_goal_request:
                 self._permission_dispatch.release(inputs)
-                defer_goal_history = self._should_defer_goal_objective_history(session_id)
+                defer_goal_history = self._should_defer_goal_objective_history(
+                    session_id
+                )
                 if goal_snapshot is not None:
                     yield AgentResponseChunk(
                         request_id=rid,
@@ -23510,15 +25531,23 @@ class JiuWenSwarmDeepAdapter:
                 await self._record_goal_set_history_if_needed(
                     request,
                     action=goal_action if isinstance(goal_action, str) else None,
-                    result_type="goal_stream" if goal_stream_request else "goal_control",
-                    goal_payload=goal_snapshot if isinstance(goal_snapshot, dict) else None,
+                    result_type="goal_stream"
+                    if goal_stream_request
+                    else "goal_control",
+                    goal_payload=goal_snapshot
+                    if isinstance(goal_snapshot, dict)
+                    else None,
                     defer=defer_goal_history,
                 )
                 if attach_goal_request:
                     gm = self._get_goal_manager()
                     peek = getattr(gm, "peek", None) if gm is not None else None
                     record = peek() if callable(peek) else None
-                    status = getattr(getattr(record, "status", None), "value", getattr(record, "status", None))
+                    status = getattr(
+                        getattr(record, "status", None),
+                        "value",
+                        getattr(record, "status", None),
+                    )
                     if status != "active":
                         async for chunk in _yield_runtime_accepted():
                             yield chunk
@@ -23532,12 +25561,13 @@ class JiuWenSwarmDeepAdapter:
                     return
             elif self._should_inject_into_existing_interaction(request.params):
                 # Idle → become the reader; busy → inject and accept.
-                interaction_stream, permission_dispatched = (
-                    await self._attach_and_send_inputs(
-                        request,
-                        inputs,
-                        send_without_output=True,
-                    )
+                (
+                    interaction_stream,
+                    permission_dispatched,
+                ) = await self._attach_and_send_inputs(
+                    request,
+                    inputs,
+                    send_without_output=True,
                 )
                 server_logger.info(
                     "[AgentServer] message dispatched to runner interaction inject: "
@@ -23566,12 +25596,13 @@ class JiuWenSwarmDeepAdapter:
                     interaction_stream_abort = False
                     return
             else:
-                interaction_stream, permission_dispatched = (
-                    await self._attach_and_send_inputs(
-                        request,
-                        inputs,
-                        send_without_output=False,
-                    )
+                (
+                    interaction_stream,
+                    permission_dispatched,
+                ) = await self._attach_and_send_inputs(
+                    request,
+                    inputs,
+                    send_without_output=False,
                 )
                 if interaction_stream is None:
                     busy = self._output_busy_payload()
@@ -23583,7 +25614,10 @@ class JiuWenSwarmDeepAdapter:
                         is_complete=False,
                     )
                     yield AgentResponseChunk(
-                        request_id=rid, channel_id=cid, payload=None, is_complete=True,
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=None,
+                        is_complete=True,
                     )
                     interaction_stream_abort = False
                     return
@@ -23619,12 +25653,20 @@ class JiuWenSwarmDeepAdapter:
                     _APPLICATION_RUNS,
                     APPLICATION_RUN_REF,
                 )
-                reference = inputs.get("run", {}).get("context", {}).get("extra", {}).get(APPLICATION_RUN_REF)
+
+                reference = (
+                    inputs.get("run", {})
+                    .get("context", {})
+                    .get("extra", {})
+                    .get(APPLICATION_RUN_REF)
+                )
                 application = _APPLICATION_RUNS.get(reference)
                 if application is not None and application.get("submitted"):
                     yield AgentResponseChunk(
-                        request_id=rid, channel_id=cid,
-                        payload={"event_type": "runtime.accepted", "request_id": rid}, is_complete=False,
+                        request_id=rid,
+                        channel_id=cid,
+                        payload={"event_type": "runtime.accepted", "request_id": rid},
+                        is_complete=False,
                     )
 
             def observe_runner_stream_chunk(
@@ -23691,7 +25733,8 @@ class JiuWenSwarmDeepAdapter:
             async for chunk in runner_stream:
                 chunk_type = (
                     chunk.get("event_type", chunk.get("type"))
-                    if isinstance(chunk, dict) else getattr(chunk, "type", None)
+                    if isinstance(chunk, dict)
+                    else getattr(chunk, "type", None)
                 )
                 if chunk_type == FOLLOW_UP_ROUND_BOUNDARY_EVENT:
                     boundary_payload = (
@@ -23710,7 +25753,10 @@ class JiuWenSwarmDeepAdapter:
                                     request_id=rid,
                                     channel_id=cid,
                                     payload=await note_chat_payload(
-                                        {"event_type": "chat.reasoning", "content": accumulated_reasoning}
+                                        {
+                                            "event_type": "chat.reasoning",
+                                            "content": accumulated_reasoning,
+                                        }
                                     ),
                                     is_complete=False,
                                 )
@@ -23727,7 +25773,10 @@ class JiuWenSwarmDeepAdapter:
                                     request_id=rid,
                                     channel_id=cid,
                                     payload=await note_chat_payload(
-                                        {"event_type": flush_et, "content": accumulated_text}
+                                        {
+                                            "event_type": flush_et,
+                                            "content": accumulated_text,
+                                        }
                                     ),
                                     is_complete=False,
                                 )
@@ -23771,14 +25820,26 @@ class JiuWenSwarmDeepAdapter:
                         continue
                     if snapshot_projection:
                         raw_ct = getattr(chunk, "type", None)
-                        if raw_ct == "__interaction__" and not (
-                            isinstance(getattr(chunk, "payload", None), dict)
-                            and chunk.payload.get("interaction_type") == "activate_confirm"
-                        ) and client_tool_request_event(getattr(chunk, "payload", None)) is None:
+                        if (
+                            raw_ct == "__interaction__"
+                            and not (
+                                isinstance(getattr(chunk, "payload", None), dict)
+                                and chunk.payload.get("interaction_type")
+                                == "activate_confirm"
+                            )
+                            and client_tool_request_event(
+                                getattr(chunk, "payload", None)
+                            )
+                            is None
+                        ):
                             continue
                         if raw_ct == "controller_output":
                             question = parse_common_stream_chunk(chunk)
-                            if isinstance(question, dict) and question.get("event_type") == "chat.ask_user_question":
+                            if (
+                                isinstance(question, dict)
+                                and question.get("event_type")
+                                == "chat.ask_user_question"
+                            ):
                                 continue
                     if chunk_type in ("llm_reasoning", "chat.reasoning"):
                         continue
@@ -23793,7 +25854,8 @@ class JiuWenSwarmDeepAdapter:
                     if chunk_type == "llm_usage":
                         usage_meta = (
                             chunk.payload.get("usage_metadata", {})
-                            if hasattr(chunk, "payload") and isinstance(chunk.payload, dict)
+                            if hasattr(chunk, "payload")
+                            and isinstance(chunk.payload, dict)
                             else {}
                         )
                         if isinstance(usage_meta, dict):
@@ -23803,9 +25865,13 @@ class JiuWenSwarmDeepAdapter:
                                 "total_tokens",
                                 "cache_tokens",
                             ):
-                                usage_accumulator[token] += usage_meta.get(token, 0) or 0
+                                usage_accumulator[token] += (
+                                    usage_meta.get(token, 0) or 0
+                                )
                             for cost in ("input_cost", "output_cost", "total_cost"):
-                                usage_accumulator[cost] += usage_meta.get(cost, 0.0) or 0.0
+                                usage_accumulator[cost] += (
+                                    usage_meta.get(cost, 0.0) or 0.0
+                                )
                         continue
                     if chunk_type in ("llm_output", "content_chunk"):
                         raw_payload = getattr(chunk, "payload", None)
@@ -23831,7 +25897,9 @@ class JiuWenSwarmDeepAdapter:
                         if parsed is None:
                             continue
                         if parsed.get("event_type") == "chat.final":
-                            self_check_buffer.set_final(str(parsed.get("content") or ""))
+                            self_check_buffer.set_final(
+                                str(parsed.get("content") or "")
+                            )
                             continue
                         if parsed.get("event_type") == "chat.error":
                             logger.warning(
@@ -23850,7 +25918,11 @@ class JiuWenSwarmDeepAdapter:
                     if parsed is None:
                         continue
                     parsed_et = parsed.get("event_type")
-                    if parsed_et in ("chat.tool_call", "chat.tool_update", "chat.tool_result"):
+                    if parsed_et in (
+                        "chat.tool_call",
+                        "chat.tool_update",
+                        "chat.tool_result",
+                    ):
                         self_check_buffer.on_tool_boundary()
                         continue
                     if parsed_et == "chat.delta":
@@ -23879,7 +25951,10 @@ class JiuWenSwarmDeepAdapter:
                     parsed = parse_common_stream_chunk(chunk)
                     if parsed is not None:
                         yield AgentResponseChunk(
-                            request_id=rid, channel_id=cid, payload=parsed, is_complete=False,
+                            request_id=rid,
+                            channel_id=cid,
+                            payload=parsed,
+                            is_complete=False,
                         )
                     continue
                 first_chunk_seen, run_failure = observe_runner_stream_chunk(
@@ -23893,14 +25968,22 @@ class JiuWenSwarmDeepAdapter:
                 # A client tool call is not a question and keeps its own event.
                 if snapshot_projection:
                     chunk_type = getattr(chunk, "type", None)
-                    if chunk_type == "__interaction__" and not (
-                        isinstance(chunk.payload, dict)
-                        and chunk.payload.get("interaction_type") == "activate_confirm"
-                    ) and client_tool_request_event(chunk.payload) is None:
+                    if (
+                        chunk_type == "__interaction__"
+                        and not (
+                            isinstance(chunk.payload, dict)
+                            and chunk.payload.get("interaction_type")
+                            == "activate_confirm"
+                        )
+                        and client_tool_request_event(chunk.payload) is None
+                    ):
                         continue
                     if chunk_type == "controller_output":
                         question = parse_common_stream_chunk(chunk)
-                        if isinstance(question, dict) and question.get("event_type") == "chat.ask_user_question":
+                        if (
+                            isinstance(question, dict)
+                            and question.get("event_type") == "chat.ask_user_question"
+                        ):
                             continue
                 if not (hasattr(chunk, "type") and hasattr(chunk, "payload")):
                     parsed = await run_stream_parser(
@@ -23910,7 +25993,10 @@ class JiuWenSwarmDeepAdapter:
                     )
                     # Only stamp provenance / inject split on new visible deltas.
                     # A late user-round chat.final must keep the prior content kind.
-                    if isinstance(parsed, dict) and parsed.get("event_type") == "chat.delta":
+                    if (
+                        isinstance(parsed, dict)
+                        and parsed.get("event_type") == "chat.delta"
+                    ):
                         boundary = await self._begin_visible_chat_content(
                             stream_is_user_originated, session_id=session_id
                         )
@@ -23932,7 +26018,10 @@ class JiuWenSwarmDeepAdapter:
                                 request_id=rid,
                                 channel_id=cid,
                                 payload=await note_chat_payload(
-                                    {"event_type": "chat.delta", "content": accumulated_text}
+                                    {
+                                        "event_type": "chat.delta",
+                                        "content": accumulated_text,
+                                    }
                                 ),
                                 is_complete=False,
                             )
@@ -23941,10 +26030,12 @@ class JiuWenSwarmDeepAdapter:
                             yield AgentResponseChunk(
                                 request_id=rid,
                                 channel_id=cid,
-                                payload=await note_chat_payload({
-                                    "event_type": "chat.reasoning",
-                                    "content": accumulated_reasoning,
-                                }),
+                                payload=await note_chat_payload(
+                                    {
+                                        "event_type": "chat.reasoning",
+                                        "content": accumulated_reasoning,
+                                    }
+                                ),
                                 is_complete=False,
                             )
                             accumulated_reasoning = ""
@@ -23966,16 +26057,22 @@ class JiuWenSwarmDeepAdapter:
                 if chunk_type in ("session_input_received", "session_output_phase"):
                     if chunk_type == "session_input_received":
                         pending_input_ids.add(chunk.payload["input_request_id"])
-                        boundary_payload = {"event_type": "chat.input_received", **chunk.payload}
+                        boundary_payload = {
+                            "event_type": "chat.input_received",
+                            **chunk.payload,
+                        }
                     else:
                         boundary_payload = decode_session_output_phase(chunk)
                         if boundary_payload is None:
                             continue
                         output_phase_id = boundary_payload["output_phase_id"]
-                        pending_input_ids.difference_update(boundary_payload["applied_input_ids"])
+                        pending_input_ids.difference_update(
+                            boundary_payload["applied_input_ids"]
+                        )
                         boundary_payload["input_timestamp"] = input_timestamp_ms
                     yield AgentResponseChunk(
-                        request_id=rid, channel_id=cid,
+                        request_id=rid,
+                        channel_id=cid,
                         payload=await note_chat_payload(boundary_payload),
                         is_complete=False,
                     )
@@ -24034,24 +26131,33 @@ class JiuWenSwarmDeepAdapter:
                             usage_accumulator[token] += usage_meta.get(token, 0) or 0
                         for cost in ("input_cost", "output_cost", "total_cost"):
                             usage_accumulator[cost] += usage_meta.get(cost, 0.0) or 0.0
-                    ready_usage = usage_projection.accept(AgentResponseChunk(
-                        request_id=rid,
-                        channel_id=cid,
-                        payload={
-                            "event_type": "chat.usage_metadata",
-                            "metadata": chunk.payload,
-                            "session_id": session_id,
-                            **({"llm_start_ts": last_llm_start_ts} if last_llm_start_ts is not None else {}),
-                        },
-                        is_complete=False,
-                    ))
+                    ready_usage = usage_projection.accept(
+                        AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload={
+                                "event_type": "chat.usage_metadata",
+                                "metadata": chunk.payload,
+                                "session_id": session_id,
+                                **(
+                                    {"llm_start_ts": last_llm_start_ts}
+                                    if last_llm_start_ts is not None
+                                    else {}
+                                ),
+                            },
+                            is_complete=False,
+                        )
+                    )
                     if ready_usage is not None:
                         yield ready_usage
                     continue
 
                 if chunk_type == "llm_reasoning":
                     content = (
-                        (chunk.payload.get("content", "") or chunk.payload.get("output", ""))
+                        (
+                            chunk.payload.get("content", "")
+                            or chunk.payload.get("output", "")
+                        )
                         if isinstance(chunk.payload, dict)
                         else str(chunk.payload)
                     )
@@ -24083,7 +26189,8 @@ class JiuWenSwarmDeepAdapter:
                     retry_notice = parse_model_retry_notice(chunk.payload)
                     if retry_notice is not None:
                         yield AgentResponseChunk(
-                            request_id=rid, channel_id=cid,
+                            request_id=rid,
+                            channel_id=cid,
                             payload=await note_chat_payload(retry_notice),
                             is_complete=False,
                         )
@@ -24101,10 +26208,12 @@ class JiuWenSwarmDeepAdapter:
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=cid,
-                            payload=await note_chat_payload({
-                                "event_type": "chat.reasoning",
-                                "content": accumulated_reasoning,
-                            }),
+                            payload=await note_chat_payload(
+                                {
+                                    "event_type": "chat.reasoning",
+                                    "content": accumulated_reasoning,
+                                }
+                            ),
                             is_complete=False,
                         )
                         accumulated_reasoning = ""
@@ -24132,7 +26241,12 @@ class JiuWenSwarmDeepAdapter:
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=cid,
-                            payload=await note_chat_payload({"event_type": "chat.delta", "content": accumulated_text}),
+                            payload=await note_chat_payload(
+                                {
+                                    "event_type": "chat.delta",
+                                    "content": accumulated_text,
+                                }
+                            ),
                             is_complete=False,
                         )
                         accumulated_text = ""
@@ -24140,15 +26254,18 @@ class JiuWenSwarmDeepAdapter:
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=cid,
-                            payload=await note_chat_payload({
-                                "event_type": "chat.reasoning",
-                                "content": accumulated_reasoning,
-                            }),
+                            payload=await note_chat_payload(
+                                {
+                                    "event_type": "chat.reasoning",
+                                    "content": accumulated_reasoning,
+                                }
+                            ),
                             is_complete=False,
                         )
                         accumulated_reasoning = ""
                     if has_streamed_content:
-                        parsed = await run_stream_parser(self._parse_stream_chunk_for_session,
+                        parsed = await run_stream_parser(
+                            self._parse_stream_chunk_for_session,
                             chunk,
                             _has_streamed_content=True,
                             _parent_session_id=self._parent_session_id,
@@ -24189,7 +26306,9 @@ class JiuWenSwarmDeepAdapter:
                     yield AgentResponseChunk(
                         request_id=rid,
                         channel_id=cid,
-                        payload=await note_chat_payload({"event_type": "chat.delta", "content": accumulated_text}),
+                        payload=await note_chat_payload(
+                            {"event_type": "chat.delta", "content": accumulated_text}
+                        ),
                         is_complete=False,
                     )
                     accumulated_text = ""
@@ -24272,7 +26391,12 @@ class JiuWenSwarmDeepAdapter:
                 yield AgentResponseChunk(
                     request_id=rid,
                     channel_id=cid,
-                    payload=await note_chat_payload({"event_type": "chat.reasoning", "content": accumulated_reasoning}),
+                    payload=await note_chat_payload(
+                        {
+                            "event_type": "chat.reasoning",
+                            "content": accumulated_reasoning,
+                        }
+                    ),
                     is_complete=False,
                 )
 
@@ -24330,10 +26454,13 @@ class JiuWenSwarmDeepAdapter:
                 )
             ):
                 self._stream_content_run_kind = None
-                synthetic_payload = await note_chat_payload({
-                    "event_type": "chat.final",
-                    "content": "",
-                }, stream_end=True)
+                synthetic_payload = await note_chat_payload(
+                    {
+                        "event_type": "chat.final",
+                        "content": "",
+                    },
+                    stream_end=True,
+                )
                 # Content is filled in after note_chat_payload on purpose: passing
                 # it up front would consume the steering generation-boundary latch
                 # and record it into the OTel run answer. An empty final keeps
@@ -24383,7 +26510,11 @@ class JiuWenSwarmDeepAdapter:
             logger.info(
                 "[DeepAdapter] consumer_exit_requested session_id=%s request_id=%s cause=%s "
                 "last_llm_event=%s stream_attached=%s",
-                session_id, rid, type(exc).__name__, last_llm_event, interaction_stream is not None,
+                session_id,
+                rid,
+                type(exc).__name__,
+                last_llm_event,
+                interaction_stream is not None,
             )
             pending_usage = usage_projection.drain()
             if pending_usage is not None:
@@ -24392,10 +26523,15 @@ class JiuWenSwarmDeepAdapter:
                 )
 
                 try:
-                    await persist_cancelled_llm_usage(pending_usage, request=request, session_id=session_id)
+                    await persist_cancelled_llm_usage(
+                        pending_usage, request=request, session_id=session_id
+                    )
                 except Exception:
-                    logger.warning("Cancelled stream usage could not be persisted: session=%s", session_id,
-                                   exc_info=True)
+                    logger.warning(
+                        "Cancelled stream usage could not be persisted: session=%s",
+                        session_id,
+                        exc_info=True,
+                    )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] 流式任务被取消: request_id=%s session_id=%s",
                 rid,
@@ -24434,7 +26570,11 @@ class JiuWenSwarmDeepAdapter:
                     "request_id": rid,
                     "error": localize_execution_guard_user_error(str(exc)),
                     "error_type": type(exc).__name__,
-                    **({"code": exc.code} if isinstance(getattr(exc, "code", None), str) else {}),
+                    **(
+                        {"code": exc.code}
+                        if isinstance(getattr(exc, "code", None), str)
+                        else {}
+                    ),
                 },
                 is_complete=False,
             )
@@ -24450,6 +26590,7 @@ class JiuWenSwarmDeepAdapter:
                     reset_debug_trace_logger,
                     unregister_debug_trace_logger,
                 )
+
                 reset_debug_trace_logger(_debug_trace_token)
                 unregister_debug_trace_logger(session_id)
             if image_files_token is not None:
@@ -24465,7 +26606,10 @@ class JiuWenSwarmDeepAdapter:
                 elif moa_progress is not None and moa_progress.mailbox is moa_mailbox:
                     # A failed dispatch has no consumer to close its mailbox. An
                     # injected request must leave the existing output owner alone.
-                    if interaction_stream is not None or not self._instance.has_output_stream():
+                    if (
+                        interaction_stream is not None
+                        or not self._instance.has_output_stream()
+                    ):
                         moa_progress.close()
             except asyncio.CancelledError as exc:
                 # Defer cancellation until the existing owner cleanup has run.
@@ -24480,7 +26624,9 @@ class JiuWenSwarmDeepAdapter:
                     if stream_consumer_cancelled:
                         logger.info(
                             "[DeepAdapter] cancel_close_start session_id=%s request_id=%s abort_active_round=%s",
-                            session_id, rid, interaction_stream_abort,
+                            session_id,
+                            rid,
+                            interaction_stream_abort,
                         )
                     closed = False
                     try:
@@ -24489,12 +26635,17 @@ class JiuWenSwarmDeepAdapter:
                         )
                         closed = True
                     except Exception:
-                        logger.debug("[Goal] interaction stream close failed", exc_info=True)
+                        logger.debug(
+                            "[Goal] interaction stream close failed", exc_info=True
+                        )
                     finally:
                         if stream_consumer_cancelled:
                             logger.info(
                                 "[DeepAdapter] cancel_close_end session_id=%s request_id=%s closed=%s elapsed_ms=%.1f",
-                                session_id, rid, closed, (time.monotonic() - close_started) * 1000,
+                                session_id,
+                                rid,
+                                closed,
+                                (time.monotonic() - close_started) * 1000,
                             )
                     if not attach_subscription:
                         await self._commit_round_state(session_id)
@@ -24511,7 +26662,9 @@ class JiuWenSwarmDeepAdapter:
                 if cancel_seen_at is not None:
                     logger.info(
                         "[DeepAdapter] cancelled_task_unregistered session_id=%s request_id=%s elapsed_ms=%.1f",
-                        session_id, rid, (time.monotonic() - cancel_seen_at) * 1000,
+                        session_id,
+                        rid,
+                        (time.monotonic() - cancel_seen_at) * 1000,
                     )
                 cleanup_permission_context(token_perm)
                 AUTHORIZATION_EXECUTION_CONTEXTS.release(
@@ -24581,14 +26734,18 @@ class JiuWenSwarmDeepAdapter:
                     if raw_cw is not None:
                         context_window_tokens = int(raw_cw)
         except Exception:
-            logger.debug("[JiuWenSwarmDeepAdapter] DeepAgent.get_context_usage in usage_summary failed", exc_info=True)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] DeepAgent.get_context_usage in usage_summary failed",
+                exc_info=True,
+            )
 
         # 回退：DeepAgent 未返回 context_window_tokens 时，用固定默认值或显式模型配置
         if context_window_tokens is None:
             try:
                 model_name = (
                     getattr(self._model_request_config, "model_name", "") or ""
-                    if self._model_request_config else ""
+                    if self._model_request_config
+                    else ""
                 )
                 cw_fallback = resolve_context_window_tokens(
                     model_name=model_name,
@@ -24598,7 +26755,10 @@ class JiuWenSwarmDeepAdapter:
                 if cw_fallback > 0:
                     context_window_tokens = cw_fallback
             except Exception:
-                logger.debug("[JiuWenSwarmDeepAdapter] context window fallback failed", exc_info=True)
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] context window fallback failed",
+                    exc_info=True,
+                )
 
         has_turn_usage = any(
             usage_accumulator[key] > 0
@@ -24650,10 +26810,14 @@ class JiuWenSwarmDeepAdapter:
                     output_tokens=usage_accumulator["output_tokens"],
                     total_tokens=usage_accumulator["total_tokens"],
                     cache_tokens=usage_accumulator["cache_tokens"],
-                    cache_hit_rate=cache_hit_rate if isinstance(cache_hit_rate, str) else None,
+                    cache_hit_rate=cache_hit_rate
+                    if isinstance(cache_hit_rate, str)
+                    else None,
                     context_window_tokens=context_window_tokens,
                     usage_percent=context_usage_percent,
-                    model=payload.get("model") if isinstance(payload.get("model"), str) else None,
+                    model=payload.get("model")
+                    if isinstance(payload.get("model"), str)
+                    else None,
                 ),
                 cwd=get_cwd(),
                 project_root=get_project_root() if self._project_dir else None,
@@ -24723,16 +26887,10 @@ class JiuWenSwarmDeepAdapter:
 
         def _failure(default_type: str, default_message: str) -> tuple[str, str]:
             error_type = (
-                _get("error_type")
-                or _get("code")
-                or _get("type")
-                or default_type
+                _get("error_type") or _get("code") or _get("type") or default_type
             )
             message = (
-                _get("message")
-                or _get("error")
-                or _get("detail")
-                or default_message
+                _get("message") or _get("error") or _get("detail") or default_message
             )
             from jiuwenswarm.common.execution_guard_messages import (
                 localize_execution_guard_user_error,
@@ -24798,8 +26956,12 @@ class JiuWenSwarmDeepAdapter:
         SUBAGENT_PROJECTION.persist_transcript(projection)
 
     @staticmethod
-    def _persist_cua_cancelled_roster_history(projection: dict[str, Any]) -> dict[str, Any] | None:
-        payload = SUBAGENT_PROJECTION.consume(SubagentStreamEvent(SUBAGENT_UPDATED_EVENT_TYPE, projection))
+    def _persist_cua_cancelled_roster_history(
+        projection: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        payload = SUBAGENT_PROJECTION.consume(
+            SubagentStreamEvent(SUBAGENT_UPDATED_EVENT_TYPE, projection)
+        )
         if payload is not None and persist_cua_cancellation_in_parent_history(payload):
             return {**payload, "_cua_cancel_history_persisted": True}
         return payload
@@ -24813,7 +26975,9 @@ class JiuWenSwarmDeepAdapter:
         SUBAGENT_PROJECTION.persist_activity(projection)
 
     @staticmethod
-    def _execution_error_payload(payload: Any, *, session_id: str | None = None) -> dict[str, Any]:
+    def _execution_error_payload(
+        payload: Any, *, session_id: str | None = None
+    ) -> dict[str, Any]:
         from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
         fields = dict(payload) if isinstance(payload, dict) else {}
@@ -24821,19 +26985,33 @@ class JiuWenSwarmDeepAdapter:
         # are still present. The display summary deliberately removes them.
         annotate_chat_model_error(fields, session_id)
         message = fields.get("message")
-        if not isinstance(message, str) or not message.strip() or message == "execution error":
+        if (
+            not isinstance(message, str)
+            or not message.strip()
+            or message == "execution error"
+        ):
             message = (
                 model_failure_summary(fields.get("error"))
                 or model_failure_summary(fields.get("detail"))
                 or "execution error"
             )
         if message.strip().lower() in {
-            "runtime execution failed", "execution error", "task failed", "unknown error",
-            "internal error", "model call failed", "任务执行失败", "未知错误", "内部错误", "模型调用失败",
+            "runtime execution failed",
+            "execution error",
+            "task failed",
+            "unknown error",
+            "internal error",
+            "model call failed",
+            "任务执行失败",
+            "未知错误",
+            "内部错误",
+            "模型调用失败",
         }:
             for value in (fields.get("error"), fields.get("detail")):
                 if not isinstance(value, str) or not re.match(
-                    r"^\s*(?:\[181001\]|model (?:call|invoke) failed[:,]|模型调用失败[：:])", value, re.I,
+                    r"^\s*(?:\[181001\]|model (?:call|invoke) failed[:,]|模型调用失败[：:])",
+                    value,
+                    re.I,
                 ):
                     continue
                 reason = model_failure_summary(value)
@@ -24845,7 +27023,11 @@ class JiuWenSwarmDeepAdapter:
             "code": fields.get("code", "execution_error"),
             "message": message,
             "goal": fields.get("goal"),
-            **{key: fields[key] for key in ("upstream", "detail_key", "detail_params") if key in fields},
+            **{
+                key: fields[key]
+                for key in ("upstream", "detail_key", "detail_params")
+                if key in fields
+            },
         }
 
     def _parse_stream_chunk_for_session(
@@ -24902,10 +27084,14 @@ class JiuWenSwarmDeepAdapter:
                     return None
 
                 if chunk_type == GOAL_UPDATED_EVENT_TYPE:
-                    return JiuWenSwarmDeepAdapter._interaction_goal_updated_payload(payload)
+                    return JiuWenSwarmDeepAdapter._interaction_goal_updated_payload(
+                        payload
+                    )
 
                 if chunk_type == ERROR_EVENT_TYPE:
-                    return JiuWenSwarmDeepAdapter._execution_error_payload(payload, session_id=_parent_session_id)
+                    return JiuWenSwarmDeepAdapter._execution_error_payload(
+                        payload, session_id=_parent_session_id
+                    )
 
                 if chunk_type == "controller_output" and payload is not None:
                     if contains_permission_interaction(payload):
@@ -24920,7 +27106,11 @@ class JiuWenSwarmDeepAdapter:
                     }:
                         return parsed_controller
                     inner_t = getattr(payload, "type", None)
-                    inner_val = getattr(inner_t, "value", inner_t) if inner_t is not None else None
+                    inner_val = (
+                        getattr(inner_t, "value", inner_t)
+                        if inner_t is not None
+                        else None
+                    )
                     if inner_val == "task_completion":
                         return None
 
@@ -24929,7 +27119,9 @@ class JiuWenSwarmDeepAdapter:
                     if retry_notice is not None:
                         return retry_notice
                     content = (
-                        payload.get("content", "") if isinstance(payload, dict) else str(payload)
+                        payload.get("content", "")
+                        if isinstance(payload, dict)
+                        else str(payload)
                     )
                     return JiuWenSwarmDeepAdapter._stream_text_payload(
                         "chat.delta", content
@@ -24947,7 +27139,9 @@ class JiuWenSwarmDeepAdapter:
 
                 if chunk_type == "content_chunk":
                     content = (
-                        payload.get("content", "") if isinstance(payload, dict) else str(payload)
+                        payload.get("content", "")
+                        if isinstance(payload, dict)
+                        else str(payload)
                     )
                     return JiuWenSwarmDeepAdapter._stream_text_payload(
                         "chat.delta", content
@@ -24966,10 +27160,14 @@ class JiuWenSwarmDeepAdapter:
                             return error_payload
                         output = payload.get("output", {})
                         content = (
-                            output.get("output", "") if isinstance(output, dict) else str(output)
+                            output.get("output", "")
+                            if isinstance(output, dict)
+                            else str(output)
                         )
                         is_chunked = (
-                            output.get("chunked", False) if isinstance(output, dict) else False
+                            output.get("chunked", False)
+                            if isinstance(output, dict)
+                            else False
                         )
                     else:
                         content = str(payload)
@@ -24986,9 +27184,14 @@ class JiuWenSwarmDeepAdapter:
 
                 if chunk_type == "tool_call":
                     tool_info = (
-                        payload.get("tool_call", payload) if isinstance(payload, dict) else payload
+                        payload.get("tool_call", payload)
+                        if isinstance(payload, dict)
+                        else payload
                     )
-                    tool_call_event = {"event_type": "chat.tool_call", "tool_call": tool_info}
+                    tool_call_event = {
+                        "event_type": "chat.tool_call",
+                        "tool_call": tool_info,
+                    }
                     if _silent_tool_names and is_silent_evolution_tool_event(
                         tool_call_event, _silent_tool_names
                     ):
@@ -25099,7 +27302,9 @@ class JiuWenSwarmDeepAdapter:
                     }
 
                 if chunk_type == "todo.updated":
-                    todos = payload.get("todos", []) if isinstance(payload, dict) else []
+                    todos = (
+                        payload.get("todos", []) if isinstance(payload, dict) else []
+                    )
                     projected = {"event_type": "todo.updated", "todos": todos}
                     if isinstance(payload, dict):
                         session_id = payload.get("session_id")
@@ -25127,7 +27332,9 @@ class JiuWenSwarmDeepAdapter:
 
                 if chunk_type == "chat.ask_user_question":
                     return parse_ask_user_question_payload(payload)
-                if chunk_type == "chat.ask_user_question_expired" and isinstance(payload, dict):
+                if chunk_type == "chat.ask_user_question_expired" and isinstance(
+                    payload, dict
+                ):
                     return {**payload, "event_type": chunk_type}
 
                 if chunk_type == "chat.symphony_status":
@@ -25139,16 +27346,22 @@ class JiuWenSwarmDeepAdapter:
                     return None
 
                 if chunk_type == "__interaction__":
-                    if isinstance(payload, dict) and payload.get("interaction_type") == "activate_confirm":
+                    if (
+                        isinstance(payload, dict)
+                        and payload.get("interaction_type") == "activate_confirm"
+                    ):
                         return {
                             "event_type": "harness.activate_interaction",
                             "interaction_type": "activate_confirm",
                             "interaction_id": payload.get("interaction_id", ""),
                             "extension_name": payload.get("extension_name", ""),
                             "runtime_path": payload.get("runtime_path", ""),
-                            "session_runtime_path": payload.get("session_runtime_path", ""),
+                            "session_runtime_path": payload.get(
+                                "session_runtime_path", ""
+                            ),
                             "extension_runtime_path": payload.get(
-                                "extension_runtime_path", payload.get("runtime_path", "")
+                                "extension_runtime_path",
+                                payload.get("runtime_path", ""),
                             ),
                             "options": payload.get("options", ["accept", "reject"]),
                         }
@@ -25157,9 +27370,7 @@ class JiuWenSwarmDeepAdapter:
                         return client_tool_request
                     return convert_interactions_to_ask_user_question(
                         [payload],
-                        root_permission_queue=(
-                            current_root_permission_queue()
-                        ),
+                        root_permission_queue=(current_root_permission_queue()),
                     )
 
                 # Auto-harness specific: harness.message event
@@ -25171,9 +27382,7 @@ class JiuWenSwarmDeepAdapter:
                     )
                     # Extract stage from payload if available, fallback to _stage parameter
                     stage_from_payload = (
-                        payload.get("stage", "")
-                        if isinstance(payload, dict)
-                        else ""
+                        payload.get("stage", "") if isinstance(payload, dict) else ""
                     )
                     result: dict[str, Any] = {
                         "event_type": "harness.message",
@@ -25217,8 +27426,12 @@ class JiuWenSwarmDeepAdapter:
                             "event_type": "harness.extension_ready",
                             "extension_name": payload.get("extension_name", ""),
                             "runtime_path": payload.get("runtime_path", ""),
-                            "session_runtime_path": payload.get("session_runtime_path", ""),
-                            "extension_runtime_path": payload.get("extension_runtime_path", ""),
+                            "session_runtime_path": payload.get(
+                                "session_runtime_path", ""
+                            ),
+                            "extension_runtime_path": payload.get(
+                                "extension_runtime_path", ""
+                            ),
                             "config_path": payload.get("config_path", ""),
                             "runtime_extensions": payload.get("runtime_extensions", []),
                             "verify_report": payload.get("verify_report", {}),
@@ -25260,9 +27473,15 @@ class JiuWenSwarmDeepAdapter:
                 )
 
             if isinstance(chunk, dict):
-                if chunk.get("event_type") == "chat.moa_status" or chunk.get("type") == "chat.moa_status":
+                if (
+                    chunk.get("event_type") == "chat.moa_status"
+                    or chunk.get("type") == "chat.moa_status"
+                ):
                     return parse_common_stream_chunk(chunk)
-                if chunk.get("event_type") == "chat.ptc_activity" or chunk.get("type") == "chat.ptc_activity":
+                if (
+                    chunk.get("event_type") == "chat.ptc_activity"
+                    or chunk.get("type") == "chat.ptc_activity"
+                ):
                     return dict(chunk)
                 if "traceId" in chunk or "invokeId" in chunk:
                     return None
@@ -25279,7 +27498,8 @@ class JiuWenSwarmDeepAdapter:
                     )
                 if interaction_evt == ERROR_EVENT_TYPE:
                     return JiuWenSwarmDeepAdapter._execution_error_payload(
-                        chunk.get("payload"), session_id=_parent_session_id,
+                        chunk.get("payload"),
+                        session_id=_parent_session_id,
                     )
                 if interaction_evt == "controller_output":
                     error = task_failure_text(chunk.get("payload"))
@@ -25310,10 +27530,16 @@ class JiuWenSwarmDeepAdapter:
     ) -> dict | None:
         """Synchronous compatibility shim for the historical payload-only API."""
         parsed = JiuWenSwarmDeepAdapter.decode_stream_chunk(
-            chunk, has_streamed_content=has_streamed_content,
-            stage=stage, parent_session_id=parent_session_id,
+            chunk,
+            has_streamed_content=has_streamed_content,
+            stage=stage,
+            parent_session_id=parent_session_id,
         )
-        return SUBAGENT_PROJECTION.consume(parsed) if isinstance(parsed, SubagentStreamEvent) else parsed
+        return (
+            SUBAGENT_PROJECTION.consume(parsed)
+            if isinstance(parsed, SubagentStreamEvent)
+            else parsed
+        )
 
     @staticmethod
     def decode_stream_chunk(
@@ -25330,7 +27556,9 @@ class JiuWenSwarmDeepAdapter:
             _stage=stage,
             _parent_session_id=parent_session_id,
         )
-        from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
+        from jiuwenswarm.common.execution_guard_messages import (
+            localize_parsed_guard_payload,
+        )
 
         return localize_parsed_guard_payload(parsed)
 
@@ -25396,7 +27624,9 @@ class JiuWenSwarmDeepAdapter:
                 if is_jiuwen_builtin_memory(config):
                     sdk_media_globals = self._jiuwen_memory_media_globals(config)
                     jiuwen_config_fp = jiuwen_builtin_config_fingerprint(
-                        config, agent_name=self._agent_name, sdk_media_globals=sdk_media_globals,
+                        config,
+                        agent_name=self._agent_name,
+                        sdk_media_globals=sdk_media_globals,
                     )
                     new_embed_fp = f"{jiuwen_config_fp}|project={self._jiuwen_memory_project_key()}"
                 previous_embed_fp = self._memory_embedding_fingerprint
@@ -25422,7 +27652,10 @@ class JiuWenSwarmDeepAdapter:
                         return
                 if self._memory_rail is None:
                     self._memory_rail = await asyncio.to_thread(
-                        self._build_memory_rail, mode, config, sdk_media_globals,
+                        self._build_memory_rail,
+                        mode,
+                        config,
+                        sdk_media_globals,
                     )
                 if self._memory_rail is not None:
                     # 重建（或首次注册）后记录新指纹，作为下次比对的基线
@@ -25434,7 +27667,9 @@ class JiuWenSwarmDeepAdapter:
                             )
 
                             await prepare_project_memory(
-                                config, self._jiuwen_memory_project_key(), sdk_media_globals=sdk_media_globals,
+                                config,
+                                self._jiuwen_memory_project_key(),
+                                sdk_media_globals=sdk_media_globals,
                             )
                         await self._instance.register_rail(self._memory_rail)
                     except Exception as e:
@@ -25447,7 +27682,10 @@ class JiuWenSwarmDeepAdapter:
                             "[JiuWenSwarmDeepAdapter] register MemoryRail failed: %s", e
                         )
                     else:
-                        logger.info("[JiuWenSwarmDeepAdapter] MemoryRail registered for %s mode", mode)
+                        logger.info(
+                            "[JiuWenSwarmDeepAdapter] MemoryRail registered for %s mode",
+                            mode,
+                        )
                         # 重建后触发延时重索引（debounce），使新 embedding 配置对历史记忆文件生效
                         # （jiuwen 变体没有本地索引，跳过）
                         if (
@@ -25460,7 +27698,9 @@ class JiuWenSwarmDeepAdapter:
                 await self._drain_jiuwen_memory_rail(rail)
                 await self._instance.unregister_rail(rail)
                 self._memory_rail = None
-                logger.info("[JiuWenSwarmDeepAdapter] MemoryRail unregistered for %s mode", mode)
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] MemoryRail unregistered for %s mode", mode
+                )
 
     def _build_external_memory_rail(self):
         from jiuwenswarm.agents.harness.common.memory.external_memory_builder import (
@@ -25482,7 +27722,9 @@ class JiuWenSwarmDeepAdapter:
         try:
             context_engine = self._instance.react_agent.context_engine
             context = context_engine.get_context(session_id=session_id)
-            raw_messages = list(context.get_messages() or []) if context is not None else []
+            raw_messages = (
+                list(context.get_messages() or []) if context is not None else []
+            )
         except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] read external memory session history failed: "
@@ -25542,7 +27784,11 @@ class JiuWenSwarmDeepAdapter:
 
             rail = self._external_memory_rail
             provider = getattr(rail, "_provider", None)
-            if rail is None or provider is None or not hasattr(provider, "on_session_end"):
+            if (
+                rail is None
+                or provider is None
+                or not hasattr(provider, "on_session_end")
+            ):
                 return
 
             session_id = self._parent_session_id or "__default__"
@@ -25619,30 +27865,37 @@ class JiuWenSwarmDeepAdapter:
                 self._external_memory_session_finalized = False
                 logger.info("[JiuWenSwarmDeepAdapter] ExternalMemoryRail registered")
             except Exception as exc:
-                logger.error("[JiuWenSwarmDeepAdapter] ExternalMemoryRail register failed: %s", exc)
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] ExternalMemoryRail register failed: %s",
+                    exc,
+                )
                 self._external_memory_rail = None
-        elif self._external_memory_rail is not None and self._external_memory_rail_registered:
+        elif (
+            self._external_memory_rail is not None
+            and self._external_memory_rail_registered
+        ):
             await self._finalize_external_memory_session()
             try:
                 await self._instance.unregister_rail(self._external_memory_rail)
                 logger.info("[JiuWenSwarmDeepAdapter] ExternalMemoryRail unregistered")
             except Exception as exc:
                 logger.warning(
-                    "[JiuWenSwarmDeepAdapter] ExternalMemoryRail unregister failed: %s", exc
+                    "[JiuWenSwarmDeepAdapter] ExternalMemoryRail unregister failed: %s",
+                    exc,
                 )
             self._external_memory_rail = None
             self._external_memory_rail_registered = False
 
     async def compress_context(
-            self,
-            session_id: str,
-            session: Any = None,
-            *,
-            return_state: bool = False,
-            processor_types: list[str] | None = None,
-            request: AgentRequest | None = None,
-            # Native compaction: Reserve instructions until native integration resumes.
-            # instructions: str | None = None,
+        self,
+        session_id: str,
+        session: Any = None,
+        *,
+        return_state: bool = False,
+        processor_types: list[str] | None = None,
+        request: AgentRequest | None = None,
+        # Native compaction: Reserve instructions until native integration resumes.
+        # instructions: str | None = None,
     ) -> dict[str, Any]:
         """主动触发上下文压缩。
 
@@ -25659,7 +27912,8 @@ class JiuWenSwarmDeepAdapter:
         """
         if not self._is_session_scoped_adapter:
             session_adapter = await self._get_or_create_session_adapter(
-                session_id, execution_request=request,
+                session_id,
+                execution_request=request,
             )
             try:
                 return await session_adapter.compress_context(
@@ -25692,7 +27946,9 @@ class JiuWenSwarmDeepAdapter:
 
         raw_total_tokens = None
         try:
-            raw_total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+            raw_total_tokens = await self._count_full_context_tokens(
+                context, react_agent, session_id
+            )
         except Exception:
             logger.warning(
                 "Failed to measure context before manual compaction: session_id=%s",
@@ -25745,7 +28001,7 @@ class JiuWenSwarmDeepAdapter:
         response: dict[str, Any] = {"result": result}
         # Native compaction: The native manual response retains its original contract.
         # if isinstance(compact_result, dict) and compact_result.get("skip"):
-            # response["skip"] = compact_result["skip"]
+        # response["skip"] = compact_result["skip"]
         if return_state and state:
             response["state"] = state
             compact_summary = state.get("compact_summary")
@@ -25756,18 +28012,30 @@ class JiuWenSwarmDeepAdapter:
             response["stats"] = None
             context = context_engine.get_context(session_id=session_id)
             if context:
-                from jiuwenswarm.server.runtime.session.context_snapshot import commit_context
-                from jiuwenswarm.agents.harness.common.session_ops_service import resolve_live_agent_session
+                from jiuwenswarm.server.runtime.session.context_snapshot import (
+                    commit_context,
+                )
+                from jiuwenswarm.agents.harness.common.session_ops_service import (
+                    resolve_live_agent_session,
+                )
 
-                effective_session = session or resolve_live_agent_session(self._instance, session_id)
+                effective_session = session or resolve_live_agent_session(
+                    self._instance, session_id
+                )
                 if effective_session is None:
                     effective_session = context.get_session_ref()
                 if effective_session is None:
-                    raise RuntimeError("The compacted context has no persistent session")
-                await commit_context(context_engine=context_engine, session=effective_session)
+                    raise RuntimeError(
+                        "The compacted context has no persistent session"
+                    )
+                await commit_context(
+                    context_engine=context_engine, session=effective_session
+                )
                 if raw_total_tokens is not None:
                     try:
-                        total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+                        total_tokens = await self._count_full_context_tokens(
+                            context, react_agent, session_id
+                        )
                         response["stats"] = {
                             "total_messages": context.statistic().total_messages,
                             "total_tokens": total_tokens,
@@ -25828,10 +28096,14 @@ class JiuWenSwarmDeepAdapter:
         context = context_engine.get_context(session_id=session_id)
         if context is None:
             return {
-                "context_window_limit": 0, "total_tokens": 0,
-                "system_prompt_tokens": 0, "messages_tokens": 0,
-                "tools_tokens": 0, "occupancy_rate": 0,
-                "message_count": 0, "context_occupancy": None,
+                "context_window_limit": 0,
+                "total_tokens": 0,
+                "system_prompt_tokens": 0,
+                "messages_tokens": 0,
+                "tools_tokens": 0,
+                "occupancy_rate": 0,
+                "message_count": 0,
+                "context_occupancy": None,
             }
 
         # 分项估算：直接用 context engine 的 token counter
@@ -25851,13 +28123,18 @@ class JiuWenSwarmDeepAdapter:
         if context_messages and token_counter:
             messages_tokens = token_counter.count_messages(context_messages) or 0
         elif context_messages:
-            messages_tokens = sum(len(str(msg.content)) // 4 for msg in context_messages)
+            messages_tokens = sum(
+                len(str(msg.content)) // 4 for msg in context_messages
+            )
         else:
             messages_tokens = 0
 
         # 工具定义
         tools: list[ToolInfo] = []
-        if hasattr(react_agent, "ability_manager") and react_agent.ability_manager is not None:
+        if (
+            hasattr(react_agent, "ability_manager")
+            and react_agent.ability_manager is not None
+        ):
             for card in react_agent.ability_manager.list() or []:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
@@ -25905,10 +28182,13 @@ class JiuWenSwarmDeepAdapter:
             context_window_limit = usage.get("context_window_tokens", 0)
             occupancy_rate = usage.get("usage_percent", 0)
         except Exception as exc:
-            logger.debug("[JiuWenSwarmDeepAdapter] DeepAgent.get_context_usage failed: %s", exc)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] DeepAgent.get_context_usage failed: %s", exc
+            )
             model_name = (
                 getattr(self._model_request_config, "model_name", "") or ""
-                if self._model_request_config else ""
+                if self._model_request_config
+                else ""
             )
             context_window_limit = resolve_context_window_tokens(
                 model_name=model_name,
@@ -26025,7 +28305,9 @@ class JiuWenSwarmDeepAdapter:
             language=self._resolve_user_facing_prompt_language(),
             current_mode=current_mode,
         )
-        summary_text = await self._call_model_for_recap(messages, prompt, tools=tools or None)
+        summary_text = await self._call_model_for_recap(
+            messages, prompt, tools=tools or None
+        )
         if not summary_text:
             return {"status": "failed", "error": "Model returned empty response"}
 
@@ -26051,7 +28333,10 @@ class JiuWenSwarmDeepAdapter:
                     if all_messages:
                         return all_messages[-window:]
                 except Exception as exc:
-                    logger.debug("[JiuWenSwarmDeepAdapter] _get_recent_messages from context_engine failed: %s", exc)
+                    logger.debug(
+                        "[JiuWenSwarmDeepAdapter] _get_recent_messages from context_engine failed: %s",
+                        exc,
+                    )
 
         # --- 中间路径：从 session-scoped child adapter 的 context_engine 查找 ---
         # 当 /btw 等侧查询在 parent adapter 上执行时，会话上下文实际在
@@ -26117,8 +28402,13 @@ class JiuWenSwarmDeepAdapter:
                         continue
                     event_type = rec.get("event_type")
                     # 只包含 assistant 的最终回复和 compact summary
-                    if event_type in ("chat.final", "context.compact_summary") or not event_type:
-                        recapworthy.append(SimpleNamespace(role="assistant", content=content))
+                    if (
+                        event_type in ("chat.final", "context.compact_summary")
+                        or not event_type
+                    ):
+                        recapworthy.append(
+                            SimpleNamespace(role="assistant", content=content)
+                        )
 
             if not recapworthy:
                 logger.debug(
@@ -26135,7 +28425,10 @@ class JiuWenSwarmDeepAdapter:
             )
             return recapworthy[-window:]
         except Exception as exc:
-            logger.debug("[JiuWenSwarmDeepAdapter] _get_recent_messages disk fallback failed: %s", exc)
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] _get_recent_messages disk fallback failed: %s",
+                exc,
+            )
             return []
 
     async def _get_agent_tools(self, session_id: str) -> list[Any]:
@@ -26149,6 +28442,7 @@ class JiuWenSwarmDeepAdapter:
         再 session-scoped child adapter（btw 在 parent 执行时 tools 在 child）。
         返回空列表表示无工具可用，调用方应按不传 tools 处理（tools or None）。
         """
+
         async def _from(inst: Any) -> list[Any]:
             ra = getattr(inst, "react_agent", None)
             if ra is None:
@@ -26193,10 +28487,16 @@ class JiuWenSwarmDeepAdapter:
         if self._instance is None or self._instance.react_agent is None:
             return ""
         react_agent = self._instance.react_agent
-        if hasattr(react_agent, "prompt_builder") and react_agent.prompt_builder is not None:
+        if (
+            hasattr(react_agent, "prompt_builder")
+            and react_agent.prompt_builder is not None
+        ):
             self._last_system_prompt = react_agent.prompt_builder.build()
             return self._last_system_prompt
-        if hasattr(react_agent, "system_prompt_builder") and react_agent.system_prompt_builder is not None:
+        if (
+            hasattr(react_agent, "system_prompt_builder")
+            and react_agent.system_prompt_builder is not None
+        ):
             self._last_system_prompt = react_agent.system_prompt_builder.build()
             return self._last_system_prompt
         return ""
@@ -26304,7 +28604,9 @@ class JiuWenSwarmDeepAdapter:
             logger.exception("[generate_recap] model call failed")
             return None
 
-    async def generate_btw_answer(self, session_id: str, question: str) -> dict[str, Any]:
+    async def generate_btw_answer(
+        self, session_id: str, question: str
+    ) -> dict[str, Any]:
         """回答 /btw 侧问题：独立、无工具、单轮 LLM 查询。
 
         prompt cache 策略：
@@ -26358,7 +28660,10 @@ class JiuWenSwarmDeepAdapter:
         # 4) 调用模型 — system_prompt 作为 SystemMessage 前置，prompt 作为 UserMessage
         # enable_prompt_caching=True 启用 cache_control marker
         answer = await self._call_model_for_recap(
-            messages, prompt, system_prompt=system_prompt, enable_prompt_caching=True,
+            messages,
+            prompt,
+            system_prompt=system_prompt,
+            enable_prompt_caching=True,
             tools=tools or None,
         )
         if not answer:
@@ -26375,7 +28680,9 @@ class JiuWenSwarmDeepAdapter:
             or self._configured_default_model()
         )
         if model is None:
-            logger.warning("[JiuWenSwarmDeepAdapter] repair skipped: no model instance available")
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] repair skipped: no model instance available"
+            )
             return None
         from openjiuwen.core.foundation.llm.schema.message import UserMessage
 
@@ -26465,6 +28772,7 @@ class JiuWenSwarmDeepAdapter:
 
         # Add the prompt as the final user message
         from openjiuwen.core.foundation.llm.schema.message import UserMessage
+
         recap_messages.append(UserMessage(content=prompt))
 
         try:
@@ -26479,7 +28787,9 @@ class JiuWenSwarmDeepAdapter:
             return {"status": "failed", "error": "Model returned empty response"}
 
         # Strip <analysis> block to get clean summary
-        cleaned = re.sub(r"<analysis>.*?</analysis>", "", summary, flags=re.DOTALL).strip()
+        cleaned = re.sub(
+            r"<analysis>.*?</analysis>", "", summary, flags=re.DOTALL
+        ).strip()
 
         return {
             "status": "ok",
@@ -26507,13 +28817,26 @@ class JiuWenSwarmDeepAdapter:
             # skip tool call/result records — they contain JSON blobs, not useful for summary
             if role == "user":
                 # strip file-content blocks to save tokens
-                cleaned = re.sub(r"<file-content[^>]*>.*?</file-content>", "", content, flags=re.DOTALL).strip()
+                cleaned = re.sub(
+                    r"<file-content[^>]*>.*?</file-content>",
+                    "",
+                    content,
+                    flags=re.DOTALL,
+                ).strip()
                 if cleaned:
                     messages.append(UserMessage(content=cleaned))
             elif role == "assistant":
                 if rec.get("is_goal_completed_message"):
                     continue
-                if event_type in ("chat.final", "context.compact_summary", "context.rewind_summary") or not event_type:
+                if (
+                    event_type
+                    in (
+                        "chat.final",
+                        "context.compact_summary",
+                        "context.rewind_summary",
+                    )
+                    or not event_type
+                ):
                     if event_type in ("context.compact_boundary",):
                         continue
                     messages.append(AssistantMessage(content=content))
@@ -26570,7 +28893,10 @@ class JiuWenSwarmDeepAdapter:
 
         # 3. 计算工具定义的 tokens
         tools: list[ToolInfo] = []
-        if hasattr(react_agent, "ability_manager") and react_agent.ability_manager is not None:
+        if (
+            hasattr(react_agent, "ability_manager")
+            and react_agent.ability_manager is not None
+        ):
             for card in react_agent.ability_manager.list() or []:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
@@ -26582,7 +28908,9 @@ class JiuWenSwarmDeepAdapter:
 
         return total_tokens
 
-    async def _watch_evolution_and_push(self, rid: str, cid: str, session_id: str) -> None:
+    async def _watch_evolution_and_push(
+        self, rid: str, cid: str, session_id: str
+    ) -> None:
         """Poll passive evolution events and push progress, approval, and terminal status."""
         from jiuwenswarm.runtime.host_services import RuntimeHostPushTransport
 
@@ -26650,7 +28978,12 @@ class JiuWenSwarmDeepAdapter:
                     await _cleanup_evolution_rail()
                     return
 
-                events = await self._skill_evolution_rail.drain_pending_approval_events(wait=False) or []
+                events = (
+                    await self._skill_evolution_rail.drain_pending_approval_events(
+                        wait=False
+                    )
+                    or []
+                )
                 if not events:
                     idle_for = time.monotonic() - last_event_at
                     if idle_for >= event_timeout_sec:
@@ -26673,7 +29006,9 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 last_event_at = time.monotonic()
 
-                visible_progress_statuses = visible_evolution_progress_from_events(events)
+                visible_progress_statuses = visible_evolution_progress_from_events(
+                    events
+                )
                 just_started_with_progress = None
                 if not active:
                     start_progress_statuses = visible_regular_evolution_start_progress(
@@ -26706,9 +29041,13 @@ class JiuWenSwarmDeepAdapter:
                 for progress_status in progress_statuses_to_push:
                     if progress_status.terminal:
                         continue
-                    await _push_status("progress", progress_status.stage, progress_status.message)
+                    await _push_status(
+                        "progress", progress_status.stage, progress_status.message
+                    )
 
-                approval_events = [evt for evt in events if is_evolution_approval_event(evt)]
+                approval_events = [
+                    evt for evt in events if is_evolution_approval_event(evt)
+                ]
                 if approval_events:
                     if not active:
                         await _push_status("start", "approval_required", "")
@@ -26732,12 +29071,8 @@ class JiuWenSwarmDeepAdapter:
                         end_stage = "hidden"
                     else:
                         end_stage = stage or "completed"
-                    if (
-                        not active
-                        and (
-                            end_stage == "hidden"
-                            or end_stage in TEAM_EVOLUTION_NOOP_STAGES
-                        )
+                    if not active and (
+                        end_stage == "hidden" or end_stage in TEAM_EVOLUTION_NOOP_STAGES
                     ):
                         await _cleanup_evolution_rail()
                         return
@@ -26754,7 +29089,9 @@ class JiuWenSwarmDeepAdapter:
 
                 terminal_progress = [
                     terminal
-                    for terminal in (team_evolution_terminal_progress(evt) for evt in events)
+                    for terminal in (
+                        team_evolution_terminal_progress(evt) for evt in events
+                    )
                     if terminal is not None
                 ]
                 if terminal_progress:
@@ -26762,12 +29099,8 @@ class JiuWenSwarmDeepAdapter:
                     end_stage = terminal_stage(terminal) or "no_evolution_generated"
                     if end_stage in TEAM_EVOLUTION_HIDDEN_TERMINAL_STAGES:
                         end_stage = "hidden"
-                    if (
-                        not active
-                        and (
-                            end_stage == "hidden"
-                            or end_stage in TEAM_EVOLUTION_NOOP_STAGES
-                        )
+                    if not active and (
+                        end_stage == "hidden" or end_stage in TEAM_EVOLUTION_NOOP_STAGES
                     ):
                         await _cleanup_evolution_rail()
                         return
@@ -26806,7 +29139,9 @@ class JiuWenSwarmDeepAdapter:
         try:
             task.result()
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] evolution watcher task exception: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] evolution watcher task exception: %s", exc
+            )
 
     def _on_ttse_cleanup_done(self, task: asyncio.Task) -> None:
         """Drop a finished TTSE cleanup task and log a normal failure."""
@@ -26814,7 +29149,9 @@ class JiuWenSwarmDeepAdapter:
         try:
             task.result()
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] TTSE cleanup task exception: %s", exc)
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] TTSE cleanup task exception: %s", exc
+            )
 
     @staticmethod
     def _is_approval_event(evt) -> bool:
@@ -26826,14 +29163,18 @@ class JiuWenSwarmDeepAdapter:
             return evt.payload.get("event_type") == "chat.ask_user_question"
         return False
 
-    async def try_start_dreaming(self, busy_checker: Callable[[], bool] | None = None) -> None:
+    async def try_start_dreaming(
+        self, busy_checker: Callable[[], bool] | None = None
+    ) -> None:
         from jiuwenswarm.agents.harness.common.memory.plugin import (
             supported_memory_session,
         )
 
-        if self._dreaming_started or supported_memory_session({
-            "mode": getattr(self, "_session_instance_mode", "agent"),
-        }):
+        if self._dreaming_started or supported_memory_session(
+            {
+                "mode": getattr(self, "_session_instance_mode", "agent"),
+            }
+        ):
             return
         try:
             from jiuwenswarm.agents.harness.common.memory.dreaming import start_dreaming
@@ -26849,7 +29190,9 @@ class JiuWenSwarmDeepAdapter:
                 if deprecate_mode(mode) in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN)
                 else "coding_memory"
             )
-            base_dir = getattr(self, "_agent_workspace_dir", None) or self._workspace_dir
+            base_dir = (
+                getattr(self, "_agent_workspace_dir", None) or self._workspace_dir
+            )
             output_dir = os.path.join(base_dir, output_name)
             orch = await start_dreaming(
                 sessions_dir=sessions_dir,
@@ -26866,16 +29209,20 @@ class JiuWenSwarmDeepAdapter:
             return
         try:
             from jiuwenswarm.agents.harness.common.memory.dreaming import stop_dreaming
+
             mode = getattr(self, "_dreaming_mode", "agent")
             await stop_dreaming(mode=mode)
             self._dreaming_started = False
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] stop_dreaming failed: %s", exc)
 
-    async def _prepare_moa_for_build(self, config_base: dict[str, Any], model: Model | None = None) -> Model:
+    async def _prepare_moa_for_build(
+        self, config_base: dict[str, Any], model: Model | None = None
+    ) -> Model:
         """Freeze the session's MoA runtime or model-group failover router."""
         from jiuwenswarm.server.runtime.model_group_failover import (
-            resolve_model_group_failover, resolve_model_group_mode,
+            resolve_model_group_failover,
+            resolve_model_group_mode,
         )
 
         snapshot = self._instance_overrides.get("moa_config_snapshot") or config_base
@@ -26884,7 +29231,9 @@ class JiuWenSwarmDeepAdapter:
         if intent is not None and not isinstance(intent, bool):
             raise ValueError("moa_model_enabled must be a boolean")
         group_mode = resolve_model_group_mode(
-            snapshot, selection, mode=self._session_instance_mode,
+            snapshot,
+            selection,
+            mode=self._session_instance_mode,
             is_cron=self._is_cron_execution_session(self._parent_session_id),
             moa_model_enabled=intent,
         )
@@ -26895,11 +29244,17 @@ class JiuWenSwarmDeepAdapter:
         # Group construction uses its frozen config and access policy rather
         # than _create_model, so consume bootstrap credentials on this path too.
         self._initial_execution_request = None
-        if is_team_mode(self._session_instance_mode) or self._is_cron_execution_session(self._parent_session_id):
-            raise ValueError("Model group execution is available only for single-agent sessions")
+        if is_team_mode(self._session_instance_mode) or self._is_cron_execution_session(
+            self._parent_session_id
+        ):
+            raise ValueError(
+                "Model group execution is available only for single-agent sessions"
+            )
         if group_mode == "failover":
             failover = resolve_model_group_failover(
-                snapshot, selection, can_access=self._instance_overrides.get("moa_can_access"),
+                snapshot,
+                selection,
+                can_access=self._instance_overrides.get("moa_can_access"),
                 scope=self._opencode_go_scope(),
             )
             self._model_group_failover = failover
@@ -26911,19 +29266,24 @@ class JiuWenSwarmDeepAdapter:
                 group_id = str(getattr(selection, "id", "") or "")
             self._default_model_name = (
                 self._model_group_label(group_id, self._resolve_runtime_language())
-                if group_id else group_id
+                if group_id
+                else group_id
             )
             self._model_client_config = self._model.model_client_config
             self._model_request_config = self._model.model_config
             self._selected_model_context_window_tokens = getattr(
-                self._model_request_config, "context_window", None,
+                self._model_request_config,
+                "context_window",
+                None,
             )
             return self._model
         from jiuwenswarm.server.runtime.moa_runtime import build_moa_runtime
 
         snapshot = self._instance_overrides.get("moa_config_snapshot") or config_base
         self._moa_runtime = await build_moa_runtime(
-            snapshot, selection, can_access=self._instance_overrides.get("moa_can_access"),
+            snapshot,
+            selection,
+            can_access=self._instance_overrides.get("moa_can_access"),
             scope=self._opencode_go_scope(),
         )
         self._moa_fingerprint = self._moa_runtime.fingerprint
@@ -26931,7 +29291,9 @@ class JiuWenSwarmDeepAdapter:
         self._default_model_name = self._moa_runtime.model_name
         self._model_client_config = self._model.model_client_config
         self._model_request_config = self._model.model_config
-        self._selected_model_context_window_tokens = getattr(self._model_request_config, "context_window", None)
+        self._selected_model_context_window_tokens = getattr(
+            self._model_request_config, "context_window", None
+        )
         return self._model
 
     def _skip_cron_permission_rail(self, config_base: dict[str, Any] | None) -> bool:
@@ -26967,7 +29329,11 @@ class JiuWenSwarmDeepAdapter:
         """Use the same per-request group/member policy as ordinary selection."""
         checker = getattr(self, "_model_selection_can_access", None)
         if callable(checker):
-            return {"moa_can_access": lambda kind, resource_id: bool(checker(request, kind, resource_id))}
+            return {
+                "moa_can_access": lambda kind, resource_id: bool(
+                    checker(request, kind, resource_id)
+                )
+            }
         return {}
 
     async def resolve_runtime_binding(
@@ -26985,7 +29351,9 @@ class JiuWenSwarmDeepAdapter:
             get_session_metadata,
         )
 
-        metadata = get_session_metadata(self._session_adapter_key(session_id), enable_writeback=False)
+        metadata = get_session_metadata(
+            self._session_adapter_key(session_id), enable_writeback=False
+        )
         validate_app_role_request(metadata, params or {})
         if is_app_role_team(metadata):
             return {"kind": "deep_agent", "app_role_team": True}
@@ -26997,7 +29365,10 @@ class JiuWenSwarmDeepAdapter:
         )
 
     def _build_multimodal_tool_groups(
-        self, agent_id: str, *, fail_on_error: bool = False,
+        self,
+        agent_id: str,
+        *,
+        fail_on_error: bool = False,
     ) -> dict[str, list[Any]]:
         """Materialize enabled capabilities for both Work and Code builds.
 
@@ -27008,7 +29379,8 @@ class JiuWenSwarmDeepAdapter:
         """
         factories = (
             (
-                "vision tools", self._vision_model_config is not None,
+                "vision tools",
+                self._vision_model_config is not None,
                 lambda: create_vision_tools(
                     language=self._resolve_runtime_language(),
                     vision_model_config=self._vision_model_config,
@@ -27016,29 +29388,38 @@ class JiuWenSwarmDeepAdapter:
                 ),
             ),
             (
-                "audio tools", self._audio_model_config is not None,
+                "audio tools",
+                self._audio_model_config is not None,
                 lambda: self._iter_runtime_audio_tools(agent_id),
             ),
             (
-                "video tool", bool(self._video_model_config),
-                lambda: [create_video_understanding_tool(
-                    self._video_model_config,
-                    agent_id=agent_id,
-                )],
+                "video tool",
+                bool(self._video_model_config),
+                lambda: [
+                    create_video_understanding_tool(
+                        self._video_model_config,
+                        agent_id=agent_id,
+                    )
+                ],
             ),
             (
-                "generate_image tool", bool(self._image_gen_model_config),
-                lambda: [create_generate_image_tool(
-                    self._image_gen_model_config,
-                    agent_id=agent_id,
-                )],
+                "generate_image tool",
+                bool(self._image_gen_model_config),
+                lambda: [
+                    create_generate_image_tool(
+                        self._image_gen_model_config,
+                        agent_id=agent_id,
+                    )
+                ],
             ),
             (
-                "generate_video tools", bool(self._video_gen_model_config),
+                "generate_video tools",
+                bool(self._video_gen_model_config),
                 lambda: mark_stateless([generate_video, check_video_status]),
             ),
             (
-                "generate_visual tool", bool(self._visual_gen_model_config),
+                "generate_visual tool",
+                bool(self._visual_gen_model_config),
                 lambda: mark_stateless([generate_visual]),
             ),
         )
@@ -27050,7 +29431,9 @@ class JiuWenSwarmDeepAdapter:
             try:
                 groups[label] = list(create())
             except Exception as exc:
-                logger.warning("[JiuWenSwarmDeepAdapter] %s build failed: %s", label, exc)
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] %s build failed: %s", label, exc
+                )
                 if fail_on_error:
                     raise
         return groups
@@ -27164,7 +29547,8 @@ class JiuWenSwarmDeepAdapter:
             await asyncio.wait_for(provider.shutdown(), timeout=10.0)
         except Exception as exc:
             logger.warning(
-                "[JiuWenSwarmDeepAdapter] jiuwen memory provider shutdown failed: %s", exc
+                "[JiuWenSwarmDeepAdapter] jiuwen memory provider shutdown failed: %s",
+                exc,
             )
 
     def _drop_cron_tools(self, channel: str) -> None:
@@ -27201,7 +29585,12 @@ class JiuWenSwarmDeepAdapter:
 
     def _get_multimodal_tools(self) -> list[Any]:
         """Return the live instances tracked by this adapter."""
-        tools = [*self._vision_tools, *self._audio_tools, *self._video_tools, *self._image_gen_tools]
+        tools = [
+            *self._vision_tools,
+            *self._audio_tools,
+            *self._video_tools,
+            *self._image_gen_tools,
+        ]
         if self._video_gen_tool_registered:
             tools.extend([generate_video, check_video_status])
         if self._visual_gen_tool_registered:
@@ -27209,7 +29598,10 @@ class JiuWenSwarmDeepAdapter:
         return tools
 
     def _register_multimodal_tools(
-        self, agent_id: str, *, fail_on_error: bool = False,
+        self,
+        agent_id: str,
+        *,
+        fail_on_error: bool = False,
     ) -> list[Any]:
         """Register initial/candidate groups with the same rollback as reloads.
 
@@ -27219,7 +29611,9 @@ class JiuWenSwarmDeepAdapter:
         here, including earlier groups not yet returned to its build context.
         """
         registered: list[Any] = []
-        groups = self._build_multimodal_tool_groups(agent_id, fail_on_error=fail_on_error)
+        groups = self._build_multimodal_tool_groups(
+            agent_id, fail_on_error=fail_on_error
+        )
         for label, tools in groups.items():
             attempted: list[Any] = []
             try:
@@ -27232,14 +29626,18 @@ class JiuWenSwarmDeepAdapter:
                     try:
                         unregister_tool(tool)
                     except Exception as cleanup_exc:
-                        logger.warning("[JiuWenSwarmDeepAdapter] remove tool failed: %s", cleanup_exc)
-                logger.warning("[JiuWenSwarmDeepAdapter] %s registration failed: %s", label, exc)
+                        logger.warning(
+                            "[JiuWenSwarmDeepAdapter] remove tool failed: %s",
+                            cleanup_exc,
+                        )
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] %s registration failed: %s", label, exc
+                )
                 if fail_on_error:
                     raise
             else:
                 registered.extend(tools)
         return registered
-
 
     def _set_multimodal_runtime_state(self, tools: list[Any]) -> None:
         """Adopt successfully registered tools without rebuilding instances."""
@@ -27249,15 +29647,21 @@ class JiuWenSwarmDeepAdapter:
             if getattr(tool, "card", None) is not None
         }
         self._vision_tools = [
-            by_name[name] for name in MULTIMODAL_TOOL_GROUPS["vision tools"] if name in by_name
+            by_name[name]
+            for name in MULTIMODAL_TOOL_GROUPS["vision tools"]
+            if name in by_name
         ]
         self._audio_tools = [
-            by_name[name] for name in MULTIMODAL_TOOL_GROUPS["audio tools"] if name in by_name
+            by_name[name]
+            for name in MULTIMODAL_TOOL_GROUPS["audio tools"]
+            if name in by_name
         ]
         self._vision_tools_registered = bool(self._vision_tools)
         self._audio_tools_registered = bool(self._audio_tools)
         self._video_tools = [
-            by_name[name] for name in MULTIMODAL_TOOL_GROUPS["video tool"] if name in by_name
+            by_name[name]
+            for name in MULTIMODAL_TOOL_GROUPS["video tool"]
+            if name in by_name
         ]
         self._image_gen_tools = [
             by_name[name] for name in ("generate_image",) if name in by_name
@@ -27365,7 +29769,6 @@ class JiuWenSwarmDeepAdapter:
             return False
         return frozen != is_tool_retrieval_enabled(config_base or get_config())
 
-
     def get_plugin_runtime_host(self) -> PluginRuntimeHost:
         """Expose a fresh dependency snapshot without exposing adapter internals."""
         from jiuwenswarm.server.runtime.agent_adapter.plugin_runtime import (
@@ -27373,19 +29776,25 @@ class JiuWenSwarmDeepAdapter:
         )
 
         active_config = getattr(self, "_active_code_config", None)
-        config = active_config() if callable(active_config) else self._config_base_cache or get_config()
+        config = (
+            active_config()
+            if callable(active_config)
+            else self._config_base_cache or get_config()
+        )
         return PluginRuntimeHost(
             instance=self._instance,
             loaded_plugins=self._loaded_plugins,
             main_model=(self._model, self._default_model_name),
-            agent_data_workspace=Path(getattr(self, "_agent_workspace_dir", None) or get_agent_workspace_dir()),
+            agent_data_workspace=Path(
+                getattr(self, "_agent_workspace_dir", None) or get_agent_workspace_dir()
+            ),
             profile=self._PLUGIN_RUNTIME_PROFILE,
             config=config,
             has_conflicting_turn=self._has_conflicting_inflight_turn,
             wants_attach_goal=self._wants_attach_goal,
-            project_dir=getattr(self, "_memory_project_dir", None) or getattr(self, "_project_dir", None),
+            project_dir=getattr(self, "_memory_project_dir", None)
+            or getattr(self, "_project_dir", None),
         )
-
 
     def get_plugin_runtime_manager(self) -> PluginRuntimeManager:
         """Return this adapter's single native-plugin lifecycle manager."""
@@ -27399,18 +29808,24 @@ class JiuWenSwarmDeepAdapter:
             self._plugin_runtime_manager = manager
         return manager
 
-
     def _current_plugin_names(self) -> list[str]:
         """Include the session-selected RSI bundle in ordinary equipment state."""
-        names = list(dict.fromkeys([
-            *self._loaded_plugins,
-            *(name for name in getattr(self, "_rsi_displaced_plugins", {}) if equipment.is_plugin_allowed(name)),
-        ]))
+        names = list(
+            dict.fromkeys(
+                [
+                    *self._loaded_plugins,
+                    *(
+                        name
+                        for name in getattr(self, "_rsi_displaced_plugins", {})
+                        if equipment.is_plugin_allowed(name)
+                    ),
+                ]
+            )
+        )
         selected = getattr(self, "_rsi_selected_plugin", None)
         if selected is not None:
             names.append(selected[0])
         return names
-
 
     @staticmethod
     def _client_app_package(session_id: str | None) -> Path | None:
@@ -27419,9 +29834,12 @@ class JiuWenSwarmDeepAdapter:
             get_session_metadata,
         )
 
-        app = conversation_app(get_session_metadata(session_id, enable_writeback=False) if session_id else None)
+        app = conversation_app(
+            get_session_metadata(session_id, enable_writeback=False)
+            if session_id
+            else None
+        )
         return app.package_dir if app is not None else None
-
 
     async def _load_client_app_template(self, package_dir: Path) -> None:
         """Load the client app's template on the conversation's DeepAgent, once per DeepAgent.
@@ -27435,17 +29853,19 @@ class JiuWenSwarmDeepAdapter:
             await self._instance.load_agent_template(str(package_dir))
             self._client_app_agent = self._instance
 
-
     @staticmethod
     def _requested_rsi_plugin(names: list[str]) -> str | None:
         """The versioned RSI catalog namespace occupies one Harness slot."""
-        selected = list(dict.fromkeys(
-            name for name in names if isinstance(name, str) and name.startswith("rsi-harness-")
-        ))
+        selected = list(
+            dict.fromkeys(
+                name
+                for name in names
+                if isinstance(name, str) and name.startswith("rsi-harness-")
+            )
+        )
         if len(selected) > 1:
             raise ValueError("每个会话只能选择一个 RSI Harness 包，请取消其他版本")
         return selected[0] if selected else None
-
 
     async def _select_rsi_harness_for_request(self, name: str | None) -> None:
         """Replace the default with a session selection, restoring on failure."""
@@ -27457,10 +29877,14 @@ class JiuWenSwarmDeepAdapter:
                 return
             default = getattr(self, "_rsi_default_harness", None)
             if default is None:
-                await self._replace_rsi_harness_local("deactivate", config_path="", installation_id="")
+                await self._replace_rsi_harness_local(
+                    "deactivate", config_path="", installation_id=""
+                )
             else:
                 await self._replace_rsi_harness_local(
-                    "activate", config_path=default[0], installation_id=default[1],
+                    "activate",
+                    config_path=default[0],
+                    installation_id=default[1],
                 )
             self._rsi_selected_plugin = None
             snapshot = getattr(self, "_rsi_selected_package_snapshot", None)
@@ -27480,12 +29904,18 @@ class JiuWenSwarmDeepAdapter:
         ):
             # Keep the loaded package stable even if its editable catalog copy
             # changes. A failed replacement can then reload the previous files.
-            snapshot = TemporaryDirectory(prefix="rsi_session_", ignore_cleanup_errors=True)
+            snapshot = TemporaryDirectory(
+                prefix="rsi_session_", ignore_cleanup_errors=True
+            )
             try:
                 target = Path(snapshot.name) / "package"
-                copytree(package, target, ignore=ignore_patterns("__pycache__", "*.pyc"))
+                copytree(
+                    package, target, ignore=ignore_patterns("__pycache__", "*.pyc")
+                )
                 await self._replace_rsi_harness_local(
-                    "activate", config_path=str(target), installation_id=name,
+                    "activate",
+                    config_path=str(target),
+                    installation_id=name,
                     preserve_displaced=True,
                 )
             except BaseException:
@@ -27496,7 +29926,6 @@ class JiuWenSwarmDeepAdapter:
             if previous is not None:
                 previous.cleanup()
         self._rsi_selected_plugin = (name, version)
-
 
     @classmethod
     def _is_managed_voice_task_input(cls, request: AgentRequest) -> bool:
@@ -27513,17 +29942,17 @@ class JiuWenSwarmDeepAdapter:
             and not cls._is_interrupt_resume_dispatch(params)
         )
 
-
     def session_has_pending_interrupt(self, session_id: str) -> bool:
         """Read-only: whether Core still waits for an answer in *session_id*."""
         if not self._is_session_scoped_adapter:
             child = self._session_adapters.get(self._session_adapter_key(session_id))
-            return bool(child is not None and child.session_has_pending_interrupt(session_id))
+            return bool(
+                child is not None and child.session_has_pending_interrupt(session_id)
+            )
         sid = self._resolve_interrupt_session_id(session_id)
         return has_live_pending_interrupt(
             self._instance, sid, self._deep_agent_loop_session_id()
         )
-
 
     async def _clear_stale_interrupt_before_managed_voice_task(
         self, request: AgentRequest
@@ -27542,11 +29971,13 @@ class JiuWenSwarmDeepAdapter:
         if has_live_pending_interrupt(self._instance, sid, loop_sid):
             raise RuntimeError("会话里有待回答的审批，语音任务需等待审批处理后再执行。")
         await discard_pending_permission_interrupt_for_target(
-            self._instance, sid, loop_sid,
-            cancel_reason="managed_voice_task_drops_stale_interrupt", only_stale=True,
+            self._instance,
+            sid,
+            loop_sid,
+            cancel_reason="managed_voice_task_drops_stale_interrupt",
+            only_stale=True,
             drop_unproven=True,
         )
-
 
     def _restored_permission_fresh_input(self, request: AgentRequest | None) -> bool:
         """Select an unowned, unanswered batch that fresh user text may supersede."""
@@ -27554,24 +29985,35 @@ class JiuWenSwarmDeepAdapter:
             return False
         params = request.params if isinstance(request.params, dict) else {}
         text = params.get("query") or params.get("content")
-        if (not isinstance(text, str) or not text.strip()
-                or any(key in params for key in ("answers", "card_id", "request_id"))):
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or any(key in params for key in ("answers", "card_id", "request_id"))
+        ):
             return False
-        if (self._is_interrupt_resume_dispatch(params) or self._wants_attach_goal(params)
-                or self._resolve_input_dispatch_mode(params) is not None):
+        if (
+            self._is_interrupt_resume_dispatch(params)
+            or self._wants_attach_goal(params)
+            or self._resolve_input_dispatch_mode(params) is not None
+        ):
             return False
         sid = self._resolve_interrupt_session_id(request.session_id)
         if self._session_adapter_key(self._parent_session_id) != sid:
             return False
-        if (self._permission_work_pending(sid, include_core_interrupt=False)
-                or self._goal_record_is_active()):
+        if (
+            self._permission_work_pending(sid, include_core_interrupt=False)
+            or self._goal_record_is_active()
+        ):
             return False
-        return unanswered_permission_batch(
-            self._instance, sid, self._deep_agent_loop_session_id(), include_ask_user=request.channel_id == "web",
-        ) is not None
-
-
-
+        return (
+            unanswered_permission_batch(
+                self._instance,
+                sid,
+                self._deep_agent_loop_session_id(),
+                include_ask_user=request.channel_id == "web",
+            )
+            is not None
+        )
 
     def _resolve_runtime_state_model(self, language: str) -> str:
         """Name the session's model for the runtime state file.
@@ -27594,7 +30036,6 @@ class JiuWenSwarmDeepAdapter:
         if group_id:
             return self._model_group_label(group_id, language)
         return self._resolve_model_name()
-
 
     def _model_group_label(self, group_id: str, language: str) -> str:
         """Name a model group the way the runtime prompt does, memoized.
@@ -27621,7 +30062,6 @@ class JiuWenSwarmDeepAdapter:
             return f"model group {name}"
         return f"模型组 {name}"
 
-
     async def register_mcp_server(
         self,
         cfg: McpServerConfig,
@@ -27638,8 +30078,9 @@ class JiuWenSwarmDeepAdapter:
             cfg, tag=tag, dynamic_token_url=dynamic_token_url
         )
 
-
-    async def _register_static_mcp_server(self, cfg: McpServerConfig, *, tag: str) -> bool:
+    async def _register_static_mcp_server(
+        self, cfg: McpServerConfig, *, tag: str
+    ) -> bool:
         if self._instance is None:
             return False
         if str(cfg.client_type).strip().lower() == "stdio":
@@ -27656,15 +30097,24 @@ class JiuWenSwarmDeepAdapter:
                 identity_reference,
                 process_kernel,
             )
+
             signature = cfg.model_dump(exclude={"credential_resolver", "server_id"})
             if str(cfg.server_name).startswith("jwapp_"):
                 # Two consecutive instances may reuse the same port.
                 signature["server_id"] = cfg.server_id
-            key = ResourceKey(identity, "mcp", str(cfg.server_name),
-                              identity_reference((cfg.client_type, cfg.server_path)),
-                              identity_reference((getattr(cfg, "auth_headers", None),
-                                                  getattr(cfg, "auth_query_params", None))),
-                              identity_reference(signature))
+            key = ResourceKey(
+                identity,
+                "mcp",
+                str(cfg.server_name),
+                identity_reference((cfg.client_type, cfg.server_path)),
+                identity_reference(
+                    (
+                        getattr(cfg, "auth_headers", None),
+                        getattr(cfg, "auth_query_params", None),
+                    )
+                ),
+                identity_reference(signature),
+            )
             leases = getattr(self, "_mcp_kernel_leases", None)
             if leases is None:
                 leases = self._mcp_kernel_leases = {}
@@ -27677,16 +30127,23 @@ class JiuWenSwarmDeepAdapter:
                 server_id = warm_id or f"{cfg.server_id}-{uuid.uuid4().hex}"
                 try:
                     shared = cfg.model_copy(deep=True, update={"server_id": server_id})
-                    if not warm_id or Runner.resource_mgr.get_mcp_server_config(warm_id) is None:
+                    if (
+                        not warm_id
+                        or Runner.resource_mgr.get_mcp_server_config(warm_id) is None
+                    ):
                         reachable, reason = await preflight_mcp_server_reachable(shared)
                         if not reachable:
-                            raise RuntimeError(f"MCP '{cfg.server_name}' unreachable: {reason}")
+                            raise RuntimeError(
+                                f"MCP '{cfg.server_name}' unreachable: {reason}"
+                            )
                     # The SDK reuses the registered client by ID and applies the agent tag.
                     result = await Runner.resource_mgr.add_mcp_server(shared, tag=tag)
                     check = getattr(result, "is_ok", None)
                     ok = bool(check()) if callable(check) else result is not False
                     if not ok:
-                        raise RuntimeError(f"MCP '{cfg.server_name}' registration failed")
+                        raise RuntimeError(
+                            f"MCP '{cfg.server_name}' registration failed"
+                        )
                     return shared
                 except (Exception, asyncio.CancelledError):
                     # After the one-shot claim, the kernel owns nothing until prepare returns.
@@ -27696,8 +30153,12 @@ class JiuWenSwarmDeepAdapter:
 
             async def close(shared):
                 # Isolate SDK transport cancellation scopes from the caller.
-                await asyncio.wait_for(asyncio.create_task(
-                    Runner.resource_mgr.remove_mcp_server(shared.server_id)), timeout=10)
+                await asyncio.wait_for(
+                    asyncio.create_task(
+                        Runner.resource_mgr.remove_mcp_server(shared.server_id)
+                    ),
+                    timeout=10,
+                )
 
             lease = await process_kernel().acquire_async(key, prepare, close=close)
             shared = lease.value
@@ -27716,13 +30177,19 @@ class JiuWenSwarmDeepAdapter:
         try:
             if warm_id:
                 cfg = cfg.model_copy(deep=True, update={"server_id": warm_id})
-            if not warm_id or Runner.resource_mgr.get_mcp_server_config(warm_id) is None:
+            if (
+                not warm_id
+                or Runner.resource_mgr.get_mcp_server_config(warm_id) is None
+            ):
                 reachable, reason = await preflight_mcp_server_reachable(cfg)
                 if not reachable:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] MCP server unreachable, skipping registration: "
                         "name=%s transport=%s path=%s reason=%s",
-                        cfg.server_name, cfg.client_type, cfg.server_path, reason,
+                        cfg.server_name,
+                        cfg.client_type,
+                        cfg.server_path,
+                        reason,
                     )
                     return False
             result = await Runner.resource_mgr.add_mcp_server(cfg, tag=tag)
@@ -27737,7 +30204,8 @@ class JiuWenSwarmDeepAdapter:
                 server_id = str(getattr(cfg, "server_id", "") or "").strip()
                 if not server_id:
                     logger.warning(
-                        "[JiuWenSwarmDeepAdapter] MCP server_id missing after registration: %s", cfg
+                        "[JiuWenSwarmDeepAdapter] MCP server_id missing after registration: %s",
+                        cfg,
                     )
                     return False
                 self._instance.ability_manager.add(cfg)
@@ -27748,7 +30216,9 @@ class JiuWenSwarmDeepAdapter:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server register failed: "
                 "%s (ok=False, result=%r, auth_headers_diag=%s)",
-                cfg.server_name, result, _diag_auth_headers(cfg),
+                cfg.server_name,
+                result,
+                _diag_auth_headers(cfg),
             )
             # Surface the runner's error reason so the connect handler can report
             # it to the frontend instead of a silent "connected". The runner
@@ -27777,7 +30247,8 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server '%s' register failed: %s",
-                cfg.server_name, exc,
+                cfg.server_name,
+                exc,
             )
             raise
         finally:
@@ -27793,8 +30264,7 @@ class JiuWenSwarmDeepAdapter:
             cache = getattr(adapter, "_config_base_cache", None)
             mcp_section = cache.get("mcp") if isinstance(cache, dict) else None
             servers = (
-                mcp_section.get("servers", [])
-                if isinstance(mcp_section, dict) else []
+                mcp_section.get("servers", []) if isinstance(mcp_section, dict) else []
             )
             for item in servers:
                 if (
@@ -27841,7 +30311,8 @@ class JiuWenSwarmDeepAdapter:
         """
         try:
             resolved = await self._load_enterprise_config(
-                request, base=dict(self._config_base_cache or {}),
+                request,
+                base=dict(self._config_base_cache or {}),
             )
         except Exception:  # noqa: BLE001 - policy read failures must not abort chat
             logger.warning(
@@ -27861,7 +30332,6 @@ class JiuWenSwarmDeepAdapter:
                 names.add(name)
         return names
 
-
     def _enterprise_requested_model_name(self, request: AgentRequest) -> str:
         """Resolve the model name this request should use.
 
@@ -27874,6 +30344,7 @@ class JiuWenSwarmDeepAdapter:
         if isinstance(raw_selection, dict):
             try:
                 from agent_gateway.common.model_selection import ModelSelection
+
                 selection = ModelSelection.model_validate(raw_selection)
                 suffix = f":{selection.route_id}" if selection.route_id else ""
                 return f"{selection.type}:{selection.id}{suffix}"
@@ -27888,14 +30359,16 @@ class JiuWenSwarmDeepAdapter:
                 from jiuwenswarm.server.runtime.session.model_selection_store import (
                     get_session_model_selection,
                 )
+
                 selection = get_session_model_selection(session_id)
                 if selection is not None:
                     suffix = f":{selection.route_id}" if selection.route_id else ""
                     return f"{selection.type}:{selection.id}{suffix}"
             except ValueError:
-                logger.warning("invalid session id while resolving model selection: %r", session_id)
+                logger.warning(
+                    "invalid session id while resolving model selection: %r", session_id
+                )
         return self._session_stored_model_name(getattr(request, "session_id", None))
-
 
     async def _ensure_enterprise_models(self, request: AgentRequest) -> None:
         """确保这个会话已经应用过企业模型配置。
@@ -27930,7 +30403,11 @@ class JiuWenSwarmDeepAdapter:
             return
 
         if not chat_model_ready:
-            base = self._config_base_cache if isinstance(self._config_base_cache, dict) else {}
+            base = (
+                self._config_base_cache
+                if isinstance(self._config_base_cache, dict)
+                else {}
+            )
             try:
                 result = await self._load_enterprise_config(request, base=base)
             except Exception:  # noqa: BLE001 — 读库失败时保持原有“未配置模型”提示
@@ -27974,7 +30451,6 @@ class JiuWenSwarmDeepAdapter:
         if synced:
             self._enterprise_session_models_applied = True
 
-
     async def _replace_rsi_harness_local(
         self,
         operation: str,
@@ -27990,7 +30466,8 @@ class JiuWenSwarmDeepAdapter:
             return {"status": "SKIPPED", "resources": []}
         # Other clients may uninstall a package without notifying this adapter.
         self._rsi_displaced_plugins = {
-            name: entry for name, entry in getattr(self, "_rsi_displaced_plugins", {}).items()
+            name: entry
+            for name, entry in getattr(self, "_rsi_displaced_plugins", {}).items()
             if equipment.is_plugin_allowed(name)
         }
         if operation == "deactivate":
@@ -28002,7 +30479,9 @@ class JiuWenSwarmDeepAdapter:
             self._rsi_harness_install_id = None
             self._rsi_harness_config_path = None
             self._rsi_harness_package_id = None
-            for name, (path, version) in getattr(self, "_rsi_displaced_plugins", {}).items():
+            for name, (path, version) in getattr(
+                self, "_rsi_displaced_plugins", {}
+            ).items():
                 restored = await instance.load_plugin(path)
                 self._loaded_plugins[name] = (restored, version)
             self._rsi_displaced_plugins = {}
@@ -28012,7 +30491,12 @@ class JiuWenSwarmDeepAdapter:
         current_id = getattr(self, "_rsi_harness_install_id", None)
         current_path = getattr(self, "_rsi_harness_config_path", None)
         if current_id == installation_id and current_path == config_path:
-            return {"status": "ACTIVE", "installation_id": installation_id, "already_active": True, "resources": []}
+            return {
+                "status": "ACTIVE",
+                "installation_id": installation_id,
+                "already_active": True,
+                "resources": [],
+            }
         old_path = current_path
         old_id = current_id
         old_package_id = getattr(self, "_rsi_harness_package_id", None)
@@ -28040,7 +30524,9 @@ class JiuWenSwarmDeepAdapter:
             for name in dict.fromkeys((package_id, installation_id)):
                 baseline = loaded_plugins.get(name)
                 if baseline is not None:
-                    path = getattr(baseline[0], "source_uri", None) or str(equipment.resolve_plugin_dir(name))
+                    path = getattr(baseline[0], "source_uri", None) or str(
+                        equipment.resolve_plugin_dir(name)
+                    )
                     await instance.unload_extension(baseline[0])
                     loaded_plugins.pop(name)
                     displaced[name] = (path, baseline[1])
@@ -28080,11 +30566,13 @@ class JiuWenSwarmDeepAdapter:
             "resources": getattr(record, "refs", []) or [],
         }
 
-
     def _ttse_bank_root(self) -> Path:
         """Agent data root holding ``.ttse/``; must never be a user project dir."""
-        return Path(self._workspace_dir) if self._workspace_dir else get_agent_workspace_dir()
-
+        return (
+            Path(self._workspace_dir)
+            if self._workspace_dir
+            else get_agent_workspace_dir()
+        )
 
     def _build_cua_delegation_approval_rail(self) -> Any | None:
         """Ask the user before ``task_tool`` hands a task to cua_agent.
@@ -28102,17 +30590,17 @@ class JiuWenSwarmDeepAdapter:
             return CuaDelegationApprovalRail(language=self._resolve_cua_card_language)
         except Exception as exc:
             logger.warning(
-                "[%s] CuaDelegationApprovalRail create failed: %s", type(self).__name__, exc
+                "[%s] CuaDelegationApprovalRail create failed: %s",
+                type(self).__name__,
+                exc,
             )
             return None
-
 
     def _resolve_cua_card_language(self) -> str:
         """Resolve user-facing approval language independently of Work runtime."""
         if self._is_personal_work_mode():
             return "en" if self._resolve_user_facing_prompt_language() == "en" else "cn"
         return self._resolve_runtime_language()
-
 
     @staticmethod
     def _build_extension_config_debug_rail() -> Any | None:
@@ -28137,7 +30625,9 @@ class JiuWenSwarmDeepAdapter:
             )
 
             rail = ExtensionConfigDebugRail()
-            logger.info("[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create success")
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create success"
+            )
         except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create failed: %s",
@@ -28177,7 +30667,10 @@ class JiuWenSwarmDeepAdapter:
             )
 
     async def _load_enterprise_config(
-        self, request: AgentRequest | None, *, base: dict | None = None,
+        self,
+        request: AgentRequest | None,
+        *,
+        base: dict | None = None,
     ):
         """Load + apply enterprise config for this request (read then merge)."""
         from jiuwenswarm.enterprise import is_enterprise
@@ -28197,9 +30690,9 @@ class JiuWenSwarmDeepAdapter:
         elif request is None and loaded is cached_policy:
             self._enterprise_config_resource_id = cached_resource_id
         else:
-            self._enterprise_config_resource_id = str(
-                getattr(loaded, "resource_id", "") or ""
-            ).strip() or None
+            self._enterprise_config_resource_id = (
+                str(getattr(loaded, "resource_id", "") or "").strip() or None
+            )
         self._model_config_source = "config.yaml"
         if loaded is not None and (
             getattr(loaded, "models", None) or getattr(loaded, "embedding", None)
@@ -28314,7 +30807,6 @@ class JiuWenSwarmDeepAdapter:
             [{"custom_config": {"connector_sources": entries}}]
         )
 
-
     async def _sync_enterprise_skill_prebuilt(self) -> None:
         """Install template prebuilt skills into the tenant SkillManager workspace."""
         from jiuwenswarm.enterprise import is_enterprise
@@ -28378,7 +30870,9 @@ class JiuWenSwarmDeepAdapter:
                 sync_result.errors,
             )
         self._enabled_skills = [
-            str(name) for name in (sync_result.enabled_skill_dirs or []) if str(name).strip()
+            str(name)
+            for name in (sync_result.enabled_skill_dirs or [])
+            if str(name).strip()
         ]
         self._prebuilt_skills = {
             str(name).strip()
@@ -28386,14 +30880,15 @@ class JiuWenSwarmDeepAdapter:
             if str(name).strip()
         }
 
-
     async def close_moa_runtime(self, *, suppress_errors: bool = False) -> None:
         runtime = getattr(self, "_moa_runtime", None)
         try:
             if runtime is not None:
                 await runtime.aclose()
         except Exception:
-            logger.warning("MoA transport cleanup failed: reason=transport_close_failed")
+            logger.warning(
+                "MoA transport cleanup failed: reason=transport_close_failed"
+            )
             if not suppress_errors:
                 raise
         finally:
@@ -28401,26 +30896,30 @@ class JiuWenSwarmDeepAdapter:
             self._model_group_failover = None
             self._moa_fingerprint = None
 
-
-
-
     def _loop_session_of_instance(self) -> Any:
         instance = self._instance
         loop_session = getattr(instance, "loop_session", None)
-        return loop_session if loop_session is not None else getattr(instance, "_loop_session", None)
-
+        return (
+            loop_session
+            if loop_session is not None
+            else getattr(instance, "_loop_session", None)
+        )
 
     async def pending_interactions(self, session_id: str) -> list[dict[str, Any]]:
         """What the Session's paused turn still asks: its client tool requests and questions, as streamed."""
-        adapter = await self._get_or_create_session_adapter(session_id, retain_moa_snapshot=True)
+        adapter = await self._get_or_create_session_adapter(
+            session_id, retain_moa_snapshot=True
+        )
         return adapter.paused_interaction_events()
-
 
     def _paused_interruption(self) -> ToolInterruptionState | None:
         loop_session = self._loop_session_of_instance()
-        state = loop_session.get_state(INTERRUPTION_KEY) if loop_session is not None else None
+        state = (
+            loop_session.get_state(INTERRUPTION_KEY)
+            if loop_session is not None
+            else None
+        )
         return state if isinstance(state, ToolInterruptionState) else None
-
 
     def paused_interaction_events(self) -> list[dict[str, Any]]:
         state = self._paused_interruption()
@@ -28431,13 +30930,15 @@ class JiuWenSwarmDeepAdapter:
         for entry in state.interrupted_tools.values():
             for call_id, request in entry.interrupt_requests.items():
                 interaction = {"id": call_id, "value": request}
-                event = client_tool_request_event(interaction) or convert_interactions_to_ask_user_question(
-                    [interaction], root_permission_queue=queue,
+                event = client_tool_request_event(
+                    interaction
+                ) or convert_interactions_to_ask_user_question(
+                    [interaction],
+                    root_permission_queue=queue,
                 )
                 if event is not None:
                     events.append(event)
         return events
-
 
     def _select_steer_image_tool(self) -> str:
         """Use the active owner's registered tools and live native-image policy."""
@@ -28452,7 +30953,9 @@ class JiuWenSwarmDeepAdapter:
 
         instance = self._instance
         manager = getattr(instance, "ability_manager", None)
-        cards = {card.name: card for card in manager.list()} if manager is not None else {}
+        cards = (
+            {card.name: card for card in manager.list()} if manager is not None else {}
+        )
         for name in ("read_file", "visual_question_answering"):
             card = cards.get(name)
             tool = Runner.resource_mgr.get_tool(card.id) if card is not None else None
@@ -28461,22 +30964,29 @@ class JiuWenSwarmDeepAdapter:
             if name == "read_file":
                 # Upload references are AgentServer-local paths. Do not hand
                 # them to a sandbox filesystem without an existing mapping.
-                local_operation = getattr(getattr(tool, "operation", None), "mode", None) == OperationMode.LOCAL
+                local_operation = (
+                    getattr(getattr(tool, "operation", None), "mode", None)
+                    == OperationMode.LOCAL
+                )
                 if (
-                    local_operation and should_enable_read_image_multimodal(instance)
+                    local_operation
+                    and should_enable_read_image_multimodal(instance)
                     and getattr(tool, "enable_image_multimodal", False)
                 ):
                     return name
-            elif is_vision_model_config_complete(getattr(tool, "vision_model_config", None)):
+            elif is_vision_model_config_complete(
+                getattr(tool, "vision_model_config", None)
+            ):
                 return name
         raise SessionInputImageUnavailableError(
             "the active agent has no image-reading capability; enable native image input "
             "with read_file or configure a visual_question_answering tool before retrying"
         )
 
-
     async def _prepare_steer_image_inputs(
-        self, request: AgentRequest, inputs: dict[str, Any],
+        self,
+        request: AgentRequest,
+        inputs: dict[str, Any],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Resolve uploads off-loop, then send only their text references to Core."""
         from jiuwenswarm.server.runtime.attachments.steer_images import (
@@ -28484,30 +30994,21 @@ class JiuWenSwarmDeepAdapter:
         )
 
         media_items = await asyncio.to_thread(
-            resolve_steer_image_references, request.params, request.session_id,
+            resolve_steer_image_references,
+            request.params,
+            request.session_id,
         )
         tool_name = self._select_steer_image_tool()
         prepared = {**inputs, "_multimodal_image_files": media_items}
         prepared = self._prepare_react_image_tool_prompt(
-            request, prepared,
+            request,
+            prepared,
             enable_read_image_multimodal=False,
             vision_tool_available=tool_name == "visual_question_answering",
             steer_image_tool=tool_name,
             language=self._resolve_runtime_language(),
         )
         return prepared, media_items
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _agent_def_to_subagent_config(
@@ -28603,11 +31104,19 @@ def _load_custom_subagents(
         if agent_def.source == "builtin" or agent_def.shadowed_by is not None:
             continue
         if not isinstance(agent_def.name, str) or not agent_def.name.strip():
-            _logger.warning("Skipping custom subagent with invalid name in %s", agent_def.file_path)
+            _logger.warning(
+                "Skipping custom subagent with invalid name in %s", agent_def.file_path
+            )
             continue
-        subagent_cfg = subagents_cfg.get(agent_def.name) if isinstance(subagents_cfg, dict) else None
+        subagent_cfg = (
+            subagents_cfg.get(agent_def.name)
+            if isinstance(subagents_cfg, dict)
+            else None
+        )
         # 只有显式 enabled: true 才加载
-        if not (isinstance(subagent_cfg, dict) and bool(subagent_cfg.get("enabled", False))):
+        if not (
+            isinstance(subagent_cfg, dict) and bool(subagent_cfg.get("enabled", False))
+        ):
             continue
         custom_spec = _agent_def_to_subagent_config(
             agent_def,
@@ -28618,7 +31127,9 @@ def _load_custom_subagents(
         )
         custom_spec.factory_kwargs = {"auto_create_workspace": False}
         result.append(custom_spec)
-        _logger.info("loaded custom agent '%s' from %s", agent_def.name, agent_def.source)
+        _logger.info(
+            "loaded custom agent '%s' from %s", agent_def.name, agent_def.source
+        )
     return result
 
 

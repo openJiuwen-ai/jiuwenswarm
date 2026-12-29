@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class TaskAddParams:
     """Encapsulates all parameters for the task_add operation."""
+
     content: str
     section: str = "general"
     when_to_use: Optional[str] = None
@@ -55,9 +56,13 @@ def _apply_ce_defaults() -> None:
         embed_cfg = cfg.get("embed", {})
         from jiuwenswarm.agents.harness.common.memory.config import is_embed_enabled
 
-        embed_enabled = is_embed_enabled(embed_cfg if isinstance(embed_cfg, dict) else None)
+        embed_enabled = is_embed_enabled(
+            embed_cfg if isinstance(embed_cfg, dict) else None
+        )
         embed_cfg = embed_cfg if isinstance(embed_cfg, dict) and embed_enabled else {}
-        models_default = cfg.get("models", {}).get("default", {}).get("model_client_config", {})
+        models_default = (
+            cfg.get("models", {}).get("default", {}).get("model_client_config", {})
+        )
 
         # Resolve each value: UI config → env var → empty (no hardcoded fallback)
         mappings = {
@@ -73,10 +78,7 @@ def _apply_ce_defaults() -> None:
                 or embed_cfg.get("embed_base_url")
                 or os.getenv("API_BASE", "")
             ),
-            "MODEL_NAME": (
-                react_cfg.get("model_name")
-                or os.getenv("MODEL_NAME", "")
-            ),
+            "MODEL_NAME": (react_cfg.get("model_name") or os.getenv("MODEL_NAME", "")),
             "MODEL_PROVIDER": (
                 model_client.get("client_provider")
                 or models_default.get("client_provider")
@@ -95,7 +97,9 @@ def _apply_ce_defaults() -> None:
         }
 
         for key, value in mappings.items():
-            if value and not str(value).startswith("${"):  # skip unresolved placeholders
+            if value and not str(value).startswith(
+                "${"
+            ):  # skip unresolved placeholders
                 _ce_config.set_value(key, str(value))
     except Exception as exc:
         logger.debug("[Experience] Could not apply CE defaults: %s", exc)
@@ -129,8 +133,12 @@ def _get_service():
     raw_embed_cfg = cfg.get("embed", {})
     from jiuwenswarm.agents.harness.common.memory.config import is_embed_enabled
 
-    embed_enabled = is_embed_enabled(raw_embed_cfg if isinstance(raw_embed_cfg, dict) else None)
-    embed_cfg = raw_embed_cfg if isinstance(raw_embed_cfg, dict) and embed_enabled else {}
+    embed_enabled = is_embed_enabled(
+        raw_embed_cfg if isinstance(raw_embed_cfg, dict) else None
+    )
+    embed_cfg = (
+        raw_embed_cfg if isinstance(raw_embed_cfg, dict) and embed_enabled else {}
+    )
 
     llm_model = (
         task_memory_cfg.get("llm_model")
@@ -141,7 +149,11 @@ def _get_service():
         task_memory_cfg.get("embedding_model")
         or os.getenv("TASK_MEMORY_EMBED_MODEL")
         or (
-            (embed_cfg.get("embed_model") or os.getenv("EMBED_MODEL") or os.getenv("EMBEDDING_MODEL"))
+            (
+                embed_cfg.get("embed_model")
+                or os.getenv("EMBED_MODEL")
+                or os.getenv("EMBEDDING_MODEL")
+            )
             if embed_enabled
             else None
         )
@@ -149,34 +161,50 @@ def _get_service():
     api_key = (
         task_memory_cfg.get("api_key")
         or os.getenv("TASK_MEMORY_API_KEY")
-        or ((embed_cfg.get("embed_api_key") or os.getenv("EMBED_API_KEY")) if embed_enabled else None)
+        or (
+            (embed_cfg.get("embed_api_key") or os.getenv("EMBED_API_KEY"))
+            if embed_enabled
+            else None
+        )
         or os.getenv("API_KEY")
     )
     api_base = (
         task_memory_cfg.get("api_base")
         or os.getenv("TASK_MEMORY_API_BASE")
-        or ((embed_cfg.get("embed_base_url") or os.getenv("EMBED_API_BASE")) if embed_enabled else None)
+        or (
+            (embed_cfg.get("embed_base_url") or os.getenv("EMBED_API_BASE"))
+            if embed_enabled
+            else None
+        )
         or os.getenv("API_BASE")
     )
-    retrieval_algo = task_memory_cfg.get("retrieval_algo") or os.getenv("TASK_MEMORY_RETRIEVAL_ALGO")
-    summary_algo = task_memory_cfg.get("summary_algo") or os.getenv("TASK_MEMORY_SUMMARY_ALGO")
+    retrieval_algo = task_memory_cfg.get("retrieval_algo") or os.getenv(
+        "TASK_MEMORY_RETRIEVAL_ALGO"
+    )
+    summary_algo = task_memory_cfg.get("summary_algo") or os.getenv(
+        "TASK_MEMORY_SUMMARY_ALGO"
+    )
 
     if not api_key:
         logger.warning("[Experience] No API key found; task tools will be disabled")
         return None
     if not llm_model:
-        logger.warning("[Experience] No LLM model configured; task tools will be disabled")
+        logger.warning(
+            "[Experience] No LLM model configured; task tools will be disabled"
+        )
         return None
     if not embedding_model:
-        logger.warning("[Experience] No embedding model configured; task tools will be disabled")
+        logger.warning(
+            "[Experience] No embedding model configured; task tools will be disabled"
+        )
         return None
 
     try:
-        kwargs: Dict[str, Any] = dict(
-            llm_model=llm_model,
-            embedding_model=embedding_model,
-            api_key=api_key,
-        )
+        kwargs: Dict[str, Any] = {
+            "llm_model": llm_model,
+            "embedding_model": embedding_model,
+            "api_key": api_key,
+        }
         if api_base:
             kwargs["api_key"] = api_key  # already set, just making sure
             # Pass via environment since TaskMemoryService reads from its own config
@@ -200,7 +228,11 @@ def _get_service():
         elif api_base and _orig_base is not None:
             os.environ["API_BASE"] = _orig_base
 
-        logger.info("[Experience] TaskMemoryService initialized (llm=%s, embed=%s)", llm_model, embedding_model)
+        logger.info(
+            "[Experience] TaskMemoryService initialized (llm=%s, embed=%s)",
+            llm_model,
+            embedding_model,
+        )
     except Exception as exc:
         logger.error("[Experience] Failed to initialize TaskMemoryService: %s", exc)
         _service = None
@@ -226,7 +258,7 @@ async def experience_retrieve(
     Returns:
         Dictionary with memory_string and retrieved_memory list.
     """
-    
+
     logger.info("[Exp] experience_retrieve called: query=%s", query[:80])
 
     # Load persisted entries from task-data.json
@@ -248,14 +280,19 @@ async def experience_retrieve(
                 )
             logger.info(
                 "[Experience] experience_retrieve: loaded %d entries from task-data.json",
-                len(persisted_memories)
-                )
+                len(persisted_memories),
+            )
     except Exception as load_exc:
-        logger.warning("[Experience] experience_retrieve: failed to load task-data.json: %s", load_exc)
+        logger.warning(
+            "[Experience] experience_retrieve: failed to load task-data.json: %s",
+            load_exc,
+        )
 
     svc = _get_service()
     if svc is None:
-        logger.info("[Experience] experience_retrieve: service disabled — returning persisted only")
+        logger.info(
+            "[Experience] experience_retrieve: service disabled — returning persisted only"
+        )
         memory_string = "\n\n".join(persisted_lines)
         return {
             "status": "persisted_only",
@@ -268,11 +305,15 @@ async def experience_retrieve(
         svc_memories = result.get("retrieved_memory", [])
         svc_string = result.get("memory_string", "")
         merged_memories = persisted_memories + svc_memories
-        merged_string = "\n\n".join(filter(None, ["\n\n".join(persisted_lines), svc_string]))
+        merged_string = "\n\n".join(
+            filter(None, ["\n\n".join(persisted_lines), svc_string])
+        )
         count = len(merged_memories)
         logger.info(
             "[Experience] experience_retrieve done: %d memories (%d persisted + %d from service)",
-            count, len(persisted_memories), len(svc_memories),
+            count,
+            len(persisted_memories),
+            len(svc_memories),
         )
         result["retrieved_memory"] = merged_memories
         result["memory_string"] = merged_string
@@ -280,7 +321,12 @@ async def experience_retrieve(
     except Exception as exc:
         logger.error("[Experience] experience_retrieve failed: %s", exc)
         logger.info("[Experience] experience_retrieve error: %s", exc)
-        return {"status": "error", "error": str(exc), "memory_string": "", "retrieved_memory": []}
+        return {
+            "status": "error",
+            "error": str(exc),
+            "memory_string": "",
+            "retrieved_memory": [],
+        }
 
 
 def _format_trajectory_feedback(entry: Dict[str, Any]) -> str:
@@ -314,13 +360,15 @@ def _format_trajectory_feedback(entry: Dict[str, Any]) -> str:
         "Pass all fields inside a `params` object: "
         "{content, section, when_to_use, title, description, query, label, tools_used}. "
         "Include tools_used as a list of objects describing each tool call outcome this turn, "
-        "e.g. tools_used=[{\"tool\": \"web_search\", \"status\": \"success\"}, "
-        "{\"tool\": \"write_memory\", \"status\": \"failed\", \"error\": \"permission denied\", "
-        "\"note\": \"fell back to in-chat reply\"}]. "
+        'e.g. tools_used=[{"tool": "web_search", "status": "success"}, '
+        '{"tool": "write_memory", "status": "failed", "error": "permission denied", '
+        '"note": "fell back to in-chat reply"}]. '
         "Always record failed tool calls — these are the most valuable learning signals."
     ),
 )
-async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[str, Any]:
+async def experience_learn(
+    params: TaskAddParams, matts: str = "none"
+) -> Dict[str, Any]:
     """Record and consolidate a task finding into reusable memory.
 
     Args:
@@ -337,7 +385,8 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
 
     logger.info(
         "[Exp] experience_learn called: section=%s, content=%s",
-        params.section, params.content[:120],
+        params.section,
+        params.content[:120],
     )
     svc = _get_service()
     memory_id: Optional[str] = None
@@ -374,7 +423,10 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
             )
             add_result = await svc.add_memory(user_id="main", request=request)
             memory_id = add_result.get("memory_id")
-            logger.info("[Experience] experience_learn: add_memory done: memory_id=%s", memory_id)
+            logger.info(
+                "[Experience] experience_learn: add_memory done: memory_id=%s",
+                memory_id,
+            )
         except Exception as exc:
             logger.error("[Experience] experience_learn: add_memory failed: %s", exc)
 
@@ -407,11 +459,14 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
         _connector.save_to_file(_get_task_data_path(), existing)
     except Exception as persist_exc:
         logger.warning(
-            "[Experience] experience_learn: failed to persist to task-data.json: %s", persist_exc,
+            "[Experience] experience_learn: failed to persist to task-data.json: %s",
+            persist_exc,
         )
 
     if svc is None:
-        logger.info("[Experience] experience_learn: service disabled — entry persisted only")
+        logger.info(
+            "[Experience] experience_learn: service disabled — entry persisted only"
+        )
         return {"status": "persisted_only", "memory_id": None}
 
     # Step 3: summarize all entries in task-data.json
@@ -421,7 +476,10 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
             data = _connector.load_from_file(_get_task_data_path())
             raw_entries = data.get("entries", [])
     except Exception as load_exc:
-        logger.warning("[Experience] experience_learn: failed to reload task-data.json: %s", load_exc)
+        logger.warning(
+            "[Experience] experience_learn: failed to reload task-data.json: %s",
+            load_exc,
+        )
 
     if not raw_entries:
         return {"status": "ok", "memory_id": memory_id, "memory": [], "summary": ""}
@@ -441,9 +499,15 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
 
     try:
         result = await svc.summarize(
-            user_id="main", matts=matts, query=query, trajectories=trajectories,
+            user_id="main",
+            matts=matts,
+            query=query,
+            trajectories=trajectories,
         )
-        logger.info("[Experience] experience_learn: summarize done: status=%s", result.get("status"))
+        logger.info(
+            "[Experience] experience_learn: summarize done: status=%s",
+            result.get("status"),
+        )
         memories = result.get("memory", [])
         if memories:
             try:
@@ -464,7 +528,9 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
                     else {"entries": []}
                 )
                 existing_ids = {
-                    e.get("memory_id") for e in existing.get("entries", []) if e.get("memory_id")
+                    e.get("memory_id")
+                    for e in existing.get("entries", [])
+                    if e.get("memory_id")
                 }
                 added = 0
                 for s_entry in summarized_entries:
@@ -475,7 +541,8 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
                 _connector.save_to_file(_get_task_data_path(), existing)
                 logger.info(
                     "[Experience] experience_learn: merged %d summarized entries (total=%d)",
-                    added, len(existing.get("entries", [])),
+                    added,
+                    len(existing.get("entries", [])),
                 )
             except Exception as persist_exc:
                 logger.warning(
@@ -492,7 +559,6 @@ async def experience_learn(params: TaskAddParams, matts: str = "none") -> Dict[s
             "memory": raw_entries,
             "summary": fallback_summary,
         }
-
 
 
 @tool(

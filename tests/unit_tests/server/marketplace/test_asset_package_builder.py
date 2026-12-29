@@ -50,11 +50,11 @@ def test_rejects_symlink_to_external_file(source, tmp_path):
 
 def test_deterministic_skill_snapshot_without_source_mutation(source, tmp_path):
     original = (source / "SKILL.md").read_bytes()
-    options = dict(
-        source=source,
-        identity=PublishIdentity("skill", "test-skill", "2.0.0"),
-        metadata={"description": "New description", "tags": ["test"]},
-    )
+    options = {
+        "source": source,
+        "identity": PublishIdentity("skill", "test-skill", "2.0.0"),
+        "metadata": {"description": "New description", "tags": ["test"]},
+    }
     a = build_asset_package(**options, output_dir=tmp_path / "a")
     b = build_asset_package(**options, output_dir=tmp_path / "b")
     assert (
@@ -238,13 +238,20 @@ def test_app_package_writes_hub_icon_from_snapshot(tmp_path):
         wrapper = yaml.safe_load(plugin_text)
         assert wrapper["metadata"]["app"]["requires_project"] is True
         # Local project/editor metadata must never travel to the Hub package.
-        for field in ("project_id", "project_dir", "project_work_mode", "editor_session"):
+        for field in (
+            "project_id",
+            "project_dir",
+            "project_work_mode",
+            "editor_session",
+        ):
             assert field not in plugin_text
 
 
 def test_app_package_skips_non_png_icon(tmp_path):
     source = _app_source(tmp_path, "app-icon.svg")
-    (source / "app-icon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+    (source / "app-icon.svg").write_text(
+        "<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8"
+    )
     package = build_asset_package(
         source,
         PublishIdentity("app", "demo-app", "1.0.0"),

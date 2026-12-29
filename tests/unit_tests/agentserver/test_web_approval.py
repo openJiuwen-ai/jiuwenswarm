@@ -19,19 +19,49 @@ from jiuwenswarm.server.runtime.session import lifecycle
 
 @pytest.fixture
 def paused(tmp_path, monkeypatch):
-    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(
+        lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions"
+    )
     monkeypatch.setattr(web_approval, "is_enterprise", lambda: True)
-    identity = {"source": "permission_interrupt", "request_id": "call", "interrupt_id": "intr"}
-    req = AgentRequest(request_id="root", channel_id="web", session_id="web_1", req_method=ReqMethod.CHAT_SEND,
-                       is_stream=True, params={"mode": "agent.work.normal", "work_mode": "work"})
+    identity = {
+        "source": "permission_interrupt",
+        "request_id": "call",
+        "interrupt_id": "intr",
+    }
+    req = AgentRequest(
+        request_id="root",
+        channel_id="web",
+        session_id="web_1",
+        req_method=ReqMethod.CHAT_SEND,
+        is_stream=True,
+        params={"mode": "agent.work.normal", "work_mode": "work"},
+    )
     store = SessionExecutionStateStore()
-    fact = dict(session_id="web_1", execution_id="e", request_id="root", owner_instance="old", channel_id="web")
+    fact = {
+        "session_id": "web_1",
+        "execution_id": "e",
+        "request_id": "root",
+        "owner_instance": "old",
+        "channel_id": "web",
+    }
     store.apply(**fact, state="running")
     payload = dict(identity, questions=[{"question": "allow once?"}], execution_id="e")
     web_approval.remember(req.session_id, web_approval.approval_entry(req, payload))
     store.apply(**fact, state="waiting_for_control")
-    return replace(req, request_id="answer", params=dict(req.params, **identity, query="",
-                                                       answers=[{"selected_options": ["本次允许"]}])), store, fact
+    return (
+        replace(
+            req,
+            request_id="answer",
+            params=dict(
+                req.params,
+                **identity,
+                query="",
+                answers=[{"selected_options": ["本次允许"]}],
+            ),
+        ),
+        store,
+        fact,
+    )
 
 
 @pytest.mark.parametrize("live", [True, False])
@@ -60,8 +90,12 @@ def test_restart_restores_exact_pause_and_only_one_tab_can_claim(paused, retired
     snapshot = {"revision": store.get("web_1").revision}
     assert web_approval.restore_snapshot("web_1", snapshot, req)
     assert snapshot["execution_state"] == "waiting_for_control"
-    card, = snapshot["dispatches"][0]["pending_interactions"]
-    assert (card["execution_id"], card["request_id"], card["interrupt_id"]) == ("e", "call", "intr")
+    (card,) = snapshot["dispatches"][0]["pending_interactions"]
+    assert (card["execution_id"], card["request_id"], card["interrupt_id"]) == (
+        "e",
+        "call",
+        "intr",
+    )
 
     def submit(index):
         try:
@@ -75,22 +109,33 @@ def test_restart_restores_exact_pause_and_only_one_tab_can_claim(paused, retired
     assert not web_approval.restore_snapshot("web_1", snapshot, req)
 
 
-@pytest.mark.parametrize("param", [{"request_id": "other"}, {"interrupt_id": "other"},
-                                  {"query": "new work"}, {"mode": "agent.code.normal"}])
+@pytest.mark.parametrize(
+    "param",
+    [
+        {"request_id": "other"},
+        {"interrupt_id": "other"},
+        {"query": "new work"},
+        {"mode": "agent.code.normal"},
+    ],
+)
 def test_wrong_answer_leaves_original_card_actionable(paused, param):
     req, _, _ = paused
     with pytest.raises(NoControlTargetError):
         web_approval.claim(replace(req, params={**req.params, **param}), live=False)
     assert web_approval.claim(req, live=False)
     with pytest.raises(NoControlTargetError):
-        web_approval.validate_checkpoint(req, [dict(req.params, interrupt_id="other")], Mock())
+        web_approval.validate_checkpoint(
+            req, [dict(req.params, interrupt_id="other")], Mock()
+        )
 
 
 @pytest.mark.parametrize("state", ["cancelled", "failed", "succeeded"])
 def test_terminal_execution_never_reopens(paused, state):
     req, store, fact = paused
     revision = store.apply(**fact, state=state).revision
-    assert not web_approval.restore_snapshot(req.session_id, {"revision": revision}, req)
+    assert not web_approval.restore_snapshot(
+        req.session_id, {"revision": revision}, req
+    )
     with pytest.raises(NoControlTargetError):
         web_approval.claim(req, live=False)
 
@@ -114,16 +159,25 @@ def test_cross_user_and_stale_snapshots_are_refused(paused):
     assert web_approval.claim(req, live=False)
 
 
-def test_unpublished_card_cannot_override_a_pause_or_bypass_a_failed_claim(paused, monkeypatch):
+def test_unpublished_card_cannot_override_a_pause_or_bypass_a_failed_claim(
+    paused, monkeypatch
+):
     request, _, _ = paused
-    payload = dict(request.params, execution_id="e", interrupt_id="next", questions=[{"question": "allow?"}])
+    payload = dict(
+        request.params,
+        execution_id="e",
+        interrupt_id="next",
+        questions=[{"question": "allow?"}],
+    )
     local = web_approval.approval_entry(request, payload)
     answer = replace(request, params=dict(request.params, interrupt_id="next"))
     with pytest.raises(NoControlTargetError):
         web_approval.claim(answer, live=True, local=local)
     assert not web_approval.claim(request, live=True)
     with monkeypatch.context() as fault:
-        fault.setattr(lifecycle, "save_locked", Mock(side_effect=OSError("unavailable")))
+        fault.setattr(
+            lifecycle, "save_locked", Mock(side_effect=OSError("unavailable"))
+        )
         with pytest.raises(OSError):
             web_approval.claim(answer, live=True, local=local)
     assert not web_approval.claim(answer, live=True, local=local)

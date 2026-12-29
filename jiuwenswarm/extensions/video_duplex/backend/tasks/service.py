@@ -47,8 +47,15 @@ _HELD_BY_CARD = object()
 
 
 class TaskService:
-    def __init__(self, store: TaskStore, executor, *, on_change=None, concurrency=2,
-                 notification_timeout=2):
+    def __init__(
+        self,
+        store: TaskStore,
+        executor,
+        *,
+        on_change=None,
+        concurrency=2,
+        notification_timeout=2,
+    ):
         self.store, self.executor, self.on_change = store, executor, on_change
         if type(concurrency) is not int or concurrency < 1:
             raise ValueError("Task concurrency must be a positive integer")
@@ -85,9 +92,11 @@ class TaskService:
             stopping = set()
             with self.store.transaction() as db:
                 tasks = self.store.rows(db, owner, session)
-                scopes = {(owner, session)} if owner is not None else {
-                    (task["owner"], task["session"]) for task in tasks
-                }
+                scopes = (
+                    {(owner, session)}
+                    if owner is not None
+                    else {(task["owner"], task["session"]) for task in tasks}
+                )
                 for task in tasks:
                     if task["status"] == "cancelling":
                         # The user asked to stop it, so Core's "not running" settles it as cancelled (#5545).
@@ -100,7 +109,10 @@ class TaskService:
                             status="unknown",
                             error="Execution ownership lost; tools were not replayed",
                         )
-                        if task.get("interaction") and task["interaction"].get("state") != "pending":
+                        if (
+                            task.get("interaction")
+                            and task["interaction"].get("state") != "pending"
+                        ):
                             task["interaction"]["state"] = "expired"
                         for change in task["changes"]:
                             if change["state"] == "claimed":
@@ -120,7 +132,11 @@ class TaskService:
             loop = None
         if loop is not None:
             with self.store.transaction() as db:
-                lost = [t for t in self.store.rows(db, owner, session) if t["status"] == "unknown"]
+                lost = [
+                    t
+                    for t in self.store.rows(db, owner, session)
+                    if t["status"] == "unknown"
+                ]
             for task in lost:
                 self._spawn_reconcile(task, stopped=task["id"] in stopping)
 
@@ -149,17 +165,32 @@ class TaskService:
         task = self.store.read(task["id"])
         if task["status"] in TERMINAL:
             return
-        if task["status"] not in {"unknown", "cancelling", "waiting_user"} and not task.get("recovery_observer"):
+        if task["status"] not in {
+            "unknown",
+            "cancelling",
+            "waiting_user",
+        } and not task.get("recovery_observer"):
             return
-        stopped = stopped or task.get("cancellation_requested", False) or task.get("execution_cancelled", False)
+        stopped = (
+            stopped
+            or task.get("cancellation_requested", False)
+            or task.get("execution_cancelled", False)
+        )
         interaction = task.get("interaction") or {}
         card_query = getattr(self.executor, "interaction_state", None)
-        if not stopped and interaction.get("state") == "pending" and card_query is not None:
+        if (
+            not stopped
+            and interaction.get("state") == "pending"
+            and card_query is not None
+        ):
             try:
                 card = await card_query(task)
             except Exception:
-                logger.warning("Task card lookup failed for %s; retaining pending state", task["id"],
-                               exc_info=True)
+                logger.warning(
+                    "Task card lookup failed for %s; retaining pending state",
+                    task["id"],
+                    exc_info=True,
+                )
                 return
             state = card.get("card_state")
             if state not in {"pending", "applied", "ended"}:
@@ -167,24 +198,31 @@ class TaskService:
 
             def observe_card(current):
                 current_card = current.get("interaction") or {}
-                if (current["request_id"] != task["request_id"]
-                        or current["status"] not in {"unknown", "waiting_user"}
-                        or current_card.get("id") != interaction.get("id")):
+                if (
+                    current["request_id"] != task["request_id"]
+                    or current["status"] not in {"unknown", "waiting_user"}
+                    or current_card.get("id") != interaction.get("id")
+                ):
                     return
                 if current_card.get("state") != "pending":
                     return
                 if card.get("card_binding"):
                     current_card["card_binding"] = card["card_binding"]
                 if state == "pending":
-                    current.update(status="waiting_user", recovery_observer=False, error="")
+                    current.update(
+                        status="waiting_user", recovery_observer=False, error=""
+                    )
                 else:
                     current_card["state"] = "expired"
                     current.update(status="unknown", recovery_observer=True)
+
             task = self.store.update(task["id"], observe_card)
-            if (task["status"] not in {"unknown", "waiting_user"} or task.get("cancellation_requested")
-                    or (task.get("interaction") or {}).get("state") != (
-                        "pending" if state == "pending" else "expired"
-                    )):
+            if (
+                task["status"] not in {"unknown", "waiting_user"}
+                or task.get("cancellation_requested")
+                or (task.get("interaction") or {}).get("state")
+                != ("pending" if state == "pending" else "expired")
+            ):
                 return
             if state == "pending":
                 await self._notify(task)
@@ -200,9 +238,15 @@ class TaskService:
             result = task.get("observed_result")
             if result is None:
                 result = task.get("result")
-            outcome = {"status": "cancelled" if task.get("execution_cancelled") else
-                       "completed" if result is not None else "unknown",
-                       "result": result, "settled": True}
+            outcome = {
+                "status": "cancelled"
+                if task.get("execution_cancelled")
+                else "completed"
+                if result is not None
+                else "unknown",
+                "result": result,
+                "settled": True,
+            }
         else:
             ready = getattr(self.executor, "reconciliation_ready", None)
             if ready is not None and not await ready():
@@ -214,35 +258,65 @@ class TaskService:
                 else:
                     return
             except Exception:
-                logger.warning("Task reconciliation failed for %s", task["id"], exc_info=True)
+                logger.warning(
+                    "Task reconciliation failed for %s", task["id"], exc_info=True
+                )
                 # Query failure says nothing about the original execution's lifecycle.
                 return
         status = outcome.get("status")
         if status == "running":
+
             def observe(current):
-                if current["request_id"] == task["request_id"] and current["status"] in {"unknown", "cancelling"}:
-                    current.update(status="cancelling" if stopped else "running", recovery_observer=True,
-                                   error="")
+                if current["request_id"] == task["request_id"] and current[
+                    "status"
+                ] in {"unknown", "cancelling"}:
+                    current.update(
+                        status="cancelling" if stopped else "running",
+                        recovery_observer=True,
+                        error="",
+                    )
+
             task = self.store.update(task["id"], observe)
         else:
+
             def finish(current):
-                if current["request_id"] != task["request_id"] or current["status"] in TERMINAL:
+                if (
+                    current["request_id"] != task["request_id"]
+                    or current["status"] in TERMINAL
+                ):
                     return
-                cancelled = stopped or current.get("cancellation_requested") or current.get("execution_cancelled")
+                cancelled = (
+                    stopped
+                    or current.get("cancellation_requested")
+                    or current.get("execution_cancelled")
+                )
                 settled = outcome.get("settled") or status in {"completed", "cancelled"}
                 final_status = (
-                    "cancelled" if status == "cancelled" or (status != "completed" and cancelled and settled) else
-                    "completed" if status == "completed" else "failed"
+                    "cancelled"
+                    if status == "cancelled"
+                    or (status != "completed" and cancelled and settled)
+                    else "completed"
+                    if status == "completed"
+                    else "failed"
                 )
                 current.update(
-                    status=final_status, recovery_observer=False,
-                    output_closed=True, checkpoint_open=False,
-                    result=outcome.get("result") if final_status == "completed" else None,
-                    error="" if final_status in {"completed", "cancelled"} else
-                    (outcome.get("error") or "执行已中断，未重放"),
+                    status=final_status,
+                    recovery_observer=False,
+                    output_closed=True,
+                    checkpoint_open=False,
+                    result=outcome.get("result")
+                    if final_status == "completed"
+                    else None,
+                    error=""
+                    if final_status in {"completed", "cancelled"}
+                    else (outcome.get("error") or "执行已中断，未重放"),
                 )
                 if settled:
-                    current.update(execution_settled=True, execution_cancelled=final_status == "cancelled")
+                    current.update(
+                        execution_settled=True,
+                        execution_cancelled=final_status == "cancelled",
+                    )
+
             task = self.store.update(task["id"], finish)
         await self._notify(task)
         self.kick()
@@ -256,11 +330,18 @@ class TaskService:
         with self.store.transaction() as db:
             waiting = []
             for task in self.store.rows(db):
-                if task["status"] not in {"waiting_user", "unknown"} and not task.get("recovery_observer"):
+                if task["status"] not in {"waiting_user", "unknown"} and not task.get(
+                    "recovery_observer"
+                ):
                     continue
-                if core_session_id is not None and task["core_session_id"] != core_session_id:
+                if (
+                    core_session_id is not None
+                    and task["core_session_id"] != core_session_id
+                ):
                     continue
-                if (task["owner"], task["session"]) not in self.active_scopes or task["id"] in self.workers:
+                if (task["owner"], task["session"]) not in self.active_scopes or task[
+                    "id"
+                ] in self.workers:
                     continue
                 waiting.append(task)
         for task in waiting:
@@ -273,14 +354,24 @@ class TaskService:
         with self.store.transaction() as db:
             tasks = self.store.rows(db, owner, session)
         for task in tasks:
-            if task["id"] in self.workers and task.get("execution_bound") and not task.get("execution_settled"):
+            if (
+                task["id"] in self.workers
+                and task.get("execution_bound")
+                and not task.get("execution_settled")
+            ):
                 try:
                     refresh = getattr(self.executor, "refresh_execution", None)
                     if refresh is not None:
                         await refresh(task)
                 except Exception:
-                    logger.warning("Task settlement lookup failed for %s", task["id"], exc_info=True)
-            elif task["status"] in {"waiting_user", "unknown"} or task.get("recovery_observer"):
+                    logger.warning(
+                        "Task settlement lookup failed for %s",
+                        task["id"],
+                        exc_info=True,
+                    )
+            elif task["status"] in {"waiting_user", "unknown"} or task.get(
+                "recovery_observer"
+            ):
                 await self._reconcile(task)
         for task in tasks:
             self.pending_interrupts.discard(task["core_session_id"])
@@ -320,10 +411,15 @@ class TaskService:
             if admitting is not None:
                 if task["id"] == admitting["id"]:
                     continue
-                if task["status"] == "queued" and task["position"] > admitting["position"]:
+                if (
+                    task["status"] == "queued"
+                    and task["position"] > admitting["position"]
+                ):
                     continue
-            if (task["status"] in {"running", "cancelling", "unknown", "waiting_user"}
-                    or task["id"] in self.workers):
+            if (
+                task["status"] in {"running", "cancelling", "unknown", "waiting_user"}
+                or task["id"] in self.workers
+            ):
                 active.append(task)
         return active
 
@@ -340,17 +436,20 @@ class TaskService:
 
     def _holds_card(self, task):
         # A resumed task answers its own card; only new work waits behind one.
-        return not task.get("resume_answer") and task.get("core_session_id") in self.pending_interrupts
+        return (
+            not task.get("resume_answer")
+            and task.get("core_session_id") in self.pending_interrupts
+        )
 
     def _blockers(self, task, tasks, active):
         """The exact tasks that keep ``task`` from dispatching (empty: ready)."""
         request = task["request"]
         by_id = {t["id"]: t for t in tasks}
-        dependencies = [
-            by_id.get(key, {}) for key in request.get("depends_on", [])
-        ]
+        dependencies = [by_id.get(key, {}) for key in request.get("depends_on", [])]
         if any(t.get("status") != "completed" for t in dependencies):
-            return [t for t in dependencies if t and t.get("status") != "completed"] or [{}]
+            return [
+                t for t in dependencies if t and t.get("status") != "completed"
+            ] or [{}]
 
         if self._holds_card(task):
             return [{}]
@@ -361,7 +460,8 @@ class TaskService:
         # A saved chat owns one Agent/context/output lease, including independent jobs.
         if task["session"].startswith("task-duplex:"):
             held = [
-                t for t in tasks
+                t
+                for t in tasks
                 if same_scope(t) and t["id"] != task["id"] and t in active
             ]
             if held:
@@ -372,7 +472,10 @@ class TaskService:
             for other in tasks:
                 if not same_scope(other) or other["id"] == task["id"]:
                     continue
-                waiting_before = other["position"] < task["position"] and other["status"] not in TERMINAL
+                waiting_before = (
+                    other["position"] < task["position"]
+                    and other["status"] not in TERMINAL
+                )
                 if other in active or waiting_before:
                     earlier.append(other)
             if earlier:
@@ -401,34 +504,36 @@ class TaskService:
     @staticmethod
     def _new(owner, session, instruction, request, *, parent=None):
         task_id = uuid.uuid4().hex
-        return dict(
-            id=task_id,
-            owner=owner,
-            session=session,
-            instruction=instruction,
-            title=request.get("title", ""),
-            request=request,
-            status="queued",
-            revision=1,
-            sequence=1,
-            position=time.time_ns(),
-            created_at=time.time(),
-            core_session_id=(session.removeprefix("task-duplex:")
-                             if session.startswith("task-duplex:")
-                             else "managed-task-" + task_id),
-            request_id="task-" + uuid.uuid4().hex,
-            changes=[],
-            progress=[],
-            result=None,
-            error="",
-            parent_id=parent,
-            successor_id=None,
-            checkpoint_open=False,
-            execution_settled=False,
-            execution_cancelled=False,
-            execution_bound=False,
-            output_closed=False,
-        )
+        return {
+            "id": task_id,
+            "owner": owner,
+            "session": session,
+            "instruction": instruction,
+            "title": request.get("title", ""),
+            "request": request,
+            "status": "queued",
+            "revision": 1,
+            "sequence": 1,
+            "position": time.time_ns(),
+            "created_at": time.time(),
+            "core_session_id": (
+                session.removeprefix("task-duplex:")
+                if session.startswith("task-duplex:")
+                else "managed-task-" + task_id
+            ),
+            "request_id": "task-" + uuid.uuid4().hex,
+            "changes": [],
+            "progress": [],
+            "result": None,
+            "error": "",
+            "parent_id": parent,
+            "successor_id": None,
+            "checkpoint_open": False,
+            "execution_settled": False,
+            "execution_cancelled": False,
+            "execution_bound": False,
+            "output_closed": False,
+        }
 
     def submit(self, owner, session, command_id, instruction, request=None):
         # WebChannel permits an absent user; persist it as an exact empty scope.
@@ -535,12 +640,16 @@ class TaskService:
             if replay:
                 return replay
             if revision != task["revision"] or task["successor_id"]:
-                raise TaskRevisionConflict("Task revision changed; query the current task")
+                raise TaskRevisionConflict(
+                    "Task revision changed; query the current task"
+                )
             if task["status"] not in {"queued", "running", "completed"}:
                 raise ValueError("This task cannot accept modifications")
-            change = dict(
-                id=command_id, instruction=instruction.strip(), state="pending"
-            )
+            change = {
+                "id": command_id,
+                "instruction": instruction.strip(),
+                "state": "pending",
+            }
             if task["status"] == "queued":
                 # Same transaction as the dispatch claim: no lost update at admission.
                 if len(task["instruction"]) + len(instruction) > 15970:
@@ -560,13 +669,13 @@ class TaskService:
             task["revision"] += 1
             task["sequence"] += 1
             self.store.put(db, task)
-            receipt = dict(
-                task_id=task_id,
-                operation_id=command_id,
-                state=change["state"],
-                revision=task["revision"],
-                successor_id=change.get("successor_id"),
-            )
+            receipt = {
+                "task_id": task_id,
+                "operation_id": command_id,
+                "state": change["state"],
+                "revision": task["revision"],
+                "successor_id": change.get("successor_id"),
+            }
             self.store.command(db, task, command_id, fingerprint, receipt)
         self._publish(task)
         self.kick()
@@ -603,12 +712,17 @@ class TaskService:
     async def cancel(self, owner, session, task_id, command_id, *, user_instruction=""):
         self.start(owner, session)
         if not isinstance(user_instruction, str) or len(user_instruction) > 4000:
-            raise ValueError("Cancellation instruction must contain at most 4000 characters")
+            raise ValueError(
+                "Cancellation instruction must contain at most 4000 characters"
+            )
         user_instruction = user_instruction.strip()
         with self.store.transaction() as db:
             task = self.store.get(db, task_id, owner, session)
             replay, fingerprint = self.store.replay(
-                db, owner, session, command_id,
+                db,
+                owner,
+                session,
+                command_id,
                 ["cancel", task_id] + ([user_instruction] if user_instruction else []),
             )
             if replay:
@@ -616,22 +730,35 @@ class TaskService:
             recheck = task["status"] == "cancelling"
             if task["status"] == "completed" and user_instruction:
                 if task["successor_id"]:
-                    raise TaskRevisionConflict("Task already has a follow-up; query the current task")
+                    raise TaskRevisionConflict(
+                        "Task already has a follow-up; query the current task"
+                    )
                 # Reuse completed-task modification without guessing how to undo effects.
-                child = self._successor(db, task, user_instruction, title="处理取消请求")
-                task["changes"].append(dict(
-                    id=command_id, instruction=user_instruction,
-                    state="followup", successor_id=child["id"],
-                ))
+                child = self._successor(
+                    db, task, user_instruction, title="处理取消请求"
+                )
+                task["changes"].append(
+                    {
+                        "id": command_id,
+                        "instruction": user_instruction,
+                        "state": "followup",
+                        "successor_id": child["id"],
+                    }
+                )
                 task["revision"] += 1
                 task["sequence"] += 1
                 self.store.put(db, task)
-                receipt = dict(
-                    task_id=task_id, operation_id=command_id, state="followup",
-                    task_status="completed", stopped=False, revision=task["revision"],
-                    successor_id=child["id"], converted_to="modify",
-                    message="原执行已完成，已将用户的完整取消要求交给 Core 后续处理；尚未确认处理结果。",
-                )
+                receipt = {
+                    "task_id": task_id,
+                    "operation_id": command_id,
+                    "state": "followup",
+                    "task_status": "completed",
+                    "stopped": False,
+                    "revision": task["revision"],
+                    "successor_id": child["id"],
+                    "converted_to": "modify",
+                    "message": "原执行已完成，已将用户的完整取消要求交给 Core 后续处理；尚未确认处理结果。",
+                }
             else:
                 if task["status"] == "queued" and not task.get("resume_answer"):
                     task["status"] = "cancelled"
@@ -646,17 +773,22 @@ class TaskService:
                 if task.get("interaction"):
                     task["interaction"]["state"] = "expired"
                 self.store.put(db, task)
-                receipt = dict(
-                    task_id=task_id,
-                    operation_id=command_id,
-                    state="accepted" if task["status"] == "cancelling" else task["status"],
-                    task_status=task["status"],
-                    stopped=task["status"] == "cancelled",
-                    message=("取消已受理，正在等待执行停止；尚未确认停止。"
-                             if task["status"] == "cancelling" else
-                             "任务已取消。" if task["status"] == "cancelled" else
-                             "本次 Core 执行已经结束，未执行新的取消操作；其结果仍可另行委托 Core 修改或继续处理。"),
-                )
+                receipt = {
+                    "task_id": task_id,
+                    "operation_id": command_id,
+                    "state": "accepted"
+                    if task["status"] == "cancelling"
+                    else task["status"],
+                    "task_status": task["status"],
+                    "stopped": task["status"] == "cancelled",
+                    "message": (
+                        "取消已受理，正在等待执行停止；尚未确认停止。"
+                        if task["status"] == "cancelling"
+                        else "任务已取消。"
+                        if task["status"] == "cancelled"
+                        else "本次 Core 执行已经结束，未执行新的取消操作；其结果仍可另行委托 Core 修改或继续处理。"
+                    ),
+                }
             self.store.command(db, task, command_id, fingerprint, receipt)
         if task["status"] == "cancelling" and task_id not in self.cancellations:
             work = asyncio.create_task(self._cancel(task), name="managed-task-cancel")
@@ -675,12 +807,14 @@ class TaskService:
         except Exception as exc:
             # A failed stop request does not end the execution; its settle ack still decides.
             message = str(exc) or type(exc).__name__
-            await self._notify(self.store.update(
-                task["id"],
-                lambda t: (
-                    t.update(error=message) if t["status"] == "cancelling" else None
-                ),
-            ))
+            await self._notify(
+                self.store.update(
+                    task["id"],
+                    lambda t: (
+                        t.update(error=message) if t["status"] == "cancelling" else None
+                    ),
+                )
+            )
         wait_settled = getattr(self.executor, "wait_settled", None)
         if wait_settled is not None:
             await wait_settled(task)
@@ -694,7 +828,10 @@ class TaskService:
                 observer.cancel()
                 await asyncio.gather(observer, return_exceptions=True)
         # Without a worker (e.g. after restart) nothing else closes the output.
-        while task["id"] in self.workers and not self.store.read(task["id"])["output_closed"]:
+        while (
+            task["id"] in self.workers
+            and not self.store.read(task["id"])["output_closed"]
+        ):
             await asyncio.sleep(0.05)
 
         def finish_cancel(t):
@@ -729,7 +866,9 @@ class TaskService:
                 if replay:
                     return replay
             if task["status"] != "queued":
-                raise ValueError("Task is no longer waiting; running tasks cannot be reordered")
+                raise ValueError(
+                    "Task is no longer waiting; running tasks cannot be reordered"
+                )
             if self.queue_version(db, owner, session) != revision:
                 raise QueueVersionConflict("Queue changed; query before reordering")
             tasks = sorted(
@@ -757,11 +896,11 @@ class TaskService:
                     sequence=item["sequence"] + 1,
                 )
                 self.store.put(db, item)
-            receipt = dict(
-                task_id=task_id,
-                state="reordered",
-                queue_version=self.queue_version(db, owner, session),
-            )
+            receipt = {
+                "task_id": task_id,
+                "state": "reordered",
+                "queue_version": self.queue_version(db, owner, session),
+            }
             if command_id is not None:
                 self.store.command(db, task, command_id, fingerprint, receipt)
         self._publish(next((t for t in tasks if t["id"] == task_id), task))
@@ -774,11 +913,21 @@ class TaskService:
         task.update(status="queued", resume_answer=True)
 
     async def answer(
-        self, owner, session, task_id, command_id, interaction_id, *, answers, native_ui=False
+        self,
+        owner,
+        session,
+        task_id,
+        command_id,
+        interaction_id,
+        *,
+        answers,
+        native_ui=False,
     ):
         """Bind an answer to the exact observed question and execution."""
         from .interactions import (
-            validate_answers, validate_native_approval_answers, voice_approval_answers,
+            validate_answers,
+            validate_native_approval_answers,
+            voice_approval_answers,
             NATIVE_APPROVAL_SOURCES,
         )
 
@@ -795,18 +944,27 @@ class TaskService:
             if replay:
                 return replay
             interaction = task.get("interaction") or {}
-            if interaction.get("id") == interaction_id and interaction.get("operation_id"):
+            if interaction.get("id") == interaction_id and interaction.get(
+                "operation_id"
+            ):
                 if interaction.get("source") in NATIVE_APPROVAL_SOURCES:
-                    chosen = answers if native_ui else voice_approval_answers(interaction, answers)
+                    chosen = (
+                        answers
+                        if native_ui
+                        else voice_approval_answers(interaction, answers)
+                    )
                     chosen = validate_native_approval_answers(interaction, chosen)
                 else:
                     chosen = validate_answers(interaction, answers)
                 if chosen == interaction.get("answers"):
-                    receipt = dict(
-                        task_id=task_id, operation_id=command_id, state="already_answered",
-                        applied=False, task_state=task["status"],
-                        message="This exact card already has the same recorded answer. Nothing was resubmitted. Report task_state; do not infer continued execution or completion.",
-                    )
+                    receipt = {
+                        "task_id": task_id,
+                        "operation_id": command_id,
+                        "state": "already_answered",
+                        "applied": False,
+                        "task_state": task["status"],
+                        "message": "This exact card already has the same recorded answer. Nothing was resubmitted. Report task_state; do not infer continued execution or completion.",
+                    }
                     self.store.command(db, task, command_id, fingerprint, receipt)
                     return receipt
             if (
@@ -825,7 +983,10 @@ class TaskService:
             interaction.update(
                 state="accepted", answers=answers, operation_id=command_id
             )
-            suspended = interaction["source"] in {"ask_user_interrupt", *NATIVE_APPROVAL_SOURCES}
+            suspended = interaction["source"] in {
+                "ask_user_interrupt",
+                *NATIVE_APPROVAL_SOURCES,
+            }
             if suspended and task["output_closed"] and task["execution_settled"]:
                 self._queue_answer(task)
             elif not suspended:
@@ -834,7 +995,11 @@ class TaskService:
                 task["status"] = "running"
             task["sequence"] += 1
             self.store.put(db, task)
-            receipt = dict(task_id=task_id, operation_id=command_id, state="accepted")
+            receipt = {
+                "task_id": task_id,
+                "operation_id": command_id,
+                "state": "accepted",
+            }
             self.store.command(db, task, command_id, fingerprint, receipt)
         if not suspended:
             # This is control input to the still-owned output stream, not a new task.
@@ -859,11 +1024,19 @@ class TaskService:
     def queue_version(self, db, owner, session):
         # Persist an ordered revision of scheduling facts, not streamed progress.
         facts = [
-            [t["id"], t["status"], t["position"], t["request"].get("independent", False),
-             t["request"].get("depends_on", []), t["request"].get("resources", [])]
+            [
+                t["id"],
+                t["status"],
+                t["position"],
+                t["request"].get("independent", False),
+                t["request"].get("depends_on", []),
+                t["request"].get("resources", []),
+            ]
             for t in self.store.rows(db, owner, session)
         ]
-        fingerprint = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+        fingerprint = hashlib.sha256(
+            json.dumps(facts, sort_keys=True).encode()
+        ).hexdigest()
         previous = db.execute(
             "SELECT fingerprint, version FROM task_queue_versions WHERE owner=? AND session=?",
             (owner, session),
@@ -918,8 +1091,12 @@ class TaskService:
                 blockers = counted
         # Capacity is shared by every conversation, but other users' tasks stay private.
         return [
-            dict(id=t["id"], title=t.get("title") or t["instruction"],
-                 status=t["status"], search_session_id=t["session"])
+            {
+                "id": t["id"],
+                "title": t.get("title") or t["instruction"],
+                "status": t["status"],
+                "search_session_id": t["session"],
+            }
             for t in blockers
             if t.get("owner") == task["owner"]
         ]
@@ -956,7 +1133,9 @@ class TaskService:
             while key in self.pending_notifications:
                 task = self.pending_notifications.pop(key)
                 try:
-                    await asyncio.wait_for(self.on_change(task), timeout=self.notification_timeout)
+                    await asyncio.wait_for(
+                        self.on_change(task), timeout=self.notification_timeout
+                    )
                 except Exception:
                     # Prefer a newer snapshot if one arrived during delivery.
                     if key in self.pending_notifications:
@@ -966,7 +1145,9 @@ class TaskService:
                         if failures < 3:
                             self.pending_notifications[key] = task
                         else:
-                            logger.warning("Task notification retries exhausted for %s", key)
+                            logger.warning(
+                                "Task notification retries exhausted for %s", key
+                            )
                 else:
                     failures = 0
                 await asyncio.sleep(0.1)
@@ -978,12 +1159,18 @@ class TaskService:
         if queued is None:
             return  # Deleted between kick and drain.
         probe = getattr(self.executor, "pending_interrupt", None)
-        if queued["status"] == "queued" and not queued.get("resume_answer") and probe is not None:
+        if (
+            queued["status"] == "queued"
+            and not queued.get("resume_answer")
+            and probe is not None
+        ):
             try:
                 held = await probe(queued)
             except Exception:
                 # An unavailable probe cannot authorize new work into a possible live card.
-                logger.warning("Pending interrupt probe failed for %s", task_id, exc_info=True)
+                logger.warning(
+                    "Pending interrupt probe failed for %s", task_id, exc_info=True
+                )
                 held = True
             if held:
                 self.pending_interrupts.add(queued["core_session_id"])
@@ -1022,13 +1209,13 @@ class TaskService:
                 status="running", checkpoint_open=True, sequence=task["sequence"] + 1
             )
             task["progress"].append(
-                dict(
-                    stage="started",
-                    title="Agent execution started",
-                    status="running",
-                    sequence=len(task["progress"]) + 1,
-                    timestamp=time.time(),
-                )
+                {
+                    "stage": "started",
+                    "title": "Agent execution started",
+                    "status": "running",
+                    "sequence": len(task["progress"]) + 1,
+                    "timestamp": time.time(),
+                }
             )
             self.store.put(db, task)
         await self._notify(task)
@@ -1119,7 +1306,9 @@ class TaskService:
                 if current["execution_cancelled"] and current["execution_settled"]:
                     # A cancellation flush can contain chat.final/partial text.
                     # The exact execution's stop fact takes precedence over that text.
-                    current.update(status="cancelled", result=None, partial_result=result, error="")
+                    current.update(
+                        status="cancelled", result=None, partial_result=result, error=""
+                    )
                 elif current["status"] in {"running", "waiting_user"}:
                     current.update(status=outcome, result=result, error=error)
                 elif current["status"] == "cancelling" and result is not None:
@@ -1145,7 +1334,10 @@ class TaskService:
                         db,
                         current,
                         "\n".join(c["instruction"] for c in pending),
-                        title=next((c["title"] for c in reversed(pending) if c.get("title")), ""),
+                        title=next(
+                            (c["title"] for c in reversed(pending) if c.get("title")),
+                            "",
+                        ),
                     )
                     for change in pending:
                         change.update(state="followup", successor_id=child["id"])

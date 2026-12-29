@@ -73,15 +73,15 @@ def test_team_cron_tools_blocked_inside_cron_execution_session(monkeypatch) -> N
     )
 
     def _context(**overrides):
-        values = dict(
-            member_card_id="teammate-1",
-            channel_id="default",
-            session_id="web-session",
-            request_metadata={"mode": "team"},
-            user_id="",
-            language="cn",
-            mode="team",
-        )
+        values = {
+            "member_card_id": "teammate-1",
+            "channel_id": "default",
+            "session_id": "web-session",
+            "request_metadata": {"mode": "team"},
+            "user_id": "",
+            "language": "cn",
+            "mode": "team",
+        }
         values.update(overrides)
         return SimpleNamespace(**values)
 

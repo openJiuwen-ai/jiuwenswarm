@@ -4,6 +4,7 @@ remove / restore / pinned_sessions + session.pin + 兼容性(session.create / re
 
 复用 test_session_metadata.py 的 _FakeWebChannel 桩模式,自包含 fixtures。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +31,9 @@ class _FakeWebChannel:
     def on_connect(self, handler):
         pass
 
-    async def send_response(self, ws, req_id, *, ok, payload=None, error=None, code=None):
+    async def send_response(
+        self, ws, req_id, *, ok, payload=None, error=None, code=None
+    ):
         self.responses.append(
             {"id": req_id, "ok": ok, "payload": payload, "error": error, "code": code}
         )
@@ -50,7 +53,9 @@ class _FakeSessionCreateAgentClient:
         # project.remove 预检(project.lifecycle + running_sessions)的应答桩;
         # 用例按需改写 has_running_sessions 模拟项目下有无会话在执行。
         self.project_lifecycle: dict = {
-            "exists": True, "hidden": False, "has_running_sessions": False,
+            "exists": True,
+            "hidden": False,
+            "has_running_sessions": False,
         }
         # AgentServer 侧 project.remove 权威 busy 扫描用的 runtime 桩;
         # None 时等价于无 runtime(扫描跳过),与旧版行为一致。
@@ -69,7 +74,9 @@ class _FakeSessionCreateAgentClient:
             return self._handle_session_pin(params)
 
         if getattr(request, "method", None) in {
-            "project.info", "project.pinned_sessions", "project.pin",
+            "project.info",
+            "project.pinned_sessions",
+            "project.pin",
             "project.get_sessions",
             "project.get_cron_sessions",
             "project.list",
@@ -110,10 +117,17 @@ class _FakeSessionCreateAgentClient:
             )
             return SimpleNamespace(ok=response.ok, payload=response.payload)
 
-        from agent_gateway.common.work_mode import DEFAULT_WEB_WORK_MODE, is_default_project_id
+        from agent_gateway.common.work_mode import (
+            DEFAULT_WEB_WORK_MODE,
+            is_default_project_id,
+        )
         from jiuwenswarm.server.runtime.session import project_store
-        from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata
-        from jiuwenswarm.server.runtime.session.work_mode import resolve_session_work_mode_params
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            init_session_metadata,
+        )
+        from jiuwenswarm.server.runtime.session.work_mode import (
+            resolve_session_work_mode_params,
+        )
 
         binding = resolve_session_work_mode_params(params, channel_id="web")
         if binding.error:
@@ -121,8 +135,10 @@ class _FakeSessionCreateAgentClient:
                 ok=False,
                 payload={"error": binding.error, "code": binding.code},
             )
-        project_id, project_dir, error, code = project_store.resolve_session_project_binding(
-            binding.project_id, binding.project_dir
+        project_id, project_dir, error, code = (
+            project_store.resolve_session_project_binding(
+                binding.project_id, binding.project_dir
+            )
         )
         if error:
             return SimpleNamespace(ok=False, payload={"error": error, "code": code})
@@ -176,21 +192,28 @@ class _FakeSessionCreateAgentClient:
         raw_pinned = params.get("pinned")
         if not sid or not isinstance(raw_pinned, bool):
             return SimpleNamespace(
-                ok=False, payload={"error": "session_id required / pinned must be bool", "code": "BAD_REQUEST"},
+                ok=False,
+                payload={
+                    "error": "session_id required / pinned must be bool",
+                    "code": "BAD_REQUEST",
+                },
             )
         try:
             result = set_session_pinned(sid, raw_pinned)
         except SessionPinRejection as exc:
             return SimpleNamespace(
-                ok=False, payload={"error": str(exc), "code": exc.code},
+                ok=False,
+                payload={"error": str(exc), "code": exc.code},
             )
         if result is None:
             return SimpleNamespace(
-                ok=False, payload={"error": "session not found", "code": "NOT_FOUND"},
+                ok=False,
+                payload={"error": "session not found", "code": "NOT_FOUND"},
             )
         new_pinned, new_order = result
         return SimpleNamespace(
-            ok=True, payload={"pinned": new_pinned, "pin_order": new_order},
+            ok=True,
+            payload={"pinned": new_pinned, "pin_order": new_order},
         )
 
 
@@ -258,6 +281,7 @@ def sessions_dir(tmp_path, monkeypatch):
         _METADATA_CACHE,
         _METADATA_QUEUE,
     )
+
     _METADATA_CACHE.clear()
     yield d
     # 惰性 metadata 迁移会异步写盘；在 monkeypatch 撤销前排空队列，
@@ -274,6 +298,7 @@ def project_store_dir(tmp_path, monkeypatch):
         lambda: root,
     )
     from jiuwenswarm.server.runtime.session import project_store
+
     project_store.invalidate_cache()
     return root
 
@@ -284,8 +309,10 @@ def registered_channel(sessions_dir, project_store_dir):
         WebHandlersBindParams,
         _register_web_handlers,
     )
+
     channel = _FakeWebChannel()
     channel.agent_client = _FakeSessionCreateAgentClient()
+
     # 挂到 channel 上供用例断言(如 project.remove 前先停 cron 的调用参数)。
     async def hide_jobs(project_id, *, commit=None):
         if commit is not None:
@@ -301,8 +328,11 @@ def registered_channel(sessions_dir, project_store_dir):
         hide_project_jobs=AsyncMock(side_effect=hide_jobs),
     )
     _register_web_handlers(
-        WebHandlersBindParams(channel=channel, agent_client=channel.agent_client,
-                              cron_controller=channel.cron_controller)
+        WebHandlersBindParams(
+            channel=channel,
+            agent_client=channel.agent_client,
+            cron_controller=channel.cron_controller,
+        )
     )
     return channel
 
@@ -318,26 +348,53 @@ async def _call(channel, method, params, sid="sess-caller"):
 
 def _drain():
     from jiuwenswarm.server.runtime.session.session_metadata import _METADATA_QUEUE
+
     _METADATA_QUEUE.join()
 
 
-def _make_session(sid, *, project_dir="", project_id="", pinned=False, pin_order=0, last_user_message_at=None, model="", cron_id="", channel_id="web", work_mode=""):
+def _make_session(
+    sid,
+    *,
+    project_dir="",
+    project_id="",
+    pinned=False,
+    pin_order=0,
+    last_user_message_at=None,
+    model="",
+    cron_id="",
+    channel_id="web",
+    work_mode="",
+):
     """创建一个会话并写入指定元数据,flush 队列确保落盘。"""
     from jiuwenswarm.server.runtime.session.session_metadata import (
-        init_session_metadata, update_session_metadata,
+        init_session_metadata,
+        update_session_metadata,
     )
-    init_session_metadata(session_id=sid, project_dir=project_dir, project_id=project_id, model=model, cron_id=cron_id, channel_id=channel_id, work_mode=work_mode)
+
+    init_session_metadata(
+        session_id=sid,
+        project_dir=project_dir,
+        project_id=project_id,
+        model=model,
+        cron_id=cron_id,
+        channel_id=channel_id,
+        work_mode=work_mode,
+    )
     if pinned or pin_order:
         update_session_metadata(session_id=sid, pinned=pinned, pin_order=pin_order)
     if last_user_message_at is not None:
-        update_session_metadata(session_id=sid, last_user_message_at=last_user_message_at)
+        update_session_metadata(
+            session_id=sid, last_user_message_at=last_user_message_at
+        )
     _drain()
 
 
 def _make_project(name, project_dir, *, pinned=False, pin_order=0, hidden=False):
     from jiuwenswarm.server.runtime.session.project_store import (
-        create_project, save_project,
+        create_project,
+        save_project,
     )
+
     proj = create_project(name, project_dir)
     if pinned or pin_order:
         proj.pinned = pinned
@@ -345,10 +402,12 @@ def _make_project(name, project_dir, *, pinned=False, pin_order=0, hidden=False)
     save_project(proj)
     if hidden:
         from jiuwenswarm.server.runtime.session import project_store
+
         def legacy_record(projects):
             for record in projects:
                 if record["project_id"] == proj.project_id:
                     record["hidden"] = True
+
         project_store._mutate(legacy_record)
     return proj
 
@@ -373,7 +432,12 @@ class TestProjectList:
         p_pinned = _make_project("置顶项目", pa, pinned=True, pin_order=1)
         p_normal = _make_project("普通项目", pb)
         # 普通项目下 1 个会话;默认项目下 1 个会话
-        _make_session("s1", project_id=p_normal.project_id, project_dir=pb, last_user_message_at=1000.0)
+        _make_session(
+            "s1",
+            project_id=p_normal.project_id,
+            project_dir=pb,
+            last_user_message_at=1000.0,
+        )
         _make_session("s2", project_dir="", last_user_message_at=2000.0)
 
         resp = await _call(registered_channel, "project.list", {"filter": "all"})
@@ -388,12 +452,16 @@ class TestProjectList:
         assert ids[-2] == "default"  # work 默认项目
         assert ids[-1] == "default_code"  # code 默认项目
         # 统计:普通项目 1 个非置顶会话,默认 1 个
-        normal_info = next(p for p in projects if p["project_id"] == p_normal.project_id)
+        normal_info = next(
+            p for p in projects if p["project_id"] == p_normal.project_id
+        )
         assert normal_info["session_count"] == 1
         default_info = next(p for p in projects if p["project_id"] == "default")
         assert default_info["session_count"] == 1
         assert default_info["is_default"] is True
-        default_code_info = next(p for p in projects if p["project_id"] == "default_code")
+        default_code_info = next(
+            p for p in projects if p["project_id"] == "default_code"
+        )
         assert default_code_info["is_default"] is True
         assert default_code_info["work_mode"] == "code"
         assert default_code_info["git"]["enabled"] is False
@@ -405,8 +473,20 @@ class TestProjectList:
         """置顶会话不计入任何项目 session_count。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
-        _make_session("s_normal", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
-        _make_session("s_pinned", project_id=proj.project_id, project_dir=pa, pinned=True, pin_order=1, last_user_message_at=200.0)
+        _make_session(
+            "s_normal",
+            project_id=proj.project_id,
+            project_dir=pa,
+            last_user_message_at=100.0,
+        )
+        _make_session(
+            "s_pinned",
+            project_id=proj.project_id,
+            project_dir=pa,
+            pinned=True,
+            pin_order=1,
+            last_user_message_at=200.0,
+        )
         resp = await _call(registered_channel, "project.list", {"filter": "all"})
         p_info = next(p for p in resp["payload"]["projects"] if p["project_dir"] == pa)
         assert p_info["session_count"] == 1  # 仅非置顶
@@ -418,14 +498,19 @@ class TestProjectList:
 class TestProjectInfo:
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("project_id, work_mode", [
-        pytest.param("default", "work", id="virtual_default_work"),
-        pytest.param("default_code", "code", id="virtual_default_code"),
-    ])
+    @pytest.mark.parametrize(
+        "project_id, work_mode",
+        [
+            pytest.param("default", "work", id="virtual_default_work"),
+            pytest.param("default_code", "code", id="virtual_default_code"),
+        ],
+    )
     async def test_virtual_default(registered_channel, tmp_path, project_id, work_mode):
         """project_id=default/default_code → 返回 work/code 模式虚拟默认项目。"""
         _make_session("s1", project_dir="", last_user_message_at=100.0)
-        resp = await _call(registered_channel, "project.info", {"project_id": project_id})
+        resp = await _call(
+            registered_channel, "project.info", {"project_id": project_id}
+        )
         assert resp["ok"] is True
         p = resp["payload"]
         assert p["project_id"] == project_id
@@ -445,12 +530,25 @@ class TestProjectInfo:
         """隐藏项目仅通过 include_hidden 查询。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("应用", pa)
-        _make_session("s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
-        _make_session("s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1")
-        _make_session("s_pinned", project_id=proj.project_id, project_dir=pa, pinned=True, pin_order=1, last_user_message_at=200.0)
+        _make_session(
+            "s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0
+        )
+        _make_session(
+            "s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1"
+        )
+        _make_session(
+            "s_pinned",
+            project_id=proj.project_id,
+            project_dir=pa,
+            pinned=True,
+            pin_order=1,
+            last_user_message_at=200.0,
+        )
 
         # 真实项目详情
-        resp = await _call(registered_channel, "project.info", {"project_id": proj.project_id})
+        resp = await _call(
+            registered_channel, "project.info", {"project_id": proj.project_id}
+        )
         assert resp["ok"] is True
         p = resp["payload"]
         assert p["project_id"] == proj.project_id
@@ -468,15 +566,22 @@ class TestProjectInfo:
         # 隐藏项目默认不可见。
         ph = _abspath(tmp_path, "hidden")
         hidden_proj = _make_project("隐藏", ph, hidden=True)
-        resp_h = await _call(registered_channel, "project.info", {"project_id": hidden_proj.project_id})
+        resp_h = await _call(
+            registered_channel, "project.info", {"project_id": hidden_proj.project_id}
+        )
         assert resp_h["ok"] is False
-        resp_h = await _call(registered_channel, "project.info", {"project_id": hidden_proj.project_id, "include_hidden": True})
+        resp_h = await _call(
+            registered_channel,
+            "project.info",
+            {"project_id": hidden_proj.project_id, "include_hidden": True},
+        )
         assert resp_h["payload"]["project"]["hidden"] is True
 
     @staticmethod
     @pytest.mark.asyncio
     async def test_real_project_git_payload_backfills_new_error_fields(
-        registered_channel, tmp_path,
+        registered_channel,
+        tmp_path,
     ):
         """旧 Project.git 快照缺少 error_code/hint 时,响应层补齐默认值。"""
         from jiuwenswarm.server.runtime.session.project_store import save_project
@@ -495,7 +600,9 @@ class TestProjectInfo:
         }
         save_project(proj)
 
-        resp = await _call(registered_channel, "project.info", {"project_id": proj.project_id})
+        resp = await _call(
+            registered_channel, "project.info", {"project_id": proj.project_id}
+        )
 
         assert resp["ok"] is True
         assert resp["payload"]["git"]["error"] == "legacy error"
@@ -512,10 +619,23 @@ class TestProjectGetSessions:
     async def test_returns_non_pinned_sorted_desc(registered_channel, tmp_path):
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
-        _make_session("s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
-        _make_session("s2", project_id=proj.project_id, project_dir=pa, last_user_message_at=300.0)
-        _make_session("s3", project_id=proj.project_id, project_dir=pa, last_user_message_at=200.0)
-        _make_session("s_pinned", project_id=proj.project_id, project_dir=pa, pinned=True, pin_order=1, last_user_message_at=999.0)
+        _make_session(
+            "s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0
+        )
+        _make_session(
+            "s2", project_id=proj.project_id, project_dir=pa, last_user_message_at=300.0
+        )
+        _make_session(
+            "s3", project_id=proj.project_id, project_dir=pa, last_user_message_at=200.0
+        )
+        _make_session(
+            "s_pinned",
+            project_id=proj.project_id,
+            project_dir=pa,
+            pinned=True,
+            pin_order=1,
+            last_user_message_at=999.0,
+        )
 
         resp = await _call(
             registered_channel, "project.get_sessions", {"project_id": proj.project_id}
@@ -535,11 +655,17 @@ class TestProjectGetSessions:
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
         for i in range(5):
-            _make_session(f"s{i}", project_id=proj.project_id, project_dir=pa, last_user_message_at=float(i))
+            _make_session(
+                f"s{i}",
+                project_id=proj.project_id,
+                project_dir=pa,
+                last_user_message_at=float(i),
+            )
 
         # 分页:offset=1 跳过最新(4),取 3,2
         resp = await _call(
-            registered_channel, "project.get_sessions",
+            registered_channel,
+            "project.get_sessions",
             {"project_id": proj.project_id, "limit": 2, "offset": 1},
         )
         sessions = resp["payload"]["sessions"]
@@ -571,20 +697,33 @@ class TestProjectGetCronSessions:
         project_dir = _abspath(tmp_path, "cron-app")
         project = _make_project("Cron", project_dir)
         _make_session(
-            "cron-new", project_id=project.project_id, project_dir=project_dir,
-            cron_id="job-1", last_user_message_at=300.0,
+            "cron-new",
+            project_id=project.project_id,
+            project_dir=project_dir,
+            cron_id="job-1",
+            last_user_message_at=300.0,
         )
         _make_session(
-            "cron-old", project_id=project.project_id, project_dir=project_dir,
-            cron_id="job-2", last_user_message_at=100.0,
+            "cron-old",
+            project_id=project.project_id,
+            project_dir=project_dir,
+            cron_id="job-2",
+            last_user_message_at=100.0,
         )
         _make_session(
-            "ordinary", project_id=project.project_id, project_dir=project_dir,
+            "ordinary",
+            project_id=project.project_id,
+            project_dir=project_dir,
             last_user_message_at=400.0,
         )
         _make_session(
-            "pinned-cron", project_id=project.project_id, project_dir=project_dir,
-            cron_id="job-1", pinned=True, pin_order=1, last_user_message_at=500.0,
+            "pinned-cron",
+            project_id=project.project_id,
+            project_dir=project_dir,
+            cron_id="job-1",
+            pinned=True,
+            pin_order=1,
+            last_user_message_at=500.0,
         )
 
         response = await _call(
@@ -609,7 +748,12 @@ class TestProjectGetCronSessions:
         ],
     )
     async def test_default_project_query_spans_the_two_virtual_defaults(
-        registered_channel, sessions_dir, tmp_path, session_project, session_mode, query_project
+        registered_channel,
+        sessions_dir,
+        tmp_path,
+        session_project,
+        session_mode,
+        query_project,
     ):
         """A task without a project is queried under the work default while its
         execution session carries the work_mode default.  Both virtual defaults
@@ -629,9 +773,9 @@ class TestProjectGetCronSessions:
         )
 
         assert response["ok"] is True
-        assert [
-            item["session_id"] for item in response["payload"]["sessions"]
-        ] == ["cron-default-mismatch"]
+        assert [item["session_id"] for item in response["payload"]["sessions"]] == [
+            "cron-default-mismatch"
+        ]
 
         other_project = _make_project("Other", _abspath(tmp_path, "other-default"))
         isolated = await _call(
@@ -659,9 +803,9 @@ class TestProjectGetCronSessions:
         )
 
         assert response["ok"] is True
-        assert [
-            item["session_id"] for item in response["payload"]["sessions"]
-        ] == ["cron_1770000000000_job-legacy"]
+        assert [item["session_id"] for item in response["payload"]["sessions"]] == [
+            "cron_1770000000000_job-legacy"
+        ]
         assert response["payload"]["sessions"][0]["cron_id"] == "job-legacy"
 
         _drain()
@@ -699,9 +843,9 @@ class TestProjectGetCronSessions:
         )
 
         assert response["ok"] is True
-        assert [
-            item["session_id"] for item in response["payload"]["sessions"]
-        ] == ["cron_177000000001_job-in-project"]
+        assert [item["session_id"] for item in response["payload"]["sessions"]] == [
+            "cron_177000000001_job-in-project"
+        ]
 
     @staticmethod
     @pytest.mark.asyncio
@@ -710,9 +854,7 @@ class TestProjectGetCronSessions:
         registered_channel, sessions_dir, tmp_path, hidden
     ):
         """已有归属（包括隐藏项目）不得被查询迁移，正确项目的查询保持稳定。"""
-        owner = _make_project(
-            "Owner", _abspath(tmp_path, "owner"), hidden=hidden
-        )
+        owner = _make_project("Owner", _abspath(tmp_path, "owner"), hidden=hidden)
         other = _make_project("Other", _abspath(tmp_path, "other"))
         session_id = "cron_177000000004_job-bound"
         _make_session(session_id, project_id=owner.project_id)
@@ -787,9 +929,9 @@ class TestProjectGetCronSessions:
                 {"project_id": project.project_id, "cron_id": "job-twice"},
             )
             assert response["ok"] is True
-            assert [
-                item["session_id"] for item in response["payload"]["sessions"]
-            ] == ["cron_177000000003_job-twice"], f"round {round_no}"
+            assert [item["session_id"] for item in response["payload"]["sessions"]] == [
+                "cron_177000000003_job-twice"
+            ], f"round {round_no}"
             # 强制异步写队列落盘：不落盘时第二轮会读到回写前的旧磁盘状态、
             # 再次命中兜底，掩盖二次消失问题。
             _drain()
@@ -811,32 +953,53 @@ class TestProjectGetCronSessions:
 class TestProjectCreate:
     @staticmethod
     @pytest.mark.asyncio
-    async def test_validate_only_checks_directories_without_creating_projects(registered_channel, tmp_path, monkeypatch):
+    async def test_validate_only_checks_directories_without_creating_projects(
+        registered_channel, tmp_path, monkeypatch
+    ):
         from jiuwenswarm.server.runtime.session import project_store
 
         def unexpected_write(*args, **kwargs):
             pytest.fail("validation must not create a directory or register a project")
 
-        monkeypatch.setattr(project_store, "resolve_default_project_dir", unexpected_write)
+        monkeypatch.setattr(
+            project_store, "resolve_default_project_dir", unexpected_write
+        )
         monkeypatch.setattr(project_store, "create_project_checked", unexpected_write)
         file = tmp_path / "file.txt"
         file.touch()
         missing = tmp_path / "missing"
         for path, available in [(tmp_path, True), (file, False), (missing, False)]:
-            response = await _call(registered_channel, "project.create", {
-                "project_dir": str(path), "validate_only": True,
-            })
+            response = await _call(
+                registered_channel,
+                "project.create",
+                {
+                    "project_dir": str(path),
+                    "validate_only": True,
+                },
+            )
             assert response["ok"] is True
             assert response["payload"] == {"available": available}
         assert not missing.exists()
         for path in ["", "relative", None, 12]:
-            response = await _call(registered_channel, "project.create", {
-                "name": "P", "project_dir": path, "validate_only": True,
-            })
+            response = await _call(
+                registered_channel,
+                "project.create",
+                {
+                    "name": "P",
+                    "project_dir": path,
+                    "validate_only": True,
+                },
+            )
             assert not response["ok"] and response["code"] == "BAD_REQUEST"
-        response = await _call(registered_channel, "project.create", {
-            "name": "P", "project_dir": str(tmp_path), "validate_only": "true",
-        })
+        response = await _call(
+            registered_channel,
+            "project.create",
+            {
+                "name": "P",
+                "project_dir": str(tmp_path),
+                "validate_only": "true",
+            },
+        )
         assert not response["ok"] and response["code"] == "BAD_REQUEST"
 
     @staticmethod
@@ -844,28 +1007,33 @@ class TestProjectCreate:
     async def test_create_new(registered_channel, tmp_path):
         pa = _abspath(tmp_path, "myapp")
         resp = await _call(
-            registered_channel, "project.create", {"name": "我的应用", "project_dir": pa}
+            registered_channel,
+            "project.create",
+            {"name": "我的应用", "project_dir": pa},
         )
         assert resp["ok"] is True
         assert resp["payload"]["project_id"].startswith("proj_")
         assert resp["payload"]["restored"] is False
 
-
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("scenario", [
-        pytest.param("reuse_dir", id="reuse_visible_duplicate_dir"),
-        pytest.param("same_name_same_dir", id="conflict_on_same_name_same_dir"),
-        pytest.param("non_absolute", id="bad_request_non_absolute_path"),
-        pytest.param("empty_name", id="bad_request_empty_name"),
-    ])
+    @pytest.mark.parametrize(
+        "scenario",
+        [
+            pytest.param("reuse_dir", id="reuse_visible_duplicate_dir"),
+            pytest.param("same_name_same_dir", id="conflict_on_same_name_same_dir"),
+            pytest.param("non_absolute", id="bad_request_non_absolute_path"),
+            pytest.param("empty_name", id="bad_request_empty_name"),
+        ],
+    )
     async def test_reuse_dir_and_bad_request(registered_channel, tmp_path, scenario):
         """同目录复用新建 + 同名同目录重复创建 + 各类 BAD_REQUEST 场景。"""
         if scenario == "reuse_dir":
             # 同路径已有可见项目 → 复用目录,新建独立项目
             first = _make_project("P1", _abspath(tmp_path, "dup"))
             resp = await _call(
-                registered_channel, "project.create",
+                registered_channel,
+                "project.create",
                 {"name": "P2", "project_dir": _abspath(tmp_path, "dup")},
             )
             assert resp["ok"] is True
@@ -875,19 +1043,23 @@ class TestProjectCreate:
             # 同名 + 同目录 + 未移除 → 重复创建同一项目,拒绝
             _make_project("P1", _abspath(tmp_path, "dup2"))
             resp = await _call(
-                registered_channel, "project.create",
+                registered_channel,
+                "project.create",
                 {"name": "P1", "project_dir": _abspath(tmp_path, "dup2")},
             )
             assert resp["ok"] is False
             assert resp["code"] == "CONFLICT"
         elif scenario == "non_absolute":
             resp = await _call(
-                registered_channel, "project.create", {"name": "P", "project_dir": "relative/path"}
+                registered_channel,
+                "project.create",
+                {"name": "P", "project_dir": "relative/path"},
             )
             assert resp["code"] == "BAD_REQUEST"
         elif scenario == "empty_name":
             resp = await _call(
-                registered_channel, "project.create",
+                registered_channel,
+                "project.create",
                 {"name": "", "project_dir": _abspath(tmp_path, "x")},
             )
             assert resp["code"] == "BAD_REQUEST"
@@ -900,7 +1072,8 @@ class TestProjectCreate:
 
         first = _make_project("P1", _abspath(tmp_path, "a"))
         resp = await _call(
-            registered_channel, "project.create",
+            registered_channel,
+            "project.create",
             {"name": "P1", "project_dir": _abspath(tmp_path, "b")},
         )
         assert resp["ok"] is True
@@ -908,9 +1081,12 @@ class TestProjectCreate:
         assert resp["payload"]["project_id"] != first.project_id
 
         # 移除旧项目后,同名不同目录新建仍是新建,不会恢复隐藏项目
-        await _call(registered_channel, "project.remove", {"project_id": first.project_id})
+        await _call(
+            registered_channel, "project.remove", {"project_id": first.project_id}
+        )
         resp2 = await _call(
-            registered_channel, "project.create",
+            registered_channel,
+            "project.create",
             {"name": "P1", "project_dir": _abspath(tmp_path, "c")},
         )
         assert resp2["ok"] is True
@@ -942,25 +1118,31 @@ class TestProjectRename:
         proj = _make_project("P1", pa)
         # 重命名为新名
         resp = await _call(
-            registered_channel, "project.rename",
+            registered_channel,
+            "project.rename",
             {"project_id": proj.project_id, "name": "新名"},
         )
         assert resp["ok"] is True
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
         assert get_project_by_id(proj.project_id, cache_bust=True).name == "新名"
         # 重命名为自身当前名不冲突
         resp2 = await _call(
-            registered_channel, "project.rename",
+            registered_channel,
+            "project.rename",
             {"project_id": proj.project_id, "name": "新名"},
         )
         assert resp2["ok"] is True
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_rename_to_same_name_in_same_dir_conflicts(registered_channel, tmp_path):
+    async def test_rename_to_same_name_in_same_dir_conflicts(
+        registered_channel, tmp_path
+    ):
         """重命名为同目录可见项目的名称 → CONFLICT(与创建路径规则一致)。"""
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project_checked, get_project_by_id,
+            create_project_checked,
+            get_project_by_id,
         )
 
         pa = _abspath(tmp_path, "shared")
@@ -968,7 +1150,8 @@ class TestProjectRename:
         p2, _ = create_project_checked("P2", pa)
 
         resp = await _call(
-            registered_channel, "project.rename",
+            registered_channel,
+            "project.rename",
             {"project_id": p2.project_id, "name": "P1"},
         )
         assert resp["ok"] is False
@@ -977,18 +1160,23 @@ class TestProjectRename:
 
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("scenario", [
-        pytest.param("duplicate", id="duplicate_visible_name"),
-        pytest.param("hidden", id="hidden_project_name"),
-    ])
+    @pytest.mark.parametrize(
+        "scenario",
+        [
+            pytest.param("duplicate", id="duplicate_visible_name"),
+            pytest.param("hidden", id="hidden_project_name"),
+        ],
+    )
     async def test_rename_to_taken_name_allowed(registered_channel, tmp_path, scenario):
         """重命名为其他项目(可见 / 隐藏)已使用的名称 → 成功,名称不再唯一。"""
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
         if scenario == "duplicate":
             _make_project("P1", _abspath(tmp_path, "a"))
             p2 = _make_project("P2", _abspath(tmp_path, "b"))
             resp = await _call(
-                registered_channel, "project.rename",
+                registered_channel,
+                "project.rename",
                 {"project_id": p2.project_id, "name": "P1"},
             )
             assert resp["ok"] is True
@@ -997,31 +1185,37 @@ class TestProjectRename:
             _make_project("P", _abspath(tmp_path, "a"), hidden=True)
             p2 = _make_project("P2", _abspath(tmp_path, "b"))
             resp = await _call(
-                registered_channel, "project.rename",
+                registered_channel,
+                "project.rename",
                 {"project_id": p2.project_id, "name": "P"},
             )
             assert resp["ok"] is True
 
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("scenario", [
-        pytest.param("default", id="forbidden_default"),
-        pytest.param("not_found", id="not_found"),
-        pytest.param("empty", id="bad_request_empty_name"),
-        pytest.param("illegal", id="bad_request_illegal_name"),
-        pytest.param("reserved", id="bad_request_reserved_name"),
-    ])
+    @pytest.mark.parametrize(
+        "scenario",
+        [
+            pytest.param("default", id="forbidden_default"),
+            pytest.param("not_found", id="not_found"),
+            pytest.param("empty", id="bad_request_empty_name"),
+            pytest.param("illegal", id="bad_request_illegal_name"),
+            pytest.param("reserved", id="bad_request_reserved_name"),
+        ],
+    )
     async def test_rename_errors(registered_channel, tmp_path, scenario):
         """重命名各类错误场景:FORBIDDEN / NOT_FOUND / BAD_REQUEST。"""
         if scenario == "default":
             resp = await _call(
-                registered_channel, "project.rename",
+                registered_channel,
+                "project.rename",
                 {"project_id": "default", "name": "X"},
             )
             assert resp["code"] == "FORBIDDEN"
         elif scenario == "not_found":
             resp = await _call(
-                registered_channel, "project.rename",
+                registered_channel,
+                "project.rename",
                 {"project_id": "proj_nope", "name": "X"},
             )
             assert resp["code"] == "NOT_FOUND"
@@ -1029,33 +1223,57 @@ class TestProjectRename:
             pa = _abspath(tmp_path, "a")
             proj = _make_project("P", pa)
             resp = await _call(
-                registered_channel, "project.rename",
+                registered_channel,
+                "project.rename",
                 {"project_id": proj.project_id, "name": ""},
             )
             assert resp["code"] == "BAD_REQUEST"
         elif scenario == "illegal":
             pa = _abspath(tmp_path, "a")
             proj = _make_project("P", pa)
-            for bad_name in ["新/A", "新\\A", "新:A", "新*A", '新"A', "新<A", "新>A", "新|A", "新?A"]:
+            for bad_name in [
+                "新/A",
+                "新\\A",
+                "新:A",
+                "新*A",
+                '新"A',
+                "新<A",
+                "新>A",
+                "新|A",
+                "新?A",
+            ]:
                 resp = await _call(
-                    registered_channel, "project.rename",
+                    registered_channel,
+                    "project.rename",
                     {"project_id": proj.project_id, "name": bad_name},
                 )
-                assert resp["ok"] is False, f"expected BAD_REQUEST for name={bad_name!r}"
-                assert resp["code"] == "BAD_REQUEST", f"expected BAD_REQUEST for name={bad_name!r}"
+                assert resp["ok"] is False, (
+                    f"expected BAD_REQUEST for name={bad_name!r}"
+                )
+                assert resp["code"] == "BAD_REQUEST", (
+                    f"expected BAD_REQUEST for name={bad_name!r}"
+                )
             # 原名未被修改
-            from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+            from jiuwenswarm.server.runtime.session.project_store import (
+                get_project_by_id,
+            )
+
             assert get_project_by_id(proj.project_id, cache_bust=True).name == "P"
         elif scenario == "reserved":
             pa = _abspath(tmp_path, "a")
             proj = _make_project("P", pa)
             for reserved in ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"]:
                 resp = await _call(
-                    registered_channel, "project.rename",
+                    registered_channel,
+                    "project.rename",
                     {"project_id": proj.project_id, "name": reserved},
                 )
-                assert resp["ok"] is False, f"expected BAD_REQUEST for name={reserved!r}"
-                assert resp["code"] == "BAD_REQUEST", f"expected BAD_REQUEST for name={reserved!r}"
+                assert resp["ok"] is False, (
+                    f"expected BAD_REQUEST for name={reserved!r}"
+                )
+                assert resp["code"] == "BAD_REQUEST", (
+                    f"expected BAD_REQUEST for name={reserved!r}"
+                )
 
 
 # ===========================================================================
@@ -1069,19 +1287,26 @@ class TestProjectPin:
         second = _make_project("Second", _abspath(tmp_path, "second"))
 
         response_first = await _call(
-            registered_channel, "project.pin", {"project_id": first.project_id, "pinned": True}
+            registered_channel,
+            "project.pin",
+            {"project_id": first.project_id, "pinned": True},
         )
         response_second = await _call(
-            registered_channel, "project.pin", {"project_id": second.project_id, "pinned": True}
+            registered_channel,
+            "project.pin",
+            {"project_id": second.project_id, "pinned": True},
         )
         response_unpin = await _call(
-            registered_channel, "project.pin", {"project_id": first.project_id, "pinned": False}
+            registered_channel,
+            "project.pin",
+            {"project_id": first.project_id, "pinned": False},
         )
 
         assert response_first["payload"] == {"pinned": True, "pin_order": 1}
         assert response_second["payload"] == {"pinned": True, "pin_order": 1}
         assert response_unpin["payload"] == {"pinned": False, "pin_order": 0}
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
         assert get_project_by_id(second.project_id, cache_bust=True).pin_order == 1
 
     @staticmethod
@@ -1092,7 +1317,9 @@ class TestProjectPin:
             registered_channel, "project.pin", {"project_id": "default", "pinned": True}
         )
         invalid = await _call(
-            registered_channel, "project.pin", {"project_id": project.project_id, "pinned": "yes"}
+            registered_channel,
+            "project.pin",
+            {"project_id": project.project_id, "pinned": "yes"},
         )
         assert default["code"] == "FORBIDDEN"
         assert invalid["code"] == "BAD_REQUEST"
@@ -1110,13 +1337,16 @@ class TestSessionPin:
     @staticmethod
     @pytest.mark.asyncio
     async def test_pinned_cron_execution_session_appears_in_pinned_list(
-        registered_channel, sessions_dir,
+        registered_channel,
+        sessions_dir,
     ):
         _make_session("cron-run", cron_id="job-1", channel_id="__cron__")
         _make_session("other-channel", channel_id="tui", pinned=True, pin_order=2)
 
         pin = await _call(
-            registered_channel, "session.pin", {"session_id": "cron-run", "pinned": True}
+            registered_channel,
+            "session.pin",
+            {"session_id": "cron-run", "pinned": True},
         )
         assert pin["ok"] is True
 
@@ -1138,17 +1368,23 @@ class TestSessionPin:
     async def test_pin_and_unpin_idempotent(registered_channel, sessions_dir):
         _make_session("s1", last_user_message_at=100.0)
         # 置顶
-        resp = await _call(registered_channel, "session.pin", {"session_id": "s1", "pinned": True})
+        resp = await _call(
+            registered_channel, "session.pin", {"session_id": "s1", "pinned": True}
+        )
         _drain()
         assert resp["ok"] is True
         assert resp["payload"]["pinned"] is True
         assert resp["payload"]["pin_order"] == 1
         # 再次置顶(幂等)
-        resp2 = await _call(registered_channel, "session.pin", {"session_id": "s1", "pinned": True})
+        resp2 = await _call(
+            registered_channel, "session.pin", {"session_id": "s1", "pinned": True}
+        )
         _drain()
         assert resp2["payload"]["pin_order"] == 1
         # 取消
-        resp3 = await _call(registered_channel, "session.pin", {"session_id": "s1", "pinned": False})
+        resp3 = await _call(
+            registered_channel, "session.pin", {"session_id": "s1", "pinned": False}
+        )
         _drain()
         assert resp3["payload"]["pinned"] is False
         assert resp3["payload"]["pin_order"] == 0
@@ -1159,14 +1395,22 @@ class TestSessionPin:
         _make_session("s1", last_user_message_at=100.0)
         _make_session("s2", last_user_message_at=200.0)
         _make_session("s3", last_user_message_at=300.0)
-        await _call(registered_channel, "session.pin", {"session_id": "s1", "pinned": True})
+        await _call(
+            registered_channel, "session.pin", {"session_id": "s1", "pinned": True}
+        )
         _drain()
-        await _call(registered_channel, "session.pin", {"session_id": "s2", "pinned": True})
+        await _call(
+            registered_channel, "session.pin", {"session_id": "s2", "pinned": True}
+        )
         _drain()
-        await _call(registered_channel, "session.pin", {"session_id": "s3", "pinned": True})
+        await _call(
+            registered_channel, "session.pin", {"session_id": "s3", "pinned": True}
+        )
         _drain()
         # 取消 s2 → s3,s1 重编号为 1,2(新置顶在最前: s3 最先 pin_order 最小)
-        await _call(registered_channel, "session.pin", {"session_id": "s2", "pinned": False})
+        await _call(
+            registered_channel, "session.pin", {"session_id": "s2", "pinned": False}
+        )
         _drain()
         resp = await _call(registered_channel, "project.pinned_sessions", {})
         sessions = resp["payload"]["sessions"]
@@ -1244,9 +1488,9 @@ class TestSessionPin:
             "project.get_cron_sessions",
             {"project_id": "default", "cron_id": "job-legacy"},
         )
-        assert [
-            s["session_id"] for s in cron["payload"]["sessions"]
-        ] == ["cron_1770000000000_job-legacy"]
+        assert [s["session_id"] for s in cron["payload"]["sessions"]] == [
+            "cron_1770000000000_job-legacy"
+        ]
 
     @staticmethod
     @pytest.mark.asyncio
@@ -1345,7 +1589,8 @@ class TestCompat:
     async def test_session_create_without_project_dir(registered_channel, sessions_dir):
         """不传 project_dir → 归入默认项目,project_dir="" 兜底,行为不变。"""
         resp = await _call(
-            registered_channel, "session.create",
+            registered_channel,
+            "session.create",
             {
                 "title": "兼容",
                 "mode": "code.normal",
@@ -1357,7 +1602,10 @@ class TestCompat:
         allocated_id = resp["payload"]["session_id"]
         assert allocated_id.startswith("web_test_")
         # metadata 中 project_dir 为空
-        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+        )
+
         meta = get_session_metadata(allocated_id, cache_bust=True)
         assert meta["project_dir"] == ""
         # 该会话出现在默认项目
@@ -1378,9 +1626,7 @@ class TestEmptyPathProject:
         """不传 project_dir → 在默认工作区下按项目名自动生成工作目录。"""
         from jiuwenswarm.server.runtime.session.project_store import get_agent_root_dir
 
-        resp = await _call(
-            registered_channel, "project.create", {"name": "空项目A"}
-        )
+        resp = await _call(registered_channel, "project.create", {"name": "空项目A"})
         assert resp["ok"] is True
         assert resp["payload"]["project_id"].startswith("proj_")
         # work_mode 改造后默认工作区按 work_mode 分桶:Web 通道默认 work 模式
@@ -1460,47 +1706,92 @@ class TestEmptyPathProject:
 
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("scenario", [
-        pytest.param("empty_path_illegal", id="empty_path_illegal_name"),
-        pytest.param("empty_path_reserved", id="empty_path_reserved_name"),
-        pytest.param("with_path_illegal", id="with_path_illegal_name"),
-        pytest.param("with_path_reserved", id="with_path_reserved_name"),
-    ])
+    @pytest.mark.parametrize(
+        "scenario",
+        [
+            pytest.param("empty_path_illegal", id="empty_path_illegal_name"),
+            pytest.param("empty_path_reserved", id="empty_path_reserved_name"),
+            pytest.param("with_path_illegal", id="with_path_illegal_name"),
+            pytest.param("with_path_reserved", id="with_path_reserved_name"),
+        ],
+    )
     async def test_create_illegal_reserved_name(registered_channel, tmp_path, scenario):
         """项目名含文件系统非法字符 / Windows 保留设备名 → BAD_REQUEST(store 层统一校验)。
 
         覆盖四种组合:不传/传 project_dir × illegal/reserved。
         """
         if scenario == "empty_path_illegal":
-            bad_names = ["项目/A", "项目\\A", "项目:A", "项目*A", '项目"A', "项目<A", "项目>A", "项目|A", "项目?A"]
-            for bad_name in bad_names:
-                resp = await _call(registered_channel, "project.create", {"name": bad_name})
-                assert resp["ok"] is False, f"expected BAD_REQUEST for name={bad_name!r}"
-                assert resp["code"] == "BAD_REQUEST", f"expected BAD_REQUEST for name={bad_name!r}"
-        elif scenario == "empty_path_reserved":
-            for reserved in ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"]:
-                resp = await _call(registered_channel, "project.create", {"name": reserved})
-                assert resp["ok"] is False, f"expected BAD_REQUEST for name={reserved!r}"
-                assert resp["code"] == "BAD_REQUEST", f"expected BAD_REQUEST for name={reserved!r}"
-        elif scenario == "with_path_illegal":
-            pa = _abspath(tmp_path, "workdir")
-            bad_names = ["项目/A", "项目\\A", "项目:A", "项目*A", '项目"A', "项目<A", "项目>A", "项目|A", "项目?A"]
+            bad_names = [
+                "项目/A",
+                "项目\\A",
+                "项目:A",
+                "项目*A",
+                '项目"A',
+                "项目<A",
+                "项目>A",
+                "项目|A",
+                "项目?A",
+            ]
             for bad_name in bad_names:
                 resp = await _call(
-                    registered_channel, "project.create",
+                    registered_channel, "project.create", {"name": bad_name}
+                )
+                assert resp["ok"] is False, (
+                    f"expected BAD_REQUEST for name={bad_name!r}"
+                )
+                assert resp["code"] == "BAD_REQUEST", (
+                    f"expected BAD_REQUEST for name={bad_name!r}"
+                )
+        elif scenario == "empty_path_reserved":
+            for reserved in ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"]:
+                resp = await _call(
+                    registered_channel, "project.create", {"name": reserved}
+                )
+                assert resp["ok"] is False, (
+                    f"expected BAD_REQUEST for name={reserved!r}"
+                )
+                assert resp["code"] == "BAD_REQUEST", (
+                    f"expected BAD_REQUEST for name={reserved!r}"
+                )
+        elif scenario == "with_path_illegal":
+            pa = _abspath(tmp_path, "workdir")
+            bad_names = [
+                "项目/A",
+                "项目\\A",
+                "项目:A",
+                "项目*A",
+                '项目"A',
+                "项目<A",
+                "项目>A",
+                "项目|A",
+                "项目?A",
+            ]
+            for bad_name in bad_names:
+                resp = await _call(
+                    registered_channel,
+                    "project.create",
                     {"name": bad_name, "project_dir": pa},
                 )
-                assert resp["ok"] is False, f"expected BAD_REQUEST for name={bad_name!r}"
-                assert resp["code"] == "BAD_REQUEST", f"expected BAD_REQUEST for name={bad_name!r}"
+                assert resp["ok"] is False, (
+                    f"expected BAD_REQUEST for name={bad_name!r}"
+                )
+                assert resp["code"] == "BAD_REQUEST", (
+                    f"expected BAD_REQUEST for name={bad_name!r}"
+                )
         elif scenario == "with_path_reserved":
             pa = _abspath(tmp_path, "workdir")
             for reserved in ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"]:
                 resp = await _call(
-                    registered_channel, "project.create",
+                    registered_channel,
+                    "project.create",
                     {"name": reserved, "project_dir": pa},
                 )
-                assert resp["ok"] is False, f"expected BAD_REQUEST for name={reserved!r}"
-                assert resp["code"] == "BAD_REQUEST", f"expected BAD_REQUEST for name={reserved!r}"
+                assert resp["ok"] is False, (
+                    f"expected BAD_REQUEST for name={reserved!r}"
+                )
+                assert resp["code"] == "BAD_REQUEST", (
+                    f"expected BAD_REQUEST for name={reserved!r}"
+                )
 
 
 # ===========================================================================
@@ -1511,12 +1802,15 @@ class TestSessionCreateProjectIdValidation:
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_create_with_valid_project_id(registered_channel, tmp_path, sessions_dir):
+    async def test_create_with_valid_project_id(
+        registered_channel, tmp_path, sessions_dir
+    ):
         """传合法 project_id → 创建成功,会话归属到该项目。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
         resp = await _call(
-            registered_channel, "session.create",
+            registered_channel,
+            "session.create",
             {
                 "project_id": proj.project_id,
                 "channel_id": "web",
@@ -1533,11 +1827,16 @@ class TestSessionCreateProjectIdValidation:
 
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("scenario", [
-        pytest.param("nonexistent", id="nonexistent_project_id"),
-        pytest.param("deleted", id="deleted_project_id"),
-    ])
-    async def test_create_with_invalid_project_id(registered_channel, tmp_path, sessions_dir, scenario):
+    @pytest.mark.parametrize(
+        "scenario",
+        [
+            pytest.param("nonexistent", id="nonexistent_project_id"),
+            pytest.param("deleted", id="deleted_project_id"),
+        ],
+    )
+    async def test_create_with_invalid_project_id(
+        registered_channel, tmp_path, sessions_dir, scenario
+    ):
         """传无效 project_id(不存在 / 已删除)→ NOT_FOUND,不创建会话。"""
         if scenario == "nonexistent":
             target_id = "proj_nonexistent"
@@ -1546,10 +1845,12 @@ class TestSessionCreateProjectIdValidation:
             proj = _make_project("P", pa, hidden=True)
             target_id = proj.project_id
             from jiuwenswarm.server.runtime.session.project_store import hide_project
+
             hide_project(target_id)
 
         resp = await _call(
-            registered_channel, "session.create",
+            registered_channel,
+            "session.create",
             {"project_id": target_id, "create_token": f"invalid-{scenario}"},
         )
         assert resp["ok"] is False
@@ -1567,7 +1868,9 @@ class TestSessionCreateProjectDirConsistency:
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_project_id_auto_fills_dir(registered_channel, tmp_path, sessions_dir):
+    async def test_project_id_auto_fills_dir(
+        registered_channel, tmp_path, sessions_dir
+    ):
         """仅传 project_id(无 project_dir)→ 按项目记录自动补齐 project_dir。
 
         同时传 project_id + 一致 project_dir 也创建成功。
@@ -1576,17 +1879,22 @@ class TestSessionCreateProjectDirConsistency:
         proj = _make_project("P", pa)
         # 仅 project_id → 自动补齐
         resp1 = await _call(
-            registered_channel, "session.create",
+            registered_channel,
+            "session.create",
             {"project_id": proj.project_id, "create_token": "autofill-create"},
         )
         assert resp1["ok"] is True
-        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+        )
+
         meta = get_session_metadata(resp1["payload"]["session_id"], cache_bust=True)
         assert meta.get("project_id") == proj.project_id
         assert meta.get("project_dir") == pa
         # project_id + 一致 path → 成功
         resp2 = await _call(
-            registered_channel, "session.create",
+            registered_channel,
+            "session.create",
             {
                 "project_id": proj.project_id,
                 "project_dir": pa,
@@ -1597,12 +1905,19 @@ class TestSessionCreateProjectDirConsistency:
 
     @staticmethod
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("scenario", [
-        pytest.param("mismatched", id="mismatched_path_rejected"),
-        pytest.param("path_only", id="path_only_rejected"),
-        pytest.param("default_with_path", id="default_project_id_with_path_rejected"),
-    ])
-    async def test_inconsistent_project_id_path_rejected(registered_channel, tmp_path, sessions_dir, scenario):
+    @pytest.mark.parametrize(
+        "scenario",
+        [
+            pytest.param("mismatched", id="mismatched_path_rejected"),
+            pytest.param("path_only", id="path_only_rejected"),
+            pytest.param(
+                "default_with_path", id="default_project_id_with_path_rejected"
+            ),
+        ],
+    )
+    async def test_inconsistent_project_id_path_rejected(
+        registered_channel, tmp_path, sessions_dir, scenario
+    ):
         """project_id / project_dir 不一致(错配 / 仅 path / default 带 path)→ BAD_REQUEST。"""
         pa = _abspath(tmp_path, "app")
         other = _abspath(tmp_path, "other")
@@ -1629,13 +1944,28 @@ class TestProjectRemoveRestore:
         """remove: 返回被隐藏的对话数(含置顶,不含 cron);已隐藏项目再 remove 幂等。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
-        _make_session("s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
-        _make_session("s2", project_id=proj.project_id, project_dir=pa, last_user_message_at=200.0)
-        _make_session("s_pin", project_id=proj.project_id, project_dir=pa, pinned=True, pin_order=1, last_user_message_at=300.0)
-        _make_session("s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1")
+        _make_session(
+            "s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0
+        )
+        _make_session(
+            "s2", project_id=proj.project_id, project_dir=pa, last_user_message_at=200.0
+        )
+        _make_session(
+            "s_pin",
+            project_id=proj.project_id,
+            project_dir=pa,
+            pinned=True,
+            pin_order=1,
+            last_user_message_at=300.0,
+        )
+        _make_session(
+            "s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1"
+        )
 
         # 第一次 remove: affected=3(置顶对话同样被隐藏;cron 执行会话不计)
-        resp = await _call(registered_channel, "project.remove", {"project_id": proj.project_id})
+        resp = await _call(
+            registered_channel, "project.remove", {"project_id": proj.project_id}
+        )
         assert resp["ok"] is True
         assert resp["payload"]["affected_sessions"] == 3
 
@@ -1728,13 +2058,14 @@ class TestProjectRemoveRestore:
         # 项目未被隐藏:列表里仍然可见
         listing = await _call(registered_channel, "project.list", {"filter": "all"})
         assert any(
-            p["project_id"] == proj.project_id
-            for p in listing["payload"]["projects"]
+            p["project_id"] == proj.project_id for p in listing["payload"]["projects"]
         )
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_accepts_running_session_and_stops_in_background(registered_channel, tmp_path):
+    async def test_remove_accepts_running_session_and_stops_in_background(
+        registered_channel, tmp_path
+    ):
         """运行中会话不再阻塞移除;移除立即隐藏,停止交给后台。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
@@ -1755,7 +2086,9 @@ class TestProjectRemoveRestore:
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_no_longer_requires_precheck_support(registered_channel, tmp_path):
+    async def test_remove_no_longer_requires_precheck_support(
+        registered_channel, tmp_path
+    ):
         proj = _make_project("P", _abspath(tmp_path, "app"))
         del registered_channel.agent_client.project_lifecycle["has_running_sessions"]
 
@@ -1766,7 +2099,9 @@ class TestProjectRemoveRestore:
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_hides_project_even_when_runtime_reports_running(registered_channel, tmp_path):
+    async def test_remove_hides_project_even_when_runtime_reports_running(
+        registered_channel, tmp_path
+    ):
         """提交侧不再二次扫描;运行中会话只会进入后台停止集合。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
@@ -1780,13 +2115,16 @@ class TestProjectRemoveRestore:
         assert resp["ok"] is True
 
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
         assert get_project_by_id(proj.project_id, cache_bust=True).hidden is True
         await _drain_project_stops()
         assert runtime.stopped_sessions == [("s_run", None)]
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_busy_scan_exemptions(registered_channel, tmp_path, monkeypatch):
+    async def test_remove_busy_scan_exemptions(
+        registered_channel, tmp_path, monkeypatch
+    ):
         """扫描豁免:parked Team 常驻流、cron 执行会话、其他项目的会话不阻塞。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
         from jiuwenswarm.common.schema.message import ReqMethod
@@ -1800,7 +2138,9 @@ class TestProjectRemoveRestore:
         other = _make_project("Other", pb)
         _make_session("s_idle", project_id=proj.project_id, project_dir=pa)
         _make_session("s_park", project_id=proj.project_id, project_dir=pa)
-        _make_session("s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1")
+        _make_session(
+            "s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1"
+        )
         _make_session("s_other", project_id=other.project_id, project_dir=pb)
 
         runtime = _FakeRemoveRuntime(
@@ -1817,7 +2157,10 @@ class TestProjectRemoveRestore:
             scans += 1
             return collect()
 
-        monkeypatch.setattr("jiuwenswarm.server.runtime.session.session_metadata.collect_all_sessions_metadata", counted_collect)
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.session.session_metadata.collect_all_sessions_metadata",
+            counted_collect,
+        )
         response = await ProjectAdapter(runtime_probe=lambda: runtime).handle(
             AgentRequest(
                 request_id="req-busy-scan",
@@ -1840,7 +2183,9 @@ class TestProjectRemoveRestore:
     @staticmethod
     @pytest.mark.asyncio
     async def test_remove_stops_heartbeat_in_background(
-        sessions_dir, project_store_dir, tmp_path,
+        sessions_dir,
+        project_store_dir,
+        tmp_path,
     ):
         """后台心跳不再阻塞移除;移除后由后台任务停止它。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
@@ -1871,7 +2216,9 @@ class TestProjectRemoveRestore:
     @staticmethod
     @pytest.mark.asyncio
     async def test_remove_stops_all_running_sessions_in_background(
-        sessions_dir, project_store_dir, tmp_path,
+        sessions_dir,
+        project_store_dir,
+        tmp_path,
     ):
         """真实工作与心跳都进入后台停止集合,不再拒绝移除。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
@@ -1885,7 +2232,8 @@ class TestProjectRemoveRestore:
         _make_session("s_work", project_id=proj.project_id, project_dir=pa)
         _make_session("s_hb", project_id=proj.project_id, project_dir=pa)
         runtime = _FakeRemoveRuntime(
-            running={"s_work", "s_hb"}, heartbeats={"s_hb"},
+            running={"s_work", "s_hb"},
+            heartbeats={"s_hb"},
         )
 
         response = await ProjectAdapter(runtime_probe=lambda: runtime).handle(
@@ -1906,7 +2254,9 @@ class TestProjectRemoveRestore:
     @staticmethod
     @pytest.mark.asyncio
     async def test_remove_hides_project_when_heartbeat_refuses_to_stop(
-        sessions_dir, project_store_dir, tmp_path,
+        sessions_dir,
+        project_store_dir,
+        tmp_path,
     ):
         """心跳停不掉也不再挡移除;后台放弃后项目保持隐藏。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
@@ -1919,7 +2269,9 @@ class TestProjectRemoveRestore:
         proj = _make_project("P", pa)
         _make_session("s_hb", project_id=proj.project_id, project_dir=pa)
         runtime = _FakeRemoveRuntime(
-            running={"s_hb"}, heartbeats={"s_hb"}, stop_heartbeats=False,
+            running={"s_hb"},
+            heartbeats={"s_hb"},
+            stop_heartbeats=False,
         )
 
         response = await ProjectAdapter(runtime_probe=lambda: runtime).handle(
@@ -1940,49 +2292,78 @@ class TestProjectRemoveRestore:
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_restore_returns_pinned_sessions_to_pinned_area(registered_channel, tmp_path):
+    async def test_restore_returns_pinned_sessions_to_pinned_area(
+        registered_channel, tmp_path
+    ):
         """恢复项目时置顶会话回到置顶区,并保留原 pin_order。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
-        _make_session("s_pin", project_id=proj.project_id, project_dir=pa, pinned=True, pin_order=3)
+        _make_session(
+            "s_pin",
+            project_id=proj.project_id,
+            project_dir=pa,
+            pinned=True,
+            pin_order=3,
+        )
 
-        await _call(registered_channel, "project.remove", {"project_id": proj.project_id})
-        assert (await _call(registered_channel, "project.pinned_sessions", {}))["payload"]["sessions"] == []
+        await _call(
+            registered_channel, "project.remove", {"project_id": proj.project_id}
+        )
+        assert (await _call(registered_channel, "project.pinned_sessions", {}))[
+            "payload"
+        ]["sessions"] == []
 
-        restored = await _call(registered_channel, "project.restore", {"project_id": proj.project_id})
+        restored = await _call(
+            registered_channel, "project.restore", {"project_id": proj.project_id}
+        )
         assert restored["ok"] is True
         assert restored["payload"]["affected_sessions"] == 1
 
-        pinned = (await _call(registered_channel, "project.pinned_sessions", {}))["payload"]["sessions"]
+        pinned = (await _call(registered_channel, "project.pinned_sessions", {}))[
+            "payload"
+        ]["sessions"]
         assert [s["session_id"] for s in pinned] == ["s_pin"]
         assert pinned[0]["pin_order"] == 3
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_hidden_project_sessions_excluded_from_cron_and_info(registered_channel, tmp_path):
+    async def test_hidden_project_sessions_excluded_from_cron_and_info(
+        registered_channel, tmp_path
+    ):
         """隐藏项目的 cron 执行会话同样不进默认项目;无关会话的统计不受影响。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
-        _make_session("s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1")
+        _make_session(
+            "s_cron", project_id=proj.project_id, project_dir=pa, cron_id="cron_1"
+        )
         # 空 project_dir 的会话不属于任何项目,始终留在默认项目
         _make_session("s_ok", project_dir="", last_user_message_at=100.0)
-        await _call(registered_channel, "project.remove", {"project_id": proj.project_id})
+        await _call(
+            registered_channel, "project.remove", {"project_id": proj.project_id}
+        )
 
         resp = await _call(
             registered_channel, "project.get_cron_sessions", {"project_id": "default"}
         )
         assert resp["payload"]["sessions"] == []
 
-        info = await _call(registered_channel, "project.info", {"project_id": "default"})
+        info = await _call(
+            registered_channel, "project.info", {"project_id": "default"}
+        )
         assert info["payload"]["project"]["session_count"] == 1  # 仅 s_ok
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_unknown_project_id_still_falls_back_to_default(registered_channel, tmp_path):
+    async def test_unknown_project_id_still_falls_back_to_default(
+        registered_channel, tmp_path
+    ):
         """项目记录不存在(存量数据)的会话仍归入默认项目,不因移除逻辑被误隐藏。"""
         pa = _abspath(tmp_path, "app")
         _make_session(
-            "s_orphan", project_id="proj_gone", project_dir=pa, last_user_message_at=100.0
+            "s_orphan",
+            project_id="proj_gone",
+            project_dir=pa,
+            last_user_message_at=100.0,
         )
         resp = await _call(registered_channel, "project.list", {"filter": "all"})
         default_info = next(
@@ -1992,7 +2373,9 @@ class TestProjectRemoveRestore:
         sessions = await _call(
             registered_channel, "project.get_sessions", {"project_id": "default"}
         )
-        assert [s["session_id"] for s in sessions["payload"]["sessions"]] == ["s_orphan"]
+        assert [s["session_id"] for s in sessions["payload"]["sessions"]] == [
+            "s_orphan"
+        ]
 
     @staticmethod
     @pytest.mark.asyncio
@@ -2000,10 +2383,16 @@ class TestProjectRemoveRestore:
         """restore: 重新归属会话;可见项目拒绝恢复;同名不同目录可共存。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
-        _make_session("s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
-        _make_session("s2", project_id=proj.project_id, project_dir=pa, last_user_message_at=200.0)
+        _make_session(
+            "s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0
+        )
+        _make_session(
+            "s2", project_id=proj.project_id, project_dir=pa, last_user_message_at=200.0
+        )
         # 先移除
-        await _call(registered_channel, "project.remove", {"project_id": proj.project_id})
+        await _call(
+            registered_channel, "project.remove", {"project_id": proj.project_id}
+        )
         # 恢复:会话回归
         resp = await _call(
             registered_channel, "project.restore", {"project_id": proj.project_id}
@@ -2028,31 +2417,40 @@ class TestProjectRemoveRestore:
         pa_c = _abspath(tmp_path, "a3")
         pb_c = _abspath(tmp_path, "b3")
         proj_c = _make_project("P3", pa_c)
-        await _call(registered_channel, "project.remove", {"project_id": proj_c.project_id})
+        await _call(
+            registered_channel, "project.remove", {"project_id": proj_c.project_id}
+        )
         _make_project("P3", pb_c)
         resp_c = await _call(
             registered_channel, "project.restore", {"project_id": proj_c.project_id}
         )
         assert resp_c["ok"] is True
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
         assert get_project_by_id(proj_c.project_id, cache_bust=True).hidden is False
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_restore_conflicts_when_same_name_visible_in_same_dir(registered_channel, tmp_path):
+    async def test_restore_conflicts_when_same_name_visible_in_same_dir(
+        registered_channel, tmp_path
+    ):
         """恢复后会同目录同名可见重复 → PROJECT_NAME_CONFLICT,项目保持隐藏。"""
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project_checked, get_project_by_id,
+            create_project_checked,
+            get_project_by_id,
         )
 
         pa = _abspath(tmp_path, "dup")
         removed, _ = create_project_checked("P", pa)
-        await _call(registered_channel, "project.remove", {"project_id": removed.project_id})
+        await _call(
+            registered_channel, "project.remove", {"project_id": removed.project_id}
+        )
 
         # 另一个项目复用同目录并改名成 P(此时 P 已移除,不构成两个可见项目重名)
         visible, _ = create_project_checked("Other", pa)
         await _call(
-            registered_channel, "project.rename",
+            registered_channel,
+            "project.rename",
             {"project_id": visible.project_id, "name": "P"},
         )
 
@@ -2073,17 +2471,24 @@ class TestProjectRemoveRestore:
 @pytest.mark.asyncio
 async def test_project_soft_delete_contract(registered_channel, tmp_path):
     from jiuwenswarm.server.runtime.session import project_store
+
     assert "project.delete" not in registered_channel.methods
     for method in ("project.remove", "project.restore"):
         result = await _call(registered_channel, method, {"project_id": "default"})
         assert result["code"] == "FORBIDDEN"
     directory = _abspath(tmp_path, "restore-by-directory")
     project = _make_project("RestoreMe", directory, pinned=True, pin_order=1)
-    await _call(registered_channel, "project.remove", {"project_id": project.project_id})
+    await _call(
+        registered_channel, "project.remove", {"project_id": project.project_id}
+    )
     hidden = project_store.get_project_by_id(project.project_id, cache_bust=True)
     assert hidden.hidden and not hidden.pinned
-    assert project.project_id not in {p.project_id for p in project_store.list_projects()}
-    restored, was_restored = project_store.create_project_checked("RestoreMe", directory)
+    assert project.project_id not in {
+        p.project_id for p in project_store.list_projects()
+    }
+    restored, was_restored = project_store.create_project_checked(
+        "RestoreMe", directory
+    )
     assert was_restored and restored.project_id == project.project_id
     assert not restored.hidden
 
@@ -2092,15 +2497,26 @@ def test_project_busy_scan_covers_all_channels_and_legacy_cron(monkeypatch):
     from jiuwenswarm.server.runtime.gateway_adapter import project_adapter
 
     sessions = [
-        dict(session_id="web_idle", channel_id="web", project_id="p"),
-        dict(session_id="feishu_running", channel_id="feishu", project_id="p"),
-        dict(session_id="cron_legacy", channel_id="web", project_id="p"),
-        dict(session_id="cron_meta", channel_id="feishu", project_id="p", cron_id="job"),
-        dict(session_id="other_running", channel_id="feishu", project_id="other"),
+        {"session_id": "web_idle", "channel_id": "web", "project_id": "p"},
+        {"session_id": "feishu_running", "channel_id": "feishu", "project_id": "p"},
+        {"session_id": "cron_legacy", "channel_id": "web", "project_id": "p"},
+        {
+            "session_id": "cron_meta",
+            "channel_id": "feishu",
+            "project_id": "p",
+            "cron_id": "job",
+        },
+        {"session_id": "other_running", "channel_id": "feishu", "project_id": "other"},
     ]
-    monkeypatch.setattr("jiuwenswarm.server.runtime.session.session_metadata.collect_all_sessions_metadata", lambda: sessions)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.collect_all_sessions_metadata",
+        lambda: sessions,
+    )
     runtime = _FakeRemoveRuntime(running={s["session_id"] for s in sessions[1:]})
-    assert project_adapter._project_conversation_state("p", runtime) == (1, ["feishu_running"])
+    assert project_adapter._project_conversation_state("p", runtime) == (
+        1,
+        ["feishu_running"],
+    )
     assert project_adapter._project_conversation_state("p") == (1, [])
 
 

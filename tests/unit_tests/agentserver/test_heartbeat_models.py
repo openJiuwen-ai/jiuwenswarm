@@ -76,17 +76,13 @@ def test_schedule_cron_rejects_invalid_expr() -> None:
 
 
 def test_schedule_cron_accepts_seven_field_expression() -> None:
-    s = HeartbeatSchedule.from_dict(
-        {"type": "cron", "cron_expr": "0 0 9 * * ? *"}
-    )
+    s = HeartbeatSchedule.from_dict({"type": "cron", "cron_expr": "0 0 9 * * ? *"})
     assert s.cron_expr == "0 0 9 * * ? *"
 
 
 def test_schedule_cron_rejects_invalid_seven_field_expression() -> None:
     with pytest.raises(ValueError, match="invalid cron expression"):
-        HeartbeatSchedule.from_dict(
-            {"type": "cron", "cron_expr": "60 0 9 * * ? *"}
-        )
+        HeartbeatSchedule.from_dict({"type": "cron", "cron_expr": "60 0 9 * * ? *"})
 
 
 @pytest.mark.parametrize("expr", ["0 9 * *", "0 0 9 * * ?"])
@@ -136,15 +132,17 @@ def test_schedule_cron_rejects_bad_timezone() -> None:
 
 
 def _make_interval_job(**overrides) -> HeartbeatJob:
-    base = dict(
-        id="hb_test",
-        name="测试",
-        enabled=True,
-        channel_id="web",
-        session_id="s1",
-        prompt="继续",
-        schedule=HeartbeatSchedule.from_dict({"type": "interval", "interval_seconds": 120}),
-    )
+    base = {
+        "id": "hb_test",
+        "name": "测试",
+        "enabled": True,
+        "channel_id": "web",
+        "session_id": "s1",
+        "prompt": "继续",
+        "schedule": HeartbeatSchedule.from_dict(
+            {"type": "interval", "interval_seconds": 120}
+        ),
+    }
     base.update(overrides)
     return HeartbeatJob(**base)
 
@@ -192,15 +190,33 @@ def test_job_from_dict_preserves_historical_millisecond_once() -> None:
 def test_job_from_dict_requires_mandatory_fields() -> None:
     with pytest.raises(ValueError, match="channel_id is required"):
         HeartbeatJob.from_dict(
-            {"id": "x", "name": "n", "session_id": "s", "prompt": "p", "schedule": {"type": "interval", "interval_seconds": 60}}
+            {
+                "id": "x",
+                "name": "n",
+                "session_id": "s",
+                "prompt": "p",
+                "schedule": {"type": "interval", "interval_seconds": 60},
+            }
         )
     with pytest.raises(ValueError, match="session_id is required"):
         HeartbeatJob.from_dict(
-            {"id": "x", "name": "n", "channel_id": "web", "prompt": "p", "schedule": {"type": "interval", "interval_seconds": 60}}
+            {
+                "id": "x",
+                "name": "n",
+                "channel_id": "web",
+                "prompt": "p",
+                "schedule": {"type": "interval", "interval_seconds": 60},
+            }
         )
     with pytest.raises(ValueError, match="prompt is required"):
         HeartbeatJob.from_dict(
-            {"id": "x", "name": "n", "channel_id": "web", "session_id": "s", "schedule": {"type": "interval", "interval_seconds": 60}}
+            {
+                "id": "x",
+                "name": "n",
+                "channel_id": "web",
+                "session_id": "s",
+                "schedule": {"type": "interval", "interval_seconds": 60},
+            }
         )
 
 
@@ -324,7 +340,9 @@ def test_job_source_property_returns_valid_source() -> None:
 def test_job_is_schedulable_requires_enabled_and_scheduled_and_next_run() -> None:
     job = _make_interval_job(status=STATUS_SCHEDULED, next_run_at=1.0)
     assert job.is_schedulable() is True
-    job_disabled = _make_interval_job(enabled=False, status=STATUS_DISABLED, next_run_at=None)
+    job_disabled = _make_interval_job(
+        enabled=False, status=STATUS_DISABLED, next_run_at=None
+    )
     assert job_disabled.is_schedulable() is False
     job_no_next = _make_interval_job(status=STATUS_SCHEDULED, next_run_at=None)
     assert job_no_next.is_schedulable() is False
@@ -337,7 +355,9 @@ def test_job_is_schedulable_requires_enabled_and_scheduled_and_next_run() -> Non
 
 def test_invariant_terminal_status_requires_enabled_false() -> None:
     job = _make_interval_job(enabled=True, status=STATUS_COMPLETED)
-    with pytest.raises(ValueError, match="terminal status 'completed' requires enabled=false"):
+    with pytest.raises(
+        ValueError, match="terminal status 'completed' requires enabled=false"
+    ):
         job.check_invariants()
 
 

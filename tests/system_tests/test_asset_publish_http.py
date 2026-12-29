@@ -180,13 +180,13 @@ async def test_package_task_upload_and_persistent_result_over_http(hub, tmp_path
             "---\nname: e2e-asset\ndescription: example\n---\nbody\n"
         )
     else:
-        manifest = dict(
-            package_type=kind,
-            id="e2e-asset",
-            name="e2e-asset",
-            version="0.0.1",
-            description="example",
-        )
+        manifest = {
+            "package_type": kind,
+            "id": "e2e-asset",
+            "name": "e2e-asset",
+            "version": "0.0.1",
+            "description": "example",
+        }
         if kind == "mcp":
             manifest.update(
                 display_name={"zh": "示例", "en": "Example"},

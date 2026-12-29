@@ -26,7 +26,6 @@ logger = logging.getLogger(__name__)
 
 
 def get_agent_sessions_dir() -> Path:
-
     return paths.get_agent_sessions_dir()
 
 
@@ -140,7 +139,9 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 @contextmanager
-def resource_lock(kind: str, resource_id: str, *, blocking: bool = True) -> Iterator[None]:
+def resource_lock(
+    kind: str, resource_id: str, *, blocking: bool = True
+) -> Iterator[None]:
     path = resource_path(kind, resource_id)
     held = getattr(_HELD_LOCKS, "paths", None)
     if held is None:
@@ -209,24 +210,24 @@ def begin(
             raise LifecycleError("NOT_FOUND", "resource was permanently deleted")
         generation = int(value.get("generation", 0)) + int(block_execution)
         now = time.time()
-        operation = dict(
-            operation_id=uuid.uuid4().hex,
-            resource_type=kind,
-            resource_id=resource_id,
-            kind=action,
-            status="running",
-            phase="block" if block_execution else "check_sessions",
-            generation=generation,
-            created_at=now,
-            updated_at=now,
-            archived_at=now,
-            completed_items={},
-            errors=[],
-            retryable=True,
-            stop_pending=False,
-            owner_id="",
-            lease_expires_at=0,
-        )
+        operation = {
+            "operation_id": uuid.uuid4().hex,
+            "resource_type": kind,
+            "resource_id": resource_id,
+            "kind": action,
+            "status": "running",
+            "phase": "block" if block_execution else "check_sessions",
+            "generation": generation,
+            "created_at": now,
+            "updated_at": now,
+            "archived_at": now,
+            "completed_items": {},
+            "errors": [],
+            "retryable": True,
+            "stop_pending": False,
+            "owner_id": "",
+            "lease_expires_at": 0,
+        }
         value.update(
             operation=operation,
             generation=generation,
@@ -380,10 +381,10 @@ def abandon_failed_operation(kind: str, resource_id: str, expected_kind: str) ->
         operation = value.get("operation")
         if not operation or operation.get("status") == "completed":
             return False
-        if (
-            operation.get("kind") != expected_kind
-            or operation.get("status") not in {"failed", "abandoned"}
-        ):
+        if operation.get("kind") != expected_kind or operation.get("status") not in {
+            "failed",
+            "abandoned",
+        }:
             return False
         archived = (
             session_paths(resource_id)[1].exists() if kind == "session" else False
@@ -428,7 +429,8 @@ def session_paths(
 
         # Junctions and symlinks must never widen physical deletion scope.
         if path.is_symlink() or (
-            path.exists() and Path(canonical_path(path)).parent != Path(canonical_path(path.parent))
+            path.exists()
+            and Path(canonical_path(path)).parent != Path(canonical_path(path.parent))
         ):
             raise LifecycleError("BAD_REQUEST", "session path escapes managed storage")
     if active.exists() and archived.exists():
@@ -457,9 +459,7 @@ def raw_metadata(session_id: str) -> dict:
         return read_json(path / "metadata.json")
 
 
-def build_project_lookup() -> tuple[
-    dict[str, list[tuple[str, str]]], dict[str, str]
-]:
+def build_project_lookup() -> tuple[dict[str, list[tuple[str, str]]], dict[str, str]]:
     """Build the legacy project-directory lookup once for a batch operation.
 
     Session inventories can contain many old metadata files without a
@@ -569,11 +569,13 @@ def projection(
         "updated_at",
         "stop_pending",
     )
-    return dict(
-        lifecycle_operation={k: operation.get(k) for k in keys} if operation else None,
-        execution_blocked=blocked,
-        stop_pending=bool(operation and operation.get("stop_pending")),
-    )
+    return {
+        "lifecycle_operation": {k: operation.get(k) for k in keys}
+        if operation
+        else None,
+        "execution_blocked": blocked,
+        "stop_pending": bool(operation and operation.get("stop_pending")),
+    }
 
 
 def guard(session_id: str = "", project_id: str = "") -> None:
@@ -754,7 +756,9 @@ def runtime_owner_alive(owner: dict) -> bool:
     except psutil.NoSuchProcess:
         return False
     except (psutil.Error, OSError) as exc:
-        raise LifecycleError("OPERATION_IN_PROGRESS", "cannot verify the previous runtime owner") from exc
+        raise LifecycleError(
+            "OPERATION_IN_PROGRESS", "cannot verify the previous runtime owner"
+        ) from exc
 
 
 def assert_runtime_owner(session_id: str) -> None:
@@ -767,7 +771,9 @@ def _check_runtime_owner(session_state: dict) -> None:
     if not owner or owner["pid"] == os.getpid():
         return
     if runtime_owner_alive(owner):
-        raise LifecycleError("OPERATION_IN_PROGRESS", "another live AgentServer owns the session runtime")
+        raise LifecycleError(
+            "OPERATION_IN_PROGRESS", "another live AgentServer owns the session runtime"
+        )
 
 
 def claim_runtime(session_id: str) -> None:
@@ -861,7 +867,7 @@ def page(items: list[dict], params: dict, key: str, maximum: int) -> dict:
     items = filtered
     items.sort(key=lambda item: (-float(item.get("archived_at") or 0), item[id_key]))
     total = len(items)
-    selected = items[offset:offset + limit]
+    selected = items[offset : offset + limit]
     return {
         key: selected,
         "total": total,
@@ -913,13 +919,13 @@ def event_snapshots() -> list[dict]:
         if kind == "session":
             payload["session_id"] = resource_id
         result.append(
-            dict(
-                event=f"{kind}.lifecycle.updated",
-                payload=payload,
-                completed=operation["status"] == "completed",
-                kind=operation["kind"],
-                result=operation.get("result", {}),
-            )
+            {
+                "event": f"{kind}.lifecycle.updated",
+                "payload": payload,
+                "completed": operation["status"] == "completed",
+                "kind": operation["kind"],
+                "result": operation.get("result", {}),
+            }
         )
     return result
 
@@ -935,10 +941,10 @@ def inventory_feed() -> dict:
 
     payload = {
         "projects": [
-            dict(
-                project_id=p.project_id,
-                operation=state("project", p.project_id).get("operation"),
-            )
+            {
+                "project_id": p.project_id,
+                "operation": state("project", p.project_id).get("operation"),
+            }
             for p in list_projects(include_hidden=True, cache_bust=True)
         ]
     }
@@ -955,6 +961,6 @@ def inventory_feed() -> dict:
             and operation.get("status") != "completed"
         ):
             payload["projects"].append(
-                dict(project_id=project_id, operation=operation)
+                {"project_id": project_id, "operation": operation}
             )
     return payload

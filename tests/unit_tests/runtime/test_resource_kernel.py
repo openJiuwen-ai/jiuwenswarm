@@ -1,4 +1,5 @@
 import os
+
 """Resource identity, retirement, isolation and concurrent construction."""
 import asyncio
 import gc
@@ -10,12 +11,21 @@ from dataclasses import replace
 import pytest
 
 from jiuwenswarm.common import paths
-from jiuwenswarm.runtime.kernel import KernelIdentity, ResourceKernel, ResourceKey, identity_reference
+from jiuwenswarm.runtime.kernel import (
+    KernelIdentity,
+    ResourceKernel,
+    ResourceKey,
+    identity_reference,
+)
 
 
 def key():
-    identity = KernelIdentity("trusted-owner", "data-a", "project-a", "agent", "definition", "caps", "v1")
-    return ResourceKey(identity, "model", "stable-model-id", "route", "credential-ref", "recipe")
+    identity = KernelIdentity(
+        "trusted-owner", "data-a", "project-a", "agent", "definition", "caps", "v1"
+    )
+    return ResourceKey(
+        identity, "model", "stable-model-id", "route", "credential-ref", "recipe"
+    )
 
 
 @pytest.mark.asyncio
@@ -29,7 +39,12 @@ async def test_process_service_survives_retirement_eviction_and_closes_after_mod
         return calls[-1]
 
     with ThreadPoolExecutor(max_workers=8) as executor:
-        values = list(executor.map(lambda _: kernel.own_lifetime(pool_key, factory, close=closed.append), range(16)))
+        values = list(
+            executor.map(
+                lambda _: kernel.own_lifetime(pool_key, factory, close=closed.append),
+                range(16),
+            )
+        )
     assert len(calls) == 1 and all(value is values[0] for value in values)
     model = kernel.acquire(key(), lambda: "model", close=closed.append)
     kernel.retire(lambda _: True)
@@ -46,7 +61,11 @@ async def test_failed_process_service_can_retry_and_does_not_hide_active_leases(
     kernel = ResourceKernel()
     pool_key = replace(key(), kind="model_connections")
     with pytest.raises(ValueError):
-        kernel.own_lifetime(pool_key, lambda: (_ for _ in ()).throw(ValueError("retry")), close=lambda _: None)
+        kernel.own_lifetime(
+            pool_key,
+            lambda: (_ for _ in ()).throw(ValueError("retry")),
+            close=lambda _: None,
+        )
     value = kernel.own_lifetime(pool_key, object, close=lambda _: None)
     model = kernel.acquire(key(), object)
     with pytest.raises(RuntimeError, match="active resource leases"):
@@ -58,7 +77,9 @@ async def test_failed_process_service_can_retry_and_does_not_hide_active_leases(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retire_inflight", [False, True])
-async def test_process_service_cannot_promote_an_inflight_ordinary_resource(retire_inflight):
+async def test_process_service_cannot_promote_an_inflight_ordinary_resource(
+    retire_inflight,
+):
     kernel = ResourceKernel()
     began, release = threading.Event(), threading.Event()
     built, closed, lifetime_built = [], [], []
@@ -76,13 +97,18 @@ async def test_process_service_cannot_promote_an_inflight_ordinary_resource(reti
         return lifetime_built[-1]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        ordinary = executor.submit(kernel.acquire, resource_key, ordinary_factory, close=closed.append)
+        ordinary = executor.submit(
+            kernel.acquire, resource_key, ordinary_factory, close=closed.append
+        )
         assert await asyncio.to_thread(began.wait, 2)
         try:
             if retire_inflight:
                 kernel.retire(lambda candidate: candidate == resource_key)
             promotion = executor.submit(
-                kernel.own_lifetime, resource_key, lifetime_factory, close=closed.append,
+                kernel.own_lifetime,
+                resource_key,
+                lifetime_factory,
+                close=closed.append,
             )
             with pytest.raises(ValueError, match="ordinary resource"):
                 await asyncio.to_thread(promotion.result, 1)
@@ -112,7 +138,12 @@ async def test_single_flight_and_retirement_do_not_close_an_active_resource():
         return value
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        leases = list(pool.map(lambda _: kernel.acquire(resource_key, factory, close=closed.append), range(16)))
+        leases = list(
+            pool.map(
+                lambda _: kernel.acquire(resource_key, factory, close=closed.append),
+                range(16),
+            )
+        )
     assert len(built) == 1
     kernel.retire(lambda candidate: candidate == resource_key)
     replacement = kernel.acquire(resource_key, factory, close=closed.append)
@@ -131,9 +162,14 @@ async def test_single_flight_and_retirement_do_not_close_an_active_resource():
 async def test_complete_identity_and_credential_rotation_separate_connections():
     kernel = ResourceKernel()
     original = kernel.acquire(key(), object)
-    variations = [replace(key(), credential_ref="rotated"), replace(key(), routing="new-route")]
+    variations = [
+        replace(key(), credential_ref="rotated"),
+        replace(key(), routing="new-route"),
+    ]
     for field in KernelIdentity.__dataclass_fields__:
-        variations.append(replace(key(), identity=replace(key().identity, **{field: "different"})))
+        variations.append(
+            replace(key(), identity=replace(key().identity, **{field: "different"}))
+        )
     for variant in variations:
         lease = kernel.acquire(variant, object)
         assert lease.value is not original.value
@@ -188,7 +224,9 @@ async def test_shutdown_attempts_other_resources_when_one_close_fails():
         raise ValueError("connection cleanup failed")
 
     first = kernel.acquire(key(), object, close=broken)
-    second = kernel.acquire(replace(key(), resource_id="second"), object, close=closed.append)
+    second = kernel.acquire(
+        replace(key(), resource_id="second"), object, close=closed.append
+    )
     values = [first.value, second.value]
     await first.release()
     await second.release()
@@ -212,7 +250,9 @@ async def test_retiring_inflight_preparation_disposes_it_and_builds_a_fresh_reso
             await release.wait()
         return value
 
-    acquiring = asyncio.create_task(kernel.acquire_async(key(), factory, close=closed.append))
+    acquiring = asyncio.create_task(
+        kernel.acquire_async(key(), factory, close=closed.append)
+    )
     await started.wait()
     kernel.retire(lambda candidate: candidate == key())
     release.set()
@@ -231,7 +271,9 @@ async def _event_loop_checkpoint():
 
 
 async def _thread_event(event):
-    assert await asyncio.to_thread(event.wait, 5), "thread did not reach the expected boundary"
+    assert await asyncio.to_thread(event.wait, 5), (
+        "thread did not reach the expected boundary"
+    )
 
 
 @pytest.mark.asyncio
@@ -243,10 +285,15 @@ async def test_factories_for_different_keys_execute_concurrently():
         rendezvous.wait(timeout=5)
         return object()
 
-    leases = await asyncio.wait_for(asyncio.gather(
-        asyncio.to_thread(kernel.acquire, key(), factory),
-        asyncio.to_thread(kernel.acquire, replace(key(), resource_id="other"), factory),
-    ), timeout=6)
+    leases = await asyncio.wait_for(
+        asyncio.gather(
+            asyncio.to_thread(kernel.acquire, key(), factory),
+            asyncio.to_thread(
+                kernel.acquire, replace(key(), resource_id="other"), factory
+            ),
+        ),
+        timeout=6,
+    )
     assert leases[0].value is not leases[1].value
     await asyncio.gather(*(lease.release() for lease in leases))
     await kernel.close()
@@ -284,7 +331,9 @@ async def test_concurrent_sync_waiters_share_a_failure_and_later_retry(monkeypat
                 return original_result(*args, **kwargs)
 
             monkeypatch.setattr(completion, "result", wait_for_result)
-            followers = [pool.submit(kernel.acquire, key(), factory) for _ in range(waiters)]
+            followers = [
+                pool.submit(kernel.acquire, key(), factory) for _ in range(waiters)
+            ]
             await _thread_event(joined)
         finally:
             release.set()
@@ -349,7 +398,9 @@ async def test_preparation_callbacks_run_outside_global_lock():
             def callback(_future):
                 # A different thread must obtain the lock before this callback
                 # returns; the builder's RLock reentrancy cannot hide a bug.
-                observed.append(pool.submit(lambda: kernel.resource_count).result(timeout=5))
+                observed.append(
+                    pool.submit(lambda: kernel.resource_count).result(timeout=5)
+                )
 
             completion.add_done_callback(callback)
         finally:
@@ -362,10 +413,14 @@ async def test_preparation_callbacks_run_outside_global_lock():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_close", [False, True])
-async def test_close_waits_for_actual_sync_completion_and_disposes_late_value(cancel_close, monkeypatch):
+async def test_close_waits_for_actual_sync_completion_and_disposes_late_value(
+    cancel_close, monkeypatch
+):
     kernel = ResourceKernel()
     unhandled = []
-    monkeypatch.setattr(asyncio.get_running_loop(), "call_exception_handler", unhandled.append)
+    monkeypatch.setattr(
+        asyncio.get_running_loop(), "call_exception_handler", unhandled.append
+    )
     started, release = threading.Event(), threading.Event()
     late = object()
     closed = []
@@ -415,7 +470,9 @@ async def test_close_refuses_active_lease_without_poisoning_kernel():
     lease = kernel.acquire(key(), object)
     with pytest.raises(RuntimeError, match="active resource leases"):
         await kernel.close()
-    second = kernel.acquire(key(), lambda: pytest.fail("existing resource should remain usable"))
+    second = kernel.acquire(
+        key(), lambda: pytest.fail("existing resource should remain usable")
+    )
     assert second.value is lease.value
     await lease.release()
     await second.release()
@@ -440,7 +497,9 @@ async def test_async_and_sync_same_key_share_sync_factory():
         building = pool.submit(kernel.acquire, key(), factory)
         try:
             await _thread_event(started)
-            asynchronous = asyncio.create_task(kernel.acquire_async(key(), wrong_factory))
+            asynchronous = asyncio.create_task(
+                kernel.acquire_async(key(), wrong_factory)
+            )
             await _event_loop_checkpoint()
         finally:
             release.set()
@@ -453,7 +512,9 @@ async def test_async_and_sync_same_key_share_sync_factory():
 
 
 @pytest.mark.asyncio
-async def test_sync_waiter_shares_async_factory_without_blocking_owning_loop(monkeypatch):
+async def test_sync_waiter_shares_async_factory_without_blocking_owning_loop(
+    monkeypatch,
+):
     kernel = ResourceKernel()
     started, release = asyncio.Event(), asyncio.Event()
     joined = threading.Event()
@@ -479,7 +540,9 @@ async def test_sync_waiter_shares_async_factory_without_blocking_owning_loop(mon
 
     monkeypatch.setattr(completion, "result", wait_for_result)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        synchronous = pool.submit(kernel.acquire, key(), lambda: pytest.fail("async construction must win"))
+        synchronous = pool.submit(
+            kernel.acquire, key(), lambda: pytest.fail("async construction must win")
+        )
         try:
             await _thread_event(joined)
         finally:
@@ -497,7 +560,9 @@ async def test_async_shutdown_before_factory_first_step_completes_waiters():
     kernel = ResourceKernel()
     # Close is queued behind acquire but before the preparation Task that
     # acquire schedules. Cancelling that unstarted Task must complete its flight.
-    acquiring = asyncio.create_task(kernel.acquire_async(key(), lambda: pytest.fail("factory must not start")))
+    acquiring = asyncio.create_task(
+        kernel.acquire_async(key(), lambda: pytest.fail("factory must not start"))
+    )
     closing = asyncio.create_task(kernel.close())
     with pytest.raises(RuntimeError, match="Kernel is closed"):
         await asyncio.wait_for(acquiring, timeout=5)
@@ -507,7 +572,11 @@ async def test_async_shutdown_before_factory_first_step_completes_waiters():
 @pytest.mark.asyncio
 async def test_cross_loop_waiter_joins_factory_and_cleanup_returns_to_owner_loop():
     kernel = ResourceKernel()
-    started, owner_released, stop = threading.Event(), threading.Event(), threading.Event()
+    started, owner_released, stop = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
     owner_loop = []
     unblock = []
     disposed_on = []
@@ -565,7 +634,9 @@ async def test_close_attempts_all_disposals_including_failed_late_sync_factory()
         closed.append(value)
         raise ValueError("cannot close")
 
-    idle = kernel.acquire(replace(key(), resource_id="idle"), object, close=closed.append)
+    idle = kernel.acquire(
+        replace(key(), resource_id="idle"), object, close=closed.append
+    )
     idle_value = idle.value
     await idle.release()
     late_value = object()
@@ -595,7 +666,11 @@ async def test_close_attempts_all_disposals_including_failed_late_sync_factory()
 @pytest.mark.parametrize("old_fails", [False, True])
 async def test_old_completion_does_not_remove_an_inflight_replacement(old_fails):
     kernel = ResourceKernel()
-    old_started, old_release, old_completed = threading.Event(), threading.Event(), threading.Event()
+    old_started, old_release, old_completed = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
     new_started, new_release = threading.Event(), threading.Event()
     stale, replacement = object(), object()
     closed = []
@@ -623,7 +698,9 @@ async def test_old_completion_does_not_remove_an_inflight_replacement(old_fails)
                 old_flight = kernel._preparing[key()]
             old_flight.done.add_done_callback(lambda _future: old_completed.set())
             kernel.retire(lambda candidate: candidate == key())
-            updated = pool.submit(kernel.acquire, key(), new_factory, close=closed.append)
+            updated = pool.submit(
+                kernel.acquire, key(), new_factory, close=closed.append
+            )
             await _thread_event(new_started)
             with kernel._lock:
                 new_flight = kernel._preparing[key()]
@@ -685,19 +762,28 @@ async def test_close_cancels_async_factory_on_its_own_event_loop():
     assert kernel.resource_count == 0
 
 
-def test_enterprise_kernel_resources_are_scoped_to_trusted_tenant_root(monkeypatch, tmp_path):
+def test_enterprise_kernel_resources_are_scoped_to_trusted_tenant_root(
+    monkeypatch, tmp_path
+):
     from jiuwenswarm.common import paths, utils
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
     from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
-    inputs = dict(project_dir="", work_mode="agent", definition=None,
-                  capabilities={}, configuration={})
+    inputs = {
+        "project_dir": "",
+        "work_mode": "agent",
+        "definition": None,
+        "capabilities": {},
+        "configuration": {},
+    }
     with TenantContext.scoped(build_tenant_key("group", "bot", "alice")):
         alice = KernelIdentity.for_agent(**inputs)
         assert alice == KernelIdentity.for_agent(**inputs)
-        assert alice.data_dir == os.path.normcase(str(TenantContext.current_tenant_root().resolve()))
+        assert alice.data_dir == os.path.normcase(
+            str(TenantContext.current_tenant_root().resolve())
+        )
     with TenantContext.scoped(build_tenant_key("group", "bot", "bob")):
         bob = KernelIdentity.for_agent(**inputs)
     assert alice != bob
@@ -711,8 +797,13 @@ def test_personal_kernel_identity_keeps_process_root(monkeypatch, tmp_path):
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
-    inputs = dict(project_dir="", work_mode="agent", definition=None,
-                  capabilities={}, configuration={})
+    inputs = {
+        "project_dir": "",
+        "work_mode": "agent",
+        "definition": None,
+        "capabilities": {},
+        "configuration": {},
+    }
     with TenantContext.scoped("first"):
         first = KernelIdentity.for_agent(**inputs)
     with TenantContext.scoped("second"):

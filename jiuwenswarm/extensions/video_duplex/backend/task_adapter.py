@@ -14,10 +14,18 @@ from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskModifi
 from jiuwenswarm.extensions.video_duplex.backend.tasks.store import task_database
 from jiuwenswarm.runtime.tool_calls.types import ToolExecutionContext
 from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
-from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state, task_state, trace_task
+from jiuwenswarm.server.runtime.video_task.diagnostics import (
+    receipt_state,
+    task_state,
+    trace_task,
+)
 
 from .tasks.errors import QueueVersionConflict, TaskRevisionConflict, TaskNotFound
-from .tasks.interactions import approval_cards, approval_option_labels, voice_approval_answers
+from .tasks.interactions import (
+    approval_cards,
+    approval_option_labels,
+    voice_approval_answers,
+)
 from .tasks.prompts import (
     EMPTY_QUERY_INSTRUCTIONS,
     QUEUE_CONFLICT_INSTRUCTIONS,
@@ -67,11 +75,18 @@ def task_identity(ws, scope):
 
 async def task_login_credential_ref(ws: Any, target: dict[str, Any]) -> str:
     """Bind a login model to this caller without persisting its session or token."""
-    from agent_gateway.auth.passthrough import expired_login_session, normalize_model_auth
+    from agent_gateway.auth.passthrough import (
+        expired_login_session,
+        normalize_model_auth,
+    )
     from agent_gateway.auth.service import get_auth_service
 
     auth_session = getattr(ws, "_jiuwen_auth_session", None)
-    if not isinstance(auth_session, str) or not auth_session or not target.get("model_name"):
+    if (
+        not isinstance(auth_session, str)
+        or not auth_session
+        or not target.get("model_name")
+    ):
         return ""
     params = {"model_name": target["model_name"]}
     expired = expired_login_session(params, auth_session)
@@ -94,8 +109,12 @@ async def task_agent_query(client, method, params, session, owner, *, metadata=N
     response = await client.send_request(
         e2a_from_agent_fields(
             request_id="task-query-" + uuid4().hex,
-            req_method=method, params=params, session_id=session,
-            user_id=owner or None, channel_id="video_tool", timestamp=time.time(),
+            req_method=method,
+            params=params,
+            session_id=session,
+            user_id=owner or None,
+            channel_id="video_tool",
+            timestamp=time.time(),
             metadata=metadata,
         ),
     )
@@ -134,7 +153,8 @@ class AgentTaskExecutor:
         if not ref or not model_name:
             return None
         return await asyncio.to_thread(
-            login_auth_for_owner, SessionOwner(ref, bare_model_name(model_name)),
+            login_auth_for_owner,
+            SessionOwner(ref, bare_model_name(model_name)),
         )
 
     def prune_reconciliation(self, active_requests):
@@ -146,9 +166,13 @@ class AgentTaskExecutor:
         if "execution_target" not in task["request"]:
             from .mode_routing import resolve_execution_target
 
-            target = await resolve_execution_target(self.client, task["owner"], task["session"])
+            target = await resolve_execution_target(
+                self.client, task["owner"], task["session"]
+            )
             task["request"]["execution_target"] = target
-            self.store.update(task["id"], lambda t: t["request"].update(execution_target=target))
+            self.store.update(
+                task["id"], lambda t: t["request"].update(execution_target=target)
+            )
         independent = task["request"].get("independent", False)
         dependencies = task["request"].get("depends_on", [])
         completed = []
@@ -166,11 +190,13 @@ class AgentTaskExecutor:
                 {"name": f.get("name", ""), "path": f.get("path", "")}
                 for f in result.get("files", [])
             ]
-            context.append({
-                "question": previous["instruction"],
-                "result": result.get("answer", ""),
-                "files": files,
-            })
+            context.append(
+                {
+                    "question": previous["instruction"],
+                    "result": result.get("answer", ""),
+                    "files": files,
+                }
+            )
         if task["request"].get("prior_result"):
             context.append(
                 {
@@ -182,7 +208,9 @@ class AgentTaskExecutor:
             InteractionPending,
             ExecutionUncertain,
         )
-        from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import CoreExecutionError
+        from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import (
+            CoreExecutionError,
+        )
 
         try:
             result = await self._run(task, progress, context)
@@ -198,11 +226,17 @@ class AgentTaskExecutor:
             from jiuwenswarm.common.schema.message import ReqMethod
 
             files = list(result.get("files") or [])
-            for execution_id in [*task.get("prior_request_ids", []), task["request_id"]]:
+            for execution_id in [
+                *task.get("prior_request_ids", []),
+                task["request_id"],
+            ]:
                 try:
                     payload = await task_agent_query(
-                        self.client, ReqMethod.VOICE_TASK_FILES,
-                        {"execution_request_id": execution_id}, task["core_session_id"], task["owner"],
+                        self.client,
+                        ReqMethod.VOICE_TASK_FILES,
+                        {"execution_request_id": execution_id},
+                        task["core_session_id"],
+                        task["owner"],
                     )
                     for item in payload.get("files", []):
                         if item not in files:
@@ -210,7 +244,12 @@ class AgentTaskExecutor:
                 except Exception:
                     # Keep the result and collect other rounds even if one lookup fails.
                     result["artifact_lookup_failed"] = True
-                    logger.warning("Task file lookup failed for %s/%s", task["id"], execution_id, exc_info=True)
+                    logger.warning(
+                        "Task file lookup failed for %s/%s",
+                        task["id"],
+                        execution_id,
+                        exc_info=True,
+                    )
             if files:
                 result["files"] = files
             return result
@@ -225,7 +264,9 @@ class AgentTaskExecutor:
         except Exception as exc:
             current = self.store.read(task["id"])
             if current.get("execution_bound") and not current.get("execution_settled"):
-                raise ExecutionUncertain("Execution cleanup is unconfirmed; no work was replayed") from exc
+                raise ExecutionUncertain(
+                    "Execution cleanup is unconfirmed; no work was replayed"
+                ) from exc
             raise
 
     async def pending_interrupt(self, task):
@@ -235,8 +276,11 @@ class AgentTaskExecutor:
         from jiuwenswarm.common.schema.message import ReqMethod
 
         payload = await task_agent_query(
-            self.client, ReqMethod.VOICE_TASK_PENDING_INTERRUPT, {},
-            task["core_session_id"], task["owner"],
+            self.client,
+            ReqMethod.VOICE_TASK_PENDING_INTERRUPT,
+            {},
+            task["core_session_id"],
+            task["owner"],
         )
         return bool(payload.get("pending"))
 
@@ -245,13 +289,18 @@ class AgentTaskExecutor:
         from jiuwenswarm.common.schema.message import ReqMethod
 
         interaction = task["interaction"]
-        params = {"interaction_id": interaction["request_id"],
-                  "interrupt_id": interaction.get("interrupt_id")}
+        params = {
+            "interaction_id": interaction["request_id"],
+            "interrupt_id": interaction.get("interrupt_id"),
+        }
         if interaction.get("card_binding"):
             params["card_binding"] = interaction["card_binding"]
         return await task_agent_query(
-            self.client, ReqMethod.VOICE_TASK_PENDING_INTERRUPT, params,
-            task["core_session_id"], task["owner"],
+            self.client,
+            ReqMethod.VOICE_TASK_PENDING_INTERRUPT,
+            params,
+            task["core_session_id"],
+            task["owner"],
         )
 
     async def wait_settled(self, task):
@@ -264,7 +313,10 @@ class AgentTaskExecutor:
         from jiuwenswarm.runtime.interaction import InteractionAnswerInput
 
         interaction = task["interaction"]
-        target = (task.get("request") or {}).get("execution_target") or {"mode": "agent", "work_mode": "work"}
+        target = (task.get("request") or {}).get("execution_target") or {
+            "mode": "agent",
+            "work_mode": "work",
+        }
         return InteractionAnswerInput(
             request_id=task["request_id"]
             if task.get("resume_answer")
@@ -288,7 +340,9 @@ class AgentTaskExecutor:
             source=interaction["source"],
             interrupt_id=str(interaction.get("interrupt_id") or ""),
             mode=target["mode"],
-            work_mode="" if target["mode"] == "team.design" else target.get("work_mode", "work"),
+            work_mode=""
+            if target["mode"] == "team.design"
+            else target.get("work_mode", "work"),
             project_dir=target.get("project_dir", ""),
         )
 
@@ -330,9 +384,14 @@ class AgentTaskExecutor:
         from . import video_search
         from .mode_routing import resolve_execution_target
 
-        current = await resolve_execution_target(self.client, task["owner"], task["session"])
+        current = await resolve_execution_target(
+            self.client, task["owner"], task["session"]
+        )
         target = task["request"].get("execution_target", current)
-        if any(target.get(key) != current.get(key) for key in ("mode", "work_mode", "project_id", "project_dir")):
+        if any(
+            target.get(key) != current.get(key)
+            for key in ("mode", "work_mode", "project_id", "project_dir")
+        ):
             raise ValueError("Conversation mode or project changed; submit a new task")
 
         return await video_search.execute_core_agent(
@@ -359,7 +418,9 @@ class AgentTaskExecutor:
     async def reconciliation_ready(self) -> bool:
         """Read current Front readiness, not the snapshot from connection.ack."""
         if self._readiness_check is None or self._readiness_check.done():
-            self._readiness_check = asyncio.create_task(self._check_reconciliation_readiness())
+            self._readiness_check = asyncio.create_task(
+                self._check_reconciliation_readiness()
+            )
         return await asyncio.shield(self._readiness_check)
 
     async def _check_reconciliation_readiness(self) -> bool:
@@ -368,7 +429,11 @@ class AgentTaskExecutor:
         try:
             async with asyncio.timeout(5):
                 payload = await task_agent_query(
-                    self.client, ReqMethod.HEALTH_CHECK_GET_CONF, {}, "", "",
+                    self.client,
+                    ReqMethod.HEALTH_CHECK_GET_CONF,
+                    {},
+                    "",
+                    "",
                 )
             return payload.get("agent_ready") is True
         except Exception:
@@ -389,32 +454,47 @@ class AgentTaskExecutor:
         from jiuwenswarm.common.schema.message import ReqMethod
 
         metadata = await task_agent_query(
-            self.client, ReqMethod.SESSION_GET_METADATA,
+            self.client,
+            ReqMethod.SESSION_GET_METADATA,
             {"session_id": task["core_session_id"], "enable_writeback": False},
-            task["core_session_id"], task["owner"],
+            task["core_session_id"],
+            task["owner"],
         )
         if str(metadata.get("user_id") or "").strip() != task["owner"]:
             raise ValueError("Task session is unavailable to this user")
         runtime = metadata.get("runtime") or {}
         executions = runtime.get("executions") or []
         roots = [e for e in executions if e.get("request_id") == task["request_id"]]
-        owned = {e["execution_id"] for e in executions
-                 if e.get("request_id") == task["request_id"] or e.get("root_request_id") == task["request_id"]}
+        owned = {
+            e["execution_id"]
+            for e in executions
+            if e.get("request_id") == task["request_id"]
+            or e.get("root_request_id") == task["request_id"]
+        }
         if runtime.get("recovery_pending") or not roots:
             raise RuntimeError("Core has not confirmed the execution state")
         while True:
-            descendants = {e["execution_id"] for e in executions if e.get("parent_execution_id") in owned}
+            descendants = {
+                e["execution_id"]
+                for e in executions
+                if e.get("parent_execution_id") in owned
+            }
             if descendants.issubset(owned):
                 break
             owned.update(descendants)
         records = [e for e in executions if e["execution_id"] in owned]
-        if any(e.get("state") not in {"succeeded", "failed", "cancelled"} for e in records):
+        if any(
+            e.get("state") not in {"succeeded", "failed", "cancelled"} for e in records
+        ):
             return {"status": "running", "settled": False}
         root = roots[-1]
         state = root["state"]
         if state != "succeeded":
-            return {"status": "cancelled" if state == "cancelled" else "failed", "settled": True,
-                    "error": root.get("error") or ""}
+            return {
+                "status": "cancelled" if state == "cancelled" else "failed",
+                "settled": True,
+                "error": root.get("error") or "",
+            }
         result = task.get("observed_result")
         if result is None:
             result = task.get("result")
@@ -422,14 +502,19 @@ class AgentTaskExecutor:
             page = 1
             while True:
                 history = await task_agent_query(
-                    self.client, ReqMethod.HISTORY_GET, {"session_id": task["core_session_id"], "page_idx": page},
-                    task["core_session_id"], task["owner"],
+                    self.client,
+                    ReqMethod.HISTORY_GET,
+                    {"session_id": task["core_session_id"], "page_idx": page},
+                    task["core_session_id"],
+                    task["owner"],
                 )
                 final = None
                 for record in history.get("messages", []):
                     if record.get("request_id") != task["request_id"]:
                         continue
-                    if record.get("event_type") == "chat.final" and record.get("content"):
+                    if record.get("event_type") == "chat.final" and record.get(
+                        "content"
+                    ):
                         final = record
                         break
                 if final is not None:
@@ -453,31 +538,54 @@ class AgentTaskExecutor:
             session_id=task["core_session_id"],
             req_method=ReqMethod.CHAT_CANCEL,
             user_id=task["owner"] or None,
-            params={"intent": "cancel",
-                    **task["request"].get("execution_target", {"mode": "agent", "work_mode": "work"}),
-                    "target_request_id": task["request_id"]},
+            params={
+                "intent": "cancel",
+                **task["request"].get(
+                    "execution_target", {"mode": "agent", "work_mode": "work"}
+                ),
+                "target_request_id": task["request_id"],
+            },
             is_stream=False,
             timestamp=time.time(),
         )
-        trace_task("cancel_rpc_sent", task=task_state(task), cancel_request_id=request.request_id)
+        trace_task(
+            "cancel_rpc_sent",
+            task=task_state(task),
+            cancel_request_id=request.request_id,
+        )
         response = await client.send_request(request)
-        trace_task("cancel_rpc_response", task=task_state(task),
-                   ok=response.ok, payload=receipt_state(response.payload))
+        trace_task(
+            "cancel_rpc_response",
+            task=task_state(task),
+            ok=response.ok,
+            payload=receipt_state(response.payload),
+        )
         return response
 
     async def refresh_execution(self, task):
         """Read original Runtime facts without invoking cancellation or replay."""
         outcome = await self._reconcile_once(task)
         if outcome.get("settled"):
+
             def settle(t):
                 if t["request_id"] != task["request_id"]:
                     return
                 t.update(
-                    execution_settled=True, execution_cancelled=outcome["status"] == "cancelled",
-                    **({"observed_result": outcome["result"]} if outcome.get("result") is not None else {}),
+                    execution_settled=True,
+                    execution_cancelled=outcome["status"] == "cancelled",
+                    **(
+                        {"observed_result": outcome["result"]}
+                        if outcome.get("result") is not None
+                        else {}
+                    ),
                 )
                 if t["status"] == "cancelling" and outcome["status"] != "cancelled":
-                    t.update(status=outcome["status"], result=outcome.get("result"), error=outcome.get("error", ""))
+                    t.update(
+                        status=outcome["status"],
+                        result=outcome.get("result"),
+                        error=outcome.get("error", ""),
+                    )
+
             self.store.update(task["id"], settle)
 
     async def cancel(self, task):
@@ -490,17 +598,28 @@ class AgentTaskExecutor:
             if current["execution_cancelled"] and current["execution_settled"]:
                 return True
             if current["status"] == "cancelling" and not current["execution_bound"]:
-                current.update(checkpoint_open=False, execution_settled=True,
-                               execution_cancelled=True, output_closed=True,
-                               sequence=current["sequence"] + 1)
+                current.update(
+                    checkpoint_open=False,
+                    execution_settled=True,
+                    execution_cancelled=True,
+                    output_closed=True,
+                    sequence=current["sequence"] + 1,
+                )
                 self.store.put(db, current)
                 trace_task("cancel_before_execution_bound", task=task_state(current))
                 return True
 
         response = await self._send_cancel_request(task)
         if not response.ok or (response.payload or {}).get("success") is False:
-            detail = str((response.payload or {}).get("code") or (response.payload or {}).get("error") or "")[:500]
-            raise RuntimeError("Agent has not confirmed the stop request" + (": " + detail if detail else ""))
+            detail = str(
+                (response.payload or {}).get("code")
+                or (response.payload or {}).get("error")
+                or ""
+            )[:500]
+            raise RuntimeError(
+                "Agent has not confirmed the stop request"
+                + (": " + detail if detail else "")
+            )
         if (response.payload or {}).get("stop_confirmed"):
             if (response.payload or {}).get("matched") == 0:
                 # A known terminal execution was not cancelled by this request.
@@ -510,8 +629,12 @@ class AgentTaskExecutor:
 
             def settle(t):
                 if t["request_id"] == task["request_id"] and not t["execution_settled"]:
-                    t.update(checkpoint_open=False, execution_settled=True,
-                             execution_cancelled=True)
+                    t.update(
+                        checkpoint_open=False,
+                        execution_settled=True,
+                        execution_cancelled=True,
+                    )
+
             self.store.update(task["id"], settle)
             return True
         await self.wait_settled(task)
@@ -563,7 +686,9 @@ class VideoSearchManager:
         return self._service
 
     async def scope(self, ws, params):
-        owner, session = await self.authorized_scope(ws, params.get("search_session_id", ""))
+        owner, session = await self.authorized_scope(
+            ws, params.get("search_session_id", "")
+        )
         self.subscribers[(owner, session, id(ws))] = ws
         return owner, session
 
@@ -574,10 +699,17 @@ class VideoSearchManager:
 
             saved_session = session.removeprefix("task-duplex:")
             metadata = await task_agent_query(
-                self.client, ReqMethod.SESSION_GET_METADATA,
-                {"session_id": saved_session}, saved_session, owner,
+                self.client,
+                ReqMethod.SESSION_GET_METADATA,
+                {"session_id": saved_session},
+                saved_session,
+                owner,
             )
-            if not metadata or metadata.get("archived") or str(metadata.get("user_id") or "").strip() != owner:
+            if (
+                not metadata
+                or metadata.get("archived")
+                or str(metadata.get("user_id") or "").strip() != owner
+            ):
                 raise ValueError("Conversation is unavailable to this user")
             from .mode_routing import execution_target
 
@@ -633,15 +765,32 @@ class VideoSearchManager:
             jobs = list(await reader(owner) or [])
         except Exception as exc:  # noqa: BLE001 - report the gap; never present it as "no jobs"
             logger.warning("[VideoTasks] scheduled job lookup failed", exc_info=True)
-            return {"available": False, "error": str(exc)[:300],
-                    "message": "Scheduled jobs could not be read; do not claim there are none."}
-        fields = ("id", "name", "enabled", "cron_expr", "timezone", "description", "targets", "expired")
+            return {
+                "available": False,
+                "error": str(exc)[:300],
+                "message": "Scheduled jobs could not be read; do not claim there are none.",
+            }
+        fields = (
+            "id",
+            "name",
+            "enabled",
+            "cron_expr",
+            "timezone",
+            "description",
+            "targets",
+            "expired",
+        )
         return {
             "available": True,
             "scope": "all conversations of this user (same list as the sidebar)",
             "total": len(jobs),
             "jobs": [
-                {key: str(job.get(key) or "")[:300] if key == "description" else job.get(key) for key in fields}
+                {
+                    key: str(job.get(key) or "")[:300]
+                    if key == "description"
+                    else job.get(key)
+                    for key in fields
+                }
                 for job in jobs[:SCHEDULED_JOBS_LIMIT]
             ],
             "truncated": len(jobs) > SCHEDULED_JOBS_LIMIT,
@@ -656,8 +805,13 @@ class VideoSearchManager:
         positions = {t["id"]: i + 1 for i, t in enumerate(queued)}
         return {
             "search_session_id": scope,
-            "conversation": {key: value for key, value in self._execution_targets.get((owner, scope), {}).items()
-                             if key in {"mode", "work_mode", "project_id"}},
+            "conversation": {
+                key: value
+                for key, value in self._execution_targets.get(
+                    (owner, scope), {}
+                ).items()
+                if key in {"mode", "work_mode", "project_id"}
+            },
             "queue_version": version,
             "max_concurrency": self.concurrency,
             "concurrency_scope": "owned_active_executions; unknown execution activity is unconfirmed",
@@ -676,8 +830,17 @@ class VideoSearchManager:
     def voice_job(job):
         """Return control facts, not the UI's repeated reasoning/tool history."""
         fields = (
-            "id", "job_id", "title", "status", "revision", "queue_version", "queue_position",
-            "independent", "parent_id", "successor_id", "wait_reason",
+            "id",
+            "job_id",
+            "title",
+            "status",
+            "revision",
+            "queue_version",
+            "queue_position",
+            "independent",
+            "parent_id",
+            "successor_id",
+            "wait_reason",
         )
         result = {key: job.get(key) for key in fields}
         for key in ("question", "query", "error"):
@@ -686,13 +849,18 @@ class VideoSearchManager:
             if len(text) > 1000:
                 result[key + "_truncated"] = True
         brief = job.get("realtime_brief") or {}
-        text = str(brief.get("summary") or job.get("display_result") or job.get("result") or "")
+        text = str(
+            brief.get("summary") or job.get("display_result") or job.get("result") or ""
+        )
         result["result_summary"] = text[:1200]
         result["result_truncated"] = len(text) > 1200
         changes = job.get("adjustments") or []
         result["adjustment_count"] = len(changes)
         result["adjustments"] = [
-            {key: str(change.get(key) or "")[:500] for key in ("id", "state", "instruction", "error")}
+            {
+                key: str(change.get(key) or "")[:500]
+                for key in ("id", "state", "instruction", "error")
+            }
             for change in changes[-3:]
         ]
         files = job.get("files") or []
@@ -701,12 +869,15 @@ class VideoSearchManager:
         result["files"] = [
             {key: f.get(key, "") for key in ("name", "path")}
             for f in files[:5]
-            if len(str(f.get("path", ""))) <= 1024 and len(str(f.get("name", ""))) <= 256
+            if len(str(f.get("path", ""))) <= 1024
+            and len(str(f.get("name", ""))) <= 256
         ]
         result["files_truncated"] = len(files) != len(result["files"])
         interaction = job.get("interaction")
-        if interaction and (interaction.get("source") == "permission_interrupt"
-                            or len(json.dumps(interaction, ensure_ascii=False).encode("utf-8")) > 8000):
+        if interaction and (
+            interaction.get("source") == "permission_interrupt"
+            or len(json.dumps(interaction, ensure_ascii=False).encode("utf-8")) > 8000
+        ):
             # Never truncate the exact question that an answer must be bound to.
             result["interaction_requires_ui"] = True
             if interaction.get("source") == "permission_interrupt":
@@ -734,10 +905,16 @@ class VideoSearchManager:
 
     async def changed(self, task):
         state = task["status"]
-        trace_task("task_state_published", task=task_state(task),
-                   queue_version=self.snapshot(task["owner"], task["session"])["queue_version"],
-                   subscriber_count=sum(key[:2] == (task["owner"], task["session"])
-                                        for key in self.subscribers))
+        trace_task(
+            "task_state_published",
+            task=task_state(task),
+            queue_version=self.snapshot(task["owner"], task["session"])[
+                "queue_version"
+            ],
+            subscriber_count=sum(
+                key[:2] == (task["owner"], task["session"]) for key in self.subscribers
+            ),
+        )
         event = state if state in {"completed", "failed", "cancelled"} else "progress"
 
         async def deliver(key, ws):
@@ -750,23 +927,38 @@ class VideoSearchManager:
                     if card_key[:3] == key:
                         self._approval_cards.pop(card_key, None)
                 return
-            await asyncio.wait_for(self.channel.send_event(
-                ws, "video.search." + event, self.public(task)
-            ), EVENT_SEND_TIMEOUT)
-            await asyncio.wait_for(self.channel.send_event(
-                ws, "video.search.queue", self.snapshot(*key[:2])
-            ), EVENT_SEND_TIMEOUT)
+            await asyncio.wait_for(
+                self.channel.send_event(ws, "video.search." + event, self.public(task)),
+                EVENT_SEND_TIMEOUT,
+            )
+            await asyncio.wait_for(
+                self.channel.send_event(
+                    ws, "video.search.queue", self.snapshot(*key[:2])
+                ),
+                EVENT_SEND_TIMEOUT,
+            )
             await self._sync_approval_card(ws, task, key)
             trace_task("task_push_sent", task=task_state(task), connection_id=key[2])
 
         # One slow connection must not consume the budget of other subscribers.
-        results = await asyncio.gather(*(
-            deliver(key, ws) for key, ws in list(self.subscribers.items())
-            if key[:2] == (task["owner"], task["session"])
-        ), return_exceptions=True)
+        results = await asyncio.gather(
+            *(
+                deliver(key, ws)
+                for key, ws in list(self.subscribers.items())
+                if key[:2] == (task["owner"], task["session"])
+            ),
+            return_exceptions=True,
+        )
         if any(isinstance(result, Exception) for result in results):
-            trace_task("task_push_failed", task=task_state(task),
-                       errors=[str(result)[:1000] for result in results if isinstance(result, Exception)])
+            trace_task(
+                "task_push_failed",
+                task=task_state(task),
+                errors=[
+                    str(result)[:1000]
+                    for result in results
+                    if isinstance(result, Exception)
+                ],
+            )
             raise RuntimeError("Task notification delivery was incomplete")
 
     def _on_session_event(self, event_name, session_id, payload):
@@ -777,11 +969,20 @@ class VideoSearchManager:
             if payload.get("source") == "permission_interrupt":
                 self._chat_cards.pop(session_id, None)
                 return
-            if payload.get("duplex_job_id") or payload.get("source") != "confirm_interrupt":
+            if (
+                payload.get("duplex_job_id")
+                or payload.get("source") != "confirm_interrupt"
+            ):
                 return
             self._chat_cards[session_id] = {
                 key: payload.get(key)
-                for key in ("request_id", "interrupt_id", "source", "questions", "approval_schema")
+                for key in (
+                    "request_id",
+                    "interrupt_id",
+                    "source",
+                    "questions",
+                    "approval_schema",
+                )
             }
             if len(self._chat_cards) > 128:
                 expired = next(iter(self._chat_cards))
@@ -803,8 +1004,14 @@ class VideoSearchManager:
 
         try:
             payload = await task_agent_query(
-                self.client, ReqMethod.VOICE_TASK_PENDING_INTERRUPT,
-                {"interaction_id": card["request_id"], "interrupt_id": card.get("interrupt_id")}, session, owner,
+                self.client,
+                ReqMethod.VOICE_TASK_PENDING_INTERRUPT,
+                {
+                    "interaction_id": card["request_id"],
+                    "interrupt_id": card.get("interrupt_id"),
+                },
+                session,
+                owner,
             )
         except Exception:
             logger.warning("Chat card lookup failed for %s", session, exc_info=True)
@@ -818,16 +1025,34 @@ class VideoSearchManager:
         cards = approval_cards({**card, "state": "pending"}) or []
         # Same shape as a job's interaction; the answer is one of each question's option labels.
         questions = [
-            {"question": q.get("question", ""), "options": [{"label": label} for label in approval_option_labels(q)]}
-            for q in card.get("questions") or [] if isinstance(q, dict)
+            {
+                "question": q.get("question", ""),
+                "options": [{"label": label} for label in approval_option_labels(q)],
+            }
+            for q in card.get("questions") or []
+            if isinstance(q, dict)
         ]
-        return {"job_id": "", "interaction_id": card["request_id"], "approval_cards": cards,
-                "interaction": {"id": card["request_id"], "source": card["source"], "questions": questions}}
+        return {
+            "job_id": "",
+            "interaction_id": card["request_id"],
+            "approval_cards": cards,
+            "interaction": {
+                "id": card["request_id"],
+                "source": card["source"],
+                "questions": questions,
+            },
+        }
 
     async def answer_chat_card(self, ws, owner, scope, interaction_id, answers):
         """Return intent to the browser's original question submission controller."""
-        return {"state": "client_required", "applied": False,
-                "interaction_answer": {"interaction_id": interaction_id, "answers": answers}}
+        return {
+            "state": "client_required",
+            "applied": False,
+            "interaction_answer": {
+                "interaction_id": interaction_id,
+                "answers": answers,
+            },
+        }
 
     async def _sync_approval_card(self, ws, task, key):
         interaction = task.get("interaction") or {}
@@ -836,8 +1061,13 @@ class VideoSearchManager:
             task["session"].startswith("task-duplex:")
             and task["status"] == "waiting_user"
             and interaction.get("state") == "pending"
-            and interaction.get("source") in {
-                "permission_interrupt", "confirm_interrupt", "ask_user", "ask_user_interrupt", "",
+            and interaction.get("source")
+            in {
+                "permission_interrupt",
+                "confirm_interrupt",
+                "ask_user",
+                "ask_user_interrupt",
+                "",
             }
         )
         if pending:
@@ -860,11 +1090,18 @@ class VideoSearchManager:
             )
             self._approval_cards[card_key] = interaction["id"]
         elif card_key in self._approval_cards:
-            await asyncio.wait_for(self.channel.send_event(ws, "video.search.confirmation_closed", {
-                "session_id": task["session"].removeprefix("task-duplex:"),
-                "duplex_job_id": task["id"],
-                "request_id": interaction.get("request_id", ""),
-            }), EVENT_SEND_TIMEOUT)
+            await asyncio.wait_for(
+                self.channel.send_event(
+                    ws,
+                    "video.search.confirmation_closed",
+                    {
+                        "session_id": task["session"].removeprefix("task-duplex:"),
+                        "duplex_job_id": task["id"],
+                        "request_id": interaction.get("request_id", ""),
+                    },
+                ),
+                EVENT_SEND_TIMEOUT,
+            )
             self._approval_cards.pop(card_key, None)
 
     async def start(
@@ -889,9 +1126,19 @@ class VideoSearchManager:
         target = await resolve_execution_target(self.client, owner, scope)
         credential_ref = await task_login_credential_ref(ws, target)
         return self.submit_task(
-            owner, scope, target, question=question, query=query, visual_context=visual_context,
-            frame_data_url=frame_data_url, tool_call_id=tool_call_id, tool_name=tool_name,
-            turn_id=turn_id, command_id=command_id, scheduling=scheduling, title=title,
+            owner,
+            scope,
+            target,
+            question=question,
+            query=query,
+            visual_context=visual_context,
+            frame_data_url=frame_data_url,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            turn_id=turn_id,
+            command_id=command_id,
+            scheduling=scheduling,
+            title=title,
             credential_ref=credential_ref,
         )
 
@@ -914,16 +1161,16 @@ class VideoSearchManager:
         credential_ref: str = "",
     ) -> dict[str, Any]:
         """Shared task admission after the transport has established owner and routing."""
-        request = dict(
-            title=title,
-            query=query,
-            visual_context=visual_context,
-            frame_data_url=frame_data_url,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            turn_id=turn_id,
-            execution_target=target,
-        )
+        request = {
+            "title": title,
+            "query": query,
+            "visual_context": visual_context,
+            "frame_data_url": frame_data_url,
+            "tool_call_id": tool_call_id,
+            "tool_name": tool_name,
+            "turn_id": turn_id,
+            "execution_target": target,
+        }
         request.update(scheduling or {})
         request["execution_target"] = target
         request.pop("login_credential_ref", None)
@@ -942,16 +1189,26 @@ class VideoSearchManager:
             payload = await action()
         except Exception as exc:
             if trace is not None:
-                trace_task("task_rpc_rejected", rpc_request_id=req_id, **trace,
-                           error_type=type(exc).__name__, error=str(exc)[:2000],
-                           elapsed_ms=round((time.monotonic() - started) * 1000))
+                trace_task(
+                    "task_rpc_rejected",
+                    rpc_request_id=req_id,
+                    **trace,
+                    error_type=type(exc).__name__,
+                    error=str(exc)[:2000],
+                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                )
             await self.channel.send_response(
                 ws, req_id, ok=False, error=str(exc), code="TASK_REQUEST_REJECTED"
             )
             return
         if trace is not None:
-            trace_task("task_rpc_completed", rpc_request_id=req_id, **trace,
-                       receipt=receipt_state(payload), elapsed_ms=round((time.monotonic() - started) * 1000))
+            trace_task(
+                "task_rpc_completed",
+                rpc_request_id=req_id,
+                **trace,
+                receipt=receipt_state(payload),
+                elapsed_ms=round((time.monotonic() - started) * 1000),
+            )
         await self.channel.send_response(ws, req_id, ok=True, payload=payload)
 
     async def handle_realtime_tool(self, ws, req_id, params, session_id):
@@ -959,19 +1216,37 @@ class VideoSearchManager:
             owner, scope = await self.scope(ws, params)
             if realtime_provider() not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
                 raise ValueError("No supported realtime provider is active")
-            return await execute_qwen_rpc(self, ws, params, ToolExecutionContext(owner, scope))
+            return await execute_qwen_rpc(
+                self, ws, params, ToolExecutionContext(owner, scope)
+            )
 
-        await self._respond(ws, req_id, run, trace={
-            "source": "realtime", "call_id": params.get("call_id"),
-            "name": params.get("name"), "search_session_id": params.get("search_session_id"),
-            "arguments": str(params.get("arguments") or "")[:6000],
-            "question": str(params.get("question") or "")[:1000],
-        })
+        await self._respond(
+            ws,
+            req_id,
+            run,
+            trace={
+                "source": "realtime",
+                "call_id": params.get("call_id"),
+                "name": params.get("name"),
+                "search_session_id": params.get("search_session_id"),
+                "arguments": str(params.get("arguments") or "")[:6000],
+                "question": str(params.get("question") or "")[:1000],
+            },
+        )
 
     # Compatibility entry point for existing gateway integrations.
     handle_qwen_tool = handle_realtime_tool
 
-    async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language=None, allow_answers=True):
+    async def manage_queue_call(
+        self,
+        owner,
+        scope,
+        call,
+        instruction,
+        *,
+        reply_language=None,
+        allow_answers=True,
+    ):
         """Share deduplication and lifecycle for provider queue management calls."""
         from .cron_control import CronControl
         from .queue_manager import manage_queue
@@ -985,16 +1260,24 @@ class VideoSearchManager:
             raise ValueError("Queue command ID reused with different instructions")
         if existing is None:
             if len(self._queue_requests) >= 128:
-                expired = next((k for k, v in self._queue_requests.items() if v[1].done()), None)
+                expired = next(
+                    (k for k, v in self._queue_requests.items() if v[1].done()), None
+                )
                 if expired is None:
                     raise ValueError("Too many queue management requests")
                 del self._queue_requests[expired]
-            task = asyncio.create_task(manage_queue(
-                self, owner, scope, call, instruction,
-                reply_language=reply_language,
-                allow_answers=allow_answers,
-                cron=CronControl(owner),
-            ))
+            task = asyncio.create_task(
+                manage_queue(
+                    self,
+                    owner,
+                    scope,
+                    call,
+                    instruction,
+                    reply_language=reply_language,
+                    allow_answers=allow_answers,
+                    cron=CronControl(owner),
+                )
+            )
             self._queue_requests[key] = (signature, task)
         return await asyncio.shield(self._queue_requests[key][1])
 
@@ -1017,15 +1300,24 @@ class VideoSearchManager:
                         continue
                     if interaction.get("operation_id") == call.call_id:
                         replay.append(task)
-                    if task["status"] == "waiting_user" and interaction.get("state") == "pending":
+                    if (
+                        task["status"] == "waiting_user"
+                        and interaction.get("state") == "pending"
+                    ):
                         pending.append(task)
                 candidates = replay or pending
             if len(candidates) != 1:
-                raise ValueError("Select exactly one pending information form before answering")
+                raise ValueError(
+                    "Select exactly one pending information form before answering"
+                )
             task = candidates[0]
             # Reuse Core validation, pending-card checks and persisted answer receipts.
             return await self.service.answer(
-                owner, scope, task["id"], call.call_id, task["interaction"]["id"],
+                owner,
+                scope,
+                task["id"],
+                call.call_id,
+                task["interaction"]["id"],
                 answers=args["answers"],
             )
         if args.get("job_id"):
@@ -1034,11 +1326,16 @@ class VideoSearchManager:
             except TaskNotFound:
                 logger.info(
                     "Voice task target not found: operation=%s job_id=%s scope=%s",
-                    call.name, args["job_id"], scope,
+                    call.name,
+                    args["job_id"],
+                    scope,
                 )
                 return {
-                    "state": "rejected", "applied": False, "code": "TASK_NOT_FOUND",
-                    "attempted_job_id": args["job_id"], "retryable": True,
+                    "state": "rejected",
+                    "applied": False,
+                    "code": "TASK_NOT_FOUND",
+                    "attempted_job_id": args["job_id"],
+                    "retryable": True,
                     "message": (
                         "No operation was performed. This ID does not identify a Core invocation "
                         "in the current conversation. "
@@ -1056,36 +1353,62 @@ class VideoSearchManager:
             snapshot = self.snapshot(owner, scope)
             jobs = snapshot["jobs"]
             if args.get("job_id"):
-                self.service.get(owner, scope, args["job_id"])  # Keep ownership validation.
+                self.service.get(
+                    owner, scope, args["job_id"]
+                )  # Keep ownership validation.
                 jobs = [t for t in jobs if t["id"] == args["job_id"]]
             else:
                 query = args.get("query", "").casefold()
-                jobs = [t for t in jobs if query in t["question"].casefold() or query in t.get("title", "").casefold()]
+                jobs = [
+                    t
+                    for t in jobs
+                    if query in t["question"].casefold()
+                    or query in t.get("title", "").casefold()
+                ]
             counts = {}
             for job in jobs:
                 counts[job["status"]] = counts.get(job["status"], 0) + 1
-            unfinished = sum(n for state, n in counts.items()
-                             if state not in {"completed", "failed", "cancelled"})
+            unfinished = sum(
+                n
+                for state, n in counts.items()
+                if state not in {"completed", "failed", "cancelled"}
+            )
             selected = jobs
             status = args.get("status", "")
             if status == "unfinished":
-                selected = [t for t in jobs if t["status"] not in {"completed", "failed", "cancelled"}]
+                selected = [
+                    t
+                    for t in jobs
+                    if t["status"] not in {"completed", "failed", "cancelled"}
+                ]
             elif status:
                 selected = [t for t in jobs if t["status"] == status]
             offset = args.get("offset", 0)
-            page = selected[offset:offset + 5]
+            page = selected[offset : offset + 5]
             result = {
                 **snapshot,
-                "operation": "query", "applied": False,
+                "operation": "query",
+                "applied": False,
                 "jobs": [self.voice_job(t) for t in page],
-                "scope": {"session_id": scope, "job_id": args.get("job_id"),
-                          "query": args.get("query", ""), "status": status},
-                "summary": {"total": len(jobs), "status_counts": counts,
-                            "unfinished": unfinished, "all_finished": bool(jobs) and unfinished == 0,
-                            "all_succeeded": bool(jobs) and counts.get("completed", 0) == len(jobs)},
+                "scope": {
+                    "session_id": scope,
+                    "job_id": args.get("job_id"),
+                    "query": args.get("query", ""),
+                    "status": status,
+                },
+                "summary": {
+                    "total": len(jobs),
+                    "status_counts": counts,
+                    "unfinished": unfinished,
+                    "all_finished": bool(jobs) and unfinished == 0,
+                    "all_succeeded": bool(jobs)
+                    and counts.get("completed", 0) == len(jobs),
+                },
                 "matched_total": len(selected),
                 "next_offset": offset + 5 if offset + 5 < len(selected) else None,
-                "message": task_query_instructions(len(jobs), counts, unfinished, len(page), len(selected)),
+                "message": task_query_instructions(
+                    len(jobs), counts, unfinished, len(page), len(selected)
+                ),
             }
             if not jobs:
                 result["message"] = EMPTY_QUERY_INSTRUCTIONS
@@ -1096,8 +1419,13 @@ class VideoSearchManager:
                     result["chat_approval"] = card
         elif call.name == "jiuwen_task_cancel":
             result = await self.service.cancel(
-                owner, scope, args["job_id"], call.call_id,
-                user_instruction=user_instruction if user_instruction != call.name else "",
+                owner,
+                scope,
+                args["job_id"],
+                call.call_id,
+                user_instruction=user_instruction
+                if user_instruction != call.name
+                else "",
             )
         elif call.name == "jiuwen_task_reorder":
             if args["action"] == "before" and not args.get("before_job_id"):
@@ -1107,24 +1435,37 @@ class VideoSearchManager:
                 if queue_version is None:
                     queue_version = self.snapshot(owner, scope)["queue_version"]
                 receipt = self.service.reorder(
-                    owner, scope, args["job_id"], queue_version,
-                    args.get("before_job_id"), command_id=call.call_id,
+                    owner,
+                    scope,
+                    args["job_id"],
+                    queue_version,
+                    args.get("before_job_id"),
+                    command_id=call.call_id,
                 )
             except QueueVersionConflict as exc:
-                receipt = dict(
-                    task_id=args["job_id"], state="rejected", applied=False,
-                    code="QUEUE_VERSION_CONFLICT", error=str(exc),
-                )
+                receipt = {
+                    "task_id": args["job_id"],
+                    "state": "rejected",
+                    "applied": False,
+                    "code": "QUEUE_VERSION_CONFLICT",
+                    "error": str(exc),
+                }
             snapshot = self.snapshot(owner, scope)
-            waiting = sorted((t for t in snapshot["jobs"] if t["status"] == "queued"),
-                             key=lambda t: t["queue_position"])
+            waiting = sorted(
+                (t for t in snapshot["jobs"] if t["status"] == "queued"),
+                key=lambda t: t["queue_position"],
+            )
             target = next(t for t in snapshot["jobs"] if t["id"] == args["job_id"])
-            index = next((i for i, t in enumerate(waiting) if t["id"] == target["id"]), 0)
+            index = next(
+                (i for i, t in enumerate(waiting) if t["id"] == target["id"]), 0
+            )
             result = {
                 "operation": receipt,
                 "queue_version": snapshot["queue_version"],
                 "target": self.voice_job(target),
-                "jobs": [self.voice_job(t) for t in waiting[max(0, index - 1):index + 4]],
+                "jobs": [
+                    self.voice_job(t) for t in waiting[max(0, index - 1) : index + 4]
+                ],
                 "waiting_total": len(waiting),
                 "message": REORDER_INSTRUCTIONS,
             }
@@ -1136,7 +1477,9 @@ class VideoSearchManager:
                 return await self.answer_chat_card(
                     ws, owner, scope, args["interaction_id"], args["answers"]
                 )
-            interaction = self.service.get(owner, scope, args["job_id"]).get("interaction")
+            interaction = self.service.get(owner, scope, args["job_id"]).get(
+                "interaction"
+            )
             try:
                 result = await self.service.answer(
                     owner,
@@ -1149,29 +1492,39 @@ class VideoSearchManager:
             except ValueError as exc:
                 # Explicit receipt so the model cannot mistake a refusal for consent.
                 current = self.service.get(owner, scope, args["job_id"])
-                return dict(
-                    task_id=args["job_id"], state="rejected", applied=False, error=str(exc),
-                    current_task=self.voice_job(self.public(current)),
-                    message=(
+                return {
+                    "task_id": args["job_id"],
+                    "state": "rejected",
+                    "applied": False,
+                    "error": str(exc),
+                    "current_task": self.voice_job(self.public(current)),
+                    "message": (
                         "The answer was not applied. Report the current task state from this receipt; "
                         "do not claim approval, continued execution or completion without evidence. "
                         "Query the current card before another answer. Do not recreate the task or "
                         "transfer consent to a different card automatically."
                     ),
-                )
+                }
         else:
             try:
                 result = self.service.modify(
-                    owner, scope, args["job_id"], call.call_id,
-                    TaskModification(args["revision"], args["instruction"], args.get("title", "")),
+                    owner,
+                    scope,
+                    args["job_id"],
+                    call.call_id,
+                    TaskModification(
+                        args["revision"], args["instruction"], args.get("title", "")
+                    ),
                 )
             except TaskRevisionConflict as exc:
                 current = self.service.get(owner, scope, args["job_id"])
-                result = dict(
-                    state="rejected", error=str(exc), applied=False,
-                    current_task=self.voice_job(self.public(current)),
-                    message=REVISION_CONFLICT_INSTRUCTIONS,
-                )
+                result = {
+                    "state": "rejected",
+                    "error": str(exc),
+                    "applied": False,
+                    "current_task": self.voice_job(self.public(current)),
+                    "message": REVISION_CONFLICT_INSTRUCTIONS,
+                }
         return result
 
     async def handle_status(self, ws, req_id, params, session_id):
@@ -1205,26 +1558,45 @@ class VideoSearchManager:
             visible_session = params.get("session_id")
             if not isinstance(visible_session, str) or not visible_session:
                 raise ValueError("Confirmation session is required")
-            owner, scope = await self.scope(ws, {
-                "search_session_id": "task-duplex:" + visible_session,
-            })
+            owner, scope = await self.scope(
+                ws,
+                {
+                    "search_session_id": "task-duplex:" + visible_session,
+                },
+            )
             task = self.service.get(owner, scope, params.get("job_id"))
             interaction = task.get("interaction") or {}
             if interaction.get("request_id") != params.get("request_id"):
                 raise ValueError("Confirmation is no longer pending")
             answers = params.get("answers")
-            if interaction.get("source") in {"", "ask_user", "ask_user_interrupt"} and isinstance(answers, list):
+            if interaction.get("source") in {
+                "",
+                "ask_user",
+                "ask_user_interrupt",
+            } and isinstance(answers, list):
                 # The native card sends UserAnswer DTOs; the task store uses answer.
                 # Keep identity/count/content validation in the existing service.
                 answers = [
-                    {**{k: v for k, v in a.items() if k not in {"custom_input", "card_id"}},
-                     "answer": a.get("custom_input", a.get("answer", ""))}
-                    if isinstance(a, dict) else a
+                    {
+                        **{
+                            k: v
+                            for k, v in a.items()
+                            if k not in {"custom_input", "card_id"}
+                        },
+                        "answer": a.get("custom_input", a.get("answer", "")),
+                    }
+                    if isinstance(a, dict)
+                    else a
                     for a in answers
                 ]
             return await self.service.answer(
-                owner, scope, task["id"], str(req_id), interaction.get("id"),
-                answers=answers, native_ui=True,
+                owner,
+                scope,
+                task["id"],
+                str(req_id),
+                interaction.get("id"),
+                answers=answers,
+                native_ui=True,
             )
 
         await self._respond(ws, req_id, run)
@@ -1262,7 +1634,11 @@ class VideoSearchManager:
                     scope,
                     task_id,
                     params.get("command_id") or str(req_id),
-                    TaskModification(params.get("revision"), params.get("instruction"), params.get("title", "")),
+                    TaskModification(
+                        params.get("revision"),
+                        params.get("instruction"),
+                        params.get("title", ""),
+                    ),
                 )
             else:
                 raise ValueError(
@@ -1272,12 +1648,19 @@ class VideoSearchManager:
             await self.channel.send_event(ws, "video.search.queue", snapshot)
             return snapshot
 
-        await self._respond(ws, req_id, run, trace={
-            "source": "task_controls", "job_id": params.get("job_id"),
-            "action": params.get("action"), "before_job_id": params.get("before_job_id"),
-            "queue_version": params.get("queue_version"),
-            "search_session_id": params.get("search_session_id"),
-        })
+        await self._respond(
+            ws,
+            req_id,
+            run,
+            trace={
+                "source": "task_controls",
+                "job_id": params.get("job_id"),
+                "action": params.get("action"),
+                "before_job_id": params.get("before_job_id"),
+                "queue_version": params.get("queue_version"),
+                "search_session_id": params.get("search_session_id"),
+            },
+        )
 
     async def close(self):
         self._chat_cards.clear()

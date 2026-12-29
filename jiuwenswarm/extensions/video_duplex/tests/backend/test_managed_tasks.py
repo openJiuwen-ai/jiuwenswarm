@@ -10,7 +10,10 @@ import pytest
 
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import until
 
-from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import LocalCheckpoint, install_bridge
+from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
+    LocalCheckpoint,
+    install_bridge,
+)
 
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskModification
@@ -240,11 +243,15 @@ async def test_running_changes_exact_binding_and_model_observation(tasks, monkey
 
 
 @pytest.mark.parametrize("write_before_error", [False, True])
-async def test_context_write_failure_never_claims_success_or_replays(tasks, write_before_error):
+async def test_context_write_failure_never_claims_success_or_replays(
+    tasks, write_before_error
+):
     service, executor = tasks
     task = submit(service, "write-failure")
     await until(lambda: executor.calls)
-    service.modify("alice", "conversation", task["id"], "edit", TaskModification(1, "French"))
+    service.modify(
+        "alice", "conversation", task["id"], "edit", TaskModification(1, "French")
+    )
     writes = []
 
     async def fail_write(message):
@@ -254,7 +261,8 @@ async def test_context_write_failure_never_claims_success_or_replays(tasks, writ
 
     ctx = SimpleNamespace(
         extra={"run_context": {"extra": {"managed_task_request": task["request_id"]}}},
-        context=SimpleNamespace(add_messages=fail_write), inputs=SimpleNamespace(messages=writes),
+        context=SimpleNamespace(add_messages=fail_write),
+        inputs=SimpleNamespace(messages=writes),
     )
     checkpoint = TaskCheckpoint(LocalCheckpoint(service.store, task), task, object())
     with pytest.raises(RuntimeError, match="acknowledgement lost"):
@@ -270,7 +278,9 @@ async def test_context_write_failure_never_claims_success_or_replays(tasks, writ
 
 
 @pytest.mark.parametrize("stage", ["before_model", "after_model", "before_tool"])
-async def test_old_model_callbacks_cannot_modify_a_new_execution_of_same_task(tasks, stage):
+async def test_old_model_callbacks_cannot_modify_a_new_execution_of_same_task(
+    tasks, stage
+):
     from openjiuwen.core.runner.callback.errors import AbortError
 
     service, executor = tasks
@@ -278,18 +288,30 @@ async def test_old_model_callbacks_cannot_modify_a_new_execution_of_same_task(ta
     await until(lambda: executor.calls)
     root = object()
     old = TaskCheckpoint(LocalCheckpoint(service.store, task), task, root)
-    service.store.update(task["id"], lambda t: t.update(
-        request_id="new-execution",
-        changes=[{"id": "edit", "instruction": "French", "state": "context_written"}],
-    ))
+    service.store.update(
+        task["id"],
+        lambda t: t.update(
+            request_id="new-execution",
+            changes=[
+                {"id": "edit", "instruction": "French", "state": "context_written"}
+            ],
+        ),
+    )
     current = service.store.read(task["id"])
     rail = SimpleNamespace(
-        managed_tasks={task["core_session_id"]: TaskCheckpoint(LocalCheckpoint(service.store, current), current, root)},
+        managed_tasks={
+            task["core_session_id"]: TaskCheckpoint(
+                LocalCheckpoint(service.store, current), current, root
+            )
+        },
     )
     ctx = SimpleNamespace(
-        agent=root, session=None,
+        agent=root,
+        session=None,
         extra={"run_context": {"extra": {"managed_task_request": old.request_id}}},
-        inputs=SimpleNamespace(messages=[{"content": '{"managed_task_change":"edit"}'}]),
+        inputs=SimpleNamespace(
+            messages=[{"content": '{"managed_task_change":"edit"}'}]
+        ),
     )
     with pytest.raises(AbortError):
         await task_checkpoint(rail, ctx, stage)
@@ -441,11 +463,7 @@ async def test_cancelled_invocation_captured_as_current_task_settles_after_unwin
     ctx = SimpleNamespace(
         agent=root,
         session=None,
-        extra={
-            "run_context": {
-                "extra": {"managed_task_request": task["request_id"]}
-            }
-        },
+        extra={"run_context": {"extra": {"managed_task_request": task["request_id"]}}},
     )
 
     with pytest.raises(asyncio.CancelledError):
@@ -491,11 +509,7 @@ async def test_cancelled_invocation_ignores_stale_scheduler_handle(tasks, monkey
     ctx = SimpleNamespace(
         agent=root,
         session=None,
-        extra={
-            "run_context": {
-                "extra": {"managed_task_request": task["request_id"]}
-            }
-        },
+        extra={"run_context": {"extra": {"managed_task_request": task["request_id"]}}},
     )
 
     try:
@@ -728,13 +742,17 @@ async def test_unspecified_resources_allow_two_independent_tasks_and_cancel_isol
 
 
 async def test_reasoning_burst_and_slow_subscriber_do_not_hold_result_or_capacity(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     from jiuwenswarm.extensions.video_duplex.backend.tasks import service as module
 
     monkeypatch.setattr(
-        module, "time",
-        SimpleNamespace(time=module.time.time, time_ns=module.time.time_ns, monotonic=lambda: 10.0),
+        module,
+        "time",
+        SimpleNamespace(
+            time=module.time.time, time_ns=module.time.time_ns, monotonic=lambda: 10.0
+        ),
     )
     store = TaskStore(tmp_path / "tasks.sqlite")
     subscriber_started, release_subscriber = asyncio.Event(), asyncio.Event()
@@ -825,7 +843,9 @@ async def test_parallel_preempt_rejects_ambiguous_cancel_target(tasks):
 
 
 @pytest.mark.parametrize("is_independent, count", [(True, 2), (False, 1)])
-async def test_unknown_history_does_not_block_other_conversation(tasks, is_independent, count):
+async def test_unknown_history_does_not_block_other_conversation(
+    tasks, is_independent, count
+):
     service, executor = tasks
     old = submit(service, "old", session="old-conversation")
     service.store.update(old["id"], lambda t: t.update(status="unknown"))
@@ -841,7 +861,10 @@ async def test_reorder_version_ignores_progress_but_detects_dispatch(tasks):
     await until(lambda: len(executor.calls) == 1)
     second, third = submit(service, "waiting-a"), submit(service, "waiting-b")
     _, version = service.snapshot("alice", "conversation")
-    service.store.update(first["id"], lambda t: t["progress"].append({"stage": "reasoning", "content": "progress"}))
+    service.store.update(
+        first["id"],
+        lambda t: t["progress"].append({"stage": "reasoning", "content": "progress"}),
+    )
     assert service.snapshot("alice", "conversation")[1] == version
     service.reorder("alice", "conversation", third["id"], version)
     changed = service.snapshot("alice", "conversation")[1]
@@ -874,12 +897,20 @@ async def test_cancelled_execution_final_text_is_not_success(tasks):
     service, executor = tasks
 
     async def partial(task, progress):
-        service.store.update(task["id"], lambda t: t.update(
-            execution_cancelled=True, execution_settled=True, status="cancelling"))
+        service.store.update(
+            task["id"],
+            lambda t: t.update(
+                execution_cancelled=True, execution_settled=True, status="cancelling"
+            ),
+        )
         return {"answer": "I will start researching"}
+
     executor.run = partial
     task = submit(service, "cancelled-partial")
-    await until(lambda: service.get("alice", "conversation", task["id"])["status"] == "cancelled")
+    await until(
+        lambda: service.get("alice", "conversation", task["id"])["status"]
+        == "cancelled"
+    )
     record = service.get("alice", "conversation", task["id"])
     assert record["result"] is None
     assert record["partial_result"]["answer"] == "I will start researching"
@@ -899,8 +930,13 @@ async def test_completed_cancel_preserves_resource_context_for_core_revision(tas
     assert "仍可另行委托 Core 修改或继续处理" in receipt["message"]
     current = service.store.read(task["id"])
     revision = service.modify(
-        "alice", "conversation", task["id"], "manage-reminder",
-        TaskModification(current["revision"], "Query and delete cron-reminder-1; verify deletion"),
+        "alice",
+        "conversation",
+        task["id"],
+        "manage-reminder",
+        TaskModification(
+            current["revision"], "Query and delete cron-reminder-1; verify deletion"
+        ),
     )
     assert revision["state"] == "followup"
     child = service.store.read(revision["successor_id"])
@@ -911,44 +947,88 @@ async def test_completed_cancel_preserves_resource_context_for_core_revision(tas
 
 async def test_titles_persist_search_and_revision_without_replacing_instructions(tasks):
     service, executor = tasks
-    task = service.submit("alice", "conversation", "titled", "请查询香港今天的天气并说明是否带伞", {"title": "查询香港天气"})
+    task = service.submit(
+        "alice",
+        "conversation",
+        "titled",
+        "请查询香港今天的天气并说明是否带伞",
+        {"title": "查询香港天气"},
+    )
     await until(lambda: executor.calls)
     restored = TaskStore(service.store.path).read(task["id"])
     assert restored["title"] == "查询香港天气"
     assert restored["instruction"] == task["instruction"]
-    assert service.list("alice", "conversation", query="查询香港天气")[0][0]["id"] == task["id"]
-    assert service.list("alice", "conversation", query="是否带伞")[0][0]["id"] == task["id"]
+    assert (
+        service.list("alice", "conversation", query="查询香港天气")[0][0]["id"]
+        == task["id"]
+    )
+    assert (
+        service.list("alice", "conversation", query="是否带伞")[0][0]["id"]
+        == task["id"]
+    )
     executor.gates[task["id"]].set()
     await until(lambda: service.store.read(task["id"])["status"] == "completed")
-    receipt = service.modify("alice", "conversation", task["id"], "english", TaskModification(1, "改成英文", "用英文介绍香港天气"))
+    receipt = service.modify(
+        "alice",
+        "conversation",
+        task["id"],
+        "english",
+        TaskModification(1, "改成英文", "用英文介绍香港天气"),
+    )
     child = service.store.read(receipt["successor_id"])
     assert child["title"] == "用英文介绍香港天气"
     assert child["request"]["prior_result"]["answer"] == task["instruction"]
     assert service.store.read(task["id"])["title"] == "查询香港天气"
-    assert service.modify(
-        "alice", "conversation", task["id"], "english", TaskModification(1, "改成英文", "用英文介绍香港天气")
-    ) == receipt
+    assert (
+        service.modify(
+            "alice",
+            "conversation",
+            task["id"],
+            "english",
+            TaskModification(1, "改成英文", "用英文介绍香港天气"),
+        )
+        == receipt
+    )
 
 
 async def test_queued_title_change_preserves_full_requirement_and_legacy_replay(tasks):
     service, executor = tasks
     first = submit(service, "first")
     await until(lambda: executor.calls)
-    queued = service.submit("alice", "conversation", "second", "修改刚才的打卡提醒", {"title": "调整打卡提醒时间"})
-    service.modify("alice", "conversation", queued["id"], "time", TaskModification(1, "改到九点", "修改打卡提醒为九点"))
+    queued = service.submit(
+        "alice",
+        "conversation",
+        "second",
+        "修改刚才的打卡提醒",
+        {"title": "调整打卡提醒时间"},
+    )
+    service.modify(
+        "alice",
+        "conversation",
+        queued["id"],
+        "time",
+        TaskModification(1, "改到九点", "修改打卡提醒为九点"),
+    )
     updated = service.store.read(queued["id"])
     assert updated["title"] == "修改打卡提醒为九点"
-    assert "修改刚才的打卡提醒" in updated["instruction"] and "改到九点" in updated["instruction"]
+    assert (
+        "修改刚才的打卡提醒" in updated["instruction"]
+        and "改到九点" in updated["instruction"]
+    )
     assert submit(service, "first")["id"] == first["id"]
     service.store.update(first["id"], lambda task: task.pop("title", None))
-    assert service.list("alice", "conversation", query="first")[0][0]["id"] == first["id"]
+    assert (
+        service.list("alice", "conversation", query="first")[0][0]["id"] == first["id"]
+    )
 
 
 def _round_harness(round_task=None):
     harness = SimpleNamespace(
         _react_agent=object(),
         active_round=SimpleNamespace(task_id="round-id"),
-        loop_controller=SimpleNamespace(task_scheduler=SimpleNamespace(_running_tasks={})),
+        loop_controller=SimpleNamespace(
+            task_scheduler=SimpleNamespace(_running_tasks={})
+        ),
     )
     if round_task is not None:
         harness._interaction_round_task = round_task
@@ -973,7 +1053,9 @@ async def test_5545_stopped_round_without_scheduler_handle_still_settles(
         _instance=harness, _voice_agent_task_rail=rail, _is_session_scoped_adapter=True
     )
     request = SimpleNamespace(
-        channel_id="video_tool", request_id=task["request_id"], session_id=task["core_session_id"]
+        channel_id="video_tool",
+        request_id=task["request_id"],
+        session_id=task["core_session_id"],
     )
     install_bridge(monkeypatch, service.store, request)
     try:
@@ -1016,10 +1098,14 @@ async def test_5544_capacity_wait_names_the_other_conversations_task(tasks):
     snapshot, _ = service.snapshot("alice", "task-duplex:b")
     queued = next(t for t in snapshot if t["id"] == waiting["id"])
     assert queued["wait_reason"] == "capacity_order_or_resource"
-    assert queued["waiting_on"] == [dict(
-        id=running["id"], title=running.get("title") or running["instruction"],
-        status="running", search_session_id="task-duplex:a",
-    )]
+    assert queued["waiting_on"] == [
+        {
+            "id": running["id"],
+            "title": running.get("title") or running["instruction"],
+            "status": "running",
+            "search_session_id": "task-duplex:a",
+        }
+    ]
 
 
 async def test_restored_open_card_refuses_a_new_task_before_binding(tasks, monkeypatch):
@@ -1031,13 +1117,16 @@ async def test_restored_open_card_refuses_a_new_task_before_binding(tasks, monke
     card = SimpleNamespace(interrupted_tools={"call_1": object()})
     adapter = TaskAdapter(
         _instance=SimpleNamespace(
-            _react_agent=object(), loop_session=SimpleNamespace(get_state=lambda _key: card),
+            _react_agent=object(),
+            loop_session=SimpleNamespace(get_state=lambda _key: card),
         ),
         _is_session_scoped_adapter=True,
         _voice_agent_task_rail=SimpleNamespace(managed_tasks={}),
     )
     request = SimpleNamespace(
-        channel_id="video_tool", session_id=task["core_session_id"], request_id=task["request_id"],
+        channel_id="video_tool",
+        session_id=task["core_session_id"],
+        request_id=task["request_id"],
     )
     install_bridge(monkeypatch, service.store, request)
     with pytest.raises(RuntimeError, match="确认卡片"):
@@ -1079,11 +1168,7 @@ async def test_cancelled_consumer_waits_for_scheduler_cleanup(tasks, monkeypatch
     ctx = SimpleNamespace(
         agent=root,
         session=None,
-        extra={
-            "run_context": {
-                "extra": {"managed_task_request": task["request_id"]}
-            }
-        },
+        extra={"run_context": {"extra": {"managed_task_request": task["request_id"]}}},
     )
 
     try:
@@ -1092,7 +1177,10 @@ async def test_cancelled_consumer_waits_for_scheduler_cleanup(tasks, monkeypatch
                 await task_checkpoint(rail, ctx, "before_model")
                 module.capture_task_execution(
                     rail,
-                    SimpleNamespace(session_id=request.session_id, params={"managed_task_request": request.request_id}),
+                    SimpleNamespace(
+                        session_id=request.session_id,
+                        params={"managed_task_request": request.request_id},
+                    ),
                     stale,
                 )
                 raise asyncio.CancelledError()
@@ -1107,8 +1195,9 @@ async def test_cancelled_consumer_waits_for_scheduler_cleanup(tasks, monkeypatch
         await stale
 
 
-
-async def test_completed_voice_cancel_becomes_one_core_followup_with_exact_user_intent(tasks):
+async def test_completed_voice_cancel_becomes_one_core_followup_with_exact_user_intent(
+    tasks,
+):
     service, executor = tasks
     task = submit(service, "creation", "create a persistent result")
     await until(lambda: executor.calls)
@@ -1116,7 +1205,13 @@ async def test_completed_voice_cancel_becomes_one_core_followup_with_exact_user_
     await until(lambda: service.store.read(task["id"])["status"] == "completed")
     original = service.store.read(task["id"])["result"]
     instruction = "取消刚才创建的结果，让它不再生效；先核对真实目标。"
-    receipt = await service.cancel("alice", "conversation", task["id"], "voice-cancel", user_instruction=instruction)
+    receipt = await service.cancel(
+        "alice",
+        "conversation",
+        task["id"],
+        "voice-cancel",
+        user_instruction=instruction,
+    )
     assert receipt["state"] == "followup" and receipt["converted_to"] == "modify"
     assert receipt["stopped"] is False and receipt["task_status"] == "completed"
     child = service.store.read(receipt["successor_id"])
@@ -1124,16 +1219,30 @@ async def test_completed_voice_cancel_becomes_one_core_followup_with_exact_user_
     assert child["request"]["prior_result"] == original
     assert child["parent_id"] == task["id"]
     assert service.store.read(task["id"])["result"] == original
-    assert await service.cancel(
-        "alice", "conversation", task["id"], "voice-cancel", user_instruction=instruction
-    ) == receipt
+    assert (
+        await service.cancel(
+            "alice",
+            "conversation",
+            task["id"],
+            "voice-cancel",
+            user_instruction=instruction,
+        )
+        == receipt
+    )
     assert len(service.list("alice", "conversation")[0]) == 2
     with pytest.raises(ValueError):
-        await service.cancel("alice", "conversation", task["id"], "different-request", user_instruction=instruction)
+        await service.cancel(
+            "alice",
+            "conversation",
+            task["id"],
+            "different-request",
+            user_instruction=instruction,
+        )
 
 
-
-async def test_queue_revision_persists_and_increases_when_order_returns_to_previous_state(tasks):
+async def test_queue_revision_persists_and_increases_when_order_returns_to_previous_state(
+    tasks,
+):
     service, executor = tasks
     first = submit(service, "active")
     await until(lambda: len(executor.calls) == 1)
@@ -1153,8 +1262,9 @@ async def test_queue_revision_persists_and_increases_when_order_returns_to_previ
     assert executor.calls[1]["id"] == desktop["id"]
 
 
-
-async def test_resumed_cua_receipt_tracks_execution_missing_from_scheduler(tasks, monkeypatch):
+async def test_resumed_cua_receipt_tracks_execution_missing_from_scheduler(
+    tasks, monkeypatch
+):
     from jiuwenswarm.server.runtime.video_task.execution import capture_task_execution
 
     service, executor = tasks
@@ -1165,13 +1275,17 @@ async def test_resumed_cua_receipt_tracks_execution_missing_from_scheduler(tasks
     harness = SimpleNamespace(
         _react_agent=root,
         active_round=SimpleNamespace(task_id="resumed-round"),
-        loop_controller=SimpleNamespace(task_scheduler=SimpleNamespace(_running_tasks={})),
+        loop_controller=SimpleNamespace(
+            task_scheduler=SimpleNamespace(_running_tasks={})
+        ),
     )
     adapter = TaskAdapter(
         _instance=harness, _voice_agent_task_rail=rail, _is_session_scoped_adapter=True
     )
     request = SimpleNamespace(
-        channel_id="video_tool", session_id=task["core_session_id"], request_id=task["request_id"],
+        channel_id="video_tool",
+        session_id=task["core_session_id"],
+        request_id=task["request_id"],
     )
     install_bridge(monkeypatch, service.store, request)
     request.params["managed_task_request"] = task["request_id"]
@@ -1205,20 +1319,29 @@ async def test_resumed_cua_receipt_tracks_execution_missing_from_scheduler(tasks
 
 
 @pytest.mark.parametrize("native_handle", [False, True])
-async def test_settlement_waits_for_native_work_to_stop(tasks, monkeypatch, native_handle):
+async def test_settlement_waits_for_native_work_to_stop(
+    tasks, monkeypatch, native_handle
+):
     from jiuwenswarm.server.runtime.video_task import execution as module
 
     service, executor = tasks
     task = submit(service, "settlement-timeout")
     await until(lambda: executor.calls)
     harness = SimpleNamespace(
-        _react_agent=object(), active_round=SimpleNamespace(task_id="round"),
-        loop_controller=SimpleNamespace(task_scheduler=SimpleNamespace(_running_tasks={})),
+        _react_agent=object(),
+        active_round=SimpleNamespace(task_id="round"),
+        loop_controller=SimpleNamespace(
+            task_scheduler=SimpleNamespace(_running_tasks={})
+        ),
     )
     rail = SimpleNamespace(managed_tasks={})
-    adapter = TaskAdapter(_instance=harness, _voice_agent_task_rail=rail, _is_session_scoped_adapter=True)
+    adapter = TaskAdapter(
+        _instance=harness, _voice_agent_task_rail=rail, _is_session_scoped_adapter=True
+    )
     request = SimpleNamespace(
-        channel_id="video_tool", session_id=task["core_session_id"], request_id=task["request_id"],
+        channel_id="video_tool",
+        session_id=task["core_session_id"],
+        request_id=task["request_id"],
     )
     install_bridge(monkeypatch, service.store, request)
     request.params["managed_task_request"] = task["request_id"]
@@ -1250,18 +1373,21 @@ async def test_settlement_waits_for_native_work_to_stop(tasks, monkeypatch, nati
         module.managed_request_detached(rail, request)
 
 
-
 async def test_waiting_voice_cancel_does_not_create_a_followup(tasks):
     service, executor = tasks
     task = submit(service, "waiting")
-    receipt = await service.cancel("alice", "conversation", task["id"], "stop", user_instruction="取消这个任务")
+    receipt = await service.cancel(
+        "alice", "conversation", task["id"], "stop", user_instruction="取消这个任务"
+    )
     assert receipt["state"] == "cancelled"
     assert receipt["stopped"] is True and "successor_id" not in receipt
     assert len(service.list("alice", "conversation")[0]) == 1
     assert executor.calls == []
 
 
-async def test_failed_stop_waits_for_settlement_and_retains_capacity(tasks, monkeypatch):
+async def test_failed_stop_waits_for_settlement_and_retains_capacity(
+    tasks, monkeypatch
+):
     from jiuwenswarm.extensions.video_duplex.backend.tasks import service as module
 
     service, executor = tasks
@@ -1276,7 +1402,9 @@ async def test_failed_stop_waits_for_settlement_and_retains_capacity(tasks, monk
     current = service.store.read(task["id"])
     assert not current["execution_settled"] and not current["execution_cancelled"]
     assert "Stop acknowledgement unavailable" in current["error"]
-    waiting = service.submit("alice", "another-conversation", "next", "Next independent task")
+    waiting = service.submit(
+        "alice", "another-conversation", "next", "Next independent task"
+    )
     await asyncio.sleep(0.03)
     assert service.store.read(waiting["id"])["status"] == "queued"
     assert len(executor.calls) == 1
@@ -1284,13 +1412,15 @@ async def test_failed_stop_waits_for_settlement_and_retains_capacity(tasks, monk
     await until(lambda: service.store.read(task["id"])["status"] == "cancelled")
 
 
-
 @pytest.mark.asyncio
 async def test_recovery_dispatches_only_opened_owner_and_conversation(tasks):
     service, executor = tasks
     store = service.store
-    scopes = [("alice", "task-duplex:current"), ("alice", "task-duplex:other"),
-              ("bob", "task-duplex:current")]
+    scopes = [
+        ("alice", "task-duplex:current"),
+        ("alice", "task-duplex:other"),
+        ("bob", "task-duplex:current"),
+    ]
     queued = [service._new(owner, session, "pending", {}) for owner, session in scopes]
     with store.transaction() as db:
         for task in queued:
@@ -1314,38 +1444,80 @@ async def test_recovery_dispatches_only_opened_owner_and_conversation(tasks):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_failure", [None, "disconnect", "rejected", "invalid"])
-async def test_recovery_does_not_probe_or_change_other_conversations(tmp_path, monkeypatch, first_failure):
+async def test_recovery_does_not_probe_or_change_other_conversations(
+    tmp_path, monkeypatch, first_failure
+):
     from unittest.mock import AsyncMock
-    from jiuwenswarm.extensions.video_duplex.backend.task_adapter import AgentTaskExecutor
+    from jiuwenswarm.extensions.video_duplex.backend.task_adapter import (
+        AgentTaskExecutor,
+    )
+
     store = TaskStore(tmp_path / "scoped-running.sqlite")
-    failures = [] if first_failure is None else [
-        ConnectionError("temporary disconnect") if first_failure == "disconnect" else
-        SimpleNamespace(ok=first_failure == "invalid", payload={"error": "temporarily unavailable"}),
-    ]
+    failures = (
+        []
+        if first_failure is None
+        else [
+            ConnectionError("temporary disconnect")
+            if first_failure == "disconnect"
+            else SimpleNamespace(
+                ok=first_failure == "invalid",
+                payload={"error": "temporarily unavailable"},
+            ),
+        ]
+    )
     executor = AgentTaskExecutor(None, store, None)
     executor.reconciliation_ready = AsyncMock(return_value=True)
     finished = False
 
     async def query(env):
         from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+
         request = e2a_to_agent_request(env)
-        assert request.req_method in {ReqMethod.SESSION_GET_METADATA, ReqMethod.HISTORY_GET}
+        assert request.req_method in {
+            ReqMethod.SESSION_GET_METADATA,
+            ReqMethod.HISTORY_GET,
+        }
         if failures:
             failure = failures.pop()
             if isinstance(failure, Exception):
                 raise failure
             return failure
         if request.req_method == ReqMethod.HISTORY_GET:
-            return SimpleNamespace(ok=True, payload={"messages": [{"event_type": "chat.final",
-                "request_id": current["request_id"], "content": "finished"}], "total_pages": 1})
+            return SimpleNamespace(
+                ok=True,
+                payload={
+                    "messages": [
+                        {
+                            "event_type": "chat.final",
+                            "request_id": current["request_id"],
+                            "content": "finished",
+                        }
+                    ],
+                    "total_pages": 1,
+                },
+            )
         task = current if request.session_id == current["core_session_id"] else other
-        return SimpleNamespace(ok=True, payload={"user_id": "alice", "runtime": {"executions": [{
-            "execution_id": task["id"], "request_id": task["request_id"],
-            "state": "succeeded" if finished and task["id"] == current["id"] else "running",
-        }]}})
+        return SimpleNamespace(
+            ok=True,
+            payload={
+                "user_id": "alice",
+                "runtime": {
+                    "executions": [
+                        {
+                            "execution_id": task["id"],
+                            "request_id": task["request_id"],
+                            "state": "succeeded"
+                            if finished and task["id"] == current["id"]
+                            else "running",
+                        }
+                    ]
+                },
+            },
+        )
 
     expected_queries = 1 + len(failures)
     from jiuwenswarm.common.schema.message import ReqMethod
+
     executor.client = SimpleNamespace(send_request=AsyncMock(side_effect=query))
     queries = executor.client.send_request
     service = TaskService(store, executor)
@@ -1367,22 +1539,32 @@ async def test_recovery_does_not_probe_or_change_other_conversations(tmp_path, m
         service.snapshot("alice", "current")
         await service.refresh("alice", "current")
         from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
-        assert all(e2a_to_agent_request(call.args[0]).session_id == current["core_session_id"]
-                   for call in queries.await_args_list)
+
+        assert all(
+            e2a_to_agent_request(call.args[0]).session_id == current["core_session_id"]
+            for call in queries.await_args_list
+        )
         finished = True
         await service.refresh("alice", "current")
         await until(lambda: store.read(current["id"])["status"] == "completed")
         assert store.read(current["id"])["execution_settled"]
         assert store.read(current["id"])["result"] == {"answer": "finished"}
         service.snapshot("alice", "other")
-        await until(lambda: any(e2a_to_agent_request(call.args[0]).session_id == other["core_session_id"]
-                                for call in queries.await_args_list))
+        await until(
+            lambda: any(
+                e2a_to_agent_request(call.args[0]).session_id
+                == other["core_session_id"]
+                for call in queries.await_args_list
+            )
+        )
         assert store.read(other["id"])["status"] == "running"
     finally:
         await service.close()
 
 
-async def test_scheduler_completion_waits_for_round_cleanup_before_next_task(tasks, monkeypatch):
+async def test_scheduler_completion_waits_for_round_cleanup_before_next_task(
+    tasks, monkeypatch
+):
     """A scheduler handle can finish before the round releases the shared Agent."""
     service, executor = tasks
     first = submit(service, "first-round")
@@ -1398,19 +1580,30 @@ async def test_scheduler_completion_waits_for_round_cleanup_before_next_task(tas
 
     round_task = asyncio.create_task(finish_round())
     harness._interaction_round_task = round_task
-    harness.loop_controller.task_scheduler._running_tasks["round-id"] = (None, scheduler)
+    harness.loop_controller.task_scheduler._running_tasks["round-id"] = (
+        None,
+        scheduler,
+    )
     rail = SimpleNamespace(managed_tasks={})
-    adapter = TaskAdapter(_instance=harness, _voice_agent_task_rail=rail, _is_session_scoped_adapter=True)
-    request = SimpleNamespace(channel_id="video_tool", session_id=first["core_session_id"],
-                              request_id=first["request_id"])
+    adapter = TaskAdapter(
+        _instance=harness, _voice_agent_task_rail=rail, _is_session_scoped_adapter=True
+    )
+    request = SimpleNamespace(
+        channel_id="video_tool",
+        session_id=first["core_session_id"],
+        request_id=first["request_id"],
+    )
     install_bridge(monkeypatch, service.store, request)
     try:
         async with bind_task_execution(request, adapter, {}):
             pass
         await asyncio.sleep(0.03)
         successor = SimpleNamespace(
-            channel_id="video_tool", session_id="shared-chat", request_id="second-round",
-            params=request.params, user_id="alice",
+            channel_id="video_tool",
+            session_id="shared-chat",
+            request_id="second-round",
+            params=request.params,
+            user_id="alice",
         )
         with pytest.raises(RuntimeError, match="当前会话仍有任务"):
             async with bind_task_execution(successor, adapter, {}):
@@ -1426,10 +1619,14 @@ async def test_scheduler_completion_waits_for_round_cleanup_before_next_task(tas
 
 @pytest.mark.parametrize("status", ["running", "unknown"])
 @pytest.mark.parametrize("owner", ["alice", "bob"])
-async def test_unopened_scope_reserves_resources_without_consuming_capacity(tasks, owner, status):
+async def test_unopened_scope_reserves_resources_without_consuming_capacity(
+    tasks, owner, status
+):
     service, executor = tasks
     service.concurrency = 1
-    foreign = service._new(owner, "unopened", "desktop in use", {"resources": ["desktop"]})
+    foreign = service._new(
+        owner, "unopened", "desktop in use", {"resources": ["desktop"]}
+    )
     foreign["status"] = status
     with service.store.transaction() as db:
         service.store.put(db, foreign)
@@ -1440,7 +1637,9 @@ async def test_unopened_scope_reserves_resources_without_consuming_capacity(task
     assert service.store.read(conflict["id"])["status"] == "queued"
     rows, _ = service.snapshot("alice", "conversation")
     snapshot = next(t for t in rows if t["id"] == conflict["id"])
-    assert [t["id"] for t in snapshot["waiting_on"]] == ([foreign["id"]] if owner == "alice" else [])
+    assert [t["id"] for t in snapshot["waiting_on"]] == (
+        [foreign["id"]] if owner == "alice" else []
+    )
     assert (owner, "unopened") not in service.active_scopes
     assert service.store.read(foreign["id"])["status"] == status
     executor.gates[unrelated["id"]].set()
@@ -1449,18 +1648,23 @@ async def test_unopened_scope_reserves_resources_without_consuming_capacity(task
     await asyncio.sleep(0.02)
     assert len(executor.calls) == 1
     # An authoritative end fact releases the resource; merely opening a scope does not.
-    service.store.update(foreign["id"], lambda t: t.update(status="completed", execution_settled=True))
+    service.store.update(
+        foreign["id"], lambda t: t.update(status="completed", execution_settled=True)
+    )
     service.kick()
     await until(lambda: len(executor.calls) == 2)
     assert executor.calls[1]["id"] == conflict["id"]
 
 
 @pytest.mark.parametrize("stopping", [False, True])
-async def test_lost_settlement_push_is_recovered_by_read_only_core_probe(tmp_path, monkeypatch, stopping):
+async def test_lost_settlement_push_is_recovered_by_read_only_core_probe(
+    tmp_path, monkeypatch, stopping
+):
     from unittest.mock import AsyncMock
     from jiuwenswarm.extensions.video_duplex.backend import task_adapter
     from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from jiuwenswarm.common.schema.message import ReqMethod
+
     store = TaskStore(tmp_path / "lost-settlement.sqlite")
     finish = asyncio.Event()
     calls, probes, stops = [], [], []
@@ -1481,19 +1685,36 @@ async def test_lost_settlement_push_is_recovered_by_read_only_core_probe(tmp_pat
             probes.append(first["request_id"])
             if len(probes) == 1:
                 raise ConnectionError("Transient probe failure")
-            return SimpleNamespace(ok=True, payload={"user_id": "alice", "runtime": {"executions": [{
-                "execution_id": first["id"], "request_id": first["request_id"],
-                "state": ("cancelled" if stopping else "succeeded") if finish.is_set() else "running",
-            }]}})
+            return SimpleNamespace(
+                ok=True,
+                payload={
+                    "user_id": "alice",
+                    "runtime": {
+                        "executions": [
+                            {
+                                "execution_id": first["id"],
+                                "request_id": first["request_id"],
+                                "state": ("cancelled" if stopping else "succeeded")
+                                if finish.is_set()
+                                else "running",
+                            }
+                        ]
+                    },
+                },
+            )
         if request.req_method == ReqMethod.CHAT_CANCEL:
             assert request.channel_id == "web"
             assert request.params["target_request_id"] == first["request_id"]
             stops.append(request.params["target_request_id"])
-            return SimpleNamespace(ok=True, payload={"success": True, "stop_confirmed": False})
+            return SimpleNamespace(
+                ok=True, payload={"success": True, "stop_confirmed": False}
+            )
         assert request.req_method == ReqMethod.VOICE_TASK_FILES
         return SimpleNamespace(ok=True, payload={"files": []})
 
-    executor = MissingPushExecutor(SimpleNamespace(send_request=core_reply), store, None)
+    executor = MissingPushExecutor(
+        SimpleNamespace(send_request=core_reply), store, None
+    )
     monkeypatch.setattr(executor, "reconciliation_ready", AsyncMock(return_value=True))
     service = TaskService(store, executor)
     try:

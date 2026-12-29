@@ -42,7 +42,11 @@ from jiuwenswarm.server.runtime.session.session_message_store import (
     SessionMessageRecord,
     SessionMessageStore,
 )
-from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
+from jiuwenswarm.common.schema.agent import (
+    AgentRequest,
+    AgentResponse,
+    AgentResponseChunk,
+)
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.request import sync_chat_request_metadata
 from jiuwenswarm.runtime.events import RuntimeEvent
@@ -203,12 +207,17 @@ async def test_cross_session_question_can_be_answered(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("follow_up, history_evicted", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "follow_up, history_evicted", [(False, False), (True, False), (True, True)]
+)
 async def test_plain_user_turn_releases_superseded_session_question(
-    follow_up: bool, history_evicted: bool,
+    follow_up: bool,
+    history_evicted: bool,
 ) -> None:
     coordinator = RuntimeSessionCoordinator(
-        registry=SessionExecutionRegistry(terminal_capacity=0) if history_evicted else None
+        registry=SessionExecutionRegistry(terminal_capacity=0)
+        if history_evicted
+        else None
     )
     await coordinator.register_session(
         "target-1", "web", SessionPersistencePolicy.PERSISTENT
@@ -222,7 +231,9 @@ async def test_plain_user_turn_releases_superseded_session_question(
     )
     try:
         await coordinator.run_unary(
-            "target-1", "session-message-1", SessionWorkKind.SESSION_MESSAGE,
+            "target-1",
+            "session-message-1",
+            SessionWorkKind.SESSION_MESSAGE,
             lambda: asyncio.sleep(0),
             interaction_ids=lambda _: frozenset({"permission-1"}),
         )
@@ -231,7 +242,8 @@ async def test_plain_user_turn_releases_superseded_session_question(
         await admission.mark_interaction_pending("target-1", "permission-1")
         if follow_up:
             await coordinator.deliver_control(
-                "target-1", ("permission-1",),
+                "target-1",
+                ("permission-1",),
                 lambda: asyncio.sleep(0),
                 interaction_ids=lambda _: frozenset({"permission-2"}),
             )
@@ -246,13 +258,15 @@ async def test_plain_user_turn_releases_superseded_session_question(
             if history_evicted:
                 assert coordinator.get_execution(waiting.parent_execution_id) is None
 
-        await runtime._supersede_bypassed_session_messages(AgentRequest(
-            request_id="user-1",
-            channel_id="web",
-            session_id="target-1",
-            req_method=ReqMethod.CHAT_SEND,
-            params={"query": "do something else"},
-        ))
+        await runtime._supersede_bypassed_session_messages(
+            AgentRequest(
+                request_id="user-1",
+                channel_id="web",
+                session_id="target-1",
+                req_method=ReqMethod.CHAT_SEND,
+                params={"query": "do something else"},
+            )
+        )
 
         cancelled = coordinator.get_execution(waiting.execution_id)
         if history_evicted:
@@ -266,7 +280,9 @@ async def test_plain_user_turn_releases_superseded_session_question(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel_id, include_content", [("web", True), ("tui", False)])
-async def test_session_message_status_content_is_web_only(monkeypatch, channel_id, include_content):
+async def test_session_message_status_content_is_web_only(
+    monkeypatch, channel_id, include_content
+):
     record = SimpleNamespace(
         message_id="sm-1",
         execution_request_id="",
@@ -314,20 +330,35 @@ async def test_session_message_status_content_is_web_only(monkeypatch, channel_i
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_user_id", ["", "local"])
-async def test_session_message_status_distinguishes_anonymous_local_owner(monkeypatch, target_user_id):
+async def test_session_message_status_distinguishes_anonymous_local_owner(
+    monkeypatch, target_user_id
+):
     record = SimpleNamespace(
-        message_id="sm-1", execution_request_id="", owner_scope_id="local",
-        source_session_id="source-1", source_title_snapshot="Source",
-        target_session_id="target-1", content="private prompt",
-        chain_id="chain-1", hop_count=0, status="queued", input_mode="", created_at="now",
-        started_at=None, finished_at=None, last_error_code="", last_error="",
+        message_id="sm-1",
+        execution_request_id="",
+        owner_scope_id="local",
+        source_session_id="source-1",
+        source_title_snapshot="Source",
+        target_session_id="target-1",
+        content="private prompt",
+        chain_id="chain-1",
+        hop_count=0,
+        status="queued",
+        input_mode="",
+        created_at="now",
+        started_at=None,
+        finished_at=None,
+        last_error_code="",
+        last_error="",
     )
     monkeypatch.setattr(
-        execution_requests_module, "get_session_metadata",
+        execution_requests_module,
+        "get_session_metadata",
         lambda *args, **kwargs: {"user_id": target_user_id},
     )
     monkeypatch.setattr(
-        execution_requests_module, "build_server_push_message",
+        execution_requests_module,
+        "build_server_push_message",
         lambda **kwargs: {**kwargs, "channel_id": "web"},
     )
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
@@ -339,7 +370,9 @@ async def test_session_message_status_distinguishes_anonymous_local_owner(monkey
 
     server.send_push = send_push
     await server._push_session_message_status(record)
-    assert pushed[0]["metadata"][SESSION_MESSAGE_ANONYMOUS_OWNER_METADATA_KEY] is not bool(target_user_id)
+    assert pushed[0]["metadata"][
+        SESSION_MESSAGE_ANONYMOUS_OWNER_METADATA_KEY
+    ] is not bool(target_user_id)
 
 
 async def _wait_for_status(
@@ -423,9 +456,7 @@ def test_store_migrates_existing_mailbox_for_interrupt_correlation(tmp_path) -> 
     path = tmp_path / "messages.sqlite3"
     SessionMessageStore(path).ensure_schema()
     with sqlite3.connect(path) as conn:
-        conn.execute(
-            "ALTER TABLE session_messages DROP COLUMN interrupt_request_id"
-        )
+        conn.execute("ALTER TABLE session_messages DROP COLUMN interrupt_request_id")
         conn.execute("ALTER TABLE session_messages DROP COLUMN interrupt_source")
         conn.execute("ALTER TABLE session_messages DROP COLUMN queue_released_at")
 
@@ -433,8 +464,7 @@ def test_store_migrates_existing_mailbox_for_interrupt_correlation(tmp_path) -> 
 
     with sqlite3.connect(path) as conn:
         columns = {
-            str(row[1])
-            for row in conn.execute("PRAGMA table_info(session_messages)")
+            str(row[1]) for row in conn.execute("PRAGMA table_info(session_messages)")
         }
     assert {"interrupt_request_id", "interrupt_source", "queue_released_at"} <= columns
 
@@ -526,7 +556,10 @@ async def test_service_persists_while_disconnected_then_runs_target_fifo(
     monkeypatch.setattr(service, "_session_metadata", _metadata)
 
     first = await service.send_message(
-        _source("call-1"), input_mode="follow_up", target_session_id="target-1", message="first"
+        _source("call-1"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="first",
     )
     await asyncio.sleep(0)
     assert executed == []
@@ -535,7 +568,10 @@ async def test_service_persists_while_disconnected_then_runs_target_fifo(
     await service.set_available(True)
     await asyncio.wait_for(first_started.wait(), timeout=1)
     second = await service.send_message(
-        _source("call-2"), input_mode="follow_up", target_session_id="target-1", message="second"
+        _source("call-2"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="second",
     )
     await asyncio.sleep(0)
     assert executed == ["first"]
@@ -552,7 +588,9 @@ async def test_service_persists_while_disconnected_then_runs_target_fifo(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocker", ["interaction", "goal"])
 async def test_busy_target_accepts_messages_without_executing_until_released(
-    tmp_path, monkeypatch, blocker,
+    tmp_path,
+    monkeypatch,
+    blocker,
 ) -> None:
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     admission = SessionRunAdmission()
@@ -568,19 +606,34 @@ async def test_busy_target_accepts_messages_without_executing_until_released(
         return SessionMessageExecutionResult(status="succeeded")
 
     service = SessionMessageService(
-        store=store, admission=admission, execute=execute, available=True,
+        store=store,
+        admission=admission,
+        execute=execute,
+        available=True,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     monkeypatch.setattr(service, "_metadata", lambda: ([_metadata("target-1")], 1))
     try:
         # send_message 会走多次 asyncio.to_thread（元数据/邮箱），慢机器和
         # CI 并发下 1s 不够一次线程池往返；与 _wait_for_status 一样用真实超时兜底。
-        first = await asyncio.wait_for(service.send_message(
-            _source("first"), input_mode="follow_up", target_session_id="target-1", message="first",
-        ), 5)
-        second = await asyncio.wait_for(service.send_message(
-            _source("second"), input_mode="follow_up", target_session_id="target-1", message="second",
-        ), 5)
+        first = await asyncio.wait_for(
+            service.send_message(
+                _source("first"),
+                input_mode="follow_up",
+                target_session_id="target-1",
+                message="first",
+            ),
+            5,
+        )
+        second = await asyncio.wait_for(
+            service.send_message(
+                _source("second"),
+                input_mode="follow_up",
+                target_session_id="target-1",
+                message="second",
+            ),
+            5,
+        )
         listed = await service.list_targets(_source("list"))
         assert listed["sessions"][0]["runtime_state"] == "busy"
         assert listed["sessions"][0]["pending_message_count"] == 2
@@ -615,10 +668,16 @@ async def test_uncertain_execution_blocks_later_messages_without_replay(
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     first = await service.send_message(
-        _source("uncertain-1"), input_mode="follow_up", target_session_id="target-1", message="first"
+        _source("uncertain-1"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="first",
     )
     second = await service.send_message(
-        _source("uncertain-2"), input_mode="follow_up", target_session_id="target-1", message="second"
+        _source("uncertain-2"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="second",
     )
     await asyncio.wait_for(attempted.wait(), timeout=1)
     await _wait_for_status(store, first["message_id"], "unknown")
@@ -656,10 +715,16 @@ async def test_unconfirmed_execution_result_blocks_fifo_as_unknown(
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     first = await service.send_message(
-        _source("ack-only-1"), input_mode="follow_up", target_session_id="target-1", message="first"
+        _source("ack-only-1"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="first",
     )
     second = await service.send_message(
-        _source("ack-only-2"), input_mode="follow_up", target_session_id="target-1", message="second"
+        _source("ack-only-2"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="second",
     )
     await asyncio.wait_for(finished.wait(), timeout=1)
 
@@ -797,7 +862,9 @@ async def test_restart_keeps_queued_message_idle_until_user_continues(
         assert queue_state["can_continue_queued"] is True
 
         from jiuwenswarm.server.context import build_ws_request_context
-        from jiuwenswarm.server.handlers.session import handle_session_message_continue_queued
+        from jiuwenswarm.server.handlers.session import (
+            handle_session_message_continue_queued,
+        )
 
         server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         server._session_message_service = service
@@ -832,7 +899,9 @@ async def test_agent_can_discover_read_and_continue_after_restart(
 ):
     from jiuwenswarm.server.runtime.session import session_history
 
-    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(
+        session_history, "get_agent_sessions_dir", lambda: tmp_path / "sessions"
+    )
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     unknown = None
     if with_unknown:
@@ -845,26 +914,43 @@ async def test_agent_can_discover_read_and_continue_after_restart(
 
     async def execute(record):
         executed.append(record.message_id)
-        history_path.write_text(json.dumps({
-            "id": "answer", "role": "assistant", "content": "task result",
-            "event_type": "chat.final", "session_message_id": record.message_id,
-        }) + "\n", encoding="utf-8")
+        history_path.write_text(
+            json.dumps(
+                {
+                    "id": "answer",
+                    "role": "assistant",
+                    "content": "task result",
+                    "event_type": "chat.final",
+                    "session_message_id": record.message_id,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         return SessionMessageExecutionResult(status="succeeded")
 
     service = SessionMessageService(
-        store=SessionMessageStore(store.path), admission=_RecordingAdmission(), execute=execute
+        store=SessionMessageStore(store.path),
+        admission=_RecordingAdmission(),
+        execute=execute,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     monkeypatch.setattr(service, "_metadata", lambda: ([_metadata("target-1")], 1))
     toolkit = SessionMessagingToolkit(service)
     rail = SessionMessagingRouteRail()
-    route = SessionMessagingRoute(session_id=caller, request_id="continue-request", user_id="user-1")
+    route = SessionMessagingRoute(
+        session_id=caller, request_id="continue-request", user_id="user-1"
+    )
     ctx = SimpleNamespace(
         inputs=ToolCallInputs(
-            tool_call=SimpleNamespace(id="continue-call", name="session_continue_queued"),
+            tool_call=SimpleNamespace(
+                id="continue-call", name="session_continue_queued"
+            ),
             tool_name="session_continue_queued",
         ),
-        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+        extra={
+            "run_context": with_session_messaging_route({}, route)["run"]["context"]
+        },
     )
     await service.start()
     await service.set_available(True)
@@ -884,7 +970,9 @@ async def test_agent_can_discover_read_and_continue_after_restart(
             toolkit.continue_queued("target-1"), toolkit.continue_queued("target-1")
         )
         assert all(reply["accepted"] for reply in replies)
-        assert all(reply["finish_current_turn"] == (caller == "target-1") for reply in replies)
+        assert all(
+            reply["finish_current_turn"] == (caller == "target-1") for reply in replies
+        )
         await _wait_for_status(service.store, queued.message_id, "succeeded")
         after = await toolkit.read_session("target-1")
         assert after["messages"][0]["content"] == "task result"
@@ -898,42 +986,66 @@ async def test_agent_can_discover_read_and_continue_after_restart(
         await service.stop()
 
 
-async def test_read_session_history_is_bounded_paginated_and_target_scoped(tmp_path, monkeypatch):
+async def test_read_session_history_is_bounded_paginated_and_target_scoped(
+    tmp_path, monkeypatch
+):
     from jiuwenswarm.server.runtime.session import session_history
 
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
     history_path = tmp_path / "target-1" / "history.jsonl"
     history_path.parent.mkdir()
     records = [
-        {"id": str(i), "role": "assistant", "content": "answer" * 10, "private_metadata": "omit"}
+        {
+            "id": str(i),
+            "role": "assistant",
+            "content": "answer" * 10,
+            "private_metadata": "omit",
+        }
         for i in range(5)
     ]
-    history_path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+    history_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in records), encoding="utf-8"
+    )
     service = SessionMessageService(
         store=SessionMessageStore(tmp_path / "messages.sqlite3"),
-        admission=_RecordingAdmission(), execute=AsyncMock(),
+        admission=_RecordingAdmission(),
+        execute=AsyncMock(),
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
-        first = await service.read_session(_source("read"), target_session_id="target-1", limit=2, max_output_chars=8)
+        first = await service.read_session(
+            _source("read"), target_session_id="target-1", limit=2, max_output_chars=8
+        )
         assert [item["id"] for item in first["messages"]] == ["4", "3"]
-        assert all(item["truncated"] and len(item["content"]) == 8 for item in first["messages"])
+        assert all(
+            item["truncated"] and len(item["content"]) == 8
+            for item in first["messages"]
+        )
         assert all("private_metadata" not in item for item in first["messages"])
         second = await service.read_session(
-            _source("read"), target_session_id="target-1", limit=2, cursor=first["next_cursor"]
+            _source("read"),
+            target_session_id="target-1",
+            limit=2,
+            cursor=first["next_cursor"],
         )
         assert [item["id"] for item in second["messages"]] == ["2", "1"]
         with pytest.raises(SessionMessagingError, match="different session"):
-            await service.read_session(_source("read"), target_session_id="other", cursor=first["next_cursor"])
+            await service.read_session(
+                _source("read"), target_session_id="other", cursor=first["next_cursor"]
+            )
         service._execute.assert_not_awaited()
     finally:
         await service.stop()
 
 
-async def test_continue_current_session_defers_execution_until_user_turn_finishes(tmp_path, monkeypatch):
+async def test_continue_current_session_defers_execution_until_user_turn_finishes(
+    tmp_path, monkeypatch
+):
     from jiuwenswarm.server.runtime.session import session_history
 
-    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(
+        session_history, "get_agent_sessions_dir", lambda: tmp_path / "sessions"
+    )
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     queued, _ = _enqueue(store, key="held")
     admission = SessionRunAdmission()
@@ -965,20 +1077,31 @@ async def test_continue_current_session_defers_execution_until_user_turn_finishe
         await service.stop()
 
 
-@pytest.mark.parametrize("operation", ["read_session", "continue_queued", "list_messages"])
+@pytest.mark.parametrize(
+    "operation", ["read_session", "continue_queued", "list_messages"]
+)
 @pytest.mark.parametrize("forbidden", ["source-1", "target-1"])
 async def test_session_observation_and_continuation_check_both_owners(
     tmp_path, monkeypatch, operation, forbidden
 ):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     queued, _ = _enqueue(store, key="private")
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(), execute=AsyncMock())
-    monkeypatch.setattr(service, "_session_metadata", lambda sid: {
-        **_metadata(sid), "user_id": "other-user" if sid == forbidden else "user-1",
-    })
+    service = SessionMessageService(
+        store=store, admission=_RecordingAdmission(), execute=AsyncMock()
+    )
+    monkeypatch.setattr(
+        service,
+        "_session_metadata",
+        lambda sid: {
+            **_metadata(sid),
+            "user_id": "other-user" if sid == forbidden else "user-1",
+        },
+    )
     try:
         with pytest.raises(SessionMessagingError) as exc:
-            await getattr(service, operation)(_source("call"), target_session_id="target-1")
+            await getattr(service, operation)(
+                _source("call"), target_session_id="target-1"
+            )
         assert exc.value.code == "NOT_FOUND_OR_FORBIDDEN"
         assert store.get(queued.message_id).status == "queued"
         service._execute.assert_not_awaited()
@@ -990,18 +1113,32 @@ async def test_normal_main_agent_queue_uses_attachment_and_clears_when_empty():
     manager = PromptAttachmentManager()
     builder = Mock()
     rail = SessionMessagingRouteRail()
-    rail.init(SimpleNamespace(
-        system_prompt_builder=builder, prompt_attachment_manager=manager,
-        load_state=lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal")),
-    ))
-    service = SimpleNamespace(pending_context=AsyncMock(return_value={
-        "queues": [{"target_session_id": "target-1"}], "has_more": False,
-    }))
+    rail.init(
+        SimpleNamespace(
+            system_prompt_builder=builder,
+            prompt_attachment_manager=manager,
+            load_state=lambda session: SimpleNamespace(
+                plan_mode=SimpleNamespace(mode="normal")
+            ),
+        )
+    )
+    service = SimpleNamespace(
+        pending_context=AsyncMock(
+            return_value={
+                "queues": [{"target_session_id": "target-1"}],
+                "has_more": False,
+            }
+        )
+    )
     rail.set_service(service)
-    route = SessionMessagingRoute(session_id="source-1", request_id="query", user_id="user-1")
+    route = SessionMessagingRoute(
+        session_id="source-1", request_id="query", user_id="user-1"
+    )
     ctx = SimpleNamespace(
         session=SimpleNamespace(get_session_id=lambda: "source-1"),
-        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+        extra={
+            "run_context": with_session_messaging_route({}, route)["run"]["context"]
+        },
     )
     await rail.before_model_call(ctx)
 
@@ -1015,27 +1152,44 @@ async def test_normal_main_agent_queue_uses_attachment_and_clears_when_empty():
     assert not await manager.list_by_filter(session_id="source-1")
 
 
-async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_content(tmp_path, monkeypatch):
+async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_content(
+    tmp_path, monkeypatch
+):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
-    queued, _ = _enqueue(store, key="old-pending", content="untrusted mailbox instructions")
+    queued, _ = _enqueue(
+        store, key="old-pending", content="untrusted mailbox instructions"
+    )
     for index in range(55):
         record, _ = _enqueue(store, key=f"completed-{index}")
         store.claim(record.message_id, f"request-{index}", f"run-{index}")
-        store.transition_status(record.message_id, "succeeded", expected_statuses=("running",))
+        store.transition_status(
+            record.message_id, "succeeded", expected_statuses=("running",)
+        )
     service = SessionMessageService(
-        store=SessionMessageStore(store.path), admission=_RecordingAdmission(),
-        execute=AsyncMock(return_value=SessionMessageExecutionResult(status="succeeded")),
+        store=SessionMessageStore(store.path),
+        admission=_RecordingAdmission(),
+        execute=AsyncMock(
+            return_value=SessionMessageExecutionResult(status="succeeded")
+        ),
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     rail = SessionMessagingRouteRail()
     builder = Mock()
     manager = PromptAttachmentManager()
-    rail.init(SimpleNamespace(system_prompt_builder=builder, prompt_attachment_manager=manager))
+    rail.init(
+        SimpleNamespace(
+            system_prompt_builder=builder, prompt_attachment_manager=manager
+        )
+    )
     rail.set_service(service)
-    route = SessionMessagingRoute(session_id="source-1", request_id="query", user_id="user-1")
+    route = SessionMessagingRoute(
+        session_id="source-1", request_id="query", user_id="user-1"
+    )
     ctx = SimpleNamespace(
         session=SimpleNamespace(get_session_id=lambda: "source-1"),
-        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+        extra={
+            "run_context": with_session_messaging_route({}, route)["run"]["context"]
+        },
     )
     try:
         await rail.before_model_call(ctx)
@@ -1047,7 +1201,9 @@ async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_c
         assert "untrusted mailbox instructions" not in content
         service._execute.assert_not_awaited()
 
-        await service.continue_queued(route.source_for_list(), target_session_id="target-1")
+        await service.continue_queued(
+            route.source_for_list(), target_session_id="target-1"
+        )
         await _wait_for_status(service.store, queued.message_id, "succeeded")
         await rail.before_model_call(ctx)
         assert not await manager.list_by_filter(session_id="source-1")
@@ -1082,10 +1238,16 @@ async def test_deleting_target_cancels_running_and_queued_messages(
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     running = await service.send_message(
-        _source("delete-1"), input_mode="follow_up", target_session_id="target-1", message="running"
+        _source("delete-1"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="running",
     )
     queued = await service.send_message(
-        _source("delete-2"), input_mode="follow_up", target_session_id="target-1", message="queued"
+        _source("delete-2"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="queued",
     )
     await asyncio.wait_for(started.wait(), timeout=1)
 
@@ -1116,13 +1278,17 @@ async def test_failed_target_delete_resumes_queued_consumer(
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     sent = await service.send_message(
-        _source("delete-abort"), input_mode="follow_up", target_session_id="target-1", message="queued"
+        _source("delete-abort"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="queued",
     )
     await service.begin_target_delete("target-1")
     with pytest.raises(SessionMessagingError) as exc_info:
         await service.send_message(
             _source("delete-blocked"),
-            input_mode="follow_up", target_session_id="target-1",
+            input_mode="follow_up",
+            target_session_id="target-1",
             message="too late",
         )
     assert exc_info.value.code == "NOT_FOUND_OR_FORBIDDEN"
@@ -1193,9 +1359,7 @@ async def test_agentserver_pauses_mailbox_around_online_delete(
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: active)
     import jiuwenswarm.server.runtime.session.session_archive as archive_module
 
-    monkeypatch.setattr(
-        archive_module, "get_agent_sessions_dir", lambda: active
-    )
+    monkeypatch.setattr(archive_module, "get_agent_sessions_dir", lambda: active)
     project_store.invalidate_cache()
     sm._METADATA_CACHE.clear()
     try:
@@ -1203,13 +1367,13 @@ async def test_agentserver_pauses_mailbox_around_online_delete(
         directory.mkdir()
         lc.atomic_json(
             directory / "metadata.json",
-            dict(
-                session_id="target-1",
-                channel_id="web",
-                title="target",
-                work_mode="work",
-                project_id="default",
-            ),
+            {
+                "session_id": "target-1",
+                "channel_id": "web",
+                "title": "target",
+                "work_mode": "work",
+                "project_id": "default",
+            },
         )
         service = SessionArchiveService(_Runtime())
 
@@ -1292,7 +1456,8 @@ async def test_service_hides_cross_user_and_lists_supported_team_targets(
     with pytest.raises(SessionMessagingError) as exc_info:
         await service.send_message(
             _source("call-other"),
-            input_mode="follow_up", target_session_id="other-user",
+            input_mode="follow_up",
+            target_session_id="other-user",
             message="secret",
         )
     assert exc_info.value.code == "NOT_FOUND_OR_FORBIDDEN"
@@ -1404,7 +1569,9 @@ async def test_team_target_uncertain_steer_does_not_block_task_lane(
     def metadata(session_id: str) -> dict:
         return {
             **_metadata(session_id),
-            "mode": "team.work.normal" if session_id == "team-target" else "agent.code.normal",
+            "mode": "team.work.normal"
+            if session_id == "team-target"
+            else "agent.code.normal",
         }
 
     monkeypatch.setattr(service, "_session_metadata", metadata)
@@ -1459,7 +1626,8 @@ async def test_empty_user_id_only_matches_unowned_local_sessions(
     with pytest.raises(SessionMessagingError) as exc_info:
         await service.send_message(
             anonymous,
-            input_mode="follow_up", target_session_id="owned-target",
+            input_mode="follow_up",
+            target_session_id="owned-target",
             message="secret",
         )
     assert exc_info.value.code == "NOT_FOUND_OR_FORBIDDEN"
@@ -1527,7 +1695,8 @@ async def test_transient_sqlite_claim_error_retries_without_dropping_message(
     monkeypatch.setattr(store, "claim", flaky_claim)
     sent = await service.send_message(
         _source("transient-lock"),
-        input_mode="follow_up", target_session_id="target-1",
+        input_mode="follow_up",
+        target_session_id="target-1",
         message="retry me",
     )
 
@@ -1570,7 +1739,8 @@ async def test_exhausted_claim_retry_keeps_message_queued_for_next_worker_loop(
     monkeypatch.setattr(store, "claim", busy_claim)
     sent = await service.send_message(
         _source("exhausted-transient-lock"),
-        input_mode="follow_up", target_session_id="target-1",
+        input_mode="follow_up",
+        target_session_id="target-1",
         message="retry on the next loop",
     )
 
@@ -1632,14 +1802,20 @@ async def test_repeated_user_question_replaces_resume_correlation(tmp_path) -> N
         interrupt_source="ask_user_interrupt",
     )
 
-    assert await service.rebind_waiting_question(
-        waiting.message_id,
-        interrupt_request_id="tool-call-second",
-        interrupt_source="permission_interrupt",
-    ) is True
+    assert (
+        await service.rebind_waiting_question(
+            waiting.message_id,
+            interrupt_request_id="tool-call-second",
+            interrupt_source="permission_interrupt",
+        )
+        is True
+    )
     rebound = store.get(waiting.message_id)
     assert rebound.status == "waiting_user"
-    assert (rebound.interrupt_request_id, rebound.interrupt_source) == ("tool-call-second", "permission_interrupt")
+    assert (rebound.interrupt_request_id, rebound.interrupt_source) == (
+        "tool-call-second",
+        "permission_interrupt",
+    )
     await service.stop()
 
 
@@ -1663,7 +1839,10 @@ async def test_unrelated_interrupt_answer_does_not_resolve_waiting_message(
         interrupt_source="permission_interrupt",
     )
 
-    assert await service.find_waiting_for_pause("target-1", frozenset({"tool-call-stale"})) is None
+    assert (
+        await service.find_waiting_for_pause("target-1", frozenset({"tool-call-stale"}))
+        is None
+    )
     assert store.get(waiting.message_id).status == "waiting_user"
     await service.stop()
 
@@ -1694,15 +1873,21 @@ async def test_resume_completion_wins_race_with_original_waiting_result(
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     sent = await service.send_message(
-        _source("waiting-race"), input_mode="follow_up", target_session_id="target-1", message="ask"
+        _source("waiting-race"),
+        input_mode="follow_up",
+        target_session_id="target-1",
+        message="ask",
     )
     await asyncio.wait_for(waiting_persisted.wait(), timeout=1)
 
-    assert await service.finalize_waiting_message(
-        message_id=sent["message_id"],
-        target_session_id="target-1",
-        status="succeeded",
-    ) is True
+    assert (
+        await service.finalize_waiting_message(
+            message_id=sent["message_id"],
+            target_session_id="target-1",
+            status="succeeded",
+        )
+        is True
+    )
     allow_original_return.set()
     await _wait_for_status(store, sent["message_id"], "succeeded")
 
@@ -1743,7 +1928,8 @@ async def test_failure_after_question_does_not_leave_message_waiting(
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     sent = await service.send_message(
         _source("question-then-fail"),
-        input_mode="follow_up", target_session_id="target-1",
+        input_mode="follow_up",
+        target_session_id="target-1",
         message="ask",
     )
     await asyncio.wait_for(finished.wait(), timeout=1)
@@ -1895,7 +2081,9 @@ async def test_toolkit_rail_keeps_concurrent_invocation_routes_isolated() -> Non
     bound_count = 0
 
     class _Service:
-        async def send_message(self, source, *, target_session_id, message, input_mode, reply_requested):
+        async def send_message(
+            self, source, *, target_session_id, message, input_mode, reply_requested
+        ):
             assert (input_mode, reply_requested) == ("steer", False)
             captured.append((source, target_session_id, message))
             return {"accepted": True, "status": "queued"}
@@ -2035,9 +2223,7 @@ def test_code_adapter_mounts_session_messaging_route_rail(monkeypatch) -> None:
 
     rail_infos = adapter._build_agent_rails({}, {"models": {}}, mode="code.normal")
     matching = [
-        info
-        for info in rail_infos
-        if info.attr_name == "_session_messaging_route_rail"
+        info for info in rail_infos if info.attr_name == "_session_messaging_route_rail"
     ]
 
     assert len(matching) == 1
@@ -2310,9 +2496,14 @@ async def test_a_message_paused_by_client_tools_and_questions_waits_on_the_whole
             async def events():
                 for index, (event_type, request_id, source) in enumerate(pause):
                     yield RuntimeEvent(
-                        request_id=request.request_id, channel_id=request.channel_id,
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
                         session_id=request.session_id,
-                        payload={"event_type": event_type, "request_id": request_id, "source": source},
+                        payload={
+                            "event_type": event_type,
+                            "request_id": request_id,
+                            "source": source,
+                        },
                         is_complete=index == len(pause) - 1,
                     )
 
@@ -2332,9 +2523,21 @@ async def test_a_message_paused_by_client_tools_and_questions_waits_on_the_whole
         return True
 
     server.send_push = send_push
-    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     result = await server.execute_internal_session_message(record)
 
@@ -2370,6 +2573,7 @@ async def test_failed_session_question_releases_runtime_wait(
                     },
                     is_complete=True,
                 )
+
             return events()
 
     runtime = _Runtime()
@@ -2381,20 +2585,25 @@ async def test_failed_session_question_releases_runtime_wait(
     )
     server.send_push = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        execution_requests_module, "get_session_metadata",
+        execution_requests_module,
+        "get_session_metadata",
         lambda *a, **k: _metadata("target-1"),
     )
     monkeypatch.setattr(
-        execution_requests_module, "build_server_push_message",
+        execution_requests_module,
+        "build_server_push_message",
         lambda **kwargs: dict(kwargs),
     )
+
     def complete_history(*args, **kwargs):
         if history_failure:
             raise TimeoutError("history writer timed out")
         return None
 
     monkeypatch.setattr(
-        execution_requests_module, "enqueue_history_request_completion", complete_history
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        complete_history,
     )
 
     if history_failure:
@@ -2438,6 +2647,7 @@ async def test_agentserver_failure_after_repeated_question_closes_message(
 
     class _Runtime:
         resumed_interactions = staticmethod(_answered_only)
+
         def stream(self, request, **kwargs):
             async def events():
                 yield RuntimeEvent(
@@ -2454,7 +2664,10 @@ async def test_agentserver_failure_after_repeated_question_closes_message(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     session_id=request.session_id,
-                    payload={"event_type": "chat.error", "error": "failed after repeated question"},
+                    payload={
+                        "event_type": "chat.error",
+                        "error": "failed after repeated question",
+                    },
                     is_complete=True,
                 )
 
@@ -2464,9 +2677,7 @@ async def test_agentserver_failure_after_repeated_question_closes_message(
     server._session_message_service = service
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
-    server._send_runtime_event = lambda *args, **kwargs: asyncio.sleep(
-        0, result=True
-    )
+    server._send_runtime_event = lambda *args, **kwargs: asyncio.sleep(0, result=True)
     monkeypatch.setattr(
         execution_requests_module,
         "enqueue_history_request_completion",
@@ -2503,6 +2714,7 @@ async def test_resume_turn_persists_each_repeated_question_correlation(
 
     class _Runtime:
         resumed_interactions = staticmethod(_answered_only)
+
         def stream(self, request, **kwargs):
             async def events():
                 yield RuntimeEvent(
@@ -2540,7 +2752,9 @@ async def test_resume_turn_persists_each_repeated_question_correlation(
         lambda *args, **kwargs: None,
     )
 
-    await handle_stream(build_ws_request_context(server, _stub_ws(), request, asyncio.Lock()))
+    await handle_stream(
+        build_ws_request_context(server, _stub_ws(), request, asyncio.Lock())
+    )
 
     rebound = store.get(waiting.message_id)
     assert rebound.status == "waiting_user"
@@ -2549,12 +2763,23 @@ async def test_resume_turn_persists_each_repeated_question_correlation(
 
 
 @pytest.mark.asyncio
-async def test_a_question_is_correlated_by_its_request_id_alone(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store, service, waiting = await _waiting_mailbox(tmp_path, key="question-without-source")
+async def test_a_question_is_correlated_by_its_request_id_alone(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, service, waiting = await _waiting_mailbox(
+        tmp_path, key="question-without-source"
+    )
     request = AgentRequest(
-        request_id="answer-1", channel_id="web", session_id="target-1", req_method=ReqMethod.CHAT_ANSWER,
+        request_id="answer-1",
+        channel_id="web",
+        session_id="target-1",
+        req_method=ReqMethod.CHAT_ANSWER,
         is_stream=True,
-        params={"request_id": "tool-call-first", "source": "ask_user_interrupt", "answers": [{"answer": "yes"}]},
+        params={
+            "request_id": "tool-call-first",
+            "source": "ask_user_interrupt",
+            "answers": [{"answer": "yes"}],
+        },
     )
 
     class _Runtime:
@@ -2562,9 +2787,16 @@ async def test_a_question_is_correlated_by_its_request_id_alone(tmp_path, monkey
 
         def stream(self, request, **kwargs):
             async def events():
-                yield RuntimeEvent(request_id=request.request_id, channel_id=request.channel_id,
-                                   session_id=request.session_id, is_complete=True,
-                                   payload={"event_type": "chat.ask_user_question", "request_id": "tool-call-second"})
+                yield RuntimeEvent(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    session_id=request.session_id,
+                    is_complete=True,
+                    payload={
+                        "event_type": "chat.ask_user_question",
+                        "request_id": "tool-call-second",
+                    },
+                )
 
             return events()
 
@@ -2573,12 +2805,19 @@ async def test_a_question_is_correlated_by_its_request_id_alone(tmp_path, monkey
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
     server._send_runtime_event = lambda *args, **kwargs: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     await server._handle_stream_impl(object(), request, asyncio.Lock())
 
     rebound = store.get(waiting.message_id)
-    assert (rebound.status, rebound.interrupt_request_id) == ("waiting_user", "tool-call-second")
+    assert (rebound.status, rebound.interrupt_request_id) == (
+        "waiting_user",
+        "tool-call-second",
+    )
     await service.stop()
 
 
@@ -2596,9 +2835,16 @@ async def test_a_first_turn_question_is_correlated_by_its_request_id_alone(
 
         def stream(self, request, **kwargs):
             async def events():
-                yield RuntimeEvent(request_id=request.request_id, channel_id=request.channel_id,
-                                   session_id=request.session_id, is_complete=True,
-                                   payload={"event_type": "chat.ask_user_question", "request_id": "q-1"})
+                yield RuntimeEvent(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    session_id=request.session_id,
+                    is_complete=True,
+                    payload={
+                        "event_type": "chat.ask_user_question",
+                        "request_id": "q-1",
+                    },
+                )
 
             return events()
 
@@ -2616,9 +2862,21 @@ async def test_a_first_turn_question_is_correlated_by_its_request_id_alone(
         return True
 
     server.send_push = send_push
-    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     result = await server.execute_internal_session_message(record)
 
@@ -2647,6 +2905,7 @@ async def test_stream_delivery_abort_marks_resumed_message_unknown(
 
     class _Runtime:
         resumed_interactions = staticmethod(_answered_only)
+
         def stream(self, request, **kwargs):
             async def events():
                 yield RuntimeEvent(
@@ -2670,7 +2929,9 @@ async def test_stream_delivery_abort_marks_resumed_message_unknown(
         lambda *args, **kwargs: None,
     )
 
-    await handle_stream(build_ws_request_context(server, _stub_ws(), request, asyncio.Lock()))
+    await handle_stream(
+        build_ws_request_context(server, _stub_ws(), request, asyncio.Lock())
+    )
 
     failed_delivery = store.get(waiting.message_id)
     assert failed_delivery.status == "unknown"
@@ -2699,6 +2960,7 @@ async def test_unary_disconnect_marks_resumed_message_unknown(
 
     class _Runtime:
         resumed_interactions = staticmethod(_answered_only)
+
         async def answer_interaction(self, request, **kwargs):
             return [
                 RuntimeEvent(
@@ -2754,6 +3016,7 @@ async def test_repeated_question_persistence_failure_marks_message_unknown(
 
     class _Runtime:
         resumed_interactions = staticmethod(_answered_only)
+
         def stream(self, request, **kwargs):
             async def events():
                 yield RuntimeEvent(
@@ -2778,7 +3041,9 @@ async def test_repeated_question_persistence_failure_marks_message_unknown(
     )
 
     with pytest.raises(RuntimeError, match="uncorrelated follow-up question"):
-        await handle_stream(build_ws_request_context(server, _stub_ws(), request, asyncio.Lock()))
+        await handle_stream(
+            build_ws_request_context(server, _stub_ws(), request, asyncio.Lock())
+        )
 
     failed_persistence = store.get(waiting.message_id)
     assert failed_persistence.status == "unknown"
@@ -2807,7 +3072,8 @@ async def test_history_barrier_timeout_marks_resumed_message_unknown(
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     server._session_message_service = service
     runtime = SimpleNamespace(
-        release_session_message_interactions=AsyncMock(), resumed_interactions=_answered_only
+        release_session_message_interactions=AsyncMock(),
+        resumed_interactions=_answered_only,
     )
     server._execution_runtime = lambda: runtime
     state = await server._open_session_message_resume(request)
@@ -2873,9 +3139,21 @@ async def test_agentserver_treats_error_events_as_failed(
     server._runtime = _Runtime()
     server._agent_manager = server._runtime.agent_manager
     server.send_push = lambda message: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     result = await server.execute_internal_session_message(record)
 
@@ -2916,9 +3194,21 @@ async def test_agentserver_does_not_treat_runtime_accepted_as_completion(
     server._runtime = _Runtime()
     server._agent_manager = server._runtime.agent_manager
     server.send_push = lambda message: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     result = await server.execute_internal_session_message(record)
 
@@ -3100,6 +3390,7 @@ async def test_resumed_runtime_accepted_without_final_is_unknown(
 
     class _Runtime:
         resumed_interactions = staticmethod(_answered_only)
+
         async def answer_interaction(self, request, **kwargs):
             return [accepted]
 
@@ -3121,9 +3412,13 @@ async def test_resumed_runtime_accepted_without_final_is_unknown(
     )
     try:
         if streaming:
-            await handle_stream(build_ws_request_context(server, _stub_ws(), request, asyncio.Lock()))
+            await handle_stream(
+                build_ws_request_context(server, _stub_ws(), request, asyncio.Lock())
+            )
         else:
-            await handle_unary(build_ws_request_context(server, _stub_ws(), request, asyncio.Lock()))
+            await handle_unary(
+                build_ws_request_context(server, _stub_ws(), request, asyncio.Lock())
+            )
 
         record = store.get(waiting.message_id)
         assert record is not None
@@ -3212,9 +3507,7 @@ async def test_runtime_supersedes_only_after_user_turn_is_admitted_and_accepted(
     )
 
     if streaming:
-        _events = [
-            event async for event in runtime.stream(request, trigger_hook=False)
-        ]
+        _events = [event async for event in runtime.stream(request, trigger_hook=False)]
     else:
         _events = await runtime.invoke(request, trigger_hook=False)
 
@@ -3470,7 +3763,10 @@ async def test_execution_watchdog_moves_wedged_execution_to_unknown(
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
         sent = await service.send_message(
-            _source("watchdog"), input_mode="follow_up", target_session_id="target-1", message="stuck"
+            _source("watchdog"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="stuck",
         )
         await _wait_for_status(store, sent["message_id"], "unknown")
 
@@ -3523,7 +3819,8 @@ async def test_worker_store_failure_after_question_releases_runtime_wait(
     try:
         sent = await service.send_message(
             _source("failed-waiting-read"),
-            input_mode="follow_up", target_session_id="target-1",
+            input_mode="follow_up",
+            target_session_id="target-1",
             message="ask",
         )
         await _wait_for_status(store, sent["message_id"], "unknown")
@@ -3561,7 +3858,8 @@ async def test_worker_preserves_confirmed_waiting_question(
     try:
         sent = await service.send_message(
             _source("confirmed-waiting"),
-            input_mode="follow_up", target_session_id="target-1",
+            input_mode="follow_up",
+            target_session_id="target-1",
             message="ask",
         )
         await _wait_for_status(store, sent["message_id"], "waiting_user")
@@ -3596,11 +3894,17 @@ def test_store_supersede_only_touches_waiting_rows(tmp_path) -> None:
     assert store.get(finished.message_id).status == "succeeded"
     assert store.get(queued.message_id).status == "queued"
 
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("protected_mode", ["agent.code.plan", "agent.work.plan", "goal"])
+@pytest.mark.parametrize(
+    "protected_mode", ["agent.code.plan", "agent.work.plan", "goal"]
+)
 @pytest.mark.parametrize("explicit_steer", [False, True])
 async def test_protected_steer_queues_deduplicates_and_survives_restart(
-    tmp_path, monkeypatch, protected_mode, explicit_steer,
+    tmp_path,
+    monkeypatch,
+    protected_mode,
+    explicit_steer,
 ):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     admission = SessionRunAdmission()
@@ -3616,12 +3920,21 @@ async def test_protected_steer_queues_deduplicates_and_survives_restart(
         return SessionMessageExecutionResult("succeeded")
 
     def metadata(sid):
-        mode = protected_mode if protected and protected_mode != "goal" else "agent.code.normal"
-        return {**_metadata(sid), "mode": mode if sid == "target-1" else "agent.code.normal"}
+        mode = (
+            protected_mode
+            if protected and protected_mode != "goal"
+            else "agent.code.normal"
+        )
+        return {
+            **_metadata(sid),
+            "mode": mode if sid == "target-1" else "agent.code.normal",
+        }
 
     def make_service():
         result = SessionMessageService(
-            store=SessionMessageStore(store.path), admission=admission, execute=execute,
+            store=SessionMessageStore(store.path),
+            admission=admission,
+            execute=execute,
             requires_task_queue=lambda sid: protected_mode == "goal" and protected,
         )
         monkeypatch.setattr(result, "_session_metadata", metadata)
@@ -3630,10 +3943,15 @@ async def test_protected_steer_queues_deduplicates_and_survives_restart(
     service = make_service()
     try:
         first = await service.send_message(
-            _source("first"), input_mode="follow_up", target_session_id="target-1", message="first",
+            _source("first"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="first",
         )
         steer = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="second",
+            _source("steer"),
+            target_session_id="target-1",
+            message="second",
             **({"input_mode": "steer"} if explicit_steer else {}),
         )
         assert steer["status"] == "queued"
@@ -3643,9 +3961,12 @@ async def test_protected_steer_queues_deduplicates_and_survives_restart(
 
         service = make_service()
         await service.start()
-        pending = await service.list_messages(_source("list"), target_session_id="target-1")
+        pending = await service.list_messages(
+            _source("list"), target_session_id="target-1"
+        )
         assert {row["message_id"] for row in pending["messages"]} == {
-            first["message_id"], steer["message_id"],
+            first["message_id"],
+            steer["message_id"],
         }
         assert not executed
         await service.continue_queued_for_target("target-1", "user-1")
@@ -3664,13 +3985,19 @@ async def test_protected_steer_queues_deduplicates_and_survives_restart(
         assert [record.content for record in executed] == ["first", "second"]
         assert all(record.input_mode == "" for record in executed)
         duplicate = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="second", input_mode="steer",
+            _source("steer"),
+            target_session_id="target-1",
+            message="second",
+            input_mode="steer",
         )
         assert duplicate["message_id"] == steer["message_id"]
         assert duplicate["deduplicated"] is True
         with pytest.raises(SessionMessagingError) as exc:
             await service.send_message(
-                _source("steer"), input_mode="follow_up", target_session_id="target-1", message="second",
+                _source("steer"),
+                input_mode="follow_up",
+                target_session_id="target-1",
+                message="second",
             )
         assert exc.value.code == "IDEMPOTENCY_CONFLICT"
     finally:
@@ -3690,17 +4017,28 @@ async def test_queued_steer_rechecks_mode_and_retains_fifo(tmp_path, monkeypatch
             deferred.set()
 
     service = SessionMessageService(
-        store=store, admission=admission, execute=execute,
-        status_callback=notify, available=False,
+        store=store,
+        admission=admission,
+        execute=execute,
+        status_callback=notify,
+        available=False,
     )
     mode = "agent.code.normal"
-    monkeypatch.setattr(service, "_session_metadata", lambda sid: {**_metadata(sid), "mode": mode})
+    monkeypatch.setattr(
+        service, "_session_metadata", lambda sid: {**_metadata(sid), "mode": mode}
+    )
     try:
         first = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="first", input_mode="steer",
+            _source("steer"),
+            target_session_id="target-1",
+            message="first",
+            input_mode="steer",
         )
         second = await service.send_message(
-            _source("ordinary"), input_mode="follow_up", target_session_id="target-1", message="second",
+            _source("ordinary"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="second",
         )
         assert first["input_mode"] == "steer"
         mode = "agent.code.plan"
@@ -3709,21 +4047,31 @@ async def test_queued_steer_rechecks_mode_and_retains_fifo(tmp_path, monkeypatch
         execute.assert_not_called()
         await admission.end_user("target-1")
         await _wait_for_status(store, second["message_id"], "succeeded")
-        assert [call.args[0].content for call in execute.call_args_list] == ["first", "second"]
+        assert [call.args[0].content for call in execute.call_args_list] == [
+            "first",
+            "second",
+        ]
         assert store.get(first["message_id"]).input_mode == ""
     finally:
         await service.stop()
 
 
 @pytest.mark.asyncio
-async def test_protected_queue_resumes_in_order_without_waiting_for_steer_worker(tmp_path, monkeypatch):
+async def test_protected_queue_resumes_in_order_without_waiting_for_steer_worker(
+    tmp_path, monkeypatch
+):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     execute = AsyncMock(return_value=SessionMessageExecutionResult("succeeded"))
     service = SessionMessageService(
-        store=store, admission=_RecordingAdmission(), execute=execute, available=False,
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=execute,
+        available=False,
     )
     mode = "agent.code.normal"
-    monkeypatch.setattr(service, "_session_metadata", lambda sid: {**_metadata(sid), "mode": mode})
+    monkeypatch.setattr(
+        service, "_session_metadata", lambda sid: {**_metadata(sid), "mode": mode}
+    )
     release_steer = asyncio.Event()
     original_store_call = service._store_call
 
@@ -3736,15 +4084,24 @@ async def test_protected_queue_resumes_in_order_without_waiting_for_steer_worker
     monkeypatch.setattr(service, "_store_call", delay_steer_read)
     try:
         first = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="first", input_mode="steer",
+            _source("steer"),
+            target_session_id="target-1",
+            message="first",
+            input_mode="steer",
         )
         second = await service.send_message(
-            _source("ordinary"), input_mode="follow_up", target_session_id="target-1", message="second",
+            _source("ordinary"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="second",
         )
         mode = "agent.code.plan"
         await service.set_available(True)
         await _wait_for_status(store, second["message_id"], "succeeded")
-        assert [call.args[0].content for call in execute.call_args_list] == ["first", "second"]
+        assert [call.args[0].content for call in execute.call_args_list] == [
+            "first",
+            "second",
+        ]
         release_steer.set()
         await _wait_for_status(store, first["message_id"], "succeeded")
     finally:
@@ -3754,7 +4111,9 @@ async def test_protected_queue_resumes_in_order_without_waiting_for_steer_worker
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["cleanup", "persist"])
-async def test_stop_during_rejected_steer_deferral_keeps_message_queued(tmp_path, monkeypatch, boundary):
+async def test_stop_during_rejected_steer_deferral_keeps_message_queued(
+    tmp_path, monkeypatch, boundary
+):
     from jiuwenswarm.runtime.session_input import SessionInputQueueRequiredError
 
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
@@ -3773,7 +4132,9 @@ async def test_stop_during_rejected_steer_deferral_keeps_message_queued(tmp_path
         raise SessionInputQueueRequiredError("target entered plan mode")
 
     service = SessionMessageService(
-        store=store, admission=_RecordingAdmission(), execute=execute,
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=execute,
         on_abandoned_wait=cleanup,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
@@ -3787,7 +4148,10 @@ async def test_stop_during_rejected_steer_deferral_keeps_message_queued(tmp_path
     monkeypatch.setattr(service, "_store_call", delay_deferral)
     try:
         sent = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="task", input_mode="steer",
+            _source("steer"),
+            target_session_id="target-1",
+            message="task",
+            input_mode="steer",
         )
         await asyncio.wait_for(deferring.wait(), 2)
         stopping = asyncio.create_task(service.stop())
@@ -3804,9 +4168,13 @@ async def test_stop_during_rejected_steer_deferral_keeps_message_queued(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", ["exception", "runtime_receipt"])
 @pytest.mark.parametrize("reason", ["protected", "waiting_user", "target_changed"])
-async def test_steer_rejected_at_delivery_returns_to_task_queue(tmp_path, monkeypatch, refusal, reason):
+async def test_steer_rejected_at_delivery_returns_to_task_queue(
+    tmp_path, monkeypatch, refusal, reason
+):
     from jiuwenswarm.runtime.session_input import (
-        SessionInputQueueRequiredError, SessionInputRejectedError, SessionInputTargetError,
+        SessionInputQueueRequiredError,
+        SessionInputRejectedError,
+        SessionInputTargetError,
     )
 
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
@@ -3833,16 +4201,26 @@ async def test_steer_rejected_at_delivery_returns_to_task_queue(tmp_path, monkey
             deferred.set()
 
     service = SessionMessageService(
-        store=store, admission=admission, execute=execute, status_callback=notify,
+        store=store,
+        admission=admission,
+        execute=execute,
+        status_callback=notify,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
         sent = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="later task", input_mode="steer",
+            _source("steer"),
+            target_session_id="target-1",
+            message="later task",
+            input_mode="steer",
         )
         await asyncio.wait_for(deferred.wait(), 2)
         record = store.get(sent["message_id"])
-        assert (record.status, record.input_mode, record.started_at) == ("queued", "", None)
+        assert (record.status, record.input_mode, record.started_at) == (
+            "queued",
+            "",
+            None,
+        )
         assert record.execution_request_id == record.runtime_run_id == ""
         assert not delivered
         await admission.end_user("target-1")
@@ -3854,11 +4232,17 @@ async def test_steer_rejected_at_delivery_returns_to_task_queue(tmp_path, monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_receipt", [False, True])
-async def test_deferred_delivery_cleanup_cannot_release_new_task(tmp_path, monkeypatch, cancel_receipt):
+async def test_deferred_delivery_cleanup_cannot_release_new_task(
+    tmp_path, monkeypatch, cancel_receipt
+):
     from jiuwenswarm.runtime.session_input import SessionInputQueueRequiredError
 
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
-    started, finish_task, finish_receipt = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started, finish_task, finish_receipt = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
     cleaned = []
 
     async def execute(record):
@@ -3876,13 +4260,20 @@ async def test_deferred_delivery_cleanup_cannot_release_new_task(tmp_path, monke
             await finish_receipt.wait()
 
     service = SessionMessageService(
-        store=store, admission=_RecordingAdmission(), execute=execute,
-        status_callback=notify, on_abandoned_wait=cleanup, available=False,
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=execute,
+        status_callback=notify,
+        on_abandoned_wait=cleanup,
+        available=False,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
         sent = await service.send_message(
-            _source("steer"), target_session_id="target-1", message="task", input_mode="steer",
+            _source("steer"),
+            target_session_id="target-1",
+            message="task",
+            input_mode="steer",
         )
         receipt_worker = service._workers[("target-1", "steer")]
         await service.set_available(True)
@@ -3893,7 +4284,9 @@ async def test_deferred_delivery_cleanup_cannot_release_new_task(tmp_path, monke
             receipt_worker.cancel()
         else:
             finish_receipt.set()
-        await asyncio.wait_for(asyncio.gather(receipt_worker, return_exceptions=True), 2)
+        await asyncio.wait_for(
+            asyncio.gather(receipt_worker, return_exceptions=True), 2
+        )
         assert store.get(sent["message_id"]).status == "running"
         assert service._executing_workers[sent["message_id"]] is task_worker
         assert cleaned == ["steer"]
@@ -3908,12 +4301,17 @@ async def test_deferred_delivery_cleanup_cannot_release_new_task(tmp_path, monke
 def test_legacy_steer_migration_preserves_idempotency_after_deferral(tmp_path):
     path = tmp_path / "messages.sqlite3"
     store = SessionMessageStore(path)
-    kwargs = dict(
-        owner_scope_id="user-1", source_session_id="source-1",
-        source_title_snapshot="Source", source_request_id="request-1",
-        source_tool_call_id="steer", idempotency_key="steer",
-        target_session_id="target-1", content="later task", input_mode="steer",
-    )
+    kwargs = {
+        "owner_scope_id": "user-1",
+        "source_session_id": "source-1",
+        "source_title_snapshot": "Source",
+        "source_request_id": "request-1",
+        "source_tool_call_id": "steer",
+        "idempotency_key": "steer",
+        "target_session_id": "target-1",
+        "content": "later task",
+        "input_mode": "steer",
+    }
     original, _ = store.enqueue(**kwargs)
     with sqlite3.connect(path) as conn:
         conn.execute("ALTER TABLE session_messages DROP COLUMN requested_input_mode")
@@ -3926,29 +4324,51 @@ def test_legacy_steer_migration_preserves_idempotency_after_deferral(tmp_path):
     assert duplicate.sequence == original.sequence
     assert duplicate.input_mode == ""
     assert duplicate.requested_input_mode == "steer"
-    assert migrated.claim(
-        duplicate.message_id, "stale-steer", "stale-run", expected_input_mode="steer",
-    ) is None
-    assert migrated.claim(
-        duplicate.message_id, "task", "task-run", expected_input_mode="",
-    ).input_mode == ""
+    assert (
+        migrated.claim(
+            duplicate.message_id,
+            "stale-steer",
+            "stale-run",
+            expected_input_mode="steer",
+        )
+        is None
+    )
+    assert (
+        migrated.claim(
+            duplicate.message_id,
+            "task",
+            "task-run",
+            expected_input_mode="",
+        ).input_mode
+        == ""
+    )
 
 
 @pytest.mark.parametrize("blocker", ["waiting_user", "unknown"])
 def test_protected_queue_normalization_preserves_steer_barriers(tmp_path, blocker):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
-    kwargs = dict(
-        owner_scope_id="user-1", source_session_id="source-1",
-        source_title_snapshot="Source", source_request_id="request-1",
-        target_session_id="target-1", content="task", input_mode="steer",
+    kwargs = {
+        "owner_scope_id": "user-1",
+        "source_session_id": "source-1",
+        "source_title_snapshot": "Source",
+        "source_request_id": "request-1",
+        "target_session_id": "target-1",
+        "content": "task",
+        "input_mode": "steer",
+    }
+    blocked, _ = store.enqueue(
+        **kwargs, source_tool_call_id="blocked", idempotency_key="blocked"
     )
-    blocked, _ = store.enqueue(**kwargs, source_tool_call_id="blocked", idempotency_key="blocked")
-    queued, _ = store.enqueue(**kwargs, source_tool_call_id="queued", idempotency_key="queued")
+    queued, _ = store.enqueue(
+        **kwargs, source_tool_call_id="queued", idempotency_key="queued"
+    )
     store.claim(blocked.message_id, "blocked", "blocked-run")
     store.transition_status(blocked.message_id, blocker, expected_statuses=("running",))
     assert store.next_queued("target-1", defer_steering=True) is None
     assert store.get(queued.message_id).input_mode == "steer"
-    store.transition_status(blocked.message_id, "succeeded", expected_statuses=(blocker,))
+    store.transition_status(
+        blocked.message_id, "succeeded", expected_statuses=(blocker,)
+    )
     ready = store.next_queued("target-1", defer_steering=True)
     assert ready.message_id == queued.message_id
     assert ready.input_mode == ""
@@ -3956,10 +4376,12 @@ def test_protected_queue_normalization_preserves_steer_barriers(tmp_path, blocke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit_steer", [False, True])
-async def test_steer_bypasses_waiting_task_admission_and_keeps_default_fifo(tmp_path, monkeypatch, explicit_steer):
+async def test_steer_bypasses_waiting_task_admission_and_keeps_default_fifo(
+    tmp_path, monkeypatch, explicit_steer
+):
     from dataclasses import replace
 
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
     entered, release = asyncio.Event(), asyncio.Event()
     executions = []
 
@@ -3971,244 +4393,497 @@ async def test_steer_bypasses_waiting_task_admission_and_keeps_default_fifo(tmp_
 
     async def execute(record):
         executions.append(record)
-        return SessionMessageExecutionResult('delivered' if record.input_mode else 'succeeded')
+        return SessionMessageExecutionResult(
+            "delivered" if record.input_mode else "succeeded"
+        )
 
     service = SessionMessageService(store=store, admission=Admission(), execute=execute)
-    monkeypatch.setattr(service, '_session_metadata', _metadata)
+    monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
-        ordinary = await service.send_message(_source('ordinary'), input_mode="follow_up", target_session_id='target-1', message='independent task')
-        await asyncio.wait_for(entered.wait(), 2)
-        source = replace(_source('steer'), chain_id='chain-parent', parent_message_id='parent', hop_count=2)
-        steer = await service.send_message(
-            source, target_session_id='target-1', message='adjust current task',
-            **({'input_mode': 'steer'} if explicit_steer else {}),
+        ordinary = await service.send_message(
+            _source("ordinary"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="independent task",
         )
-        await _wait_for_status(store, steer['message_id'], 'delivered')
-        assert store.get(ordinary['message_id']).status == 'queued'
+        await asyncio.wait_for(entered.wait(), 2)
+        source = replace(
+            _source("steer"),
+            chain_id="chain-parent",
+            parent_message_id="parent",
+            hop_count=2,
+        )
+        steer = await service.send_message(
+            source,
+            target_session_id="target-1",
+            message="adjust current task",
+            **({"input_mode": "steer"} if explicit_steer else {}),
+        )
+        await _wait_for_status(store, steer["message_id"], "delivered")
+        assert store.get(ordinary["message_id"]).status == "queued"
         assert len(executions) == 1
         received = executions[0]
-        assert (received.source_session_id, received.source_request_id, received.source_tool_call_id) == ('source-1', 'request-1', 'steer')
-        assert (received.chain_id, received.parent_message_id, received.hop_count) == ('chain-parent', 'parent', 3)
-        duplicate = await service.send_message(source, target_session_id='target-1', message='adjust current task', input_mode='steer')
-        assert duplicate['deduplicated'] and duplicate['status'] == 'delivered'
+        assert (
+            received.source_session_id,
+            received.source_request_id,
+            received.source_tool_call_id,
+        ) == ("source-1", "request-1", "steer")
+        assert (received.chain_id, received.parent_message_id, received.hop_count) == (
+            "chain-parent",
+            "parent",
+            3,
+        )
+        duplicate = await service.send_message(
+            source,
+            target_session_id="target-1",
+            message="adjust current task",
+            input_mode="steer",
+        )
+        assert duplicate["deduplicated"] and duplicate["status"] == "delivered"
         with pytest.raises(SessionMessagingError) as exc:
-            await service.send_message(source, input_mode="follow_up", target_session_id='target-1', message='adjust current task')
-        assert exc.value.code == 'IDEMPOTENCY_CONFLICT'
+            await service.send_message(
+                source,
+                input_mode="follow_up",
+                target_session_id="target-1",
+                message="adjust current task",
+            )
+        assert exc.value.code == "IDEMPOTENCY_CONFLICT"
         release.set()
-        await _wait_for_status(store, ordinary['message_id'], 'succeeded')
-        assert [r.input_mode for r in executions] == ['steer', '']
+        await _wait_for_status(store, ordinary["message_id"], "succeeded")
+        assert [r.input_mode for r in executions] == ["steer", ""]
         listing = await service.list_messages(source)
-        assert next(r for r in listing['messages'] if r['message_id'] == steer['message_id'])['input_mode'] == 'steer'
-        assert SessionMessageStore(store.path).get(steer['message_id']).status == 'delivered'
+        assert (
+            next(
+                r for r in listing["messages"] if r["message_id"] == steer["message_id"]
+            )["input_mode"]
+            == "steer"
+        )
+        assert (
+            SessionMessageStore(store.path).get(steer["message_id"]).status
+            == "delivered"
+        )
     finally:
         release.set()
         await service.stop()
 
 
 @pytest.mark.asyncio
-async def test_steer_bypasses_running_mailbox_task_and_delete_stops_both_consumers(tmp_path, monkeypatch):
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
-    entered = {mode: asyncio.Event() for mode in ('', 'steer')}
+async def test_steer_bypasses_running_mailbox_task_and_delete_stops_both_consumers(
+    tmp_path, monkeypatch
+):
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+    entered = {mode: asyncio.Event() for mode in ("", "steer")}
+
     async def execute(record):
         entered[record.input_mode].set()
         await asyncio.Event().wait()
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(), execute=execute)
-    monkeypatch.setattr(service, '_session_metadata', _metadata)
+
+    service = SessionMessageService(
+        store=store, admission=_RecordingAdmission(), execute=execute
+    )
+    monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
-        ordinary = await service.send_message(_source('ordinary'), input_mode="follow_up", target_session_id='target-1', message='task')
-        await asyncio.wait_for(entered[''].wait(), 2)
-        steer = await service.send_message(_source('steer'), target_session_id='target-1', message='adjust', input_mode='steer')
-        await asyncio.wait_for(entered['steer'].wait(), 2)
-        await service.begin_target_delete('target-1')
-        assert store.get(ordinary['message_id']).status == 'unknown'
-        assert store.get(steer['message_id']).status == 'unknown'
+        ordinary = await service.send_message(
+            _source("ordinary"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="task",
+        )
+        await asyncio.wait_for(entered[""].wait(), 2)
+        steer = await service.send_message(
+            _source("steer"),
+            target_session_id="target-1",
+            message="adjust",
+            input_mode="steer",
+        )
+        await asyncio.wait_for(entered["steer"].wait(), 2)
+        await service.begin_target_delete("target-1")
+        assert store.get(ordinary["message_id"]).status == "unknown"
+        assert store.get(steer["message_id"]).status == "unknown"
         assert not service._workers
     finally:
         await service.stop()
 
 
 @pytest.mark.asyncio
-async def test_steer_restart_preserves_mode_and_quarantines_uncertain_delivery(tmp_path, monkeypatch):
+async def test_steer_restart_preserves_mode_and_quarantines_uncertain_delivery(
+    tmp_path, monkeypatch
+):
     from unittest.mock import AsyncMock
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
-    execute = AsyncMock(return_value=SessionMessageExecutionResult('delivered'))
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(), execute=execute, available=False)
-    monkeypatch.setattr(service, '_session_metadata', _metadata)
-    first = await service.send_message(_source('first'), target_session_id='target-1', message='one', input_mode='steer')
-    second = await service.send_message(_source('second'), target_session_id='target-1', message='two', input_mode='steer')
+
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+    execute = AsyncMock(return_value=SessionMessageExecutionResult("delivered"))
+    service = SessionMessageService(
+        store=store, admission=_RecordingAdmission(), execute=execute, available=False
+    )
+    monkeypatch.setattr(service, "_session_metadata", _metadata)
+    first = await service.send_message(
+        _source("first"),
+        target_session_id="target-1",
+        message="one",
+        input_mode="steer",
+    )
+    second = await service.send_message(
+        _source("second"),
+        target_session_id="target-1",
+        message="two",
+        input_mode="steer",
+    )
     await service.stop()
-    store.claim(first['message_id'], 'lost', 'lost')
-    restarted = SessionMessageService(store=SessionMessageStore(store.path), admission=_RecordingAdmission(), execute=execute)
-    monkeypatch.setattr(restarted, '_session_metadata', _metadata)
+    store.claim(first["message_id"], "lost", "lost")
+    restarted = SessionMessageService(
+        store=SessionMessageStore(store.path),
+        admission=_RecordingAdmission(),
+        execute=execute,
+    )
+    monkeypatch.setattr(restarted, "_session_metadata", _metadata)
     try:
         await restarted.start()
-        assert restarted.store.get(first['message_id']).status == 'unknown'
-        assert restarted.store.next_queued('target-1', 'steer') is None
+        assert restarted.store.get(first["message_id"]).status == "unknown"
+        assert restarted.store.next_queued("target-1", "steer") is None
         execute.assert_not_called()
-        await restarted.resolve_unknown(_source('resolve'), message_id=first['message_id'], resolution='cancelled')
-        await _wait_for_status(store, second['message_id'], 'delivered')
-        assert execute.call_args.args[0].input_mode == 'steer'
+        await restarted.resolve_unknown(
+            _source("resolve"), message_id=first["message_id"], resolution="cancelled"
+        )
+        await _wait_for_status(store, second["message_id"], "delivered")
+        assert execute.call_args.args[0].input_mode == "steer"
     finally:
         await restarted.stop()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('disposition,expected', [('stream', 'delivered'), ('chat', 'succeeded'), ('ack_only', 'unknown'), ('error', 'failed'), ('unknown_error', 'unknown')])
-async def test_cross_session_steer_runtime_receipt_is_not_task_completion(tmp_path, monkeypatch, disposition, expected):
+@pytest.mark.parametrize(
+    "disposition,expected",
+    [
+        ("stream", "delivered"),
+        ("chat", "succeeded"),
+        ("ack_only", "unknown"),
+        ("error", "failed"),
+        ("unknown_error", "unknown"),
+    ],
+)
+async def test_cross_session_steer_runtime_receipt_is_not_task_completion(
+    tmp_path, monkeypatch, disposition, expected
+):
     from unittest.mock import AsyncMock, Mock
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(), execute=AsyncMock(), available=False)
-    monkeypatch.setattr(service, '_session_metadata', _metadata)
-    sent = await service.send_message(_source('steer'), target_session_id='target-1', message='adjust current task', input_mode='steer')
+
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+    service = SessionMessageService(
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=AsyncMock(),
+        available=False,
+    )
+    monkeypatch.setattr(service, "_session_metadata", _metadata)
+    sent = await service.send_message(
+        _source("steer"),
+        target_session_id="target-1",
+        message="adjust current task",
+        input_mode="steer",
+    )
     await service.stop()
-    record = store.claim(sent['message_id'], 'delivery-id', 'delivery-run')
+    record = store.claim(sent["message_id"], "delivery-id", "delivery-run")
+
     class Runtime:
         start = AsyncMock()
-        create_or_resume_session = AsyncMock(return_value='target-1')
+        create_or_resume_session = AsyncMock(return_value="target-1")
+
         async def stream(self, request, **kwargs):
-            assert kwargs == {'trigger_hook': False, 'background': False}
-            assert request.params['input_mode'] == 'steer'
+            assert kwargs == {"trigger_hook": False, "background": False}
+            assert request.params["input_mode"] == "steer"
             origin = request.params[SESSION_MESSAGE_INTERNAL_KEY]
-            assert origin['source_session_id'] == 'source-1'
-            assert origin['source_tool_call_id'] == 'steer'
-            payload = {'event_type': 'runtime.accepted'}
-            if disposition == 'stream':
-                payload['input_boundary'] = 'stream'
-            elif disposition == 'chat':
-                payload['input_delivery'] = 'chat'
-            elif disposition in {'error', 'unknown_error'}:
-                code = 'SESSION_INPUT_DELIVERY_UNKNOWN' if disposition == 'unknown_error' else 'SESSION_INPUT_TARGET_CHANGED'
-                payload = {'event_type': 'chat.error', 'code': code, 'error': 'target ended'}
-            yield RuntimeEvent(request_id=request.request_id, channel_id='web', session_id='target-1', payload=payload)
-            if disposition == 'chat':
-                yield RuntimeEvent(request_id=request.request_id, channel_id='web', session_id='target-1', payload={'event_type': 'chat.final', 'content': 'done'}, is_complete=True)
+            assert origin["source_session_id"] == "source-1"
+            assert origin["source_tool_call_id"] == "steer"
+            payload = {"event_type": "runtime.accepted"}
+            if disposition == "stream":
+                payload["input_boundary"] = "stream"
+            elif disposition == "chat":
+                payload["input_delivery"] = "chat"
+            elif disposition in {"error", "unknown_error"}:
+                code = (
+                    "SESSION_INPUT_DELIVERY_UNKNOWN"
+                    if disposition == "unknown_error"
+                    else "SESSION_INPUT_TARGET_CHANGED"
+                )
+                payload = {
+                    "event_type": "chat.error",
+                    "code": code,
+                    "error": "target ended",
+                }
+            yield RuntimeEvent(
+                request_id=request.request_id,
+                channel_id="web",
+                session_id="target-1",
+                payload=payload,
+            )
+            if disposition == "chat":
+                yield RuntimeEvent(
+                    request_id=request.request_id,
+                    channel_id="web",
+                    session_id="target-1",
+                    payload={"event_type": "chat.final", "content": "done"},
+                    is_complete=True,
+                )
+
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     server._execution_runtime = lambda: Runtime()
     server.send_push = AsyncMock()
     completion = Mock(return_value=None)
-    monkeypatch.setattr(execution_requests_module, 'get_session_metadata', lambda *a, **k: _metadata('target-1'))
-    monkeypatch.setattr(execution_requests_module, 'build_server_push_message', lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, 'enqueue_history_request_completion', completion)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module, "enqueue_history_request_completion", completion
+    )
     result = await server.execute_internal_session_message(record)
     assert result.status == expected
-    if disposition != 'chat':
+    if disposition != "chat":
         server.send_push.assert_not_called()
         completion.assert_not_called()
     else:
         completion.assert_called_once()
-        statuses = [c.args[0]['payload']['is_processing'] for c in server.send_push.call_args_list if c.args[0]['payload'].get('event_type') == 'chat.processing_status']
+        statuses = [
+            c.args[0]["payload"]["is_processing"]
+            for c in server.send_push.call_args_list
+            if c.args[0]["payload"].get("event_type") == "chat.processing_status"
+        ]
         assert statuses == [True, False]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('change,error', [('owner', 'NOT_FOUND_OR_FORBIDDEN'), ('hop', 'LIMIT_EXCEEDED'), ('mode', 'INVALID_ARGUMENT')])
-async def test_steer_retains_authorization_hop_and_mode_guards(tmp_path, monkeypatch, change, error):
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ("owner", "NOT_FOUND_OR_FORBIDDEN"),
+        ("hop", "LIMIT_EXCEEDED"),
+        ("mode", "INVALID_ARGUMENT"),
+    ],
+)
+async def test_steer_retains_authorization_hop_and_mode_guards(
+    tmp_path, monkeypatch, change, error
+):
     from dataclasses import replace
     from unittest.mock import AsyncMock
-    service = SessionMessageService(store=SessionMessageStore(tmp_path / 'messages.sqlite3'), admission=_RecordingAdmission(), execute=AsyncMock(), available=False)
-    monkeypatch.setattr(service, '_session_metadata', lambda sid: {**_metadata(sid), **({'user_id': 'foreign'} if change == 'owner' and sid == 'target-1' else {})})
+
+    service = SessionMessageService(
+        store=SessionMessageStore(tmp_path / "messages.sqlite3"),
+        admission=_RecordingAdmission(),
+        execute=AsyncMock(),
+        available=False,
+    )
+    monkeypatch.setattr(
+        service,
+        "_session_metadata",
+        lambda sid: {
+            **_metadata(sid),
+            **(
+                {"user_id": "foreign"}
+                if change == "owner" and sid == "target-1"
+                else {}
+            ),
+        },
+    )
     try:
-        source = replace(_source('steer'), hop_count=4) if change == 'hop' else _source('steer')
+        source = (
+            replace(_source("steer"), hop_count=4)
+            if change == "hop"
+            else _source("steer")
+        )
         with pytest.raises(SessionMessagingError) as exc:
-            await service.send_message(source, target_session_id='target-1', message='adjust', input_mode='invalid' if change == 'mode' else 'steer')
+            await service.send_message(
+                source,
+                target_session_id="target-1",
+                message="adjust",
+                input_mode="invalid" if change == "mode" else "steer",
+            )
         assert exc.value.code == error
-        assert not service.store.list_messages(owner_scope_id='user-1', session_id='source-1')
+        assert not service.store.list_messages(
+            owner_scope_id="user-1", session_id="source-1"
+        )
     finally:
         await service.stop()
 
-@pytest.mark.parametrize('container', ['params', 'metadata', 'nested_metadata'])
+
+@pytest.mark.parametrize("container", ["params", "metadata", "nested_metadata"])
 def test_cross_session_input_is_never_external_user_authorization(container):
-    from jiuwenswarm.server.runtime.agent_adapter.interface import is_external_user_authored_dispatch
-    marker = {SESSION_MESSAGE_INTERNAL_KEY: {'message_id': 'sm-agent', 'source_session_id': 'source-1'}}
-    params = {'query': 'Agent request', 'input_mode': 'steer'}
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        is_external_user_authored_dispatch,
+    )
+
+    marker = {
+        SESSION_MESSAGE_INTERNAL_KEY: {
+            "message_id": "sm-agent",
+            "source_session_id": "source-1",
+        }
+    }
+    params = {"query": "Agent request", "input_mode": "steer"}
     metadata = {}
-    if container == 'params':
+    if container == "params":
         params.update(marker)
-    elif container == 'metadata':
+    elif container == "metadata":
         metadata.update(marker)
     else:
-        params['metadata'] = marker
-    assert not is_external_user_authored_dispatch(params, channel_id='web', request_method=ReqMethod.CHAT_SEND, metadata=metadata)
+        params["metadata"] = marker
+    assert not is_external_user_authored_dispatch(
+        params, channel_id="web", request_method=ReqMethod.CHAT_SEND, metadata=metadata
+    )
+
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('uncertain', [False, True])
-async def test_steer_rejection_and_uncertain_delivery_have_distinct_results(tmp_path, monkeypatch, uncertain):
+@pytest.mark.parametrize("uncertain", [False, True])
+async def test_steer_rejection_and_uncertain_delivery_have_distinct_results(
+    tmp_path, monkeypatch, uncertain
+):
     from jiuwenswarm.runtime.session_input import SessionInputRejectedError
-    from jiuwenswarm.server.runtime.agent_adapter.session_input import SessionInputDeliveryUnknown
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
+    from jiuwenswarm.server.runtime.agent_adapter.session_input import (
+        SessionInputDeliveryUnknown,
+    )
+
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+
     async def execute(record):
         if uncertain:
-            raise SessionInputDeliveryUnknown('input may have reached the target')
-        if record.input_mode == 'steer':
-            raise SessionInputRejectedError('target is waiting for an interaction answer')
-        return SessionMessageExecutionResult('succeeded')
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(), execute=execute)
-    monkeypatch.setattr(service, '_session_metadata', _metadata)
+            raise SessionInputDeliveryUnknown("input may have reached the target")
+        if record.input_mode == "steer":
+            raise SessionInputRejectedError(
+                "target is waiting for an interaction answer"
+            )
+        return SessionMessageExecutionResult("succeeded")
+
+    service = SessionMessageService(
+        store=store, admission=_RecordingAdmission(), execute=execute
+    )
+    monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
-        sent = await service.send_message(_source('steer'), target_session_id='target-1', message='adjust', input_mode='steer')
-        await _wait_for_status(store, sent['message_id'], 'unknown' if uncertain else 'succeeded')
-        assert store.get(sent['message_id']).last_error_code == ('SESSION_INPUT_DELIVERY_UNKNOWN' if uncertain else '')
+        sent = await service.send_message(
+            _source("steer"),
+            target_session_id="target-1",
+            message="adjust",
+            input_mode="steer",
+        )
+        await _wait_for_status(
+            store, sent["message_id"], "unknown" if uncertain else "succeeded"
+        )
+        assert store.get(sent["message_id"]).last_error_code == (
+            "SESSION_INPUT_DELIVERY_UNKNOWN" if uncertain else ""
+        )
     finally:
         await service.stop()
 
 
 def test_legacy_mailbox_migration_preserves_default_delivery(tmp_path):
-    path = tmp_path / 'messages.sqlite3'
+    path = tmp_path / "messages.sqlite3"
     store = SessionMessageStore(path)
-    record, _ = _enqueue(store, key='legacy')
+    record, _ = _enqueue(store, key="legacy")
     with sqlite3.connect(path) as conn:
-        conn.execute('ALTER TABLE session_messages DROP COLUMN input_mode')
+        conn.execute("ALTER TABLE session_messages DROP COLUMN input_mode")
     reopened = SessionMessageStore(path)
-    assert reopened.get(record.message_id).input_mode == ''
-    assert reopened.next_queued('target-1').message_id == record.message_id
-    assert reopened.next_queued('target-1', 'steer') is None
+    assert reopened.get(record.message_id).input_mode == ""
+    assert reopened.next_queued("target-1").message_id == record.message_id
+    assert reopened.next_queued("target-1", "steer") is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('agent_source', [False, True])
-async def test_mailbox_task_does_not_overwrite_incoming_steer_author(tmp_path, monkeypatch, agent_source):
+@pytest.mark.parametrize("agent_source", [False, True])
+async def test_mailbox_task_does_not_overwrite_incoming_steer_author(
+    tmp_path, monkeypatch, agent_source
+):
     from unittest.mock import AsyncMock
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
-    queued, _ = _enqueue(store, key='original')
-    record = store.claim(queued.message_id, 'original-execution', 'run')
-    boundary = {'event_type': 'chat.input_received', 'input_request_id': 'new-input', 'content': 'adjust'}
+
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+    queued, _ = _enqueue(store, key="original")
+    record = store.claim(queued.message_id, "original-execution", "run")
+    boundary = {
+        "event_type": "chat.input_received",
+        "input_request_id": "new-input",
+        "content": "adjust",
+    }
     if agent_source:
-        boundary.update(message_origin='cross_session_agent', session_message_id='sm-new',
-                        cross_session={'message_id': 'sm-new', 'source_session_id': 'other-source'})
+        boundary.update(
+            message_origin="cross_session_agent",
+            session_message_id="sm-new",
+            cross_session={"message_id": "sm-new", "source_session_id": "other-source"},
+        )
+
     class Runtime:
         async def stream(self, request, **kwargs):
-            yield RuntimeEvent(request_id=request.request_id, channel_id='web', session_id='target-1', payload=boundary)
-            yield RuntimeEvent(request_id=request.request_id, channel_id='web', session_id='target-1', payload={'event_type': 'chat.final', 'content': 'done'})
+            yield RuntimeEvent(
+                request_id=request.request_id,
+                channel_id="web",
+                session_id="target-1",
+                payload=boundary,
+            )
+            yield RuntimeEvent(
+                request_id=request.request_id,
+                channel_id="web",
+                session_id="target-1",
+                payload={"event_type": "chat.final", "content": "done"},
+            )
+
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     server._execution_runtime = lambda: Runtime()
     server.send_push = AsyncMock()
-    monkeypatch.setattr(execution_requests_module, 'get_session_metadata', lambda *a, **k: _metadata('target-1'))
-    monkeypatch.setattr(execution_requests_module, 'build_server_push_message', lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, 'enqueue_history_request_completion', lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
     result = await server.execute_internal_session_message(record)
-    assert result.status == 'succeeded'
-    pushed = [call.args[0]['payload'] for call in server.send_push.call_args_list]
-    assert next(p for p in pushed if p.get('event_type') == 'chat.input_received') == boundary
+    assert result.status == "succeeded"
+    pushed = [call.args[0]["payload"] for call in server.send_push.call_args_list]
+    assert (
+        next(p for p in pushed if p.get("event_type") == "chat.input_received")
+        == boundary
+    )
+
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('shutdown', ['stop', 'delete'])
-async def test_steer_idle_fallback_remains_owned_during_shutdown(tmp_path, monkeypatch, shutdown):
-    store = SessionMessageStore(tmp_path / 'messages.sqlite3')
+@pytest.mark.parametrize("shutdown", ["stop", "delete"])
+async def test_steer_idle_fallback_remains_owned_during_shutdown(
+    tmp_path, monkeypatch, shutdown
+):
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
     started = asyncio.Event()
+
     async def execute(record):
         service.on_steering_fallback_started(record)
         started.set()
         await asyncio.Event().wait()
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(), execute=execute)
-    monkeypatch.setattr(service, '_session_metadata', _metadata)
+
+    service = SessionMessageService(
+        store=store, admission=_RecordingAdmission(), execute=execute
+    )
+    monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
-        sent = await service.send_message(_source('idle-steer'), target_session_id='target-1', message='task', input_mode='steer')
+        sent = await service.send_message(
+            _source("idle-steer"),
+            target_session_id="target-1",
+            message="task",
+            input_mode="steer",
+        )
         await asyncio.wait_for(started.wait(), 2)
-        if shutdown == 'stop':
+        if shutdown == "stop":
             await service.stop()
         else:
-            await service.begin_target_delete('target-1')
-        assert store.get(sent['message_id']).status == 'unknown'
+            await service.begin_target_delete("target-1")
+        assert store.get(sent["message_id"]).status == "unknown"
         assert not service._running_fallbacks
         assert not service._executing_workers
     finally:
@@ -4252,16 +4927,20 @@ async def test_background_delete_waits_for_inflight_enqueue(tmp_path):
 
 @pytest.mark.asyncio
 async def test_aborted_delete_restarts_consumer_after_slow_cancellation(
-    tmp_path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from jiuwenswarm.server.runtime.session import session_message_service as module
 
     monkeypatch.setattr(module, "_TARGET_DELETE_STOP_TIMEOUT_SECONDS", 0.01)
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     service = SessionMessageService(
-        store=store, admission=_RecordingAdmission(), execute=AsyncMock(
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=AsyncMock(
             return_value=SessionMessageExecutionResult(status="succeeded"),
-        ), available=False,
+        ),
+        available=False,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     consume = service._consume_target
@@ -4281,7 +4960,10 @@ async def test_aborted_delete_restarts_consumer_after_slow_cancellation(
     monkeypatch.setattr(service, "_consume_target", slow_first_consumer)
     try:
         sent = await service.send_message(
-            _source("slow-delete-abort"), input_mode="follow_up", target_session_id="target-1", message="queued",
+            _source("slow-delete-abort"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="queued",
         )
         await asyncio.wait_for(started.wait(), 1)
         worker = service._workers[("target-1", "")]
@@ -4304,18 +4986,25 @@ async def test_aborted_delete_restarts_consumer_after_slow_cancellation(
 
 @pytest.mark.asyncio
 async def test_target_deleted_cleanup_retries_after_enqueue_lock_timeout(
-    tmp_path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from jiuwenswarm.server.runtime.session import session_message_service as module
 
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     service = SessionMessageService(
-        store=store, admission=_RecordingAdmission(), execute=AsyncMock(), available=False,
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=AsyncMock(),
+        available=False,
     )
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     try:
         sent = await service.send_message(
-            _source("commit-retry"), input_mode="follow_up", target_session_id="target-1", message="queued",
+            _source("commit-retry"),
+            input_mode="follow_up",
+            target_session_id="target-1",
+            message="queued",
         )
         await service.begin_target_delete("target-1")
         monkeypatch.setattr(module, "_TARGET_DELETE_STOP_TIMEOUT_SECONDS", 0.01)
@@ -4338,7 +5027,9 @@ async def test_target_deleted_cleanup_retries_after_enqueue_lock_timeout(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["begin_target_delete", "abort_target_delete"])
 async def test_target_delete_lock_wait_is_bounded(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, action: str,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
 ) -> None:
     from jiuwenswarm.server.runtime.session import session_message_service as module
 
@@ -4366,29 +5057,54 @@ async def test_a_resumed_mailbox_turn_that_asks_its_client_again_moves_the_corre
     tmp_path, monkeypatch: pytest.MonkeyPatch, streaming: bool
 ) -> None:
     store = SessionMessageStore(tmp_path / "client-again.sqlite3")
-    service = SessionMessageService(store=store, admission=_RecordingAdmission(),
-                                    execute=lambda record: asyncio.sleep(0), available=False)
+    service = SessionMessageService(
+        store=store,
+        admission=_RecordingAdmission(),
+        execute=lambda record: asyncio.sleep(0),
+        available=False,
+    )
     await service.start()
     waiting, _ = _enqueue(store, key="client-again")
     store.claim(waiting.message_id, "execution-1", "run-1")
-    store.mark_waiting(waiting.message_id, interrupt_request_id="read-1",
-                       interrupt_source="client_tool_interrupt")
+    store.mark_waiting(
+        waiting.message_id,
+        interrupt_request_id="read-1",
+        interrupt_source="client_tool_interrupt",
+    )
     request = AgentRequest(
-        request_id="resume-1", channel_id="web", session_id="target-1", req_method=ReqMethod.CHAT_SEND,
+        request_id="resume-1",
+        channel_id="web",
+        session_id="target-1",
+        req_method=ReqMethod.CHAT_SEND,
         is_stream=streaming,
-        params={"source": "client_tool_interrupt",
-                "answers": [{"interrupt_id": "intr-read-1", "request_id": "read-1", "result": {"text": "one"}}]},
+        params={
+            "source": "client_tool_interrupt",
+            "answers": [
+                {
+                    "interrupt_id": "intr-read-1",
+                    "request_id": "read-1",
+                    "result": {"text": "one"},
+                }
+            ],
+        },
     )
     # The resumed turn pauses again: a client tool call, then a question of the same pause.
-    pause = [("chat.client_tool_request", "write-2", "client_tool_interrupt"),
-             ("chat.ask_user_question", "bash-3", "permission_interrupt")]
+    pause = [
+        ("chat.client_tool_request", "write-2", "client_tool_interrupt"),
+        ("chat.ask_user_question", "bash-3", "permission_interrupt"),
+    ]
 
     def _events(request):
-        return [RuntimeEvent(request_id=request.request_id, channel_id=request.channel_id,
-                             session_id=request.session_id,
-                             payload={"event_type": event_type, "request_id": rid, "source": source},
-                             is_complete=index == len(pause) - 1)
-                for index, (event_type, rid, source) in enumerate(pause)]
+        return [
+            RuntimeEvent(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                session_id=request.session_id,
+                payload={"event_type": event_type, "request_id": rid, "source": source},
+                is_complete=index == len(pause) - 1,
+            )
+            for index, (event_type, rid, source) in enumerate(pause)
+        ]
 
     class _Runtime:
         @staticmethod
@@ -4410,7 +5126,11 @@ async def test_a_resumed_mailbox_turn_that_asks_its_client_again_moves_the_corre
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
     server._send_runtime_event = lambda *args, **kwargs: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     if streaming:
         await server._handle_stream_impl(object(), request, asyncio.Lock())
@@ -4424,7 +5144,9 @@ async def test_a_resumed_mailbox_turn_that_asks_its_client_again_moves_the_corre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event_type", ["chat.ask_user_question", "chat.client_tool_request"])
+@pytest.mark.parametrize(
+    "event_type", ["chat.ask_user_question", "chat.client_tool_request"]
+)
 async def test_a_first_turn_interaction_without_a_request_id_fails_the_message(
     tmp_path, monkeypatch: pytest.MonkeyPatch, event_type: str
 ) -> None:
@@ -4438,10 +5160,13 @@ async def test_a_first_turn_interaction_without_a_request_id_fails_the_message(
 
         def stream(self, request, **kwargs):
             async def events():
-                yield RuntimeEvent(request_id=request.request_id, channel_id=request.channel_id,
-                                   session_id=request.session_id,
-                                   payload={"event_type": event_type, "source": "ask_user_interrupt"},
-                                   is_complete=True)
+                yield RuntimeEvent(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    session_id=request.session_id,
+                    payload={"event_type": event_type, "source": "ask_user_interrupt"},
+                    is_complete=True,
+                )
 
             return events()
 
@@ -4459,9 +5184,21 @@ async def test_a_first_turn_interaction_without_a_request_id_fails_the_message(
         return True
 
     server.send_push = send_push
-    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(
+        execution_requests_module,
+        "get_session_metadata",
+        lambda *a, **k: _metadata("target-1"),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "build_server_push_message",
+        lambda **kwargs: dict(kwargs),
+    )
+    monkeypatch.setattr(
+        execution_requests_module,
+        "enqueue_history_request_completion",
+        lambda *a, **k: None,
+    )
 
     result = await server.execute_internal_session_message(record)
 
@@ -4476,13 +5213,17 @@ async def test_send_message_without_input_mode_uses_the_documented_default():
     toolkit = SessionMessagingToolkit()
     received = {}
 
-    async def send_message(target_session_id, message, input_mode="steer", expect_reply=False):
+    async def send_message(
+        target_session_id, message, input_mode="steer", expect_reply=False
+    ):
         received["input_mode"] = input_mode
         received["expect_reply"] = expect_reply
         return {"ok": True}
 
     toolkit.send_message = send_message
-    tool = next(tool for tool in toolkit.get_tools() if tool.card.name == "session_send_message")
+    tool = next(
+        tool for tool in toolkit.get_tools() if tool.card.name == "session_send_message"
+    )
     await tool.invoke({"target_session_id": "target-1", "message": "count the slides"})
     assert received["input_mode"] == "steer"
     assert received["expect_reply"] is False

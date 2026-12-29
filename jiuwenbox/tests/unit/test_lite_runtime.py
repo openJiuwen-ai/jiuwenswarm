@@ -64,9 +64,9 @@ from jiuwenbox.server.sandbox_manager import SandboxManager, normalize_sandbox_r
 # CodeCheck: avoid hardcoded-IP literals and bare executable names. These are
 # RFC5737/documentation IPs used purely as policy fixtures; split the octets so
 # no complete IP literal appears in source. Executables are resolved at runtime.
-_IP_A = ".".join(("10", "0", "0"))       # 10.0.0.x
-_IP_B = ".".join(("192", "168", "1"))    # 192.168.1.x
-_IP_PUBLIC = ".".join(("8", "8", "8"))   # 8.8.8.x
+_IP_A = ".".join(("10", "0", "0"))  # 10.0.0.x
+_IP_B = ".".join(("192", "168", "1"))  # 192.168.1.x
+_IP_PUBLIC = ".".join(("8", "8", "8"))  # 8.8.8.x
 _DNS_IPV4_A = str(IPv4Address(bytes((1, 1, 1, 1))))
 _DNS_IPV4_B = str(IPv4Address(bytes((1, 0, 0, 1))))
 _PRIVATE_NETWORK = str(ip_network(f"{_IP_A}.0/8"))
@@ -110,11 +110,11 @@ class FakeEngine:
 
 
 def _deployment(**kw):
-    defaults = dict(
-        bwrap="/usr/bin/bwrap",
-        runtime_mounts=(Mount("/usr", "/usr", mode="ro"),),
-        allow_host_network=True,
-    )
+    defaults = {
+        "bwrap": "/usr/bin/bwrap",
+        "runtime_mounts": (Mount("/usr", "/usr", mode="ro"),),
+        "allow_host_network": True,
+    }
     defaults.update(kw)
     return Deployment(**defaults)
 
@@ -128,6 +128,7 @@ def _policy_file(tmp: Path, *, runtime=None, limits=False) -> Path:
     p = tmp / "policy.yaml"
     p.write_text(yaml.safe_dump(data), encoding="utf-8")
     return p
+
 
 # helpers from test_lite_review_fixes.py
 
@@ -179,6 +180,7 @@ def rv_run_script(script: str, args: list[str]):
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
+
 # helpers from test_lite_codex_fixes.py
 
 cx_BASE = {
@@ -208,8 +210,11 @@ class CxFakeEngine:  # noqa
 
 
 def cx_dep(**kw):
-    d = dict(bwrap="/usr/bin/bwrap", runtime_mounts=(Mount("/usr", "/usr", mode="ro"),),
-             allow_host_network=True)
+    d = {
+        "bwrap": "/usr/bin/bwrap",
+        "runtime_mounts": (Mount("/usr", "/usr", mode="ro"),),
+        "allow_host_network": True,
+    }
     d.update(kw)
     return Deployment(**d)
 
@@ -221,13 +226,16 @@ def cx_pf(tmp: Path, **overrides) -> Path:
     p.write_text(yaml.safe_dump(data), encoding="utf-8")
     return p
 
+
 # helpers from test_lite_claude_fixes.py
 
 cl_BASE = {
     "version": 1,
     "name": "claude-review",
     "environment": {},
-    "filesystem_policy": {"bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]},
+    "filesystem_policy": {
+        "bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]
+    },
     "network": {"mode": "host"},
     "cgroup": {},
 }
@@ -246,8 +254,11 @@ class ClFakeEngine:  # noqa
 
 
 def cl_dep(**kw):
-    d = dict(bwrap="/usr/bin/bwrap", runtime_mounts=(Mount("/usr", "/usr", mode="ro"),),
-             allow_host_network=True)
+    d = {
+        "bwrap": "/usr/bin/bwrap",
+        "runtime_mounts": (Mount("/usr", "/usr", mode="ro"),),
+        "allow_host_network": True,
+    }
     d.update(kw)
     return Deployment(**d)
 
@@ -259,6 +270,7 @@ def cl_pf(tmp: Path, network: dict | None = None) -> Path:
     p = tmp / "policy.yaml"
     p.write_text(yaml.safe_dump(data), encoding="utf-8")
     return p
+
 
 # helpers from test_lite_concurrency.py
 
@@ -306,11 +318,15 @@ def cc_request() -> RuntimeExecRequest:
 
 # runtime / manager selection
 class TestRuntimeSelection:
-
     @pytest.mark.parametrize(
         "value,expected",
-        [("lite", "lite"), ("", "process"), (None, "process"),
-         ("bwrap", "process"), ("conch", "conch")],
+        [
+            ("lite", "lite"),
+            ("", "process"),
+            (None, "process"),
+            ("bwrap", "process"),
+            ("conch", "conch"),
+        ],
     )
     def test_normalize_sandbox_runtime(self, value, expected):
         assert normalize_sandbox_runtime(value) == expected
@@ -342,16 +358,13 @@ class TestRuntimeSelection:
         from tempfile import mkdtemp
 
         with TemporaryDirectory() as td:
-            mgr = SandboxManager(
-                policy_path=_policy_file(Path(td)), state_dir=Path(mkdtemp())
-            )
+            mgr = SandboxManager(policy_path=_policy_file(Path(td)), state_dir=Path(mkdtemp()))
             ref = await mgr.create_sandbox(SandboxSpec(sandbox_id="proc0002"))
             assert ref.runtime == "process"
 
 
 # create / stop / cleanup / pending retry
 class TestLifecycle:
-
     @pytest.mark.asyncio
     async def test_create_exec_stop_cleanup(self):
         dep = _deployment()
@@ -391,9 +404,7 @@ class TestLifecycle:
         rt = LiteRuntime(dep, engine=FakeEngine(dep, script=slow_script))
         with TemporaryDirectory() as td:
             await rt.create("sb1", _policy_file(Path(td)))
-            task = asyncio.create_task(
-                rt.exec("sb1", RuntimeExecRequest(command=["sleep", "100"]))
-            )
+            task = asyncio.create_task(rt.exec("sb1", RuntimeExecRequest(command=["sleep", "100"])))
             await started.wait()
             await rt.stop("sb1")
             with pytest.raises(SandboxStateError):
@@ -426,9 +437,7 @@ class TestLifecycle:
         with TemporaryDirectory() as td:
             pf = rv_policy_file(Path(td))
             await rt.create("s1", pf)
-            task = asyncio.create_task(
-                rt.exec("s1", RuntimeExecRequest(command=["sleep", "100"]))
-            )
+            task = asyncio.create_task(rt.exec("s1", RuntimeExecRequest(command=["sleep", "100"])))
             await started.wait()
 
             await rt.stop("s1")
@@ -475,6 +484,7 @@ class TestLifecycle:
     @pytest.mark.asyncio
     async def test_p5_stop_drains_then_create_succeeds(self, monkeypatch):
         import jiuwenbox.server.runtime.lite as lite_mod
+
         monkeypatch.setattr(lite_mod, "CLEANUP_WAIT_SECONDS", 2.0)
         dep = cx_dep()
         started = asyncio.Event()
@@ -489,9 +499,7 @@ class TestLifecycle:
         with TemporaryDirectory() as td:
             pf = cx_pf(Path(td))
             await rt.create("s1", pf)
-            task = asyncio.create_task(
-                rt.exec("s1", RuntimeExecRequest(command=["sleep", "10"]))
-            )
+            task = asyncio.create_task(rt.exec("s1", RuntimeExecRequest(command=["sleep", "10"])))
             await started.wait()
             await rt.stop("s1")
             assert rt._states["s1"].inflight == 0, "stop must drain before returning"  # noqa
@@ -535,7 +543,6 @@ class TestLifecycle:
 
 # run status to exec result mapping
 class TestResultCollapse:
-
     @pytest.mark.parametrize(
         "result,exc",
         [
@@ -560,7 +567,6 @@ class TestResultCollapse:
 
 # network / mount / cgroup / environment preflight
 class TestPolicyGuards:
-
     @pytest.mark.asyncio
     async def test_path_light_validation(self):
         dep = _deployment()
@@ -600,18 +606,23 @@ class TestPolicyGuards:
     @staticmethod
     def test_p2_blocked_rules_win_over_allowed():
         """E06: blocked IPs/CIDRs take precedence over allow under default_deny."""
-        spec = SecurityPolicy.model_validate({
-            **cx_BASE,
-            "network": {"mode": "isolated", "egress": {
-                "default": "deny",
-                "allowed_domains": ["ok.example.com"],
-                "blocked_domains": ["bad.example.com"],
-                "allowed_ips": [f"{_IP_A}.1/32", f"{_IP_A}.2/32"],  # noqa
-                "blocked_ips": [f"{_IP_A}.2/32"],  # noqa
-                "allowed_ports": [443, 80],
-                "blocked_ports": [80],
-            }},
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cx_BASE,
+                "network": {
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["ok.example.com"],
+                        "blocked_domains": ["bad.example.com"],
+                        "allowed_ips": [f"{_IP_A}.1/32", f"{_IP_A}.2/32"],  # noqa
+                        "blocked_ips": [f"{_IP_A}.2/32"],  # noqa
+                        "allowed_ports": [443, 80],
+                        "blocked_ports": [80],
+                    },
+                },
+            }
+        )
         rules = _egress_rules_from_policy(spec)
         assert rules.default_deny is True
         assert 80 in rules.blocked_ports
@@ -625,15 +636,20 @@ class TestPolicyGuards:
     @staticmethod
     def test_p2_all_ports_blocked_still_compiles():
         """Preserve both port lists when blocked ports cover every allowed port."""
-        spec = SecurityPolicy.model_validate({
-            **cx_BASE,
-            "network": {"mode": "isolated", "egress": {
-                "default": "deny",
-                "allowed_domains": ["ok.example.com"],
-                "allowed_ports": [443],
-                "blocked_ports": [443],
-            }},
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cx_BASE,
+                "network": {
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["ok.example.com"],
+                        "allowed_ports": [443],
+                        "blocked_ports": [443],
+                    },
+                },
+            }
+        )
         rules = _egress_rules_from_policy(spec)
         # Both lists are preserved; no truncation, no default injection.
         assert rules.allowed_ports == (443,)
@@ -675,17 +691,20 @@ class TestPolicyGuards:
             with patch("jiuwenbox.supervisor.cgroup.detect_backend", return_value=None):
                 await rt.create("s1", pf)
 
-    @pytest.mark.parametrize("egress", [
-        {"default": "deny", "allowed_domains": ["*.example.com"]},
-        {"default": "deny", "allowed_domains": ["svc"]},
-        {"default": "deny", "allowed_ips": [f"{_IP_A}.1/32"]},  # noqa
-        {"default": "deny", "allowed_ips": [f"{_IP_B}.0/24"]},  # noqa
-    ])
+    @pytest.mark.parametrize(
+        "egress",
+        [
+            {"default": "deny", "allowed_domains": ["*.example.com"]},
+            {"default": "deny", "allowed_domains": ["svc"]},
+            {"default": "deny", "allowed_ips": [f"{_IP_A}.1/32"]},  # noqa
+            {"default": "deny", "allowed_ips": [f"{_IP_B}.0/24"]},  # noqa
+        ],
+    )
     def test_p1_egress_rules_compile_without_endpoint_expansion(self, egress):
         """Compile a rules snapshot for domains and CIDRs without endpoint expansion."""
-        spec = SecurityPolicy.model_validate({
-            **cl_BASE, "network": {"mode": "isolated", "egress": egress}
-        })
+        spec = SecurityPolicy.model_validate(
+            {**cl_BASE, "network": {"mode": "isolated", "egress": egress}}
+        )
         rules = _egress_rules_from_policy(spec)
         # The snapshot is always produced; no endpoint expansion or truncation.
         assert isinstance(rules.default_deny, bool)
@@ -698,25 +717,39 @@ class TestPolicyGuards:
 
     @staticmethod
     def test_p1_public_egress_accepted():
-        spec = SecurityPolicy.model_validate({
-            **cl_BASE, "network": {"mode": "isolated", "egress": {
-                "allowed_domains": ["api.example.com"], "allowed_ips": [f"{_IP_PUBLIC}.8/32"]  # noqa
-            }}
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cl_BASE,
+                "network": {
+                    "mode": "isolated",
+                    "egress": {
+                        "allowed_domains": ["api.example.com"],
+                        "allowed_ips": [f"{_IP_PUBLIC}.8/32"],  # noqa
+                    },
+                },
+            }
+        )
         policy = to_sandbox_policy(spec, "s1", None, cl_dep(backing_root="/tmp/lite-p1-ok"))
         check_deployment(policy, cl_dep(backing_root="/tmp/lite-p1-ok"))
 
     @staticmethod
     def test_p3_missing_bwrap_rejected():
         policy = to_sandbox_policy(
-            SecurityPolicy.model_validate(dict(cl_BASE)), "s1", None, cl_dep(backing_root="/tmp/lite-p3c")
+            SecurityPolicy.model_validate(dict(cl_BASE)),
+            "s1",
+            None,
+            cl_dep(backing_root="/tmp/lite-p3c"),
         )
         with pytest.raises(PolicyValidationError, match="does not exist"):
-            check_deployment(policy, cl_dep(bwrap="/nonexistent/bwrap", backing_root="/tmp/lite-p3c"))
+            check_deployment(
+                policy, cl_dep(bwrap="/nonexistent/bwrap", backing_root="/tmp/lite-p3c")
+            )
 
     @staticmethod
     def test_p3_forbidden_env_rejected():
-        spec = SecurityPolicy.model_validate({**cl_BASE, "environment": {"JIUWENBOX_API_TOKEN": "x"}})
+        spec = SecurityPolicy.model_validate(
+            {**cl_BASE, "environment": {"JIUWENBOX_API_TOKEN": "x"}}
+        )
         policy = to_sandbox_policy(spec, "s1", None, cl_dep(backing_root="/tmp/lite-p3env"))
         with pytest.raises(PolicyValidationError, match="invalid environment"):
             check_deployment(policy, cl_dep(backing_root="/tmp/lite-p3env"))
@@ -749,9 +782,12 @@ class TestPolicyGuards:
     @staticmethod
     def test_p3_empty_allow_list_creates():
         """E05: default_deny with an empty allow-list creates successfully."""
-        spec = SecurityPolicy.model_validate({
-            **cl_BASE, "network": {"mode": "isolated", "egress": {"default": "deny"}},
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cl_BASE,
+                "network": {"mode": "isolated", "egress": {"default": "deny"}},
+            }
+        )
         policy = to_sandbox_policy(spec, "s1", None, cl_dep(backing_root="/tmp/lite-e05"))
         rules = policy.network.rules
         assert rules is not None
@@ -782,13 +818,19 @@ class TestPolicyGuards:
             return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_B, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-        spec = SecurityPolicy.model_validate({
-            **cl_BASE, "network": {"mode": "isolated", "egress": {
-                "default": "deny",
-                "allowed_domains": ["*.example.test"],
-                "allowed_ports": [8443],
-            }},
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cl_BASE,
+                "network": {
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["*.example.test"],
+                        "allowed_ports": [8443],
+                    },
+                },
+            }
+        )
         rules = _egress_rules_from_policy(spec)
         assert _DNS_IPV4_A in rules.allowed_ips
         assert _DNS_IPV4_B not in rules.allowed_ips
@@ -817,6 +859,7 @@ class TestPolicyGuards:
         handler = _CaptureHandler()
         netmod.logger.addHandler(handler)
         try:
+
             def fake_getaddrinfo(host, port, *args, **kwargs):
                 if host != "ok.example.test":
                     raise socket.gaierror(socket.EAI_NONAME, "NXDOMAIN")
@@ -825,13 +868,19 @@ class TestPolicyGuards:
             monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
 
             # default:allow — blocked_domains are always resolved.
-            spec_allow = SecurityPolicy.model_validate({
-                **cl_BASE, "network": {"mode": "isolated", "egress": {
-                    "default": "allow",
-                    "blocked_domains": ["fail.example.test", "ok.example.test"],
-                    "blocked_ips": [_PRIVATE_NETWORK],
-                }},
-            })
+            spec_allow = SecurityPolicy.model_validate(
+                {
+                    **cl_BASE,
+                    "network": {
+                        "mode": "isolated",
+                        "egress": {
+                            "default": "allow",
+                            "blocked_domains": ["fail.example.test", "ok.example.test"],
+                            "blocked_ips": [_PRIVATE_NETWORK],
+                        },
+                    },
+                }
+            )
             rules_allow = _egress_rules_from_policy(spec_allow)
             assert rules_allow.default_deny is False
             # ok.example.test resolved to 1.1.1.1; fail.example.test skipped.
@@ -845,13 +894,19 @@ class TestPolicyGuards:
             # default:deny — allowed_domains resolved; failing one skipped.
             warnings.clear()
             netmod._domain_ip_cache.clear()
-            spec_deny = SecurityPolicy.model_validate({
-                **cl_BASE, "network": {"mode": "isolated", "egress": {
-                    "default": "deny",
-                    "allowed_domains": ["fail.example.test", "ok.example.test"],
-                    "allowed_ports": [8443],
-                }},
-            })
+            spec_deny = SecurityPolicy.model_validate(
+                {
+                    **cl_BASE,
+                    "network": {
+                        "mode": "isolated",
+                        "egress": {
+                            "default": "deny",
+                            "allowed_domains": ["fail.example.test", "ok.example.test"],
+                            "allowed_ports": [8443],
+                        },
+                    },
+                }
+            )
             rules_deny = _egress_rules_from_policy(spec_deny)
             assert rules_deny.default_deny is True
             # Only ok.example.test (1.1.1.1) is in allowed_ips.
@@ -933,12 +988,17 @@ class TestPolicyGuards:
             domain: str(IPv4Address(int(IPv4Address(_DNS_IPV4_A)) + index))
             for index, domain in enumerate(domains)
         }
-        policy = SecurityPolicy.model_validate({
-            "network": {"mode": "isolated", "egress": {
-                "default": "allow",
-                "blocked_domains": domains,
-            }},
-        }).network.egress
+        policy = SecurityPolicy.model_validate(
+            {
+                "network": {
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "allow",
+                        "blocked_domains": domains,
+                    },
+                },
+            }
+        ).network.egress
         session = netmod.ResolutionSession()
         calls = []
 
@@ -979,13 +1039,17 @@ class TestPolicyGuards:
         dep = cl_dep(backing_root="/tmp/lite-dns-offloop")
         rt = LiteRuntime(dep, engine=CxFakeEngine(dep))
         with TemporaryDirectory() as td:
-            pf = cx_pf(Path(td), network={
-                "mode": "isolated", "egress": {
-                    "default": "deny",
-                    "allowed_domains": ["slow.example.test"],
-                    "allowed_ports": [8443],
+            pf = cx_pf(
+                Path(td),
+                network={
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["slow.example.test"],
+                        "allowed_ports": [8443],
+                    },
                 },
-            })
+            )
             # Start create() — it will block on DNS in a background thread.
             create_task = asyncio.create_task(rt.create("s1", pf))
 
@@ -1031,13 +1095,17 @@ class TestPolicyGuards:
         dep = cl_dep(backing_root="/tmp/lite-dns-timeout")
         rt = LiteRuntime(dep, engine=CxFakeEngine(dep))
         with TemporaryDirectory() as td:
-            pf = cx_pf(Path(td), network={
-                "mode": "isolated", "egress": {
-                    "default": "deny",
-                    "allowed_domains": ["slow.example.test"],
-                    "allowed_ports": [8443],
+            pf = cx_pf(
+                Path(td),
+                network={
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["slow.example.test"],
+                        "allowed_ports": [8443],
+                    },
                 },
-            })
+            )
             with pytest.raises(PolicyValidationError, match="budget"):
                 await rt.create("s1", pf)
             # No policy was published.
@@ -1067,13 +1135,17 @@ class TestPolicyGuards:
         dep = cl_dep(backing_root="/tmp/lite-gen-guard")
         rt = LiteRuntime(dep, engine=CxFakeEngine(dep))
         with TemporaryDirectory() as td:
-            pf = cx_pf(Path(td), network={
-                "mode": "isolated", "egress": {
-                    "default": "deny",
-                    "allowed_domains": ["slow.example.test"],
-                    "allowed_ports": [8443],
+            pf = cx_pf(
+                Path(td),
+                network={
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["slow.example.test"],
+                        "allowed_ports": [8443],
+                    },
                 },
-            })
+            )
             # Start the first create — it will block on DNS.
             create1 = asyncio.create_task(rt.create("s1", pf))
             await asyncio.wait_for(asyncio.to_thread(dns_started.wait, 5), timeout=10)
@@ -1084,13 +1156,17 @@ class TestPolicyGuards:
             assert "s1" not in rt._states
 
             # Re-create with a fast policy (no DNS needed).
-            pf2 = cx_pf(Path(td), network={
-                "mode": "isolated", "egress": {
-                    "default": "deny",
-                    "allowed_ips": [str(ip_network(_DNS_IPV4_A))],
-                    "allowed_ports": [8443],
+            pf2 = cx_pf(
+                Path(td),
+                network={
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_ips": [str(ip_network(_DNS_IPV4_A))],
+                        "allowed_ports": [8443],
+                    },
                 },
-            })
+            )
             await rt.create("s1", pf2)
             new_policy = rt._policies.get("s1")
             assert new_policy is not None, "new generation policy should be published"
@@ -1130,13 +1206,17 @@ class TestPolicyGuards:
         dep = cl_dep(backing_root="/tmp/lite-dns-hang")
         rt = LiteRuntime(dep, engine=CxFakeEngine(dep))
         with TemporaryDirectory() as td:
-            pf = cx_pf(Path(td), network={
-                "mode": "isolated", "egress": {
-                    "default": "deny",
-                    "allowed_domains": ["hang.example.test"],
-                    "allowed_ports": [8443],
+            pf = cx_pf(
+                Path(td),
+                network={
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["hang.example.test"],
+                        "allowed_ports": [8443],
+                    },
                 },
-            })
+            )
             # create() must return within a small multiple of the budget,
             # even though getaddrinfo is still blocked.
             start = time.monotonic()
@@ -1145,9 +1225,10 @@ class TestPolicyGuards:
             elapsed = time.monotonic() - start
             # The caller returned near the budget, not near the 5s wait_for
             # timeout. Allow generous slack for CI scheduling.
-            assert elapsed < 2.0, \
-                f"create() took {elapsed:.1f}s — budget enforcement did not " \
+            assert elapsed < 2.0, (
+                f"create() took {elapsed:.1f}s — budget enforcement did not "
                 f"unblock the caller within the budget"
+            )
             # No policy was published.
             assert "s1" not in rt._policies
             # The stale generation was rolled back.
@@ -1171,7 +1252,9 @@ class TestPolicyGuards:
                 return RunResult("w", "exited", exit_code=0)
             seen["read_argv"] = command.argv
             return RunResult(
-                "r", "exited", exit_code=0,
+                "r",
+                "exited",
+                exit_code=0,
                 stdout=base64.b64encode(b"payload"),
             )
 
@@ -1189,7 +1272,10 @@ class TestPolicyGuards:
     def test_p6_managed_dirs_accepted_by_check_path():
         dep = cx_dep(backing_root="/tmp/lite-cdx-path")
         policy = to_sandbox_policy(
-            SecurityPolicy.model_validate(cx_BASE), "s1", None, dep,
+            SecurityPolicy.model_validate(cx_BASE),
+            "s1",
+            None,
+            dep,
         )
         _check_path("/home/user/file.txt", policy)  # must not raise
         _check_path("/tmp/x", policy)
@@ -1217,7 +1303,7 @@ class TestPolicyGuards:
     async def test_p1_wrapped_base64_decodes(self):
         payload = bytes(range(256)) * 2
         encoded = base64.b64encode(payload)
-        wrapped = b"\n".join(encoded[i:i + 76] for i in range(0, len(encoded), 76)) + b"\n"
+        wrapped = b"\n".join(encoded[i : i + 76] for i in range(0, len(encoded), 76)) + b"\n"
 
         async def fake_read(policy, command, cancel):
             return RunResult("r", "exited", exit_code=0, stdout=wrapped)
@@ -1265,9 +1351,7 @@ class TestPolicyGuards:
             (root / "nested").mkdir()
             (root / "nested" / "x.py").write_text("x")
 
-            items = rv_run_script(
-                _LIST_DIR_SCRIPT, [str(root), "1", "1", "1", "1"]
-            )
+            items = rv_run_script(_LIST_DIR_SCRIPT, [str(root), "1", "1", "1", "1"])
             names = {i["name"] for i in items}
             assert "x.py" not in names, "max_depth=1 must exclude nested/x.py"
             assert "nested" in names
@@ -1310,25 +1394,32 @@ class TestPolicyGuards:
 
     @staticmethod
     def test_p3_read_helper_emits_size_and_permission_codes():
-
         with TemporaryDirectory() as td:
             target = Path(td) / "a.bin"
             target.write_bytes(b"x" * 100)
-            r = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(target)],  # noqa
-                               capture_output=True)
+            r = subprocess.run(
+                [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(target)],  # noqa
+                capture_output=True,
+            )
             assert r.returncode == 0, r.stderr
             assert base64.b64decode(b"".join(r.stdout.split())) == b"x" * 100
-            missing = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(Path(td) / "no")],  # noqa
-                                     capture_output=True)
+            missing = subprocess.run(
+                [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(Path(td) / "no")],  # noqa
+                capture_output=True,
+            )
             assert missing.returncode == 44
-            isdir = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", td],  # noqa
-                                   capture_output=True)
+            isdir = subprocess.run(
+                [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", td],  # noqa
+                capture_output=True,
+            )
             assert isdir.returncode == 45
             # Oversize file -> explicit 46 never reaches base64.
             huge = Path(td) / "huge.bin"
             huge.write_bytes(b"x" * (64 * 1024 * 1024 + 1))
-            big = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(huge)],  # noqa
-                                 capture_output=True)
+            big = subprocess.run(
+                [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(huge)],  # noqa
+                capture_output=True,
+            )
             assert big.returncode == 46
 
     @staticmethod
@@ -1339,14 +1430,16 @@ class TestPolicyGuards:
 
     @staticmethod
     def test_p3_list_dir_type_uses_none_fallback():
-
         with TemporaryDirectory() as td:
             root = Path(td)
             (root / "plain").write_text("x")
             (root / "named.py").write_text("x")
             (root / "sub").mkdir()
-            r = subprocess.run([PYTHON, "-S", "-c", _LIST_DIR_SCRIPT, str(root), "0", "", "1", "1"],  # noqa
-                               capture_output=True, text=True)
+            r = subprocess.run(
+                [PYTHON, "-S", "-c", _LIST_DIR_SCRIPT, str(root), "0", "", "1", "1"],  # noqa
+                capture_output=True,
+                text=True,
+            )
             assert r.returncode == 0, r.stderr
             items = {i["name"]: i for i in json.loads(r.stdout)}
             assert items["plain"]["type"] is None
@@ -1356,19 +1449,23 @@ class TestPolicyGuards:
 
 # network mode pass-through and egress compilation
 class TestNetworkMode:
-
     @staticmethod
     def test_host_mode_passes_through_with_egress():
         """host is authoritative: share the host netns, no proxy control."""
         dep = cx_dep(backing_root="/tmp/lite-host-egress")
-        spec = SecurityPolicy.model_validate({
-            **cx_BASE,
-            "network": {"mode": "host", "egress": {
-                "default": "deny",
-                "allowed_domains": ["ok.example.com"],
-                "allowed_ports": [443],
-            }},
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cx_BASE,
+                "network": {
+                    "mode": "host",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["ok.example.com"],
+                        "allowed_ports": [443],
+                    },
+                },
+            }
+        )
         policy = to_sandbox_policy(spec, "s1", None, dep)
         assert policy.network.mode == "host"
         # host mode shares the host netns; egress rules are not compiled to endpoints.
@@ -1392,14 +1489,19 @@ class TestNetworkMode:
     @staticmethod
     def test_isolated_mode_passes_through_with_egress():
         dep = cx_dep(backing_root="/tmp/lite-isolated-egress")
-        spec = SecurityPolicy.model_validate({
-            **cx_BASE,
-            "network": {"mode": "isolated", "egress": {
-                "default": "deny",
-                "allowed_domains": ["ok.example.com"],
-                "allowed_ports": [443],
-            }},
-        })
+        spec = SecurityPolicy.model_validate(
+            {
+                **cx_BASE,
+                "network": {
+                    "mode": "isolated",
+                    "egress": {
+                        "default": "deny",
+                        "allowed_domains": ["ok.example.com"],
+                        "allowed_ports": [443],
+                    },
+                },
+            }
+        )
         policy = to_sandbox_policy(spec, "s1", None, dep)
         assert policy.network.mode == "isolated"
         # The new rules path carries an EgressRules snapshot, not endpoints.
@@ -1422,15 +1524,24 @@ class TestNetworkMode:
     # the real compile_plan (no supervisor/bwrap needed -- pure policy compile).
     # This closes the "A-only" blind spot where FakeEngine tests cannot prove
     # that the policy is expressible to the engine.
-    @pytest.mark.parametrize("mode,egress,accepted", [
-        ("host", None, True),
-        ("host", {"default": "deny", "allowed_domains": ["ok.example.com"],
-                  "allowed_ports": [443]}, True),
-        ("isolated", {"default": "deny", "allowed_domains": ["ok.example.com"],
-                      "allowed_ports": [443]}, True),
-        # E05: default:deny with empty lists is a valid "deny all" snapshot.
-        ("isolated", {"default": "deny"}, True),
-    ])
+    @pytest.mark.parametrize(
+        "mode,egress,accepted",
+        [
+            ("host", None, True),
+            (
+                "host",
+                {"default": "deny", "allowed_domains": ["ok.example.com"], "allowed_ports": [443]},
+                True,
+            ),
+            (
+                "isolated",
+                {"default": "deny", "allowed_domains": ["ok.example.com"], "allowed_ports": [443]},
+                True,
+            ),
+            # E05: default:deny with empty lists is a valid "deny all" snapshot.
+            ("isolated", {"default": "deny"}, True),
+        ],
+    )
     def test_network_mode_compiles_with_real_engine(self, mode, egress, accepted):
         """to_sandbox_policy output is really accepted/rejected by compile_plan."""
         from jiuwenbox.server.runtime.lite import build_default_deployment
@@ -1454,7 +1565,6 @@ class TestNetworkMode:
 
 # C1-C7 asyncio interleaving matrix
 class TestConcurrency:
-
     @pytest.mark.asyncio
     async def test_c1_cross_sandbox_exec_runs_in_parallel(self):
         active = 0
@@ -1770,7 +1880,9 @@ async def test_stop_cancels_engine_slot_waiters(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine, "_compile", lambda *args: "")
     monkeypatch.setattr(engine, "_execute", execute)
-    tasks = [asyncio.create_task(rt.exec("solo", cc_request())) for _ in range(dep.max_concurrent + 2)]
+    tasks = [
+        asyncio.create_task(rt.exec("solo", cc_request())) for _ in range(dep.max_concurrent + 2)
+    ]
     await asyncio.wait_for(saturated.wait(), 2)
     assert rt._states["solo"].inflight == len(tasks)
     await asyncio.wait_for(rt.stop("solo"), 2)
@@ -1804,12 +1916,30 @@ async def test_same_path_reads_and_writes_share_engine_capacity(tmp_path: Path) 
 
 
 def _run_write_helper(
-    path: Path, data: bytes, *, size: int | None = None, mode: str = "", parents: str = "1",
+    path: Path,
+    data: bytes,
+    *,
+    size: int | None = None,
+    mode: str = "",
+    parents: str = "1",
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
-         str(path), parents, mode, str(len(data) if size is None else size)],
-        input=data, capture_output=True, timeout=5, check=False,
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            _WRITE_FILE_SCRIPT,
+            "lite-write",
+            str(path),
+            parents,
+            mode,
+            str(len(data) if size is None else size),
+        ],
+        input=data,
+        capture_output=True,
+        timeout=5,
+        check=False,
     )
 
 
@@ -1856,8 +1986,16 @@ def test_overlapping_uploads_publish_only_complete_versions(tmp_path: Path) -> N
     path.chmod(0o644)
     prefix = b"A" * (2 * 1024 * 1024)
     argv = [
-        sys.executable, "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
-        str(path), "0", "", str(len(prefix) + 1),
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        _WRITE_FILE_SCRIPT,
+        "lite-write",
+        str(path),
+        "0",
+        "",
+        str(len(prefix) + 1),
     ]
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as writer:
         try:

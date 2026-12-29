@@ -13,7 +13,10 @@ from jiuwenswarm.server.runtime.video_task.files import normalize_file_items
 from jiuwenswarm.common.utils import mask_sensitive
 
 from jiuwenswarm.server.runtime.session.core_receipts import (
-    MAX_REALTIME_BRIEF_CHARS, core_agent_brief_protocol, full_answer_language_rule, present_core_agent_result,
+    MAX_REALTIME_BRIEF_CHARS,
+    core_agent_brief_protocol,
+    full_answer_language_rule,
+    present_core_agent_result,
 )
 from .tasks.prompts import build_execution_prompt
 
@@ -200,9 +203,15 @@ def core_agent_progress(payload: dict[str, Any]) -> dict[str, Any] | None:
                 if isinstance(value.get("data"), dict):
                     sources.append(value["data"])
         failed = failed or any(
-            source.get("success") is False or source.get("isError") is True
-            or str(source.get("status") or "").lower() in {
-                "error", "failed", "failure", "timeout", "timed_out",
+            source.get("success") is False
+            or source.get("isError") is True
+            or str(source.get("status") or "").lower()
+            in {
+                "error",
+                "failed",
+                "failure",
+                "timeout",
+                "timed_out",
             }
             or bool(source.get("error"))
             or (isinstance(source.get("exit_code"), int) and source["exit_code"] != 0)
@@ -213,7 +222,14 @@ def core_agent_progress(payload: dict[str, Any]) -> dict[str, Any] | None:
         if failed:
             diagnostics = []
             for source in sources:
-                for key in ("error", "message", "code", "error_code", "exit_code", "stderr"):
+                for key in (
+                    "error",
+                    "message",
+                    "code",
+                    "error_code",
+                    "exit_code",
+                    "stderr",
+                ):
                     value = source.get(key)
                     if value is not None and value != "":
                         text = f"{key}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
@@ -222,13 +238,23 @@ def core_agent_progress(payload: dict[str, Any]) -> dict[str, Any] | None:
             rendered = result.get("rendered_result")
             if isinstance(rendered, str) and rendered.strip():
                 diagnostics.append(rendered)
-            failure_text = mask_sensitive("\n".join(diagnostics) or core_agent_text(raw_result, limit=8000))
+            failure_text = mask_sensitive(
+                "\n".join(diagnostics) or core_agent_text(raw_result, limit=8000)
+            )
             detail = core_agent_text(failure_text)
             # Preserve native fields and artifact references; add diagnostics for
             # the existing tool-result renderer rather than replacing the receipt.
-            result = {**result, "success": False, "status": "failed",
-                      "rendered_result": failure_text}
-            payload = {**payload, "tool_result": result} if isinstance(payload.get("tool_result"), dict) else result
+            result = {
+                **result,
+                "success": False,
+                "status": "failed",
+                "rendered_result": failure_text,
+            }
+            payload = (
+                {**payload, "tool_result": result}
+                if isinstance(payload.get("tool_result"), dict)
+                else result
+            )
         return {
             "stage": "tool_result",
             "tool_payload": payload,
@@ -330,9 +356,7 @@ async def execute_core_agent(
     request_id = request_id or f"video-core-{uuid.uuid4().hex}"
     core_session_id = core_session_id or f"video-tool-{uuid.uuid4().hex}"
     context_text = _delegation_context_text(delegation_context or [])
-    prompt = build_execution_prompt(
-        question, query, visual_context, context_text
-    )
+    prompt = build_execution_prompt(question, query, visual_context, context_text)
     params: dict[str, Any] = {
         "query": prompt,
         "content": prompt,
@@ -378,7 +402,9 @@ async def execute_core_agent(
         channel_id=VIDEO_TOOL_CHANNEL_ID,
         user_id=user_id,
         session_id=core_session_id,
-        req_method=answer_request.req_method if interaction_answer is not None else ReqMethod.CHAT_SEND,
+        req_method=answer_request.req_method
+        if interaction_answer is not None
+        else ReqMethod.CHAT_SEND,
         params=params,
         is_stream=False,
         timestamp=time.time(),
@@ -421,8 +447,11 @@ async def execute_core_agent(
         event_type = str(payload.get("event_type") or "").strip()
         if event_type == "chat.ask_user_question":
             from jiuwenswarm.extensions.video_duplex.backend.tasks.interactions import (
-                information_question, native_approval_question, NATIVE_APPROVAL_SOURCES,
+                information_question,
+                native_approval_question,
+                NATIVE_APPROVAL_SOURCES,
             )
+
             try:
                 pending_interaction = (
                     native_approval_question(payload)
@@ -430,15 +459,28 @@ async def execute_core_agent(
                     else information_question(payload)
                 )
             except ValueError as exc:
-                from jiuwenswarm.extensions.video_duplex.backend.tasks.service import ExecutionUncertain
+                from jiuwenswarm.extensions.video_duplex.backend.tasks.service import (
+                    ExecutionUncertain,
+                )
+
                 raise ExecutionUncertain(str(exc)) from exc
             if on_progress is not None:
-                await on_progress(dict(stage="interaction", title="等待用户回答",
-                                       status="running", interaction=pending_interaction,
-                                       detail="\n".join(q["question"] for q in pending_interaction["questions"])))
+                await on_progress(
+                    {
+                        "stage": "interaction",
+                        "title": "等待用户回答",
+                        "status": "running",
+                        "interaction": pending_interaction,
+                        "detail": "\n".join(
+                            q["question"] for q in pending_interaction["questions"]
+                        ),
+                    }
+                )
             continue
         if event_type == "chat.error":
-            from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import CoreExecutionError
+            from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import (
+                CoreExecutionError,
+            )
 
             raise CoreExecutionError(
                 str(
@@ -472,13 +514,23 @@ async def execute_core_agent(
             await on_progress(progress)
 
     if pending_interaction is not None and pending_interaction["source"] in {
-        "ask_user_interrupt", "permission_interrupt", "confirm_interrupt",
+        "ask_user_interrupt",
+        "permission_interrupt",
+        "confirm_interrupt",
     }:
-        from jiuwenswarm.extensions.video_duplex.backend.tasks.service import InteractionPending
+        from jiuwenswarm.extensions.video_duplex.backend.tasks.service import (
+            InteractionPending,
+        )
+
         raise InteractionPending()
     if not final_payload:
-        from jiuwenswarm.extensions.video_duplex.backend.tasks.service import ExecutionUncertain
-        raise ExecutionUncertain("Agent stream ended without a final result; execution is unknown")
+        from jiuwenswarm.extensions.video_duplex.backend.tasks.service import (
+            ExecutionUncertain,
+        )
+
+        raise ExecutionUncertain(
+            "Agent stream ended without a final result; execution is unknown"
+        )
     raw_answer = (
         str(final_payload.get("content") or "").strip() or "".join(delta_parts).strip()
     )
@@ -498,7 +550,6 @@ async def execute_core_agent(
         "raw_answer_chars": len(raw_answer),
         "tools_used": tools_used,
     }
-
 
 
 # Keep the established import path; lifecycle ownership lives in Host TaskService.
