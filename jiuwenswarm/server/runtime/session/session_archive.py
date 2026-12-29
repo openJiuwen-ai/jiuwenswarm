@@ -10,6 +10,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from agent_gateway.common.work_mode import is_default_project_id
 
@@ -77,7 +78,10 @@ class ProjectSessionInventoryItem:
 class SessionArchiveService:
     def __init__(self, runtime):
         self.runtime = runtime
-        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        # Weakly held so per-(kind, resource) locks do not leak after the
+        # operation finishes; the running coroutine keeps the lock alive for
+        # the duration of its async-with body.
+        self._locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
         self._stopping: dict[str, asyncio.Task] = {}
         # Background physical cleanup, keyed by session id.  A live task also
         # stops the recovery loop from starting a second attempt on the same
@@ -94,7 +98,10 @@ class SessionArchiveService:
     @asynccontextmanager
     async def lock(self, kind: str, resource_id: str):
         """One execution owner across processes, separate from commit locks."""
-        local = self._locks.setdefault((kind, resource_id), asyncio.Lock())
+        local = self._locks.get((kind, resource_id))
+        if local is None:
+            local = asyncio.Lock()
+            self._locks[(kind, resource_id)] = local
         if local.locked():
             raise lc.LifecycleError(
                 "OPERATION_IN_PROGRESS", "resource operation is already running"
