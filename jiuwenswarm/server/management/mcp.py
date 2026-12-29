@@ -1055,7 +1055,10 @@ class McpManagement:
         )
 
         item = await asyncio.to_thread(connect_mcp, name)
-        if was_connect_cancelled(name):
+        # The item says "cancelled" even when a reconnect cleared the marker.
+        if was_connect_cancelled(name) or (
+            isinstance(item, dict) and item.get("type") == "cancelled"
+        ):
             logger.info("[mcp] connect '%s' cancelled by user", name)
             return {"type": "cancelled", "name": name}
         if isinstance(item, dict) and item.get("auth_required"):
@@ -1535,7 +1538,7 @@ class McpManagement:
                     )
                     await asyncio.sleep(delay)
                     continue
-                if was_connect_cancelled(name):
+                if was_connect_cancelled(name) or item.get("type") == "cancelled":
                     logger.info(
                         "[mcp] _await_cli_auth '%s' cancelled after auth completed",
                         name,

@@ -54,6 +54,13 @@ def _hub_packages_dir() -> Path:
 # when the login runs inside the AgentOS tool sandbox. Both expose
 # ``poll()`` / ``kill()``. Pollable from complete_cli_auth.
 _PENDING_AUTH_PROCS: dict[str, Any] = {}
+# How many times each MCP's login was cancelled. Unlike the registry's cancel
+# marker this is never reset, so a login that was still starting when the user
+# cancelled notices it even after a reconnect cleared the marker.
+_AUTH_CANCEL_COUNTS: dict[str, int] = {}
+# Guards the two maps above. Never held while a process is started, probed or
+# killed: those can block on sandbox I/O.
+_AUTH_LOCK = threading.Lock()
 
 # How long to watch an authWaitForExit CLI for the URL it prints before
 # handing control back to the frontend.
@@ -75,30 +82,73 @@ def _track_auth_proc(proc: Any) -> None:
         register_owned_killer(pid, proc.kill, label="mcp-cli-auth")
 
 
-def _cleanup_stale_auth_proc(name: str) -> None:
-    """Kill a prior pending auth process for *name* (idempotent)."""
-    old = _PENDING_AUTH_PROCS.pop(name, None)
-    if old is None:
-        return
+def _kill_auth_proc(proc: Any) -> None:
+    """Stop a login process started here (best effort)."""
     from jiuwenswarm.common.owned_subprocess import stop_owned_process
 
-    pid = getattr(old, "pid", None)
+    pid = getattr(proc, "pid", None)
     if isinstance(pid, int) and not isinstance(pid, bool) and stop_owned_process(pid):
         return
     try:
-        old.kill()
+        proc.kill()
     except Exception:  # noqa: BLE001
         pass
 
 
-def cancel_pending_auth_proc(name: str) -> None:
-    """Kill and drop a pending authWaitForExit proc for *name* (idempotent).
+def _auth_cancel_count(name: str) -> int:
+    with _AUTH_LOCK:
+        return _AUTH_CANCEL_COUNTS.get(name, 0)
 
-    Public wrapper around :func:`_cleanup_stale_auth_proc` so the MCP registry
-    can abort a CLI OAuth flow the user cancelled (``mcp.cancel_connect``)
-    without importing a private helper.
+
+def _register_auth_proc(name: str, proc: Any, cancel_count: int) -> bool:
+    """Make *proc* the pending login of *name*, replacing a stale one.
+
+    Args:
+        name: MCP name.
+        proc: Login process that was just started.
+        cancel_count: Cancel count read before the login was started.
+
+    Returns:
+        False when the login was cancelled in the meantime. *proc* is killed
+        then; the pending login is left alone, it belongs to a newer connect.
     """
-    _cleanup_stale_auth_proc(name)
+    _track_auth_proc(proc)
+    with _AUTH_LOCK:
+        accepted = _AUTH_CANCEL_COUNTS.get(name, 0) == cancel_count
+        surplus = _PENDING_AUTH_PROCS.get(name) if accepted else proc
+        if accepted:
+            _PENDING_AUTH_PROCS[name] = proc
+    if surplus is not None:
+        _kill_auth_proc(surplus)
+    return accepted
+
+
+def _release_auth_proc(name: str, proc: Any) -> None:
+    """Forget *proc* after it exited, unless a newer login took its place."""
+    from jiuwenswarm.common.owned_subprocess import forget_owned_process
+
+    with _AUTH_LOCK:
+        if _PENDING_AUTH_PROCS.get(name) is not proc:
+            return
+        del _PENDING_AUTH_PROCS[name]
+    forget_owned_process(getattr(proc, "pid", 0))
+    discard_log = getattr(proc, "discard_log", None)
+    if discard_log is not None:
+        discard_log()
+
+
+def cancel_pending_auth_proc(name: str) -> None:
+    """Cancel the login of *name*: kill the pending proc, if any (idempotent).
+
+    Lets the MCP registry abort a CLI OAuth flow the user cancelled
+    (``mcp.cancel_connect``). A login that is still starting is not pending
+    yet; it is stopped by :func:`_register_auth_proc` instead.
+    """
+    with _AUTH_LOCK:
+        _AUTH_CANCEL_COUNTS[name] = _AUTH_CANCEL_COUNTS.get(name, 0) + 1
+        proc = _PENDING_AUTH_PROCS.pop(name, None)
+    if proc is not None:
+        _kill_auth_proc(proc)
 
 
 def _platform_key() -> str:
@@ -515,6 +565,7 @@ class CliDriver:
         proc_runner: "ProcRunner | None" = None,
     ) -> None:
         self.name = str(name or "").strip()
+        self._auth_cancel_count = _auth_cancel_count(self.name)
         self.manifest = manifest or load_cli_manifest(self.name) or CliManifest()
         # token-schema keys whose values were merged into the environment;
         # kept so the sandbox receives exactly those variables.
@@ -763,9 +814,8 @@ class CliDriver:
         if self._proc_runner is not None:
             # Test path: injector returns (proc, initial_output_string).
             proc, out = self._proc_runner(cmd)
-            _cleanup_stale_auth_proc(self.name)
-            _PENDING_AUTH_PROCS[self.name] = proc
-            _track_auth_proc(proc)
+            if not _register_auth_proc(self.name, proc, self._auth_cancel_count):
+                return self._cancelled_auth_step(index, cmd)
             url = _extract_url(out, domain) if domain else None
             return AuthStepResult(
                 name=self.name, step_index=index, command=cmd,
@@ -793,9 +843,8 @@ class CliDriver:
                 error=f"failed to start auth: {exc}",
                 error_kind=ERR_BINARY_NOT_FOUND if _is_binary_not_found(exc) else "",
             )
-        _cleanup_stale_auth_proc(self.name)
-        _PENDING_AUTH_PROCS[self.name] = proc
-        _track_auth_proc(proc)
+        if not _register_auth_proc(self.name, proc, self._auth_cancel_count):
+            return self._cancelled_auth_step(index, cmd)
         chunks: list[str] = []
 
         def _drain() -> None:
@@ -862,9 +911,8 @@ class CliDriver:
                 error="failed to start auth in the tool sandbox",
             )
         proc = cli_sandbox.DetachedAuthProcess(pid, log_path)
-        _cleanup_stale_auth_proc(self.name)
-        _PENDING_AUTH_PROCS[self.name] = proc
-        _track_auth_proc(proc)
+        if not _register_auth_proc(self.name, proc, self._auth_cancel_count):
+            return self._cancelled_auth_step(index, cmd)
         url: str | None = None
         out = ""
         exited = False
@@ -890,10 +938,7 @@ class CliDriver:
             # login is already gone and the log only holds "command not found".
             # Report the same binary_not_found the host Popen path gets from
             # ENOENT, otherwise the frontend shows an OAuth step with no URL.
-            popped = _PENDING_AUTH_PROCS.pop(self.name, None)
-            from jiuwenswarm.common.owned_subprocess import forget_owned_process
-
-            forget_owned_process(getattr(popped, "pid", 0))
+            _release_auth_proc(self.name, proc)
             return AuthStepResult(
                 name=self.name, step_index=index, command=cmd,
                 succeeded=False, needs_user_action=False,
@@ -907,6 +952,17 @@ class CliDriver:
             auth_url=url, auth_domain=domain, output=out,
         )
 
+    def _cancelled_auth_step(self, index: int, cmd: str) -> AuthStepResult:
+        return AuthStepResult(
+            name=self.name, step_index=index, command=cmd,
+            succeeded=False, needs_user_action=False,
+            error="auth cancelled by user",
+        )
+
+    def auth_cancelled(self) -> bool:
+        """True when the user cancelled the login after this driver was created."""
+        return _auth_cancel_count(self.name) != self._auth_cancel_count
+
     def auth_proc_done(self) -> bool | None:
         """True if the pending auth proc exited, False if still running, None if none."""
         proc = _PENDING_AUTH_PROCS.get(self.name)
@@ -915,10 +971,7 @@ class CliDriver:
         rc = proc.poll()
         if rc is None:
             return False
-        _PENDING_AUTH_PROCS.pop(self.name, None)
-        from jiuwenswarm.common.owned_subprocess import forget_owned_process
-
-        forget_owned_process(getattr(proc, "pid", 0))
+        _release_auth_proc(self.name, proc)
         return True
 
     def auth_steps_count(self) -> int:

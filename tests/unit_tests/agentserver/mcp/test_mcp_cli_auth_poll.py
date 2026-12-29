@@ -224,3 +224,68 @@ async def test_await_returns_cancelled_when_cancel_arrives_mid_poll() -> None:
 
     poll.finalize.assert_not_called()
     assert result["type"] == "cancelled"
+
+
+def _cancelled_item(name: str = "feishu") -> dict[str, Any]:
+    """Registry result for a request that was cancelled while it ran."""
+    return {"type": "cancelled", "name": name, "integration_type": "cli"}
+
+
+def _management_host(**methods: Any) -> Any:
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.management.mcp import McpManagement
+
+    management = object.__new__(McpManagement)
+    management.host = SimpleNamespace(**methods)
+    return management
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry", ["connection_ops", "management"])
+async def test_await_does_not_finalize_a_cancelled_item(entry: str) -> None:
+    """A reconnect clears the cancel marker, so the marker alone would let the
+    cancelled request report the connector as connected."""
+    from jiuwenswarm.server.runtime.mcp import registry
+
+    poll = _Poll()
+    assert not registry.was_connect_cancelled("feishu")
+    with patch(
+        "jiuwenswarm.server.runtime.mcp.registry.complete_cli_auth",
+        return_value=_cancelled_item(),
+    ):
+        if entry == "management":
+            host = _management_host(_finalize_cli_auth=poll.finalize)
+            result = await host._await_cli_auth("feishu", 0, max_attempts=2, delay=0)
+        else:
+            result = await _await(poll, "feishu", 0, max_attempts=2, delay=0)
+
+    poll.finalize.assert_not_called()
+    assert result == {"type": "cancelled", "name": "feishu"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry", ["connection_ops", "management"])
+async def test_connect_does_not_probe_a_cancelled_item(entry: str) -> None:
+    """Same for the connect flow: no probe, no flip to connected."""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.mcp.connection_ops import run_mcp_connect_flow
+
+    manager = SimpleNamespace(probe_mcp_live_connection=AsyncMock(return_value=(True, "")))
+    with (
+        patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            return_value=_cancelled_item(),
+        ),
+        patch("jiuwenswarm.server.runtime.mcp.state_store.set_mcp_state") as set_state,
+    ):
+        if entry == "management":
+            host = _management_host(_agent_manager=manager, _mask_sensitive_fields=dict)
+            result = await host._run_mcp_connect_flow("feishu")
+        else:
+            result = await run_mcp_connect_flow(SimpleNamespace(agent_manager=manager), "feishu")
+
+    manager.probe_mcp_live_connection.assert_not_called()
+    set_state.assert_not_called()
+    assert result == {"type": "cancelled", "name": "feishu"}

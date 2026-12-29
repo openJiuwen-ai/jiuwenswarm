@@ -38,10 +38,13 @@ async def run_mcp_connect_flow(
     )
 
     item = await asyncio.to_thread(connect_mcp, name)
-    if was_connect_cancelled(name):
+    if was_connect_cancelled(name) or (
+        isinstance(item, dict) and item.get("type") == "cancelled"
+    ):
         # User cancelled while connect_mcp was still running (slow CLI
-        # install / auth step); cancel_connect already killed the pending
-        # auth proc and rolled back any connecting record.
+        # install / auth step); the auth proc is already stopped and any
+        # connecting record rolled back. The item tells so even when a
+        # reconnect has cleared the marker since.
         logger.info("[mcp] connect '%s' cancelled by user", name)
         return {"type": "cancelled", "name": name}
     if isinstance(item, dict) and item.get("auth_required"):
@@ -179,7 +182,7 @@ async def await_cli_auth(
                 )
                 await asyncio.sleep(delay)
                 continue
-            if was_connect_cancelled(name):
+            if was_connect_cancelled(name) or item.get("type") == "cancelled":
                 logger.info(
                     "[mcp] await_cli_auth '%s' cancelled after auth completed", name,
                 )

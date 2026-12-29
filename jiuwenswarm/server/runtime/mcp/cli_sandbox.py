@@ -34,6 +34,7 @@ import os
 import re
 import shlex
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -133,7 +134,11 @@ def run_in_sandbox(
 
 
 def auth_paths(name: str) -> tuple[Path, Path] | None:
-    """Return ``(pid_path, log_path)`` for a detached auth run of *name*.
+    """Return a fresh ``(pid_path, log_path)`` for one detached auth run of *name*.
+
+    Every call returns new paths: a cancelled login may still be starting when
+    the user reconnects, and with shared files it would read back, and then
+    kill, the pid of the newer login.
 
     Both live under the agent workspace, which every sandbox policy mounts
     read-write at the same absolute path, so the files are visible to the
@@ -144,7 +149,8 @@ def auth_paths(name: str) -> tuple[Path, Path] | None:
         return None
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name or "").strip())[:64] or "mcp"
     auth_dir = runtime_dir / "auth"
-    return auth_dir / f"{safe}.pid", auth_dir / f"{safe}.log"
+    stem = f"{safe}-{uuid.uuid4().hex}"
+    return auth_dir / f"{stem}.pid", auth_dir / f"{stem}.log"
 
 
 def start_detached(
@@ -159,7 +165,9 @@ def start_detached(
     ``execute_cmd`` waits for the process (and its pipes) to exit, so an
     ``authWaitForExit`` login cannot be streamed. The command therefore runs
     detached with its output redirected to *log_path* and its pid recorded in
-    *pid_path*; the exec returns as soon as the pid shows up.
+    *pid_path*; the exec returns as soon as the pid shows up. The pid file is
+    removed once it was read; the log stays until the login is over (see
+    :meth:`DetachedAuthProcess.discard_log`).
 
     Args:
         command: CLI auth command from ``cli.json``.
@@ -173,10 +181,12 @@ def start_detached(
     pid_q = shlex.quote(str(pid_path))
     log_q = shlex.quote(str(log_path))
     dirs = f"{shlex.quote(str(pid_path.parent))} {shlex.quote(str(log_path.parent))}"
-    # The inner shell writes its own pid and then execs the CLI, so the pid
-    # tracks a process that lives exactly as long as the login does. The
-    # command is wrapped inside ``bash -lc``: the sandbox image's login shell
-    # resets HOME to /root, which would hide the writable HOME and PATH.
+    # The inner shell writes its own pid and then execs the login shell, so
+    # the pid leads the login's process group. It may exit before the login
+    # does (a CLI left in the background), so ``process_alive`` looks at the
+    # whole group. The command is wrapped inside ``bash -lc``: the sandbox
+    # image's login shell resets HOME to /root, which would hide the writable
+    # HOME and PATH.
     wrapped = _wrap_command(command)
     inner = f"echo $$ > {pid_q}; exec bash -lc {shlex.quote(wrapped)}"
     inner_q = shlex.quote(inner)
@@ -188,7 +198,8 @@ def start_detached(
         f"then setsid bash -c {inner_q} > {log_q} 2>&1 < /dev/null & "
         f"else nohup bash -c {inner_q} > {log_q} 2>&1 < /dev/null & fi; "
         f"for _ in $(seq 1 20); do [ -s {pid_q} ] && break; sleep 0.1; done; "
-        f"cat {pid_q} 2>/dev/null"
+        # Nobody will ask for the log of a login whose pid is unknown.
+        f"cat {pid_q} 2>/dev/null && rm -f {pid_q} || rm -f {log_q}"
     )
     result = run_in_sandbox(script, extra_env=extra_env)
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
@@ -216,17 +227,26 @@ def read_text(path: Path, *, max_bytes: int = _LOG_TAIL_BYTES) -> str | None:
 
 
 def process_alive(pid: int) -> bool | None:
-    """True/False for *pid* liveness inside the sandbox; ``None`` if unknown.
+    """True/False for the login led by *pid*; ``None`` if unknown.
+
+    The login is alive while *pid* or any member of the process group it led
+    is: the CLI can outlive the shell that started it. Without ``setsid`` no
+    group carries this id, so only *pid* itself counts.
 
     A zombie counts as exited: the detached login is reparented inside the
     sandbox, so an exited process can linger unreaped and ``kill -0`` alone
     cannot tell it apart from a running one. ``ps`` is best effort — when it
     is missing the probe falls back to ``kill -0``'s answer.
     """
+    leader = int(pid)
     probe = (
-        f"if ! kill -0 {int(pid)} 2>/dev/null; then echo dead; "
-        f"else stat=$(ps -p {int(pid)} -o stat= 2>/dev/null); "
-        f'case "$stat" in Z*) echo dead ;; *) echo alive ;; esac; fi'
+        f"if ! kill -0 -{leader} 2>/dev/null && ! kill -0 {leader} 2>/dev/null; "
+        f"then echo dead; "
+        f"else ps -e -o pid= -o pgid= -o stat= 2>/dev/null | {{ state=unknown; "
+        f"while read -r p g s; do state=dead; "
+        f'if [ "$p" = {leader} ] || [ "$g" = {leader} ]; then '
+        f'case "$s" in Z*) ;; *) state=alive; break ;; esac; fi; done; '
+        f'if [ "$state" = dead ]; then echo dead; else echo alive; fi; }}; fi'
     )
     result = run_in_sandbox(probe)
     if result.returncode < 0 or result.timed_out or not result.succeeded:
@@ -241,10 +261,30 @@ def process_alive(pid: int) -> bool | None:
 
 
 def kill_process(pid: int) -> None:
-    """Terminate *pid* inside the sandbox (best effort, idempotent)."""
+    """Terminate the detached login led by *pid* (best effort, idempotent).
+
+    ``start_detached`` runs the login under ``setsid``, so *pid* leads a
+    process group. The CLI that performs the login is often a child of that
+    pid (a pipeline, or an npm bin wrapper around a native binary) and would
+    survive, reparented, if only *pid* were signalled. The group is therefore
+    signalled as well. The plain pid stays as an operand for images without
+    ``setsid``, where it leads no group. A child that moved to a process group
+    of its own is not covered.
+
+    Args:
+        pid: Pid recorded by :func:`start_detached`.
+    """
+    leader = int(pid)
+    if leader <= 1:
+        # ``kill -TERM -1`` signals every process the sandbox user may reach
+        # and ``-0`` the caller's own group; neither can be a recorded login.
+        logger.warning("[mcp.cli_sandbox] refuse to kill unexpected pid %r", pid)
+        return
+    # No ``--`` before the negative operand: dash's builtin kill rejects it and
+    # exits without sending any signal.
     run_in_sandbox(
-        f"kill -TERM {int(pid)} 2>/dev/null; sleep 0.3; "
-        f"kill -KILL {int(pid)} 2>/dev/null; true"
+        f"kill -TERM -{leader} {leader} 2>/dev/null; sleep 0.3; "
+        f"kill -KILL -{leader} {leader} 2>/dev/null; true"
     )
 
 
@@ -272,6 +312,11 @@ class DetachedAuthProcess:
     def kill(self) -> None:
         """Stop the login."""
         kill_process(self.pid)
+        self.discard_log()
+
+    def discard_log(self) -> None:
+        """Delete the log of a login that is over (best effort)."""
+        run_in_sandbox(f"rm -f {shlex.quote(str(self.log_path))}")
 
 
 def _sandbox_settings() -> tuple[dict[str, Any], dict[str, Any]] | None:

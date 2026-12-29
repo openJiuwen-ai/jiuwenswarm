@@ -11,6 +11,7 @@ detached auth handle that stands in for ``subprocess.Popen``.
 
 from __future__ import annotations
 
+import re
 import shlex
 from pathlib import PurePosixPath
 from types import SimpleNamespace
@@ -230,6 +231,23 @@ class TestSandboxEnv:
             assert cli_sandbox.sandbox_shell_prefix() == ""
 
 
+@pytest.fixture
+def discard_log():
+    """Stub the log cleanup of a login that is over.
+
+    The logins of these tests have made-up pids and logs, so nothing about
+    them may reach a sandbox.
+    """
+    with (
+        patch.object(
+            cli_sandbox, "run_in_sandbox", return_value=CommandResult("x", -1),
+        ) as run,
+        patch.object(cli_sandbox.DetachedAuthProcess, "discard_log") as discard,
+    ):
+        yield discard
+    run.assert_not_called()
+
+
 class TestDetachedAuth:
     def _paths(self, tmp_path):
         return tmp_path / "feishu.pid", tmp_path / "feishu.log"
@@ -306,9 +324,15 @@ class TestDetachedAuth:
     def test_auth_paths_sanitizes_name(self, tmp_path) -> None:
         with patch.object(cli_sandbox, "_runtime_dir", return_value=tmp_path):
             pid_path, log_path = cli_sandbox.auth_paths("../feishu/x")
-        assert pid_path.parent == tmp_path / "auth"
-        assert pid_path.name == ".._feishu_x.pid"
-        assert log_path.name == ".._feishu_x.log"
+        assert pid_path.parent == log_path.parent == tmp_path / "auth"
+        assert re.fullmatch(r"\.\._feishu_x-[0-9a-f]{32}\.pid", pid_path.name)
+        assert log_path.name == f"{pid_path.stem}.log"
+
+    def test_auth_paths_are_never_shared_between_logins(self, tmp_path) -> None:
+        with patch.object(cli_sandbox, "_runtime_dir", return_value=tmp_path):
+            first = cli_sandbox.auth_paths("feishu")
+            second = cli_sandbox.auth_paths("feishu")
+        assert not set(first) & set(second)
 
     def test_detached_process_poll_mirrors_popen(self, tmp_path) -> None:
         proc = cli_sandbox.DetachedAuthProcess(11, tmp_path / "x.log")
@@ -319,11 +343,12 @@ class TestDetachedAuth:
         with patch.object(cli_sandbox, "process_alive", return_value=None):
             assert proc.poll() is None
 
-    def test_detached_process_kill_runs_in_sandbox(self, tmp_path) -> None:
+    def test_detached_process_kill_runs_in_sandbox(self, tmp_path, discard_log) -> None:
         proc = cli_sandbox.DetachedAuthProcess(11, tmp_path / "x.log")
         with patch.object(cli_sandbox, "kill_process") as kill:
             proc.kill()
         kill.assert_called_once_with(11)
+        discard_log.assert_called_once_with()
 
 
 def _cli_manifest() -> CliManifest:
@@ -527,7 +552,7 @@ class TestSandboxAuthStep:
         pending = cli_driver._PENDING_AUTH_PROCS["feishu"]
         assert pending.pid == 9001
 
-    def test_auth_proc_done_uses_sandbox_liveness(self, tmp_path) -> None:
+    def test_auth_proc_done_uses_sandbox_liveness(self, tmp_path, discard_log) -> None:
         driver = self._driver()
         with (
             patch.object(
@@ -540,13 +565,15 @@ class TestSandboxAuthStep:
             patch.object(cli_driver, "_AUTH_URL_WAIT_S", 0.05),
         ):
             driver.auth_step(0)
-        assert driver.auth_proc_done() is False
+            assert driver.auth_proc_done() is False
+        discard_log.assert_not_called()
 
         with patch.object(cli_sandbox, "process_alive", return_value=False):
             assert driver.auth_proc_done() is True
+        discard_log.assert_called_once_with()
         assert "feishu" not in cli_driver._PENDING_AUTH_PROCS
 
-    def test_cancel_kills_the_sandbox_login(self, tmp_path) -> None:
+    def test_cancel_kills_the_sandbox_login(self, tmp_path, discard_log) -> None:
         driver = self._driver()
         with (
             patch.object(
@@ -564,6 +591,7 @@ class TestSandboxAuthStep:
             cli_driver.cancel_pending_auth_proc("feishu")
 
         kill.assert_called_once_with(9003)
+        discard_log.assert_called_once_with()
         assert "feishu" not in cli_driver._PENDING_AUTH_PROCS
 
     def test_unstartable_login_fails_instead_of_falling_back(self, tmp_path) -> None:
@@ -580,7 +608,9 @@ class TestSandboxAuthStep:
         assert result.succeeded is False
         assert "tool sandbox" in result.error
 
-    def test_missing_cli_fails_the_step_instead_of_reporting_auth(self, tmp_path) -> None:
+    def test_missing_cli_fails_the_step_instead_of_reporting_auth(
+        self, tmp_path, discard_log,
+    ) -> None:
         """``start_detached`` starts a shell even when the CLI is absent: the
         pid exists, but the login is gone and the log only holds "command not
         found". That must fail the step like the host runner's ENOENT."""
@@ -605,6 +635,7 @@ class TestSandboxAuthStep:
         assert result.error_kind == ERR_BINARY_NOT_FOUND
         assert "command not found" in result.error
         assert "feishu" not in cli_driver._PENDING_AUTH_PROCS
+        discard_log.assert_called_once_with()
 
     def test_login_that_opened_the_browser_itself_still_succeeds(self, tmp_path) -> None:
         """authSuppressBrowser CLIs open the browser and exit without printing

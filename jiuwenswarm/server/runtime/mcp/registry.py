@@ -1360,21 +1360,36 @@ def _classify_install_failure(n: str, inst: Any) -> CliConnectError:
     )
 
 
-def _connect_cli(name: str, step_index: int, *, install_only: bool = False) -> dict[str, Any]:
+def _connect_cli(
+    name: str,
+    step_index: int,
+    *,
+    install_only: bool = False,
+    driver: Any | None = None,
+) -> dict[str, Any]:
     """Run install + version + auth steps for a CLI MCP.
 
-    Returns an auth_required sentinel or a final result dict.
+    Args:
+        name: MCP name.
+        step_index: Auth step to start with.
+        install_only: See :func:`connect_mcp`.
+        driver: Driver of the request this call continues. A new driver would
+            take a cancel that already happened for granted and let the
+            cancelled request start its next login.
+
+    Returns:
+        An auth_required sentinel or a final result dict.
     """
     from jiuwenswarm.server.runtime.mcp.cli_driver import CliDriver
 
     n = str(name or "").strip()
-    if was_connect_cancelled(n):
+    drv = CliDriver(n) if driver is None else driver
+    if was_connect_cancelled(n) or drv.auth_cancelled():
         # Cancelled while a previous step was still running — abort before
         # doing any more work; the handler returns the cancelled payload.
         return {"type": "cancelled", "name": n, "integration_type": "cli"}
-    drv = CliDriver(n)
     inst = drv.install()
-    if was_connect_cancelled(n):
+    if was_connect_cancelled(n) or drv.auth_cancelled():
         # Cancelled while the (possibly slow, network-bound) install ran.
         return {"type": "cancelled", "name": n, "integration_type": "cli"}
     if not inst.version_ok:
@@ -1412,6 +1427,10 @@ def _connect_cli(name: str, step_index: int, *, install_only: bool = False) -> d
         )
     if idx < steps_total:
         step = drv.auth_step(idx)
+        if drv.auth_cancelled():
+            # Cancelled during the step. Ask the driver, not the marker: a
+            # reconnect that already followed the cancel has cleared it.
+            return {"type": "cancelled", "name": n, "integration_type": "cli"}
         if step.needs_user_action:
             # If the CLI binary opens the browser itself (authSuppressBrowser),
             # don't surface auth_url to the frontend — the frontend would open a
@@ -1446,7 +1465,7 @@ def _connect_cli(name: str, step_index: int, *, install_only: bool = False) -> d
                     install_cmd=inst.install_cmd or "",
                 )
             raise ValueError(f"mcp '{n}' auth step {idx} failed: {step.error}")
-        return _connect_cli(n, idx + 1, install_only=install_only)
+        return _connect_cli(n, idx + 1, install_only=install_only, driver=drv)
     return _finalize_cli(n, inst, install_only=install_only)
 
 
@@ -1554,6 +1573,9 @@ def complete_cli_auth(name: str, step_index: int, *, install_only: bool = False)
     # — the proc keeps running. Status is the authoritative signal; the proc's
     # liveness is only a fallback hint for CLIs whose status command can't tell.
     status = drv.status()
+    if drv.auth_cancelled():
+        # Cancelled during the probe; do not start the next login step.
+        return {"type": "cancelled", "name": n, "integration_type": "cli"}
     if not status.authenticated:
         # Status says not authenticated — fall back to "still waiting" if the
         # auth proc is still running (the user may not have finished in browser).
@@ -1576,7 +1598,7 @@ def complete_cli_auth(name: str, step_index: int, *, install_only: bool = False)
             "matched": status.matched,
             "output": status.output,
         }
-    return _connect_cli(n, idx + 1, install_only=install_only)
+    return _connect_cli(n, idx + 1, install_only=install_only, driver=drv)
 
 
 def complete_oauth_callback(query: dict[str, Any]) -> bool:

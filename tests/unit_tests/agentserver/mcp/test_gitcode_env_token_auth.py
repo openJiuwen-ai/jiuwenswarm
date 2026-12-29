@@ -262,6 +262,9 @@ class _FakeCliDriver:
             succeeded=True, needs_user_action=False, error="",
         )
 
+    def auth_cancelled(self) -> bool:
+        return False
+
 
 def _patch_workspace(monkeypatch, tmp_path: Path) -> None:
     from jiuwenswarm.server.runtime.mcp import credential, registry, state_store
