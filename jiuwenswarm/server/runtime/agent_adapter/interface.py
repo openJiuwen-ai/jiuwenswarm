@@ -32,6 +32,11 @@ from jiuwenswarm.server.runtime.agent_adapter.mcp_app_context import (
 )
 from jiuwenswarm.perf.interface_hooks import mark_request_stage
 from jiuwenswarm.perf.timing_log import emit_timing
+from jiuwenswarm.telemetry.enrichment.compaction_heartbeat import (
+    MODEL_HEARTBEAT_EVENT_TYPE,
+    register_main_stream_sink,
+    unregister_main_stream_sink,
+)
 from jiuwenswarm.server.runtime.reload_result import ReloadResult
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
     AgentAdapter,
@@ -604,6 +609,16 @@ def _a2ui_probe_for_frame(
         return None, probe
     split = _split_a2ui_stream_content(probe, content)
     return split, _extend_a2ui_stream_probe(probe, content)
+
+
+def _is_first_business_token(first_done: bool, event_type: str) -> bool:
+    """首个业务帧判定：``model.heartbeat`` 是压缩活性心跳，不参与首帧计时。
+
+    压缩常在回合开头触发（上下文近满），心跳会成为流内第一个 chunk；
+    若不排除，first_token / t_first_out 会把压缩模型首 chunk（秒级）
+    记成首字时延，而真实首字可能在数百秒之后（检视意见）。
+    """
+    return not first_done and event_type != MODEL_HEARTBEAT_EVENT_TYPE
 
 
 def _a2ui_suppress_should_engage(
@@ -4151,8 +4166,32 @@ class JiuWenSwarm:
 
             await reload_quota_policies_from_gateway_db()
             tenant_tokens, mem_token = self._bind_tenant_request_context(request)
+            # 压缩心跳直投通道：forked 压缩代理（DialogueCompressor 等）执行摘要时
+            # kwargs['session'] 是 forked 会话，其 write_stream 写进 forked 会话流
+            # （close_stream 丢弃），到不了主交互流；且压缩运行在 runner 长任务
+            # 上下文，与 facade 任务的 ContextVar 不互通。改为按 session_id 注册
+            # stream_queue 投递闭包到模块级注册表——压缩回调经 session 对象解析
+            # session_id 后跨任务取用；chunk 由闭包携带 rid/cid，gateway 路由正确。
+
+            async def _emit_compaction_heartbeat() -> None:
+                await stream_queue.put(
+                    (
+                        "chunk",
+                        AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload={"event_type": MODEL_HEARTBEAT_EVENT_TYPE},
+                            is_complete=False,
+                        ),
+                    )
+                )
+
+            register_main_stream_sink(session_id, _emit_compaction_heartbeat)
             logger.info("[JiuWenSwarm] run_stream_task started: request_id=%s session_id=%s", rid, session_id)
             _put_count = 0
+            # model.heartbeat 不是业务首帧：压缩回合开头的心跳 chunk 不得抢占
+            # first_token / first_out 计时（见 _is_first_business_token）。
+            first_business_token_done = False
             try:
                 try:
                     if (
@@ -4184,7 +4223,8 @@ class JiuWenSwarm:
                                 _et,
                                 f" tasks={_n_tasks}" if _n_tasks else "",
                             )
-                        if _put_count == 1:
+                        if _is_first_business_token(first_business_token_done, _et):
+                            first_business_token_done = True
                             emit_timing("first_token", request_id=rid, event_type=_et, frame_seq=_put_count)
                             logger.info(
                                 "[latency] stage=4 name=first_token request_id=%s",
@@ -4210,6 +4250,7 @@ class JiuWenSwarm:
                     stream_done.set()
                     emit_timing("stream_producer_done", request_id=rid, frame_count=_put_count)
             finally:
+                unregister_main_stream_sink(session_id, _emit_compaction_heartbeat)
                 self._reset_tenant_request_context(tenant_tokens, mem_token)
 
         # Team 模式: 后续请求直接执行，绕过 Session Manager 队列
@@ -5390,4 +5431,3 @@ class JiuWenSwarm:
         if not callable(apply):
             raise RuntimeError("Current agent does not support Harness installation")
         return await apply(operation, config_path=config_path, installation_id=installation_id)
-

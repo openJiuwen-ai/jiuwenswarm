@@ -39,6 +39,8 @@ from openjiuwen.harness.workspace.workspace import WorkspaceNode
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     convert_interactions_to_ask_user_question,
 )
+# 压缩心跳的 session 注入通道（检视「阻断」意见）：见 compaction_heartbeat 模块 docstring。
+from jiuwenswarm.telemetry.enrichment.compaction_heartbeat import bind_heartbeat_session
 from jiuwenswarm.agents.harness.common.rails.multimodal_image_state import (
     PROVIDED_IMAGE_PATHS_KEY,
     mark_native_images_sent,
@@ -1276,6 +1278,11 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     # ------------------------------------------------------------------
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
+        # 压缩心跳 session 绑定（检视「阻断」意见）：LLM_STREAM_OUTPUT 回调 kwargs
+        # 无可用 session 对象（值恒为 None），嵌套压缩流靠本 ContextVar 拿到
+        # write_stream 通道。仅主 agent 链路非 None 时生效；task context 隔离，
+        # 并发轮次互不串扰。
+        bind_heartbeat_session(ctx.session)
         # 已提供图片快照**不能**在这里写：BEFORE_INVOKE 是 DeepAgent 外层事件，
         # 而 BEFORE_MODEL_CALL / BEFORE_TOOL_CALL 经 _BRIDGE_EVENTS 桥接到内层
         # ReActAgent，两边 ctx.extra 是两个不同 dict——写在外层等于工具钩子永远
@@ -1381,6 +1388,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     # ------------------------------------------------------------------
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
+        # 每轮覆写绑定（压缩上下文装配可能早于/晚于本钩子执行，
+        # 上一轮的绑定在同 task context 内始终可达）。
+        bind_heartbeat_session(ctx.session)
         # 请求级图片路径快照不在这里预写：此时像素还没注入，按上传清单 / 历史现状写
         # 只会固化成错误事实。权威写入点是 ``MultimodalImageRail.before_model_call``
         # （注入后按实际 attached 集合写，内层 ctx 与工具钩子共享同一个 extra）。

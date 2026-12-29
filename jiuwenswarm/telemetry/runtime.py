@@ -21,6 +21,11 @@ from openjiuwen.agent_teams.observability import (
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.telemetry.config import TelemetryConfig, load_telemetry_config
+from jiuwenswarm.telemetry.enrichment.compaction_heartbeat import (
+    CompactionHeartbeatCallbacks,
+    ensure_registered,
+    mark_unregistered,
+)
 from jiuwenswarm.telemetry.enrichment.callbacks import RichTelemetryCallbacks
 from jiuwenswarm.telemetry.metrics import TelemetryMetrics
 from jiuwenswarm.telemetry.provider import ProviderBundle, build_provider_bundle
@@ -31,6 +36,9 @@ from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
 
 ProcessRole = Literal["gateway", "agentserver"]
 _LOGGER = logging.getLogger(__name__)
+# 心跳注册失败走独立子 logger：runtime.logger 被（测试/运维）按组件断言时，
+# best-effort 心跳的告警不得混入其调用序列。
+_COMPACTION_HEARTBEAT_LOGGER = logging.getLogger(__name__ + ".compaction_heartbeat")
 
 
 def __getattr__(name: str) -> Any:
@@ -84,6 +92,13 @@ class TelemetryRuntime:
         self._callbacks: RichTelemetryCallbacks | None = None
         self._callbacks_registered = False
         self._callback_framework: Any | None = None
+        # 压缩心跳回调（G.CLS.08 / 未 start 直接 stop 的 AttributeError 检视意见）：
+        # 与 _callbacks/_callback_framework 一样在 __init__ 初始化，保证 stop() 对
+        # 未 start 的实例安全。framework 单独记录——心跳注册与 telemetry.enabled
+        # 解耦后，DISABLED 路径下 rich 回调不会设置 _callback_framework，
+        # stop 注销需要自己的 framework 引用。
+        self._compaction_heartbeat_callbacks: CompactionHeartbeatCallbacks | None = None
+        self._compaction_heartbeat_framework: Any | None = None
         self._agentcore_initialized = False
         self._claimed_extension: Any | None = None
         self._extension_shutdown = False
@@ -113,6 +128,11 @@ class TelemetryRuntime:
             self._reset_for_start()
             self._state = RuntimeState.STARTING
             try:
+                # 压缩心跳与 telemetry.enabled 解耦（检视意见）：enabled 默认 False，
+                # 而心跳是防 relay stall 看门狗误杀长压缩调用的可靠性机制，
+                # 不是观测功能——关闭遥测不得静默关闭它。best-effort：注册失败
+                # 仅告警，降级为「无心跳」（relay 看门狗行为回到旧语义，不会更差）。
+                await self._register_compaction_heartbeat(registry)
                 config = self._load_config()
                 if config is None:
                     return self._finish_start(RuntimeState.DEGRADED)
@@ -414,6 +434,30 @@ class TelemetryRuntime:
             raise
         self._set_status("callbacks", True)
 
+    async def _register_compaction_heartbeat(self, registry: Any) -> None:
+        """注册压缩作用域模型流心跳（best-effort，与 telemetry.enabled 解耦）。
+
+        注册失败不阻断启动，仅降级为「无心跳」（relay 看门狗行为回到旧语义，
+        不会更差）。已注册（含上次 stop 注销失败保留的引用）时跳过，
+        避免向同一 framework 重复注册导致重复心跳。
+        """
+        if self._compaction_heartbeat_callbacks is not None:
+            return
+        framework = getattr(registry, "callback_framework", None)
+        if framework is None:
+            return
+        try:
+            # 共享单例 + framework 去重：app_agentserver 启动路径可能已注册过，
+            # 这里幂等合并，保证同一进程只注册一份心跳回调。
+            heartbeat_callbacks = await ensure_registered(framework)
+        except Exception as error:
+            _COMPACTION_HEARTBEAT_LOGGER.warning(
+                "compaction heartbeat callbacks registration failed: %s", error
+            )
+            return
+        self._compaction_heartbeat_callbacks = heartbeat_callbacks
+        self._compaction_heartbeat_framework = framework
+
 
     async def _stop_locked(self) -> None:
         first_control_error: BaseException | None = None
@@ -441,6 +485,23 @@ class TelemetryRuntime:
                     first_control_error = error
             finally:
                 self._session_telemetry_active = False
+
+        # 心跳回调先于 rich 回调注销：后者成功会把 _callback_framework 置 None。
+        heartbeat_callbacks = self._compaction_heartbeat_callbacks
+        heartbeat_framework = self._compaction_heartbeat_framework
+        if heartbeat_callbacks is not None and heartbeat_framework is not None:
+            try:
+                # 注销走被跟踪的回调实例（测试/外部可注入自建实例）；成功后清理
+                # 共享注册去重记录（失败时记录保留，与「pending 保持」语义一致）。
+                await heartbeat_callbacks.unregister(heartbeat_framework)
+                mark_unregistered(heartbeat_framework)
+            except BaseException as error:
+                cleanup_errors.append(("compaction_heartbeat", error))
+                if not isinstance(error, Exception) and first_control_error is None:
+                    first_control_error = error
+            else:
+                self._compaction_heartbeat_callbacks = None
+                self._compaction_heartbeat_framework = None
 
         if self._callbacks is not None and self._callbacks_registered:
             try:
@@ -514,6 +575,9 @@ class TelemetryRuntime:
             self._callbacks_registered
             or self._agentcore_initialized
             or self._claimed_extension is not None
+            # 心跳注销失败保留引用：计入 pending，让 runtime 进入 DEGRADED，
+            # 防止后续 start() 在旧回调仍挂在 framework 上时重复注册（CR-3）。
+            or self._compaction_heartbeat_callbacks is not None
         )
         self._state = (
             RuntimeState.DEGRADED if has_pending_cleanup else RuntimeState.STOPPED
@@ -580,6 +644,8 @@ class TelemetryRuntime:
         self._callbacks = None
         self._callbacks_registered = False
         self._callback_framework = None
+        self._compaction_heartbeat_callbacks = None
+        self._compaction_heartbeat_framework = None
         self._agentcore_initialized = False
         self._claimed_extension = None
         self._extension_shutdown = False
