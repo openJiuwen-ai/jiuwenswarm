@@ -87,9 +87,6 @@ logger = logging.getLogger(__name__)
 _ENV_VAR_PLACEHOLDER_RE = re.compile(r"^\$\{([^:}]+)(?::-([^}]*))?\}$")
 _BOOL_SYNC_FIELDS = ("verify_ssl", "supports_vision")
 _MODEL_SYNC_CLIENT_FIELDS = (*MODEL_TIMEOUT_FIELDS, *_BOOL_SYNC_FIELDS)
-# Client 本地模型同步的显式用途标识；只有该用途才把 sg:// 引用解析为明文，
-# 默认设置页仍回显引用原文，避免明文进入浏览器编辑/保存协议。
-CLIENT_MODEL_SYNC_PURPOSE = "client_local_model_sync"
 
 
 def _models_list_api_key(
@@ -98,16 +95,18 @@ def _models_list_api_key(
     imported_model: bool,
     mcc: dict[str, Any],
     credential_refs: dict[str, Any],
-    client_model_sync: bool,
 ) -> str:
     if login_model or imported_model:
         return ""
     raw_api_key = credential_refs.get("api_key")
     resolved_api_key = str(mcc.get("api_key") or "")
-    if client_model_sync and is_secret_reference(raw_api_key):
+    if is_secret_reference(raw_api_key):
         # get_config()/get_default_models() 已按 model_id + api_base 绑定校验解析；
-        # 解析失败时回空串，绝不把云端 sg:// 引用交给本机 replace_all 复用。
+        # 解析失败时回空串，绝不把无法验证的 sg:// 引用或错误明文交给调用方。
+        # 默认即返回明文，供 Client 本机 replace_all 重新加密进本机 vault；
+        # 设置页同样会拿到明文 key。
         return resolved_api_key
+    # exec: 等其他引用保持现状：回显引用原文，避免设置页保存时改写引用或泄露明文。
     return raw_api_key if raw_api_key is not None else resolved_api_key
 
 
@@ -1146,15 +1145,13 @@ async def models_list_handler(
     一旦机器上存在两个活跃会话（换个浏览器再登一次就够了），那个假设会拒绝
     猜是谁，于是登录了却一个免费模型都列不出来。
 
-    ``params["purpose"] == CLIENT_MODEL_SYNC_PURPOSE`` 只用于一体机向本机 Client
-    同步模型：对非登录条目的 ``sg://`` api_key 返回读取配置时已按 model_id/api_base
-    绑定校验的明文，供本机 replace_all 重新加密进本机 vault；其余调用方（设置页）
-    仍收到引用原文，登录模型凭据始终为空。
+    对非登录、非导入条目的 ``sg://`` api_key 默认返回读取配置时已按
+    model_id/api_base 绑定校验的明文（解析失败回空串），供本机 replace_all
+    重新加密进本机 vault；设置页也会收到明文 key。登录模型凭据始终为空，
+    ``exec:`` 等其他引用仍回显引用原文。
     """
     try:
         config = get_config()
-        params_dict = params if isinstance(params, dict) else {}
-        client_model_sync = params_dict.get("purpose") == CLIENT_MODEL_SYNC_PURPOSE
         auth_session = getattr(ws, "_jiuwen_auth_session", "") or None
         # 放到线程池里跑：目录缓存过期或凭据要续期时这里会同步请求 APIG（超时 10～15 秒），
         # 在事件循环上跑会让整个 Gateway 的连接陪着等。
@@ -1193,16 +1190,14 @@ async def models_list_handler(
                 "model_name": model_name,
                 "api_base": str(mcc.get("api_base") or ""),
                 # 保持旧设置页的编辑/测试/保存协议；登录模型凭据不可下发。
-                # get_config() 已把 exec: 引用替换为解析后明文，引用条目回显
-                # raw 原文（否则明文进浏览器且一次保存就把引用改写成明文）；
-                # 仅 Client 本地同步用途把 sg:// 引用换成本次已解析的明文；
+                # sg:// 引用默认下发读取配置时已按绑定校验解析的明文；
+                # exec: 引用仍回显 raw 原文（避免一次保存就把引用改写成明文）；
                 # 其余形态回落解析值（与现状一致）。
                 "api_key": _models_list_api_key(
                     login_model=login_model,
                     imported_model=imported_model,
                     mcc=mcc,
                     credential_refs=credential_refs,
-                    client_model_sync=client_model_sync,
                 ),
                 "has_api_key": bool(mcc.get("api_key")),
                 "model_provider": str(mcc.get("client_provider") or ""),

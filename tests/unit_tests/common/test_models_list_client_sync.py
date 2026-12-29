@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Explicit Client local model-sync purpose for ``models.list`` and local replace_all."""
+"""models.list default plaintext readback for security-gateway model api keys and local replace_all."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def _list_models(monkeypatch, params: dict) -> dict:
     return channel.send_response.call_args.kwargs
 
 
-def test_models_list_default_echoes_sg_reference_but_client_sync_purpose_resolves(tmp_path, monkeypatch):
+def test_models_list_default_resolves_bound_sg_reference(tmp_path, monkeypatch):
     model_id = "mdl_cloud"
     api_base = "https://cloud.example/v1"
     reference = sg.put_secret(
@@ -76,21 +76,17 @@ def test_models_list_default_echoes_sg_reference_but_client_sync_purpose_resolve
     default_response = _list_models(monkeypatch, {})
     assert default_response["ok"]
     default_row = default_response["payload"]["models"][0]
-    assert default_row["api_key"] == reference
+    assert default_row["api_key"] == "sk-cloud-secret"
     assert default_row["has_api_key"] is True
+    assert "sk-cloud-secret" not in yaml.safe_dump(default_response["payload"].get("model_groups"))
 
-    other_purpose = _list_models(monkeypatch, {"purpose": "settings_page"})
-    assert other_purpose["payload"]["models"][0]["api_key"] == reference
-
-    sync_response = _list_models(monkeypatch, {"purpose": models_handlers.CLIENT_MODEL_SYNC_PURPOSE})
-    assert sync_response["ok"]
-    sync_row = sync_response["payload"]["models"][0]
-    assert sync_row["api_key"] == "sk-cloud-secret"
-    assert sync_row["has_api_key"] is True
-    assert "sk-cloud-secret" not in yaml.safe_dump(sync_response["payload"].get("model_groups"))
+    # Purpose 参数已取消：设置页等任意调用方同样拿到绑定校验后的明文。
+    other_response = _list_models(monkeypatch, {"purpose": "settings_page"})
+    assert other_response["ok"]
+    assert other_response["payload"]["models"][0]["api_key"] == "sk-cloud-secret"
 
 
-def test_client_local_sync_round_trip_encrypts_in_local_vault(tmp_path, monkeypatch):
+def test_local_sync_round_trip_encrypts_plaintext_in_local_vault(tmp_path, monkeypatch):
     model_id = "mdl_cloud"
     api_base = "https://cloud.example/v1"
     reference = sg.put_secret(
@@ -104,15 +100,13 @@ def test_client_local_sync_round_trip_encrypts_in_local_vault(tmp_path, monkeypa
         {"models": {"defaults": [_cloud_model(model_id, api_base, reference)]}},
     )
 
-    sync_row = _list_models(
-        monkeypatch, {"purpose": models_handlers.CLIENT_MODEL_SYNC_PURPOSE}
-    )["payload"]["models"][0]
-    assert sync_row["api_key"] == "sk-cloud-secret"
+    cloud_row = _list_models(monkeypatch, {})["payload"]["models"][0]
+    assert cloud_row["api_key"] == "sk-cloud-secret"
 
     # Client transformCloudModelsToLocal strips cloud identity fields before replace_all.
     local_row = {
         key: value
-        for key, value in sync_row.items()
+        for key, value in cloud_row.items()
         if key not in {"model_id", "origin_index", "has_api_key", "original_model_name"}
     }
     local_row["is_agentos"] = False
@@ -149,13 +143,13 @@ def test_client_local_sync_round_trip_encrypts_in_local_vault(tmp_path, monkeypa
         == "sk-cloud-secret"
     )
 
-    # Settings-page readback of the local config still echoes the local reference.
-    readback = _list_models(monkeypatch, {})
-    assert readback["payload"]["models"][0]["api_key"] == stored_ref
-    assert readback["payload"]["models"][0]["has_api_key"] is True
+    # 默认回读会解密成本地明文，但磁盘上仍保持 sg:// 引用。
+    readback = _list_models(monkeypatch, {})["payload"]["models"][0]
+    assert readback["api_key"] == "sk-cloud-secret"
+    assert readback["has_api_key"] is True
 
 
-def test_client_sync_purpose_never_returns_login_model_credentials(monkeypatch):
+def test_models_list_never_returns_login_model_credentials(monkeypatch):
     login_entry = {
         "model_id": "mdl_login",
         "source": "huawei-maas-login",
@@ -177,7 +171,7 @@ def test_client_sync_purpose_never_returns_login_model_credentials(monkeypatch):
             channel,
             ws,
             "r",
-            {"purpose": models_handlers.CLIENT_MODEL_SYNC_PURPOSE},
+            {},
             "session-1",
         )
     )
@@ -188,7 +182,65 @@ def test_client_sync_purpose_never_returns_login_model_credentials(monkeypatch):
     assert row["has_api_key"] is True
 
 
-def test_config_adapter_preserves_explicit_client_sync_purpose(tmp_path, monkeypatch):
+def test_models_list_never_returns_imported_model_credentials(monkeypatch):
+    imported_entry = {
+        "model_id": "mdl_imported",
+        "imported_model": True,
+        "model_client_config": {
+            "model_name": "imported-model",
+            "api_base": "https://imported.example/v1",
+            "client_provider": "OpenAI",
+            "api_key": "sk-imported-internal",
+        },
+        "model_config_obj": {},
+    }
+    monkeypatch.setattr(models_handlers, "get_default_models", lambda _config: [imported_entry])
+    monkeypatch.setattr(models_handlers, "raw_model_credential_references_by_id", lambda: {})
+    monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {}})
+    channel = SimpleNamespace(send_response=AsyncMock())
+    asyncio.run(
+        models_handlers.models_list_handler(
+            channel,
+            SimpleNamespace(),
+            "r",
+            {},
+            "s",
+        )
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"]
+    row = response["payload"]["models"][0]
+    assert row["api_key"] == ""
+    assert row["imported_model"] is True
+
+
+def test_models_list_keeps_exec_reference(monkeypatch):
+    exec_entry = {
+        "model_id": "mdl_exec",
+        "model_client_config": {
+            "model_name": "exec-model",
+            "api_base": "https://exec.example/v1",
+            "client_provider": "OpenAI",
+            "api_key": "sk-exec-resolved-internal",
+        },
+        "model_config_obj": {},
+    }
+    monkeypatch.setattr(models_handlers, "get_default_models", lambda _config: [exec_entry])
+    monkeypatch.setattr(
+        models_handlers,
+        "raw_model_credential_references_by_id",
+        lambda: {"mdl_exec": {"api_key": "exec:op read secret"}},
+    )
+    monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {}})
+    channel = SimpleNamespace(send_response=AsyncMock())
+    asyncio.run(models_handlers.models_list_handler(channel, SimpleNamespace(), "r", {}, "s"))
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"]
+    row = response["payload"]["models"][0]
+    assert row["api_key"] == "exec:op read secret"
+
+
+def test_config_adapter_models_list_returns_resolved_sg_plaintext_by_default(tmp_path, monkeypatch):
     from jiuwenswarm.common.schema.agent import AgentRequest
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
@@ -217,13 +269,13 @@ def test_config_adapter_preserves_explicit_client_sync_purpose(tmp_path, monkeyp
 
     default_response = asyncio.run(_handle({}))
     assert default_response.ok
-    assert default_response.payload["models"][0]["api_key"] == reference
-    sync_response = asyncio.run(_handle({"purpose": models_handlers.CLIENT_MODEL_SYNC_PURPOSE}))
-    assert sync_response.ok
-    assert sync_response.payload["models"][0]["api_key"] == "sk-cloud-secret"
+    assert default_response.payload["models"][0]["api_key"] == "sk-cloud-secret"
+    settings_response = asyncio.run(_handle({"purpose": "settings_page"}))
+    assert settings_response.ok
+    assert settings_response.payload["models"][0]["api_key"] == "sk-cloud-secret"
 
 
-def test_client_sync_purpose_fails_closed_when_cloud_reference_cannot_resolve(tmp_path, monkeypatch):
+def test_models_list_fails_closed_when_cloud_reference_cannot_resolve(tmp_path, monkeypatch):
     model_id = "mdl_missing"
     api_base = "https://cloud.example/v1"
     missing_ref = sg.reference_for_record(sg.record_id_for_model_api_key(model_id))
@@ -233,42 +285,9 @@ def test_client_sync_purpose_fails_closed_when_cloud_reference_cannot_resolve(tm
         {"models": {"defaults": [_cloud_model(model_id, api_base, missing_ref)]}},
     )
 
-    default_row = _list_models(monkeypatch, {})["payload"]["models"][0]
-    assert default_row["api_key"] == missing_ref
-    sync_row = _list_models(
-        monkeypatch, {"purpose": models_handlers.CLIENT_MODEL_SYNC_PURPOSE}
-    )["payload"]["models"][0]
-    assert sync_row["api_key"] == ""
-    assert sync_row["has_api_key"] is False
-
-
-def test_client_sync_purpose_never_returns_imported_model_credentials(monkeypatch):
-    imported_entry = {
-        "model_id": "mdl_imported",
-        "imported_model": True,
-        "model_client_config": {
-            "model_name": "imported-model",
-            "api_base": "https://imported.example/v1",
-            "client_provider": "OpenAI",
-            "api_key": "sk-imported-internal",
-        },
-        "model_config_obj": {},
-    }
-    monkeypatch.setattr(models_handlers, "get_default_models", lambda _config: [imported_entry])
-    monkeypatch.setattr(models_handlers, "raw_model_credential_references_by_id", lambda: {})
-    monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {}})
-    channel = SimpleNamespace(send_response=AsyncMock())
-    asyncio.run(
-        models_handlers.models_list_handler(
-            channel,
-            SimpleNamespace(),
-            "r",
-            {"purpose": models_handlers.CLIENT_MODEL_SYNC_PURPOSE},
-            "s",
-        )
-    )
-    response = channel.send_response.call_args.kwargs
-    assert response["ok"]
-    row = response["payload"]["models"][0]
+    row = _list_models(monkeypatch, {})["payload"]["models"][0]
     assert row["api_key"] == ""
-    assert row["imported_model"] is True
+    assert row["has_api_key"] is False
+    settings_row = _list_models(monkeypatch, {"purpose": "settings_page"})["payload"]["models"][0]
+    assert settings_row["api_key"] == ""
+    assert settings_row["has_api_key"] is False
