@@ -3870,6 +3870,12 @@ class JiuWenSwarmDeepAdapter:
         if self._restored_skill_retrieval_profile is None:
             self._discard_skill_retrieval_session_profile()
 
+    def _resolve_instance_channel_id(self, config: dict[str, Any] | None) -> str | None:
+        """Keep the inherited channel when a rebuild supplies no channel override."""
+        channel = config.get("channel_id") if isinstance(config, dict) else None
+        explicit = str(channel).strip() if channel is not None else ""
+        return explicit or getattr(self, "_channel_id", None)
+
     def _new_session_scoped_adapter(self, session_id: str) -> "JiuWenSwarmDeepAdapter":
         """Create a child adapter that owns one DeepAgent for a single session."""
         adapter = type(self)()
@@ -15700,10 +15706,7 @@ class JiuWenSwarmDeepAdapter:
         # the global-default set (config.yaml ∪ state.json enabled) on init;
         # the web channel loads nothing on init (session-level via chat.send's
         # ``mcp`` field). Session children inherit this from the root.
-        self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
-            or ""
-        ).strip() or getattr(self, "_channel_id", "")
+        self._channel_id = self._resolve_instance_channel_id(config)
         self._is_cron_execution = resolve_cron_execution_flag(
             channel_id=self._channel_id,
             is_session_scoped=self._is_session_scoped_adapter,

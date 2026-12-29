@@ -1991,8 +1991,8 @@ class JiuWenSwarm:
         self._heartbeat_service: Any | None = None
         self._permissions_changed_notifier: Callable[[], None] | None = None
         self._permissions_external_input_context_builder: Callable[..., Any] | None = None
-        # Preserve an SDK-declared root Agent across the SkillNet rebuild hook.
-        # Default Agent builds retain their historical no-argument reload path.
+        # Full snapshots belong to SkillNet. Personal Web Code roots retain
+        # only the routing fields shared by skill and plugin rebuilds.
         self._runtime_agent_create_snapshot: tuple[
             dict[str, Any] | None,
             str,
@@ -2273,20 +2273,32 @@ class JiuWenSwarm:
             mode: 实例化模式，"claw"（默认）或 "code"，透传给底层 adapter.
             sub_mode: 子模式
         """
-        runtime_agent_snapshot = (
-            (
-                deepcopy(config) if config is not None else None,
-                mode,
-                sub_mode,
-                deepcopy(agent_definition),
-            )
-            if agent_definition is not None or is_normal_mode(mode)
-            else None
-        )
         if mode == "ptc":
             adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
         else:
             adapter = self._ensure_adapter(mode=mode)
+        runtime_agent_snapshot = None
+        if agent_definition is not None or is_normal_mode(mode):
+            runtime_agent_snapshot = (deepcopy(config), mode, sub_mode, deepcopy(agent_definition))
+        elif (
+            mode == "code"
+            and sub_mode in (None, "", "normal", "plan")
+            and self._sdk_name == "harness"
+            and not is_enterprise()
+        ):
+            # A partial creation may inherit the channel, never the project.
+            channel = (config or {}).get("channel_id")
+            channel = str(channel).strip() if channel is not None else ""
+            previous = getattr(self, "_runtime_agent_create_snapshot", None)
+            if not channel and previous and previous[1] == "code" and previous[3] is None:
+                channel = (previous[0] or {}).get("channel_id")
+            if channel == "web":
+                # AgentManager's cache key folds case and cannot recover the original path.
+                routing = {"channel_id": channel}
+                project_dir = (config or {}).get("project_dir")
+                if isinstance(project_dir, str) and Path(project_dir).is_absolute():
+                    routing["project_dir"] = project_dir
+                runtime_agent_snapshot = (routing, mode, sub_mode, None)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)
@@ -2302,19 +2314,21 @@ class JiuWenSwarm:
             asyncio.create_task(adapter.try_start_dreaming(
                 busy_checker=lambda: sm.has_active_tasks(),))
 
+    async def _rebuild_root_after_change(self, *, skillnet_complete: bool = False) -> None:
+        """Rebuild this root without replaying session settings or refreshing other roots."""
+        snapshot = getattr(self, "_runtime_agent_create_snapshot", None)
+        if snapshot is not None:
+            config, mode, sub_mode, definition = snapshot
+            if skillnet_complete or (mode == "code" and definition is None):
+                await self.create_instance(
+                    deepcopy(config), mode=mode, sub_mode=sub_mode, agent_definition=deepcopy(definition),
+                )
+                return
+        await self.create_instance()
+
     async def _on_skillnet_install_complete(self) -> None:
         """Reload the agent and refresh live team skill rails after async install."""
-        snapshot = self._runtime_agent_create_snapshot
-        if snapshot is None:
-            await self.create_instance()
-        else:
-            config, mode, sub_mode, definition = deepcopy(snapshot)
-            await self.create_instance(
-                config,
-                mode=mode,
-                sub_mode=sub_mode,
-                agent_definition=definition,
-            )
+        await self._rebuild_root_after_change(skillnet_complete=True)
         await self._reload_team_skill_rails()
 
     @staticmethod
