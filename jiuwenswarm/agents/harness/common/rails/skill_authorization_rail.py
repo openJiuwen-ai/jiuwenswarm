@@ -22,6 +22,7 @@ from .permissions.tool_permission_context import cron_approval_denial, is_unatte
 
 logger = logging.getLogger(__name__)
 _MODEL_SCOPE = "_swarm_skill_model_scope"
+_EMPTY_RETRY = "_swarm_skill_empty_retry"
 
 
 def _audit_skill_authorize(event: str, skill_name: str) -> None:
@@ -214,6 +215,28 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
             return min(ProgressiveToolRail.priority, ToolRetrievalPromptRail.priority) - 1
         return super().callback_priority(event)
 
+    def _finish_empty_retry(self, ctx: AgentCallbackContext) -> None:
+        pending = ctx.extra.pop(_EMPTY_RETRY, None)
+        if pending is None:
+            return
+        scope, active = pending
+        try:
+            self._bind_session_files(ctx, sync_policy=False)
+            if self.store.get_active(*scope) == active:
+                self.store.finish_active(*scope, active)
+        except Exception as exc:
+            raise AbortError("Unable to close skill retry scope") from exc
+
+    async def on_user_message(self, ctx: AgentCallbackContext) -> None:
+        # Core inserts its retry notice directly, without admitting a new user input.
+        self._finish_empty_retry(ctx)
+
+    async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        try:
+            self._finish_empty_retry(ctx)
+        finally:
+            await super().after_invoke(ctx)
+
     async def before_model_call(self, ctx):
         ctx.extra.pop(_MODEL_SCOPE, None)
         bind_skill_history(ctx, {})
@@ -244,6 +267,13 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
             self._bind_session_files(ctx, sync_policy=False)
             if calls and (self.resolve_scope(ctx) != scope or self.store.get_active(*scope) != active):
                 raise RuntimeError("Skill grant changed during model call")
+            # Core decides whether to retry an empty answer after this callback.
+            # Defer cleanup until the retry responds, new input arrives or the invoke ends.
+            content = getattr(ctx.inputs.response, "content", None)
+            if not calls and isinstance(content, str) and not content.strip():
+                ctx.extra[_EMPTY_RETRY] = (scope, active)
+                return
+            ctx.extra.pop(_EMPTY_RETRY, None)
             if ends_skill_step_batch(calls, aliases, ctx.extra, tools=original_tools):
                 self.store.finish_active(*scope, active)
         except Exception as exc:
