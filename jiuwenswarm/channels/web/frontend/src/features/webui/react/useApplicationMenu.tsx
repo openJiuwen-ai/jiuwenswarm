@@ -6,7 +6,7 @@
  * and computes visible/overflow layout.
  */
 
-import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LucideIcon } from 'lucide-react';
 import type { LocalizedText } from '../catalog/components/localizedText.ts';
@@ -338,10 +338,20 @@ export function useApplicationMenu({
   const markDisplayed = menuContext?.markDisplayed ?? NOOP_MARK_DISPLAYED;
 
   const guardedPage = openMenuPage !== undefined ? openMenuPage : activePage;
+  const seenMenuKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!menuContext || !guardedPage || guardedPage.slotId !== APPLICATION_MENU_MAIN_SLOT) return;
+    if (!menuContext || !guardedPage || guardedPage.slotId !== APPLICATION_MENU_MAIN_SLOT) {
+      seenMenuKeyRef.current = null;
+      return;
+    }
     const menuKey = webUIInstanceKey({ ...guardedPage, slotId: APPLICATION_MENU_SLOT });
-    if (!pluginDeclarations.some((entry) => entry.key === menuKey)) {
+    if (pluginDeclarations.some((entry) => entry.key === menuKey)) {
+      seenMenuKeyRef.current = menuKey;
+      return;
+    }
+    // Wait until the target declaration has been observed before closing on disappearance.
+    if (seenMenuKeyRef.current === menuKey) {
+      seenMenuKeyRef.current = null;
       onClosePage?.();
     }
   }, [menuContext, guardedPage, pluginDeclarations, onClosePage]);

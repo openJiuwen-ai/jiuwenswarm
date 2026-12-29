@@ -5142,6 +5142,61 @@ test('useApplicationMenu closes hidden menu pages including background pages and
   }
 });
 
+test('useApplicationMenu waits until a menu target has been observed before closing it', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  let closed = 0;
+  const pageTarget = { scope: 'application', sessionId: '', slotId: 'application.menu.main', packageId: 'pkg.late', instanceKey: 'm' };
+  const renderSidebar = () => createElement(
+    WebUIProvider,
+    { runtime, registry: componentRendererRegistry },
+    createElement(
+      ApplicationMenuProvider,
+      { appMode: 'personal' },
+      createElement(
+        WebUISlotProvider,
+        { sessionId: null, activePage: pageTarget, onClosePage: () => { closed += 1; } },
+        createElement(SessionSidebar, {
+          activeNav: 'webui',
+          openWebUIPage: pageTarget,
+          onNavigate: () => {},
+          showNewSession: false,
+        }),
+      ),
+    ),
+  );
+  try {
+    // Mounting with a restored target before its MenuItem frame arrives must not close the page.
+    await act(async () => root.render(renderSidebar()));
+    assert.equal(closed, 0);
+
+    // Once the declaration arrives and is later hidden, the page closes normally.
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { title: 'Late', icon: 'code' },
+      }, 1, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.late', instance_key: 'm' }));
+    });
+    assert.equal(closed, 0);
+
+    await act(async () => {
+      transport.injectRenderFrame(frame({
+        component: 'MenuItem',
+        props: { visible: false, menuPolicy: { enableOverflow: true } },
+      }, 2, { scope: 'application', slot_id: 'application.menu', package_id: 'pkg.late', instance_key: 'm' }));
+    });
+    assert.equal(closed, 1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+  }
+});
+
 test('JiuwenMateRail renders only native items when mounted without ApplicationMenuProvider', async () => {
   const container = document.createElement('div');
   document.body.append(container);
