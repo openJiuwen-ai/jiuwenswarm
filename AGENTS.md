@@ -120,6 +120,7 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 - `jw-dev`：实现、行为测试、契约同步及 feature / bugfix 开发记忆。
 - `jw-review`：统一代码检视入口，按 JiuwenSwarm 技术方向、模块 AGENTS/spec 与协议依据，重点审视工作区、提交或分支的行为差异及跨端影响，执行证据核对与复查交接，不限定 PR 场景。
 - `jw-testing`：独立撰写转测资料，本地输出 `designs/testing/`，不进入设计索引。
+- `local-ut`：提交 PR 前在标准 Docker 环境跑单测闭环，收集失败、修复回归，全量通过后生成并发布供 CI 门禁校验的证明；受影响范围仅用于快速验证。
 - `project-maintainer`：按需维护项目知识库。
 
 实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`feature-impl/`、`bugfix/`。
