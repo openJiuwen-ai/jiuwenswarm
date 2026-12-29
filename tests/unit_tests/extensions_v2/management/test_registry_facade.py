@@ -765,3 +765,23 @@ async def test_inactive_callback_runs_after_uninstall(tmp_path: Path) -> None:
     await manager.shutdown()
 
     assert inactive == ["test.pkg"]
+
+
+async def test_enable_version_missing_target_restores_previous_active(tmp_path: Path) -> None:
+    """A failed switch caused by a missing target copy must restore the active version (#8057)."""
+    import shutil
+
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    await manager.init(make_bus())
+    await manager.install([write_package(tmp_path / "source", version="1.0.0", module_source=METADATA_EXTENSION)])
+    await manager.install([write_package(tmp_path / "source", version="2.0.0", module_source=METADATA_EXTENSION)])
+    assert (await manager.enable_version("test.pkg", "2.0.0")).status == "SUCCESS"
+    assert [item.version for item in manager.active_packages()] == ["2.0.0"]
+
+    # The stored 1.0.0 copy disappears from disk while still registered as accepted.
+    shutil.rmtree(manager.install_dir / "test.pkg" / "1.0.0")
+
+    with pytest.raises(ExtensionFailure):
+        await manager.enable_version("test.pkg", "1.0.0")
+
+    assert [item.version for item in manager.active_packages()] == ["2.0.0"]

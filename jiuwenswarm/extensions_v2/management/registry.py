@@ -1322,15 +1322,25 @@ class ExtensionManager:
                 current_generation=active.generation,
             )
         previous = active.version if active is not None else ""
-        if active is not None:
-            context = context_for(self._bus)
-            report = await _disable_installed_package(
-                context,
-                self._bus,
-                self._registry.package_manager.read_manifest(active.root, require_domain=False),
-            )
-            if report.status != "SUCCESS":
-                return report
+        try:
+            if active is not None:
+                context = context_for(self._bus)
+                report = await _disable_installed_package(
+                    context,
+                    self._bus,
+                    self._registry.package_manager.read_manifest(active.root, require_domain=False),
+                )
+                if report.status != "SUCCESS":
+                    return report
+        except Exception:
+            # A missing target copy (or a loader raising instead of returning a FAILED
+            # report) used to leave the previously active version disabled and propagate
+            # out of the switch; restore it before re-raising (#8057).
+            if previous:
+                await self._restore_version(
+                    package_id, previous, skip_dependencies=skip_dependencies,
+                )
+            raise
         if stored.is_dir():
             context = context_for(self._bus)
             report = await _enable_installed_package(
