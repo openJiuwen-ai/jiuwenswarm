@@ -12,6 +12,7 @@ from jiuwenswarm.extensions_v2.event_types.agent_spec_build import register_agen
 from jiuwenswarm.extensions_v2.event_types.chat_params import register_chat_params_events
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
+from jiuwenswarm.extensions_v2.event_types.model_before_bind import register_model_before_bind_event
 from jiuwenswarm.extensions_v2.event_types.package_events import register_package_lifecycle_events
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
 from jiuwenswarm.extensions_v2.event_types.request_method import register_request_method_event
@@ -57,6 +58,7 @@ def register_event_types(
     webui.register_event_types(bus)
     register_agent_spec_build(bus)
     register_chat_params_events(bus)
+    register_model_before_bind_event(bus)
     register_context_usage_events(bus)
     register_session_measure_event(bus)
     register_package_lifecycle_events(bus)

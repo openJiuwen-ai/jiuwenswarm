@@ -48,6 +48,7 @@ class _AgentServerEventBus(SessionStartEventBus):
     """Track live subscriptions used to skip unnecessary work before dispatch."""
 
     def __init__(self) -> None:
+        self._model_handlers: dict[HandlerId, str] = {}
         self._measure_handlers: set[HandlerId] = set()
         self._create_handlers: dict[HandlerId, MatchPattern] = {}
         super().__init__()
@@ -61,6 +62,17 @@ class _AgentServerEventBus(SessionStartEventBus):
         *,
         package_metadata: PackageMetadata | None = None,
     ) -> HandlerId:
+        from jiuwenswarm.extensions_v2.event_types.model_before_bind import EVENT, PACKAGE, SUBSCRIPTION
+
+        token = None
+        if event_type == EVENT:
+            if not isinstance(package_metadata, PackageMetadata) or match_pattern:
+                raise ValueError("model.before_bind requires package metadata and an empty match pattern")
+            if package_metadata.package_id != PACKAGE:
+                raise ValueError("model.before_bind is reserved for model-routing")
+            import secrets
+            token = secrets.token_hex(16)
+            match_pattern = {SUBSCRIPTION: token}
         if event_type == SESSION_CREATE_EVENT:
             if set(match_pattern) - {"mode", "work_mode"}:
                 raise ValueError("session.create supports mode and work_mode matchers")
@@ -72,15 +84,24 @@ class _AgentServerEventBus(SessionStartEventBus):
             self._measure_handlers.add(handler_id)
         elif event_type == SESSION_CREATE_EVENT:
             self._create_handlers[handler_id] = dict(match_pattern)
+        if token:
+            self._model_handlers[handler_id] = token
         return handler_id
+
+    def model_subscription(self, published):
+        tokens = [self._model_handlers.get(key) for key in published if key in self._model_handlers]
+        return tokens[0] if len(tokens) == 1 else None
 
     def unregister_event_handler(self, handler_id: HandlerId) -> None:
         super().unregister_event_handler(handler_id)
+        self._model_handlers.pop(handler_id, None)
         self._measure_handlers.discard(handler_id)
         self._create_handlers.pop(handler_id, None)
 
     def unregister_event_type(self, event_type: EventType) -> None:
         super().unregister_event_type(event_type)
+        if event_type == "model.before_bind":
+            self._model_handlers.clear()
         if event_type == SESSION_MEASURE_EVENT:
             self._measure_handlers.clear()
         elif event_type == SESSION_CREATE_EVENT:

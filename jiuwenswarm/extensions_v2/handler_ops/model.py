@@ -237,8 +237,18 @@ async def model_list(ops: EventHandlerOps) -> dict[str, Any]:
     return await asyncio.to_thread(_read_model_snapshot_sync, auth_session)
 
 
+async def model_select(ops: EventHandlerOps, model_id: str, reason: str) -> dict[str, str]:
+    """Stage a candidate for this handler only. Never mutate session selection."""
+    from jiuwenswarm.extensions_v2.event_types.model_before_bind import current_transaction
+
+    tx = current_transaction()
+    if tx is None:
+        return {"status": "rejected", "reason": "inactive"}
+    return tx.stage(ops, model_id, reason)
+
+
 def register_model_ops(bus: ExtensionEventBus) -> None:
-    """Contribute the read-only ``ops.model`` namespace during ``ops.build``."""
+    """Contribute the ``ops.model`` namespace during ``ops.build``."""
 
     async def build(
         event: Event,
@@ -251,6 +261,7 @@ def register_model_ops(bus: ExtensionEventBus) -> None:
             raise TypeError("ops.build must return EventHandlerOpsBuilder")
         builder.add_namespace("model")
         builder.add_method("model", "list", model_list)
+        builder.add_method("model", "select", model_select)
         return builder
 
     bus.register_event_handler(
