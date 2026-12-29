@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+import logging
 from copy import deepcopy
 from pathlib import Path
 
@@ -323,6 +324,100 @@ async def test_stream_stops_after_oversized_chunk_is_replaced(monkeypatch):
 
     assert send_count == 1
     assert foreground_manager.events == ["begin", "end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_type", "is_complete"),
+    [("chat.error", False), ("chat.error", True), ("execution.error", False)],
+)
+async def test_outbound_error_frame_logs_complete_error(
+    caplog, monkeypatch, event_type, is_complete
+):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 64 * 1024)
+    long_error = "模型调用失败：" + "详细原因" * 800
+    wire = encode_agent_chunk_for_wire(
+        AgentResponseChunk(
+            request_id="r-error",
+            channel_id="officeclaw",
+            payload={
+                "event_type": event_type,
+                "error": long_error,
+                "code": "model_rate_limited",
+            },
+            is_complete=is_complete,
+        ),
+        response_id="r-error",
+        sequence=3,
+    )
+    wire["session_id"] = "session-error"
+    ws = FakeWebSocket()
+
+    with caplog.at_level(logging.ERROR, logger=ws_send.logger.name):
+        assert await ws_send.send_wire_payload(ws, wire) is True
+
+    records = [
+        record for record in caplog.records
+        if "outbound error frame" in record.getMessage()
+    ]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert long_error in message
+    assert "model_rate_limited" in message
+    assert "r-error" in message
+    assert "session-error" in message
+
+
+@pytest.mark.asyncio
+async def test_outbound_unary_error_logs_complete_payload(caplog, monkeypatch):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 64 * 1024)
+    long_error = "上游错误：" + "x" * 1500
+    wire = encode_agent_response_for_wire(
+        AgentResponse(
+            request_id="r-unary-error",
+            channel_id="officeclaw",
+            ok=False,
+            payload={"error": long_error, "code": "model_auth_failed"},
+        ),
+        response_id="r-unary-error",
+    )
+    ws = FakeWebSocket()
+
+    with caplog.at_level(logging.ERROR, logger=ws_send.logger.name):
+        assert await ws_send.send_wire_payload(ws, wire) is True
+
+    records = [
+        record for record in caplog.records
+        if "outbound error frame" in record.getMessage()
+    ]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert long_error in message
+    assert "model_auth_failed" in message
+
+
+@pytest.mark.asyncio
+async def test_outbound_normal_frame_does_not_log_error(caplog, monkeypatch):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 4096)
+    wire = encode_agent_chunk_for_wire(
+        AgentResponseChunk(
+            request_id="r-normal",
+            channel_id="officeclaw",
+            payload={"event_type": "chat.delta", "content": "hi"},
+            is_complete=False,
+        ),
+        response_id="r-normal",
+        sequence=1,
+    )
+    ws = FakeWebSocket()
+
+    with caplog.at_level(logging.ERROR, logger=ws_send.logger.name):
+        assert await ws_send.send_wire_payload(ws, wire) is True
+
+    assert not [
+        record for record in caplog.records
+        if "outbound error frame" in record.getMessage()
+    ]
 
 
 def test_agent_ws_server_has_no_direct_websocket_send_calls():

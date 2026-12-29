@@ -159,6 +159,88 @@ def test_typed_answer_error_without_specific_code_gets_internal_error() -> None:
     }
 
 
+# ── canonical model codes from agent-core ─────────────────────────────────
+
+@pytest.mark.parametrize(
+    "canonical_code",
+    [
+        "model_auth_failed",
+        "model_permission_denied",
+        "model_content_blocked",
+        "model_rate_limited",
+        "model_daily_quota_exhausted",
+        "model_balance_insufficient",
+        "model_usage_quota_exhausted",
+        "model_context_length",
+        "request_too_large",
+        "model_not_found",
+        "model_bad_request",
+        "model_upstream_unavailable",
+        "model_call_failed",
+    ],
+)
+def test_canonical_model_code_passes_through_build_chat_error_event(
+    canonical_code: str,
+) -> None:
+    ev = build_chat_error_event(
+        {"output": "模型调用失败", "result_type": "error", "code": canonical_code},
+        "模型调用失败",
+    )
+    assert ev["code"] == canonical_code
+
+
+def test_canonical_model_code_passes_through_typed_answer_error() -> None:
+    chunk = SimpleNamespace(
+        type="answer",
+        payload={
+            "output": "Error code: 401 - invalid token",
+            "result_type": "error",
+            "code": "model_auth_failed",
+        },
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "Error code: 401 - invalid token",
+        "code": "model_auth_failed",
+    }
+
+
+def test_deep_stream_parse_passes_canonical_model_code() -> None:
+    from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
+        _parse_stream_chunk,
+    )
+
+    chunk = SimpleNamespace(
+        type="answer",
+        payload={
+            "output": "Error code: 429 - too many requests",
+            "result_type": "error",
+            "code": "model_rate_limited",
+        },
+    )
+    parsed = _parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "Error code: 429 - too many requests",
+        "code": "model_rate_limited",
+    }
+
+
+def test_exception_with_canonical_details_code_passes_through() -> None:
+    class _ModelFailure(Exception):
+        def __init__(self) -> None:
+            super().__init__("Error code: 403 - forbidden")
+            self.details = {"code": "model_permission_denied"}
+
+    ev = build_chat_error_event(
+        _ModelFailure(),
+        "Error code: 403 - forbidden",
+        default_code="internal_error",
+    )
+    assert ev["code"] == "model_permission_denied"
+
+
 # ── image_url unsafe 兜底分类 ──────────────────────────────────────────────
 
 _IMAGE_UNSAFE_MSG = (
