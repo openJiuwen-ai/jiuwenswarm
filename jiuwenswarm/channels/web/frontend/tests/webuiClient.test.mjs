@@ -588,6 +588,34 @@ test('system plugin lists and details use the same scoped avatar URL', async () 
   });
 });
 
+test('system plugin previews route signed downloads without reusing a previous local image', async () => {
+  await withPluginClient(async (socket) => {
+    window.jiuwenDesktop = { apiBase: 'https://desktop.test/' };
+    window.location.search = '?user_id=demo%2B1';
+    const id = 'pkg.preview';
+    const loadPreview = async (preview) => {
+      const pending = useSystemPluginStore.getState().loadDetail(id);
+      await turn();
+      socket.receive({
+        type: 'res',
+        id: socket.sent.at(-1).id,
+        ok: true,
+        payload: { package: { id, version: '1.0.0', preview } },
+      });
+      assert.equal(await pending, true);
+      return useSystemPluginStore.getState().detailCache[id].preview;
+    };
+    for (const remote of ['https://example.test/preview.png', '//cdn.example.test/preview.png']) {
+      assert.equal(await loadPreview(remote), remote);
+    }
+    for (const token of ['first', 'second']) {
+      const signed = `/file-api/download?token=${token}&inline=1`;
+      assert.equal(await loadPreview(signed), `https://desktop.test${signed}&user_id=demo%2B1`);
+    }
+    assert.equal(await loadPreview(null), null);
+  });
+});
+
 test('plugin reads retry at most once and preserve ordinary errors', async () => {
   await withPluginClient(async (socket, host) => {
     const pending = systemPluginApi.show('pkg.one');

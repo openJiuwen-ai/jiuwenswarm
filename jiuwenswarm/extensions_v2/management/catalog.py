@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1077,12 +1076,12 @@ def _is_package_image(root: Path, path: Path, limit: int) -> bool:
 
 
 def _preview_image(root: Path) -> str | None:
-    """Return the fixed package preview image as a data URL."""
+    """Keep preview bytes out of the WebSocket detail response."""
 
     path = root / _PREVIEW_IMAGE
     if not _is_package_image(root, path, _PREVIEW_IMAGE_LIMIT):
         return None
-    return f"data:image/png;base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+    return resolve_package_avatar_url(_PREVIEW_IMAGE, package_dir=root) or None
 
 
 def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
