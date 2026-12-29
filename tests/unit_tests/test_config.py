@@ -759,6 +759,42 @@ def test_resolve_sandbox_enabled_does_not_mutate_input() -> None:
     assert "enabled" not in sandbox
 
 
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("false", False),
+        ("0", False),
+        ("no", False),
+        ("off", False),
+        ("", False),
+        ("true", True),
+        ("1", True),
+        ("yes", True),
+        ("on", True),
+        (False, False),
+        (True, True),
+    ],
+)
+def test_resolve_sandbox_enabled_parses_string_booleans(value: object, expected: bool) -> None:
+    assert resolve_sandbox_enabled({"enabled": value}) is expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("false", False),
+        ("true", True),
+        ("TURE", False),
+    ],
+)
+def test_sandbox_runtime_shape_parses_string_booleans(value: object, expected: bool) -> None:
+    runtime = config_module._ensure_sandbox_runtime_shape(
+        {"enabled": value, "fallback_on_failure": value},
+    )
+    assert runtime["enabled"] is expected
+    assert runtime["fallback_on_failure"] is expected
+
+
 def test_get_sandbox_runtime_derives_enabled_without_persisting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
