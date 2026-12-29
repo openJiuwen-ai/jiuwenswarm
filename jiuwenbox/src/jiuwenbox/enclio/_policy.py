@@ -743,7 +743,7 @@ def snapshot_file_op(op: FileOpRequest, max_input: int, max_output: int) -> dict
             raise ValueError("invalid_file_op")
         if (
             op.mode is not None
-            and (not isinstance(op.mode, int) or isinstance(op.mode, bool) or not 0 <= op.mode <= 0o7777)
+            and (not isinstance(op.mode, int) or isinstance(op.mode, bool) or not 0 <= op.mode <= 0o777)
         ):
             raise ValueError("invalid_file_mode")
         payload = {

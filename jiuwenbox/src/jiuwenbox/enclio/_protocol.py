@@ -742,7 +742,7 @@ def _validate_file_op_dict(operation: str, obj: object) -> dict[str, object]:
         if not isinstance(obj["mkdir_parents"], bool):
             raise ValueError("invalid_file_op_payload")
         mode = obj["mode"]
-        if mode is not None and (not _is_strict_int(mode) or not 0 <= mode <= 0o7777):
+        if mode is not None and (not _is_strict_int(mode) or not 0 <= mode <= 0o777):
             raise ValueError("invalid_file_op_payload")
         max_in = obj["max_input_bytes"]
         if not _is_strict_int(max_in) or not 0 <= max_in <= 256 * 1024 * 1024:
