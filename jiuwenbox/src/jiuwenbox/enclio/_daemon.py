@@ -123,7 +123,11 @@ def _reap_tree(wakeup_r: int, control_fd: int, budget: float) -> bool:
     """Confirm no non-PID-1 child remains in the PID namespace using __WALL."""
     end = time.monotonic() + budget
     poller = select.poll()
+    # POLLIN：FD 上有数据可读， wakeup_r 是收到 SIGCHLD 写入的唤醒字节；
     poller.register(wakeup_r, select.POLLIN)
+    # POLLIN：FD 上有数据可读， control_fd 是 Supervisor 发来消息，或对端正常关闭产生可读 EOF
+    # POLLHUP：对端已挂断/关闭连接（Hang Up，例如 Supervisor 异常退出或主动关闭 daemon_sock）
+    # POLLERR：FD 发生错误（例如 socket 复位/通道异常）。
     poller.register(control_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
     while True:
         _drain_pipe(wakeup_r)
