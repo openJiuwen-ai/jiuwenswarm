@@ -136,7 +136,9 @@ def local_installation_client(
     from jiuwen_memory_entry.local.client import ServiceClient
     from jiuwen_memory_entry.local.install import select_install
 
-    if not install_id or install_id in {".", ".."} or Path(install_id).name != install_id or "\\" in install_id:
+    if not install_id or install_id in {".", ".."}:
+        return None
+    if Path(install_id).name != install_id or "\\" in install_id:
         return None
     install = select_install(home, "jiuwenswarm", install_id=install_id)
     if install is None or install.state != "connected" or not install.connector_id:
