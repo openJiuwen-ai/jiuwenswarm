@@ -31,11 +31,15 @@ RUN sed -i '/openjiuwen-runtime-foundation/d' pyproject.toml
 RUN sed -i '/openjiuwen_runtime_management/d' packages/jiuwenclaw-ee/gateway/extensions/runtime_management_extension/pyproject.toml
 
 # 构建期使用 uv（运行时 ExtensionLoader 同样依赖）；要求构建机 docker >= 20.10.10
+# uv 官方 --overrides：openjiuwen 统一解析到本地伴生 worktree（见
+# docker/agent-core-local.overrides）；依赖声明仍保持上游 git 钉。
 RUN uv pip install --system \
+    --overrides /app/jiuwenswarm/docker/agent-core-local.overrides \
     -e . \
     git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=foundation \
     git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=management \
     "rich>=13.7.0" \
+    "agentarts-sdk>=0.1.9,<0.2" \
     ${PIP_EXTRA_ARGS}
 
 # Prefetch tiktoken BPE at build time (avoids sync download on first request).

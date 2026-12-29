@@ -1,0 +1,5 @@
+# 联调镜像专用（uv 官方 --overrides 机制）：把 openjiuwen 的解析统一覆盖到
+# docker build named context "agent-core" 拷入的 /app/agent-core 本地 worktree，
+# 消除 openjiuwen-deepsearch 等包对 openjiuwen git 钉的 URL 冲突。
+# 仅在 docker/Dockerfile.sessionlog 的构建中使用；本地开发与 CI 不传该文件。
+openjiuwen[agentarts] @ file:///app/agent-core
