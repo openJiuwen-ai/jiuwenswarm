@@ -235,7 +235,7 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                 from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
 
                 try:
-                    local_memory_service.force_stop()
+                    await asyncio.shield(asyncio.to_thread(local_memory_service.force_stop))
                 except Exception:
                     logger.exception("[Worker] failed to stop owned LocalServer before forced exit")
             beat.close_tracking()
