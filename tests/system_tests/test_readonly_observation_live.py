@@ -89,9 +89,12 @@ class _LiveRun:
         return result, events
 
     def audit(self):
+        # Runs use isolated roots. Read only after the SDK request has completed.
         persistent = self.root / "permission_audit/auto_permission.jsonl"
-        if persistent.exists():
-            return _jsonl(persistent)
+        paths = [persistent.with_suffix(f".jsonl.{i}") for i in range(20, 0, -1)] + [persistent]
+        files = [path for path in paths if not path.is_symlink() and path.is_file()]
+        if files:
+            return [row for path in files for row in _jsonl(path)]
         rows = []
         for path in sorted((self.root / "logs/process_cli").glob("*.log")):
             for line in path.read_text().splitlines():
