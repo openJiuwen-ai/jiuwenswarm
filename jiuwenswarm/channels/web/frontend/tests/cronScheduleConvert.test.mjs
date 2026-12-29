@@ -1,10 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   cronExprToSchedule,
+  summarizeSchedule,
   scheduleToCronExpr,
 } from '../node_modules/.cache/cron-schedule-convert/scheduleConvert.mjs';
+
+const localeDir = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'src',
+  'i18n',
+  'locales',
+);
+
+function makeT(catalog) {
+  return (key, options) => {
+    let text = key.split('.').reduce((node, part) => (node == null ? undefined : node[part]), catalog);
+    if (typeof text !== 'string') return key;
+    for (const [name, value] of Object.entries(options ?? {})) {
+      text = text.replaceAll(`{{${name}}}`, String(value));
+    }
+    return text;
+  };
+}
+
+const zhCatalog = JSON.parse(readFileSync(path.join(localeDir, 'zh.json'), 'utf8'));
+const enCatalog = JSON.parse(readFileSync(path.join(localeDir, 'en.json'), 'utf8'));
+
+test('cronExprToSchedule parses the fifth-week monthly weekday expression', () => {
+  assert.deepEqual(cronExprToSchedule('0 0 9 ? * 1#5 *'), {
+    kind: 'monthlyWeekday',
+    time: '09:00',
+    weekdays: [1],
+    weekOfMonth: 5,
+  });
+});
+
+test('summarizeSchedule renders week 5 without leaking raw i18n keys', () => {
+  const schedule = cronExprToSchedule('0 0 9 ? * 1#5 *');
+  assert.equal(summarizeSchedule(schedule, makeT(zhCatalog)), '每月第五周 周一 09:00');
+  assert.equal(summarizeSchedule(schedule, makeT(enCatalog)), 'Monthly, week 5, Mon at 09:00');
+});
 
 test('recognizes month alpha aliases when parsing yearly and once expressions', () => {
   assert.deepEqual(cronExprToSchedule('0 0 9 1 JAN ? *'), {

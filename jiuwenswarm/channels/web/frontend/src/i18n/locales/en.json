@@ -4228,13 +4228,14 @@
         "date": "By date",
         "week": "By week"
       },
-      "weekOfMonth": {
-        "1": "week 1",
-        "2": "week 2",
-        "3": "week 3",
-        "4": "week 4",
-        "last": "last week"
-      },
+     "weekOfMonth": {
+       "1": "week 1",
+       "2": "week 2",
+       "3": "week 3",
+       "4": "week 4",
+        "5": "week 5",
+       "last": "last week"
+     },
       "wakeOffset": "Wake early",
       "wakeOffsetUnit": "minutes",
       "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time",
