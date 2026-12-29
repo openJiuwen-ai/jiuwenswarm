@@ -72,6 +72,8 @@ def _proxy(api_port: int, directory: Path, **overrides) -> Iterator[int]:
         def do_GET(self) -> None:  # noqa: N802
             self._proxy_http(**overrides)
 
+        do_POST = do_GET
+
     _Proxy.api_target = f"http://127.0.0.1:{api_port}"
     with _serve(partial(_Proxy, directory=str(directory))) as port:
         yield port
@@ -100,6 +102,36 @@ def test_proxy_keeps_public_host_for_registered_callback_selection(tmp_path):
             assert connection.getresponse().status == 200
             connection.close()
     assert seen[0]["host"] == f"127.0.0.1:{port}"
+
+
+def test_enterprise_chat_stream_waits_for_a_delayed_final_event(tmp_path, monkeypatch):
+    """The proxy must not cut off an accepted stream at the gateway heartbeat interval."""
+    monkeypatch.setattr(_SpaStaticHandler, "_HTTP_PROXY_TIMEOUT", 0.5)
+    release = threading.Event()
+    base = _upstream([], events=release)
+
+    class Upstream(base):
+        protocol_version = "HTTP/1.1"
+
+        def end_headers(self):
+            self.send_header("Content-Length", str(len(FIRST_EVENT) + len(SECOND_EVENT)))
+            super().end_headers()
+
+        do_POST = base.do_GET
+
+    try:
+        with _serve(Upstream) as upstream_port:
+            with _proxy(upstream_port, tmp_path, stream_sse=True) as port:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                connection.request("POST", "/gateway-api/v1/chat/completions")
+                response = connection.getresponse()
+                assert response.read(len(FIRST_EVENT)) == FIRST_EVENT
+                release.wait(0.9)
+                release.set()
+                assert response.read(len(SECOND_EVENT)) == SECOND_EVENT
+                connection.close()
+    finally:
+        release.set()
 
 
 def test_an_event_stream_is_forwarded_as_it_arrives_and_then_closed(tmp_path):

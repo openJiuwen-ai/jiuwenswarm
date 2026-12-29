@@ -57,6 +57,7 @@ from jiuwenswarm.dotenv_early import load_dotenv_runtime
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
     AgentAdapter,
     create_adapter,
+    make_a2ui_repair_call,
     resolve_sdk_choice,
 )
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
@@ -3938,7 +3939,7 @@ class JiuWenSwarm:
             if result.ok and result.payload.get("content"):
                 content = result.payload["content"]
                 content_str = content if isinstance(content, str) else str(content)
-                repair_call = getattr(adapter, "repair_model_response", None)
+                repair_call = make_a2ui_repair_call(adapter, request.session_id)
                 retry_without_a2ui_call = self._make_retry_without_a2ui_call(
                     adapter=adapter,
                     request=request,
