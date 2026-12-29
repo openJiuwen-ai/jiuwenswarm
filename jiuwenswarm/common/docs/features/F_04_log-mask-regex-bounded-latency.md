@@ -5,11 +5,11 @@
 | 项 | 值 |
 |---|---|
 | 日期 | 2026-12-29 |
-| 状态 | 草稿 |
+| 状态 | 已实施（最小方案 I-01/I-02；可选增强 I-03~I-06 未排期） |
 | 范围 | `jiuwenswarm/infrastructure/log_masking/`、`jiuwenswarm/common/utils.py`；伴生增强 `jiuwenswarm/server/event_loop_monitor.py` |
 | 关联 spec | [S_01_overview-and-boundaries](../specs/S_01_overview-and-boundaries.md)（utils 日志装配职责）、[S_12_observability-and-logging](../specs/S_12_observability-and-logging.md) |
 | Refs | 内部问题单 BUG20261228452064（内部产品问题，不对外公开，省略 issue 号） |
-| 确认 | 待确认 |
+| 确认 | 已确认（2026-12-29，最小修改方案） |
 
 ## 1. 设计定位与阅读说明
 
@@ -326,9 +326,10 @@ sanitize 内部：截断至 256K（现行）→ 逐规则（precheck → sub →
 | 2026-12-29 | — | 初稿（根因证据 + 方案设计） | 待评审 | 基于 BUG20261228452064 日志包实测与本机正则探针 |
 | 2026-12-29 | — | 最小修改方案定稿：可选增强（D-01b 预检 / D-02 预算 / D-03 双层去重 / LoopMonitor 落盘）降级为未排期，本次仅实施 D-01 一行 + 回归测试 | 方案收敛 | 2.2/2.3/4.1/5（范围裁定注）/6.1/6.2/7/8/9 全文按最小方案口径收口；V-02b/V-04/V-05 挪未排期，新增 V-03b 新基线钉与 V-01 防回退探针定位；依据 ABCD 根治实测（三形态 32K ~3.8s → ~19ms、256K ~240s → ~150ms，C 形态保真 out_len 6 → 262090） |
 | 2026-12-29 | — | 外部结论裁决：另一开发将死因归为 search_files rglob 拖死事件循环 + 内存 94% | 触发链属实、死亡机制证伪，维持正则根因 | ① rglob 在 executor 工作线程（`fs_operation.py:1057` `asyncio.to_thread`；fault dump 两 glob 线程栈为 `_worker` 受害现场）；② 停摆早于 search_files 79s（11:20:51 已有「主线程长时间持 GIL」标记，search_files 11:22:10 才启动）；③「94%」为 `disk-usage.json` 11:29:13 重启期**系统**内存读数（进程死亡后 4 分钟），进程死前 RSS 仅 3.3%（535MB/16GB，MemTrend 11:21:46）；④ 毒物供给主力是 11:21:32-11:22:01 的 716 次工具风暴 end 日志（全量结果 dump），非 search_files 本身——openjiuwen 侧 4 项独立缺陷转外部反馈（2.1） |
+| 2026-12-29 | — | 最小方案实施（I-01/I-02）与验收 | 先红后绿全绿，详见 B_19 | 实施 = engine.py `builtin_email` 量词上界一行 + 9 个测试项；红态 7 failed（pattern 静态钉 / 三形态×2 尺寸计时 / C 形态过度掩码 / 心跳间隙）+ 2 passed（kv 外溢钉与正常文本基线，设计上应保持绿）；绿态全量 33 项通过（24 存量 + 9 新增）。实施偏差：① V-06 按单测级事件循环心跳断言落地（256K 病态消息在 loop 线程同步 sanitize，心跳间隙 < 2s 与 LoopMonitor 告警阈值同口径），未搭独立 AgentServer 集成进程——单测已复现「loop 线程同步 sub 阻塞心跳」的事故执行位置与负载形态，B_19 登记为覆盖范围说明；② V-02 计时阈值按实测定为 4s（实测 ~1.9s，设计预估 1230ms 偏乐观，留 2 倍余量）；③ 测试执行环境为 `D:\codes\jiuwenclaw\.venv` + `JIUWENSWARM_DATA_DIR/CONFIG_DIR` 临时目录隔离（本仓 `.venv` 未装依赖；默认数据根会被本机运行中的服务持锁导致 setup `PermissionError`，B_19 有记录） |
 
 ## 11. 参考与交接
 
 - 关联设计、架构和 spec：[[S_01]]（utils 日志装配）、[[S_12]]（观测体系 fail-open）；server 侧判死口径见 `jiuwenswarm/server/docs/bugfix/B_19_loop-watchdog-host-suspend.md`。
 - 开发交接：已确认范围 = 最小方案 I-01~I-02（`builtin_email` L163 一行量词上界 + 先红后绿回归）与验收 F04-V-01 / V-02 / V-03 / V-03b / V-06；可选增强（I-03~I-06：D-01b 预检 / D-02 预算 / D-03 去重 / LoopMonitor 落盘）未排期，立项时按 5 与 8 的未排期条目取用；待决事项 = D-02 立项时的预算默认值与安全权衡确认。
-- 关联实施归档：尚无（落地时 common B_19 / server B_27）。
+- 关联实施归档：[B_19_log-mask-email-regex-bounded](../bugfix/B_19_log-mask-email-regex-bounded.md)（最小方案，含先红后绿实测表与已知遗留）；server 侧 `B_27`（LoopMonitor 签名落盘 + 判死口径复用）未排期，随伴生增强立项另行归档。
