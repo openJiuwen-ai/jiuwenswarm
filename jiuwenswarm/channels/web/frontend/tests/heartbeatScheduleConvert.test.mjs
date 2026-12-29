@@ -82,6 +82,20 @@ test('onceLocalToEpochSeconds returns 0 when date or time missing', () => {
   assert.equal(onceLocalToEpochSeconds('2026-08-10', '', 'Asia/Shanghai'), 0);
 });
 
+test('once schedules reject skipped local times without changing valid transition times (#8003)', () => {
+  const timezone = 'America/New_York';
+  const date = '2027-03-14';
+  assert.equal(onceLocalToEpochSeconds(date, '02:30', timezone), 0);
+  assert.equal(onceLocalToEpochSeconds(date, '01:59', timezone), Date.UTC(2027, 2, 14, 6, 59) / 1000);
+  assert.equal(onceLocalToEpochSeconds(date, '03:00', timezone), Date.UTC(2027, 2, 14, 7) / 1000);
+  assert.equal(onceLocalToEpochSeconds(date, '02:30', 'UTC'), Date.UTC(2027, 2, 14, 2, 30) / 1000);
+  assert.equal(onceLocalToEpochSeconds('2027-03-28', '01:30', 'Europe/London'), 0);
+
+  // A repeated local time in autumn still represents a real instant.
+  const repeated = onceLocalToEpochSeconds('2027-11-07', '01:30', timezone);
+  assert.deepEqual(epochSecondsToOnceLocal(repeated, timezone), { date: '2027-11-07', time: '01:30' });
+});
+
 test('scheduleDtoToForm/scheduleFormToDto round-trip for once uses job timezone (#5610)', () => {
   const epoch = Date.UTC(2026, 9, 22, 4, 0, 0) / 1000; // 12:00 Shanghai
   const dto = { type: 'once', run_at: epoch };

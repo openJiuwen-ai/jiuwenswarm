@@ -37,15 +37,20 @@ export function epochSecondsToOnceLocal(
 }
 
 /**
- * 指定时区墙钟日期/时间 -> run_at（Unix 秒）。
- * 缺任一项按 0 处理，交给表单校验层拦截。
+ * Convert a local heartbeat time to run_at (Unix seconds).
+ * Return 0 for missing inputs or a local time skipped by a timezone transition.
  */
 export function onceLocalToEpochSeconds(
   date: string,
   time: string,
   timezone: string = DEFAULT_ONCE_TIMEZONE,
 ): number {
-  return wallClockToEpochSeconds(date, time, timezone || DEFAULT_ONCE_TIMEZONE);
+  const zone = timezone || DEFAULT_ONCE_TIMEZONE;
+  const seconds = wallClockToEpochSeconds(date, time, zone);
+  if (!seconds) return 0;
+  // A DST gap can normalize to a different time. A repeated time still round-trips.
+  const local = epochSecondsToWallClock(seconds, zone);
+  return local.date === date.trim() && local.time === time.trim() ? seconds : 0;
 }
 
 export function scheduleDtoToForm(schedule: HeartbeatScheduleDTO, fallbackTimezone: string): HeartbeatScheduleFormValue {
