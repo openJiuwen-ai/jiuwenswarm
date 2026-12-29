@@ -39,6 +39,7 @@ interface Window {
   __JIUWEN_LOGIN_AUTH_SIMULATE__?: string;
   __JIUWEN_LOGIN_ENTRY_URL__?: string;
   __JIUWEN_WEB_TRANSPORT__?: string;
+  __JIUWEN_WEB_REQUEST_TIMEOUT_SECONDS__?: string;
   __JIUWENSWARM_EDITION__?: string;
   __WORKSPACE_QUOTA_ENABLED__?: string;
   /** Set by desktop_app.py after the webview page loads. */
