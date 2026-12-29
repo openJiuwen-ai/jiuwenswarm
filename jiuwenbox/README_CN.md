@@ -693,6 +693,10 @@ network:
   （default allow/deny + allow/block IP/CIDR/域名/端口列表），由沙箱内的
   HTTP/SOCKS5 代理执行；`host` 与宿主机共享网络命名空间，此时不再在沙箱内
   安装出入站规则（与默认运行时一致）。需要出网限制时应使用 `isolated`。
+- 进程可见性：`lite` 默认在独立 PID 命名空间内挂载新的 procfs，沙箱命令
+  只能看到本沙箱进程。确实无法挂载新 procfs 的受限容器可设置
+  `JIUWENBOX_LITE_ALLOW_HOST_PROC=1` 绑定宿主 `/proc`，但这会暴露宿主和
+  其他沙箱的进程元数据，仅在必要时开启。
 - capability 与 LSM：`lite` 运行时不申请额外 Linux capability。在容器部署
   中可能需要放宽 seccomp、AppArmor 和系统路径限制，嵌套隔离才能启动；
   容器侧配置见 [Lite 容器镜像](#lite-容器镜像)。
@@ -706,6 +710,7 @@ network:
 | `JIUWENBOX_LITE_BWRAP` | `PATH` 中的 `bwrap`，否则 `/usr/bin/bwrap` | `bubblewrap` 可执行文件路径。 |
 | `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | 沙箱内可用的 Python 解释器。 |
 | `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>-<instance_hash>`（按服务实例区分） | 存放每次运行后端数据（含沙箱工作目录）的宿主机目录，服务进程需可写。 |
+| `JIUWENBOX_LITE_ALLOW_HOST_PROC` | 未设置（独立新 procfs） | 将容器宿主 `/proc` 绑定进 Lite 沙箱，替代挂载新 procfs。仅用于无法挂载 procfs 的受限容器；开启后会暴露宿主及其他沙箱的进程元数据。 |
 
 默认 backing root 现已按服务实例区分，避免共享同一 uid 的两个服务实例在相同
 sandbox ID 上冲突。多 worker 部署中，同一 `JIUWENBOX_HOME` 启动的所有 worker

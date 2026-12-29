@@ -4,7 +4,7 @@
 
 import os
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -66,19 +66,43 @@ def test_duplicate_removal_preserves_last_override_and_nested_rw(tmp_path):
     assert (str(second), '/project/data') in mounts.rw_binds
 
 
-def test_build_mounts_reuses_proc_in_user_namespace(tmp_path):
-    """Enclio-built sandboxes bind the container procfs, not a fresh one.
+def test_build_mounts_uses_fresh_proc_by_default(tmp_path):
+    """Enclio-built sandboxes mount a private procfs, not the host one.
 
     This drives the real conversion chain (SandboxPolicy -> compile_plan ->
     build_mounts -> to_args) and checks the final bwrap arguments, so a lost
-    bind_proc between steps cannot pass. The engine always runs these one-shot
-    sandboxes in a user namespace and owns that decision internally; there is
-    no namespace field on SandboxPolicy to forward.
+    bind_proc decision between steps cannot pass.
     """
     snapshot = _snapshot(_deployment(tmp_path))
     plan = compile_plan(SandboxPolicy(), snapshot)
     mounts = build_mounts(snapshot, asdict(plan))
 
+    assert snapshot['allow_host_proc'] is False
+    assert mounts.unshare_user is True
+    assert mounts.bind_proc is False
+    args = mounts.to_args()
+    assert '--proc' in args
+    proc_binds = [
+        i for i, arg in enumerate(args)
+        if arg == '--bind' and args[i + 1:i + 3] == ['/proc', '/proc']
+    ]
+    assert not proc_binds, f'unexpected --bind /proc /proc in {args!r}'
+
+
+def test_allow_host_proc_must_be_bool(tmp_path):
+    deployment = replace(_deployment(tmp_path), allow_host_proc=1)
+    with pytest.raises(ValueError, match='invalid_deployment_budget'):
+        _snapshot(deployment)
+
+
+def test_build_mounts_can_opt_into_host_proc(tmp_path):
+    """Restricted containers may explicitly reuse the container procfs."""
+    deployment = replace(_deployment(tmp_path), allow_host_proc=True)
+    snapshot = _snapshot(deployment)
+    plan = compile_plan(SandboxPolicy(), snapshot)
+    mounts = build_mounts(snapshot, asdict(plan))
+
+    assert snapshot['allow_host_proc'] is True
     assert mounts.unshare_user is True
     assert mounts.bind_proc is True
     args = mounts.to_args()

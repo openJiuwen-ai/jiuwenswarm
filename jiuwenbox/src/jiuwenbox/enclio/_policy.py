@@ -83,6 +83,9 @@ class Deployment:
     backing_root: str | None = None
     max_resident_instances: int = 8
     file_operation_timeout_seconds: float = 60.0
+    # Opt-in for restricted containers where a fresh procfs cannot be mounted.
+    # Binding the host /proc exposes other processes' metadata, so it is off by default.
+    allow_host_proc: bool = False
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,9 @@ def snapshot_deployment(config: Deployment, package_root: str) -> dict:
             break
     if not any(under(resolved, mount.target) for mount in runtime):
         raise ValueError("python_outside_runtime")
-    if not isinstance(config.allow_host_network, bool):
+    if not isinstance(config.allow_host_network, bool) or not isinstance(
+        config.allow_host_proc, bool,
+    ):
         raise ValueError("invalid_deployment_budget")
     for value, minimum, maximum in (
         (config.max_concurrent, 1, 256),
@@ -236,6 +241,7 @@ def snapshot_deployment(config: Deployment, package_root: str) -> dict:
         "uid": resolve_posix_id(str(config.service_uid), kind="user"),
         "gid": resolve_posix_id(str(config.service_gid), kind="group"),
         "allow_host_network": config.allow_host_network,
+        "allow_host_proc": config.allow_host_proc,
         "max_concurrent": config.max_concurrent,
         "max_resident_instances": config.max_resident_instances,
         "max_input": config.max_input_bytes,
