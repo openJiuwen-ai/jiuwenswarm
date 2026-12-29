@@ -489,6 +489,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_goal-assessment-trajectory](jiuwenswarm/observability/S_01_goal-assessment-trajectory.md) | S | Goal 评估轨迹的宿主投影契约 | alan_cheng | — |
+| [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
 
 <a id="module-jiuwenswarm-resources"></a>
 

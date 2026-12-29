@@ -1169,6 +1169,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261208_0202_logs-by-service-and-agentcore-handlers](F_20261208_0202_logs-by-service-and-agentcore-handlers.md) | F | 服务日志与配置 | hh0205 | 无独立 D：服务日志的目录、格式、轮转和配置方法见日志指南。 |
+| [F_20261223_1037_trajectory-always-record](F_20261223_1037_trajectory-always-record.md) | F | 轨迹数据面恒记录与导出默认关闭实施记录 | zhanglongmin | 无独立 D：配置语义收敛型变更（开关职责拆分），方案与取舍在 2026-12-23 会话中与用户确认，无独立 D。 |
 
 <a id="module-packages-ptc-v8-native"></a>
 
