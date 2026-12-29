@@ -98,11 +98,13 @@ async def test_auto_batch_disclosure_and_disabled_schema_share_same_policy(discl
     assert ('后续步骤及输入获取方式已经明确' if language == 'cn' else 'how to obtain their inputs are clear') in description
     assert 'auto_batch' in ctx.inputs.tools[0].parameters['properties']
     assert 'resume_interrupted' in ctx.inputs.tools[0].parameters['properties']
-    assert 'resume_interrupted=true' in ctx.inputs.tools[0].description
+    assert 'accelerator=original_start_id, auto_batch=true, resume_interrupted=true' in description
+    assert 'accelerators=original_steps, resume_interrupted=true' in description
     rail.config['batch_enabled'] = False
     ctx.inputs = ModelCallInputs(tools=[card])
     await rail.before_model_call(ctx)
     assert 'auto_batch=false' not in ctx.inputs.tools[0].description
+    assert 'resume_interrupted=true' not in ctx.inputs.tools[0].description
     assert 'auto_batch' not in ctx.inputs.tools[0].parameters['properties']
     assert 'resume_interrupted' not in ctx.inputs.tools[0].parameters['properties']
     assert 'accelerators' not in ctx.inputs.tools[0].parameters['properties']
@@ -113,6 +115,7 @@ def test_tool_schema_distinguishes_full_execution_from_default_ppt_batch():
     properties = tools.skill_turbo.card.input_params['properties']
     assert '__full__' not in properties['accelerator']['description']
     assert 'PPT' not in properties['auto_batch']['description']
+    assert 'accelerator 或 accelerators' in properties['resume_interrupted']['description']
 
 
 @pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])

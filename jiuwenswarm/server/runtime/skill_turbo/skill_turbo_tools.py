@@ -1673,7 +1673,7 @@ async def skill_turbo(
     """执行 SkillAccelerationExec 任务。
 
     Args:
-        resume_interrupted: 仅用户明确继续原中断批次且需求不变时传 true，沿用原批次入口，可省略 query 和起始参数。禁止与 fresh_start 或 force 合用。
+        resume_interrupted: 仅用户明确继续原中断批次且需求不变时传 true。必须传原 skill，并按原组批方式传 accelerator 或 accelerators。可省略 query 和顶层 params。禁止与 fresh_start、force 或 auto_batch=false 合用。
         query: 仅传 skill 查询候选阶段或显式恢复中断批次时可省略，其他调用必填。\
 对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。\
 仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。\
@@ -1682,9 +1682,9 @@ async def skill_turbo(
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
-        accelerator: 按技能声明选择起始阶段。仅传 skill 查询可用阶段。
+        accelerator: 按技能声明选择起始阶段。自动组批恢复时必填原批次起始阶段 ID。仅传 skill 查询可用阶段。
         params: 仅用于单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。
-        accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
+        accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。显式组批恢复时必填原列表，保留顺序和各段参数。
         auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators冲突；\
 false只执行指定单段。仅适用于已声明的分段。
     """
@@ -1698,9 +1698,12 @@ false只执行指定单段。仅适用于已声明的分段。
                        error='不支持该入口，请按当前技能声明调用。')
     missing_selection = not accelerator and accelerators is None
     invalid_resume_mode = fresh_start or not skill or auto_batch is False
-    invalid_resume = resume_interrupted and (invalid_resume_mode or missing_selection)
-    if not isinstance(resume_interrupted, bool) or invalid_resume:
+    if not isinstance(resume_interrupted, bool) or (resume_interrupted and invalid_resume_mode):
         return _result(skill, accelerator, 'invalid_args', error='invalid_interrupted_resume')
+    if resume_interrupted and missing_selection:
+        hint = '恢复中断批次缺少入口。自动组批请传原 accelerator（批次起始阶段 ID），显式组批请传原 accelerators（完整阶段列表）。'
+        return _result(skill, accelerator, 'invalid_args', error='invalid_interrupted_resume',
+                       continue_hint=hint, display=f'invalid_interrupted_resume: {hint}')
     skill_lookup = skill and missing_selection
     if not resume_interrupted and not query and not skill_lookup:
         return _result(skill, accelerator, 'invalid_args', error='query_required')

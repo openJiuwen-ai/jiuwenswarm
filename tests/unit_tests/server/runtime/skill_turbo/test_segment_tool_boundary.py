@@ -121,11 +121,17 @@ async def test_resume_interrupted_tool_without_query(batch_fixture, invoke_segme
         await invoke_segment.invoke({**args, 'query': 'original', 'params': {'value': 2}})
     batch_fixture.control.clear()
     args['resume_interrupted'] = True
+    missing = await invoke_segment.invoke({'skill': args['skill'], 'query': 'original', 'resume_interrupted': True})
+    assert missing['status'] == 'invalid_args' and missing['error'] == 'invalid_interrupted_resume'
+    view = render_tool_result_for_llm(normalize_tool_result(missing))
+    assert missing['error'] in view and missing['continue_hint'] in view
+    assert '原 accelerator（' in view and '原 accelerators' in view
     result = await invoke_segment.invoke({**args, 'accelerator': '__full__'})
     assert result['error_code'] == 'unsupported_accelerator'
     for conflict in ({'fresh_start': True}, {'auto_batch': False}):
         result = await invoke_segment.invoke({**args, **conflict})
         assert result['error'] == 'invalid_interrupted_resume'
+        assert not result['continue_hint']
     result = await invoke_segment.invoke(args)
     assert result['status'] == 'ok', result
     assert batch_fixture.calls['prep'] == 1
