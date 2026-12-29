@@ -269,6 +269,9 @@ async def prepare_request_model(owner, request, inputs, baseline, *, agent=None,
         model = baseline if target == base else directory.build(target)
         if _name(model) != target.model_name:
             raise ValueError("Resolved model does not match selection")
+        if compat:
+            from jiuwenswarm.server.runtime.agent_adapter.relay_thinking import adapt_model
+            model = adapt_model(model, directory.raw(target), params.get("thinking"))
         if target != base and not resumed:
             # A coalesced waiter also has to recheck the publishing generation.
             if proposal is not None:

@@ -186,3 +186,19 @@ async def test_pinned_core_uses_baseline(setup, monkeypatch):
     assert routing.team_context(owner, request, {}, None) == {}
     owner.apply_routing_baseline.assert_called_once()
     assert not count
+
+
+@requires_binding
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", ["flash#0", "alias"])
+async def test_resolved_selector_uses_target_config(setup, selector, monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import relay_thinking
+    owner, request, _, _, _, _ = setup
+    request.params["model_name"] = selector
+    owner._config_base_cache["thinking"] = {"compat_profile": "relay_v1"}
+    monkeypatch.setattr(routing.Directory, "raw", lambda self, item: {"origin": item.model_id})
+    adapt = Mock(side_effect=lambda model, raw, depth: model)
+    monkeypatch.setattr(relay_thinking, "adapt_model", adapt)
+    prepared = await routing.apply_request_model(owner, request, {})
+    assert adapt.call_args.args[1] == {"origin": "glm-5.3"}
+    prepared.close()
