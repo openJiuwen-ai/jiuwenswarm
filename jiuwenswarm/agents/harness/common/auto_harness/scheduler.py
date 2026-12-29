@@ -139,6 +139,11 @@ class Scheduler:
                 await exec_task
             except asyncio.CancelledError:
                 pass
+            except Exception as exc:  # noqa: BLE001 - a failing runner must not block shutdown
+                logger.warning(
+                    "[Scheduler] Execution task %s ended with %s: %s",
+                    task_id, type(exc).__name__, exc,
+                )
 
         self._running_executions.clear()
 
@@ -149,6 +154,8 @@ class Scheduler:
                 await self._loop_task
             except asyncio.CancelledError:
                 pass
+            except Exception as exc:  # noqa: BLE001 - keep shutdown going
+                logger.warning("[Scheduler] Loop task ended with %s: %s", type(exc).__name__, exc)
             self._loop_task = None
 
         logger.info("[Scheduler] Stopped")
@@ -193,6 +200,10 @@ class Scheduler:
             await exec_task
         except asyncio.CancelledError:
             logger.info("[Scheduler] CancelledError caught for task %s", task_id)
+        except Exception as exc:  # noqa: BLE001 - cleanup failure must not leak the slot
+            logger.warning(
+                "[Scheduler] Task %s ended with %s: %s", task_id, type(exc).__name__, exc,
+            )
 
         # Remove from running dict (before adding execution record to avoid race)
         self._running_executions.pop(task_id, None)
