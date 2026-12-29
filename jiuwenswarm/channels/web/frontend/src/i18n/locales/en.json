@@ -7612,7 +7612,9 @@
       },
       "interval": {
         "label": "Every",
-        "unit": "minutes, return to this session"
+        "unit": "minutes, return to this session",
+        "required": "Enter an interval in minutes",
+        "minHint": "Interval must be at least {{min}} minutes"
       },
       "cron": {
         "hint": "Supports 5 fields (minute hour day month weekday) or the same 7-field format used by Cron tasks (second minute hour day month weekday year)."

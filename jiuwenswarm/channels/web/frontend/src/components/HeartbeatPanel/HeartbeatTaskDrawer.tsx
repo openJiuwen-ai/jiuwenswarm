@@ -7,6 +7,10 @@ import {
   type HeartbeatScheduleFormValue,
 } from './heartbeatScheduleConvert';
 import { validateHeartbeatCronExpr } from './heartbeatCronValidation';
+import {
+  heartbeatIntervalSecondsToMinutesText,
+  validateHeartbeatIntervalMinutesText,
+} from './heartbeatInterval';
 import HeartbeatScheduleEditor from './HeartbeatScheduleEditor';
 import SimpleSelect from '../CronPanel/SimpleSelect';
 import { nowWallClock } from '../CronPanel/scheduleConvert';
@@ -90,6 +94,15 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
   if (form.schedule.kind === 'once' && (!form.schedule.onceDate || !form.schedule.onceTime)) {
     missingFieldLabels.push(t('heartbeat.drawer.fieldSchedule'));
   }
+  // interval 输入框允许临时为空/低于下限，校验不通过时阻止提交，由编辑器内行内提示引导用户修正
+  const intervalError =
+    form.schedule.kind === 'interval'
+      ? validateHeartbeatIntervalMinutesText(
+          form.schedule.intervalMinutesText ??
+            heartbeatIntervalSecondsToMinutesText(form.schedule.intervalSeconds),
+          meta.limits.min_interval_seconds,
+        )
+      : null;
   // 兜底：选择器已禁选过期日期时间，但用户停留在抽屉期间时间会流逝，选好的时间可能变成已过期。
   // 提交前再按表单时区核一次（每 10s tick 会重算），过期则阻止提交，并用红色单独提示——
   // 区别于下方灰色的「必填项未填」提示（见 bug002 用户确认第 2 点、第 3 轮反馈）。
@@ -98,7 +111,7 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
     !!form.schedule.onceDate &&
     !!form.schedule.onceTime &&
     `${form.schedule.onceDate}T${form.schedule.onceTime}` <= nowWallClock(form.schedule.timezone);
-  const canSubmit = missingFieldLabels.length === 0 && !scheduleExpired && !submitting;
+  const canSubmit = missingFieldLabels.length === 0 && !scheduleExpired && !intervalError && !submitting;
 
   return (
     <div className="space-y-4 p-4" data-testid="heartbeat-panel-task-drawer">
