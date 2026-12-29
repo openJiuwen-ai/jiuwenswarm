@@ -4371,12 +4371,36 @@ async def _resolve_agent_template_preview_with_hub(
         return None, archive
 
 
+def _is_hidden_package_path(rel_posix: str) -> bool:
+    """Hidden entries stay inside the package: preview and download both reject them."""
+    if not rel_posix:
+        return True
+    return any(
+        part.startswith(".") or part == "__pycache__"
+        for part in rel_posix.split("/")
+    )
+
+
 def _read_previewable_file(pkg_dir: Path, rel_path: str) -> dict:
     rel = str(rel_path or "").strip().replace("\\", "/")
-    if not _is_previewable_file(rel):
+    if _is_hidden_package_path(rel):
         raise ValueError(f"file not previewable: {rel}")
     full_path = _reject_preview_path_symlink(pkg_dir, rel)
     size = full_path.stat().st_size
+    if not _is_previewable_file(rel):
+        # 无法在前端预览的类型仍提供下载地址，兑现“请下载后查看”的提示。
+        # 不设过期时间：详情页长期停留后再点下载仍可用（与交付产物令牌一致）。
+        from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+            WebFileDownloadManager,
+            generate_file_download_token,
+        )
+
+        token = generate_file_download_token(str(full_path), session_id="package-file-preview")
+        return {
+            "path": rel,
+            "content": None,
+            "download_url": WebFileDownloadManager.generate_download_url(token),
+        }
     if full_path.suffix.lower() == ".pdf":
         from jiuwenswarm.agents.harness.common.tools.web_file_download import build_file_download_info
 
