@@ -275,6 +275,48 @@ def test_application_menu_enforces_strict_menu_item_contract() -> None:
     )
     assert validate_request(valid_upper).ok is True
 
+    valid_policy_only = UiRenderInput(
+        target=target,
+        root=RenderNode(
+            "MenuItem",
+            {
+                "appModes": ["team"],
+                "visible": False,
+                "menuPolicy": {
+                    "visibilityOverrides": [{"builtin": "memory", "visible": False}],
+                },
+            },
+        ),
+    )
+    assert validate_request(valid_policy_only).ok is True
+
+    valid_independent_dedup = UiRenderInput(
+        target=target,
+        root=RenderNode(
+            "MenuItem",
+            {
+                "appModes": ["personal", "team"],
+                "visible": False,
+                "title": "Hidden With Valid Meta",
+                "icon": "code",
+                "menuPolicy": {
+                    "orderOverrides": [{"builtin": "memory", "order": 100}],
+                    "visibilityOverrides": [{"builtin": "memory", "visible": True}],
+                },
+            },
+        ),
+    )
+    assert validate_request(valid_independent_dedup).ok is True
+
+    for policy in (
+        {"enableOverflow": False},
+        {"maxVisible": 4},
+        {"orderOverrides": [{"builtin": "chat", "order": 200}]},
+    ):
+        assert validate_request(
+            UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": False, "menuPolicy": policy}))
+        ).ok is True
+
     invalid_cases = [
         # Old Button root rejected on application.menu
         UiRenderInput(target=target, root=RenderNode("Button", {"value": "菜单探针"})),
@@ -311,6 +353,58 @@ def test_application_menu_enforces_strict_menu_item_contract() -> None:
         # Blank and over-limit titles
         UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": {"zh": "   ", "en": "Review"}, "icon": "code"})),
         UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "x" * 201, "icon": "code"})),
+        # Visible items still require title and icon
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review"})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"icon": "code"})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": True, "title": "Review"})),
+        # Invalid appModes and visible types
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "appModes": []})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "appModes": ["team", "team"]})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "appModes": ["enterprise"]})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "appModes": "team"})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "visible": "false"})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "visible": 0})),
+        # Policy-only items require at least one effective menuPolicy field
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": False})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": False, "menuPolicy": {}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": False, "menuPolicy": {"priority": 10}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": False, "menuPolicy": {"orderOverrides": []}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"visible": False, "menuPolicy": {"visibilityOverrides": []}})),
+        # Explicitly provided invalid title/icon on visible: false must still be rejected
+        UiRenderInput(
+            target=target,
+            root=RenderNode(
+                "MenuItem",
+                {
+                    "visible": False,
+                    "title": "   ",
+                    "menuPolicy": {"visibilityOverrides": [{"builtin": "memory", "visible": False}]},
+                },
+            ),
+        ),
+        UiRenderInput(
+            target=target,
+            root=RenderNode(
+                "MenuItem",
+                {
+                    "visible": False,
+                    "title": "x" * 201,
+                    "menuPolicy": {"visibilityOverrides": [{"builtin": "memory", "visible": False}]},
+                },
+            ),
+        ),
+        UiRenderInput(
+            target=target,
+            root=RenderNode(
+                "MenuItem",
+                {
+                    "visible": False,
+                    "icon": "not-in-whitelist",
+                    "menuPolicy": {"visibilityOverrides": [{"builtin": "memory", "visible": False}]},
+                },
+            ),
+        ),
         # Non-string key in extra
         UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "extra": {1: "a"}})),  # type: ignore[dict-item]
         # Old flat policy fields rejected on MenuItem.props
@@ -337,6 +431,15 @@ def test_application_menu_enforces_strict_menu_item_contract() -> None:
         UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat", "order": 100}, {"builtin": "chat", "order": 200}]}})),
         UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat"}]}})),
         UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": {"chat": 100}}})),
+        # Invalid visibilityOverrides
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"builtin": "", "visible": False}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"builtin": " memory ", "visible": False}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"builtin": "prototype", "visible": False}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"builtin": "memory", "visible": "false"}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"builtin": "memory"}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"visible": False}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": [{"builtin": "memory", "visible": False}, {"builtin": "memory", "visible": True}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"visibilityOverrides": {"memory": False}}})),
     ]
     for case in invalid_cases:
         report = validate_request(case)

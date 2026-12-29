@@ -156,6 +156,7 @@ import {
 import { useDesktopBrowserAutoOpen } from './features/desktopBrowserFile';
 import { useBrowserAgentActivity } from './features/browserAgentActivity';
 import {
+  ApplicationMenuProvider,
   useAppearancePart,
   WebUISlotProvider,
   WebUIPageHost,
@@ -6256,28 +6257,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     }
   }, [activeNav, sessionId, webUIPage]);
 
-  if (isJiuwenMate) {
-    return (
-      <>
-        <JiuwenMateApp
-          onExit={() => {
-            setIsJiuwenMate(false);
-            if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
-          }}
-          groupId={route.kind === 'group-chat' ? route.groupId : undefined}
-          onSelectGroup={(groupId) => navigate(groupId ? { kind: 'group-chat', groupId } : { kind: 'chat-new' })}
-          renderExistingPage={renderJiuwenMateExistingPage}
-          hiddenExistingPages={jiuwenMateHiddenPages}
-          useInstalledExpertRef={openInstalledExpertRef}
-          confirmDiscardSettings={confirmDiscardSettings}
-        />
-        <LoginDialog />
-      </>
-    );
-  }
-
   const webUIPageSection =
-    webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
+    !isJiuwenMate && webUIPage && (webUIPage.scope === 'application' || (activeNav === 'webui' && webUIPage.sessionId === sessionId)) ? (
       <div
         key={webUIPageRefreshKey}
         className={`app-section flex min-h-0 min-w-0 flex-col overflow-y-auto${activeNav === 'webui' ? '' : ' is-hidden'}`}
@@ -6288,21 +6269,39 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     ) : null;
 
   return (
-    <WebUISlotProvider
-      sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
-      workMode={workspaceWorkMode}
-      activePage={activeNav === 'webui' ? webUIPage : null}
-      selectedMode={webUIModeSelection}
-      onSelectMode={setWebUIModeSelection}
-      onOpenPage={(target) => {
-        if (!handleNavigate('webui')) return false;
-        setWebUIPage(target);
-        return true;
-      }}
-      onOpenNativeChat={() => activeNav === 'chat' || handleNavigate('chat')}
-      onClosePage={closeWebUIPage}
-    >
-    {webUIPanels.localViews}
+    <ApplicationMenuProvider appMode={isJiuwenMate ? 'team' : 'personal'}>
+      {isJiuwenMate ? (
+        <>
+          <JiuwenMateApp
+            onExit={() => {
+              setIsJiuwenMate(false);
+              if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
+            }}
+            groupId={route.kind === 'group-chat' ? route.groupId : undefined}
+            onSelectGroup={(groupId) => navigate(groupId ? { kind: 'group-chat', groupId } : { kind: 'chat-new' })}
+            renderExistingPage={renderJiuwenMateExistingPage}
+            hiddenExistingPages={jiuwenMateHiddenPages}
+            useInstalledExpertRef={openInstalledExpertRef}
+            confirmDiscardSettings={confirmDiscardSettings}
+          />
+          <LoginDialog />
+        </>
+      ) : (
+        <WebUISlotProvider
+          sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
+          workMode={workspaceWorkMode}
+          activePage={activeNav === 'webui' ? webUIPage : null}
+          selectedMode={webUIModeSelection}
+          onSelectMode={setWebUIModeSelection}
+          onOpenPage={(target) => {
+            if (!handleNavigate('webui')) return false;
+            setWebUIPage(target);
+            return true;
+          }}
+          onOpenNativeChat={() => activeNav === 'chat' || handleNavigate('chat')}
+          onClosePage={closeWebUIPage}
+        >
+        {webUIPanels.localViews}
     <div
       className={`shell shell--icon-rail ${activeNav === 'agents' ? 'shell--agent-management' : ''}`}
       data-testid="app-shell"
@@ -6326,6 +6325,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       <SessionSidebar
         webUIReady={initialDataLoaded && isConnected}
         activeNav={activeNav}
+        openWebUIPage={webUIPage}
         onNavigate={handleNavItemClick}
         onNewSession={handleNewSession}
         showNewSession={false}
@@ -6343,6 +6343,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           if (key === sidebarPeek) peekSurfaceProps.onPointerDownCapture();
         }}
         onToggleJiuwenMate={isEnterprise() ? undefined : () => {
+          if (!confirmLeaveSettings()) return;
           setIsJiuwenMate(reenterJiuwenMate({ isJiuwenMate, activeNav }).isJiuwenMate);
         }}
       />
@@ -7059,6 +7060,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       <LoginDialog />
     </div>
     </WebUISlotProvider>
+      )}
+    </ApplicationMenuProvider>
   );
 }
 
