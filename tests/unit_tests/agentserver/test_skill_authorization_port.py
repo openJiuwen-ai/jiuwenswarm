@@ -471,6 +471,99 @@ async def test_command_rules_use_host_shell_category_and_leave_baseline_untouche
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("external", [True, False])
+async def test_skill_history_skips_framework_messages_but_stops_at_user_input(external):
+    from openjiuwen.core.context_engine.base import ContextWindow
+    from openjiuwen.core.foundation.llm.schema.message import (
+        OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER, OPENJIUWEN_MESSAGE_ORIGIN_METADATA,
+        OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA, AssistantMessage, ToolMessage, UserMessage,
+    )
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from openjiuwen.harness.prompts.prompt_attachment_manager import PROMPT_ATTACHMENT_HISTORY_METADATA_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.model_scope import (
+        _project_skill_history,
+    )
+
+    def request(call_id):
+        call = ToolCall(id=call_id, type="function", name="write_file", arguments="{}")
+        return AssistantMessage(tool_calls=[call])
+
+    boundary = UserMessage(content="<system-reminder>")
+    if external:
+        boundary = UserMessage(content="next", metadata={
+            OPENJIUWEN_MESSAGE_ORIGIN_METADATA: OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER,
+            PROMPT_ATTACHMENT_HISTORY_METADATA_KEY: True,
+        })
+    ctx = SimpleNamespace(swarm_skill_tool_names={"write_file": "skill_step__write_file"})
+    window = ContextWindow(tools=[ToolInfo(name="skill_step__write_file")], context_messages=[
+        request("previous"), boundary, request("current"),
+        ToolMessage(name="write_file", tool_call_id="current", content="written"),
+        UserMessage(content="todo", metadata={PROMPT_ATTACHMENT_HISTORY_METADATA_KEY: True}),
+        AssistantMessage(content=""),
+        UserMessage(content="retry", metadata={OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA: "empty_response"}),
+    ])
+    result = (await _project_skill_history(ctx, window)).context_messages
+    assert result[0].tool_calls[0].name == "write_file"
+    assert result[2].tool_calls[0].name == "skill_step__write_file"
+    assert result[3].name == "skill_step__write_file"
+    assert result[3].content.count("[Skill authorization]") == 1
+    assert result[4:] == window.context_messages[4:]
+    assert window.context_messages[3].content == "written"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["step", "cancel", "exhausted", "steering", "error", "text", "replaced"])
+async def test_empty_response_keeps_grant_only_for_same_turn_retry(stores, manifest, baseline, tmp_path, outcome):
+    from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import SkillAuthorizationRail as SwarmGate
+
+    store, observer = stores
+    activate(store, manifest)
+    active = observer.get_active("session", "main")
+    gate = SwarmGate(config_provider=lambda: baseline, grant_store=store, permission_key="retry")
+    gate.bind_session("session", tmp_path / "sessions")
+    ctx = SimpleNamespace(inputs=SimpleNamespace(tools=[ToolInfo(name="read_file")]), extra={}, exception=None)
+    await gate.before_model_call(ctx)
+    ctx.inputs.response = AssistantMessage(content="  ", tool_calls=[])
+    await gate.after_model_call(ctx)
+    assert active is not None and observer.get_active("session", "main") == active
+    assert ctx.inputs.tools[0].name == "read_file"
+
+    if outcome == "replaced":
+        observer.revoke_grants("session", "main")
+        activate(observer, manifest)
+        replacement = observer.get_active("session", "main")
+        assert replacement is not None and replacement != active
+        await gate.after_invoke(ctx)
+        assert observer.get_active("session", "main") == replacement
+        return
+    if outcome == "steering":
+        await gate.on_user_message(ctx)
+        assert observer.get_active("session", "main") is None
+    elif outcome != "cancel":
+        await gate.before_model_call(ctx)
+        assert ctx.inputs.tools[0].name == "skill_step__read_file"
+        if outcome == "step":
+            call = ToolCall(id="read", type="function", name="skill_step__read_file", arguments="{}")
+            ctx.inputs.response = AssistantMessage(tool_calls=[call])
+        elif outcome == "error":
+            ctx.inputs.response = None
+            ctx.exception = TimeoutError()
+        else:
+            ctx.inputs.response = AssistantMessage(content="done" if outcome == "text" else "")
+        await gate.after_model_call(ctx)
+        if outcome == "step":
+            assert ctx.inputs.response.tool_calls[0].name == "read_file"
+        if outcome == "text":
+            assert observer.get_active("session", "main") is None
+    await gate.after_invoke(ctx)
+    # A dispatched step may suspend for tool approval and resume the same activation.
+    assert observer.get_active("session", "main") == (active if outcome == "step" else None)
+
+
+@pytest.mark.asyncio
 async def test_model_window_uses_skill_names_only_for_current_execution():
     from openjiuwen.core.context_engine.base import ContextWindow
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, ToolMessage
