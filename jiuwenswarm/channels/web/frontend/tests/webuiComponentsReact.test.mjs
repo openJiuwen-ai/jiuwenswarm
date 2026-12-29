@@ -6540,7 +6540,8 @@ test('translucent preset uses theme bases, concrete colors and only applies with
     assert.match(rule, /\[data-webui-surface='translucent'\]\[data-webui-background='active'\]/, rule);
   }
   // Only role variables of the theme are overridden; no component class appears in the sheet.
-  assert.match(css, /--color-surface-popover:rgba\(250, 250, 250, 0\.97\)/);
+  // Popups are left out of the preset, so they keep the theme's opaque color.
+  assert.doesNotMatch(css, /--color-surface-popover/);
   assert.match(css, /--color-surface-workspace:rgba\(250, 250, 250, 0\.56\)/);
   assert.match(css, /--color-surface-workspace-layer:transparent/);
   assert.match(css, /--color-chat-composer-context-surface:transparent/);
@@ -6573,6 +6574,36 @@ test('sidebar tokens are used as given over the translucent preset and an assist
   assert.match(bubble, /--color-chat-bubble-assistant:rgba\(255, 255, 255, 0\.6\);--chat-bubble-assistant-padding:16px 20px;--chat-bubble-assistant-radius:0 24px 24px 24px/);
 });
 
+test('popups are always opaque: a popup surface token changes only the color', () => {
+  const { buildAppearanceCss, readSurfaceBases } = appearanceModule;
+  const bases = readSurfaceBases(() => '');
+  const rules = (tokens, opacity) => buildAppearanceCss({ surface: 'translucent', surfaceOpacity: opacity, tokens }, bases).split('\n');
+  for (const value of ['#f6f1ff', '#f6f1ff33', 'rgba(246, 241, 255, 0)']) {
+    const [plain, translucent] = rules({ '--color-surface-popover': value }, 0.3);
+    assert.match(plain, /--color-surface-popover:#f6f1ff[;}]/, value);
+    assert.doesNotMatch(translucent, /--color-surface-popover/, value);
+  }
+  // Without the token the theme's own opaque color stays, whatever the panel opacity.
+  for (const opacity of [0.3, 1]) {
+    assert.doesNotMatch(rules({ '--color-surface-floating': '#112233' }, opacity).join('\n'), /--color-surface-popover/);
+  }
+});
+
+test('a popup surface token too dark for the host text is lightened until the text is readable', () => {
+  const { buildAppearanceCss, contrastRatio, parseColor, readSurfaceBases } = appearanceModule;
+  const lightTheme = readFileSync(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
+  const theme = (name) => new RegExp(`\\s${name}:\\s*([^;]+);`).exec(lightTheme)?.[1] ?? '';
+  const bases = readSurfaceBases(theme);
+  const popover = (value) => /--color-surface-popover:(#[0-9a-f]{6})/
+    .exec(buildAppearanceCss({ tokens: { '--color-surface-popover': value } }, bases))[1];
+  for (const value of ['#191919', '#19191900', 'rgba(25, 25, 25, 0)', '#000000', '#7c3aed', '#ff0000', '#808080']) {
+    const surface = parseColor(popover(value));
+    assert.ok(contrastRatio(surface, parseColor(theme('--color-text-primary'))) >= 12, `${value} primary text`);
+    assert.ok(contrastRatio(surface, parseColor(theme('--color-text-secondary'))) >= 3, `${value} secondary text`);
+  }
+  for (const value of ['#ffffff', '#fff1d6', '#f6f1ff', '#d9e8ff']) assert.equal(popover(value), value, 'light colors are used as given');
+});
+
 test('the default theme keeps the original chat look: one declaration per new variable, no assistant bubble', () => {
   const lightTheme = readFileSync(new URL('../src/styles/themes/default/light.css', import.meta.url), 'utf8');
   const expected = {
@@ -6581,6 +6612,7 @@ test('the default theme keeps the original chat look: one declaration per new va
     '--color-chat-message-text': 'var(--color-text-primary)',
     '--color-chat-message-meta': 'var(--color-text-meta)',
     '--color-conversation-active-hover-surface': 'var(--color-sidebar-action-hover)',
+    '--color-surface-popover': '#ffffff',
   };
   for (const [name, value] of Object.entries(expected)) {
     // A second declaration later in the block would win and change the default look.

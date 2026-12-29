@@ -86,7 +86,7 @@ export function MemberTaskListPanel({
 
   return (
     <div
-      className="absolute bottom-full left-0 right-0 z-10 max-h-[258px] overflow-y-auto rounded-md border border-border bg-card p-4 shadow-[var(--effect-shadow-md)]"
+      className="absolute bottom-full left-0 right-0 z-10 max-h-[258px] overflow-y-auto rounded-md border border-border bg-popover p-4 shadow-[var(--effect-shadow-md)]"
       data-testid="team-area-member-detail-task-list-panel"
     >
       <ul className="space-y-1" data-testid="team-area-member-detail-task-list">
