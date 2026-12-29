@@ -3,6 +3,7 @@
 
 import asyncio
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -55,15 +56,34 @@ async def test_cancelled_startup_is_retained_until_worker_close(tmp_path, monkey
         await owner.close()
 
 
-@pytest.mark.asyncio
-async def test_local_timeout_reaps_child_once():
-    from unittest.mock import Mock
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    from jiuwen_memory_entry.local import swarm
+    from jiuwenswarm.agents.harness.common.memory import local_connection
 
-    service = Mock()
-    service.closed_status.return_value = None
-    service.force_stop.return_value = {"state": "killed"}
+    (tmp_path / "service.yaml").write_text("{}", encoding="utf-8")
+    child = Mock(instance=None)
+    child.home.run_dir = tmp_path / "run"
+    child.closed_status.return_value = None
+    child.force_stop.return_value = {"state": "killed"}
+    monkeypatch.setattr(swarm, "SwarmLocalService", lambda home: child)
+    monkeypatch.setattr(local_connection, "ensure_local_memory_connection", lambda *a, **kw: {"install_id": "test"})
+    monkeypatch.setattr(local_connection, "sync_local_memory_default_model", lambda *a, **kw: None)
+    return child
+
+
+@pytest.mark.asyncio
+async def test_local_timeout_reaps_child_once(tmp_path, service):
+    loop_thread = threading.get_ident()
+
+    def forced():
+        assert threading.get_ident() != loop_thread
+        service.request_stop.assert_called_once()
+        return {"state": "killed"}
+
+    service.force_stop.side_effect = forced
     owner = LocalMemoryServiceOwner()
-    owner._owner = service
+    await owner.prepare({}, {"managed": True, "home": str(tmp_path)})
     await owner.close(timeout=0.01)
     await owner.close()
     service.request_stop.assert_called_once()
@@ -71,15 +91,13 @@ async def test_local_timeout_reaps_child_once():
 
 
 @pytest.mark.asyncio
-async def test_worker_deadline_before_shutdown_event():
-    from unittest.mock import Mock
-
-    service = Mock()
-    service.force_stop.return_value = {"state": "killed"}
+async def test_worker_deadline_before_shutdown_event(tmp_path, service):
     owner = LocalMemoryServiceOwner()
-    owner._owner = service
+    await owner.prepare({}, {"managed": True, "home": str(tmp_path)})
+    owner.force_stop()
     owner.force_stop()
     await owner.close()
+    service.request_stop.assert_called_once()
     service.force_stop.assert_called_once()
     with pytest.raises(RuntimeError, match="stopping"):
         await owner.prepare({}, {"managed": True})
