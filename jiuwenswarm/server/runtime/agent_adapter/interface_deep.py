@@ -6630,6 +6630,11 @@ class JiuWenSwarmDeepAdapter:
             config,
         )
 
+    def ensure_general_purpose_rail_snapshot(self, rails: list[Any], config_base: dict[str, Any]) -> None:
+        """Save startup rails if general-purpose may first be enabled on reload."""
+        if not self._general_purpose_rail_snapshot:
+            self._update_general_purpose_rail_snapshot(rails, config_base, reload=False)
+
     def _update_general_purpose_rail_snapshot(
         self, rails: list[Any] | None, config_base: dict[str, Any], *, reload: bool,
     ) -> None:
@@ -13933,6 +13938,15 @@ class JiuWenSwarmDeepAdapter:
 
         return rail_infos
 
+    def build_work_rails(self, ctx: work_agent_spec.WorkBuildContext, selected: tuple[str, ...]) -> list[Any]:
+        """Build the Work rails and remember the selection for reload."""
+        rails = self._build_agent_rails(
+            ctx.react_config, ctx.config_base, mode=ctx.mode, composition_scope=ctx.composition_scope,
+            event_loop=ctx.event_loop, selected=selected,
+        )
+        self._work_rail_keys = selected
+        return rails
+
     def _build_agent_rails(
         self,
         config: dict[str, Any],
@@ -14114,6 +14128,10 @@ class JiuWenSwarmDeepAdapter:
             return False
         return is_subagent_runtime_enabled(config_base or get_config())
 
+    @staticmethod
+    def _definition_allows_subagents(definition: dict[str, Any] | None) -> bool:
+        return definition is None or definition.get("tools") == "*"
+
     def _defer_work_subagents(
         self,
         ctx: work_agent_spec.WorkBuildContext,
@@ -14123,8 +14141,8 @@ class JiuWenSwarmDeepAdapter:
         definition: dict[str, Any] | None,
     ) -> None:
         """Expose declarations to the main spec event before any child is built."""
-        ctx.subagents_disabled = self._leaves_out(Capability.SUBAGENTS) or (
-            definition is not None and definition.get("tools") != "*"
+        ctx.subagents_disabled = (
+            self._leaves_out(Capability.SUBAGENTS) or not self._definition_allows_subagents(definition)
         )
         ctx.channel_id = self._channel_id
 
@@ -15460,6 +15478,15 @@ class JiuWenSwarmDeepAdapter:
         async with _agent_build_registry_guard():
             await initialization_loop.run(instance.ensure_initialized())
 
+    def build_work_tool_cards(
+        self, ctx: work_agent_spec.WorkBuildContext, selected: tuple[str, ...],
+    ) -> list[Any]:
+        """Cache the Work tool cards and their selection for reload."""
+        cards = self._get_tool_cards_sync(ctx.tool_owner_id, selected=selected, registered=ctx.registered_tools)
+        self._tool_cards = cards
+        self._work_tool_keys = selected
+        return cards
+
     def _get_tool_cards_sync(
         self, agent_id: str, *, selected: tuple[str, ...] = work_agent_spec.WORK_TOOLS,
         registered: list[Any] | None = None,
@@ -16123,10 +16150,9 @@ class JiuWenSwarmDeepAdapter:
         progressive_tools = get_progressive_tool_enabled(config_base)
         enable_task_loop = self._resolve_enable_task_loop(config, config_base)
         enable_subagent_runtime = not eval_mode and self._resolve_enable_subagent_runtime(config_base)
-        max_iterations = (
-            agent_definition["max_iterations"] if agent_definition and agent_definition.get("max_iterations") is not None
-            else parse_optional_int(config.get("max_iterations"))
-        )
+        max_iterations = agent_definition.get("max_iterations") if agent_definition else None
+        if max_iterations is None:
+            max_iterations = parse_optional_int(config.get("max_iterations"))
         context_model_state = _ContextEngineModelState(
             full_config=config_base,
             model_name=getattr(getattr(model, "model_config", None), "model_name", ""),
@@ -16163,7 +16189,7 @@ class JiuWenSwarmDeepAdapter:
             build_subagents = None
             spec_bus = agent_spec.spec_event_bus() if use_work_spec else None
             defer_subagents = spec_bus is not None and supports_subagent_output()
-            if not defer_subagents and not eval_mode and (agent_definition is None or agent_definition.get("tools") == "*"):
+            if not defer_subagents and not eval_mode and self._definition_allows_subagents(agent_definition):
                 composed_subagents = await self._compose_configured_subagents(
                     model, config, config_base, offload=True,
                 )
@@ -16247,7 +16273,8 @@ class JiuWenSwarmDeepAdapter:
                 self._instance = await _run_history_io_with_result(
                     create_deep_agent, model=model, card=agent_card, tool_owner_id=owner_id,
                     system_prompt=system_prompt, system_prompt_sections=prompt_sections, skills=skills,
-                    tools=tool_cards or [], rails=rails_list or [], subagents=subagent_registration_plan.static_subagents,
+                    tools=tool_cards or [], rails=rails_list or [],
+                    subagents=subagent_registration_plan.static_subagents,
                     progressive_tool_enabled=progressive_tools, enable_task_loop=enable_task_loop,
                     enable_subagent_runtime=enable_subagent_runtime, add_general_purpose_agent=False,
                     max_iterations=max_iterations, workspace=workspace_obj, sys_operation=sys_operation,
@@ -16353,7 +16380,9 @@ class JiuWenSwarmDeepAdapter:
         if use_work_spec and work_ctx.artifacts.tools:
             # Some rails register tools only during initialization.
             try:
-                agent_spec.validate_tool_ownership(self._instance, (tool.card.name for tool in work_ctx.artifacts.tools))
+                agent_spec.validate_tool_ownership(
+                    self._instance, (tool.card.name for tool in work_ctx.artifacts.tools),
+                )
             except ValueError:
                 if not self._uses_smart_permission_lifecycle(config_base):
                     await self.cleanup()
@@ -16812,6 +16841,10 @@ class JiuWenSwarmDeepAdapter:
                         if self._skill_rail is not None:
                             work_ctx.base_rails.insert(0, self._skill_rail)
                     selected_rails = names
+                if work_ctx.factories:
+                    # Work retains SubagentRail and applies base rails even if the handler drops the bundle.
+                    retained = self._instance.find_rails_by_type((SubagentRail,))
+                    agent_spec.check_rail_tool_names(work_ctx, [*retained, *work_ctx.base_rails])
                 return spec
 
             try:
@@ -16844,7 +16877,8 @@ class JiuWenSwarmDeepAdapter:
                 deep_cfg.rail_registration_mode = "event"
                 deep_cfg.rail_registration_meta = rail_meta
         try:
-            if work_ctx is None and self._work_build_context is None and not pending and not obsolete:
+            no_work_spec = work_ctx is None and self._work_build_context is None
+            if no_work_spec and not pending and not obsolete:
                 self._instance.configure(deep_cfg)
             else:
                 await work_agent_spec.apply_work_reload(
@@ -27613,44 +27647,44 @@ class JiuWenSwarmDeepAdapter:
             params,
         )
 
-    def _multimodal_tool_factories(self, agent_id: str) -> tuple:
+    def _multimodal_tool_factories(self, agent_id: str) -> dict[str, tuple[bool, Callable[[], list[Any]]]]:
         """Expose enabled groups without materializing their tools."""
-        return (
-            (
-                "vision tools", self._vision_model_config is not None,
+        return {
+            "vision tools": (
+                self._vision_model_config is not None,
                 lambda: create_vision_tools(
                     language=self._resolve_runtime_language(),
                     vision_model_config=self._vision_model_config,
                     agent_id=agent_id,
                 ),
             ),
-            (
-                "audio tools", self._audio_model_config is not None,
+            "audio tools": (
+                self._audio_model_config is not None,
                 lambda: self._iter_runtime_audio_tools(agent_id),
             ),
-            (
-                "video tool", bool(self._video_model_config),
+            "video tool": (
+                bool(self._video_model_config),
                 lambda: [create_video_understanding_tool(
                     self._video_model_config,
                     agent_id=agent_id,
                 )],
             ),
-            (
-                "generate_image tool", bool(self._image_gen_model_config),
+            "generate_image tool": (
+                bool(self._image_gen_model_config),
                 lambda: [create_generate_image_tool(
                     self._image_gen_model_config,
                     agent_id=agent_id,
                 )],
             ),
-            (
-                "generate_video tools", bool(self._video_gen_model_config),
+            "generate_video tools": (
+                bool(self._video_gen_model_config),
                 lambda: mark_stateless([generate_video, check_video_status]),
             ),
-            (
-                "generate_visual tool", bool(self._visual_gen_model_config),
+            "generate_visual tool": (
+                bool(self._visual_gen_model_config),
                 lambda: mark_stateless([generate_visual]),
             ),
-        )
+        }
 
     def _build_multimodal_tool_groups(
         self, agent_id: str, *, fail_on_error: bool = False,
@@ -27664,7 +27698,7 @@ class JiuWenSwarmDeepAdapter:
         """
         factories = self._multimodal_tool_factories(agent_id)
         groups: dict[str, list[Any]] = {}
-        for label, enabled, create in factories:
+        for label, (enabled, create) in factories.items():
             if not enabled:
                 groups[label] = []
                 continue

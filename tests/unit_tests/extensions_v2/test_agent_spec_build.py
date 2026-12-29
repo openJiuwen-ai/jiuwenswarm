@@ -334,6 +334,34 @@ async def test_code_build_rejects_rail_tool_name(code_cold, host, tmp_path, monk
         assert adapter._instance is None
 
 
+@pytest.mark.parametrize("reload", [False, True])
+async def test_code_reserves_runtime_tool_before_first_delegate(code_cold, host, tmp_path, monkeypatch, reload):
+    adapter = code_cold.adapter
+    monkeypatch.delattr(adapter, "_build_subagent_rail")
+    code_cold.raw["permissions"]["mode"] = "manual"
+    code_cold.raw["react"]["subagent_runtime"] = {"enabled": True}
+    code_cold.raw["react"]["subagents"] = {
+        name: {"enabled": False} for name in ("statusline-setup", "explore_agent", "plan_agent")
+    }
+    if reload:
+        await _create(code_cold)
+        assert adapter._instance.ability_manager.get("subagent_wait") is None
+    previous = adapter._code_build_context
+
+    await _install(host, tmp_path, source=PACKAGE.replace("spec_count", "subagent_wait"))
+    with pytest.raises(ValueError, match="reserved factory name"):
+        if reload:
+            await adapter.reload_agent_config(code_cold.raw, {}, reload_scopes={"packages"})
+        else:
+            await _create(code_cold)
+    if reload:
+        assert adapter._code_build_context is previous
+        assert adapter._instance.ability_manager.get("subagent_wait") is None
+    else:
+        assert adapter._instance is None
+    assert Runner.resource_mgr.get_tool("subagent_wait_" + adapter._tool_owner_id()) is None
+
+
 @pytest.mark.parametrize("task_loop", [False, True])
 @pytest.mark.parametrize("name", ["get_current_goal", "submit_goal_report", "task_tool", "ask_user", "switch_mode"])
 async def test_code_reload_rejects_rail_tool_before_replacement(code_cold, host, tmp_path, monkeypatch, name, task_loop):
@@ -1368,6 +1396,109 @@ async def test_work_build_rejects_rail_tool_name(real_work, host, tmp_path, name
     assert Runner.resource_mgr.get_tool(f"{name}_{adapter._tool_owner_id()}") is None
 
 
+@pytest.fixture
+def enterprise_skills(monkeypatch):
+    from openjiuwen.harness.security.skill_authorization import get_skill_grant_store, set_skill_grant_store
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    previous = get_skill_grant_store()
+    try:
+        yield
+    finally:
+        set_skill_grant_store(previous)
+
+
+async def test_work_build_reserves_skill_complete_when_authorization_enabled(
+    real_work, host, tmp_path, enterprise_skills,
+):
+    real_work.raw["permissions"]["skill_authorization"] = {"enabled": True}
+    await _install(host, tmp_path, source=PACKAGE.replace("spec_count", "skill_complete"))
+    with pytest.raises(ValueError, match="reserved factory name"):
+        await real_work.create()
+    assert Runner.resource_mgr.get_tool("skill_complete_" + real_work.adapter._tool_owner_id()) is None
+
+
+async def test_work_reload_reserves_skill_complete_without_rail_bundle(real_work, host, tmp_path, enterprise_skills):
+    adapter = real_work.adapter
+    real_work.raw["permissions"].update(mode="manual", skill_authorization={"enabled": False})
+    source = PACKAGE.replace("spec_count", "skill_complete").replace(
+        'output.rail_factories["ReviewRail"] = ReviewRail', "output.spec.rails = []",
+    )
+    await _install(host, tmp_path, source=source)
+    await real_work.create()
+    previous = adapter._work_build_context
+    card = adapter._instance.ability_manager.get("skill_complete")
+    real_work.raw["permissions"]["skill_authorization"]["enabled"] = True
+    real_work.change()
+    with pytest.raises(ValueError, match="reserved factory name"):
+        await adapter.reload_agent_config(real_work.raw, {}, reload_scopes={"packages", "permissions"})
+    assert adapter._work_build_context is previous
+    assert adapter._instance.ability_manager.get("skill_complete") is card
+    assert await Runner.resource_mgr.get_tool(card.id).invoke({"value": "abc"}) == 3
+
+
+@pytest.fixture
+def work_without_delegates(real_work, monkeypatch):
+    monkeypatch.delattr(real_work.adapter, "_resolve_enable_subagent_runtime")
+    real_work.raw["react"]["subagent_runtime"] = {"enabled": True}
+    real_work.raw["react"]["subagents"] = {"statusline-setup": {"enabled": False}}
+    return real_work
+
+
+@pytest.mark.parametrize("name", [
+    "subagent_spawn", "subagent_wait", "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume",
+])
+async def test_work_build_reserves_runtime_tools_before_first_delegate(work_without_delegates, host, tmp_path, name):
+    await _install(host, tmp_path, source=PACKAGE.replace("spec_count", name))
+    with pytest.raises(ValueError, match="reserved factory name"):
+        await work_without_delegates.create()
+    assert Runner.resource_mgr.get_tool(f"{name}_{work_without_delegates.adapter._tool_owner_id()}") is None
+
+
+async def test_work_reload_reserves_runtime_tools_of_retained_rail(work_without_delegates, host, tmp_path):
+    from openjiuwen.core.single_agent import AgentCard
+    from openjiuwen.harness.extension_binder import apply_extension_hot
+    from openjiuwen.harness.resources.extension_resolver import ExtensionParts
+    from openjiuwen.harness.schema.config import SubAgentConfig
+
+    work = work_without_delegates
+    adapter = work.adapter
+    work.raw["permissions"]["mode"] = "manual"
+    await work.create()
+    agent = adapter._instance
+    previous = adapter._work_build_context
+
+    async def bind_child(name: str) -> None:
+        child = SubAgentConfig(agent_card=AgentCard(name=name, description=name), system_prompt=name)
+        await apply_extension_hot(agent, ExtensionParts(subagents=[child]))
+
+    # A browser-only roster uses task_tool until the first runtime delegate arrives.
+    await bind_child("browser_agent")
+    assert agent.ability_manager.get("task_tool") is not None
+    assert agent.ability_manager.get("subagent_spawn") is None
+
+    await _install(host, tmp_path, source=PACKAGE.replace("spec_count", "subagent_spawn"))
+    with pytest.raises(ValueError, match="reserved factory name"):
+        await adapter.reload_agent_config(work.raw, {}, reload_scopes={"packages"})
+    assert adapter._work_build_context is previous
+    assert agent.ability_manager.get("subagent_spawn") is None
+    assert Runner.resource_mgr.get_tool("subagent_spawn_" + adapter._tool_owner_id()) is None
+    await bind_child("review_agent")
+    for name in ("subagent_spawn", "subagent_wait", "subagent_list"):
+        assert agent.ability_manager.get(name) is not None
+
+
+@pytest.mark.parametrize("name", ["skill_complete", "subagent_spawn"])
+async def test_work_allows_tool_when_corresponding_feature_is_off(real_work, host, tmp_path, name):
+    real_work.raw["permissions"]["skill_authorization"] = {"enabled": False}
+    real_work.raw["react"]["subagent_runtime"] = {"enabled": False}
+    await _install(host, tmp_path, source=PACKAGE.replace("spec_count", name))
+    await real_work.create()
+    agent = real_work.adapter._instance
+    card = agent.ability_manager.get(name)
+    assert await Runner.resource_mgr.get_tool(card.id).invoke({"value": "abc"}) == 3
+
+
 @pytest.mark.parametrize("name", ["todo_write", "read_file", "ask_user"])
 async def test_work_reload_preserves_rail_tool_on_name_conflict(real_work, host, tmp_path, name):
     adapter = real_work.adapter
@@ -1784,6 +1915,26 @@ async def test_work_general_purpose_never_inherits_parent_extensions(cold, host,
     assert adapter._instance.ability_manager.get("spec_count") is not None
     names = [card.name for card in child.tools]
     assert cold.tool.card.name in names and "spec_count" not in names
+
+
+async def test_work_general_purpose_enabled_on_smart_reload_inherits_startup_rails(
+    real_work, host, tmp_path, monkeypatch,
+):
+    adapter = real_work.adapter
+    monkeypatch.delattr(adapter, "_build_subagents_with_general_purpose")
+    real_work.raw["react"]["subagents"] = {"general_agent": {"enabled": False}}
+    await _install(host, tmp_path)
+    await real_work.create()
+    agent = adapter._instance
+    assert not any(child.agent_card.name == "general-purpose" for child in agent.deep_config.subagents or [])
+
+    real_work.raw["react"]["subagents"]["general_agent"]["enabled"] = True
+    await adapter.reload_agent_config(real_work.raw, {}, reload_scopes={"packages"})
+    await agent.ensure_initialized()
+    child, = [item for item in agent.deep_config.subagents if item.agent_card.name == "general-purpose"]
+    rails = {type(rail).__name__ for rail in child.rails}
+    assert {"RuntimePromptRail", "MultimodalImageRail"} <= rails
+    assert "ReviewRail" not in rails
 
 
 async def test_work_empty_tool_list_is_cached_for_general_purpose(cold, host, monkeypatch):

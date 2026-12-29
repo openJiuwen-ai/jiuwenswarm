@@ -1319,6 +1319,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 raise TypeError("Expected CodeBuildContext for the default Code declaration")
             composed_spec = await compose_spec(declared)
             self._instance = composed_spec.build(ctx)
+        self._instance.inherit_subagent_execution_environment = True
         code_agent_spec.prepare_code_subagent_environment(self._code_build_context)
         if fixed_group_model:
             self._apply_model_to_react_agent(model, session_id=self._parent_session_id)

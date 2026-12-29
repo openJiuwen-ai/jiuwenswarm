@@ -272,6 +272,7 @@ class AgentTool(Tool):
         )
 
         sub_agent = create_deep_agent(**create_kwargs, **factory_kwargs)
+        self._parent_agent.bind_subagent_execution_environment(sub_agent)
         logger.info("[AgentTool] Created sub-agent for '%s' via create_deep_agent()", agent_def.name)
         return sub_agent
 

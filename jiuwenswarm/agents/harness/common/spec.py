@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from openjiuwen.core.foundation.tool import Tool
 from openjiuwen.core.single_agent.rail.base import AgentRail
-from openjiuwen.harness.rails import SkillUseRail, TaskPlanningRail
+from openjiuwen.harness.rails import SkillUseRail, SubagentRail, TaskPlanningRail
 from openjiuwen.harness.schema.build_context import BuildContext, SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY
 from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, DeepAgentSpec, ModelSpec, RailSpec, SubAgentSpec
 
@@ -272,9 +272,20 @@ def check_rail_tool_names(ctx: AgentBuildContext, rails: list[AgentRail], *, pla
     reserved = {"get_current_goal", "submit_goal_report"}
     if planner_selected:
         reserved.add("todo_write")
+    if "skill_complete" in names:
+        from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import SkillAuthorizationRail
+
+        if any(isinstance(rail, SkillAuthorizationRail) and rail.feature_enabled() for rail in rails):
+            reserved.add("skill_complete")
     for rail in rails:
         if isinstance(rail, TaskPlanningRail):
             reserved.add("todo_write")
+        elif isinstance(rail, SubagentRail) and rail.enable_subagent_runtime:
+            # Runtime tools may first be registered when a delegate is added later.
+            reserved.update((
+                "subagent_spawn", "subagent_wait", "subagent_list",
+                "subagent_send_input", "subagent_close", "subagent_resume",
+            ))
         elif isinstance(rail, SkillUseRail):
             reserved.add("skill_tool")
             if rail.skill_mode == rail.SKILL_MODE_AUTO_LIST:
