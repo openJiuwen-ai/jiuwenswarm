@@ -17,8 +17,9 @@ from typing import Any, Mapping
 from collections.abc import Callable
 from copy import deepcopy
 
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
-from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, pending_interrupts
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, match_answers, pending_interrupts
 
 from agent_gateway.common.interrupt_resume import answers_paused_calls
 
@@ -94,15 +95,18 @@ _AUTO_REVIEWER_UI_MAX_LIST_ITEMS = 8
 _AUTO_REVIEWER_UI_MAX_TEXT_LENGTH = 512
 
 
-def has_pending_skill_evolution_approval(agent: Any) -> bool:
-    """Return whether a mounted agent still awaits a Skill evolution answer."""
+def has_pending_skill_evolution_approval(agent: Any, *, answer: InteractiveInput | None = None) -> bool:
+    """Check live skill approvals, optionally restricted to those answered by this input."""
     loop_session = getattr(agent, "loop_session", None)
     if loop_session is None:
         return False
     state = loop_session.get_state(INTERRUPTION_KEY)
+    pending = pending_interrupts(state)
+    matched = match_answers(answer, pending).answers if answer is not None else None
     return any(
         interrupt.kind == InterruptKind.SKILL_EVOLUTION_APPROVAL
-        for interrupt in pending_interrupts(state)
+        and (matched is None or interrupt.interrupt_id in matched)
+        for interrupt in pending
     )
 
 
