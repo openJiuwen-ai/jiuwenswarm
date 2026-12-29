@@ -289,6 +289,7 @@ curl -H "Authorization: Bearer $JIUWENBOX_API_TOKEN" http://<HTTP_IP_ADDRESS>:<P
 | Variable / flag | Notes |
 | --- | --- |
 | `JIUWENBOX_API_TOKEN` | Shared by server and CLI; unset = auth disabled |
+| `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK` | Unsafe opt-out: when set to `1`, host-mode sandbox creation continues even if iptables management-port protection cannot be installed and no API token is configured. |
 | `jiuwenbox-server --api-token` | Launch flag; overrides env |
 | `jiuwenbox --api-token` | CLI flag; overrides env |
 
@@ -485,7 +486,7 @@ Outbound (`egress`) and inbound (`ingress`) traffic rules. **Only enforced when 
 | Mode | Behavior |
 | --- | --- |
 | `isolated` (default) | Creates a dedicated network namespace per sandbox (`jbx-{sandbox_id}`), connects it to the host default route via a veth uplink, and installs `egress` / `ingress` iptables rules inside the sandbox netns. |
-| `host` | Sandbox processes share the host network namespace. **No** egress/ingress firewall rules are installed inside the sandbox, so `blocked_ips`, `blocked_domains`, and similar fields have no effect. In host mode, only the jiuwenbox management port (default 8321) is protected via `uid-owner` iptables rules. |
+| `host` | Sandbox processes share the host network namespace. **No** egress/ingress firewall rules are installed inside the sandbox, so `blocked_ips`, `blocked_domains`, and similar fields have no effect. In host mode, only the jiuwenbox management port (default 8321) is protected via `uid-owner` iptables rules. If those rules cannot be installed, host-mode sandbox creation fails closed unless `JIUWENBOX_API_TOKEN` is configured or the operator explicitly sets `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK=1`. |
 
 For intranet deployments that need egress restrictions (for example `blocked_ips` to block RFC1918 addresses), use `isolated` mode with `uplink` configured. Do not rely on `host` mode for egress enforcement.
 

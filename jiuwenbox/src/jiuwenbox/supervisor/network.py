@@ -257,8 +257,9 @@ def policy_has_network_rules(policy: NetworkPolicy) -> bool:
 
     A policy that only sets ``mode`` (and leaves both ``egress`` and
     ``ingress`` empty) is considered to have no rules. In that case the
-    server runtime can skip iptables programming entirely, so hosts that
-    do not ship ``iptables``/``iptables-nft`` still work.
+    server runtime can skip egress/ingress iptables programming entirely,
+    so hosts that do not ship ``iptables``/``iptables-nft`` still work when
+    no host-network management-port protection is required.
     """
     return not (_rule_policy_is_empty(policy.egress) and _rule_policy_is_empty(policy.ingress))
 

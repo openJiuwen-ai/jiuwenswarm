@@ -286,8 +286,7 @@ def verify(args: argparse.Namespace) -> None:
                 "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--depth=1",
                 "--single-branch", "--branch", EVIDENCE_BRANCH, args.fork, str(checkout),
             ])
-            git(checkout, "sparse-checkout", "set", f"proofs/{args.source}")
-            git(checkout, "checkout", "--quiet", EVIDENCE_BRANCH)
+            git(checkout, "checkout", "--quiet", EVIDENCE_BRANCH, "--", f"proofs/{args.source}")
             candidates = sorted((checkout / "proofs" / args.source).glob("*/*/manifest.json"), reverse=True)
             if not candidates:
                 raise ValueError("No evidence for this PR source")
