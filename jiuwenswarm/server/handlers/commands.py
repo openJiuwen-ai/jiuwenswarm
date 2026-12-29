@@ -854,6 +854,7 @@ async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str
             channel_id=channel_id,
             mode=canonical_mode,
             request_id=request.request_id,
+            request=request,
         )
         if team_agent is not None:
             execution_subject = team_agent.observability_execution_subject(session_id)

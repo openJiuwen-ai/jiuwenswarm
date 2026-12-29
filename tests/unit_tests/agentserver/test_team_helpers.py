@@ -12502,10 +12502,15 @@ def _patch_silent_restore_environment(
 
     from jiuwenswarm.agents.harness import team as team_package
     from jiuwenswarm.agents.harness.team import persona_lane_sync
+    from jiuwenswarm.enterprise.config import config_provider
 
     state = {
         "metadata": {"team_name": "demo-team", "mode": "team.work.normal"} if metadata is None else metadata,
     }
+    resolve_config = AsyncMock(
+        side_effect=lambda base, **kwargs: SimpleNamespace(config=base),
+    )
+    monkeypatch.setattr(config_provider, "resolve_agent_config", resolve_config)
     session_exists = AsyncMock(side_effect=lambda session_id: checkpoint_exists)
     monkeypatch.setattr(team_package, "get_team_manager", lambda channel_id: manager)
     monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *a, **k: dict(state["metadata"]))
@@ -12526,6 +12531,7 @@ def _patch_silent_restore_environment(
         state=state,
         session_exists=session_exists,
         sync_lane=sync_lane,
+        resolve_config=resolve_config,
     )
 
 
@@ -12539,6 +12545,7 @@ async def test_ensure_team_agent_for_compaction_restores_for_unavailable_reasons
     monkeypatch.setattr(team_package, "get_team_manager", lambda channel_id: manager)
     restore = AsyncMock(return_value=restored)
     monkeypatch.setattr(team_helpers, "restore_team_runtime_silently", restore)
+    request = object()
 
     for reason in sorted(team_helpers._TEAM_LEADER_RESTORE_REASONS):
         restore.reset_mock()
@@ -12549,6 +12556,7 @@ async def test_ensure_team_agent_for_compaction_restores_for_unavailable_reasons
             channel_id="web",
             mode="team.work.normal",
             request_id="req-compact",
+            request=request,
         )
         assert result is restored
         restore.assert_awaited_once_with(
@@ -12556,6 +12564,7 @@ async def test_ensure_team_agent_for_compaction_restores_for_unavailable_reasons
             channel_id="web",
             mode="team.work.normal",
             request_id="req-compact",
+            request=request,
         )
 
 
@@ -12600,6 +12609,7 @@ async def test_ensure_team_agent_for_compaction_falls_back_to_adapter_resolver(m
     monkeypatch.setattr(team_package, "get_team_manager", lambda channel_id: manager)
     restore = AsyncMock(return_value=restored)
     monkeypatch.setattr(team_helpers, "restore_team_runtime_silently", restore)
+    request = object()
     agent = SimpleNamespace(
         _adapter=SimpleNamespace(
             _resolve_team_leader_context=lambda sid: (None, "team_leader_native_unavailable"),
@@ -12612,6 +12622,7 @@ async def test_ensure_team_agent_for_compaction_falls_back_to_adapter_resolver(m
         channel_id="web",
         mode="team.work.normal",
         request_id="req-compact",
+        request=request,
     )
 
     assert result is restored
@@ -12620,6 +12631,7 @@ async def test_ensure_team_agent_for_compaction_falls_back_to_adapter_resolver(m
         channel_id="web",
         mode="team.work.normal",
         request_id="req-compact",
+        request=request,
     )
 
 
@@ -12873,6 +12885,51 @@ async def test_restore_team_runtime_silently_starts_silent_stream(monkeypatch):
     assert manager.spec_kwargs is not None
     assert manager.spec_kwargs["request_id"] == "compact-req"
     assert manager.spec_kwargs["mode"] == "team.work.normal"
+
+
+@pytest.mark.anyio
+async def test_restore_team_runtime_silently_resolves_enterprise_model_config(monkeypatch):
+    leader = object()
+    spec = SimpleNamespace(team_name="demo-team")
+    manager = _RestoreSilentRuntimeManager(has_runtime=False, team_agent=leader, spec=spec)
+    env = _patch_silent_restore_environment(
+        monkeypatch,
+        manager,
+        metadata={"team_name": "demo-team", "mode": "team.work.normal"},
+        checkpoint_exists=True,
+        namespace={"leader": "leader"},
+    )
+    enterprise_models = {
+        "defaults": [
+            {
+                "model_id": "6042bf2c-85ec-4b47-bdad-77c27413e6b4",
+                "model_client_config": {"model_name": "DeepSeek-V4.1-Flash-1214"},
+            }
+        ]
+    }
+    resolved_base = {"permissions": {}, "models": enterprise_models}
+    env.resolve_config.side_effect = None
+    env.resolve_config.return_value = SimpleNamespace(config=resolved_base)
+    request = SimpleNamespace(request_id="compact-req", metadata={}, params={})
+
+    async def fake_start(**kwargs):
+        kwargs["startup_future"].set_result(None)
+
+    monkeypatch.setattr(team_helpers, "_start_team_stream_round", fake_start)
+
+    result = await team_helpers.restore_team_runtime_silently(
+        "sess-enterprise-restore",
+        channel_id="web",
+        mode="team.work.normal",
+        request_id="compact-req",
+        request=request,
+    )
+
+    assert result is leader
+    env.resolve_config.assert_awaited_once_with({"permissions": {}}, request=request)
+    assert manager.spec_kwargs is not None
+    assert manager.spec_kwargs["config_base"]["models"] == enterprise_models
+    assert manager.spec_kwargs["request"] is request
 
 
 @pytest.mark.anyio

@@ -4870,6 +4870,7 @@ async def ensure_team_agent_for_compaction(
     channel_id: str | None,
     mode: str | None,
     request_id: str | None,
+    request: Any = None,
 ) -> Any | None:
     """Return the live Team leader, silently restoring a cleared runtime."""
     from jiuwenswarm.agents.harness.team import get_team_manager
@@ -4882,6 +4883,7 @@ async def ensure_team_agent_for_compaction(
             channel_id=channel_id,
             mode=mode,
             request_id=request_id,
+            request=request,
         )
     return team_agent
 
@@ -4892,6 +4894,7 @@ async def restore_team_runtime_silently(
     channel_id: str | None = None,
     mode: str | None = None,
     request_id: str | None = None,
+    request: Any = None,
 ) -> Any | None:
     """Silently cold-start a persisted Team runtime cleared by session switch.
 
@@ -4941,8 +4944,13 @@ async def restore_team_runtime_silently(
                 "Team has a paused round pending resume; resume the team before running /compact"
             )
         from jiuwenswarm.common.permission_mode import project_permission_profile
+        from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
-        config = get_config()
+        # Enterprise models are delivered through Gateway templates keyed by
+        # template id; resolving the request-scoped config applies them before
+        # restoring the persisted model selection.
+        resolved_config = await resolve_agent_config(get_config(), request=request)
+        config = resolved_config.config
         selection = (
             await resolve_team_permission_selection(session_id, manager, team_name)
             if (channel_id or "") == "web"
@@ -4963,6 +4971,7 @@ async def restore_team_runtime_silently(
             config_base=config,
             channel_id=channel_id,
             request_id=stream_request_id,
+            request=request,
             request_metadata={"mode": effective_mode, "supports_user_interaction": True},
             agent_group_name=metadata.get("agent_group_name"),
             dispatch_mode=metadata.get("session_team_dispatch_mode"),
