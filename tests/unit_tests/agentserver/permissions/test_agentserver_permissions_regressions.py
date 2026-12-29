@@ -73,6 +73,25 @@ def _auto_config(
         },
     }
 
+
+def test_reviewer_timeout_returns_to_default_after_removing_override(tmp_path) -> None:
+    reviewer = AutoReviewer(client=IsolatedModelReviewerClient(model=object()))
+    config = {"enabled": True, "mode": "auto"}
+    rail = AutoPermissionInterruptRail(
+        base_rail=FakeBaseRail(),
+        permission_config=config,
+        workspace_root=tmp_path,
+        auto_reviewer=reviewer,
+    )
+    assert reviewer.timeout_seconds == 60
+
+    rail.update_config({**config, "auto": {"reviewer_timeout_ms": 12_000}})
+    assert reviewer.timeout_seconds == 12
+
+    rail.update_config(config)
+    assert reviewer.timeout_seconds == 60
+
+
 def test_same_rail_reload_refreshes_reviewer_and_audit_components(
     tmp_path,
 ) -> None:
