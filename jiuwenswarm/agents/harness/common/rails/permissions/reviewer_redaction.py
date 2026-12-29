@@ -99,14 +99,16 @@ _PATH_ASSIGNMENT_PATTERN = re.compile(
 # Consume simple substitutions as units so spaces, pipes and inner quotes survive.
 _SUBSTITUTION = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`")
 # Stop before an unrecognized $(...) rather than masking its executable prefix.
+# On Python 3.11.4, possessive repeats can consume part of a failed alternative.
+# Atomic groups keep the same backtracking boundary at the last complete match.
 _QUOTED_VALUE = (
-    rf'''"(?:{_SUBSTITUTION.pattern}|\\[\s\S]|(?!\$\()[^"\\])*+(?:"|\Z|(?=\$\())|{_SINGLE_QUOTED.pattern}'''
+    rf'''"(?>(?:{_SUBSTITUTION.pattern}|\\[\s\S]|(?!\$\()[^"\\])*)(?:"|\Z|(?=\$\())|{_SINGLE_QUOTED.pattern}'''
 )
 _VALUE_PART = (
     rf'''(?:{_SUBSTITUTION.pattern}|\$\{{[^{{}}]*\}}|\\[\s\S]|"[^"\s]*"|'[^'\s]*'|(?!\$\()[^"'\s,;}}&|<>\\])'''
 )
 _REVIEW_ASSIGNMENT_PATTERN = re.compile(
-    _SECRET_ASSIGNMENT_PREFIX + rf"(?:{_QUOTED_VALUE}|[\w.]+\([^()\n;|&]*\)|{_VALUE_PART}){_VALUE_PART}*+"
+    _SECRET_ASSIGNMENT_PREFIX + rf"(?:{_QUOTED_VALUE}|[\w.]+\([^()\n;|&]*\)|{_VALUE_PART})(?>{_VALUE_PART}*)"
 )
 # Only preserve whole references and narrowly recognizable source expressions.
 _VARIABLE_REFERENCE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
