@@ -1330,6 +1330,7 @@ export const MessageItem = memo(function MessageItem({
           <button
             data-testid="chat-panel-message-copy-btn"
             data-tooltip={copied ? t('chatUi.copied') : t('chatUi.copyMessage')}
+            aria-label={copied ? t('chatUi.copied') : t('chatUi.copyMessage')}
             {...tooltipHandlers}
             onClick={() => void handleCopy(text)}
             className={clsx(
@@ -1351,6 +1352,7 @@ export const MessageItem = memo(function MessageItem({
               data-testid="chat-panel-message-tts-btn"
               data-variant={isPlaying ? 'playing' : 'idle'}
               data-tooltip={isPlaying ? t('chatUi.stopReading') : t('chatUi.readMessage')}
+              aria-label={isPlaying ? t('chatUi.stopReading') : t('chatUi.readMessage')}
               {...tooltipHandlers}
               onClick={() => handleSpeak(text)}
               className={clsx(
