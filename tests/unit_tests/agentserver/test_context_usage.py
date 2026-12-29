@@ -167,6 +167,7 @@ def _make_team_adapter(
     usage_error: bool = False,
     window_resolver=None,
     leader_session_id: str | None = None,
+    leader_session_missing: bool = False,
 ):
     session = SimpleNamespace(get_session_id=lambda: session_id, commit=AsyncMock())
     leader_context = _Context(token_counter)
@@ -185,6 +186,9 @@ def _make_team_adapter(
         context_engine=leader_engine,
         ability_manager=SimpleNamespace(list=lambda: []),
         prompt_builder=SimpleNamespace(build=lambda: "leader prompt"),
+        _config=SimpleNamespace(
+            context_processors=[("RoundLevelCompressor", "leader-cfg")]
+        ),
         build_context_usage_snapshot=AsyncMock(
             return_value={
                 "session_id": session_id,
@@ -196,11 +200,14 @@ def _make_team_adapter(
             }
         ),
     )
-    leader_session = (
-        SimpleNamespace(get_session_id=lambda: leader_session_id, commit=AsyncMock())
-        if leader_session_id is not None
-        else session
-    )
+    if leader_session_missing:
+        leader_session = None
+    else:
+        leader_session = (
+            SimpleNamespace(get_session_id=lambda: leader_session_id, commit=AsyncMock())
+            if leader_session_id is not None
+            else session
+        )
     if usage_error:
         get_context_usage = MagicMock(side_effect=RuntimeError("usage failed"))
     else:
@@ -295,6 +302,107 @@ async def test_team_compact_uses_leader_context_and_commits_leader_session(
         context_engine=leader_engine, session=session
     )
     assert leader_context.get_messages() == [SimpleNamespace(content="hello")]
+
+
+@pytest.mark.asyncio
+async def test_team_compact_restores_leader_context_from_restored_session(monkeypatch):
+    from jiuwenswarm.server.runtime.session import context_snapshot
+
+    token_counter = MagicMock()
+    token_counter.count.return_value = 11
+    token_counter.count_messages.return_value = 22
+    token_counter.count_tools.return_value = 33
+    adapter, session, leader_context, leader_engine, _leader_react_agent, _ = (
+        _make_team_adapter(monkeypatch, token_counter=token_counter)
+    )
+    current = {"context": None}
+    leader_engine.get_context = lambda session_id: current["context"]
+
+    async def create_context(**kwargs):
+        current["context"] = leader_context
+        return leader_context
+
+    leader_engine.create_context = AsyncMock(side_effect=create_context)
+    save_snapshot = AsyncMock()
+    monkeypatch.setattr(context_snapshot, "commit_context", save_snapshot)
+
+    result = await adapter.compress_context("team-session-1", return_state=True)
+
+    assert result["result"] == "compressed"
+    assert result["summary"] == "team summary"
+    leader_engine.create_context.assert_awaited_once_with(
+        session=session,
+        processors=[("RoundLevelCompressor", "leader-cfg")],
+    )
+    leader_engine.compress_context.assert_awaited_once()
+    save_snapshot.assert_awaited_once_with(
+        context_engine=leader_engine, session=session
+    )
+
+
+@pytest.mark.asyncio
+async def test_team_context_usage_restores_leader_context_after_silent_restore(
+    monkeypatch,
+):
+    adapter, _session, leader_context, leader_engine, _react_agent, _ = (
+        _make_team_adapter(monkeypatch)
+    )
+    current = {"context": None}
+    leader_engine.get_context = lambda session_id: current["context"]
+
+    async def create_context(**kwargs):
+        current["context"] = leader_context
+        return leader_context
+
+    leader_engine.create_context = AsyncMock(side_effect=create_context)
+
+    result = await adapter.get_context_usage("team-session-1")
+
+    leader_engine.create_context.assert_awaited_once()
+    assert result["total_tokens"] == 100
+    assert result["context_window_limit"] == 1000
+
+
+@pytest.mark.asyncio
+async def test_team_context_usage_event_restores_leader_context_after_silent_restore(
+    monkeypatch,
+):
+    adapter, session, leader_context, leader_engine, leader_react_agent, _ = (
+        _make_team_adapter(monkeypatch)
+    )
+    current = {"context": None}
+    leader_engine.get_context = lambda session_id: current["context"]
+
+    async def create_context(**kwargs):
+        current["context"] = leader_context
+        return leader_context
+
+    leader_engine.create_context = AsyncMock(side_effect=create_context)
+
+    usage = await adapter.get_context_usage_event(
+        "team-session-1", request_id="req-team-1"
+    )
+
+    leader_engine.create_context.assert_awaited_once()
+    assert usage is not None
+    assert usage["role"] == "leader"
+    snapshot_call = leader_react_agent.build_context_usage_snapshot.await_args
+    assert snapshot_call.args[0] is leader_context
+    assert snapshot_call.kwargs["session"] is session
+
+
+@pytest.mark.asyncio
+async def test_team_compact_without_leader_session_does_not_create_context(monkeypatch):
+    adapter, _session, _leader_context, leader_engine, _react_agent, _ = (
+        _make_team_adapter(monkeypatch, leader_session_missing=True)
+    )
+    leader_engine.get_context = lambda session_id: None
+    leader_engine.create_context = AsyncMock()
+
+    result = await adapter.compress_context("team-session-1")
+
+    assert result == {"result": "noop", "stats": None}
+    leader_engine.create_context.assert_not_awaited()
 
 
 @pytest.mark.asyncio

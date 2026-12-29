@@ -25692,6 +25692,44 @@ class JiuWenSwarmDeepAdapter:
             session=leader_session,
         ), ""
 
+    async def _get_or_restore_team_leader_context(
+        self,
+        leader_runtime: _TeamLeaderContext,
+        session_id: str,
+    ) -> Any | None:
+        """Return the live leader context, restoring it from restored session state.
+
+        A silent team restore rebuilds the leader runtime without an invoke, so
+        ReActAgent._init_context never runs and the ContextEngine pool stays
+        empty even though the restored child session already holds the
+        persisted context state. Out-of-band operations such as /compact and
+        context usage queries must hydrate it before reading or compressing.
+        """
+        context_engine = leader_runtime.context_engine
+        context = context_engine.get_context(session_id=session_id)
+        if context is not None:
+            return context
+        session = leader_runtime.session
+        if session is None:
+            return None
+        from jiuwenswarm.agents.harness.common.session_ops_service import (
+            _get_context_processors,
+        )
+
+        context = await context_engine.create_context(
+            session=session,
+            processors=_get_context_processors(leader_runtime.react_agent),
+        )
+        if context is None:
+            return None
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] restored team leader context from session state: "
+            "session_id=%s messages=%d",
+            session_id,
+            len(context.get_messages() or []),
+        )
+        return context
+
     @staticmethod
     def _react_agent_system_prompt(react_agent: Any) -> str:
         """Return a ReActAgent's rendered system prompt without caching it."""
@@ -25800,7 +25838,12 @@ class JiuWenSwarmDeepAdapter:
             context_engine = self._instance.react_agent.context_engine
             react_agent = self._instance.react_agent
 
-        context = context_engine.get_context(session_id=session_id)
+        if leader_runtime is not None:
+            context = await self._get_or_restore_team_leader_context(
+                leader_runtime, session_id,
+            )
+        else:
+            context = context_engine.get_context(session_id=session_id)
         if context is None:
             return {"result": "noop", "stats": None}
 
@@ -25939,6 +25982,7 @@ class JiuWenSwarmDeepAdapter:
             finally:
                 self._schedule_idle_session_eviction()
 
+        leader_runtime: _TeamLeaderContext | None = None
         usage_owner = self._instance
         if is_team_mode(getattr(self, "_session_instance_mode", "agent") or "agent"):
             leader_runtime, reason = self._resolve_team_leader_context(session_id)
@@ -25970,7 +26014,12 @@ class JiuWenSwarmDeepAdapter:
             context_engine = react_agent.context_engine
             system_prompt = self._get_agent_system_prompt()
 
-        context = context_engine.get_context(session_id=session_id)
+        if leader_runtime is not None:
+            context = await self._get_or_restore_team_leader_context(
+                leader_runtime, session_id,
+            )
+        else:
+            context = context_engine.get_context(session_id=session_id)
         if context is None:
             return self._zeros_context_usage()
 
@@ -26121,7 +26170,12 @@ class JiuWenSwarmDeepAdapter:
             context_engine = react_agent.context_engine
             session = None
 
-        context = context_engine.get_context(session_id=session_id)
+        if leader_runtime is not None:
+            context = await self._get_or_restore_team_leader_context(
+                leader_runtime, session_id,
+            )
+        else:
+            context = context_engine.get_context(session_id=session_id)
         if context is None:
             return None
 
