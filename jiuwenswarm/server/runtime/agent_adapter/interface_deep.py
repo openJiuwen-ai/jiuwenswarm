@@ -9664,6 +9664,23 @@ class JiuWenSwarmDeepAdapter:
         stored = metadata.get("model") if isinstance(metadata, dict) else None
         return stored.strip() if isinstance(stored, str) else ""
 
+    def routing_model_name(self, selector):
+        """Use the same alias and global-index resolution as the request path."""
+        model = self._resolve_model_by_name(selector)
+        return model.model_config.model_name if model is not None else None
+
+    def routing_affinity(self, model):
+        return _deep_agent_kv_cache_affinity_config(getattr(self, "_config_base_cache", None), model)
+
+    def routing_factory(self):
+        return self._get_model_factory()
+
+    def routing_baseline(self, request):
+        return self._resolve_model_for_request(request)
+
+    def apply_routing_baseline(self, model, session_id):
+        self._apply_model_to_react_agent(model, session_id=session_id)
+
     def _resolve_model_by_name(self, requested_model_name: str = "") -> Model | None:
         """Resolve the exact model object that will be used.
 
@@ -22051,51 +22068,72 @@ class JiuWenSwarmDeepAdapter:
         )
         self._runtime_cron_tool_context.remember_current_binding()
         token_perm = setup_permission_context(request)
-        resolved_model = self._resolve_model_for_request(request)
-        self._apply_model_to_react_agent(
-            resolved_model,
-            session_id=request.session_id,
-        )
-        from jiuwenswarm.server.runtime.session.model_selection_store import (
-            capture_runtime_model_info,
-        )
+        from jiuwenswarm.server.runtime.agent_adapter.model_routing import apply_request_model
 
-        extension_start_model_info = capture_runtime_model_info(resolved_model)
-        # Attach subscriptions are passive observers, not executions; see the
-        # streaming twin of this guard for the full rationale.
-        if not _is_attach_only_subscription(request.params):
-            self._mark_session_active(session_id)
-            self._register_session_agent_task(session_id)
-        if self._stream_event_rail is not None:
-            self._stream_event_rail.reset_abort(session_id)
-        image_files_token = None
-        image_tool_fallback_notice: dict[str, Any] | None = None
-        _run_span: Any = None
-        _run_exception: BaseException | None = None
-        _run_error_type = ""
-        collected_content: list[str] = []
-        error_text: str | None = None
-        pending_interaction: dict[str, Any] | None = None
-        interaction_stream = None
-        interaction_stream_abort = True
-        # 提前 import 观测 span 工具：原 import 在 try 内 _sync_prompt_attachments
-        # 之后，若该处抛异常，finally 的 close_agent_run_span 会因名字未绑定
-        # 抛 UnboundLocalError，掩盖真因。提前到函数顶部规避（见 traceback 8111）。
-        from openjiuwen.harness.observability import (  # noqa: E402
-            close_agent_run_span,
-            open_agent_run_span,
-        )
-
-        from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
-            main_agent_trace_turn,
-            sync_agent_observability,
-        )
-        inputs = self._with_symphony_request_model(inputs, resolved_model)
-        inputs = self._with_execution_deadline(inputs, request)
-        inputs = with_session_messaging_route(
-            inputs, current_session_messaging_route()
-        )
         AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
+        prepared_model = None
+        startup_cleanup = ExitStack()
+        try:
+            prepared_model = await apply_request_model(
+                self, request, inputs, attach_only=_is_attach_only_subscription(request.params),
+            )
+            resolved_model = prepared_model.model
+            from jiuwenswarm.server.runtime.session.model_selection_store import (
+                capture_runtime_model_info,
+            )
+
+            extension_start_model_info = capture_runtime_model_info(resolved_model)
+            # Attach subscriptions are passive observers, not executions; see the
+            # streaming twin of this guard for the full rationale.
+            if not _is_attach_only_subscription(request.params):
+                self._mark_session_active(session_id)
+                startup_cleanup.callback(self._unmark_session_active, session_id)
+                self._register_session_agent_task(session_id)
+                startup_cleanup.callback(self._unregister_session_agent_task, session_id)
+            if self._stream_event_rail is not None:
+                self._stream_event_rail.reset_abort(session_id)
+            image_files_token = None
+            image_tool_fallback_notice: dict[str, Any] | None = None
+            _run_span: Any = None
+            _run_exception: BaseException | None = None
+            _run_error_type = ""
+            collected_content: list[str] = []
+            error_text: str | None = None
+            pending_interaction: dict[str, Any] | None = None
+            interaction_stream = None
+            interaction_stream_abort = True
+            # 提前 import 观测 span 工具：原 import 在 try 内 _sync_prompt_attachments
+            # 之后，若该处抛异常，finally 的 close_agent_run_span 会因名字未绑定
+            # 抛 UnboundLocalError，掩盖真因。提前到函数顶部规避（见 traceback 8111）。
+            from openjiuwen.harness.observability import (  # noqa: E402
+                close_agent_run_span,
+                open_agent_run_span,
+            )
+
+            from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
+                main_agent_trace_turn,
+                sync_agent_observability,
+            )
+            inputs = prepared_model.attach(self._with_symphony_request_model(inputs, resolved_model))
+            inputs = self._with_execution_deadline(inputs, request)
+            inputs = with_session_messaging_route(
+                inputs, current_session_messaging_route()
+            )
+        except BaseException:
+            startup_cleanup.close()
+            if not _is_attach_only_subscription(request.params):
+                from jiuwenswarm.agents.harness.common.a4p.runtime import unbind_session_a4p_config
+
+                unbind_session_a4p_config(authorization_context.session_id, authorization_context.request_id)
+            if prepared_model is not None:
+                prepared_model.close()
+            AUTHORIZATION_EXECUTION_CONTEXTS.release(
+                authorization_context.session_id, authorization_context.request_id,
+            )
+            cleanup_permission_context(token_perm)
+            self._reset_runtime_cron_context(cron_context_tokens)
+            reset_session_messaging_route(session_message_context_token)
+            raise
         try:
             await self._prepare_turn_runtime(
                 self._RuntimeConfig(
@@ -22365,6 +22403,7 @@ class JiuWenSwarmDeepAdapter:
 
                 reset_current_multimodal_image_files(image_files_token)
             self._permission_dispatch.finalize(inputs)
+            prepared_model.close()
             self._unregister_session_agent_task(session_id)
             cleanup_permission_context(token_perm)
             self._reset_runtime_cron_context(cron_context_tokens)
@@ -23100,10 +23139,17 @@ class JiuWenSwarmDeepAdapter:
             token_heartbeat_service = bind_team_heartbeat_service(
                 getattr(self, "_heartbeat_service", None)
             )
+            from jiuwenswarm.server.runtime.agent_adapter.model_routing import team_context
+
+            model_scope = ExitStack()
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
             try:
                 # Always replace caller data, even when this turn has no matching resource.
                 team_inputs = {**inputs, TRACE_AGENT_NAME_KEY: self._trace_resource_name(request)}
+                team_inputs.pop("_member_model_context", None)
+                member_context = team_context(self, request, None, model_scope)
+                if member_context:
+                    team_inputs["_member_model_context"] = member_context["extra"]
                 team_stream = process_team_message_stream(request, team_inputs, self._instance)
                 async with aclosing(team_stream):
                     async for chunk in team_stream:
@@ -23133,6 +23179,7 @@ class JiuWenSwarmDeepAdapter:
                 )
 
                 reset_current_multimodal_image_files(image_files_token)
+                model_scope.close()
                 reset_team_heartbeat_service(token_heartbeat_service)
                 cleanup_permission_context(token_perm)
                 AUTHORIZATION_EXECUTION_CONTEXTS.release(
@@ -23192,7 +23239,11 @@ class JiuWenSwarmDeepAdapter:
                         yield chunk
                 return
 
-            resolved_model = self._resolve_model_for_request(request)
+            from jiuwenswarm.server.runtime.agent_adapter.model_routing import prepare_request_model
+
+            baseline = self._resolve_model_for_request(request)
+            prepared_harness = await prepare_request_model(self, request, {"query": query}, baseline)
+            resolved_model = prepared_harness.model
             if self._auto_harness_service.is_activate_only_request(request, query):
                 activate_stream = self._auto_harness_service.run_activate_only(
                     request, session_id, rid, query, model=resolved_model
@@ -23550,57 +23601,78 @@ class JiuWenSwarmDeepAdapter:
         self._runtime_cron_tool_context.remember_current_binding()
         token_perm = setup_permission_context(request)
         # 按请求选择模型
-        resolved_model = self._resolve_model_for_request(request)
-        self._apply_model_to_react_agent(
-            resolved_model,
-            session_id=request.session_id,
-        )
-        from jiuwenswarm.server.runtime.session.model_selection_store import (
-            capture_runtime_model_info,
-        )
+        from jiuwenswarm.server.runtime.agent_adapter.model_routing import apply_request_model
 
-        extension_model_info = capture_runtime_model_info(resolved_model)
-        # An attach-only subscription is a passive observer: marking the
-        # session active for its stream lifetime would make every model
-        # switch fail with "session is executing".  The unregister/unmark in
-        # the stream finally is skipped symmetrically below.
-        attach_subscription = _is_attach_only_subscription(request.params)
-        if not attach_subscription:
-            self._mark_session_active(session_id)
-            self._register_session_agent_task(session_id)
-        stream_consumer_cancelled = False
-        last_llm_event = "none"
-        cancel_seen_at: float | None = None
-        permission_prepare_rejected = False
-        image_files_token = None
-        _run_span: Any = None
-        _run_exception: BaseException | None = None
-        run_failure: tuple[str, str] | None = None
-        _debug_logger = None
-        _debug_trace_token = None  # reset token for the ContextVar-bound logger
-        interaction_stream = None
-        moa_stream = None
-        moa_progress = None
-        moa_mailbox = None
-        interaction_stream_abort = True
-        # 提前 import 观测 span 工具（同 7382 处理由）：原 import 在 try 内
-        # _sync_prompt_attachments 之后，该处异常会让 finally 的
-        # close_agent_run_span 因名字未绑定抛 UnboundLocalError，掩盖真因。
-        from openjiuwen.harness.observability import (  # noqa: E402
-            close_agent_run_span,
-            open_agent_run_span,
-        )
-
-        from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
-            main_agent_trace_turn,
-            sync_agent_observability,
-        )
-        inputs = self._with_symphony_request_model(inputs, resolved_model)
-        inputs = self._with_execution_deadline(inputs, request)
-        inputs = with_session_messaging_route(
-            inputs, current_session_messaging_route()
-        )
         AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
+        prepared_model = None
+        startup_cleanup = ExitStack()
+        try:
+            prepared_model = await apply_request_model(
+                self, request, inputs, attach_only=_is_attach_only_subscription(request.params),
+            )
+            resolved_model = prepared_model.model
+            from jiuwenswarm.server.runtime.session.model_selection_store import (
+                capture_runtime_model_info,
+            )
+
+            extension_model_info = capture_runtime_model_info(resolved_model)
+            # An attach-only subscription is a passive observer: marking the
+            # session active for its stream lifetime would make every model
+            # switch fail with "session is executing".  The unregister/unmark in
+            # the stream finally is skipped symmetrically below.
+            attach_subscription = _is_attach_only_subscription(request.params)
+            if not attach_subscription:
+                self._mark_session_active(session_id)
+                startup_cleanup.callback(self._unmark_session_active, session_id)
+                self._register_session_agent_task(session_id)
+                startup_cleanup.callback(self._unregister_session_agent_task, session_id)
+            stream_consumer_cancelled = False
+            last_llm_event = "none"
+            cancel_seen_at: float | None = None
+            permission_prepare_rejected = False
+            image_files_token = None
+            _run_span: Any = None
+            _run_exception: BaseException | None = None
+            run_failure: tuple[str, str] | None = None
+            _debug_logger = None
+            _debug_trace_token = None  # reset token for the ContextVar-bound logger
+            interaction_stream = None
+            moa_stream = None
+            moa_progress = None
+            moa_mailbox = None
+            interaction_stream_abort = True
+            # 提前 import 观测 span 工具（同 7382 处理由）：原 import 在 try 内
+            # _sync_prompt_attachments 之后，该处异常会让 finally 的
+            # close_agent_run_span 因名字未绑定抛 UnboundLocalError，掩盖真因。
+            from openjiuwen.harness.observability import (  # noqa: E402
+                close_agent_run_span,
+                open_agent_run_span,
+            )
+
+            from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
+                main_agent_trace_turn,
+                sync_agent_observability,
+            )
+            inputs = prepared_model.attach(self._with_symphony_request_model(inputs, resolved_model))
+            inputs = self._with_execution_deadline(inputs, request)
+            inputs = with_session_messaging_route(
+                inputs, current_session_messaging_route()
+            )
+        except BaseException:
+            startup_cleanup.close()
+            if not _is_attach_only_subscription(request.params):
+                from jiuwenswarm.agents.harness.common.a4p.runtime import unbind_session_a4p_config
+
+                unbind_session_a4p_config(authorization_context.session_id, authorization_context.request_id)
+            if prepared_model is not None:
+                prepared_model.close()
+            AUTHORIZATION_EXECUTION_CONTEXTS.release(
+                authorization_context.session_id, authorization_context.request_id,
+            )
+            cleanup_permission_context(token_perm)
+            self._reset_runtime_cron_context(cron_context_tokens)
+            reset_session_messaging_route(session_message_context_token)
+            raise
         try:
             await self._prepare_turn_runtime(
                 self._RuntimeConfig(
@@ -24924,6 +24996,7 @@ class JiuWenSwarmDeepAdapter:
                     error_message=run_failure[1] if run_failure is not None else "",
                 )
                 self._permission_dispatch.finalize(inputs)
+                prepared_model.close()
                 self._unregister_session_agent_task(session_id)
                 if cancel_seen_at is not None:
                     logger.info(
