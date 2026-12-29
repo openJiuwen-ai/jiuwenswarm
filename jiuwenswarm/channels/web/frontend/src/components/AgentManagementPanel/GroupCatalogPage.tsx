@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentGroupCatalogItem, RequestStatus } from '../../features/agentManagement';
+import { canCreateExpert } from '../../features/agentManagement/port';
 import { CategoryTabs, EmptyState } from '../ui';
 // 深引入而非 ../ui barrel：本组件会被 esbuild 独立打包进测试
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
@@ -169,7 +170,7 @@ export function GroupCatalogPage({
                 : t(isMine ? 'agentManagement.group.states.mineEmpty' : 'agentManagement.group.states.catalogEmpty')
             }
           >
-            {isMine && !hasQuery ? (
+            {isMine && !hasQuery && canCreateExpert() ? (
               <button
                 type="button"
                 className="h-[28px] w-[96px] rounded-full border border-[var(--color-button-border)] bg-card text-[12px] text-text"

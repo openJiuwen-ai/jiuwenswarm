@@ -52,6 +52,7 @@ import {
   agentManagementReducer,
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
+  canCreateExpert,
   collectCategories,
   initialAgentManagementState,
   isPreviewableFile,
@@ -1721,7 +1722,7 @@ export function AgentManagementPanel({
                 }}
                 placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
               />
-              {isMine ? (
+              {isMine && canCreateExpert() ? (
                 <div className="agent-management-create-menu" data-testid="agent-management-create-menu">
                   <button
                     type="button"

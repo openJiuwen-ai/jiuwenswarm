@@ -58,6 +58,7 @@ import {
   isAgentGroupSelected,
   resolveSelectedSkillsForRequest,
   resolveChatCreateSkill,
+  canCreateExpert,
 } from '../node_modules/.cache/agent-management/port.js';
 import { isAgentUploadFilename, mapLocalPackageImportError } from '../node_modules/.cache/agent-management/upload.js';
 import {
@@ -632,6 +633,18 @@ test('chat creation preselects standalone creator skills on enterprise and the c
   assert.equal(resolveChatCreateSkill('group', true), 'agent-group-creator');
   assert.equal(resolveChatCreateSkill('agent', false), 'workswarm-builtin');
   assert.equal(resolveChatCreateSkill('group', false), 'workswarm-builtin');
+});
+
+test('expert creation is offered on personal and withheld on enterprise', () => {
+  const originalWindow = globalThis.window;
+  try {
+    globalThis.window = { __JIUWENSWARM_EDITION__: 'personal' };
+    assert.equal(canCreateExpert(), true);
+    globalThis.window = { __JIUWENSWARM_EDITION__: 'enterprise' };
+    assert.equal(canCreateExpert(), false);
+  } finally {
+    globalThis.window = originalWindow;
+  }
 });
 
 test('Agent upload accepts only zip archives', () => {
