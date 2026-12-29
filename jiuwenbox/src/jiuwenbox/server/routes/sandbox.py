@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
@@ -55,6 +55,7 @@ class ExecRequest(BaseModel):
     env: dict[str, str | None] | None = None
     stdin: str | None = None
     timeout_seconds: int | None = None
+    execution_mode: Literal["serial", "parallel"] = "serial"
 
     @field_validator("env")
     @classmethod
@@ -147,6 +148,7 @@ async def exec_in_sandbox(sandbox_id: str, request: ExecRequest):
             env=request.env,
             stdin_data=stdin_data,
             timeout=request.timeout_seconds,
+            execution_mode=request.execution_mode,
         ),
     )
 
