@@ -22,6 +22,7 @@ await build({
   },
   outdir: 'node_modules/.cache/memory-portal', outExtension: { '.js': '.mjs' },
   bundle: true, splitting: true, packages: 'external', platform: 'node', format: 'esm', jsx: 'automatic',
+  define: { 'import.meta.env.DEV': 'false' },
   loader: { '.css': 'empty', '.svg': 'dataurl' },
   plugins: [{ name: 'boundaries', setup(builder) {
     builder.onResolve({ filter: /\.svg\?react$/ }, args => ({ path: args.path, namespace: 'icon' }));
@@ -37,7 +38,7 @@ await build({
         : path.endsWith('/assets/settings')
         ? 'export const settingsNavigationIcons = {memory: () => null};'
         : path === 'react-i18next'
-          ? 'export const useTranslation = () => ({t: key => key});'
+          ? 'export const useTranslation = () => ({t: key => key}); export const initReactI18next = {type: "3rdParty", init() {}}; export const Trans = ({children}) => children ?? null;'
           : `import {createElement} from 'react';
              export const Button = props => createElement('button', props);
              export const Loading = props => createElement('span', props);`,
