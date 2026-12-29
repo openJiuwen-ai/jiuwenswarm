@@ -30,7 +30,7 @@ def restricted_process(monkeypatch):
         exe=lambda: sys.executable,
         cmdline=lambda: [sys.executable, "-m", "jiuwenswarm.server.worker.main", "--socket", "worker"],
         is_running=lambda: True, status=lambda: psutil.STATUS_RUNNING,
-        wait=Mock(return_value=0), terminate=Mock(), kill=Mock(),
+        wait=Mock(return_value=0), terminate=Mock(), kill=Mock(), children=Mock(return_value=[]),
     )
     monkeypatch.setattr(psutil, "Process", lambda pid=None: process)
     monkeypatch.setattr(identity, "proc_start_ticks", lambda pid: 4242)

@@ -146,12 +146,16 @@ async def shutdown_resident_worker(*, timeout: float = 30.0, socket_path: str | 
     paths = [socket_path] if socket_path else [default_socket_path()]
     if socket_path is None and (include_legacy or legacy_worker_pid is not None):
         paths.extend(legacy_socket_paths())
-    pending = await asyncio.to_thread(_pending_workers, paths)
+    pending = {}
     result = {"ok": True, "absent": True}
     unknown = []
     for path in dict.fromkeys(paths):
         async with startup_lock(path, deadline):
             connection = await try_connect(path, timeout=.05)
+            # Scanning every process first can exhaust the deadline before shutdown.done.
+            # Only a missing connection needs a snapshot of Workers still starting up.
+            if connection is None and not pending:
+                pending = await asyncio.to_thread(_pending_workers, paths)
             if connection is None and not endpoint_is_listening(path) and not _pending_worker_alive(pending[path]):
                 continue
             while connection is None and time.monotonic() < deadline:
