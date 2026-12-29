@@ -152,8 +152,7 @@ gateway_service_name() {
 }
 
 # 解析目标主机上的 ingress master 预检脚本路径，结果写入 $2 指定的变量。
-# AgentOS 按槽传入 SWARM_SERVICE_PREFLIGHT 时必须直接使用当前槽的脚本，
-# 校验失败直接停止，禁止写入或回退到宿主机默认路径；未传入时保持原行为。
+# 默认路径和指定路径共用复制流程，槽位部署只写入指定路径。
 gateway_resolve_check_script() {
     local host="$1"
     local result_var="$2"
@@ -172,36 +171,32 @@ gateway_resolve_check_script() {
                 error "SWARM_SERVICE_PREFLIGHT contains unsupported characters: ${preflight}"
                 ;;
         esac
-        local preflight_status=0
-        exec_on_host "${host}" "test -f '${preflight}'" 2>/dev/null || preflight_status=$?
-        if [ "${preflight_status}" -eq 1 ]; then
-            error "SWARM_SERVICE_PREFLIGHT is missing on ${host}: ${preflight}"
-        elif [ "${preflight_status}" -ne 0 ]; then
-            error "Failed to check SWARM_SERVICE_PREFLIGHT on ${host} (exit ${preflight_status}): ${preflight}"
+    fi
+
+    check_script="${preflight:-/usr/local/bin/agentos-check-ingress-master}"
+    local status=0
+    exec_on_host "$host" "test -f '$check_script'" 2>/dev/null || status=$?
+    if [[ "$status" == 1 ]]; then
+        local check_src="${SCRIPT_DIR}/../check-ingress-master.sh"
+        if [[ -f "$check_src" ]]; then
+            exec_on_host "$host" "test ! -e '$check_script' && test ! -L '$check_script'" ||
+                error "Invalid ingress master check destination: $host:$check_script"
+            info "Copying check-ingress-master to $host:$check_script..."
+            copy_to_host "$host" "$check_src" "$check_script" ||
+                error "Failed to copy ingress master check to $host:$check_script"
+            exec_on_host "$host" "chmod +x '$check_script'" ||
+                error "Failed to make ingress master check executable: $host:$check_script"
+        elif swarm_uses_slot_units; then
+            error "Missing staged ingress master check and package script: $host:$check_script"
+        else
+            warning "check-ingress-master.sh not found at $check_src, ExecStartPre will be skipped"
+            check_script=""
         fi
-        preflight_status=0
-        exec_on_host "${host}" "test -x '${preflight}'" 2>/dev/null || preflight_status=$?
-        if [ "${preflight_status}" -eq 1 ]; then
-            error "SWARM_SERVICE_PREFLIGHT is not executable on ${host}: ${preflight}"
-        elif [ "${preflight_status}" -ne 0 ]; then
-            error "Failed to check SWARM_SERVICE_PREFLIGHT on ${host} (exit ${preflight_status}): ${preflight}"
-        fi
-        check_script="${preflight}"
-    else
-        # 原有默认路径与复制流程，未传入时保持默认部署和独立部署的行为。
-        check_script="/usr/local/bin/agentos-check-ingress-master"
-        if ! exec_on_host "${host}" "test -f '${check_script}'" 2>/dev/null; then
-            local check_src="${SCRIPT_DIR}/../check-ingress-master.sh"
-            if [ -f "${check_src}" ]; then
-                info "Copying check-ingress-master to ${host}:${check_script}..."
-                copy_to_host "${host}" "${check_src}" "${check_script}"
-                exec_on_host "${host}" "chmod +x '${check_script}'"
-                success "Installed ingress master check script on ${host}: ${check_script}"
-            else
-                warning "check-ingress-master.sh not found at ${check_src}, ExecStartPre will be skipped"
-                check_script=""
-            fi
-        fi
+    elif [[ "$status" != 0 ]]; then
+        error "Failed to check SWARM_SERVICE_PREFLIGHT on $host (exit $status): $check_script"
+    elif [[ -n "$preflight" && "$check_script" != /usr/local/bin/agentos-check-ingress-master ]]; then
+        exec_on_host "$host" "test -x '$check_script'" ||
+            error "SWARM_SERVICE_PREFLIGHT is not executable on $host: $check_script"
     fi
 
     printf -v "${result_var}" '%s' "${check_script}"
