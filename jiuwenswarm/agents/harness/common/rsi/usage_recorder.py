@@ -135,7 +135,12 @@ class RsiUsageRecorder:
             except (TypeError, ValueError):
                 index = 0
             if index > 0:
-                self._cumulative_by_iteration.setdefault(task_id, {})[index] = parsed
+                # A replay must not roll back this iteration or import a later iteration's totals.
+                by_iteration = self._cumulative_by_iteration.setdefault(task_id, {})
+                previous_iteration = by_iteration.get(index)
+                by_iteration[index] = (
+                    parsed if previous_iteration is None else _max_usage(previous_iteration, parsed)
+                )
 
     def get(self, task_id: str) -> dict[str, Any]:
         """``rsi.usage.get`` 出参（web §8.2）。"""
