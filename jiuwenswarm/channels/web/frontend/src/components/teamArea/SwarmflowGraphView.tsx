@@ -77,51 +77,51 @@ function StatusIcon({
 }) {
   switch (status) {
     case 'completed':
-      return <CircleCheck className={`${className} text-emerald-500`} />;
+      return <CircleCheck className={`${className} text-ok`} />;
     case 'running':
-      return <Loader2 className={`${className} text-blue-500 animate-spin`} />;
+      return <Loader2 className={`${className} text-accent animate-spin`} />;
     case 'paused':
-      return <Pause className={`${className} text-violet-500`} />;
+      return <Pause className={`${className} text-team-paused`} />;
     case 'failed':
-      return <CircleX className={`${className} text-red-500`} />;
+      return <CircleX className={`${className} text-danger`} />;
     case 'waiting_for_human':
-      return <Smile className={`${className} text-amber-500 animate-pulse`} />;
+      return <Smile className={`${className} text-warn animate-pulse`} />;
     case 'pending':
-      return <CircleDot className={`${className} text-gray-400`} />;
+      return <CircleDot className={`${className} text-text-meta`} />;
     case 'planned':
-      return <Circle className={`${className} text-gray-400`} />;
+      return <Circle className={`${className} text-text-meta`} />;
     case 'stopped':
-      return <Square className={`${className} text-gray-500`} />;
+      return <Square className={`${className} text-text-muted`} />;
     default:
-      return <Circle className={`${className} text-gray-400`} />;
+      return <Circle className={`${className} text-text-meta`} />;
   }
 }
 
 function statusBorder(status: WorkflowStatus): string {
   switch (status) {
-    case 'running': return 'border-blue-500/60';
-    case 'paused': return 'border-violet-500/60';
-    case 'completed': return 'border-emerald-500/40';
-    case 'failed': return 'border-red-500/60';
-    case 'waiting_for_human': return 'border-amber-500/60';
+    case 'running': return 'border-accent/60';
+    case 'paused': return 'border-team-paused/60';
+    case 'completed': return 'border-ok/40';
+    case 'failed': return 'border-danger/60';
+    case 'waiting_for_human': return 'border-warn/60';
     case 'pending':
-    case 'planned': return 'border-gray-500/30';
-    case 'stopped': return 'border-gray-600/40';
-    default: return 'border-gray-500/30';
+    case 'planned': return 'border-border-strong/60';
+    case 'stopped': return 'border-text-weak/40';
+    default: return 'border-border-strong/60';
   }
 }
 
 function statusDotColor(status: WorkflowStatus): string {
   switch (status) {
-    case 'completed': return 'bg-emerald-500';
-    case 'running': return 'bg-blue-500 animate-pulse';
-    case 'paused': return 'bg-violet-500';
-    case 'failed': return 'bg-red-500';
-    case 'waiting_for_human': return 'bg-amber-500';
+    case 'completed': return 'bg-ok';
+    case 'running': return 'bg-accent animate-pulse';
+    case 'paused': return 'bg-team-paused';
+    case 'failed': return 'bg-danger';
+    case 'waiting_for_human': return 'bg-warn';
     case 'pending':
-    case 'planned': return 'bg-gray-400';
-    case 'stopped': return 'bg-gray-600';
-    default: return 'bg-gray-400';
+    case 'planned': return 'bg-text-disabled';
+    case 'stopped': return 'bg-text-weak';
+    default: return 'bg-text-disabled';
   }
 }
 
@@ -164,7 +164,7 @@ const RunGraphNode = ({ data }: NodeProps) => {
       </div>
       <div className="flex items-center gap-1.5 mt-1">
         <div className="flex-1 h-1 rounded-full bg-secondary overflow-hidden">
-          <div className="h-full bg-blue-500 rounded-full" style={{ width: `${workflowAgentProgressPercent(completed, total, run.status)}%` }} />
+          <div className="h-full bg-accent rounded-full" style={{ width: `${workflowAgentProgressPercent(completed, total, run.status)}%` }} />
         </div>
         <span className="text-[10px] text-text-muted tabular-nums shrink-0">{workflowAgentProgressLabel(completed, total, run.status)}</span>
       </div>
@@ -174,10 +174,12 @@ const RunGraphNode = ({ data }: NodeProps) => {
             <span
               className={`px-1.5 rounded ${
                 run.budget.exhausted
-                  ? 'bg-red-500/10 text-red-500'
-                  : 'bg-blue-500/10 text-blue-500'
+                  ? 'bg-danger-subtle text-tag-danger'
+                  : 'bg-tag-info text-tag-info'
               }`}
               title={t('swarmflow.sessionBudget')}
+              data-testid="team-area-swarmflow-graph-session-budget"
+              data-variant={run.id}
             >
               {t('swarmflow.sessionBudgetShort')} {formatBudgetK(run.budget)}
             </span>
@@ -186,10 +188,12 @@ const RunGraphNode = ({ data }: NodeProps) => {
             <span
               className={`px-1.5 rounded ${
                 run.workflow_budget.exhausted
-                  ? 'bg-red-500/10 text-red-500'
-                  : 'bg-green-500/10 text-green-500'
+                  ? 'bg-danger-subtle text-tag-danger'
+                  : 'bg-ok-subtle text-tag-success'
               }`}
               title={t('swarmflow.runBudget')}
+              data-testid="team-area-swarmflow-graph-workflow-budget"
+              data-variant={run.id}
             >
               {t('swarmflow.runBudgetShort')} {formatBudgetK(run.workflow_budget)}
               {run.workflow_budget.total == null && ` · ${t('swarmflow.budgetUnlimited')}`}
@@ -198,7 +202,7 @@ const RunGraphNode = ({ data }: NodeProps) => {
         </div>
       )}
       {budgetExhaustedScope && (
-        <div className="mt-0.5 text-[10px] text-red-500">
+        <div className="mt-0.5 text-[10px] text-danger">
           {t(
             budgetExhaustedScope === 'session'
               ? 'swarmflow.budgetExhaustedSession'
@@ -246,7 +250,7 @@ const AgentGraphNode = ({ data }: NodeProps) => {
 
   return (
     <div
-      className={`px-2.5 py-1 rounded-md border bg-card shadow-sm min-w-[90px] ${statusBorder(agent.status)} ${interactive ? 'cursor-pointer' : ''} ${agent.status === 'waiting_for_human' ? 'ring-1 ring-amber-500/40' : ''} ${verdict?.type === 'pass' ? 'bg-emerald-50 dark:bg-emerald-900/10' : ''} ${verdict?.type === 'fail' ? 'bg-red-50 dark:bg-red-900/10' : ''}`}
+      className={`px-2.5 py-1 rounded-md border bg-card shadow-sm min-w-[90px] ${statusBorder(agent.status)} ${interactive ? 'cursor-pointer' : ''} ${agent.status === 'waiting_for_human' ? 'ring-1 ring-warn/40' : ''} ${verdict?.type === 'pass' ? 'bg-ok-subtle' : ''} ${verdict?.type === 'fail' ? 'bg-danger-subtle' : ''}`}
       title={interactive ? t('swarmflow.clickToViewDetail') : undefined}
       data-testid="team-area-swarmflow-graph-node"
       data-variant="agentNode"
@@ -259,10 +263,10 @@ const AgentGraphNode = ({ data }: NodeProps) => {
         <StatusIcon status={agent.status} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         <span className="text-xs text-text break-words min-w-0" title={agent.name}>{agent.name}</span>
         {verdict && (
-          <span className={`shrink-0 text-[10px] font-medium mt-0.5 ${
-            verdict.type === 'pass' ? 'text-emerald-600 dark:text-emerald-400'
-            : verdict.type === 'fail' ? 'text-red-600 dark:text-red-400'
-            : 'text-amber-600 dark:text-amber-400'
+          <span data-testid="team-area-swarmflow-graph-agent-verdict" data-variant={agent.id} className={`shrink-0 text-[10px] font-medium mt-0.5 ${
+            verdict.type === 'pass' ? 'text-tag-success'
+            : verdict.type === 'fail' ? 'text-tag-danger'
+            : 'text-tag-warning'
           }`}>
             {verifyVoteText(t, verdict)}
           </span>
@@ -284,11 +288,11 @@ const LoopGraphNode = ({ data }: NodeProps) => {
   const loopStatus = computeLoopStatus(displayMembers);
 
   return (
-    <div className="px-2.5 py-1.5 rounded-md border-2 border-purple-500/40 bg-purple-500/5 shadow-sm min-w-[100px]" data-testid="team-area-swarmflow-graph-node" data-variant="loopNode">
+    <div className="px-2.5 py-1.5 rounded-md border-2 border-team-subworkflow/40 bg-team-subworkflow/5 shadow-sm min-w-[100px]" data-testid="team-area-swarmflow-graph-node" data-variant="loopNode">
       <Handle type="target" position={Position.Left} className="!bg-border" />
       <Handle type="source" position={Position.Right} className="!bg-border" />
       <div className="flex items-start gap-1">
-        <RefreshCw className={`w-3 h-3 text-purple-500 shrink-0 mt-0.5 ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
+        <RefreshCw className={`w-3 h-3 text-team-subworkflow shrink-0 mt-0.5 ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
         <span className="text-xs font-medium text-text break-words min-w-0" title={loop.baseName}>{loop.baseName}</span>
         <span className="text-[10px] text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: loop.members.length })}</span>
       </div>
@@ -296,7 +300,7 @@ const LoopGraphNode = ({ data }: NodeProps) => {
         {displayMembers.map((m, i) => (
           <div
             key={i}
-            className={`w-1.5 h-1.5 rounded-full ${statusDotColor(m.status)} ${i === activeIdx ? 'ring-1 ring-blue-400' : ''}`}
+            className={`w-1.5 h-1.5 rounded-full ${statusDotColor(m.status)} ${i === activeIdx ? 'ring-1 ring-accent' : ''}`}
           />
         ))}
       </div>
@@ -314,8 +318,8 @@ const SessionGraphNode = ({ data }: NodeProps) => {
     <div
       className={`px-2.5 py-1 rounded-md border-2 shadow-sm min-w-[90px] ${
         isFork
-          ? 'border-purple-500/40 bg-purple-500/5'
-          : 'border-indigo-500/40 bg-indigo-500/5'
+          ? 'border-team-subworkflow/40 bg-team-subworkflow/5'
+          : 'border-accent/40 bg-accent/5'
       }`}
       title={isFork && agent.parent_session_id
         ? t('swarmflow.forkFromSession', { name: forkParentDisplay(agent.parent_session_id) })
@@ -327,14 +331,14 @@ const SessionGraphNode = ({ data }: NodeProps) => {
       <Handle type="source" position={Position.Right} className="!bg-border" />
       <div className="flex items-start gap-1">
         {isFork ? (
-          <GitBranch className="w-3.5 h-3.5 text-purple-500 shrink-0 mt-0.5" />
+          <GitBranch className="w-3.5 h-3.5 text-team-subworkflow shrink-0 mt-0.5" />
         ) : (
           <StatusIcon status={agent.status} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         )}
         <span className="text-xs font-medium text-text break-words min-w-0" title={agent.name}>{agent.name}</span>
         {isFork && (
           <span
-            className="shrink-0 text-[9px] text-purple-500 mt-0.5"
+            className="shrink-0 text-[9px] text-team-subworkflow mt-0.5"
             title={agent.parent_session_id ? t('swarmflow.forkFromSession', { name: forkParentDisplay(agent.parent_session_id) }) : undefined}
           >
             fork{agent.parent_session_id ? `(${forkParentDisplay(agent.parent_session_id)})` : ''}
@@ -352,12 +356,12 @@ const VerifyGroupGraphNode = ({ data }: NodeProps) => {
   const { pass, fail, undecided } = summarizeVerifyVotes(group);
   const settled = group.status === 'settled';
   const verdictBorder = !settled
-    ? 'border-cyan-500/40'
+    ? 'border-team-verify/40'
     : group.verdict === 'pass'
-      ? 'border-emerald-500/50'
+      ? 'border-ok/50'
       : group.verdict === 'fail'
-        ? 'border-red-500/50'
-        : 'border-amber-500/60';
+        ? 'border-danger/50'
+        : 'border-warn/60';
   const chips = (group.votes ?? []).slice(0, 4);
 
   return (
@@ -374,32 +378,34 @@ const VerifyGroupGraphNode = ({ data }: NodeProps) => {
       <div className="flex items-start gap-1">
         {settled ? (
           group.verdict === 'pass' ? (
-            <CircleCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+            <CircleCheck className="w-3.5 h-3.5 text-ok shrink-0 mt-0.5" />
           ) : group.verdict === 'fail' ? (
-            <CircleX className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+            <CircleX className="w-3.5 h-3.5 text-danger shrink-0 mt-0.5" />
           ) : (
-            <CircleDot className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+            <CircleDot className="w-3.5 h-3.5 text-warn shrink-0 mt-0.5" />
           )
         ) : (
-          <Loader2 className="w-3.5 h-3.5 text-cyan-500 shrink-0 mt-0.5 animate-spin" />
+          <Loader2 className="w-3.5 h-3.5 text-team-verify shrink-0 mt-0.5 animate-spin" />
         )}
         <span className="text-xs font-medium text-text break-words min-w-0" title={group.label}>{group.label}</span>
         {group.threshold != null && (
-          <span className="shrink-0 text-[9px] text-cyan-600 dark:text-cyan-300 border border-cyan-500/40 rounded-full px-1 mt-0.5">
+          <span className="shrink-0 text-[9px] text-team-verify border border-team-verify/40 rounded-full px-1 mt-0.5">
             {t('swarmflow.verifyThreshold', { count: group.threshold })}
           </span>
         )}
       </div>
       <div className="flex items-center gap-1.5 mt-0.5">
         <span
+          data-testid="team-area-swarmflow-graph-round-verdict"
+          data-variant={group.id}
           className={`text-[10px] font-semibold ${
             !settled
               ? 'text-text-muted'
               : group.verdict === 'pass'
-                ? 'text-emerald-600 dark:text-emerald-300'
+                ? 'text-tag-success'
                 : group.verdict === 'fail'
-                  ? 'text-red-600 dark:text-red-300'
-                  : 'text-amber-600 dark:text-amber-300'
+                  ? 'text-tag-danger'
+                  : 'text-tag-warning'
           }`}
         >
           {verifyRoundText(t, group)}

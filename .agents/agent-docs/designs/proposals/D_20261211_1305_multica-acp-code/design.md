@@ -12,6 +12,12 @@ created: 2026-12-11
 updated: 2026-12-11
 domain: protocol
 modules: [jiuwenswarm/acp, jiuwenswarm/server, jiuwenswarm/agents/harness, multica/server/pkg/agent, multica/server/internal/daemon]
+files:
+  - jiuwenswarm/acp/provider.py
+  - jiuwenswarm/acp/session_protocol.py
+  - jiuwenswarm/server/handlers/acp_session.py
+  - jiuwenswarm/agents/harness/common/rails/agents_md_prompt_rail.py
+  - jiuwenswarm/agents/harness/common/rails/workspace_instruction_memory.py
 tags: [acp, multica, code, context]
 scope: 原生 ACP 会话模式协商、持久恢复、工作区指令交付
 related: []

@@ -293,7 +293,7 @@ RenderNode(
 Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 action 声明。
 下行帧的 schema_version 为 1。
 
-`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。`application.menu` 仅接受无 UI 声明根 `MenuItem`（`title`、`icon`，可选 `order`、`disabled`、`opensMainPage`、`menuPolicy`、`extra` 与 `ui.click`），由宿主侧栏按 `order` 与原生导航项统一排序并管理溢出折叠；`menuPolicy` 支持 `enableOverflow`、`maxVisible`、`orderOverrides`（`[{ builtin, order }]`，其中 `builtin` 须唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`）与 `priority`，无插件或未显式声明时默认关闭“更多”溢出（`enableOverflow=false`），仅插件主动开启后折叠，冲突时按 `priority` 降序裁决，同优先级各自按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域或 `Button` 树编写的 `application.menu` 插件需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
+`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。`application.menu` 仅接受无 UI 声明根 `MenuItem`，在个人版（`SessionSidebar`）和 JiuwenMate 团队版（`JiuwenMateRail`）共用同一个 `ApplicationMenuProvider` 订阅与 `ApplicationSidebar` 视图；切模式不重新触发 `ui.ready`。`MenuItem` 支持可选 `appModes`（`["personal"]` / `["team"]`，缺省两端生效）、`visible`（默认 `true`；为 `false` 时仅合并策略，不占位置、不发送展示回执，可省略 `title` 与 `icon` 但已提供值仍照常校验，且 `menuPolicy` 须含至少一项有效策略字段）、`order`、`disabled`、`opensMainPage`、`menuPolicy`、`extra` 与 `ui.click`。`menuPolicy` 支持 `enableOverflow`、`maxVisible`、`orderOverrides`（`[{ builtin, order }]`）、`visibilityOverrides`（`[{ builtin, visible }]`）与 `priority`；两类数组中的 `builtin` 须各自内部唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`。默认关闭“更多”溢出（`enableOverflow=false`），冲突时按 `priority` 降序、同优先级按 `(packageId, instanceKey, entry.key)` 字典升序裁决；断连实例仅跳过 `visible: false` 的隐藏声明，保留 `visible: true` 覆盖。点击打开主页面时先执行宿主未保存守卫，取消不发 `ui.click`；个人版与团队版内置键及全隐藏临时“恢复默认菜单”行为见 S_17 规约。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域或 `Button` 树编写的 `application.menu` 插件需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
 [F_07](../docs/features/F_07_ui-contributions.md)。
 
 ## 在弹窗里保存草稿和提交表单
@@ -592,7 +592,7 @@ registrar.registerEventHandler('ui.ready', ({ input }, ops) => {
 
 ### 在新会话中填写草稿
 
-在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
+在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，模型选择器左侧使用 `conversation.input.model.before`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
 
 ```json
 {
@@ -620,7 +620,7 @@ registrar.registerEventHandler('ui.click', (_, ops) =>
 ```
 
 草稿视图的 `ops.page.scope` 为 `draft`，没有会话 ID，也不能订阅会话事件。工作模式切换后，视图可在新的 `ui.ready` 中读取 `ops.page.workMode`。
-仅 `conversation.input.below` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
+仅 `conversation.input.below` 和 `conversation.input.model.before` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
 
 ### 订阅当前会话的 WebSocket 事件
 

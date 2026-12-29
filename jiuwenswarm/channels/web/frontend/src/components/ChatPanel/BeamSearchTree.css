@@ -33,8 +33,8 @@
   flex: none;
   padding: 2px 7px;
   border-radius: 999px;
-  color: var(--color-action-primary, #6366f1);
-  background: var(--color-action-primary-subtle, rgba(99, 102, 241, 0.12));
+  color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
   font-weight: 600;
 }
 
@@ -108,8 +108,8 @@
   flex: none;
   padding: 1px 5px;
   border-radius: 999px;
-  color: #2563eb;
-  background: rgba(37, 99, 235, 0.12);
+  color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
   font-size: 10px;
   font-weight: 700;
   line-height: 1.3;
@@ -118,7 +118,7 @@
 .beam-tree__label {
   min-width: 0;
   overflow: hidden;
-  color: #1d4ed8;
+  color: var(--color-action-primary);
   font-size: 12px;
   font-weight: 650;
   line-height: 1.3;
@@ -136,34 +136,34 @@
 }
 
 .beam-tree__node.is-seed {
-  border-color: rgba(37, 99, 235, 0.38);
-  background: rgba(37, 99, 235, 0.07);
+  border-color: rgba(var(--color-action-primary-rgb), 0.38);
+  background: rgba(var(--color-action-primary-rgb), 0.07);
 }
 
 .beam-tree__node.is-pending {
-  border-color: rgba(99, 102, 241, 0.42);
-  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.08);
+  border-color: rgba(var(--color-chat-tree-pending-rgb), 0.42);
+  box-shadow: 0 0 0 2px rgba(var(--color-chat-tree-pending-rgb), 0.08);
   animation: beam-tree-node-enter 240ms ease-out both, beam-tree-pending 1.8s ease-in-out infinite;
 }
 
 .beam-tree__node.is-selected {
-  border-color: rgba(16, 185, 129, 0.42);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(var(--color-feedback-success-rgb), 0.42);
+  background: rgba(var(--color-feedback-success-rgb), 0.08);
 }
 
 .beam-tree__node.is-selected .beam-tree__type,
 .beam-tree__node.is-final .beam-tree__type {
-  color: #047857;
-  background: rgba(16, 185, 129, 0.14);
+  color: var(--color-tag-success-text);
+  background: rgba(var(--color-feedback-success-rgb), 0.14);
 }
 
 .beam-tree__node.is-selected .beam-tree__label {
-  color: #047857;
+  color: var(--color-tag-success-text);
 }
 
 .beam-tree__node.is-rejected {
   border-color: var(--color-border-default);
-  background: var(--color-surface-panel-strong, rgba(148, 163, 184, 0.08));
+  background: var(--color-surface-panel-strong);
   opacity: 0.62;
 }
 
@@ -174,22 +174,22 @@
 }
 
 .beam-tree__node.is-rejected .beam-tree__type {
-  background: rgba(148, 163, 184, 0.14);
+  background: var(--color-surface-slate-subtle);
 }
 
 .beam-tree__node.is-final {
-  border-color: rgba(124, 58, 237, 0.48);
-  background: rgba(124, 58, 237, 0.08);
-  box-shadow: inset 3px 0 0 rgba(124, 58, 237, 0.72);
+  border-color: rgba(var(--color-team-status-paused-rgb), 0.48);
+  background: rgba(var(--color-team-status-paused-rgb), 0.08);
+  box-shadow: inset 3px 0 0 rgba(var(--color-team-status-paused-rgb), 0.72);
 }
 
 .beam-tree__node.is-final .beam-tree__type {
-  color: #6d28d9;
-  background: rgba(124, 58, 237, 0.14);
+  color: var(--color-team-status-paused);
+  background: rgba(var(--color-team-status-paused-rgb), 0.14);
 }
 
 .beam-tree__node.is-final .beam-tree__label {
-  color: #6d28d9;
+  color: var(--color-team-status-paused);
 }
 
 .beam-tree__children {
@@ -250,8 +250,8 @@
 
 .beam-tree__merge.is-selected,
 .beam-tree__merge.is-final {
-  border-color: rgba(16, 185, 129, 0.34);
-  color: #047857;
+  border-color: rgba(var(--color-feedback-success-rgb), 0.34);
+  color: var(--color-tag-success-text);
 }
 
 .beam-tree__merge.is-rejected {
@@ -274,9 +274,9 @@
 }
 
 .beam-tree__more:hover {
-  border-color: var(--color-action-primary, #6366f1);
-  background: var(--color-action-primary-subtle, rgba(99, 102, 241, 0.08));
-  color: var(--color-action-primary, #6366f1);
+  border-color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
 }
 
 .beam-tree__empty {
@@ -301,11 +301,11 @@
 @keyframes beam-tree-pending {
   0%,
   100% {
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.06);
+    box-shadow: 0 0 0 2px rgba(var(--color-chat-tree-pending-rgb), 0.06);
   }
 
   50% {
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.16);
+    box-shadow: 0 0 0 2px rgba(var(--color-chat-tree-pending-rgb), 0.16);
   }
 }
 

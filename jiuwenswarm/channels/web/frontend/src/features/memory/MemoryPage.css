@@ -25,7 +25,7 @@
   flex: 1;
   width: 100%;
   min-height: 0;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-workspace);
 }

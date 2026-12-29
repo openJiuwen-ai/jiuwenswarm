@@ -8,4 +8,8 @@ Swarm automatically installs and loads this built-in package. It is hidden from 
 then remove owned tools and close Providers. Subagents, the independent Team flow and
 unsupported background turns do not duplicate this plugin's automatic memory.
 
-Personal installations use the built-in HTTP listener by default. Deployments can configure an external HTTP service.
+The first upgrade backs up the old file and switches legacy `sdk` and `http` modes to Worker-managed Local. Keep `memory.builtin.jiuwen.transport_migrated: true` so later mode changes survive restarts. Deployments can enable external HTTP with `JIUWEN_MEMORY_EXTERNAL_ENABLED=true`.
+Local requires agent-memory support for `local.swarm.SwarmLocalService`. Setting `managed: true` lets Swarm create or repair its dedicated installation and save user prompts and final answers under the memory policy.
+If `home` is omitted, Worker uses `memory/agent-memory` under the workspace. External instances remain under deployment ownership.
+Worker-owned services clean up when ownership is released; shutdown verifies both
+the instance acknowledgement and actual process exit. On timeout the Worker kills its own surviving LocalServer through the original process handle and waits for exit. Forced termination can lose pending writes.

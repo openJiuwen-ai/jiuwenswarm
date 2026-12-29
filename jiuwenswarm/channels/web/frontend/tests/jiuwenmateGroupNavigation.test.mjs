@@ -20,12 +20,13 @@ const javascript = ts.transpile(`(${callback})`, { target: ts.ScriptTarget.ES202
 
 function fixture() {
   const activatedGroupIdRef = { current: undefined };
-  const state = { page: null, rail: 'office', activations: 0 };
+  const state = { page: null, menuPage: null, rail: 'office', activations: 0 };
   return {
     state,
     render(groupId, loadStatus = 'ready') {
       const context = {
         groupId, loadStatus, activatedGroupIdRef,
+        setMenuPage: (menuPage) => { state.menuPage = menuPage; },
         setExistingPage: (page) => { state.page = page; },
         setPublicLabel: () => {},
         setActiveRailView: (rail) => { state.rail = rail; },

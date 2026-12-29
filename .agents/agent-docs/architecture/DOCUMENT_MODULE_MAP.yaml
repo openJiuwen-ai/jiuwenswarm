@@ -620,7 +620,7 @@ documents:
         reason: 新增 enterprise，父级 agent-server；enterprise-policy 与 tenant-management 为其平级子模块。enterprise-policy 保留已确认策略模板职责，tenant-management
           负责多租户身份上下文、请求绑定及租户 Agent 资源池管理。
   bugfix/jiuwenswarm/extensions/app_market/B_20261119_1416_builtin-extension-discovery.md:
-    source_sha256: e99981f1ab8e2af4e71cce37abfcd1abdb13460038a0e6c5081b242f780524ab
+    source_sha256: c7a4f968260f0eeb2e3dcc23f2d5a2153941a88c3774fd1004b4234ee3cdc5c6
     references:
       jiuwenswarm/common:
         targets:
@@ -672,7 +672,7 @@ documents:
         targets: *id009
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md:
-    source_sha256: d69a11f99b1a1523f3ef5dcf0699643e5b1cdb10665d99b070a9d3a099f5dae0
+    source_sha256: f8e5cceca634adaa99b9e40f5013e448984614748fb1db318a634c5f8b116070
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
@@ -1476,7 +1476,7 @@ documents:
         - web-gateway
         reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
   feature-impl/F_20261103_1124_sdk-web-retrieval.md:
-    source_sha256: 56cb13f8c8132af070774fc983c2694bc6bc097237f9a64ded7e73998e151eb9
+    source_sha256: ffbb6e021325b48ba8be61db2b86ef63fbb9edb3cb0e8504f3beca2a808f2026
     references:
       jiuwenswarm/resources:
         disposition: not-applicable
@@ -1610,7 +1610,7 @@ documents:
         targets: *id012
         reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
   feature-impl/F_20261117_1752_colleague-swarmchat.md:
-    source_sha256: 69890a4fca18fa74373b195a9c2a4171b44dcdbd5d3117cd115e0f1f4b22cb4d
+    source_sha256: b6349e81e2f3c62c97812d14d8af3cde69351251fd9c5a7baa9e187dddf2c11e
     references:
       jiuwenswarm/enterprise/team:
         reason: 原记录既包含同事与团队成员接入，也续写 host_managed、公开群名册与普通团队配额分离；企业团队接缝和配额职责分别保留，已有 jiuwenmate 关联不变。
@@ -1688,7 +1688,7 @@ documents:
       - code-agent
       reason: OPT-08：正文明确约定 Work/Code 的模式装配与共同契约，补充具体模式关联；原公共运行、Code、插件运行及其他历史关联均保留，不按适配器目录推广归属。
   feature-impl/F_20261123_1801_team-worker-automatic-recovery.md:
-    source_sha256: 1ea92a3f3b307f20cc81d99f93521c094448147eec8c767050b824477f67bb02
+    source_sha256: 715ce837f927430bc8d20d341cbd209af87fa5693f31b6dd1c0e0bba04abab2c
     references:
       jiuwenswarm/runtime:
         disposition: mapped
@@ -2064,7 +2064,7 @@ documents:
         - team-agent
         reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
   specs/jiuwenswarm/channels/desktop/app-market-browser-containers.md:
-    source_sha256: e9d6856f306310f2adff829e56a8269c050afadde2adbe6e6e132c8cf731de75
+    source_sha256: 69c7ce251a898ad4bb58295a12587eb35730890d58045a1d1a6293d687688510
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped
@@ -2120,7 +2120,7 @@ documents:
       - enterprise-access
       reason: 企业安装/发布须有已认证所有者的约束；本地应用分发主体仍归 app-market。
   specs/jiuwenswarm/extensions/app_market/app-market-lifecycle.md:
-    source_sha256: aba7b306054d06c262e8106e2b60e4da83384813fa9fbc667bab18b3c3bbd14a
+    source_sha256: 7aa082dd6b1df3954a934a580eb55129275b10ae561d91626c041af12dca13fe
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
@@ -2321,6 +2321,288 @@ documents:
         targets:
         - agent-plugin-runtime
         reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+  feature-impl/F_20261204_0808_swarm-shield-cutover.md:
+    source_sha256: 48b27afa02b38cba6ac6feec93b365d6896efd7d1d04eb254fc89c43970857c7
+    references:
+      jiuwenswarm/agents/harness/common/rails/permissions:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: 权限 Rail 合成配置并向 agent_shield 发起判定，宿主保留审批交互。
+      jiuwenswarm/agents/harness/common/rails/interrupt:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: interrupt_helpers.py 承接权限中断与审批交互。
+      jiuwenswarm/channels/process_cli:
+        disposition: mapped
+        targets: [process-cli]
+        reason: process_cli/permissions.py 处理本地进程入口的权限边界。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: runtime/client_tools.py 承接运行时客户端工具的权限上下文。
+  feature-impl/F_20261204_1130_duplex-error-coverage.md:
+    source_sha256: 13981f2295a7463f409d51965d96975aec86940c1473e6441aa1070d8eb0f69b
+    references:
+      jiuwenswarm/extensions/video_duplex/frontend:
+        disposition: mapped
+        targets: [multimodal-duplex]
+        reason: Video Duplex 前端处理全双工错误、屏幕采集失败与回执续租。
+      jiuwenswarm/channels/web/frontend/src/applicationPlugins:
+        disposition: mapped
+        targets: [web-ui]
+        reason: ApplicationFailureNotice 和 ApplicationTaskControls 在 Web 任务入口显示错误与诊断。
+  feature-impl/F_20261205_1142_openjiuwen-security-jiuwenbox.md:
+    source_sha256: 82a74ab1dadcc84b20079f5c6f8420b01f54c5c33d906e2f4cab83a62f541cdd
+    references:
+      jiuwenswarm/server/sandbox:
+        disposition: mapped
+        targets: [sandbox-service]
+        reason: jiuwenbox_runner 与 jiuwenbox_server 管理宿主自管沙箱的启动与运行。
+  feature-impl/F_20261207_1110_windows-dll-soft-delete.md:
+    source_sha256: 21f3abf01eaf87c1987dcb9ca2a6b0c3aba1228790c6d8ed27b479c9ec521dc4
+    references:
+      jiuwenswarm/resources:
+        disposition: mapped
+        targets: [agent-server]
+        reason: 主配置模板中的 Guard 开关与归档目录由服务端 runtime_guard.py 在子进程注入前按会话传入。
+  feature-impl/F_20261207_1125_always-on-tool-permissions.md:
+    source_sha256: 5fc926d6a118592c8cc9eb1af79f81247ae4605f19499792c15b986d181a7510
+    references:
+      jiuwenswarm/agents/harness/common/rails/permissions:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: permission_compose.py 在工具装配和重载时选择常驻检查组件。
+      E:/project/workswarm/agent-security/agent_shield/tool_permission/runtime:
+        disposition: external
+        targets: []
+        external_repository: agent-security
+        external_scope: agent_shield/tool_permission/runtime/engine.py
+        reason: 原声明与 files 指向 agent-security 的 engine.py。Swarm 负责选择组件，权限引擎实现留在外仓。
+  feature-impl/F_20261207_1220_webui-package-local-storage.md:
+    source_sha256: 1e485e0e4267c36c394d5b7f3e7e0098097f71139616181363e4a4d328ddf4ca
+    references:
+      jiuwenswarm/extensions_v2:
+        disposition: mapped
+        targets: [extension-webui]
+        reason: S_18_settings-location 与 WebUI 存储接口规定页内插件的设置挂载和按包隔离。
+  feature-impl/F_20261207_1540_session-state.md:
+    source_sha256: 73097c1fe548bb88d4c5893d7d8529e27a7493fd294c15d43b480748d7f7d118
+    references:
+      jiuwenswarm/extensions_v2:
+        disposition: mapped
+        targets: [extension-runtime]
+        reason: session.state 事件和 Handler Ops 把只读状态查询接入扩展宿主。
+  feature-impl/F_20261207_1816_im-tui-document-memory.md:
+    source_sha256: 0d9a3b5600e0d2f94815d27c6a9a11506fedb6e3a18ad83de678260f1b345977
+    references:
+      jiuwenswarm/channels/process_cli:
+        disposition: mapped
+        targets: [process-cli]
+        reason: 文中记录 Process CLI 解析旧模式别名和两段显示名，并有对应回归。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: Runtime 校验 TUI 聊天环境并按会话已保存的模式路由控制请求。
+  feature-impl/F_20261208_1630_session-tag.md:
+    source_sha256: 2b531856c7d0c919df30efb8370aea8a99c9c00b7d777492709b15b6c8981940
+    references:
+      jiuwenswarm/extensions_v2:
+        disposition: mapped
+        targets: [extension-runtime]
+        reason: session.tag 的事件装配与 dispatch 实现当前会话标签的写入及重命名。
+  feature-impl/F_20261208_1630_session-tags.md:
+    source_sha256: 30815ed19e21ccad8b68f7271405349ad960ca2d7ca6a0abd40d72666028329f
+    references:
+      jiuwenswarm/extensions_v2:
+        disposition: mapped
+        targets: [extension-runtime]
+        reason: session.tags 的事件、Handler Ops 和分派负责标签查询。
+  feature-impl/F_20261208_1655_revert-session-purge.md:
+    source_sha256: d5e30e57d0fe58fccc5e000d08aefd82c79b5c48e1fb9e9f5300d39f66942be5
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [session-management]
+        reason: session_provisioner.py 使用稳定聊天 ID 处理永久删除与可重试的撤销快照清理。
+  feature-impl/F_20261209_1122_mcp-api-v2.md:
+    source_sha256: 311d9372f5c876cc622bb17f113790c84b87525a2253f5214d2d482c3c816574
+    references:
+      jiuwenswarm/server/runtime/mcp:
+        disposition: mapped
+        targets: [mcp-management]
+        reason: marketplace 与 connection_ops 负责 MCP 连接器的导入、连接和管理。
+      jiuwenswarm/common/schema:
+        disposition: mapped
+        targets: [protocol-contracts]
+        reason: message.py 声明 Web 与 AgentServer 之间的 mcp.* 接口。
+  feature-impl/F_20261209_1122_plugin-package-api-v2.md:
+    source_sha256: 750c46d77f30abbb5567734ec03dab47602fa77af9e615dc54006c14ffa862ef
+    references:
+      jiuwenswarm/common/schema:
+        disposition: mapped
+        targets: [protocol-contracts]
+        reason: message.py 声明 plugin_packages.* 请求，范围限定为 Agent 插件包协议。
+  feature-impl/F_20261209_1537_design-dead-code-cleanup.md:
+    source_sha256: c3ef292d491ce60a29fefa0666b0a18f11037a1ef1a370a93324fcb8b13d6844
+    references:
+      jiuwenswarm/agents/harness/design:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: designer_authoring_rail.py 处理 Design 模式下的 Agent 创作流程。
+      jiuwenswarm/channels/web/frontend/src/features/designer:
+        disposition: mapped
+        targets: [web-ui]
+        reason: designerRunStore 和 designerEntry 移除已无界面消费方的旧状态与入口。
+      jiuwenswarm/common/schema:
+        disposition: mapped
+        targets: [protocol-contracts]
+        reason: 文中明确保留 DesignerChatMessageKind 历史值，供历史消息恢复。
+  feature-impl/F_20261209_1900_browser-query-deadlines.md:
+    source_sha256: 5a180f2560d8fafb556bde7015ee346562e7ebb3fff63f3491afc6f2e732a6a9
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: tool_timeouts.py 将浏览器子代理的配置转换为 SDK 支持的任务时限。
+      jiuwenswarm/resources:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: 主配置模板中的 react.subagents.browser_agent 为子代理装配提供时限默认值。
+  feature-impl/F_20261210_1135_eval-mode-assembly-trim.md:
+    source_sha256: 9343049adea9b1d99d7e23e670eafa775ee50c6ab9d9aa1de467f6eba8498ef0
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: eval_mode.py 的评测开关控制工具、Rail 和子代理装配。
+      jiuwenswarm/agents/harness/minimal:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: minimal/spec.py 裁剪评测模式下的 Agent 声明。
+  feature-impl/F_20261210_1701_web-project-workspace-snapshot.md:
+    source_sha256: fb81e7314462f908ac7697397fc99015ca0a94ae8a6efef056b89ebbf560e157
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [session-management]
+        reason: session_provisioner.py 在建会话时冻结 cwd 和 workspace_roots，恢复时沿用快照。
+  feature-impl/F_20261211_0901_session-runtime-prewarm.md:
+    source_sha256: ef4c898a497e94b239f5526785ebd3e006e1cba0923720c2c6707d9819e941fc
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: session_provisioner.py 负责会话运行时的预建、领取、复用与失效。
+  feature-impl/F_20261211_1650_generic-host-oauth.md:
+    source_sha256: fa6c31a07605fed0fa4c874221ecc5435ad965280620cea68e37195c2d95c66a
+    references:
+      mcpApps:
+        disposition: mapped
+        targets: [mcp-management]
+        reason: oauth_flow.py、凭据解析与连接登记共同维护远程 MCP 的授权、刷新和撤销。
+  feature-impl/F_20261212_1411_first-turn-performance.md:
+    source_sha256: 04693085919e762b317cc2f98b160700a87f2c8b779ea91e070fd807711d7817
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: config.py 与 projectless_workspace.py 为首轮运行复用配置和工作目录解析结果。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: service.py 调整运行态发布和首轮执行开销。
+      scripts:
+        disposition: not-applicable
+        targets: []
+        reason: run_eval_batch.py 是性能对照批次的启动脚本。
+  feature-impl/F_20261212_1940_permission-policy-core-builtin-data.md:
+    source_sha256: 78e8ad13238057ce810202491986a70b8ba4bb8d36dfc4f062f443b82a33fb9e
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: permissions_config_rpc.py 使用 permission_policy.py 读取内置权限规则，属于 Harness 权限配置。
+  feature-impl/F_20261213_1214_first-turn-read-dedup.md:
+    source_sha256: e0e2140eb0eb64066b19ae28c24a61b1cc06ffe4db39bdcceff7e72ceeb6fc1d
+    references:
+      jiuwenswarm/agents/harness/common/rails/project_memory:
+        disposition: mapped
+        targets: [agent-harness]
+        reason: project_memory/files.py 在项目记忆 Rail 中复用 Git 查询。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: session_provisioner.py 在 claim_runtime 期间合并重复读取。
+  feature-impl/F_20261213_1744_first-turn-attribution.md:
+    source_sha256: 30907695ad0c0d7538a0026785fefe7444a99915d4374e9f76a9753eff07402a
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: 本次变更复用请求期间的配置快照并优化无项目工作目录解析。
+      scripts:
+        disposition: not-applicable
+        targets: []
+        reason: first_turn_profile.py 仅用于测量与归因。
+      tests/unit_tests:
+        disposition: not-applicable
+        targets: []
+        reason: 测试范围用于验证配置复用、会话和评测行为。
+      docs/en:
+        disposition: not-applicable
+        targets: []
+        reason: Configuration.md 是配置说明。
+      docs/zh:
+        disposition: not-applicable
+        targets: []
+        reason: 配置信息.md 是配置说明。
+  feature-impl/F_20261214_1744_session-metadata.md:
+    source_sha256: d38c683cfce198dfdc2cdbbc3031d2d5af1f9670790a8f5b429239f37d9afa20
+    references:
+      jiuwenswarm/extensions_v2:
+        disposition: mapped
+        targets: [extension-runtime]
+        reason: session.metadata 事件注册和查询 Ops 由 V2 宿主装配与分派。
+  feature-impl/F_20261214_2023_normal-evaluation.md:
+    source_sha256: 2b534bf26a046ea48b048cb00f85d27a1aa95bb4c64b5fcf0f3ee89756cf0aac
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: eval_sessions.py 管理 Normal 一次性评测的会话和模型选择。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets: [agent-runtime]
+        reason: service.py 与 session_provisioner.py 处理评测运行时的创建和执行。
+      tests/unit_tests/agentserver:
+        disposition: not-applicable
+        targets: []
+        reason: AgentServer 测试覆盖评测装配、最小运行时和预热边界。
+  feature-impl/F_20261214_2142_local-ut-evidence.md:
+    source_sha256: 3935d8a78f2e64ee61965a1d56d24c4c0aa4a6d12e6f9c219dd79a2234500809
+    references:
+      <未声明>:
+        disposition: not-applicable
+        targets: []
+        reason: 原文明确仅维护本地 UT 证明和 fork 证据分支门禁，未声明业务模块。
+  feature-impl/F_20261215_1715_mcp-user-only.md:
+    source_sha256: 839260ce4635c9678da8f8bba34cccbac4b552986308b6d4f81618ac57a98417
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: [mcp-management, enterprise-access]
+        reason: mcp_config 与 team_mcp_auth 为连接器选择当前用户身份并统一单 Agent 和团队请求。
+      jiuwenswarm/enterprise/config:
+        disposition: mapped
+        targets: [enterprise-access]
+        reason: 企业生效配置的 apply_mcp 与凭据解析只为指定 MCP 目的地址提供用户令牌。
+  feature-impl/F_20261218_1559_ptc-helper-streaming.md:
+    source_sha256: ff4a8ed9a3103f77425052cd3e672a8b47e4c20dc7e784c5758f3a78c12493ed
+    references:
+      packages/ptc-v8-native:
+        disposition: mapped
+        targets: [ptc-runtime]
+        reason: v8_engine.rs 的 PTC helpers 按工具调用完成顺序流式产出结果。
 module_renames:
   plugin-sdk:
     target: app-plugin-sdk

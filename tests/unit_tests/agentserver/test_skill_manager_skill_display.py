@@ -391,8 +391,9 @@ async def test_shipped_agent_creator_localizes_display_and_keeps_english_instruc
 
     name = "agent-creator"
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    # Keep the startup auto-install out, so only the skill under test is installed explicitly.
+    monkeypatch.setenv("JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL", "1")
     manager = SkillManager(workspace_dir=str(tmp_path))
-    # Install only the shipped skill under test; the enterprise startup no longer installs builtins.
     assert manager._install_builtin_skill_sync(name)["success"]
     installed = SkillManager._parse_skill_md(tmp_path / "skills" / name / "SKILL.md")
     assert installed is not None
@@ -432,6 +433,7 @@ async def test_shipped_agent_creator_localizes_display_and_keeps_english_instruc
 
 def test_agent_creator_english_guides_and_bilingual_scaffold(monkeypatch, tmp_path):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL", "1")
     manager = SkillManager(workspace_dir=str(tmp_path))
     assert manager._install_builtin_skill_sync("agent-creator")["success"]
     root = tmp_path / "skills" / "agent-creator"

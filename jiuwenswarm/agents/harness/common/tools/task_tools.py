@@ -4,6 +4,7 @@
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -19,6 +20,11 @@ from jiuwenswarm.agents.harness.common.tools import (
 from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
+
+# Serializes the temporary API_BASE environment swap below: concurrent
+# TaskMemoryService initializations would otherwise restore each other's
+# value mid-construction and leak a polluted API_BASE into the process.
+_TASK_MEMORY_ENV_LOCK = threading.Lock()
 
 
 @dataclass
@@ -177,28 +183,30 @@ def _get_service():
             embedding_model=embedding_model,
             api_key=api_key,
         )
-        if api_base:
-            kwargs["api_key"] = api_key  # already set, just making sure
-            # Pass via environment since TaskMemoryService reads from its own config
-            # We set them explicitly via kwargs instead
         if retrieval_algo:
             kwargs["retrieval_algo"] = retrieval_algo
         if summary_algo:
             kwargs["summary_algo"] = summary_algo
 
-        # TaskMemoryService reads API_BASE from its config; patch via kwarg if supported
-        # The constructor accepts no api_base param, so we pass via the wrappers internally.
-        # Temporarily set env vars so the wrappers pick them up.
-        _orig_base = os.environ.get("API_BASE")
+
+
+        # TaskMemoryService reads API_BASE from the environment; swap it in
+        # for the construction only, and always restore it (even when the
+        # constructor raises) so the process env stays unpolluted.
+        _service = None
         if api_base:
-            os.environ["API_BASE"] = api_base
-
-        _service = TaskMemoryService(**kwargs)
-
-        if api_base and _orig_base is None:
-            del os.environ["API_BASE"]
-        elif api_base and _orig_base is not None:
-            os.environ["API_BASE"] = _orig_base
+            with _TASK_MEMORY_ENV_LOCK:
+                _orig_base = os.environ.get("API_BASE")
+                try:
+                    os.environ["API_BASE"] = api_base
+                    _service = TaskMemoryService(**kwargs)
+                finally:
+                    if _orig_base is None:
+                        os.environ.pop("API_BASE", None)
+                    else:
+                        os.environ["API_BASE"] = _orig_base
+        else:
+            _service = TaskMemoryService(**kwargs)
 
         logger.info("[Experience] TaskMemoryService initialized (llm=%s, embed=%s)", llm_model, embedding_model)
     except Exception as exc:

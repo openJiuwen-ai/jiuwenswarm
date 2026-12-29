@@ -153,7 +153,7 @@ import {
   findOverlappingFileExecutionEvent,
   mergeFileDownloadItems,
 } from '../utils/fileDownloadDedup';
-import { buildExtensionSendPayload, disableUnavailableEnterprisePresets } from '../utils/enabledExtensions';
+import { buildExtensionSendPayload, disableUnavailableEnterprisePresets, prepareEnterpriseNewSessionExtensions } from '../utils/enabledExtensions';
 import {
   clearMemberCompressionEntriesForSession,
   memberCompressionKey,
@@ -2591,6 +2591,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // MCP 断连/插件被卸载不会自动摘除，发送前用 buildExtensionSendPayload（内部调
       // pruneEnabledExtensions）兜底重新核对一遍"我的插件/我的MCP里已连接的"，避免把早就失效的
       // 名字发给后端；被摘掉的项同步从 sessionStore 里移除，让"+"扩展面板的开关同步变回关闭。
+      await prepareEnterpriseNewSessionExtensions(sessionId);
       const extensionPayload = buildExtensionSendPayload(sessionId);
       const userMessageId = prefixedMessageId('user-');
       const displayedContent =
@@ -7306,10 +7307,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
       webClient.on('chat.usage_summary', ({ payload }) => {
-        console.log('[usage_summary] received:', payload);
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) {
-          console.log('[usage_summary] filtered by session check');
           return;
         }
         if (payload.session_usage) {
@@ -7317,7 +7316,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         const usage = payload.usage as UsageSummary | undefined;
         if (!usage) {
-          console.log('[usage_summary] no usage field in payload');
           return;
         }
         const runtime = useChatStore.getState().getRuntime(sessionId);
@@ -7332,7 +7330,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           }
         }
-        console.log('[usage_summary] targetId:', targetId, 'usage:', usage);
         if (targetId) {
           useChatStore.getState().setUsageSummary(sessionId, targetId, usage);
         }
