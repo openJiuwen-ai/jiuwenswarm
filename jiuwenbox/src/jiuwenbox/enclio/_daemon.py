@@ -122,17 +122,6 @@ def _close_quiet(fd: int) -> None:
 def _reap_tree(wakeup_r: int, control_fd: int, budget: float) -> bool:
     """Confirm no non-PID-1 child remains in the PID namespace using __WALL."""
     end = time.monotonic() + budget
-    ctx = _DaemonContext(
-        control=control,
-        wakeup_r=wakeup_r,
-        generation_id=generation_id,
-        instance_id=instance_id,
-        base_env=base_env,
-        network_mode=network_mode,
-        worker_bpf=worker_bpf,
-        cleanup_budget=cleanup_budget,
-    )
-
     poller = select.poll()
     poller.register(wakeup_r, select.POLLIN)
     poller.register(control_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
