@@ -403,6 +403,32 @@ class TestSessionAdapter:
         assert resp.ok is True
         assert resp.payload["sessions"][0]["work_mode"] == DEFAULT_WEB_WORK_MODE
 
+    async def test_web_channel_list_projects_expert_template(self, patched_sessions) -> None:
+        expert = {
+            **_TEAM_SESSION,
+            "session_id": "sess-expert",
+            "session_equipment": {
+                "agent_template_name": "demo-expert",
+                "plugin_names": ["p1"],
+                "mcp": ["m1"],
+            },
+        }
+        plain = {
+            **_TEAM_SESSION,
+            "session_id": "sess-plain",
+            "session_equipment": {"agent_template_name": "", "plugin_names": ["p1"]},
+        }
+        legacy = {**_TEAM_SESSION, "session_id": "sess-legacy"}
+        patched_sessions([expert, plain, legacy], 3)
+
+        resp = await SessionAdapter().handle(_request(ReqMethod.SESSION_LIST))
+
+        assert resp.ok is True
+        items = {item["session_id"]: item for item in resp.payload["sessions"]}
+        assert items["sess-expert"]["session_equipment"] == {"agent_template_name": "demo-expert"}
+        assert "session_equipment" not in items["sess-plain"]
+        assert "session_equipment" not in items["sess-legacy"]
+
     async def test_tui_channel_keeps_raw_metadata(self, patched_sessions) -> None:
         patched_sessions([_TEAM_SESSION], 1)
         resp = await SessionAdapter().handle(
@@ -1811,6 +1837,11 @@ class TestParseIntParam:
         assert parse_int_param({"limit": "abc"}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({"limit": True}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({}, "limit", 20, minimum=1, maximum=200) == 20
+        # "²".isdigit() is True but int("²") raises ValueError.
+        assert parse_int_param({"limit": "²"}, "limit", 20, minimum=1, maximum=200) == 20
+        # Overlong digit strings exceed int()'s max str digits limit.
+        overlong = "9" * 5000
+        assert parse_int_param({"limit": overlong}, "limit", 20, minimum=1, maximum=200) == 20
 
 
 @pytest.mark.asyncio

@@ -67,7 +67,7 @@ export function MemberListItem({
             （三个"通用协作专员"），而 @ 时要敲的正是 id。形态与输入框的 @ 下拉
             一致，两处对得上。主行因此用不消歧的纯展示名，避免和这里重复。 */}
         <div
-          className="mt-0.5 truncate text-xs text-[var(--color-team-member-item-id-text)]"
+          className="mt-0.5 truncate text-xs text-[var(--color-text-secondary-on-muted)]"
           data-testid="team-area-member-item-id"
         >
           @{member.member_id}

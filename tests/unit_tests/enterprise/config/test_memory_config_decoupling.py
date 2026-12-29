@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import time
 from typing import Any
 from unittest.mock import Mock
 
@@ -20,6 +21,7 @@ from agent_gateway.enterprise.config.manager_config.core.application_config impo
 from agent_gateway.enterprise.config.manager_config.routers import application_config_routers as routes
 from agent_gateway.enterprise.config.manager_config.routers.deps import SyncContext
 from jiuwenswarm.agents.harness.common.memory import config as memory
+from jiuwenswarm.enterprise.config import config_provider
 from jiuwenswarm.enterprise.config.config_provider import AgentConfigContext, DefaultConfigProvider
 from jiuwenswarm.enterprise.config.effective import db_queries
 
@@ -61,6 +63,7 @@ def memory_environment(monkeypatch):
         "_task_memory_config_db_cache", "_embed_config_db_cache",
     ):
         monkeypatch.setattr(memory, attr, None)
+    monkeypatch.setattr(config_provider, "_memory_config_reloaded_at", None)
     monkeypatch.setattr(memory, "_load_config", lambda: {
         "memory": {"mode": "local", "nested": {"yaml": True}},
         "task_memory": {"enabled": False, "llm_model": "yaml-model"},
@@ -120,6 +123,7 @@ async def test_execution_loads_updates_and_deletes_from_persistence(memory_envir
     assert memory.get_task_memory_config()["llm_model"] == "enterprise-model"
 
     await memory_service.MemoryConfigService().upsert(body={"enabled": False})
+    await provider.refresh()
     result = await provider.load_agent_config(AgentConfigContext(), base=base)
     assert result.config["memory"] == {
         "mode": "local", "enabled": False, "nested": {"yaml": True},
@@ -130,6 +134,70 @@ async def test_execution_loads_updates_and_deletes_from_persistence(memory_envir
     result = await provider.load_agent_config(AgentConfigContext(), base=base)
     assert result.config["memory"] == base["memory"]
     assert memory.get_task_memory_config()["llm_model"] == "yaml-model"
+
+
+@pytest.mark.asyncio
+async def test_execution_rereads_persistence_after_the_reload_interval(memory_environment, monkeypatch):
+    provider = DefaultConfigProvider()
+    read_tables = []
+    store_read = db_queries.list_records
+
+    async def counted_read(table, **kwargs):
+        read_tables.append(table)
+        return await store_read(table, **kwargs)
+
+    monkeypatch.setattr(db_queries, "list_records", counted_read)
+    base = {"memory": {"mode": "local"}}
+    await memory_service.MemoryConfigService().upsert(body={"mode": "cloud"})
+    result = await provider.load_agent_config(AgentConfigContext(), base=base)
+    assert result.config["memory"]["mode"] == "cloud"
+
+    await memory_service.MemoryConfigService().upsert(body={"mode": "local"})
+    result = await provider.load_agent_config(AgentConfigContext(), base=base)
+    assert result.config["memory"]["mode"] == "cloud"
+    assert read_tables == ["memory_config", "task_memory_config"]
+
+    monkeypatch.setattr(
+        config_provider,
+        "_memory_config_reloaded_at",
+        time.monotonic() - config_provider._MEMORY_CONFIG_RELOAD_SECONDS,
+    )
+    result = await provider.load_agent_config(AgentConfigContext(), base=base)
+    assert result.config["memory"]["mode"] == "local"
+    assert read_tables == ["memory_config", "task_memory_config"] * 2
+
+
+@pytest.mark.asyncio
+async def test_failed_memory_refresh_does_not_start_the_reload_interval(memory_environment, monkeypatch):
+    provider = DefaultConfigProvider()
+    attempts = []
+
+    async def failing_refresh():
+        attempts.append(1)
+        raise ValueError("test refresh failure")
+
+    monkeypatch.setattr(provider, "_refresh_memory_configs", failing_refresh)
+    monkeypatch.setattr(config_provider.logger, "warning", Mock())
+    monkeypatch.setattr(config_provider, "_provider", None)
+    monkeypatch.setattr(config_provider, "_DEFAULT_PROVIDER", provider)
+    base = {"memory": {"mode": "local"}}
+    await config_provider.resolve_agent_config(base)
+    await config_provider.resolve_agent_config(base)
+    assert len(attempts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persisted", [{"mode": "cloud"}, None])
+async def test_overlay_reload_keeps_parsed_yaml_cache(memory_environment, monkeypatch, persisted):
+    parsed = {"memory": {"mode": "local"}}
+    monkeypatch.setattr(memory, "_config_cache", parsed)
+    if persisted is not None:
+        await memory_service.MemoryConfigService().upsert(body=persisted)
+
+    await memory.reload_memory_config_from_gateway_db()
+
+    assert memory._config_cache is parsed
+    assert memory.get_memory_mode() == (persisted or {}).get("mode", "local")
 
 
 @pytest.mark.asyncio
@@ -204,8 +272,6 @@ async def test_failed_write_does_not_notify_runtime(memory_environment, monkeypa
 async def test_unexpected_memory_refresh_failure_does_not_abort_default_config(
     memory_environment, monkeypatch, error_type,
 ):
-    from jiuwenswarm.enterprise.config import config_provider
-
     memory.apply_memory_config_payload({"body": {"mode": "cloud"}})
     memory.apply_task_memory_config_payload({"body": {"enabled": True}})
     provider = DefaultConfigProvider()

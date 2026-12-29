@@ -15,6 +15,7 @@ export const modeItemRule = component(
     description: localizedTextRule,
     icon: token(...WEBUI_ICON_NAMES),
     disabled: bool,
+    openPage: bool,
   },
   {
     required: ['title'],

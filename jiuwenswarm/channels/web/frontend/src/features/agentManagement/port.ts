@@ -209,6 +209,12 @@ export function resolveSelectedSkillsForRequest(
   return isAgentGroupSelected(mode, intent, boundGroupId, pendingGroupId) ? [] : selectedSkills;
 }
 
+/** Enterprise uses standalone creator skills; personal edition uses the builtin catalog. */
+export function resolveChatCreateSkill(kind: 'agent' | 'group', enterprise: boolean): string {
+  if (!enterprise) return 'workswarm-builtin';
+  return kind === 'group' ? 'agent-group-creator' : 'agent-creator';
+}
+
 export function buildAgentGroupSelectionPayloadForMode(
   mode: string | undefined,
   intent: AgentGroupSelectionIntent,

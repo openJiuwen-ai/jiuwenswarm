@@ -9,9 +9,24 @@ const { outputFiles } = buildSync({
 const {
   getTaskProgressPercent, getExecutionProgress, getWorkflowAgentCounts, hasRunningTask, withMemberExecutionState,
   getTaskEstimateLimit, loadTaskProgressEstimates, mergeTaskProgressEstimates, saveTaskProgressEstimates,
+  resolveBoardTaskColumn, withMissingWorkflowTasks,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 );
+
+for (const phase of [{ id: 'missing' }, { id: 'unknown', status: 'future_state' }]) {
+  const runs = [{ id: 'run', status: 'running', phases: [phase, { id: 'valid', status: 'running' }] }];
+
+  test(`skip inferred cards when phase status is ${phase.id} without losing valid siblings`, () => {
+    const cards = withMissingWorkflowTasks([], runs);
+    assert.deepEqual(cards.map((task) => [task.task_id, task.status]), [['run:valid', 'in_progress']]);
+  });
+
+  test(`use the existing task column when phase status is ${phase.id}`, () => {
+    const task = { task_id: `run:${phase.id}`, workflow_run_id: 'run', status: 'completed' };
+    assert.equal(resolveBoardTaskColumn(task, runs, (item) => item.status), 'completed');
+  });
+}
 
 test('task completion includes unsuccessful tasks in the denominator', () => {
   assert.equal(getTaskProgressPercent([{ status: 'completed' }, { status: 'in_progress' }]), 50);

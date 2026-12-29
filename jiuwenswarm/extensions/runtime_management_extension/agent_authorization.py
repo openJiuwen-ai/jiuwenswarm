@@ -28,6 +28,7 @@ EXPERT_PACKAGE_METHODS = frozenset(
     f"{kind}.{action}" for kind in _EXPERT_KINDS for action in _EXPERT_ACTIONS
 ) | frozenset({
     "agent_templates.update", "agent_templates.delete",
+    "agent_groups.update",
 })
 ADMITTED_METHODS = CHAT_METHODS | EXPERT_PACKAGE_METHODS
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
@@ -224,6 +225,13 @@ def _apply_enterprise_policy(base: dict, loaded: Any) -> dict:
     return merged
 
 
+# The memory overlays are process-wide caches. A process reads them from the
+# Gateway DB on its first agent-config load and on refresh(); a worker that
+# misses the Runtime refresh still converges within this interval.
+_MEMORY_CONFIG_RELOAD_SECONDS = 30.0
+_memory_config_reloaded_at: float | None = None
+
+
 class DefaultConfigProvider:
     name = "default"
 
@@ -249,7 +257,7 @@ class DefaultConfigProvider:
         # worker (or one without Runtime refresh notifications) does not depend
         # on Gateway startup or a shared Python process to populate them.
         try:
-            await self._refresh_memory_configs()
+            await self._refresh_memory_configs_if_due()
         except Exception:
             logger.warning(
                 "memory configuration refresh failed; keeping last applied values",
@@ -275,6 +283,17 @@ class DefaultConfigProvider:
             )
             invalidate_enterprise_config_caches()
             await self._refresh_memory_configs()
+
+    async def _refresh_memory_configs_if_due(self) -> None:
+        global _memory_config_reloaded_at
+        now = time.monotonic()
+        if (
+            _memory_config_reloaded_at is not None
+            and now - _memory_config_reloaded_at < _MEMORY_CONFIG_RELOAD_SECONDS
+        ):
+            return
+        await self._refresh_memory_configs()
+        _memory_config_reloaded_at = time.monotonic()
 
     @staticmethod
     async def _refresh_memory_configs() -> None:

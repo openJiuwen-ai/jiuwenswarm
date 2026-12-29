@@ -514,6 +514,24 @@ def test_team_list_session_selector_uses_params_session_id() -> None:
     )
 
 
+def test_workspace_quota_policy_refresh_uses_the_dedicated_url() -> None:
+    sent = assemble_rest_request(
+        E2AEnvelope(
+            request_id="req-1",
+            channel="gateway",
+            method="workspace.quota_policy.refresh",
+            params={},
+        ),
+        base_url="http://10.0.0.8:8766",
+    )
+    assert sent.verb == "POST"
+    assert sent.url == "http://10.0.0.8:8766/api/v1/workspace/quota-policies/refresh"
+    assert REST_ROUTES["workspace.quota_policy.refresh"] == (
+        "POST",
+        "/workspace/quota-policies/refresh",
+    )
+
+
 def test_session_asset_routes_are_declared_rows() -> None:
     assert REST_ROUTES["session.assets.list"] == ("GET", "/sessions/{session_id}/assets")
     assert REST_ROUTES["session.assets.register"] == ("POST", "/sessions/{session_id}/assets")

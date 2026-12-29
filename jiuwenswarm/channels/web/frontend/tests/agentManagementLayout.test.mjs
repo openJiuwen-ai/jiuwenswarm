@@ -1163,8 +1163,9 @@ test('management pickers expose source tabs and preserve install/connect actions
 });
 
 test('Expert Team chat creation uses the standard new-chat welcome in Agent mode', () => {
-  // AgentManagementPanel 有两个入口：JiuwenMate 版用 agent-group-creator，个人版走统一入口
-  // workswarm-builtin；两者都强制单 Agent 模式，且走标准新会话欢迎态（不传 welcomeVariant）。
+  // AgentManagementPanel 有两个入口：JiuwenMate 版用 agent-group-creator，主入口按版本选择
+  // 预选技能（个人版 workswarm-builtin，企业版 agent-group-creator）；两者都强制单 Agent 模式，
+  // 且走标准新会话欢迎态（不传 welcomeVariant）。
   const jiuwenmateGroupCreate = appSource.match(
     /onCreateGroupViaChat=\{\(\) => \{\s*setIsJiuwenMate\(false\);[\s\S]*?initialSelectedSkills: \['agent-group-creator'\][\s\S]*?\}\}/,
   )?.[0];
@@ -1176,9 +1177,18 @@ test('Expert Team chat creation uses the standard new-chat welcome in Agent mode
     /onCreateGroupViaChat=\{\(\) => requestSessionNavigation\('new', \{[\s\S]*?\}\)\}/,
   )?.[0];
   assert.ok(personalGroupCreate);
-  assert.match(personalGroupCreate, /initialSelectedSkills: \['workswarm-builtin'\]/);
+  assert.match(personalGroupCreate, /initialSelectedSkills: \[resolveChatCreateSkill\('group', isEnterprise\(\)\)\]/);
   assert.match(personalGroupCreate, /forceMode: 'agent'/);
   assert.doesNotMatch(personalGroupCreate, /welcomeVariant/);
+});
+
+test('Expert chat creation preselects the edition creator skill in Agent mode', () => {
+  const expertCreate = appSource.match(
+    /onCreateViaChat=\{\(\) => requestSessionNavigation\('new', \{[\s\S]*?\}\)\}/,
+  )?.[0];
+  assert.ok(expertCreate);
+  assert.match(expertCreate, /initialSelectedSkills: \[resolveChatCreateSkill\('agent', isEnterprise\(\)\)\]/);
+  assert.match(expertCreate, /forceMode: 'agent'/);
 });
 
 test('Expert/Team chat creation seeds the skill chip before the prompt text', () => {

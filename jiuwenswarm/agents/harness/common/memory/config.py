@@ -129,8 +129,6 @@ def apply_memory_config_payload(payload: dict[str, Any] | None) -> dict[str, Any
     if not is_enterprise():
         return {"ok": True, "source": MEMORY_CONFIG_SOURCE_YAML}
 
-    clear_config_cache()
-
     if not isinstance(payload, dict):
         _memory_config_db_cache = None
         _memory_config_cache_source = None
@@ -174,7 +172,6 @@ async def reload_memory_config_from_gateway_db() -> dict[str, Any]:
 
         _memory_config_db_cache = None
         _memory_config_cache_source = None
-        clear_config_cache()
         return {"ok": True, "source": MEMORY_CONFIG_SOURCE_YAML}
     except Exception as exc:  # noqa: BLE001
         logger.warning(

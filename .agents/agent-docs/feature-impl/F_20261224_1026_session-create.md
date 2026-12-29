@@ -42,6 +42,8 @@ designs: [D-20261223-1209-session-create]
 
 ## 3. 验证
 
+[!13202 的验证说明](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13202/discuss) 将扩展字段查询的定向验证定位到 `d81c36d1a3`，会话元数据、查询事件与会话创建共 121 项通过。使用 Core `f0f93583` 和 Gateway `6a8cb5f3` 扩大复测范围后，2545 项通过，另有 1 项因 Windows 环境限制跳过。此前使用本地 Gateway `1389f8c4` 时，6 个 `session.state` 用例导入失败，切回锁定版本后这 6 项均通过。
+
 - [创建测试](../../../tests/unit_tests/runtime/test_session_create_provisioner.py)覆盖预热命中、集群准备前保存、仅订阅时不生成空字段、并发重试和拒绝后释放占用。
 - 在隔离 Worker 上通过 HTTP 和 WebSocket 验证 Code 模式下的 `agent.plan`、`code.plan`、`agent.code.plan` 均命中同一个精确订阅。用同一令牌并发提交新旧名称，放行时只创建一次，拒绝时两次请求均失败且无存档。
 - 在隔离进程中验证 Work、Code 下单 Agent、集群和 PTC 的普通及计划模式，另含 Design 和独立 Normal，共 14 种。按原有条件启用 PTC、创建 Design 项目。无订阅均可创建，通配订阅首次保存前各触发一次，同令牌重试不重复触发。换成拒绝插件后，14 种均无存档。

@@ -1431,11 +1431,25 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 'call `request_a4p_intent_authorization`',
                 'Read-only operations also require this preparation',
                 'Only tools outside this list may be',
+                'Submit only listed tools to A4P',
+                'call unlisted tools such as `cron_create_job` and `cron_toggle_job` directly under normal permission checks',
+                '`ask` still requires approval',
+                'A4P_ACTION_SCOPE_UNSUPPORTED means the tool is outside A4P and no approval decision was made',
+                'Never bypass rejection, failure or scope mismatch for a listed tool via ordinary approval',
                 'Submit multiple actions together',
                 'Ordinary parameters need not be known',
                 'complete exact commands',
                 'must not absorb whitespace, Shell operators, redirections, or extra arguments',
                 'a filename glob under a fixed directory',
+                'The current directory is `runtime.paths.cwd`',
+                'submit list_files and read_file together',
+                'without expanding to parents or siblings',
+                '`/dir/*`, one level',
+                'Only if the user requests subdirectories, use `/dir/**` for list_files',
+                'read_file/write_file/edit_file (files at every level',
+                '`/dir/**/*.md`',
+                'a fixed absolute base below the filesystem root',
+                'Reuse approved scopes directly with concrete values',
                 'never a bare *',
                 'Use dedicated file tools for writes',
                 'Choose a feasible plan once and proceed',
@@ -1452,6 +1466,8 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 'complete future scope using the returned cronJobId',
                 'enable after ok=true',
                 'Keep the job disabled',
+                'partial approval, insufficient scope or any unlisted future `ask` call',
+                'or rely on interactive approval during execution',
                 'Do not repeat rejected or failed requests unchanged',
                 'Execute only permittedActions',
                 'unapprovedActions still lack approval',
@@ -1477,11 +1493,26 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 '必须先调用 `request_a4p_intent_authorization`',
                 '只读操作也必须先提交',
                 '只有列表外的工具',
+                '仅向 A4P 提交列表内工具',
+                '交互会话中直接调用列表外工具（如 `cron_create_job`、`cron_toggle_job`）',
+                '遵守宿主普通权限护栏，`ask` 仍需审批',
+                'A4P_ACTION_SCOPE_UNSUPPORTED 表示工具超出支持范围，尚未作出审批决定',
+                '列表内工具授权被拒绝、失败或范围不匹配时，不得改走普通审批绕过限制',
                 '合并提交多个 actions',
                 '无需提前确定普通参数',
                 '默认授权完整精确命令',
                 '不得覆盖空白、Shell 运算符、重定向或额外参数',
                 '固定目录下的文件名 glob',
+                '当前目录以 `runtime.paths.cwd` 为准',
+                '合并申请 list_files 和 read_file',
+                '不自行扩大到父目录或兄弟目录',
+                '`/dir/*` 仅限同层',
+                '仅当用户要求包含子目录时申请 `/dir/**`',
+                'list_files 覆盖该目录及所有子目录',
+                'read_file/write_file/edit_file 覆盖各层文件',
+                '`/dir/**/*.md`',
+                '文件系统根目录之下的固定绝对路径',
+                '复用已批准范围，直接用具体参数执行',
                 '不得使用裸 *',
                 '使用专用文件工具写入',
                 '选定可行计划后执行',
@@ -1491,7 +1522,9 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 '不扩大范围或猜测缺失信息',
                 '复用已批准范围',
                 'Cron 不能分阶段授权',
-                '范围不足时保持禁用',
+                '部分批准或范围不足时保持禁用',
+                '未来执行需要列表外的 `ask` 工具时也保持禁用',
+                '不能分阶段授权或依赖执行时交互审批',
                 '准备和执行放入未来计划',
                 '同一计划生成 description 和 actions',
                 '使用系统指定的默认创建工具',
@@ -1526,6 +1559,8 @@ async def test_a4p_guidance_is_a_runtime_attachment_not_cached_system_prompt(
     required,
     forbidden,
 ):
+    from jiuwenswarm.agents.harness.common.tools.a4p_tools import get_a4p_supported_action_names
+
     monkeypatch.setattr(
         "jiuwenswarm.common.config.get_config",
         lambda: {"a4p": {"enabled": True}},
@@ -1544,6 +1579,10 @@ async def test_a4p_guidance_is_a_runtime_attachment_not_cached_system_prompt(
         await agent.prompt_attachment_manager.collect_for_session("sess1")
     )
     assert heading in rendered
+    scope_line = next(line for line in rendered.splitlines() if "`request_a4p_intent_authorization`" in line)
+    listed = re.findall(r"`(\w+)`", scope_line.split("`request_a4p_intent_authorization`", 1)[0])
+    assert tuple(listed) == get_a4p_supported_action_names()
+    assert {"cron_create_job", "cron_toggle_job"}.isdisjoint(listed)
     for text in required:
         assert text in rendered
     for text in forbidden:
@@ -1717,7 +1756,16 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", ["__cron__", "web"])
-async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, channel):
+@pytest.mark.parametrize(
+    ("language", "heading", "path_guidance"),
+    [
+        ("en", "A4P Cron Authorization Scope", "Use concrete paths"),
+        ("cn", "A4P 定时任务授权范围", "使用已批准模式内的具体路径"),
+    ],
+)
+async def test_cron_a4p_scope_is_injected_as_runtime_attachment(
+    monkeypatch, channel, language, heading, path_guidance,
+):
     class _Runtime:
         @staticmethod
         async def cron_intent_authorization_summary(job_id):
@@ -1728,7 +1776,11 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
                     {
                         "name": "write_file",
                         "params": {"file_path": "/workspace/reports/*.md"},
-                    }
+                    },
+                    {
+                        "name": "edit_file",
+                        "params": {"file_path": "/workspace/reports/**/*.md"},
+                    },
                 ],
                 "expireAt": "2099-01-01T00:00:00Z",
             }
@@ -1741,22 +1793,25 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
         "jiuwenswarm.agents.harness.common.a4p.runtime.get_a4p_runtime",
         lambda: _Runtime(),
     )
-    builder = SystemPromptBuilder(language="en")
+    builder = SystemPromptBuilder(language=language)
     agent = _FakeAgent(builder)
-    rail = RuntimePromptRail(language="en", channel=channel)
+    rail = RuntimePromptRail(language=language, channel=channel)
     rail.init(agent)
     rail.set_request_metadata({"cron": {"job_id": "job-1"}})
     ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
 
     await rail._sync_a4p_cron_authorization_scope_attachment(ctx)
 
-    assert "A4P Cron Authorization Scope" not in builder.build()
+    assert heading not in builder.build()
     rendered = agent.prompt_attachment_manager.render(
         await agent.prompt_attachment_manager.collect_for_session("sess1")
     )
-    assert "# A4P Cron Authorization Scope" in rendered
+    assert f"# {heading}" in rendered
     assert '"name": "write_file"' in rendered
     assert "/workspace/reports/*.md" in rendered
+    assert '"name": "edit_file"' in rendered
+    assert "/workspace/reports/**/*.md" in rendered
+    assert path_guidance in rendered
 
 
 @pytest.mark.asyncio

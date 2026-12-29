@@ -45,6 +45,7 @@ from jiuwenswarm.extensions_v2.management.catalog import (
     entry_from_root,
     find_entry,
     installed_version,
+    list_builtin_packages,
     list_catalog,
     list_mine,
     merge_versions,
@@ -371,6 +372,16 @@ async def _dispatch(
             if parsed.scope == "catalog"
             else list_mine(examples_dir, state, install_dir=install_dir)
         )
+        if parsed.scope == "mine":
+            existing_ids = {str(item.get("packageId") or item.get("id") or "") for item in packages}
+            builtin_packages = list_builtin_packages(
+                manager.prepared_packages.roots,
+                manager.active_packages(),
+                install_dir=install_dir,
+            )
+            for card in builtin_packages:
+                if str(card.get("packageId") or card.get("id") or "") not in existing_ids:
+                    packages.append(card)
         cache = None
         degraded = False
         if parsed.scope == "catalog":
@@ -445,7 +456,13 @@ async def _dispatch(
                 return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
             if bundle_record is None and entry.is_bundle:
                 bundle_record = store.active_bundle(entry.package_id) or store.get_bundle(entry.package_id)
-        detail = project_detail(entry, state, install_dir=install_dir)
+        detail = project_detail(
+            entry,
+            state,
+            install_dir=install_dir,
+            builtin_roots=manager.prepared_packages.roots,
+            active_records=manager.active_packages(),
+        )
         if entry.is_bundle:
             if bundle_record is not None and bundle_record.asset_id:
                 try:
@@ -547,6 +564,10 @@ async def _dispatch(
                     manager, store, parsed, install_dir, require_all_members=require_all_members,
                 )
             )
+        for outcome in outcomes:
+            failure = containers.disabled_install_report(outcome, parsed.locale)
+            if failure is not None:
+                outcome.reports.append(failure)
         reports = [report for outcome in outcomes for report in outcome.reports]
         installed = _installed_packages(manager, reports)
         for outcome in outcomes:
@@ -663,10 +684,13 @@ async def _dispatch(
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
         bundle = _selected_bundle(store, parsed)
         if bundle is not None:
-            return await containers.apply_container_action(
+            result = await containers.apply_container_action(
                 manager, store, bundle, "set_enabled", enable=parsed.enable is True,
                 require_all_members=require_all_members,
             )
+            if parsed.enable and not result["reports"] and result.get("bundle", {}).get("overallStatus") == "disabled":
+                result["reports"] = [containers.disabled_bundle_report(bundle.bundle_id, "enable", parsed.locale)]
+            return result
         if parsed.version and store.get_bundle(parsed.package_id) is not None:
             raise PackageNotFound(parsed.package_id)
         if parsed.version:
@@ -1231,7 +1255,7 @@ async def _batch_set_enabled(
             payload = await _dispatch(
                 manager,
                 ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
-                _Request(package_id=package_id, enable=enable),
+                _Request(package_id=package_id, enable=enable, locale=parsed.locale),
                 require_all_members=require_all_members,
             )
             item_reports = list(payload.get("reports") or ())

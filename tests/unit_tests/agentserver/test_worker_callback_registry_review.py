@@ -114,7 +114,10 @@ async def test_cleanup_cancellation_preserves_original_startup_error(
 async def test_worker_does_not_bind_front_http_port(
     monkeypatch, missing_app_services, worker_callback_framework,
 ):
-    from jiuwenswarm.agents.harness.common.rails import session_token_usage_rail
+    from jiuwenswarm.agents.harness.common.rails import (
+        custom_subagent_tools_hook,
+        session_token_usage_rail,
+    )
     from jiuwenswarm.common import config, credentials
     from jiuwenswarm.extensions_v2 import assembly
     from jiuwenswarm.server import agent_http_server
@@ -141,6 +144,7 @@ async def test_worker_does_not_bind_front_http_port(
     monkeypatch.setattr(lifecycle.telemetry, "install_runtime_observability", lambda _server: None)
     monkeypatch.setattr(assembly, "install_extensions", AsyncMock())
     monkeypatch.setattr(session_token_usage_rail, "install_session_token_usage_subagent_hook", lambda: None)
+    monkeypatch.setattr(custom_subagent_tools_hook, "install_custom_subagent_tools_hook", lambda: None)
     monkeypatch.setattr(lifecycle.capabilities, "start_optional_preparation", AsyncMock())
     monkeypatch.setattr(agent_http_server, "start_http_if_enabled", start_http)
 

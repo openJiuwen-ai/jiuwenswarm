@@ -74,6 +74,17 @@ async def test_install_returns_triple_when_user_matches(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_group_update_passes_agent_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind(monkeypatch, allowed_user="alice")
+
+    assert await authorize_agent(_envelope("agent_groups.update", user_id="alice")) == (
+        "g1",
+        "bot-1",
+        "alice",
+    )
+
+
+@pytest.mark.asyncio
 async def test_history_get_skips_agent_admission(monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _bind(monkeypatch, allowed_user="alice")
 

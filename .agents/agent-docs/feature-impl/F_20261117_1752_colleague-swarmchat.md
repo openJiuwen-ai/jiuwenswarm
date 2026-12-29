@@ -33,6 +33,8 @@ migration_sha256: 3398f4a7b321115cda3b48f73998346f97177fc4a2e40ef325b21c16fc4139
 ## 实际范围与决定
 
 依据 D-20261116-1201-colleague-swarmchat-membership 实现建群与动态加同事、独立 core 身份、持久 @ 请求、同事调度、回帖和审批卡片。
+
+同一设计标识也见 [agent-core 的群成员身份与回调记录](https://gitcode.com/openJiuwen/agent-core/blob/d9b35d900264495db0c601b8b82a5255ada13c99/.agents/agent-docs/feature-impl/F_20261117_1752_host-managed-group-member.md)。两仓均未收录该设计原文。
 SwarmChat 与 IM 共用 search_group_messages，消息免分享审批，读取仍检查身份和成员资格；IM 连接按同事配置归并。
 本次消息审批策略替代原消息查询必须批准的规则；文件、在线文档及工具操作审批保留。已迁移相应旧测试，保留底层授权和撤销覆盖。
 

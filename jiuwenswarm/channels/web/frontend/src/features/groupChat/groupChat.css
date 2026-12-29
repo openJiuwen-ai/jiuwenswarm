@@ -239,11 +239,13 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
   border: 1px solid var(--color-border-default);
   border-radius: 10px;
   padding: 6px;
-  background: var(--color-surface-elevated);
+  background: var(--color-surface-popover);
 }
 .group-chat-mention-menu button { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 10px; border-radius: 8px; }
 .group-chat-mention-menu button:hover,
 .group-chat-mention-menu button[aria-selected="true"] { background: var(--color-surface-muted); }
+/* 主题的弹出层颜色可能与高亮底色相同，键盘活动项另有内描边 */
+.group-chat-mention-menu button[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--color-border-focus); }
 .group-chat-mention-menu .group-chat-assignee-avatar { width: 24px; height: 24px; }
 .group-chat-execution { border: 1px solid var(--color-border-default); border-radius: 12px; padding: 4px 16px 16px; margin: 0 0 36px; background: var(--color-surface-card); }
 .group-chat-execution > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
@@ -326,7 +328,7 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
 @media (max-width: 760px) {
   .group-chat-workspace { position: relative; }
   .group-chat-workspace .resize-divider { display: none; }
-  .group-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%) !important; z-index: 20; background: var(--color-surface-panel); }
+  .group-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%) !important; z-index: 20; background: var(--color-surface-popover); }
   .group-chat-panel-close { display: inline-flex; }
   .group-chat-panel.is-plugin > header { padding-right: 56px; }
   .group-chat-panel.is-plugin:has(> .group-chat-plugin-body > .webui-iframe > .webui-iframe__controls) > header {
@@ -403,7 +405,7 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
 .group-chat-ring circle { fill: none; stroke-width: 3; }
 .group-chat-mini-ring { flex-shrink: 0; }
 .group-chat-mini-ring circle { fill: none; stroke-width: 1.8; }
-.group-chat-ring-track { stroke: var(--color-task-progress-track); }
+.group-chat-ring-track { stroke: var(--color-progress-track); }
 .group-chat-ring-value { stroke: var(--color-feedback-success); stroke-linecap: round; transition: stroke-dashoffset .3s; }
 .group-chat-subtask-status.is-running b { position: relative; display: inline-flex; align-items: baseline; color: var(--color-text-primary); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .group-chat-subtask-status.is-running small { display: inline; margin: 0; color: inherit; font-size: 9px; }

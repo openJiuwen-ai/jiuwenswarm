@@ -3060,6 +3060,17 @@ class JiuWenSwarm:
         params = dict(request.params) if isinstance(request.params, dict) else {}
         metadata = request.metadata if isinstance(request.metadata, dict) else None
         manager = self._ensure_connector_source_manager()
+        ensure = getattr(manager, "ensure_enterprise_connector_sources", None)
+        if callable(ensure):
+            try:
+                pending = ensure(request)
+                if inspect.isawaitable(pending):
+                    await pending
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[mcp] enterprise connector source hydrate failed",
+                    exc_info=True,
+                )
         # Catalog reads use the facade ConnectorSourceManager. Live-agent
         # side effects (credential sync, unregister, skill-rail refresh) must
         # fan out through the request-bound AgentManager. The stateless

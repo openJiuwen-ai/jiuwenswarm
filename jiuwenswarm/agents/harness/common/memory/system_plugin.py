@@ -161,6 +161,8 @@ class MemorySession:
     tasks: set = field(default_factory=set)
     current_turn: str = ""
     project_locked: bool = False
+    session_end_extract: bool = False
+    has_capture: bool = False
     configuration: str = ""
     closing: bool = False
 
@@ -175,7 +177,7 @@ class AgentMemoryExtension:
     def register(self, registrar) -> None:
         for event, callback in (
             ("turn.start", self.on_start), ("prompt.compose", self.on_prompt),
-            ("turn.complete", self.on_complete),
+            ("turn.complete", self.on_complete), ("server.end", self.on_shutdown),
             ("session.end", self.on_session_end),
         ):
             registrar.register_event_handler(event, callback, {}, "user")
@@ -281,6 +283,7 @@ class AgentMemoryExtension:
             try:
                 await provider.initialize(**identity)
                 state = MemorySession(agent or host.instance, provider, identity, project, scene)
+                state.session_end_extract = scene == "agent" and options.get("session_end_extract") is True
                 state.project_locked = scene in {"code", "team"}
                 state.configuration = configuration
                 self._sessions[key] = state
@@ -471,10 +474,12 @@ class AgentMemoryExtension:
                     "partial", "unknown", "unconfirmed", "conflict", "rejected",
                 }:
                     logger.warning("System memory capture status=%s", result["status"])
+                else:
+                    state.has_capture = True
         except Exception:
             logger.exception("System memory capture unavailable")
 
-    async def _close_state(self, state) -> None:
+    async def _close_state(self, state, *, session_ended: bool = False) -> None:
         state.closing = True
         tasks = state.tasks - {asyncio.current_task()}
         if tasks:
@@ -490,16 +495,36 @@ class AgentMemoryExtension:
         state.tools.clear()
         state.resources.clear()
         state.turns.clear()
-        await state.provider.shutdown()
+        # The session.end callback runs outside the original request's write permissions.
+        try:
+            if session_ended and state.session_end_extract and state.has_capture:
+                await state.provider.on_session_end([])
+        except Exception as exc:
+            logger.warning("Memory session extraction failed (%s)", type(exc).__name__)
+        finally:
+            await state.provider.shutdown()
 
     async def on_session_end(self, event, ops, next_handler):
         output = await next_handler(event)
         async with self._lock:
             for key, state in list(self._sessions.items()):
                 if key[0] == event.event_input.sessionId:
-                    await self._close_state(state)
+                    await self._close_state(state, session_ended=True)
                     self._sessions.pop(key)
         return output
+
+    async def on_shutdown(self, event, ops, next_handler):
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+        try:
+            await self.close()
+        except Exception:
+            logger.exception("System memory plugin shutdown failed")
+        try:
+            await local_memory_service.close()
+        except Exception:
+            logger.exception("Worker Local memory shutdown failed")
+        return await next_handler(event)
 
     async def drain(self) -> None:
         tasks = self._in_flight - {asyncio.current_task()}
