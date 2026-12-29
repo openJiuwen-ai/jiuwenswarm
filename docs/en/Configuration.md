@@ -22,6 +22,12 @@ The configuration panel is organized into three tabs:
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
 
+### Default request timeout for User Web
+
+HTTP and WebSocket requests default to 60 seconds. Set `WEB_REQUEST_TIMEOUT_SECONDS=90` in the deployment tool’s `.env.custom` or in the Web server environment. Redeploy Web and refresh the page. Valid values are integers from 1 to 2147483 in seconds. Missing, blank, or invalid values fall back to 60 seconds.
+
+A timeout specified by an individual request takes precedence. For ordinary HTTP chat requests, the timer stops when the SSE response headers arrive. Streaming can continue beyond 60 seconds. This setting leaves WebSocket connection, proxy, and model timeouts unchanged.
+
 ### Project instructions
 
 Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.

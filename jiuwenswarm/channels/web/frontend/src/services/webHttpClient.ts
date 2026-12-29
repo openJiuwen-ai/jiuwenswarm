@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { permissionQuestionKind } from '../stores/pendingQuestionQueue';
 import { getGatewayHttpBase } from '../utils/env';
+import { getDefaultRequestTimeoutMs } from '../utils/requestTimeout';
 import { isEnterprise } from '../edition';
 import i18n from '../i18n';
 import { buildRuntimeIdentityHeaders } from './runtimeScope';
@@ -65,7 +66,6 @@ function turnOffLiveLamp(sessionId: string): void {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 5;
-const DEFAULT_TIMEOUT_MS = 15000;
 
 /** 企业版刷新/关页会 abort 进行中的 SSE；此时勿发 interrupt，让 Agent 后台继续。 */
 let pageUnloading = false;
@@ -906,7 +906,7 @@ export class WebHttpClient {
       && !isSteerSessionInputParams(params);
     const controller = new AbortController();
     this.inflight.set(requestId, controller);
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const awaitRuntimeAccepted =
       options.awaitRuntimeAccepted === true && assembled.kind === 'sse';
     const timeoutId = window.setTimeout(() => {
