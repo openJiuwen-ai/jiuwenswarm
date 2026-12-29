@@ -110,6 +110,17 @@ async def test_legacy_ppt_segment_hint_in_english(legacy_skill, invoke_segment, 
     assert not invoke_segment.instances[0].artifact_holder
 
 
+@pytest.mark.parametrize('metadata', [{'language': 'en'}, {'preferred_language': 'en-US'}])
+async def test_missing_resume_entry_hint_in_english(invoke_segment, monkeypatch, metadata):
+    monkeypatch.setattr(tools, 'get_current_request_metadata', lambda: metadata)
+    result = await invoke_segment.invoke({'skill': 'demo-craft', 'query': 'Continue', 'resume_interrupted': True})
+    assert result['status'] == 'invalid_args' and result['error'] == 'invalid_interrupted_resume'
+    hint = result['continue_hint']
+    assert 'original accelerator ' in hint and 'starting stage ID' in hint
+    assert 'original accelerators' in hint and 'complete stage list' in hint
+    assert render_tool_result_for_llm(normalize_tool_result(result)) == f'invalid_interrupted_resume: {hint}'
+
+
 async def test_resume_interrupted_tool_without_query(batch_fixture, invoke_segment, monkeypatch):
     batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
     batch_fixture.save()

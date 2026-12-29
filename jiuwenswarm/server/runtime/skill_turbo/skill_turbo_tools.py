@@ -1703,7 +1703,13 @@ false只执行指定单段。仅适用于已声明的分段。
     if not isinstance(resume_interrupted, bool) or (resume_interrupted and invalid_resume_mode):
         return _result(skill, accelerator, 'invalid_args', error='invalid_interrupted_resume')
     if resume_interrupted and missing_selection:
-        hint = '恢复中断批次缺少入口。自动组批请传原 accelerator（批次起始阶段 ID），显式组批请传原 accelerators（完整阶段列表）。'
+        hint = (
+            'Missing batch entry for resume. For an automatic batch, pass the original accelerator '
+            '(the starting stage ID). For an explicit batch, pass the original accelerators (the complete stage list).'
+            if _resolve_stop_hint_language() == 'en'
+            else '恢复中断批次缺少入口。自动组批请传原 accelerator（批次起始阶段 ID），'
+                 '显式组批请传原 accelerators（完整阶段列表）。'
+        )
         return _result(skill, accelerator, 'invalid_args', error='invalid_interrupted_resume',
                        continue_hint=hint, display=f'invalid_interrupted_resume: {hint}')
     skill_lookup = skill and missing_selection
