@@ -96,6 +96,7 @@ flowchart LR
 | `conversation.session.content.after` | `list` | 单轮回复内容之后、footer 之前，按 `instance_key=requestId` 归属；本轮收到首批带 `requestId` 的输出（思考、工具或正文）即挂载，思考/工具阶段显示在本轮末行下方，正文出现后显示在最后一条助手消息之后、footer 之前 |
 | `conversation.turn.footer.actions` | `list` | 单轮回复 meta 行，横向排列 |
 | `message.assistant.meta` | `list` | 助手消息 meta 行，按 `instance_key=requestId` 对应单轮实例 |
+| `message.error.actions` | `list` | 出错轮次的报错消息内部右侧，横向排列；按 `instance_key=requestId` 对应该轮。报错消息显示为通栏的报错提示条，报错文字在左、操作在右；报错消息不带请求 ID 时不挂载 |
 | `application.entry` | `single` | 应用范围的首次访问入口 |
 | `application.sidebar.footer` | `list` | 左侧图标栏底部的应用范围入口区；最多 3 个实例，每个实例最大宽度与侧栏一致、最大高度为 48px |
 | `application.settings` | `list` | 设置页内容区 |

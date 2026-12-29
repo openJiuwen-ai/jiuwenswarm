@@ -20,7 +20,8 @@ tags:
 - event
 - feedback
 scope: 新增内置通知事件 session.turn_failed，在一轮会话执行失败且错误帧已送达客户端后发布，供内置「用户反馈」插件提供报错反馈入口；覆盖发布位置、失败判定、事件字段、故障隔离和插件侧的订阅约定
-related: []
+related:
+- F_20261223_1005_session-turn-failed
 files:
 - jiuwenswarm/extensions_v2/event_types/session_turn_failure.py
 - jiuwenswarm/extensions_v2/bootstrap.py
@@ -55,7 +56,7 @@ files:
 - 不替插件决定是否提示；心跳任务、登录类错误的过滤由插件完成。
 - 不建设浏览器插件到后端插件的调用通道。
 
-本方案于 2026-12-22 与架构师在仓库外对齐，2026-12-23 按对齐结果实施，本文按实施结果建档。当前事件契约见 [S_28_session-turn-failed](../../../specs/jiuwenswarm/extensions_v2/S_28_session-turn-failed.md)，事件的验证见 `tests/unit_tests/extensions_v2/test_session_turn_failure.py`。使用本事件的首个插件（内置「用户反馈」插件）随另一个改动交付，其实现与验证记录届时另行建档。
+本方案于 2026-12-22 与架构师在仓库外对齐，2026-12-23 按对齐结果实施，本文按实施结果建档。当前事件契约见 [S_28_session-turn-failed](../../../specs/jiuwenswarm/extensions_v2/S_28_session-turn-failed.md)，事件的验证见 `tests/unit_tests/extensions_v2/test_session_turn_failure.py`。使用本事件的首个插件是内置的「用户反馈」插件，其实现与验证记录见 [F_20261223_1005_session-turn-failed](../../../feature-impl/F_20261223_1005_session-turn-failed.md)。
 
 ## 一轮失败的路径
 

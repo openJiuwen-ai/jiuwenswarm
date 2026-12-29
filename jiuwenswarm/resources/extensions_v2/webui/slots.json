@@ -23,5 +23,6 @@
   { "id": "conversation.list.item.suffix", "display": "single", "scopes": ["session"], "rootComponents": ["Icon", "Image"], "strictRoot": true, "pageContext": "conversationListItem" },
   { "id": "conversation.header.title.after", "display": "list", "scopes": ["session"], "maxVisible": 2, "agentServer": { "limitToVisible": true } },
   { "id": "conversation.header.actions", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": { "limitToVisible": true } },
-  { "id": "message.assistant.meta", "display": "list", "scopes": ["session"], "agentServer": {} }
+  { "id": "message.assistant.meta", "display": "list", "scopes": ["session"], "agentServer": {} },
+  { "id": "message.error.actions", "display": "list", "scopes": ["session"], "agentServer": {} }
 ]
