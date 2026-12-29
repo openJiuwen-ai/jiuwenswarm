@@ -74,7 +74,9 @@ _SENSITIVE_KW_LITERALS = _expand_sensitive_kw_literals(_SENSITIVE_KW)
 _KV_SENSITIVE_PATTERN = re.compile(
     rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?\s*[:=]\s*)'
     # 值：引号串，或非 JSON 结构起始的标量（避免把 `"credentials": {` 整段吃掉）。
-    r'(?P<val>"[^"]*"|\'[^\']*\'|[^,\s"\'\}\]\{\[]+)'
+    # Authorization: Bearer <token> used to match only the scheme word: keep the
+    # scheme in the match and mask the whole credential after it (#8583).
+    r'(?P<val>"[^"]*"|\'[^\']*\'|(?:Bearer|Basic|Token)\s+[^,\s"\'\}\]\{\[]+|[^,\s"\'\}\]\{\[]+)'
 )
 _KV_SENSITIVE_REPLACEMENT = rf"\g<prefix>{DEFAULT_REPLACEMENT}"
 
