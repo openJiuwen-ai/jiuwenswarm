@@ -53,6 +53,60 @@ class NetworkSetupError(RuntimeError):
     """Raised when required network isolation setup fails."""
 
 
+_THREAD_NETNS_PATH = "/proc/thread-self/ns/net"
+
+
+def _read_thread_netns_id() -> str:
+    """Return the calling thread's network namespace inode, e.g. ``net:[402653xxxx]``."""
+    return os.readlink(_THREAD_NETNS_PATH)
+
+
+def _capture_startup_netns_id() -> str:
+    try:
+        return _read_thread_netns_id()
+    except OSError:
+        return ""
+
+
+# Recorded on the importing thread, which for the server is the process
+# main thread still in the host (or container) netns. Sandbox filter writes
+# with ``namespace=None`` must not land here.
+_STARTUP_NETNS_ID = _capture_startup_netns_id()
+
+
+def _filter_target_label(namespace: str | None) -> str:
+    if namespace:
+        return namespace
+    try:
+        return f"ns={_read_thread_netns_id()}"
+    except OSError:
+        return "current"
+
+
+def _assert_sandbox_filter_netns(namespace: str | None) -> None:
+    """Refuse sandbox INPUT/OUTPUT programming in the process startup netns.
+
+    ``namespace=None`` means "write the current thread's netns". Create and
+    hot-update join the sandbox first, then call in with ``None``. If that
+    join did not happen, the write would hit the host filter table.
+    Named namespaces go through ``ip netns exec`` and skip this check.
+    """
+    if namespace:
+        return
+    try:
+        current = _read_thread_netns_id()
+    except OSError as exc:
+        raise NetworkSetupError(
+            "Cannot identify current thread network namespace; "
+            "refusing to install sandbox filter rules"
+        ) from exc
+    if not _STARTUP_NETNS_ID or current == _STARTUP_NETNS_ID:
+        raise NetworkSetupError(
+            "Refusing to install sandbox filter rules in the host network "
+            f"namespace ({current})"
+        )
+
+
 def _format_command_error(cmd: list[str], result: subprocess.CompletedProcess) -> str:
     details = [
         f"Command '{' '.join(cmd)}' failed with exit code {result.returncode}.",
@@ -2047,6 +2101,7 @@ def apply_iptables_rules(
     bring_up_loopback: bool = True,
 ) -> None:
     """Apply iptables rules inside the current (unshared) network namespace."""
+    _assert_sandbox_filter_netns(namespace)
     if bring_up_loopback:
         setup_loopback(namespace=namespace)
     use_restore = _can_iptables_restore(4) and (
@@ -2074,7 +2129,7 @@ def apply_iptables_rules(
         )
     logger.info(
         "Network filter rules restored in %s: egress blocked=%d ingress blocked=%d",
-        namespace or "current",
+        _filter_target_label(namespace),
         len(egress_rules.blocked_ips),
         len(ingress_rules.blocked_ips),
     )
@@ -2087,10 +2142,14 @@ def flush_filter_rules(namespace: str | None = None) -> None:
     :func:`setup_network_isolation` can rebuild rules from scratch.
     Does not touch NAT/FORWARD or host-side uplink rules.
     """
+    _assert_sandbox_filter_netns(namespace)
     for chain in ("INPUT", "OUTPUT"):
         _run_iptables_both(["-F", chain], namespace=namespace)
         _run_iptables_both(["-P", chain, "ACCEPT"], namespace=namespace)
-    logger.info("Flushed filter INPUT/OUTPUT rules in namespace %s", namespace or "current")
+    logger.info(
+        "Flushed filter INPUT/OUTPUT rules in namespace %s",
+        _filter_target_label(namespace),
+    )
 
 
 def setup_network_isolation(
