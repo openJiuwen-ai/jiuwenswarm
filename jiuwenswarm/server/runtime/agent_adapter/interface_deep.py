@@ -2873,6 +2873,7 @@ class JiuWenSwarmDeepAdapter:
         self._skill_evolution_rail: SkillEvolutionRail | None = None
         self._evolution_interrupt_rail: EvolutionInterruptRail | None = None
         self._evolution_auto_save_deferred = False
+        self._evolution_approval_replays = 0
         self._ttse_rail: Any | None = None
         self._skill_create_rail: SkillCreateRail | None = None
         self._symphony_graph_evolution_rail: Any = None
@@ -12430,12 +12431,20 @@ class JiuWenSwarmDeepAdapter:
                 exc,
             )
 
+    def _evolution_language(self, requested: str) -> str:
+        """Keep the discovered tool fingerprint stable until the original answer is consumed."""
+        current = getattr(self._skill_evolution_rail, "_language", None)
+        if current is not None and current != requested:
+            if getattr(self, "_evolution_approval_replays", 0) or has_pending_skill_evolution_approval(self._instance):
+                return current
+        return requested
+
     async def _ensure_active_evolution_rails_registered(self) -> None:
         """Configure, register, and cache single-agent skill evolution rails."""
         if self._instance is None:
             return
 
-        resolved_language = self._resolve_runtime_language()
+        resolved_language = self._evolution_language(self._resolve_runtime_language())
         evolution_auto_save = get_evolution_auto_save_enabled(self._config_base_cache)
         if (
             self._skill_evolution_rail is not None
@@ -14526,6 +14535,23 @@ class JiuWenSwarmDeepAdapter:
     @asynccontextmanager
     async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):
         """Guard cached child references at the last supported Host execution entry."""
+        # Core clears the interruption before replay. Only a matching answer
+        # may extend protection past that point, including during a config reload.
+        query = inputs.get("query")
+        replay = isinstance(query, InteractiveInput) and has_pending_skill_evolution_approval(
+            self._instance, answer=query,
+        )
+        if replay:
+            self._evolution_approval_replays += 1
+        try:
+            async with self._reserve_permission_request(request, inputs):
+                yield
+        finally:
+            if replay:
+                self._evolution_approval_replays -= 1
+
+    @asynccontextmanager
+    async def _reserve_permission_request(self, request: AgentRequest, inputs: dict[str, Any]):
         if self._evolution_auto_save_deferred and not isinstance(inputs.get("query"), InteractiveInput):
             self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(self._config_base_cache))
         params = request.params if isinstance(request.params, dict) else {}
