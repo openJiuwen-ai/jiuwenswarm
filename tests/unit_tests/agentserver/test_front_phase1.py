@@ -1508,3 +1508,36 @@ async def test_committed_admission_survives_push_failure_and_recovery_reads_it(
     assert projection.state == "interrupted" and projection.is_processing is False
     # Both self-produced pushes were lost; the durable projection is what a
     # reconnecting client recovers from the authoritative snapshot.
+
+
+@pytest.mark.asyncio
+async def test_cancelled_dispatch_task_releases_registry_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled queued dispatch must not leak its registry entry (#8062)."""
+    sent: list[dict] = []
+
+    async def _send(_ws, payload) -> bool:
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", _send)
+
+    readiness = Readiness()
+    readiness.mark_runtime_warming()
+    admission = ExecutionAdmission(readiness, wait_seconds=120.0)
+    req = _request(ReqMethod.CHAT_SEND, session_id="cancelled-leak-session")
+
+    task = asyncio.create_task(admission.dispatch(object(), req, asyncio.Lock()))
+    for _ in range(100):
+        if admission.registry.snapshot():
+            break
+        await asyncio.sleep(0.01)
+    assert admission.registry.snapshot()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert admission.registry.snapshot() == []
+    assert admission._waiting == 0
