@@ -8397,7 +8397,13 @@ class JiuWenSwarmDeepAdapter:
         Falls back to the card list (pre-init, before the agent exists).
         Only cards AbilityManager resolved as ``ToolExposure.DEFERRED``
         participate; the ``cards`` argument is ignored once the agent exists.
+        In PTC, outer tools are excluded even before the PTC rail initializes
+        or while newly registered cards still carry their default exposure.
         """
+        from jiuwenswarm.agents.harness.ptc.config import is_ptc_mode
+        from jiuwenswarm.agents.harness.ptc.declarations import is_outer_direct_tool
+
+        ptc_mode = is_ptc_mode(getattr(self, "_session_instance_mode", None))
 
         infos: list[ToolInfo] = []
         source_cards: list[Any]
@@ -8432,6 +8438,8 @@ class JiuWenSwarmDeepAdapter:
         for card in source_cards:
             name = str(getattr(card, "name", "") or "").strip()
             if not name or name == "tool_search":
+                continue
+            if ptc_mode and is_outer_direct_tool(name, card):
                 continue
             card_id = str(getattr(card, "id", "") or "")
             if card_id.startswith(mcp_prefixes) and card_id not in live_mcp_ids:

@@ -54,7 +54,7 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 - **Keep output channels separate**: use `return` only for a compact structured conclusion; use `console.log`/`info`/`warn`/`error` only for one-line progress or short warnings after `yield_control()`. Never print raw tool/file/web payloads or data that is also returned.
 - **Use the frozen `helpers` namespace** for common control flow: prefer `helpers.mapConcurrent` for bounded fault-isolated fan-out, `helpers.mapConcurrentStream` when completed items need immediate follow-up processing, `helpers.firstSuccess` for command/environment fallbacks, `helpers.parseResult` for wrapped JSON responses, `helpers.paginate` for cursor/page loops, `helpers.extractUrls` for search-to-fetch links, and `helpers.preview` when returning a compact sample after storing the full value.
 - **Discovery is mandatory authorization for deferred tools (session-scoped)**: A deferred name shown in the catalogue, `ALL_TOOLS`, or model memory is not permission to call it. Before a deferred tool's first use in this session, call `await tools.tool_search(...)` (prefer exact tool names from the catalogue below with a small `limit`) and use only the returned tool name and parameters for `await tools.tool_call({ name, args })`; never guess a name/schema or call `tool_call` before discovery. Once discovered in this session, reuse that authorization in the same script or later scripts without repeating `tool_search` unless a catalogue update modifies/removes the tool; extract only needed parameter names instead of logging raw schemas. If discovery returns no matching schema, return a not-found result instead of attempting the call.
-- **Dynamic tool updates**: Apply any "Deferred-tool directory update" attachment in order; removed tools cannot be called.
+- **Dynamic tool updates**: Apply deferred-tool directory updates in order. Removal from the deferred directory revokes script discovery only. Tools present in the current top-level tool list remain callable directly, even if an older update listed them as removed. Do not call tools absent from both surfaces.
 
 ## 3. Deferred Script Tools Catalogue (Initial Snapshot)
 - `heartbeat_*` and `cron_*` are deferred. Search for each tool you intend to call, including follow-up tools such as listing after creation. Searching for one does not authorize another.
@@ -98,7 +98,7 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 - **严格分离输出通道**：`return` 只返回紧凑的结构化结论；`console.log`/`info`/`warn`/`error` 仅用于 `yield_control()` 前后的单行进度或极短告警。严禁打印工具/文件/网页原始内容，也不要把同一份数据同时打印并 `return`。
 - **优先使用冻结的 `helpers` 命名空间**处理通用控制流：有界且逐项容错的扇出使用 `helpers.mapConcurrent`，需要及时处理已完成项目时使用 `helpers.mapConcurrentStream`，环境/命令降级使用 `helpers.firstSuccess`，解包嵌套 JSON 使用 `helpers.parseResult`，分页循环使用 `helpers.paginate`，从搜索结果提取链接使用 `helpers.extractUrls`，存储全量数据后返回样本使用 `helpers.preview`。
 - **延迟工具必须先发现再调用（会话级授权复用）**：延迟目录、`ALL_TOOLS` 或模型记忆中出现的工具名不等于已获准调用。每个延迟工具在本会话**首次使用前**，必须先调用 `await tools.tool_search(...)`（优先按下方目录中的精确工具名查询并控制较小 `limit`），只使用返回结果中的工具名和参数经 `await tools.tool_call({ name, args })` 执行；禁止猜测工具名/Schema，禁止在发现前调用 `tool_call`。同一会话内已发现的工具可在同一脚本或后续脚本中直接复用该授权，**无需每次重搜**（除非收到目录变更/移除通知）；如需查看参数，仅提取必需字段名，勿将整包 Schema 原样打印。若未发现匹配 Schema，应返回未找到结果，不要尝试调用。
-- **动态工具状态优先级**：如收到「deferred 工具目录更新」附件，请按顺序应用最新目录；已移除的工具不可再调用。
+- **动态工具状态优先级**：请按顺序应用 deferred 工具目录更新。从 deferred 目录移除仅撤销脚本发现权限。当前外层工具列表中仍存在的工具可直接调用，即使旧更新曾将其列为移除。两个入口均不存在的工具不可调用。
 
 ## 3. 脚本延迟工具目录（初始快照）
 - `heartbeat_*` 和 `cron_*` 均为延迟工具。创建后继续查询列表等操作时，也须先检索对应工具；检索一个工具不会授权其他工具。

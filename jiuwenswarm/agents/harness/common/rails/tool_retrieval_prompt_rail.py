@@ -660,6 +660,33 @@ class ToolRetrievalPromptRail(DeepAgentRail):
         return rest + metas
 
     # ─── deferred-catalogue drift sync (mirrors ProgressiveToolRail) ─────
+    @staticmethod
+    def _render_catalog_delta(added, updated, removed, *, agent, language, version):
+        """Distinguish tools promoted to the outer surface from unavailable tools."""
+        from jiuwenswarm.agents.harness.ptc.declarations import PTC_OUTER_DIRECT_TOOLS
+
+        direct = ToolRetrievalPromptRail._get_direct_tool_names(agent)
+        promoted = sorted(set(removed) & direct & PTC_OUTER_DIRECT_TOOLS)
+        unavailable = sorted(set(removed) - set(promoted))
+        content = render_deferred_tool_catalog_delta(
+            added, updated, unavailable, language=language, version=version
+        )
+        if promoted:
+            if not added and not updated and not unavailable:
+                content = (
+                    f"## deferred 工具目录更新（立即生效）\n\n目录版本：{version}"
+                    if language != "en" else
+                    f"## Deferred-tool directory update (effective immediately)\n\nCatalog version: {version}"
+                )
+            heading = (
+                "### 已移至外层直调\n\n从外层工具列表直接调用，无需 tool_search，也不能在脚本内调用。"
+                if language != "en" else
+                "### Moved to top-level direct tools\n\nCall these from the top-level tool list. "
+                "They do not require tool_search and cannot be called inside scripts."
+            )
+            content += "\n\n" + heading + "\n\n" + "\n".join(f"- **{name}**" for name in promoted)
+        return content
+
 
     async def _sync_deferred_tool_catalog(
         self,
@@ -812,10 +839,11 @@ class ToolRetrievalPromptRail(DeepAgentRail):
             version = next_version
             next_delta_count = 1
             mode = "delta"
-            content = render_deferred_tool_catalog_delta(
+            content = self._render_catalog_delta(
                 added,
                 updated,
                 removed,
+                agent=agent,
                 language=language,
                 version=version,
             )
@@ -837,10 +865,11 @@ class ToolRetrievalPromptRail(DeepAgentRail):
                 mode = "snapshot"
                 next_delta_count = 0
             else:
-                content = render_deferred_tool_catalog_delta(
+                content = self._render_catalog_delta(
                     added,
                     updated,
                     removed,
+                    agent=agent,
                     language=language,
                     version=version,
                 )
