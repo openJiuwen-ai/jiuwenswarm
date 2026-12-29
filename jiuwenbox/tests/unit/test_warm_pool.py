@@ -8,6 +8,7 @@ import base64
 import ipaddress
 import json
 import logging
+import math
 import os
 import selectors
 import socket
@@ -24,6 +25,7 @@ from jiuwenbox.server.runtime.warm_pool import (
     boot_policy,
     warm_pool_compatible,
     warm_pool_mismatches,
+    warm_pool_park_fail_delay,
     warm_pool_size,
     warm_pool_workers,
 )
@@ -282,6 +284,24 @@ def test_create_logs_why_the_warm_pool_was_not_used(caplog, monkeypatch):
         )
     assert adopted is None
     assert "Warm pool not used for sb-empty: no parked sandbox available (depth=4)" in caplog.text
+
+
+def test_park_fail_delay_doubles_until_cap() -> None:
+    assert math.isclose(warm_pool_park_fail_delay(0), 0.0)
+    assert math.isclose(warm_pool_park_fail_delay(1), 1.0)
+    assert math.isclose(warm_pool_park_fail_delay(2), 2.0)
+    assert math.isclose(warm_pool_park_fail_delay(3), 4.0)
+    assert math.isclose(warm_pool_park_fail_delay(6), 30.0)
+    assert math.isclose(warm_pool_park_fail_delay(10), 30.0)
+
+
+def test_park_fail_streak_resets_after_success() -> None:
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 1)
+    assert math.isclose(pool._note_park_failure(), 1.0)
+    assert math.isclose(pool._note_park_failure(), 2.0)
+    pool._note_park_success()
+    assert pool._park_fail_streak == 0
+    assert math.isclose(pool._note_park_failure(), 1.0)
 
 
 def test_warm_pool_size_defaults_to_eight(monkeypatch):
