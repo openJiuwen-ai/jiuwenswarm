@@ -131,20 +131,7 @@ export function FilePreviewContent({
       ) : null}
       {selected && !file && !selectedPreviewable ? (
         <div className="file-preview-state" data-testid={stateTestId} data-variant="unsupported">
-          <span>{labels.notPreviewable}</span>
-          {status === 'success' && file?.downloadUrl ? (
-            <button
-              type="button"
-              onClick={handleDownload}
-              aria-label={labels.download}
-              title={labels.download}
-              data-testid={`${testId}-download-btn`}
-              className="file-preview-state__download-btn"
-            >
-              <ArrowDownToLine size={16} strokeWidth={1.5} aria-hidden="true" />
-              {labels.download}
-            </button>
-          ) : null}
+          {labels.notPreviewable}
         </div>
       ) : null}
       {selected && file ? (
