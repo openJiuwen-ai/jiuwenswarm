@@ -58,6 +58,13 @@ from e2a.logging_config import (
     LOG_CONFIG_OP_DELETE,
     LOG_CONFIG_OP_FIELD,
 )
+from jiuwenswarm.common._jsonl import (
+    _LOG_FILE_BACKUP_COUNT,
+    _LOG_FILE_MAX_BYTES,
+    _jsonl_needs_rotation,
+    _jsonl_write_lock,
+    _rotate_jsonl,
+)
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_context import correlation_keys
 from jiuwenswarm.common.log_exception import format_log_exception
@@ -70,8 +77,6 @@ from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common import paths as _paths
 from jiuwenswarm.common.paths import logger
 
-_LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
-_LOG_FILE_BACKUP_COUNT = 20
 _JSONL_LOG_LOCK = threading.Lock()
 _rotation_configured_handlers: WeakSet[RotatingFileHandler] = WeakSet()
 
@@ -3267,22 +3272,19 @@ def append_jsonl_log(
     under the file lock so other processes cannot retain a rotated file handle.
     A single oversized record is kept intact and rotated on the next append.
     """
-    import portalocker
-
     line = json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":")) + "\n"
+    path = path.absolute()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _JSONL_LOG_LOCK, portalocker.Lock(str(path) + ".lock", mode="a", timeout=1):
-        handler = RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
-        try:
-            size = path.stat().st_size
-            added_bytes = len(line.encode("utf-8")) + len(os.linesep) - 1
-            rotation_enabled = max_bytes > 0 and backup_count > 0
-            if rotation_enabled and size and size + added_bytes > max_bytes:
-                handler.doRollover()
-            handler.stream.write(line)
-            handler.flush()
-        finally:
-            handler.close()
+    with _jsonl_write_lock(path, thread_lock=_JSONL_LOG_LOCK):
+        added_bytes = len(line.encode("utf-8")) + len(os.linesep) - 1
+        with path.open("a", encoding="utf-8") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if not _jsonl_needs_rotation(size, added_bytes, max_bytes, backup_count):
+                stream.write(line)
+                return
+        _rotate_jsonl(path, backup_count)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line)
 
 
 def configure_openjiuwen_runtime_logging(*, service: Literal["server", "worker"]) -> None:
