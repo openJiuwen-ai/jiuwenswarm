@@ -1717,7 +1717,7 @@ def set_manifest_enable(root: Path, enabled: bool) -> None:
 def _write_enable_flag(root: Path, enabled: bool) -> None:
     manifest = Path(root) / "manifest.json"
     try:
-        document = json.loads(manifest.read_text(encoding="utf-8"))
+        document = json.loads(manifest.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return
     if not isinstance(document, dict):
