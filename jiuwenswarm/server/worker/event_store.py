@@ -132,7 +132,7 @@ class WorkerEventStore:
         cancelling = request.req_method == ReqMethod.CHAT_CANCEL
         active = sum(record.active for record in self.records.values()
                      if (record.request.req_method == ReqMethod.CHAT_CANCEL) == cancelling)
-        if active >= (8 if cancelling else 256):
+        if active >= (8 if cancelling else 1024):
             raise ValueError("worker dispatch limit reached")
         # Stop must remain admissible even while every normal retained record
         # awaits completion acknowledgement. These extra slots are bounded.

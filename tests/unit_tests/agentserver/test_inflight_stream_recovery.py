@@ -83,7 +83,7 @@ async def test_failed_completions_release_retention_without_ipc_reconnect(transp
     from jiuwenswarm.server.worker.service import _read_session
 
     monkeypatch.setattr(supervisor_module, "_FORWARD_TIMEOUT", 120.)
-    assert supervisor_module._FORWARD_QUEUE_SIZE == 256
+    assert supervisor_module._FORWARD_QUEUE_SIZE == 2048
     executed = []
     blocked, release = asyncio.Event(), asyncio.Event()
 
@@ -130,7 +130,7 @@ async def test_failed_completions_release_retention_without_ipc_reconnect(transp
 
         try:
             await _until(lambda: supervisor._forward_queue is not None)
-            for index in range(257):
+            for index in range(supervisor_module._FORWARD_QUEUE_SIZE + 1):
                 await worker.send({"kind": KIND_WIRE, "generation": 1, "request_id": "blocker",
                                    "payload": {"request_id": "blocker", "index": index}})
                 if index == 0:
@@ -153,7 +153,7 @@ async def test_failed_completions_release_retention_without_ipc_reconnect(transp
             await _until(lambda: not supervisor._completion_acks)
             evidence = {"transport": transport, "retained_after_pressure": retained,
                         "awaiting_completion_ack": waiting, "heartbeat": heartbeat.state,
-                        "generation": supervisor._generation, "forward_queue_limit": 256,
+                        "generation": supervisor._generation, "forward_queue_limit": supervisor_module._FORWARD_QUEUE_SIZE,
                         "next_request": accepted, "runtime_invocations": len(executed),
                         "pending_requests": len(supervisor._pending),
                         "inflight_streams": len(supervisor._streams),

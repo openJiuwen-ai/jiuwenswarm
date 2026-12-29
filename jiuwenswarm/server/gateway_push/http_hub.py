@@ -18,7 +18,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # 单个 Gateway 订阅队列：cron ack 等不能无限堆积；满了丢最旧一帧再写入。
-_SUBSCRIBER_QUEUE_SIZE = 256
+_SUBSCRIBER_QUEUE_SIZE = 512
 
 
 class HttpPushHub:
