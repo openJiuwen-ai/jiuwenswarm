@@ -22,6 +22,9 @@ generated: true
 | [agent-server](#module-agent-server) |
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
+| [app-market](#module-app-market) |
+| [builtin-skills](#module-builtin-skills) |
+| [cron](#module-cron) |
 | [desktop](#module-desktop) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [gateway/e2a](#module-gateway-e2a) |
@@ -177,6 +180,9 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_2007_remote-image-reference](jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
+| [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
+| [B_20261221_1749_a4p-web-tool-approval](jiuwenswarm/agents/harness/common/rails/B_20261221_1749_a4p-web-tool-approval.md) | B | 定时写入预授权后 Web 会话无法审批启用任务 | yukuanj | 无独立 D：依据 Web 交互审批与定时任务预授权的现有分工修复，无独立设计。 |
+| [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -213,6 +219,29 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261028_1445_xiaoyi-team-join-delivery](gateway/channel_manager/im_platforms/xiaoyi/B_20261028_1445_xiaoyi-team-join-delivery.md) | B | 小艺成员加入团队后仅在通知栏收到 Team Leader 消息 | zhongxiaotian | 无独立 D：当前团队席位和 fan-out 契约未变化，本次仅修复小艺平台任务生命周期。 |
+
+<a id="module-app-market"></a>
+
+## app-market
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1122_app-market-transient-backups](jiuwenswarm/extensions/app_market/B_20261226_1122_app-market-transient-backups.md) | B | 应用市场取消长期归档并保留更新回滚 | kdgmpw | 无独立 D：用户在会话中确认取消长期备份、保留临时回滚及历史归档，无独立设计文档。 |
+<a id="module-builtin-skills"></a>
+
+## builtin-skills
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1606_app-builder-builtin-sync](jiuwenswarm/server/runtime/skill/B_20261226_1606_app-builder-builtin-sync.md) | B | 修复 App Builder 因缺少历史指纹而无法更新 | kdgmpw | 无独立 D：用户明确要求内置 App Builder 始终跟随随包版本，无独立设计文档。 |
+
+<a id="module-cron"></a>
+
+## cron
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261221_1749_a4p-web-tool-approval](jiuwenswarm/agents/harness/common/rails/B_20261221_1749_a4p-web-tool-approval.md) | B | 定时写入预授权后 Web 会话无法审批启用任务 | yukuanj | 无独立 D：依据 Web 交互审批与定时任务预授权的现有分工修复，无独立设计。 |
 
 <a id="module-desktop"></a>
 
