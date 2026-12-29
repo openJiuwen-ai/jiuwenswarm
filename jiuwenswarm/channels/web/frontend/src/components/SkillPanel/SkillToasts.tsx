@@ -46,7 +46,7 @@ export function SkillToasts({
     <>
       {knowledgeTaskCount > 0 && (
         <div
-          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-card border border-border"
+          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-popover border border-border"
           style={{ width: '564px', height: '40px' }}
           data-testid="skill-panel-knowledge-progress"
         >
@@ -60,7 +60,7 @@ export function SkillToasts({
       )}
       {uploadProgress && (
         <div
-          className="fixed right-4 z-[9999] w-[320px] rounded-xl bg-card border border-border shadow-lg p-3.5"
+          className="fixed right-4 z-[9999] w-[320px] rounded-xl bg-popover border border-border shadow-lg p-3.5"
           style={{ top: knowledgeTaskCount > 0 ? '4.5rem' : '1rem' }}
           data-testid="skill-panel-upload-progress"
         >
@@ -134,7 +134,7 @@ export function SkillToasts({
       )}
       {message && messageType === 'loading' && knowledgeTaskCount <= 0 && !uploadProgress && (
         <div
-          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-card border border-border"
+          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-popover border border-border"
           style={{ width: '564px', height: '40px' }}
           data-testid="skill-panel-toast"
           data-variant="loading"
@@ -145,7 +145,7 @@ export function SkillToasts({
       )}
       {message && messageType === 'info' && knowledgeTaskCount <= 0 && !uploadProgress && (
         <div
-          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-card border border-border"
+          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-popover border border-border"
           style={{ width: '564px', height: '40px' }}
           data-testid="skill-panel-toast"
           data-variant="info"

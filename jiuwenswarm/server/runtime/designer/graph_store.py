@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -73,13 +74,31 @@ def _record_path(directory: Path, storage_id: str) -> Path | None:
     return path
 
 
+def _replace_with_retry(src: Path, dst: Path, max_attempts: int = 10) -> None:
+    """``os.replace`` retry: a virus scanner or indexer briefly holding the
+    destination open raises Windows ``PermissionError`` ([WinError 5]) on an
+    otherwise-healthy file; retrying rides out the window instead of failing
+    the save outright. ``max_attempts`` is the total attempt count (including
+    the first), not a retry count; always tries at least once. Mirrors
+    ``common/config.py::_atomic_replace``.
+    """
+    for attempt in range(max(1, max_attempts)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == max(1, max_attempts) - 1:
+                raise
+            time.sleep(0.002 * (attempt + 1))
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     with open(tmp_path, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(tmp_path, path)
+    _replace_with_retry(tmp_path, path)
     try:
         dir_fd = os.open(str(path.parent), os.O_RDONLY)
     except OSError:
@@ -122,7 +141,7 @@ class DesignerGraphStore:
 
     @staticmethod
     def save_graph(
-        graph: DesignerExecutionGraph, *, layout_only: bool = False
+        graph: DesignerExecutionGraph, *, layout_only: bool = False, reference_upload: bool = False
     ) -> DesignerExecutionGraph:
         normalized = normalize_execution_graph(graph)
         path = _record_path(_graphs_dir(), normalized["graph_id"])
@@ -132,6 +151,9 @@ class DesignerGraphStore:
             if path.is_file():
                 try:
                     existing = normalize_execution_graph(_read_json(path))
+                except (ValueError, OSError):
+                    existing = None
+                if existing is not None:
                     if layout_only:
                         normalized = apply_incoming_layouts(normalized, existing)
                     else:
@@ -140,11 +162,11 @@ class DesignerGraphStore:
                         normalized = preserve_node_output_refs(normalized, existing)
                         from jiuwenswarm.server.runtime.designer.user_references import (
                             reapply_user_reference_routes,
+                            reconcile_user_reference_removals,
                         )
 
+                        reconcile_user_reference_removals(normalized, existing, reference_upload=reference_upload)
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
-                except (ValueError, OSError):
-                    pass
             normalized["updated_at"] = utc_now_ms()
             _atomic_write_json(path, dict(normalized))
         return normalized

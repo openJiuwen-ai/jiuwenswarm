@@ -1,0 +1,15 @@
+{
+  "framework": {
+    "Dockerfile": "c6692f00bbd51db755463bba3231d0e890c4712da08b866b6ec4f0aa80739601",
+    "collection_record.py": "b1527940eb211186fc9e917297e2a85928cf336218ba51d4eda7a4c3b909a46d",
+    "proof.py": "be3b5a635711050723b41bde27e8a545e4e20fc24b32fdeda9ca9b5dab477e67",
+    "run_tests.sh": "2af6aecf2291e4cc153d070ff2925db0341e115cd28950649146f2fca993b33d"
+  },
+  "max_age_days": 90,
+  "profiles": {
+    "linux/amd64": "sha256:210af77be5fee6ac78c6a6d9a8a54401ec4c282a983d457d761819da361ca611",
+    "linux/arm64": "sha256:91689c27327488db8cfcc8379142890bcce2ed7f1bb6330255d049e11abda23f"
+  },
+  "schema": 2,
+  "scope": "tests/unit_tests"
+}

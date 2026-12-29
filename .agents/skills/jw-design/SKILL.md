@@ -75,7 +75,7 @@ python .agents/skills/jw-design/scripts/generate_index.py --root .agents/agent-d
 
 ## 文档元数据与索引
 
-遵循 [作者、设计关联与索引规则](references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 features/，F/B 显式声明 designs。
+遵循 [作者、设计关联与索引规则](references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 feature-impl/，必须唯一归属一个本仓 D；历史 F 和 B 保留原 designs 语义。
 文档收尾遵循 [只读检查与必要同步](references/document-metadata.md#同步与索引)：只读任务使用 `--check`；仅改既有正文或链接，检查退出 0 即可收尾，不执行无变化的写入同步。新建、改名、迁移、元数据或实际过期索引仍在既有授权范围内同步；失败先定位，不扩大写入范围。技能维护本身不以资产同步为收尾前置条件。
 
 ## 模块概览、架构与导航

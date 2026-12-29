@@ -31,7 +31,7 @@ export function isReplayedFrame(payload: Record<string, unknown>): boolean {
  * resend buffered frames verbatim after a reconnect or reload. When the restored history already
  * holds a completed answer for the same request at or beyond this sequence, applying the frame again
  * would duplicate the answer, so a sequence already covered by the restored output is dropped even
- * without the marker. Phase/timestamp matching stays marker-gated: the same phase may legitimately
+ * without the marker. Outside cron, phase/timestamp matching stays marker-gated: the same phase may
  * continue with live output that is newer than the restored answer.
  */
 export function isRestoredOutputReplay(messages: readonly Message[], payload: Record<string, unknown>): boolean {
@@ -40,7 +40,9 @@ export function isRestoredOutputReplay(messages: readonly Message[], payload: Re
   const timestamp = parseTimestampToMs(payload.timestamp);
   if (!order) return false;
   const marker = payload.runtime_event as Record<string, unknown> | undefined;
-  const markedReplay = marker?.replayed === true;
+  // Cron history stores the first delta's sequence. Even live frames may queue behind
+  // a restore that already contains the full answer for this request and phase.
+  const useCompletionTime = marker?.replayed === true || payload.cron_session_stream === true;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (
@@ -50,7 +52,7 @@ export function isRestoredOutputReplay(messages: readonly Message[], payload: Re
       (
         order.sequence <= message.outputOrder.sequence ||
         (
-          markedReplay &&
+          useCompletionTime &&
           message.outputPhaseId === payload.output_phase_id &&
           timestamp <= message.outputReplayUntil
         )

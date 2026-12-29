@@ -17,6 +17,7 @@ import time
 import uuid
 from typing import Any
 
+from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.supervisor.identity import deployment_scope
 
@@ -93,6 +94,59 @@ def recovery_instructions(session_id: str) -> str:
     return json.dumps(instructions, ensure_ascii=False)
 
 
+def _remember_tool_card(value: dict, event: dict) -> None:
+    """Store display data only. The Runner owns the interrupt and its arguments."""
+    interrupt = event.get("interrupt_id")
+    questions = event.get("questions")
+    if event.get("source") != "permission_interrupt" or event.get("kind") != "permission":
+        return
+    if not isinstance(interrupt, str) or not interrupt or interrupt in value.get("team_answered", ()):
+        return
+    if not isinstance(event.get("request_id"), str) or not event["request_id"]:
+        return
+    if not isinstance(questions, list) or not questions:
+        return
+    if any(not isinstance(q, dict) or "card_id" in q for q in questions):
+        return
+    fields = ("source", "kind", "interrupt_id", "request_id", "questions", "role", "member_name")
+    value.setdefault("team_tool_cards", {}).setdefault(interrupt, {k: event[k] for k in fields if k in event})
+
+
+def pending_tool_cards(session_id: str) -> list[dict]:
+    """Expose unanswered manual Web cards, including siblings of a running member."""
+    if not is_enterprise():
+        return []
+    value = lifecycle.state("session", session_id)
+    return list(value.get("team_tool_cards", {}).values())
+
+
+def consume_tool_card(session_id: str, call_id: str, interrupt: str) -> bool:
+    """Only a Runner-matched, non-carried answer can retire this exact card."""
+    with lifecycle.resource_lock("session", session_id):
+        value = lifecycle.state("session", session_id)
+        recent = value.get("team_answered", [])
+        if interrupt in recent:
+            return False
+        cards = value.get("team_tool_cards", {})
+        card = cards.get(interrupt)
+        if card is None:
+            # Live legacy sessions may have no recoverable snapshot.
+            return True
+        if card["request_id"] != call_id:
+            return False
+        lifecycle.assert_runtime_owner(session_id)
+        del cards[interrupt]
+        value["team_answered"] = [*recent[-127:], interrupt]
+        lifecycle.save_locked("session", session_id, value)
+        return True
+
+
+def _retire_tool_cards(value: dict) -> None:
+    cards = value.pop("team_tool_cards", {})
+    if cards:
+        value["team_answered"] = [*value.get("team_answered", []), *cards][-128:]
+
+
 def stop(session_id: str, reason: str, *, token: str | None = None) -> bool:
     """Fence a pending takeover before an explicit user lifecycle action."""
     with lifecycle.resource_lock("session", session_id):
@@ -109,6 +163,7 @@ def stop(session_id: str, reason: str, *, token: str | None = None) -> bool:
             # are isolated, leave the lifecycle record untouched.
             return False
         lifecycle.assert_runtime_owner(session_id)
+        _retire_tool_cards(value)
         record.update(desired=False, state=reason, updated_at=time.time())
         lifecycle.save_locked("session", session_id, value)
         return True
@@ -132,6 +187,10 @@ def observe(session_id: str, token: str, event: dict[str, Any]) -> bool:
             return False
         if target in {"restored", "idle"} and record.get("state") == "waiting_for_input":
             return False
+        if target == "waiting_for_input" and record.get("recipe", {}).get("channel_id") == "web" and is_enterprise():
+            _remember_tool_card(value, event)
+        elif target in {"completed", "failed"}:
+            _retire_tool_cards(value)
         changed = record.get("state") != target
         now = time.time()
         if target == "running":

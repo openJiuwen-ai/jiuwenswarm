@@ -5,7 +5,7 @@ import { pendingApprovalInstructions, pendingFormInstructions, pendingCardTurnNo
 import type { RealtimeToolResultContext } from './realtimeTools.js';
 import type { RealtimeBrief } from './types.js';
 import type { ModelProtocolResult, ModelPort, ModelOutput, ConnectionOperation } from './modelProtocolResult.js';
-import { parseRealtimeFunctionCall, type RealtimeFunctionCall } from './realtimeTools.js';
+import { inspectToolCall, type RealtimeFunctionCall } from './realtimeTools.js';
 import { DEFAULT_REALTIME_INSTRUCTIONS, realtimeInstructions } from './realtimeInstructions.js';
 import { DEFAULT_RESULT_SPEECH, TASK_OPERATION_INSTRUCTIONS, lateOperationReceiptNotice, taskResultNotice } from './taskPrompts.js';
 import { getWsBase } from '../../../../channels/web/frontend/src/utils/env.js';
@@ -89,7 +89,7 @@ export type RealtimeEvent =
   | { kind: 'operation_failed'; responseId: string | null; operation: 'reply' | 'receipt' | 'unknown';
       callId: string; detail: string; diagnostic: Record<string, unknown> }
   | { kind: 'tool_call'; responseId: string | null; call: RealtimeToolCall; available: boolean }
-  | { kind: 'invalid_tool'; responseId: string | null; name: string; callId: string; detail: string };
+  | { kind: 'invalid_tool'; reason: string; correctable: boolean; responseId: string | null; name: string; callId: string; detail: string };
 export type RealtimeConnectionOptions = Omit<ModelConnectionOptions, 'session'> & { session: RealtimeSessionOptions };
 export type RealtimeCallbacks = { onEvent: (event: RealtimeEvent) => void };
 
@@ -152,18 +152,20 @@ export class RealtimeProtocol implements RealtimeSessionProtocol {
     }
     const candidate = normalizeCardAnswers({ type: 'response.function_call_arguments.done', ...result.candidate,
       call_id: result.candidate.callId });
-    const call = parseRealtimeFunctionCall(candidate);
-    if (call) {
+    const { name, callId } = result.candidate;
+    const call = inspectToolCall(name, callId, candidate.arguments);
+    const available = !tools || tools.some(tool =>
+      (tool.function as { name?: string } | undefined)?.name === name.trim() || tool.name === name.trim());
+    if (!('reason' in call)) {
       const { arguments: argumentsText, ...identity } = call;
       return { kind: 'tool_call', responseId: result.responseId,
         call: { ...identity, parameters: JSON.parse(argumentsText) as Record<string, unknown> },
-        available: !tools || tools.some(tool =>
-        (tool.function as { name?: string } | undefined)?.name === call.name || tool.name === call.name) };
+        available };
     }
-    const { name, callId } = result.candidate;
-    return { kind: 'invalid_tool', responseId: result.responseId, name, callId,
+    return { kind: 'invalid_tool', responseId: result.responseId, name: name.trim(), callId: callId.trim(), reason: call.reason,
+      correctable: available && call.reason !== 'unknown_tool' && call.reason !== 'invalid_call_id',
       detail: `${this.name}返回了无效的工具调用：工具名或参数不符合约定，未提交此调用`
-        + ` [stage=${result.stage}, name=${name}, call_id=${callId}, response_id=${result.responseId || ''}]` };
+        + ` [stage=${result.stage}, reason=${call.reason}, name=${name}, call_id=${callId}, response_id=${result.responseId || ''}]` };
   }
   configure(options: RealtimeSessionOptions, model?: string): ModelTransmission {
     this.sessionOptions = options;

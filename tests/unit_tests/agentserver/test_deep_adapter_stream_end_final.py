@@ -583,3 +583,51 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
 
     assert not result.ok
     assert result.payload["error"] == "ReadTimeout"
+
+
+async def _run_stream_with_inputs(adapter, inputs: dict) -> None:
+    _install_stream(adapter, [
+        SimpleNamespace(type="llm_output", payload={"content": "好"}),
+        _usage_chunk(),
+    ])
+    async for _chunk in adapter.process_message_stream_impl(_chat_request(), inputs):
+        pass
+
+
+async def test_dispatch_log_previews_user_query_not_rendered_envelope(monkeypatch, caplog):
+    """预览开关关闭时，dispatch 日志的字符数应来自用户原文，而不是渲染后的信封。"""
+    import logging
+
+    envelope = (
+        '{"preview_response_language": "zh", "user_text": "你好", '
+        '"files": {}, "trusted_dirs": [], "skills": [], "metadata": {"source": "web"}, '
+        '"interaction_context": {"extra": "' + "x" * 180 + '"}}'
+    )
+    adapter = _adapter_ready(monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_LOG_PREVIEW_USER_CONTENT", "0")
+    with caplog.at_level(
+        logging.INFO, logger="jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+    ):
+        await _run_stream_with_inputs(adapter, {"query": envelope})
+
+    records = [r.getMessage() for r in caplog.records if "message dispatched to runner" in r.getMessage()]
+    assert records
+    assert all("query=<2 chars omitted>" in message for message in records), records
+    assert all("x" * 20 not in message for message in records)
+
+
+async def test_dispatch_log_keeps_user_query_text_when_preview_enabled(monkeypatch, caplog):
+    import logging
+
+    envelope = '{"user_text": "你好", "metadata": {"source": "web"}}'
+    adapter = _adapter_ready(monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_LOG_PREVIEW_USER_CONTENT", "1")
+    with caplog.at_level(
+        logging.INFO, logger="jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+    ):
+        await _run_stream_with_inputs(adapter, {"query": envelope})
+
+    records = [r.getMessage() for r in caplog.records if "message dispatched to runner" in r.getMessage()]
+    assert records
+    assert all(message.endswith("query=你好") for message in records), records
+    assert all("user_text" not in message for message in records)

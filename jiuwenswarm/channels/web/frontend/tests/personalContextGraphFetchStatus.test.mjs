@@ -33,7 +33,7 @@ await build({
     {
       name: 'isolate-graph-status-inputs',
       setup(builder) {
-        builder.onResolve({ filter: /^\.\.\/\.\.\/stores$/ }, () => ({
+        builder.onResolve({ filter: /^\.\.\/\.\.\/stores(?:\/personalContextStore)?$/ }, () => ({
           path: 'stores',
           namespace: 'graph-status-test',
         }));
@@ -48,7 +48,7 @@ await build({
         builder.onResolve({ filter: /^react-i18next$/ }, () => ({ path: 'i18n', namespace: 'graph-status-test' }));
         builder.onLoad({ filter: /.*/, namespace: 'graph-status-test' }, ({ path }) => ({
           contents: {
-            stores: 'export const usePersonalContextStore = () => globalThis.__pcGraphStatusStore;',
+            stores: 'export const usePersonalContextStore = (selector) => selector ? selector(globalThis.__pcGraphStatusStore) : globalThis.__pcGraphStatusStore;',
             api: 'export const pcApi = {}; export const PROVIDER_LABEL_KEYS = {}; export const isFetchStopTimeoutError = () => false;',
             markdown: 'export const MarkdownRenderer = () => null;',
             i18n: 'const t = (key) => key; export const useTranslation = () => ({ t });',
@@ -89,6 +89,8 @@ async function renderEmptyHint({ runState = 'succeeded', status = {}, config = {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
   globalThis.__pcGraphStatusStore = {
+    pendingWrites: {},
+    setAgentUseEnabled: async () => {},
     graph: { context_ready: false, nodes: [], edges: [] },
     loadingGraph: false,
     status: {

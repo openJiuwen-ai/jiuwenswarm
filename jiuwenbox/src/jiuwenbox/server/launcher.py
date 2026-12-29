@@ -384,6 +384,7 @@ def _die_with_parent() -> None:
 def build_worker_env(index: int, count: int, base_port: int, source: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for one worker. Pool size is split so the group total stays put."""
     from jiuwenbox.server.worker_router import split_count
+    from jiuwenbox.server.workspace import JIUWENBOX_HOME, resolve_jiuwenbox_home
 
     env = dict(os.environ if source is None else source)
     env["JIUWENBOX_WORKERS"] = "1"
@@ -391,12 +392,8 @@ def build_worker_env(index: int, count: int, base_port: int, source: dict[str, s
     env[ENV_LISTEN] = f"http://127.0.0.1:{base_port + index}"
     env[ENV_NO_SUPERVISOR] = "1"
     env["JIUWENBOX_SKIP_ORPHAN_NET_CLEANUP"] = "1"
-    root = env.get("JIUWENBOX_HOME", "").strip()
-    if not root:
-        from jiuwenbox.server.workspace import _effective_user_home
-
-        root = str(_effective_user_home() / ".jiuwenbox")
-    env["JIUWENBOX_HOME"] = str(Path(root) / "workers" / str(index))
+    root = JIUWENBOX_HOME if source is None else resolve_jiuwenbox_home(source)
+    env["JIUWENBOX_HOME"] = str(root / "workers" / str(index))
     for name in ("JIUWENBOX_WARM_POOL", "JIUWENBOX_WARM_POOL_WORKERS"):
         raw = env.get(name, "").strip()
         if not raw:

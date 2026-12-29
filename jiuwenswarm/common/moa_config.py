@@ -155,6 +155,24 @@ def validate_reference_context_budget_ratio(value: Any) -> float:
         raise ValueError("moa_reference_context_budget_ratio must be in (0, 1]") from None
 
 
+def _panel_bool(value: Any, *, legacy_switch: bool) -> str:
+    """Project a stored switch value the same way ``build_moa_config_from_frontend`` reads it.
+
+    Hand-edited or migrated configs can hold ``"true"`` instead of ``True``.
+    Legacy switches only treat ``True`` and ``"true"`` as enabled; other
+    switches accept the ``"true"``/``"false"`` strings through ``_bool``.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == "true":
+            return "true"
+        if text == "false" and not legacy_switch:
+            return "false"
+    return "false"
+
+
 def flatten_moa_for_config_panel(
     raw: dict[str, Any], *, resolve_value: Callable[[Any], Any] | None = None,
 ) -> dict[str, str]:
@@ -166,7 +184,7 @@ def flatten_moa_for_config_panel(
         if value is None and key in _NULLABLE_RELEASE_KEYS:
             value = default
         result[key] = (
-            "true" if value is True else "false"
+            _panel_bool(value, legacy_switch=key in _LEGACY_SWITCH_KEYS)
         ) if isinstance(default, bool) else str(value)
     return result
 

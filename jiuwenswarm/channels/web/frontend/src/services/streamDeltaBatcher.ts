@@ -1,5 +1,5 @@
 type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
-type FlushCallback = (content: string) => void;
+type FlushCallback = (content: string, snapshot: boolean) => void;
 
 interface StreamDeltaBatcherOptions {
   delayMs?: number;
@@ -9,6 +9,7 @@ interface StreamDeltaBatcherOptions {
 
 interface PendingDelta {
   content: string;
+  snapshot: boolean;
   flush: FlushCallback;
   timer: TimerHandle;
 }
@@ -24,7 +25,7 @@ export function createStreamDeltaBatcher(options: StreamDeltaBatcherOptions = {}
     if (!item) return;
     pending.delete(key);
     cancel(item.timer);
-    item.flush(item.content);
+    item.flush(item.content, item.snapshot);
   };
 
   const clear = (key: string): void => {
@@ -35,16 +36,17 @@ export function createStreamDeltaBatcher(options: StreamDeltaBatcherOptions = {}
   };
 
   return {
-    enqueue(key: string, content: string, onFlush: FlushCallback): void {
+    enqueue(key: string, content: string, onFlush: FlushCallback, snapshot = false): void {
       if (content === '') return;
       const current = pending.get(key);
       if (current) {
-        current.content += content;
+        current.content = snapshot ? content : current.content + content;
+        current.snapshot ||= snapshot;
         current.flush = onFlush;
         return;
       }
       const timer = schedule(() => flush(key), delayMs);
-      pending.set(key, { content, flush: onFlush, timer });
+      pending.set(key, { content, snapshot, flush: onFlush, timer });
     },
     flush,
     flushBefore(key: string, action: () => void): void {

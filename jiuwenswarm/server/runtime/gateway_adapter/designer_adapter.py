@@ -29,7 +29,6 @@ from jiuwenswarm.common.schema.designer_graph import (
     GRAPH_SOURCE_MANUAL,
     SCHEMA_VERSION,
     DesignerGraphValidationError,
-    apply_graph_patch,
     new_graph_id,
     normalize_execution_graph,
     utc_now_ms,
@@ -1067,7 +1066,10 @@ def _compose_design_session(
         graph["description"] = prompt
     try:
         graph = _attach_design_references(graph, references)
-        _store.save_graph(graph)
+        if references:
+            _store.save_graph(graph, reference_upload=True)
+        else:
+            _store.save_graph(graph)
     except UserReferenceError as exc:
         return None, str(exc), exc.code
     except Exception as exc:  # noqa: BLE001
@@ -1281,7 +1283,11 @@ def _patch_graph(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
                     node["config"] = cfg
                     stamped.append(node)
                 raw_patch = {**raw_patch, "upsert_nodes": stamped}
-        next_graph = apply_graph_patch(graph, raw_patch)
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            apply_reference_aware_patch,
+        )
+
+        next_graph = apply_reference_aware_patch(graph, raw_patch)
         if video_patch is not None or image_patch is not None:
             update_media_settings(next_graph, video=video_patch, image=image_patch)
         try:
@@ -1338,15 +1344,13 @@ def _is_comfyui_target(graph: dict[str, Any], node_id: str) -> bool:
 
 def _music_rerun_problem(graph: dict[str, Any], node: dict[str, Any]) -> str | None:
     """Refuse an explicit BGM request before a placeholder can replace the last track."""
-    from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_MUSIC, NODE_TYPE_AUDIO
-    from jiuwenswarm.server.runtime.designer.handlers import resolve_handler_key
+    from jiuwenswarm.server.runtime.designer.handlers import uses_music_handler
+    from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import (
+        reusable_music_path,
+    )
     from jiuwenswarm.server.runtime.designer.music_generation import music_problem
-    from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import reusable_music_path
 
-    if resolve_handler_key(node) not in (NODE_ROLE_MUSIC, NODE_TYPE_AUDIO):
-        return None
-    # MusicNodeHandler can reuse an uploaded soundtrack without a provider.
-    if reusable_music_path(graph, node) is not None:
+    if not uses_music_handler(node) or reusable_music_path(graph, node) is not None:
         return None
     return music_problem()
 

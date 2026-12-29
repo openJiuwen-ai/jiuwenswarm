@@ -151,7 +151,7 @@ Portal 的模型配置属于 Memory，Swarm 不另存一套。只读状态、应
 
 Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integration/test_memory_portal.py、
 前端 tests/memoryPortal.test.mjs；同源代理与端点生命周期见 tests/unit_tests/channels/web/test_memory_portal_proxy.py。Gateway 复用协议登记与 Web handler 测试夹具。
-设计取舍与边界见 [特性设计](../../../../features/F_20261125_1245_memory-portal-team-migration.md)。
+设计取舍与边界见 [特性设计](../../../../feature-impl/F_20261125_1245_memory-portal-team-migration.md)。
 
 
 ## 内置服务的默认模型继承

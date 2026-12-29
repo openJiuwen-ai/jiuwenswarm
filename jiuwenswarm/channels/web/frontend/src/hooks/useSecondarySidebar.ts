@@ -3,11 +3,28 @@ import { useCallback, useEffect, useRef, useState, type FocusEvent } from 'react
 export type SecondarySidebar = 'chat' | 'experiments' | 'settings';
 const COLLAPSED_KEY = 'jiuwenswarm.secondarySidebarCollapsed';
 
+function readCollapsedPreference(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === 'true';
+  } catch {
+    // WebView/iframe 禁用存储时退化为默认展开，不能因偏好读取失败阻断首屏。
+    return false;
+  }
+}
+
+function writeCollapsedPreference(collapsed: boolean): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, String(collapsed));
+  } catch {
+    // 存储被禁用或配额已满时忽略，偏好写入失败不影响交互。
+  }
+}
+
 export function useSecondarySidebarPreference() {
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === 'true');
+  const [collapsed, setCollapsed] = useState(readCollapsedPreference);
 
   useEffect(() => {
-    localStorage.setItem(COLLAPSED_KEY, String(collapsed));
+    writeCollapsedPreference(collapsed);
   }, [collapsed]);
 
   return [collapsed, setCollapsed] as const;

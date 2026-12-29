@@ -80,6 +80,22 @@ FRONTEND_HOST=0.0.0.0 jiuwenswarm-start
 
 Then open `http://<linux-server-ip>:<web-ui-port>` from the other computer. The default Web UI port is `5173`; if startup automatically selects another port, use the Web UI port shown in the terminal. Make sure the Linux firewall or cloud security group allows that port, and restrict access to trusted networks or source IPs.
 
+Access from another computer also requires the WebSocket Origin allowlist to trust the IP or hostname you use to reach the server. Otherwise the page opens but stays on the loading screen and cannot chat. Edit `~/.jiuwenswarm/config/.env`, append that IP or hostname to `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS`, and restart:
+
+```
+JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<linux-server-ip>
+```
+
+The allowlist matches hostnames exactly: wildcards are not supported, entries must not include a port, and every other IP or hostname used to reach the server must be appended as well. When the Web UI listens on a non-loopback address while the allowlist trusts no host beyond this machine, `jiuwenswarm-start` prints a configuration hint below the port information.
+
+Instead of editing `.env`, you can set the `AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS` environment variable in the start command:
+
+```bash
+FRONTEND_HOST=0.0.0.0 AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<linux-server-ip> jiuwenswarm-start
+```
+
+The `AGENT_GATEWAY_*` name is required here: a `JIUWENSWARM_*` variable already defined in `.env` overrides the same variable from the terminal, while the gateway reads `AGENT_GATEWAY_*` first. When both names are set to different values, the gateway log shows one warning that can be ignored. Older gateway versions may only recognize `JIUWENSWARM_*`; if chat still fails after setting the variable, edit `.env` as described above.
+
 ### Automatic Port Conflict Resolution
 
 JiuWenSwarm uses a fixed set of default ports (`18092 / 19000 / 19001 / 5173`). If a port is already in use when starting (e.g. a previous run did not fully stop, or another app occupies it), the launcher **automatically scans upward for the next free port group** and uses it instead of failing:

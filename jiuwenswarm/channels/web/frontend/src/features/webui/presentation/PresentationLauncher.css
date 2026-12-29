@@ -32,7 +32,7 @@
   border: 1px solid var(--color-border-default);
   border-radius: 24px;
   padding: 10px 18px;
-  background: var(--color-surface-elevated);
+  background: var(--color-surface-popover);
   color: var(--color-text-primary);
   box-shadow: var(--effect-shadow-sm);
   cursor: pointer;
@@ -59,7 +59,7 @@
   padding: 2px;
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-full);
-  background: var(--color-surface-elevated);
+  background: var(--color-surface-popover);
   box-shadow: var(--effect-shadow-sm);
   opacity: 0;
   pointer-events: none;

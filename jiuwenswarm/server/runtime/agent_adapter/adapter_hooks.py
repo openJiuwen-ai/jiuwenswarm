@@ -49,15 +49,16 @@ class ExtensionAdapterHookServices:
 
     @asynccontextmanager
     async def bind_task_execution(self, request: Any, adapter: Any, inputs: dict):
-        # Ordinary channels never need the concrete managed-video task host.
-        # The implementation still owns all managed-session eligibility rules.
-        if request.channel_id != "video_tool":
-            yield
-            return
-        from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import bind_memory_request
 
-        async with bind_task_execution(request, adapter, inputs):
-            yield
+        async with bind_memory_request(request, adapter):
+            if request.channel_id != "video_tool":
+                yield
+                return
+            from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
+
+            async with bind_task_execution(request, adapter, inputs):
+                yield
 
     async def bind_task_output(self, rail: Any, request: Any, stream: Any) -> None:
         if rail is None:

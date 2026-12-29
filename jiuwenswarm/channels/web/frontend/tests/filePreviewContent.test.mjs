@@ -74,3 +74,37 @@ test('连续复制：新反馈不被上一条的复位定时器提前清掉', as
   rootEl.unmount();
   await act(async () => {});
 });
+
+test('不支持预览的文件仍提供下载按钮并下载原文件', async () => {
+  const clicks = [];
+  const proto = dom.window.HTMLAnchorElement.prototype;
+  const originalClick = proto.click;
+  proto.click = function record() {
+    clicks.push({ href: this.getAttribute('href'), download: this.getAttribute('download') });
+  };
+  const rootEl = createRoot(document.getElementById('root'));
+  try {
+    await act(async () => {
+      rootEl.render(React.createElement(FilePreviewContent, {
+        selected: true,
+        selectedPreviewable: false,
+        file: { path: 'index.mjs', content: null, downloadUrl: '/file-api/download?token=abc' },
+        status: 'success',
+        errorText: '',
+        labels: LABELS,
+        testId: 'file-preview-content',
+      }));
+    });
+    const state = document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]');
+    assert.ok(state, '不支持预览时保留提示区域');
+    assert.ok(state.textContent.includes('not previewable'));
+    const download = document.querySelector('[data-testid="file-preview-content-download-btn"]');
+    assert.ok(download, '不支持预览的文件应提供下载按钮');
+    await act(async () => { download.click(); });
+    await act(async () => {});
+    assert.deepEqual(clicks, [{ href: '/file-api/download?token=abc', download: 'index.mjs' }]);
+  } finally {
+    proto.click = originalClick;
+    await act(async () => { rootEl.unmount(); });
+  }
+});

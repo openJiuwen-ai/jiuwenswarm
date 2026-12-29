@@ -91,7 +91,9 @@ def test_worker_main_starts_output_rotation_before_runtime(
 
     order = []
     _patch_scaffolding(monkeypatch)
-    monkeypatch.setattr(utils, "configure_openjiuwen_runtime_logging", lambda: order.append("runtime_logging"))
+    monkeypatch.setattr(
+        utils, "configure_openjiuwen_runtime_logging", lambda *, service: order.append(f"runtime_logging:{service}")
+    )
     monkeypatch.setattr(utils, "configure_openjiuwen_core_logging", lambda: order.append("core_logging"))
     monkeypatch.setattr(output_logs, "start_worker_log_rotation", lambda: order.append("rotation"))
     monkeypatch.setattr(worker_main, "_activate_managed_external_cli_paths", lambda: None)
@@ -101,7 +103,7 @@ def test_worker_main_starts_output_rotation_before_runtime(
 
     monkeypatch.setattr(service, "serve_worker", serve)
     worker_main.main()
-    assert order == ["runtime_logging", "core_logging", "rotation", "runtime"]
+    assert order == ["runtime_logging:worker", "core_logging", "rotation", "runtime"]
 
 
 @pytest.mark.parametrize("identity_valid", [False, True])

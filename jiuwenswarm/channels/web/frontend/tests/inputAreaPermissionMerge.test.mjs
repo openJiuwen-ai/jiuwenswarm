@@ -15,6 +15,7 @@ const dom = new JSDOM('<!doctype html><div class="chat-panel-shell"><div id="roo
 });
 const slashRequests = [];
 const assetRegisterRequests = [];
+const selectionSetRequests = [];
 let completeCompact;
 // Single-shot: when set, the next session.assets.register call fails (rejects)
 // instead of succeeding, to exercise the registration-failure rollback path.
@@ -38,6 +39,7 @@ class MockWebSocket extends dom.window.EventTarget {
     if (![
       'agent_groups.list', 'commands.list', 'skills.list', 'command.compact',
       'session.assets.list', 'session.assets.register', 'session.assets.rename', 'session.assets.remove',
+      'session.selection.set',
     ].includes(request.method)) {
       throw new Error(`Unexpected WebSocket request: ${request.method}`);
     }
@@ -104,6 +106,12 @@ class MockWebSocket extends dom.window.EventTarget {
       payload = { assets: [] };
     } else if (request.method === 'session.assets.list') {
       payload = { items: [] };
+    } else if (request.method === 'session.selection.set') {
+      selectionSetRequests.push(request.params);
+      payload = {
+        model_selection: request.params.model_selection,
+        moa_model_enabled: request.params.moa_model_enabled,
+      };
     }
     const respond = () => {
       this.onmessage?.({
@@ -167,6 +175,8 @@ after(async () => {
 
 const { InputArea } =
   await import('../node_modules/.cache/input-area-permission-merge/components/ChatPanel/InputArea.js');
+const { AgentActivityCard } =
+  await import('../node_modules/.cache/input-area-permission-merge/components/ChatPanel/index.js');
 const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamSelectorStore, parseSwarmflowGate, parseSwarmflowDefaultEnabled } =
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
@@ -278,6 +288,44 @@ test('personal composer retains mode, permissions and extra menu entries', async
   });
 });
 
+test('single-agent model group attach menu toggles MoA model intent', async () => {
+  const previousGroups = useSessionStore.getState().availableModelGroups;
+  const group = {
+    model_group_id: 'mgp-composer-toggle',
+    display_name: 'Composer group',
+    enabled: true,
+    routes: [{ route_id: 'route-a', model_id: 'mdl-a', enabled: true }],
+  };
+  const selection = { type: 'model_group', id: group.model_group_id };
+  useSessionStore.getState().setAvailableModelGroups([group]);
+  selectionSetRequests.length = 0;
+  try {
+    await mount({ sessionId: 'moa-toggle-real', mode: 'agent' }, async ({ render, sessionId }) => {
+      await act(async () => {
+        useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
+      });
+      await render();
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = byId('chat-panel-input-attach-menu-moa-model');
+      const toggle = () => entry.querySelector('[role="switch"]');
+      assert.equal(entry.querySelector('.chat-mode-select__label').textContent, 'MoA');
+      assert.equal(toggle().getAttribute('aria-checked'), 'true');
+
+      await click(entry);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).moaModelEnabled, false);
+      assert.equal(toggle().getAttribute('aria-checked'), 'false');
+      assert.deepEqual(selectionSetRequests, [{
+        session_id: sessionId,
+        model_selection: selection,
+        moa_model_enabled: false,
+      }]);
+    });
+  } finally {
+    useSessionStore.getState().setAvailableModelGroups(previousGroups);
+  }
+});
+
 test('personal new conversation retains the project directory selector', async () => {
   await mount({ sessionId: 'new' }, async () => {
     assert.ok(byId('chat-panel-work-select-trigger'));
@@ -324,6 +372,157 @@ const flushMicrotasks = async () =>
   act(async () => {
     for (let index = 0; index < 4; index += 1) await Promise.resolve();
   });
+
+for (const text of ['', 'queued instruction']) {
+  test(`editing a queued document replaces draft skills before Enter: ${text || 'attachment only'}`, async t => {
+    await mount({ withQueue: true }, async ({ props, render, sessionId }) => {
+      const sent = [];
+      props.onSubmit = content => sent.push(content);
+      await render();
+      const chat = useChatStore.getState();
+      const content = [text, '【上传文档】', '@/notes.txt'].filter(Boolean).join('\n');
+      await act(async () => chat.addToTaskQueue(sessionId, content, [
+        { type: 'document', filename: 'notes.txt', path: '/notes.txt' },
+      ]));
+      await click(byId('chat-panel-input-attach-trigger'));
+      await click(byId('chat-panel-input-attach-menu-skill'));
+      await flushMicrotasks();
+      await click(byId('chat-panel-skill-select-item', 'test-skill'));
+      const editor = byId('chat-panel-input');
+      const confirm = t.mock.method(window, 'confirm', () => false);
+      await click(byId('chat-panel-task-queue-item-edit'));
+      assert.equal(chat.getRuntime(sessionId).taskQueue.length, 1);
+      assert.equal(editor.querySelector('[data-skill]').dataset.skill, 'test-skill');
+
+      confirm.mock.mockImplementation(() => true);
+      await click(byId('chat-panel-task-queue-item-edit'));
+      assert.equal(chat.getRuntime(sessionId).taskQueue.length, 0);
+      assert.equal(editor.textContent, text);
+      await pressKey('Enter');
+      assert.deepEqual(sent, text ? [text] : []);
+    });
+  });
+}
+
+async function mountBusyQueue(run) {
+  await mount({ withQueue: true }, async ({ props, render, sessionId }) => {
+    const sent = [];
+    const chat = useChatStore.getState();
+    const skills = () => useSessionStore.getState().getRuntime(sessionId).selectedSkills;
+    const queue = () => chat.getRuntime(sessionId).taskQueue;
+    props.onSubmit = (content, media) => sent.push({ content, skills: skills(), media });
+    props.onPersistDocuments = async (_content, items) => ({
+      media_items: items.map(item => ({ ...item, path: '/uploads/notes.txt' })),
+    });
+    const setBusy = async busy => {
+      props.isProcessing = busy;
+      await act(async () => chat.setProcessing(sessionId, busy));
+      await render();
+    };
+    await setBusy(true);
+    await run({ editor: byId('chat-panel-input'), sent, skills, queue, setBusy });
+  });
+}
+
+async function selectQueueSkillAt(editor, text, offset) {
+  await typeInput(text);
+  editor.focus();
+  const range = document.createRange();
+  range.setStart(editor.firstChild, offset);
+  range.collapse(true);
+  window.getSelection().removeAllRanges();
+  window.getSelection().addRange(range);
+  await click(byId('chat-panel-input-attach-trigger'));
+  await click(byId('chat-panel-input-attach-menu-skill'));
+  await flushMicrotasks();
+  await click(byId('chat-panel-skill-select-item', 'test-skill'));
+}
+
+function assertQueueSkillRestored(editor, text) {
+  const restored = editor.cloneNode(true);
+  const chips = [...restored.querySelectorAll('[data-skill]')];
+  assert.deepEqual(chips.map(chip => chip.dataset.skill), ['test-skill']);
+  const preceding = document.createRange();
+  preceding.selectNodeContents(restored);
+  preceding.setEndBefore(chips[0]);
+  assert.equal(preceding.toString(), 'left ');
+  chips[0].remove();
+  assert.equal(restored.textContent.replace(/\u200B/g, ''), text);
+}
+
+for (const busy of [false, true]) {
+  test(`editing a queued skill restores its selection and position when ${busy ? 'busy' : 'idle'}`, async () => {
+    await mountBusyQueue(async ({ editor, sent, skills, queue, setBusy }) => {
+      await selectQueueSkillAt(editor, 'left right', 'left '.length);
+      await pressKey('Enter');
+      const [queued] = queue();
+      if (!busy) await setBusy(false);
+      let synced;
+      window.addEventListener('chat-input-sync', event => { synced = event.detail; }, { once: true });
+      await click(byId('chat-panel-task-queue-item-edit'));
+      assert.deepEqual(synced.skillPositions, [{ name: 'test-skill', offset: 'left '.length }]);
+      assert.deepEqual(skills(), ['test-skill']);
+      assertQueueSkillRestored(editor, 'left right');
+      await pressKey('Enter');
+      if (busy) {
+        assert.equal(queue()[0].content, queued.content);
+        assert.deepEqual(skills(), ['test-skill']);
+        assert.deepEqual(sent, []);
+      } else {
+        assert.deepEqual(sent, [{ content: queued.content, skills: ['test-skill'], media: [] }]);
+      }
+    });
+  });
+}
+
+test('editing a queued skill marker typed by the user preserves literal text', async () => {
+  await mountBusyQueue(async ({ editor, sent, skills, setBusy }) => {
+    const text = 'left {{skill:test-skill}}right';
+    await typeInput(text);
+    await pressKey('Enter');
+    await setBusy(false);
+    await click(byId('chat-panel-task-queue-item-edit'));
+    assert.deepEqual(skills(), []);
+    assert.equal(editor.querySelector('[data-skill]'), null);
+    assert.equal(editor.textContent, text);
+    await pressKey('Enter');
+    assert.deepEqual(sent, [{ content: text, skills: [], media: [] }]);
+  });
+});
+
+test('editing a queued skill with a same-name literal replaces a different draft only after confirmation', async t => {
+  await mountBusyQueue(async ({ editor, sent, skills, queue, setBusy }) => {
+    const text = 'left {{skill:test-skill}}right';
+    await selectQueueSkillAt(editor, text, 'left '.length);
+    const file = new dom.window.File(['notes'], 'notes.txt', { type: 'text/plain' });
+    const input = byId('chat-panel-input-file-input');
+    Object.defineProperty(input, 'files', { value: [file] });
+    await act(async () => input.dispatchEvent(new dom.window.Event('change', { bubbles: true })));
+    const uploading = '[data-testid="chat-panel-input-attachment-status"][data-variant="uploading"]';
+    for (let i = 0; i < 50 && document.querySelector(uploading); i++) {
+      await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+    }
+    await pressKey('Enter');
+    assert.equal(queue()[0].mediaItems.length, 1);
+    await setBusy(false);
+    await typeInput('different draft');
+    await act(async () => window.dispatchEvent(new CustomEvent('chat-input-insert-skill', {
+      detail: { skillName: 'other-skill', preserveDraft: true },
+    })));
+    const confirm = t.mock.method(window, 'confirm', () => false);
+    await click(byId('chat-panel-task-queue-item-edit'));
+    assert.deepEqual(skills(), ['other-skill']);
+    assert.ok(editor.querySelector('[data-skill="other-skill"]'));
+    assert.equal(queue().length, 1);
+
+    confirm.mock.mockImplementation(() => true);
+    await click(byId('chat-panel-task-queue-item-edit'));
+    assert.deepEqual(skills(), ['test-skill']);
+    assertQueueSkillRestored(editor, text);
+    await pressKey('Enter');
+    assert.deepEqual(sent, [{ content: '{{skill:test-skill}}left right', skills: ['test-skill'], media: [] }]);
+  });
+});
 
 for (const language of ['zh', 'en']) {
   for (const desktop of [false, true]) {
@@ -561,7 +760,7 @@ test('native image picks above 10 MiB are rejected before persist', async () => 
 
 let mountSequence = 0;
 async function mount(
-  { mode = 'agent', profile = 'default', language = 'en', sessionId = `input-permission-merge-${++mountSequence}` } = {},
+  { mode = 'agent', profile = 'default', language = 'en', sessionId = `input-permission-merge-${++mountSequence}`, withQueue = false } = {},
   run,
 ) {
   useChatStore.getState().ensureRuntime(sessionId);
@@ -598,8 +797,10 @@ async function mount(
     },
   };
   const root = createRoot(document.getElementById('root'));
-  const render = async () =>
-    act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement(InputArea, { ...props, ref: inputAreaRef }))));
+  const render = async () => act(async () => root.render(createElement(I18nextProvider, { i18n },
+    withQueue && createElement(AgentActivityCard, { isProcessing: props.isProcessing }),
+    createElement(InputArea, { ...props, ref: inputAreaRef }),
+  )));
   const unmountInputArea = async () => act(async () => root.render(null));
   try {
     await render();
@@ -1767,6 +1968,23 @@ test('work landing plus menu still offers more than file attachment', async () =
   });
 });
 
+test('PTC hides personal context and only exposes Full Access permission', async () => {
+  await mount({ mode: 'ptc' }, async ({ props, render }) => {
+    props.ptcEnabled = true;
+    await render();
+
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-personal-context"]'),
+      null,
+    );
+
+    await click(byId('chat-panel-permission-selector-trigger'));
+    const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+    assert.deepEqual(options.map((option) => option.dataset.variant), ['full_access']);
+  });
+});
+
 test('enterprise swarmflow gate hides the attach menu entry when denied', async () => {
   await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
     await click(byId('chat-panel-input-attach-trigger'));
@@ -2323,6 +2541,7 @@ test('a mode switch reports whether this Session switched in place', async () =>
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: async () => true,
     enterNewConversation: () => {},
     ...overrides,
@@ -2357,6 +2576,7 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: (...args) => switches.push(args),
     enterNewConversation: () => assert.fail('a saved Session switches in place'),
   });
@@ -2396,11 +2616,38 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     handleSwitchMode('team');
     assert.deepEqual(switches, [], 'refused while the prompt runs');
     chat.setProcessing(sessionId, false);
-    handleSwitchMode('team');
+    await handleSwitchMode('team');
     assert.deepEqual(switches, [[sessionId, 'agent', 'team']]);
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+test('PTC mode transitions require Full Access in both directions', async () => {
+  let profile = 'default';
+  const saved = [];
+  const ensure = loadCallback('App.tsx', 'ensurePtcPermissionForModeSwitch', {
+    NEW_CONVERSATION_ID: 'new',
+    permissionRequestsRef: { current: new Map() },
+    permissionDraftsRef: { current: {} },
+    commitPermissionDraft: async () => true,
+    savePermissionSilent: async (update) => {
+      saved.push(update);
+      profile = update.permissions_profile;
+    },
+    useSessionStore: { getState: () => ({
+      getRuntime: () => ({ permissionSelection: { profile } }),
+    }) },
+    sessionIdRef: { current: 'ptc-transition' },
+    composerPermissionProfile: null,
+    serverConfig: null,
+    toast: { open: () => assert.fail('Full Access should be applied automatically') },
+    t: (key) => key,
+  });
+
+  assert.equal(await ensure('ptc-transition', 'agent', 'ptc'), true);
+  assert.equal(await ensure('ptc-transition', 'ptc', 'agent'), true);
+  assert.deepEqual(saved, [{ permissions_profile: 'full_access' }]);
 });
 
 test('new-conversation runtime converges to the global swarmflow gate on rebuild', async () => {

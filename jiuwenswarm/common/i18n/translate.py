@@ -8,6 +8,10 @@ language from enterprise memo / yaml.
 ``resolved_runtime_language()`` returns harness ``cn`` / ``en`` for model-visible
 copy when a provider has been registered (enterprise registers the session-lock
 then preference chain). With no provider it falls back to ``en``.
+
+``resolved_ui_language()`` returns interface ``zh`` / ``en`` for user-facing
+copy. Enterprise registers ``configured_preferred_language``. With no provider
+it falls back to yaml ``preferred_language``, then ``en``.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ _CATALOG_DIR = Path(__file__).resolve().parent / "catalog"
 _LOCK = threading.Lock()
 _CATALOGS: dict[str, dict[str, str]] | None = None
 _runtime_language_provider: Callable[[], str] | None = None
+_ui_language_provider: Callable[[], str] | None = None
 
 
 def try_normalize_preferred_language(raw: object) -> str | None:
@@ -69,6 +74,38 @@ def resolved_runtime_language() -> str:
         return "en"
     mapped = to_runtime_language(provider())
     return mapped or "en"
+
+
+def register_ui_language_provider(provider: Callable[[], str]) -> None:
+    """Let enterprise (or tests) supply the current interface language ``zh`` / ``en``."""
+
+    global _ui_language_provider
+    _ui_language_provider = provider
+
+
+def resolved_ui_language() -> str:
+    """Interface language ``zh`` / ``en`` for user-facing copy.
+
+    Uses the registered UI provider when present. Falls back to yaml
+    ``preferred_language``, then ``en``. This helper does not import enterprise.
+    """
+    provider = _ui_language_provider
+    if provider is not None:
+        try:
+            mapped = try_normalize_preferred_language(provider())
+            if mapped:
+                return mapped
+        except Exception:  # noqa: BLE001
+            logger.debug("resolve UI language from provider failed", exc_info=True)
+    try:
+        from jiuwenswarm.common.config import get_config
+
+        mapped = try_normalize_preferred_language((get_config() or {}).get("preferred_language"))
+        if mapped:
+            return mapped
+    except Exception:  # noqa: BLE001
+        logger.debug("read yaml preferred_language failed", exc_info=True)
+    return "en"
 
 
 def to_runtime_language(raw: object) -> str | None:
@@ -129,19 +166,28 @@ def _resolve_language(language: object | None) -> str:
     return "en"
 
 
+_PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
+
+
 def _interpolate(template: str, params: Mapping[str, Any]) -> str:
-    result = template
+    values: dict[str, str] = {}
     for key, value in params.items():
-        placeholder = "{" + str(key) + "}"
         try:
-            result = result.replace(placeholder, str(value))
+            values[str(key)] = str(value)
         except Exception:  # noqa: BLE001 - never raise into chat
             logger.warning(
                 "i18n interpolate failed for placeholder %s",
                 key,
                 exc_info=True,
             )
-    return result
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key in values:
+            return values[key]
+        return match.group(0)
+
+    return _PLACEHOLDER_RE.sub(_replace, template)
 
 
 def t(message_id: str, /, *, language: object | None = None, **params: Any) -> str:

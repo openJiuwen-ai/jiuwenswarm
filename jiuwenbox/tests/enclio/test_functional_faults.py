@@ -156,7 +156,7 @@ async def test_collect_preserves_result_when_pipe_or_cleanup_fails(vm_deployment
         }).encode())
         result = await engine._collect(
             process, None, control, registry, resources,
-            {"id": "fault-test", "deadline": None}, b"", time.monotonic() + 1, asyncio.Event(),
+            SimpleNamespace(run_id="fault-test", deadline=None), b"", time.monotonic() + 1, asyncio.Event(),
         )
     assert (result.status, result.initial_status, result.stdout, result.command_started, result.cleanup_complete) == (
         "cleanup_error", "exited", b"know", True, False,

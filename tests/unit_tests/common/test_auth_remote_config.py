@@ -73,15 +73,18 @@ def test_an_undeclared_login_form_is_empty_not_an_error():
 
 
 @pytest.mark.parametrize("payload", [None, {}, [], "nope", {"huaweicloud_login": "not-a-dict"}])
-def test_garbage_payloads_degrade_instead_of_raising(payload):
-    config = parse_config(payload)
-    assert config.is_effective is False
-    assert config.gateway.base_url == ""
-    assert config.models.whitelist is None
+def test_garbage_payloads_do_not_enable_login(monkeypatch, payload):
+    calls = _serve(monkeypatch, payload)
+    config = get_config()
+    assert calls["n"] == 1
+    if config is not None:
+        assert config.is_effective is False
+        assert config.gateway.base_url == ""
+        assert config.models.whitelist is None
 
 
 def test_empty_whitelist_means_no_filtering():
-    assert parse_config({"models": {"whitelist": []}}).models.whitelist is None
+    assert parse_config({"is_effective": True, "models": {"whitelist": []}}).models.whitelist is None
 
 
 def test_version_wrapper_is_unwrapped():
@@ -102,7 +105,8 @@ def test_a_business_field_is_not_mistaken_for_a_version_wrapper():
 
 
 def test_base_url_without_scheme_gets_https():
-    assert parse_config({"gateway": {"base_url": "gw.example.com/"}}).gateway.base_url == "https://gw.example.com"
+    config = parse_config({"is_effective": True, "gateway": {"base_url": "gw.example.com/"}})
+    assert config.gateway.base_url == "https://gw.example.com"
 
 
 @pytest.mark.parametrize("value", ["", "  ", "off", "none", "0"])

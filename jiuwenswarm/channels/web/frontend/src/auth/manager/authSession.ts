@@ -65,6 +65,11 @@ export function clearManagerTokens(): void {
   syncAccessCookie(null);
 }
 
+/** Resync the login cookie from the stored session without any network traffic. */
+export function syncManagerAccessCookie(): void {
+  syncAccessCookie(getManagerAccessToken());
+}
+
 export async function clearActiveUserCluster(): Promise<void> {
   await fetch('/manager-api/v1/user-console/active-cluster', {
     method: 'DELETE', credentials: 'same-origin', keepalive: true,
@@ -89,6 +94,11 @@ export function redirectToManagerLogin(expired = false): boolean {
     window.location.replace(window.__JIUWEN_LOGIN_ENTRY_URL__ || login);
   }
   return true;
+}
+
+/** Whether an expired-session redirect to the login page is already in flight. */
+export function isManagerLoginRedirectPending(): boolean {
+  return redirectStarted;
 }
 
 export function expireFederatedSession(): void {
@@ -141,11 +151,11 @@ function isTokenBundle(value: unknown): value is TokenBundle {
   );
 }
 
-async function performRefresh(): Promise<boolean> {
+async function performRefresh(fetcher: typeof fetch): Promise<boolean> {
   const refreshToken = getManagerRefreshToken();
   const accessBeforeRefresh = getManagerAccessToken();
   if (!refreshToken) return false;
-  const response = await fetch('/idp/v1/auth/refresh?surface=user', {
+  const response = await fetcher('/idp/v1/auth/refresh', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -163,9 +173,9 @@ async function performRefresh(): Promise<boolean> {
   return true;
 }
 
-export function refreshManagerSession(): Promise<boolean> {
+export function refreshManagerSession(fetcher: typeof fetch = (...args) => fetch(...args)): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = performRefresh().finally(() => {
+  refreshInFlight = performRefresh(fetcher).finally(() => {
     refreshInFlight = null;
   });
   return refreshInFlight;
@@ -175,20 +185,24 @@ export function refreshManagerSession(): Promise<boolean> {
  * Send one request with the current access token. A first 401 performs a
  * single-flight refresh and retries exactly once with the rotated token pair.
  */
-export async function managerAuthenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+export async function managerAuthenticatedFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  fetcher: typeof fetch = (...args) => fetch(...args),
+): Promise<Response> {
   const accessUsed = getManagerAccessToken();
-  const response = await fetch(input, withCurrentAccessToken(init, accessUsed));
+  const response = await fetcher(input, withCurrentAccessToken(init, accessUsed));
   if (response.status !== 401) return response;
 
   // Another concurrent request may already have refreshed while this request
   // was in flight. Retry with that token without rotating refresh again.
   const currentAccess = getManagerAccessToken();
   if (currentAccess && currentAccess !== accessUsed) {
-    return fetch(input, withCurrentAccessToken(init, currentAccess));
+    return fetcher(input, withCurrentAccessToken(init, currentAccess));
   }
 
-  if (await refreshManagerSession()) {
-    return fetch(input, withCurrentAccessToken(init, getManagerAccessToken()));
+  if (await refreshManagerSession(fetcher)) {
+    return fetcher(input, withCurrentAccessToken(init, getManagerAccessToken()));
   }
 
   redirectToManagerLogin(Boolean(accessUsed && getManagerAccessToken() === accessUsed));

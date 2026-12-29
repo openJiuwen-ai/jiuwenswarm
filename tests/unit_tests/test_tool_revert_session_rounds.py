@@ -64,12 +64,15 @@ class _Session:
 
 
 @pytest.fixture
-def revert_on(tmp_path, monkeypatch):
+async def revert_on(tmp_path, monkeypatch):
     monkeypatch.setenv(runtime.ENV_FLAG, "1")
     monkeypatch.setattr(runtime, "storage_dir", lambda: tmp_path / "data" / "tool-revert")
     monkeypatch.setattr(runtime, "_SESSIONS", {})
     monkeypatch.setattr(runtime, "_KV_STORE", None)
-    return tmp_path
+    yield tmp_path
+    store = runtime._KV_STORE
+    if store is not None:
+        await store.engine.dispose()
 
 
 def _rounds(session_id: str) -> AgentRequest:

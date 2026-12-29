@@ -108,6 +108,13 @@ sudo env \
   ./.venv/bin/python -m uvicorn jiuwenbox.server.app:app --host <HTTP_IP_ADDRESS> --port <PORT> --log-level debug
 ```
 
+The server uses an explicit `JIUWENBOX_HOME` when set. Otherwise it uses the
+current user's `~/.jiuwenbox` if writable. If the implicit location is unusable
+(for example with an arbitrary non-root container UID), the server uses a private
+`jiuwenbox-state-<UID>` directory under the system temporary directory. An invalid
+explicit configuration still reports an error. Multi-worker deployments keep
+individual state directories under `workers/<index>`.
+
 ### Docker Start
 
 Build the image:
@@ -719,6 +726,9 @@ create request takes precedence over the policy field. Accepted values are
 
 - One-shot execution: each `exec` builds a fresh isolation process; there is no
   warm pool and no daemon to keep alive between calls.
+- Commands and file operations can run concurrently in one sandbox. When uploads
+  target the same file, the last successful replacement wins. If order matters,
+  wait for each write to finish before starting the next.
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.

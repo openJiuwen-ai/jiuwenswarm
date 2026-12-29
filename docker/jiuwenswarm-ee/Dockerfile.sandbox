@@ -8,7 +8,8 @@ ARG PIP_INDEX_URL="https://mirrors.aliyun.com/pypi/simple/"
 # uid/gid 固定 1000：与部署侧 CLAW_USER/CLAW_GROUP(=1000) 硬契约对齐，
 # 防止基础镜像占用 1000 时属主漂移（构建期直接失败，fail fast）
 RUN groupadd --gid 1000 app \
-    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash app
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash app \
+    && chmod 0755 /home/app
 
 # ProcessPolicy 默认 run_as_user/run_as_group = "sandbox"（jiuwenbox models/policy.py）：
 # 沙箱命令以专用非 root 用户隔离执行。镜像必须存在该用户，否则

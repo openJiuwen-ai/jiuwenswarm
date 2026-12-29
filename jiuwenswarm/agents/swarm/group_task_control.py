@@ -9,6 +9,7 @@ from weakref import WeakValueDictionary
 from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 from openjiuwen.agent_teams.tools.team import TeamBackend
 
+from jiuwenswarm.common.i18n import resolved_runtime_language
 from jiuwenswarm.server.runtime.group_execution import GroupExecutions, TERMINAL, public_execution
 from jiuwenswarm.server.runtime.group_service import GroupError, group_lock, resolve_group_backend
 
@@ -127,44 +128,47 @@ async def _control_agent_execution(group: dict, record: dict, *, action: str) ->
         return public_execution(record)
 
     group_id = group["group_id"]
-    execution_id = record["execution_id"]
     store = GroupExecutions(group_id)
     backend = await resolve_group_backend(group)
     if backend is None:
         raise GroupError("GROUP_BUSY", "group runtime is not ready")
 
-    if action in {"stop", "resume"}:
-        return await _set_member_paused(store, record, backend, paused=action == "stop")
+    return await _control_member_round(store, record, backend, action=action)
 
-    # action == "retry"
-    updated = await store.reopen(execution_id, status="running", phase="executing", clear_error=True)
-    retry_prompt = (
-        f"The user requested a retry of your failed/interrupted group task (execution_id={execution_id}).\n"
-        f"Original task:\n{updated.get('task', '')}\n\n"
-        "Please re-execute this task and deliver the final result via group_send_message with this execution_id."
+
+def _member_query(record: dict, action: str) -> str:
+    execution_id = record["execution_id"]
+    task = record.get("task", "")
+    if resolved_runtime_language() == "cn":
+        instruction = "用户要求重试失败或中断的群任务" if action == "retry" else "用户已恢复群任务"
+        return (
+            f"{instruction} (execution_id={execution_id})。原任务：{task}\n"
+            "请在原卡片上完成任务，通过 group_send_message 携带此 execution_id 交付最终结果。"
+        )
+    instruction = "The user resumed your group task"
+    if action == "retry":
+        instruction = "The user requested a retry of your group task"
+    return (
+        f"{instruction} (execution_id={execution_id}). Original task: {task}\n"
+        "Complete the original card and deliver the final result via group_send_message with this execution_id."
     )
-    token = set_session_id(group_id)
-    try:
-        sent = await backend.message_manager.send_message(content=retry_prompt, to_member_name=member_name)
-        if not sent:
-            raise RuntimeError("failed to deliver retry instruction to expert")
-    except Exception as exc:
-        await store.reopen(execution_id, status=status, phase=str(record.get("phase") or "failed"), clear_error=False)
-        raise GroupError("GROUP_BUSY", f"could not deliver retry instruction: {exc}") from exc
-    finally:
-        reset_session_id(token)
-    return public_execution(updated)
 
 
-async def _set_member_paused(store: GroupExecutions, record: dict, backend: TeamBackend, *, paused: bool) -> dict:
+async def _control_member_round(store: GroupExecutions, record: dict, backend: TeamBackend, *, action: str) -> dict:
     """Publish the transition before the member can run its exit or entry callbacks."""
     execution_id = record["execution_id"]
     member_name = record["member_name"]
+    paused = action == "stop"
     # Older team backends must not leave a card paused without a way to resume it.
     failure = "failed to pause member" if paused else "failed to resume member"
     can_resume = callable(getattr(backend, "resume_member", None))
     can_pause = callable(getattr(backend, "pause_member", None))
-    if not can_resume or (paused and not can_pause):
+    legacy_retry = action == "retry" and not can_resume
+    if legacy_retry:
+        send = getattr(getattr(backend, "message_manager", None), "send_message", None)
+        if not callable(send):
+            raise GroupError("UNSUPPORTED_RUNTIME", "cannot deliver retry instruction")
+    elif not can_resume or (paused and not can_pause):
         raise GroupError("UNSUPPORTED_RUNTIME", failure)
     if paused:
         updated = await store.update(
@@ -181,14 +185,19 @@ async def _set_member_paused(store: GroupExecutions, record: dict, backend: Team
 
     token = set_session_id(store.group_id)
     try:
+        if legacy_retry:
+            try:
+                sent = await send(content=_member_query(record, action), to_member_name=member_name)
+            except Exception as exc:
+                raise GroupError("GROUP_BUSY", "could not deliver retry instruction") from exc
+            if not sent:
+                raise GroupError("GROUP_BUSY", "could not deliver retry instruction")
+            return public_execution(store.get(execution_id))
         if paused:
             result = await backend.pause_member(member_name, reason="user_paused")
         else:
-            query = (
-                f"The user resumed your group task (execution_id={execution_id}). "
-                "Continue from your existing context and deliver the final result with group_send_message."
-            )
-            result = await backend.resume_member(member_name, query=query)
+            # Native member input starts an idle round and resumes a paused one.
+            result = await backend.resume_member(member_name, query=_member_query(record, action))
         if not result.ok:
             code = "UNSUPPORTED_RUNTIME" if "unsupported_runtime" in result.reason else "CONFLICT"
             raise GroupError(code, result.reason or failure)
@@ -201,6 +210,9 @@ async def _set_member_paused(store: GroupExecutions, record: dict, backend: Team
             phase=record["phase"],
             result=record["result"],
             attachments=record["attachments"],
+            owner=record["owner"],
+            error_code=record.get("error_code"),
+            cancellation_reason=record.get("cancellation_reason"),
         )
         raise
     finally:

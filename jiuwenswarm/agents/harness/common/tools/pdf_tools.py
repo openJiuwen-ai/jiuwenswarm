@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_CHARS = 50_000
 _MAX_CHARS_CEILING = 200_000
 _MAX_PAGES_PER_CALL = 100
+_URL_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_URL_ERROR = (
+    "pdf_path is a URL, and read_pdf only reads local files that already exist; "
+    "it does not download links. Download the file to local disk first, or use "
+    "the local copy an attachment already saved on disk, and pass that file's "
+    "path. Do not guess a filename."
+)
+_MISSING_FILE_ERROR = (
+    "read_pdf only reads local files that already exist and cannot find a file "
+    "by its name. Pass the real path produced by a download, an attachment, or "
+    "a directory listing; list the directory first to see what files are there. "
+    "Guessing other filenames will not help."
+)
 
 
 @dataclass(frozen=True)
@@ -88,7 +102,10 @@ def _resolve_pdf_path(value: str) -> Path:
     text = (value or "").strip()
     if not text:
         raise ValueError("pdf_path cannot be empty")
+    if _URL_PATTERN.match(text):
+        raise ValueError(_URL_ERROR)
     path = Path(text).expanduser()
+    anchored_workspace: Path | None = None
     if not path.is_absolute():
         try:
             from openjiuwen.core.sys_operation.cwd import get_workspace
@@ -98,10 +115,16 @@ def _resolve_pdf_path(value: str) -> Path:
             workspace = None
         if not workspace:
             raise ValueError("read_pdf runtime workspace is unavailable")
-        path = Path(workspace) / path
+        anchored_workspace = Path(workspace)
+        path = anchored_workspace / path
     path = path.resolve()
     if not path.exists():
-        raise FileNotFoundError(f"PDF file does not exist: {path}")
+        if anchored_workspace is not None:
+            raise FileNotFoundError(
+                f"PDF file not found: {path}. The relative path {text!r} was resolved "
+                f"against the workspace directory {anchored_workspace}. {_MISSING_FILE_ERROR}"
+            )
+        raise FileNotFoundError(f"PDF file not found: {path}. {_MISSING_FILE_ERROR}")
     if not path.is_file():
         raise ValueError(f"pdf_path is not a file: {path}")
     if path.suffix.lower() != ".pdf":

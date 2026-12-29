@@ -19,15 +19,46 @@ functions, hence this hook.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 
 import jiuwenswarm.common.paths as _paths
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+
+test_logger = logging.getLogger(__name__)
+
+
+@pytest_asyncio.fixture
+async def revert_kv_store_factory() -> AsyncIterator[Callable[[Path], DbBasedKVStore]]:
+    """Dispose test-owned revert databases before their event loop closes."""
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+    from sqlalchemy import URL
+    from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+    engines: list[AsyncEngine] = []
+
+    def create(database: Path) -> DbBasedKVStore:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_async_engine(URL.create("sqlite+aiosqlite", database=str(database)))
+        engines.append(engine)
+        return DbBasedKVStore(engine)
+
+    try:
+        yield create
+    finally:
+        for engine in reversed(engines):
+            await engine.dispose()
+        test_logger.info("Disposed %s test-owned revert database engines", len(engines))
 
 
 @pytest.fixture
@@ -169,10 +200,34 @@ def _ensure_agent_checkpointer() -> None:
     CheckpointerFactory.set_default_checkpointer(InMemoryCheckpointer())
 
 
+def _close_leftover_persistent_checkpointer(_checkpointer) -> None:
+    """Dispose a process-owned persistent checkpointer a test left initialized.
+
+    Its SQLite pool keeps aiosqlite worker threads bound to the test's event
+    loop. After that loop closes, a pending worker future raises
+    ``RuntimeError: Event loop is closed`` in the worker thread, which a later
+    test surfaces as ``PytestUnhandledThreadExceptionWarning``.
+    """
+    if not _checkpointer._PERSISTENT_CHECKPOINTER_READY and _checkpointer._shared_engine is None:
+        return
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+    if _checkpointer._shared_checkpointer is not None:
+        CheckpointerFactory.set_default_checkpointer(_checkpointer._shared_checkpointer)
+    try:
+        asyncio.run(_checkpointer.close_persistent_checkpointer())
+    except Exception:  # noqa: BLE001 - best-effort cleanup must not fail the test teardown
+        pass
+
+
 @pytest.fixture(autouse=True)
 def _restore_inmemory_checkpointer():
+    from jiuwenswarm.runtime import checkpointer as _checkpointer
+
     _ensure_agent_checkpointer()
     yield
+    _close_leftover_persistent_checkpointer(_checkpointer)
+    _ensure_agent_checkpointer()
 
 
 @pytest.fixture(autouse=True)

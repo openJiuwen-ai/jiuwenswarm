@@ -3,25 +3,25 @@ import { useTranslation } from 'react-i18next';
 import { useSessionArtifacts } from '.';
 import { ArtifactList } from '.';
 import { FilePreview } from './FilePreview';
-import { resolvePreviewableArtifact } from './artifactPreviewRegistry';
+import type { ArtifactItem } from './artifactCollection';
 import BackIcon from '../../assets/work-mode/back.svg?react';
 import ArrowLeftIcon from '../../assets/work-mode/arrow-left.svg?react';
 import ArrowRightIcon from '../../assets/work-mode/arrow-right.svg?react';
 
 export function ArtifactExpandedPanel({
   selectedArtifactId,
+  previewAsset,
   onSelectArtifact,
 }: {
   selectedArtifactId?: string;
+  previewAsset?: ArtifactItem | null;
   onSelectArtifact: (artifactId: string) => void;
 }) {
   const { t } = useTranslation();
   const artifacts = useSessionArtifacts();
-  // 素材（session assets）不一定在消息产物里：只有走过 send_file_to_user 的才会进
-  // buildArtifacts。点素材时先把它登记进 registry，这里查不到列表就回退查 registry，
-  // 素材于是也能像产物一样打开预览。prev/next 只在命中列表时可用，避免跳到不相关的产物。
+  // Only message artifacts participate in previous/next navigation.
   const listedArtifact = artifacts.find(a => a.id === selectedArtifactId) ?? null;
-  const selectedArtifact = listedArtifact ?? resolvePreviewableArtifact(selectedArtifactId);
+  const selectedArtifact = listedArtifact ?? previewAsset;
   const selectedIndex = listedArtifact ? artifacts.findIndex(a => a.id === listedArtifact.id) : -1;
   const hasPrev = selectedIndex > 0;
   const hasNext = Boolean(listedArtifact) && selectedIndex < artifacts.length - 1;
@@ -42,12 +42,12 @@ export function ArtifactExpandedPanel({
         <div
           className="flex h-[46px] w-full shrink-0 items-center gap-4 border-b border-border pl-6 pr-3"
           data-testid="artifact-preview-toolbar"
-          style={{ color: 'var(--color-artifact-toolbar-icon)' }}
+          style={{ color: 'var(--color-text-primary)' }}
         >
           <button type="button" className="shrink-0" data-testid="artifact-back" onClick={() => onSelectArtifact('')} style={{ display: 'flex' }}>
             <BackIcon width={16} height={16} />
           </button>
-          <div className="w-px h-4 shrink-0" style={{ backgroundColor: 'var(--color-artifact-toolbar-divider)' }} />
+          <div className="w-px h-4 shrink-0" style={{ backgroundColor: 'var(--color-border-card)' }} />
           <div className="flex min-w-0 flex-1 items-center gap-2" data-testid="artifact-preview-name">
             <span className="min-w-0 truncate text-sm font-medium text-text">{selectedArtifact.name}</span>
           </div>
@@ -58,7 +58,7 @@ export function ArtifactExpandedPanel({
             disabled={!hasPrev}
             onClick={() => hasPrev && onSelectArtifact(artifacts[selectedIndex - 1].id)}
             style={{
-              color: hasPrev ? 'var(--color-artifact-toolbar-icon)' : 'var(--color-artifact-toolbar-icon-disabled)',
+              color: hasPrev ? 'var(--color-text-primary)' : 'var(--color-text-disabled)',
               cursor: hasPrev ? 'pointer' : 'default',
               display: 'flex',
             }}
@@ -72,7 +72,7 @@ export function ArtifactExpandedPanel({
             disabled={!hasNext}
             onClick={() => hasNext && onSelectArtifact(artifacts[selectedIndex + 1].id)}
             style={{
-              color: hasNext ? 'var(--color-artifact-toolbar-icon)' : 'var(--color-artifact-toolbar-icon-disabled)',
+              color: hasNext ? 'var(--color-text-primary)' : 'var(--color-text-disabled)',
               cursor: hasNext ? 'pointer' : 'default',
               display: 'flex',
             }}

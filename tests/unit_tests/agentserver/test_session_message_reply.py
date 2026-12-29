@@ -8,9 +8,12 @@ import json
 import logging
 import sqlite3
 import time
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
+from jiuwenswarm.server.runtime.session import session_message_store
 from jiuwenswarm.server.runtime.session.session_message_service import (
     SessionMessageExecutionResult,
     SessionMessageService,
@@ -229,6 +232,9 @@ async def test_a_reply_that_cannot_be_sent_is_logged_and_never_breaks_the_status
     mailbox, monkeypatch, caplog, refusal,
 ):
     service, store, *_ = mailbox
+    # Keep the generated ID out of the phone-number masking rule without disabling log masking.
+    fixed_id = UUID("abcdefab-cdef-4abc-8def-abcdefabcdef")
+    monkeypatch.setattr(session_message_store, "uuid", SimpleNamespace(uuid4=lambda: fixed_id))
     record, _ = store.enqueue(
         owner_scope_id="user-1", source_session_id="source-1", source_title_snapshot="Source",
         source_request_id="request-1", source_tool_call_id="call-1", idempotency_key="call-1",

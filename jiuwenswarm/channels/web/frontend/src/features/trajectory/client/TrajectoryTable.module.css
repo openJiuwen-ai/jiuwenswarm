@@ -597,6 +597,20 @@
   background: var(--dsw-alias-state-success-tertiary);
 }
 
+.providerDispatch {
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.kvcLifecycle {
+  color: color-mix(in srgb, #7a5700 84%, var(--dsw-alias-label-primary));
+  background: color-mix(
+    in srgb,
+    #ffd84d 32%,
+    var(--dsw-alias-bg-layer-2)
+  );
+}
+
 .compacted {
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-bg-module-platform);

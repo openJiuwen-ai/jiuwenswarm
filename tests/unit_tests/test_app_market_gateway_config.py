@@ -45,11 +45,15 @@ class GatewayConfigTest(unittest.TestCase):
         ):
             plugin = AppMarketPlugin()
             plugin.bind_web_channel(channel, ApplicationPluginServices(agent_client=object()))
-            with patch.object(plugin._manager, "list_apps", return_value={"apps": []}) as list_apps:
+            with (
+                patch.object(plugin._manager, "list_apps", return_value={"apps": []}) as list_apps,
+                patch("jiuwenswarm.enterprise.edition.is_enterprise", return_value=False),
+                patch("jiuwenswarm.runtime.mcp_references.selectable_mcp_names", return_value=["weather"]),
+            ):
                 asyncio.run(methods["app_market.list"](connection, "list-request", {}, None))
                 list_apps.assert_called_once_with("market-user")
             channel.send_response.assert_awaited_once_with(
-                connection, "list-request", ok=True, payload={"apps": []},
+                connection, "list-request", ok=True, payload={"apps": [], "mcp_names": ["weather"]},
             )
 
     def _check_binding(self, gateway_env, host, port):
@@ -223,7 +227,7 @@ async def test_project_request_reaches_gateway_as_wire_method(tmp_path, monkeypa
         assert ok
         return payload
 
-    async def start(app_id, owner_id, consent, project_request):
+    async def start(app_id, owner_id, consent, project_request, access_tenant):
         return await check(project_request)
 
     async def edit(app_id, owner_id, request, options):
@@ -239,3 +243,92 @@ async def test_project_request_reaches_gateway_as_wire_method(tmp_path, monkeypa
     assert envelope.params == {"filter": "all"}
     assert envelope.channel == "web" and envelope.user_id == "market-user"
     channel.send_response.assert_awaited_once_with(ws, "rpc", ok=True, payload={"projects": []})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending", ["success", "final_only", "runtime.error", "legacy", "truncated", "chat.error", "cancelled", "approval"],
+)
+async def test_market_instruction_stream_requires_terminal_success(tmp_path, monkeypatch, ending):
+    methods = {}
+    channel = SimpleNamespace(
+        channel_id="web", config=SimpleNamespace(host="localhost", port=29000),
+        register_method=methods.__setitem__, send_response=AsyncMock(),
+    )
+
+    async def stream(envelope):
+        yield SimpleNamespace(
+            payload={"event_type": "chat.final", "content": "APP_OPERATION_OK"}, is_complete=ending == "final_only",
+        )
+        if ending in {"truncated", "final_only"}:
+            return
+        payload = {"event_type": "chat.request_completed"}
+        if ending == "approval":
+            payload = {"event_type": "chat.ask_user_question", "source": "permission_interrupt"}
+        elif ending == "legacy":
+            payload = {"error": "failed"}
+        elif ending == "cancelled":
+            payload["completion_state"] = "cancelled"
+        elif ending != "success":
+            payload = {"event_type": ending, "error": "failed"}
+        yield SimpleNamespace(payload=payload, is_complete=True)
+
+    plugin = AppMarketPlugin()
+    monkeypatch.setattr(plugin, "_data_dir", tmp_path, raising=False)
+    plugin.bind_web_channel(channel, ApplicationPluginServices(agent_client=SimpleNamespace(send_request_stream=stream)))
+    captured = []
+
+    def start_pack(app_id, owner_id, digest, request):
+        captured.append(request)
+        return {"job_id": "job"}
+
+    monkeypatch.setattr(plugin._manager, "start_pack", start_pack)
+    ws = SimpleNamespace(_web_connection_user_id="market-user")
+    await methods["app_market.pack"](ws, "rpc", {"app_id": "demo", "digest": "v1"}, None)
+    ok, result = await captured[0](ReqMethod.CHAT_SEND, {"session_id": "demo", "query": "package"})
+    if ending == "approval":
+        assert result == {"code": "instruction_approval_required"}
+    assert ok is (ending in {"success", "final_only"})
+    if ok:
+        assert result["content"] == "APP_OPERATION_OK"
+
+
+@pytest.mark.asyncio
+async def test_market_http_routes_dispatch_to_bound_handlers(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from agent_gateway.channel_manager.web.web_connect import WebChannel, WebChannelConfig
+    from agent_gateway.channel_manager.web.web_http_routes import register_web_http_api_routes
+
+    channel = WebChannel(WebChannelConfig(), None)
+    plugin = AppMarketPlugin()
+    monkeypatch.setattr(plugin, "_data_dir", tmp_path, raising=False)
+    plugin.bind_web_channel(channel, ApplicationPluginServices(agent_client=object()))
+    app = FastAPI()
+    register_web_http_api_routes(app, channel, enterprise=True)
+    manager = plugin._manager
+    job = manager._new_job("install", "alice", "demo")
+    async def check_env(app_id, owner_id, request, options, access_tenant):
+        assert app_id == "demo" and owner_id == "alice"
+        return {"session": {"session_id": "setup"}, "initial_message": "Check"}
+
+    monkeypatch.setattr(manager, "check_env", check_env)
+
+    def start_pack(app_id, owner_id, digest, request):
+        assert (app_id, owner_id, digest) == ("demo", "alice", "v1")
+        return {"job_id": "pack"}
+
+    monkeypatch.setattr(manager, "start_pack", start_pack)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://localhost/api/v1/app-market/",
+        headers={"X-User-Id": "alice"},
+    ) as client:
+        response = await client.post("pack", json={"app_id": "demo", "digest": "v1"})
+        assert response.json()["data"]["job_id"] == "pack"
+        params = {"job_id": job.job_id}
+        status = await client.post("install-status", json=params)
+        assert "instructions" not in status.json()["data"]
+        check = await client.post("check-env", json={"app_id": "demo"})
+        assert check.json()["data"]["session"]["session_id"] == "setup"
+        cancelled = await client.post("install-cancel", json=params)
+        assert cancelled.json()["data"]["accepted"] and job.cancel_requested

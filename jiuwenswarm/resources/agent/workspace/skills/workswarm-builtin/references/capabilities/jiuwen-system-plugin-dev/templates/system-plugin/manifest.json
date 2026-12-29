@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "example.ready-panel",
+    "version": "0.0.1",
+    "domain": "agentserver"
+  },
+  "display": {
+    "name": {
+      "zh": "就绪提示",
+      "en": "Ready indicator"
+    },
+    "description": {
+      "zh": "打开会话时，在输入框上方显示插件已就绪。",
+      "en": "Show a ready message above the input when a conversation opens."
+    },
+    "events": [
+      {
+        "name": "ui.ready",
+        "description": {
+          "zh": "输入框上方的显示位置就绪后发送提示",
+          "en": "Send the message when the slot above the input is ready"
+        }
+      }
+    ]
+  },
+  "extensions": [
+    {
+      "id": "ready-panel",
+      "runtime": "backend",
+      "module": "plugin/extension.py"
+    }
+  ],
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution",
+        "id": "ready-panel.message",
+        "slot": "conversation.input.above",
+        "order": 30,
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      }
+    ]
+  }
+}

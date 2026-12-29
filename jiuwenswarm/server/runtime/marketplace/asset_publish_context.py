@@ -15,7 +15,9 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-KEYCLOAK_PUBLISH_KINDS = frozenset({"skill", "agent_template", "agent_group"})
+PERSONAL_KEYCLOAK_PUBLISH_KINDS = frozenset({"skill", "agent_template", "agent_group"})
+SKILL_DB_ID_PREFIX = "skill-db-"
+SKILL_DB_ID_PATTERN = re.compile(SKILL_DB_ID_PREFIX + r"[a-f0-9]{32}")
 _publish_trace: ContextVar[str] = ContextVar("asset_publish_trace", default="")
 
 

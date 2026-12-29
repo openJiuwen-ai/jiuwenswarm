@@ -34,6 +34,52 @@ class CronBudgetExceeded(Exception):
     """Raised when a cron run exceeds its iteration/wall-clock budget hard stop."""
 
 
+def _cron_ui_language() -> str:
+    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
+
+    return to_runtime_language(resolve_ui_runtime_language()) or "en"
+
+
+def _localize_budget_reason(reason: str) -> str:
+    from jiuwenswarm.common.i18n import t
+
+    language = "zh" if _cron_ui_language() == "cn" else "en"
+    if reason == "soft_deadline":
+        return t("execution_guard.cron_reason_soft_deadline", language=language)
+    if reason.startswith("max_iterations="):
+        return t(
+            "execution_guard.cron_reason_max_iterations",
+            language=language,
+            detail=reason,
+        )
+    if reason.startswith("tool_wait_budget="):
+        return t(
+            "execution_guard.cron_reason_tool_wait",
+            language=language,
+            detail=reason,
+        )
+    return reason
+
+
+def _budget_finish_message(reason: str) -> str:
+    from jiuwenswarm.common.i18n import t
+
+    language = "zh" if _cron_ui_language() == "cn" else "en"
+    return t(
+        "execution_guard.cron_budget_finish",
+        language=language,
+        reason=_localize_budget_reason(reason),
+    )
+
+
+def _budget_exceeded_message() -> str:
+    from jiuwenswarm.common.i18n import t
+
+    language = "zh" if _cron_ui_language() == "cn" else "en"
+    return t("execution_guard.cron_budget_exceeded", language=language)
+
+
 def _session_id(ctx: Any) -> str | None:
     """Read the session id without assuming one spelling.
 
@@ -144,10 +190,7 @@ class CronBudgetRail(DeepAgentRail):
             # code_agent_mode_rail).  A "content" key is not projected by the
             # engine → the forced finish would surface as an empty answer.
             ctx.request_force_finish({
-                "output": (
-                    "[cron_guard] 定时任务达到运行预算上限，已强制收尾。"
-                    f"原因：{reason}。请基于已完成的工作汇报当前结果。"
-                ),
+                "output": _budget_finish_message(reason),
                 "result_type": "answer",
                 "code": "CRON_BUDGET_EXCEEDED",
             })
@@ -156,4 +199,4 @@ class CronBudgetRail(DeepAgentRail):
                 "[cron_guard] force_finish unavailable (%s) — raising CronBudgetExceeded",
                 exc,
             )
-            raise CronBudgetExceeded(f"cron run {run.run_id}: {reason}") from exc
+            raise CronBudgetExceeded(_budget_exceeded_message()) from exc

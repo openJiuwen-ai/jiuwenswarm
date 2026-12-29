@@ -50,4 +50,8 @@ def read_session_metadata_view(context: SessionContext) -> dict | None:
         persist_session=metadata.get("persist_session", False),
         tags=metadata.get("tags", []),
     )
-    return {name: info[name] for name in METADATA_FIELDS}
+    view = {name: info[name] for name in METADATA_FIELDS}
+    extension_data = metadata.get("extension_data")
+    if isinstance(extension_data, dict) and extension_data:
+        view["extension_data"] = extension_data
+    return view

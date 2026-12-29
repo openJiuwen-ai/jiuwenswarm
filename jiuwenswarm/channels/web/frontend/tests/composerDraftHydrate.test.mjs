@@ -8,7 +8,9 @@ import {
   createComposerSkillRange,
   readComposerSkillPositions,
   readComposerText,
+  readComposerTextBefore,
   replaceComposerDraftText,
+  setComposerRangeStartByTextOffset,
 } from '../node_modules/.cache/composer-draft-hydrate/composerDraftHydrate.mjs';
 
 test('replacing a draft removes skill chips and treats the entire replacement as text', () => {
@@ -103,6 +105,33 @@ test('nested editable lines keep skill labels out of plain text and restore posi
     editor.querySelector('[data-skill]').remove();
     createComposerSkillRange(editor, 11).insertNode(dom.window.document.createTextNode('[skill]'));
     assert.equal(readComposerText(editor), 'beforeline [skill]after');
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('slash chip remove-button svg text does not pollute trigger text or offsets', () => {
+  const dom = new JSDOM('<div id="editor"></div>');
+  try {
+    const document = dom.window.document;
+    const editor = document.querySelector('#editor');
+    const chip = document.createElement('span');
+    chip.setAttribute('contenteditable', 'false');
+    chip.dataset.slashCommand = 'mcp';
+    chip.innerHTML = '<span>/</span><span>mcp</span>'
+      + '<button type="button"><svg><rect id="close"></rect>'
+      + '<path d="M0 0"></path></svg></button>';
+    editor.append(chip, document.createTextNode('  sh'));
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    assert.equal(readComposerText(editor), '/mcp  sh');
+    assert.equal(readComposerTextBefore(editor, range), '/mcp  sh');
+
+    // Replace the argument token after the chip at plain-text offset 6.
+    setComposerRangeStartByTextOffset(range, editor, 6);
+    range.deleteContents();
+    assert.equal(readComposerText(editor), '/mcp  ');
   } finally {
     dom.window.close();
   }

@@ -15,6 +15,7 @@ import {
   upsertExecutionEventStore,
   type ExecutionEventStore,
 } from '../features/teamMemberExecutionMerge';
+import type { TeamAgentState } from '../features/teamAgentActivity';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { findModelBySelectionName } from '../features/free-models/loginModelName';
@@ -803,6 +804,11 @@ export interface SessionRuntime {
   selectedModelName: string | null;
   /** Stable `{type,id}` selection; preferred over model_name for runtime/session APIs. */
   selectedModelSelection: ModelSelection | null;
+  /**
+   * 单 Agent 模型组会话的用户意图开关：true 走 MoA，false 走模型组 failover。
+   * 缺省会话按 true（MoA）处理；仅当模式与选择满足模型组执行条件时生效。
+   */
+  moaModelEnabled: boolean;
   projectDirectory: string | null;
   /** 新会话草稿值；真实 Session 创建后由后端 metadata 的权威值覆盖。 */
   persistSession: boolean;
@@ -813,6 +819,8 @@ export interface SessionRuntime {
   teamTaskTimeline: TeamTaskTimelineEntry[];
   teamTasks: TeamTask[];
   teamMembers: TeamMember[];
+  /** leader 自身的状态。名册不含 leader，判断团队是否仍在执行时需要它。 */
+  teamLeader: TeamAgentState | null;
   /** 已离队（shut_down）成员目录：不在名册上，只供任务卡片等按 member_id 查名字 / 头像。 */
   teamDepartedMembers: TeamMember[];
   teamConnectionPresentation: TeamConnectionPresentation | null;
@@ -852,6 +860,11 @@ export interface SessionRuntime {
   appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
   extensionsHydrated: boolean;
+  /**
+   * Existing sessions keep the MCP names restored from their own snapshot even
+   * after the current Agent template list no longer includes those names.
+   */
+  retainEnabledMcps: boolean;
   /** 本会话是否启用 swarmflow（会话级，随 chat.send 下发） */
   enableSwarmflow: boolean;
   /** 本会话 swarmflow token 上限（留空=不限） */
@@ -935,6 +948,7 @@ function createEmptyRuntime(
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,
+    moaModelEnabled: true,
     projectDirectory: null,
     persistSession: false,
     contextUsageSnapshot: null,
@@ -943,6 +957,7 @@ function createEmptyRuntime(
     teamTaskTimeline: [],
     teamTasks: [],
     teamMembers: [],
+    teamLeader: null,
     teamDepartedMembers: [],
     teamConnectionPresentation: sessionId ? loadTeamConnectionPresentation(sessionId) : null,
     teamLeaderMemberIds: [],
@@ -964,6 +979,7 @@ function createEmptyRuntime(
     enabledMcps: [],
     appliedPresetMcps: [],
     extensionsHydrated: false,
+    retainEnabledMcps: false,
     enableSwarmflow: false,
     swarmflowBudget: null,
     swarmflowBudgetCap: null,
@@ -1033,6 +1049,7 @@ interface SessionState {
   setAvailableModelGroups: (groups: ModelGroup[]) => void;
   setSelectedModelName: (sessionId: string, name: string | null) => void;
   setSelectedModelSelection: (sessionId: string, selection: ModelSelection | null) => void;
+  setMoaModelEnabled: (sessionId: string, enabled: boolean) => void;
   /** Prefer stable selection; fall back to model_name only when no selection is set. */
   getOutgoingModelParams: (sessionId: string) => Record<string, unknown>;
 
@@ -1053,6 +1070,7 @@ interface SessionState {
   /** Team resume / 新一轮 processing：解冻此前因 pause 冻结的任务板行。 */
   thawRunningTeamTasks: (sessionId: string) => void;
   setTeamMembers: (sessionId: string, members: TeamMember[]) => void;
+  setTeamLeader: (sessionId: string, leader: TeamAgentState | null) => void;
   setTeamDepartedMembers: (sessionId: string, members: TeamMember[]) => void;
   /** 成员离队时把它的身份记进离队目录（同 member_id 覆盖）。 */
   rememberDepartedTeamMember: (sessionId: string, member: TeamMember) => void;
@@ -1108,6 +1126,8 @@ interface SessionState {
     sessionId: string,
     equipment: { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] },
   ) => void;
+  /** Keep this session's restored MCP names after the live connector list changes. */
+  setRetainEnabledMcps: (sessionId: string, retain: boolean) => void;
   addTeamMember: (sessionId: string, member: TeamMember) => void;
   updateTeamMemberStatus: (sessionId: string, memberId: string, newStatus: string, timestamp?: number) => void;
   setTeamHumanShareCommands: (sessionId: string, commands: HumanShareCommand[]) => void;
@@ -1312,6 +1332,7 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
       selectedModelSelection,
       cronId: session?.cron_id,
       selectedModelName: effectiveModelName,
+      moaModelEnabled: runtime?.moaModelEnabled,
     });
   },
 
@@ -1340,6 +1361,9 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
           : baseRuntime.selectedModelSelection,
+        moaModelEnabled: Object.prototype.hasOwnProperty.call(normalizedSession, 'moa_model_enabled')
+          ? normalizedSession.moa_model_enabled !== false
+          : baseRuntime.moaModelEnabled,
         persistSession: normalizedSession.persist_session === true,
         teamHistoryMessages: baseRuntime.teamHistoryMessages,
         agentGroupBinding: hasGroupBinding ? nextAgentGroupBinding : baseRuntime.agentGroupBinding,
@@ -1849,6 +1873,19 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
             teamMembers: members,
             teamMemberContextCompression: nextCompression,
           },
+        },
+      };
+    });
+  },
+
+  setTeamLeader: (sessionId, leader) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || runtime.teamLeader === leader) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamLeader: leader },
         },
       };
     });
@@ -2456,6 +2493,19 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
     });
   },
 
+  setRetainEnabledMcps: (sessionId, retain) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      if (runtime.retainEnabledMcps === retain) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, retainEnabledMcps: retain },
+        },
+      };
+    });
+  },
+
   addTeamMember: (sessionId, member) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -2999,6 +3049,20 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
       if (!selectionFromName) cacheLastLegacyModelName(name);
       else if (loadLastLegacyModelName()) cacheLastModelSelection(selectionFromName);
     }
+  },
+
+  setMoaModelEnabled: (sessionId, enabled) => {
+    if (!get().runtimes[sessionId]) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, moaModelEnabled: enabled },
+        },
+      };
+    });
   },
 
   setSelectedModelSelection: (sessionId, selection) => {

@@ -28,6 +28,27 @@ for (const base of ['/', './']) {
   });
 }
 
+test('a published site prefix applies before the first route read, including pending plugin discovery', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else delete globalThis.document;
+  });
+  const indexUrl = '/swarm/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  for (const data of [{ deploymentPath: '/swarm' }, { schemaVersion: 1, indexUrl, deploymentPath: '/swarm' }]) {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { getElementById: (id) => id === 'workswarm-webui-startup' ? { textContent: JSON.stringify(data) } : null },
+    });
+    const routes = await loadModule('src/multi-session/routing/route.ts', { BASE_URL: '/' });
+    assert.deepEqual(routes.parseChatRoute('/swarm/chat/123'), { kind: 'chat-session', sessionId: '123' });
+    assert.equal(routes.appRoutePath('/'), '/swarm/');
+    assert.equal(routes.chatRoutePath({ kind: 'chat-new' }), '/swarm/chat/new');
+    assert.equal(routes.parseChatRoute('/swarm2/chat/123'), null);
+    assert.equal(routes.parseChatRoute('/chat/123'), null);
+  }
+});
+
 test('the actual Vite config ignores the legacy base variable and preserves Electron', async () => {
   const saved = { base: process.env.VITE_BASE_PATH, electron: process.env.ELECTRON };
   try {

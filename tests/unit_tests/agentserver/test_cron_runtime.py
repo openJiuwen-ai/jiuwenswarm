@@ -11,7 +11,9 @@ import time
 import pytest
 from openjiuwen.harness.tools.cron import CronToolContext
 from agent_gateway.cron.scheduler import CronSchedulerService
-from agent_gateway.runtime.cron.store import CronJob, CronJobStore
+from agent_gateway.cron.domain.cron_job_mutations import build_cron_job
+from agent_gateway.cron.domain.models import CronJob
+from agent_gateway.cron.storage.store import CronJobStore
 
 from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import (
     _CronToolsCronBackend,
@@ -20,6 +22,14 @@ from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import (
 )
 from jiuwenswarm.agents.harness.common.tools.cron import cron_tools as cron_tools_module
 from jiuwenswarm.agents.harness.common.tools.cron.cron_tools import CronToolRoute, CronTools
+
+
+class _TestCronJobStore(CronJobStore):
+    """Test shim: gateway FileCronJobStore no longer exposes build_job."""
+
+    @staticmethod
+    def build_job(**kwargs):
+        return build_cron_job(**kwargs)
 
 
 class _TestableScheduler(CronSchedulerService):
@@ -50,6 +60,7 @@ class _FakeCronTools:
         self.routes: list[object] = []
         self.reset_tokens: list[str] = []
         self.create_payloads: list[dict] = []
+        self.update_payloads: list[dict] = []
 
     def push_cron_route(self, route):
         self.routes.append(route)
@@ -70,6 +81,7 @@ class _FakeCronTools:
         return None
 
     async def update_job(self, job_id: str, payload: dict):
+        self.update_payloads.append(payload)
         return {"id": job_id, **payload}
 
     async def delete_job(self, job_id: str):
@@ -122,7 +134,7 @@ def _setup_project_store(tmp_path, monkeypatch):
 def _make_cron_tools(tmp_path, monkeypatch) -> tuple[CronTools, _FakeGatewayPush]:
     push = _FakeGatewayPush()
     tools = CronTools(gateway_push=push, agent_client=object(), message_handler=object())
-    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    tools._local_store = _TestCronJobStore(path=tmp_path / "cron_jobs.json")
 
     async def _noop_reload() -> None:
         return None
@@ -227,7 +239,7 @@ async def test_ensure_scheduler_requires_message_handler() -> None:
 async def test_ensure_scheduler_never_starts_second_scheduler(tmp_path, monkeypatch) -> None:
     """Phase 4 单源收敛：AgentServer 不再启动第二个调度器（即使依赖齐备）。"""
     tools = CronTools(gateway_push=_FakeGatewayPush(), agent_client=object(), message_handler=object())
-    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    tools._local_store = _TestCronJobStore(path=tmp_path / "cron_jobs.json")
 
     scheduler = await tools.ensure_scheduler()
 
@@ -495,7 +507,7 @@ def _make_ack_cron_tools(tmp_path, monkeypatch, ack: dict) -> tuple[CronTools, l
 
     monkeypatch.setattr(cron_tools_module, "send_runtime_push", _send)
     tools = CronTools(agent_client=object(), message_handler=object())
-    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    tools._local_store = _TestCronJobStore(path=tmp_path / "cron_jobs.json")
     job = _make_job("job-live", name="live")
     monkeypatch.setattr(cron_tools_module, "_gateway_jobs_snapshots", {"user-a": {job.id: job}})
     return tools, payloads
@@ -809,6 +821,100 @@ async def test_cron_backend_create_job_inherits_team_session_mode(monkeypatch) -
     )
 
     assert cron_tools.create_payloads[0]["mode"] == "team.work.normal"
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_create_job_forces_delete_after_run_for_one_shot() -> None:
+    """一次性任务必须带 delete_after_run，否则点「立即执行」后到点还会再跑一次（#7919）。"""
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+    context = SimpleNamespace(channel_id="web", session_id="sess-1", metadata={})
+
+    await backend.create_job(
+        {
+            "schedule": {"kind": "cron", "expr": "0 30 17 29 4 ? 2027"},
+            "payload": {"kind": "agentTurn", "message": "提醒"},
+            "delivery": {"channel": "web"},
+        },
+        context=context,
+    )
+
+    assert cron_tools.create_payloads[0]["delete_after_run"] is True
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_create_job_one_shot_overrides_explicit_false() -> None:
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+    context = SimpleNamespace(channel_id="web", session_id="sess-1", metadata={})
+
+    await backend.create_job(
+        {
+            "schedule": {"kind": "cron", "expr": "0 30 17 29 4 ? 2027"},
+            "payload": {"kind": "agentTurn", "message": "提醒"},
+            "delivery": {"channel": "web"},
+            "deleteAfterRun": False,
+        },
+        context=context,
+    )
+
+    assert cron_tools.create_payloads[0]["delete_after_run"] is True
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_create_job_kind_at_is_one_shot() -> None:
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+    context = SimpleNamespace(channel_id="web", session_id="sess-1", metadata={})
+
+    await backend.create_job(
+        {
+            "schedule": {"kind": "at", "at": "2027-04-29T17:30:00+08:00"},
+            "payload": {"kind": "agentTurn", "message": "提醒"},
+            "delivery": {"channel": "web"},
+        },
+        context=context,
+    )
+
+    assert cron_tools.create_payloads[0]["delete_after_run"] is True
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_create_job_keeps_recurring_untouched() -> None:
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+    context = SimpleNamespace(channel_id="web", session_id="sess-1", metadata={})
+
+    await backend.create_job(
+        {
+            "schedule": {"kind": "cron", "expr": "0 0 2 * * ? *"},
+            "payload": {"kind": "agentTurn", "message": "提醒"},
+            "delivery": {"channel": "web"},
+        },
+        context=context,
+    )
+
+    assert "delete_after_run" not in cron_tools.create_payloads[0]
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_update_job_forces_delete_after_run_for_one_shot() -> None:
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+
+    await backend.update_job("job-1", {"cron_expr": "0 30 17 29 4 ? 2027"})
+
+    assert cron_tools.update_payloads[0]["delete_after_run"] is True
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_update_job_without_cron_expr_stays_untouched() -> None:
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+
+    await backend.update_job("job-1", {"description": "改个描述"})
+
+    assert "delete_after_run" not in cron_tools.update_payloads[0]
 
 
 @pytest.mark.asyncio

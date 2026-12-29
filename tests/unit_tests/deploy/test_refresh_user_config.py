@@ -25,6 +25,8 @@ import shlex
 import subprocess
 import yaml
 
+test_logger = logging.getLogger(__name__)
+
 MODULE_PATH = (
     Path(__file__).resolve().parents[3] / "deploy" / "adx" / "refresh_user_config.py"
 )
@@ -453,8 +455,11 @@ process_up
             "install=192.0.2.10,192.0.2.11", "gateway-up", "web-up",
         ])
 
-    def test_gateway_template_configures_the_adx_http_backend(self):
+    def test_gateway_template_configures_the_adx_http_backend(self) -> None:
+        """Render the checked-in template without probing installed Gateway packages."""
         result = self.run_script('''
+DEPLOY_VARS[GATEWAY_CONFIG_TEMPLATE_FILE]="$GATEWAY_CONFIG_TEMPLATE_FALLBACK"
+exec_on_host() { echo 'Unexpected package probe' >&2; return 127; }
 DEPLOY_VARS[ADX_INGRESS_URL]=https://adx.example:8443
 DEPLOY_VARS[ADX_TENANT]=agentos
 DEPLOY_VARS[ADX_TOKEN]=test-token
@@ -478,6 +483,7 @@ gateway_gen_config 127.0.0.1
         self.assertEqual(config["gateway"]["adx"]["tenant"], "agentos")
         self.assertEqual(config["gateway"]["adx"]["token_env"], "ADX_TOKEN")
         self.assertNotIn("JIUWENSWARM_GATEWAY_CONFIG_DIR=", (self.root / "shared.env").read_text())
+        test_logger.info("Rendered ADX Gateway settings without a host interpreter or package probe")
 
     def test_gateway_template_reports_remote_failures_separately(self):
         for status, message in ((1, "Gateway template not found"), (255, "Failed to check Gateway template")):

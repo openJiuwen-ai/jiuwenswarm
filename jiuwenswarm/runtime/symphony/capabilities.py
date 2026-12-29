@@ -23,6 +23,7 @@ from openjiuwen.symphony.discovery import (
 )
 
 from jiuwenswarm.common.mcp_package_manifest import McpPackageManifest
+from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -261,8 +262,11 @@ async def mcp_candidates(
     if manager is None:
         return ()
     can_expand = manager.get("tool_search") is not None
-    tools = tuple((server, card) for server, card in manager.registered_mcp_tool_cards()
-                  if can_expand or card.exposure != ToolExposure.DEFERRED)
+    tools = tuple(
+        (server, card)
+        for server, card in manager.registered_mcp_tool_cards()
+        if can_expand or resolve_tool_exposure(manager, card) != ToolExposure.DEFERRED
+    )
 
     def load():
         return _enrich(config, "mcp", service_candidates(tools, environment))

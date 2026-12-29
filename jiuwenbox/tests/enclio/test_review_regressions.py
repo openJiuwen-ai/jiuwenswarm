@@ -4,6 +4,7 @@
 import selectors
 import socket
 import sys
+import time
 from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
@@ -14,8 +15,11 @@ import pytest
 from jiuwenbox.enclio import CommandRequest, Deployment, LiteSandboxEngine, Mount, SandboxPolicy
 from jiuwenbox.enclio._mounts import build_mounts
 from jiuwenbox.enclio._policy import compile_plan
+from jiuwenbox.enclio._protocol import (
+    BwrapArgs, CgroupLimits, CommandPayload, NetworkPayload, PROTOCOL_VERSION, RunPayload,
+)
 from jiuwenbox.enclio._supervisor import Supervisor, _Stop
-from jiuwenbox.models.policy import CgroupPolicy, FilesystemPolicy
+from jiuwenbox.models.policy import FilesystemPolicy
 from jiuwenbox.server.runtime.errors import PolicyValidationError
 
 
@@ -80,10 +84,31 @@ def supervisor_channels(monkeypatch):
     with ExitStack() as stack:
         sockets = [stack.enter_context(peer) for _ in range(4) for peer in socket.socketpair()]
         control, engine_control, registry, _, caller, _, status, init = sockets
-        payload = {
-            "deployment": {"startup": 5, "cleanup": 1}, "deadline": None,
-            "plan": {"limits_json": CgroupPolicy().model_dump_json()}, "id": "regression",
-        }
+        payload = RunPayload(
+            version=PROTOCOL_VERSION,
+            run_id="regression",
+            startup=5.0,
+            startup_deadline=time.monotonic() + 5.0,
+            cleanup=1.0,
+            deadline=None,
+            identity=(1000, 1000),
+            service_identity=(1000, 1000),
+            bwrap=BwrapArgs(
+                binary="/usr/bin/bwrap",
+                prefix=(
+                    "/usr/bin/bwrap", "--unshare-user", "--unshare-pid",
+                    "--unshare-net", "--unshare-ipc", "--unshare-uts",
+                    "--die-with-parent", "--as-pid-1", "--cap-drop", "ALL",
+                ),
+                suffix=("--new-session", "--clearenv"),
+                sandbox_python="/usr/bin/python3",
+            ),
+            limits=CgroupLimits(),
+            network=NetworkPayload(mode="none"),
+            bpf="",
+            command=CommandPayload(argv=("/bin/true",), cwd="/tmp"),
+            environment=(),
+        )
         supervisor = Supervisor(payload, control, registry, caller.fileno(), 1, 2)
         supervisor.watched.register(status, selectors.EVENT_READ, "status")
         stack.callback(supervisor.watched.close)

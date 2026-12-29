@@ -52,6 +52,10 @@ Totals use model-reported usage and persist across refreshes, rewinds, and traje
 3. **Review the response**: The agent interprets your request and starts execution
 4. **Continue refining**: Add follow-up requirements or adjust direction based on progress
 
+In Web chat, place the cursor in your sentence and choose a skill from the **+** menu. The skill stays where you inserted it when you send the message. Inline code in assistant replies has a shaded background.
+
+![A skill in the middle of a sentence, inline code, and a separate code block](../assets/images/conversation/chat-inline-skill-code.png)
+
 Choosing **Try it** in My Skills keeps the text and skills in your unsent new-conversation draft and appends the chosen skill. Choosing the same skill again does not add a duplicate tag.
 
 Automatic reading of chat replies is off by default. To use a configured speech synthesis model, turn on **Settings > Voice > Automatically read replies aloud**. This preference is saved in the current browser for the signed-in account, or locally when signed out. Turning it off stops automatic playback and prevents new automatic synthesis requests. You can still use the Read message action to speak individual replies.

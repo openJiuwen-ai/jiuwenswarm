@@ -27,6 +27,8 @@ export interface TrajectoryTimelineSpan extends TrajectoryTimeRange {
   kind: TrajectoryCellKind
   label: string
   lane: number
+  /** Whether an Agent-Hint span is a KVC management request rather than inference metadata. */
+  management?: boolean
   /** Token-spend half represented by this block; absent outside the token projection. */
   segment?: TrajectoryTimelineSegment
   /**
@@ -53,6 +55,33 @@ export interface TrajectoryTimelineTurnBoundary {
 export interface TrajectoryTimelineModel extends TrajectoryTimeRange {
   spans: readonly TrajectoryTimelineSpan[]
   turnBoundaries: readonly TrajectoryTimelineTurnBoundary[]
+}
+
+/** Affinity extension lanes justified by records in the loaded trajectory. */
+export interface TrajectoryAffinityLaneVisibility {
+  providerDispatch: boolean
+  kvcLifecycle: boolean
+}
+
+/** Derive historical lane visibility from records, never from live settings. */
+export function trajectoryAffinityLaneVisibility(
+  turns: readonly TrajectoryTurnModel[],
+): TrajectoryAffinityLaneVisibility {
+  let providerDispatch = false
+  let kvcLifecycle = false
+  for (const turn of turns) {
+    for (const group of turn.groups) {
+      for (const cell of group.cells) {
+        if (cell.kind !== 'agent_hint') continue
+        if (cell.agentHintManagement === true) kvcLifecycle = true
+        else providerDispatch = true
+        if (providerDispatch && kvcLifecycle) {
+          return { providerDispatch, kvcLifecycle }
+        }
+      }
+    }
+  }
+  return { providerDispatch, kvcLifecycle }
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -138,9 +167,16 @@ export function formatTimelineOffset(milliseconds: number): string {
   return formatDurationMillis(milliseconds)
 }
 
-function laneFor(kind: TrajectoryCellKind): number {
+function laneFor(
+  kind: TrajectoryCellKind,
+  management: boolean,
+  affinity: TrajectoryAffinityLaneVisibility,
+): number {
   if (kind === 'tool' || kind === 'subtool') return 2
   if (kind === 'message' || kind === 'compacted') return 1
+  if (kind === 'agent_hint') {
+    return management && affinity.providerDispatch ? 4 : 3
+  }
   return 0
 }
 
@@ -293,7 +329,9 @@ function cellRange(
 }
 
 /**
- * Project every visible record into a stable three-lane timeline.
+ * Project every visible record into a content-driven timeline. Provider
+ * dispatches and KVC lifecycle operations add dedicated lanes only when the
+ * loaded historical trajectory contains those records.
  * @param turns - Unfiltered trajectory layout.
  * @param mode - Equal/recorded duration, compressed/complete time, or token-cost projection.
  * @returns Timeline model, or `null` when no record is visible.
@@ -305,13 +343,16 @@ export function deriveTrajectoryTimeline(
 ): TrajectoryTimelineModel | null {
   if (mode === 'tokens') return deriveTokenTimeline(turns)
   if (mode !== 'sequence') {
+    const affinity = trajectoryAffinityLaneVisibility(turns)
     return deriveTimedTimeline(
       turns,
       mode === 'duration' || mode === 'actual',
       mode === 'duration',
       nowMilliseconds,
+      affinity,
     )
   }
+  const affinity = trajectoryAffinityLaneVisibility(turns)
   const spans: TrajectoryTimelineSpan[] = []
   const turnBoundaries: TrajectoryTimelineTurnBoundary[] = []
 
@@ -328,7 +369,8 @@ export function deriveTrajectoryTimeline(
       isError: cell.isError === true,
       kind: cell.kind,
       label: cell.text,
-      lane: laneFor(cell.kind),
+      lane: laneFor(cell.kind, cell.agentHintManagement === true, affinity),
+      ...(cell.kind === 'agent_hint' ? { management: cell.agentHintManagement === true } : {}),
     })))
     if (turn.turn !== null) {
       turnBoundaries.push({
@@ -448,6 +490,7 @@ function deriveTimedTimeline(
   actualDuration: boolean,
   compressIdle: boolean,
   nowMilliseconds: number | undefined,
+  affinity: TrajectoryAffinityLaneVisibility,
 ): TrajectoryTimelineModel | null {
   const timedTurns = turns.flatMap((turn) => {
     const rawSpans = turn.groups.flatMap(group =>
@@ -462,7 +505,8 @@ function deriveTimedTimeline(
           isError: cell.isError === true,
           kind: cell.kind,
           label: cell.text,
-          lane: laneFor(cell.kind),
+          lane: laneFor(cell.kind, cell.agentHintManagement === true, affinity),
+          ...(cell.kind === 'agent_hint' ? { management: cell.agentHintManagement === true } : {}),
           ...(groupKey === undefined ? {} : { groupKey }),
           ...(cell.behaviorOrder === undefined ? {} : { behaviorOrder: cell.behaviorOrder }),
         }]

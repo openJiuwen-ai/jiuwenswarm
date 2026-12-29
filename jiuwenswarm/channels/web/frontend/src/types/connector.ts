@@ -65,6 +65,8 @@ export interface ConnectorSummary {
   updateTime?: number;
   /** True only for form-created local MCPs (edit entry on the detail page). */
   editable?: boolean;
+  /** Local plaza/custom item shadowed by a same-name enterprise preset. */
+  conflictWithPreset?: boolean;
   /** Hub popularity fields, reserved for future UI use. */
   publisherName?: string;
   installCount?: number;
