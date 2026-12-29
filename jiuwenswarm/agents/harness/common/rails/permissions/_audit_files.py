@@ -21,6 +21,11 @@ from jiuwenswarm.common._jsonl import (
 
 _AUDIT_LOCK = threading.Lock()
 _LOCK_TIMEOUT = 1.0
+_PRIVATE_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR
+_PRIVATE_DIRECTORY_MODE = stat.S_IRWXU
+_DIRECTORY_FORBIDDEN_BITS = stat.S_IWGRP | stat.S_IWOTH
+_GROUP_OTHER_BITS = stat.S_IRWXG | stat.S_IRWXO
+_FILE_FORBIDDEN_BITS = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX | stat.S_IXUSR | _GROUP_OTHER_BITS
 
 
 def _check_windows_acl(path: Path) -> None:
@@ -95,7 +100,7 @@ def _check_entry(
             raise PermissionError("audit_reparse_point")
         _check_windows_acl(path)
     else:
-        forbidden = 0o022 if directory else 0o7177
+        forbidden = _DIRECTORY_FORBIDDEN_BITS if directory else _FILE_FORBIDDEN_BITS
         if info.st_uid != os.geteuid() or (not shared and info.st_mode & forbidden):
             raise PermissionError("audit_access")
         if sys.platform == "darwin":
@@ -109,12 +114,12 @@ def _open_audit_file(path: str, flags: int) -> int:
     lock = target.suffix == ".lock"
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, mode=_PRIVATE_FILE_MODE)
     except FileExistsError:
         if flags & os.O_EXCL:
             raise
         expected = _check_entry(target, shared=not lock)
-        fd = os.open(path, flags & ~os.O_CREAT)
+        fd = os.open(path, flags & ~os.O_CREAT, mode=_PRIVATE_FILE_MODE)
     else:
         expected = None
     try:
@@ -148,9 +153,9 @@ def append_audit_record(path: Path, encode: Callable[[int], bytes]) -> None:
     """Serialize the final record only against a verified destination."""
     path = path.absolute()
     root = path.parent.parent
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.mkdir(mode=_PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     _check_entry(root, directory=True)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.parent.mkdir(mode=_PRIVATE_DIRECTORY_MODE, exist_ok=True)
     directory = _check_entry(path.parent, directory=True)
     with _jsonl_write_lock(
         path, thread_lock=_AUDIT_LOCK, opener=_open_audit_file, timeout=_LOCK_TIMEOUT,
@@ -175,7 +180,7 @@ def append_audit_record(path: Path, encode: Callable[[int], bytes]) -> None:
                 if not _jsonl_needs_rotation(
                     source.st_size, len(line), _LOG_FILE_MAX_BYTES, _LOG_FILE_BACKUP_COUNT,
                 ):
-                    current = _check_entry(path, shared=bool(source.st_mode & 0o077), expected=source)
+                    current = _check_entry(path, shared=bool(source.st_mode & _GROUP_OTHER_BITS), expected=source)
                     if current.st_size != source.st_size or current.st_mode != source.st_mode:
                         raise PermissionError("audit_file_changed")
                     if stream.write(line) != len(line):

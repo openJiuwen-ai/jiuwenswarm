@@ -23,6 +23,8 @@ from tests.unit_tests.agentserver.permissions.test_persistent_audit import _fact
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux audit privacy and locking contract")
 
+_OWNER_READ_WRITE = stat.S_IRUSR | stat.S_IWUSR
+
 
 def _write(writer, index=0):
     return writer.write(
@@ -103,7 +105,7 @@ def test_private_retention_and_redaction_under_permissive_umask(tmp_path, monkey
     assert set(path.parent.iterdir()) == set(files + [_slot(path, s) for s in ("lock", "21", "1.old")])
     for file in files + [_slot(path, "lock")]:
         info = file.stat()
-        assert stat.S_IMODE(info.st_mode) == 0o600
+        assert stat.S_IMODE(info.st_mode) == _OWNER_READ_WRITE
         assert info.st_uid == os.geteuid() and info.st_nlink == 1
         assert info.st_size <= storage._LOG_FILE_MAX_BYTES
     assert _slot(path, "21").read_text() == _slot(path, "1.old").read_text() == "untouched"
@@ -166,13 +168,13 @@ def test_unsafe_slots_stop_before_moving_any_file(full, slot, kind):
     old = path.read_bytes()
     first = _slot(path, 2)
     first.write_bytes(b"{}\n")
-    first.chmod(0o600)
+    first.chmod(_OWNER_READ_WRITE)
     suspect = _slot(path, slot)
     if slot == "lock":
         suspect.unlink()
     target = full.data_root / "protected"
     target.write_bytes(b"untouched")
-    target.chmod(0o600)
+    target.chmod(_OWNER_READ_WRITE)
     if kind == "symlink":
         suspect.symlink_to(target)
     elif kind == "dangling":

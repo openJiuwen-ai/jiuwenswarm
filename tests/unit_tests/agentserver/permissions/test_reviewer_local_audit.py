@@ -120,7 +120,7 @@ async def test_failed_rotation_and_warning_do_not_change_approval(
     rail, policy, _ = audited_rail
     path = rail.persistent_audit_writer.audit_path
     path.parent.mkdir(mode=0o700, parents=True)
-    path.touch(mode=0o600)
+    path.touch(mode=_audit_files._PRIVATE_FILE_MODE)
     old = b'{"pad":"' + b"x" * 1013 + b'"}\n'
     path.write_bytes(old)
     monkeypatch.setattr(_audit_files, "_LOG_FILE_MAX_BYTES", len(old))
