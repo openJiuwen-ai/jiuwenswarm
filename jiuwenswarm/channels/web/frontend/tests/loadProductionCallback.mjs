@@ -41,7 +41,13 @@ export function loadProcessingStatusHandler(bindings, full = false) {
     true,
   );
   let callback;
+  let backgroundGuard;
+  let pickString;
   function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'pickString') pickString = node;
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'shouldIgnoreBackgroundTurn') {
+      backgroundGuard = node.initializer;
+    }
     if (
       ts.isCallExpression(node) &&
       node.expression.getText(source) === 'webClient.on' &&
@@ -52,6 +58,8 @@ export function loadProcessingStatusHandler(bindings, full = false) {
   }
   visit(source);
   assert.ok(callback, 'processing status handler must exist');
+  assert.ok(backgroundGuard, 'background turn guard must exist');
+  assert.ok(pickString, 'background turn request ID helper must exist');
   const statements = [...callback.body.statements];
   const end = full
     ? statements.length
@@ -62,7 +70,12 @@ export function loadProcessingStatusHandler(bindings, full = false) {
     .map((node) => node.getText(source))
     .join('\n');
   assert.match(body, /applyCommittedProcessingState\(sessionId, committedRevision, payload\.is_processing/);
-  const { outputText } = ts.transpileModule(`const handler = ({payload}) => { ${body} };`, {
+  const handlerSource = `
+    ${pickString.getText(source)}
+    const shouldIgnoreBackgroundTurn = ${backgroundGuard.getText(source)};
+    const handler = ({payload}) => { ${body} };
+  `;
+  const { outputText } = ts.transpileModule(handlerSource, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   });
   return new Function(...Object.keys(bindings), `${outputText}\nreturn handler;`)(...Object.values(bindings));
