@@ -862,3 +862,73 @@ def test_pinned_cached_handle_survives_global_directory_switch(
     state = sg.vault_state_for_tests()
     assert id(pinned) not in state["retired"]
     assert state["pins"] == {}
+
+
+def test_concurrent_open_vault_at_same_dir_opens_once(tmp_path, monkeypatch) -> None:
+    """Concurrent explicit-dir callers share one handle and reuse the cache.
+
+    The vault library allows only one open handle per database per process, so
+    the first miss must open under the lock and later callers must reuse that
+    handle instead of racing into a second Vault.open().
+    """
+    from security_gateway.vault import Vault
+
+    opens: list[str] = []
+    orig_open = Vault.open.__func__
+
+    def counting_open(cls, cfg, schema, **kwargs):
+        opens.append(cfg.data_dir)
+        return orig_open(cls, cfg, schema, **kwargs)
+
+    monkeypatch.setattr(Vault, "open", classmethod(counting_open))
+    vault_dir = tmp_path / "vault"
+    barrier = threading.Barrier(4)
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            with sg.open_vault_at(vault_dir) as vault:
+                assert vault is not None
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert not errors
+    assert len(opens) == 1
+    with sg.open_vault_at(vault_dir) as again:
+        assert again is not None
+    assert len(opens) == 1
+    assert sg.vault_state_for_tests()["pins"] == {}
+
+
+def test_open_vault_at_symlink_alias_reuses_handle(tmp_path, monkeypatch) -> None:
+    """A symlink spelling of the vault directory shares the same handle.
+
+    The comparison key is the realpath: otherwise a second Vault.open() on
+    the same database would be attempted and refused in-process.
+    """
+    from security_gateway.vault import Vault
+
+    vault_dir = tmp_path / "vault"
+    vault_dir.mkdir()
+    alias = tmp_path / "vault-alias"
+    alias.symlink_to(vault_dir, target_is_directory=True)
+    opens: list[str] = []
+    orig_open = Vault.open.__func__
+
+    def counting_open(cls, cfg, schema, **kwargs):
+        opens.append(cfg.data_dir)
+        return orig_open(cls, cfg, schema, **kwargs)
+
+    monkeypatch.setattr(Vault, "open", classmethod(counting_open))
+    with sg.open_vault_at(vault_dir) as real_handle:
+        with sg.open_vault_at(alias) as alias_handle:
+            assert alias_handle is real_handle
+    with sg.open_vault_at(alias) as again:
+        assert again is real_handle
+    assert len(opens) == 1

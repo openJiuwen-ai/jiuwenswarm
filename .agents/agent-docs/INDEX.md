@@ -809,6 +809,7 @@ generated: true
 | [B_20261221_2256_normal-stream-timeout-retry](bugfix/jiuwenswarm/agents/harness/minimal/B_20261221_2256_normal-stream-timeout-retry.md) | B | Normal 流式响应超时与重试缺失 | MengHan18 | 无独立 D：基于 Normal 现有运行契约与 Core 流式超时及重试能力的局部修复。 |
 | [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [B_20261227_1114_mcp-http-transport](bugfix/jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
+| [B_20261229_1526_mcp-vault-shared-handle](bugfix/jiuwenswarm/server/runtime/B_20261229_1526_mcp-vault-shared-handle.md) | B | 修复 MCP 凭据保存与模型密钥共用 vault 时的同进程重复打开失败 | liangfuqi | 无独立 D：对 S_04_workspace-secrets 存储契约的小范围修复，未单独立项设计。 |
 | [S_01_affinity-settings](specs/jiuwenswarm/common/kv_cache_affinity_config/S_01_affinity-settings.md) | S | 算力亲和设置与模型能力契约 | MengHan18 | — |
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
@@ -1313,6 +1314,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
+| [B_20261229_1526_mcp-vault-shared-handle](bugfix/jiuwenswarm/server/runtime/B_20261229_1526_mcp-vault-shared-handle.md) | B | 修复 MCP 凭据保存与模型密钥共用 vault 时的同进程重复打开失败 | liangfuqi | 无独立 D：对 S_04_workspace-secrets 存储契约的小范围修复，未单独立项设计。 |
 | [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
@@ -1564,4 +1566,5 @@ generated: true
 | [B_20261026_1606_issue-5753-session-project-binding](bugfix/jiuwenswarm/server/runtime/session/issue-5753-session-project-binding.md) | B | Issue #5753：普通会话发送消息后混入全局项目目录 | 待确认 | 待核实 |
 | [B_20261026_2035_gateway-contract-collection](bugfix/tests/unit_tests/common/B_20261026_2035_gateway-contract-collection.md) | B | Gateway 拆包后协议契约测试无法收集 | 待确认 | 待核实 |
 | [B_20261026_2035_gateway-contract-collection](bugfix/tests/unit_tests/common/gateway-contract-collection.md) | B | Gateway 拆包后协议契约测试无法收集 | 待确认 | 待核实 |
+| [team-quota-release](bugfix/team-quota-release.md) | B | Release 团队配额修复引用 | 待确认 | 待核实 |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |

@@ -167,6 +167,30 @@ def test_store_persists_across_instances(tmp_path: Path) -> None:
     assert cred.CredentialStore(workspace_dir=tmp_path).get_token("x", "K") == "v"
 
 
+def test_store_save_reuses_vault_opened_by_model_secrets(tmp_path: Path) -> None:
+    """MCP credential save must share the process-wide vault with model api keys.
+
+    The vault library refuses a second Vault.open() on the same database in
+    one process. In a live agentserver the model api_key path opens the vault
+    first, so a later credential save must reuse that handle instead of
+    failing with "MCP credential storage unavailable".
+    """
+    from jiuwenswarm.common.security import security_gateway as sg
+
+    sg.reset_security_gateway_for_tests()
+    try:
+        reference = sg.put_secret(
+            sg.record_id_for_model_api_key("mdl-test"), "sk-test"
+        )
+        assert sg.get_secret(reference) == "sk-test"
+
+        store = cred.CredentialStore(workspace_dir=tmp_path)
+        store.save_token("rag", "api_key", "synthetic-value")
+        assert store.get_token("rag", "api_key") == "synthetic-value"
+    finally:
+        sg.reset_security_gateway_for_tests()
+
+
 def test_store_reads_file_with_utf8_bom(tmp_path: Path) -> None:
     """A credential file written with a UTF-8 BOM (e.g. by legacy tooling /
     PowerShell Set-Content -Encoding utf8) must still parse. Regression: the
@@ -486,3 +510,27 @@ def test_build_prompt_deveco_has_no_doc_url_only_label(tmp_path: Path) -> None:
     assert "doc_url" not in out
     assert out["doc_label"] == "请填写本地 DevEco 安装路径"
     assert out["fields"]["DEVECO_PATH"]["type"] == "text"
+
+
+def test_store_save_opens_vault_once(tmp_path: Path, monkeypatch) -> None:
+    """Saving a credential (put + verification read) reuses one vault handle."""
+    from security_gateway.vault import Vault
+
+    from jiuwenswarm.common.security import security_gateway as sg
+
+    sg.reset_security_gateway_for_tests()
+    opens: list[str] = []
+    orig_open = Vault.open.__func__
+
+    def counting_open(cls, cfg, schema, **kwargs):
+        opens.append(cfg.data_dir)
+        return orig_open(cls, cfg, schema, **kwargs)
+
+    try:
+        monkeypatch.setattr(Vault, "open", classmethod(counting_open))
+        store = cred.CredentialStore(workspace_dir=tmp_path)
+        store.save_token("rag", "api_key", "synthetic-value")
+        assert store.get_token("rag", "api_key") == "synthetic-value"
+        assert len(opens) == 1
+    finally:
+        sg.reset_security_gateway_for_tests()

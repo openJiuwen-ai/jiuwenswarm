@@ -56,6 +56,7 @@ _VAULT: Any | None = None
 _VAULT_DIR: str = ""
 _VAULT_PINS: dict[int, int] = {}
 _VAULT_RETIRED: dict[int, Any] = {}
+_VAULT_HANDLES: dict[str, Any] = {}
 _SCHEMA: Any | None = None
 _PROVIDER: "SecurityGatewayCryptoProvider | None" = None
 _IMPORT_WARNING_LOGGED = False
@@ -309,116 +310,29 @@ def _schema() -> Any:
     return _SCHEMA
 
 
-def _open_vault(*, force: bool = False) -> Any | None:
-    """Open the shared vault lazily.
+def _canonical_vault_dir(path: str) -> str:
+    """Return the comparison key for a vault directory.
 
-    ``force`` resolves an existing reference even when writes are disabled;
-    the reference itself is the request to read the store.
+    Two spellings of one directory (symlinks, relative segments) must map to
+    one key so callers share a handle: the vault library refuses a second
+    ``Vault.open()`` on the same database in one process.
     """
-    global _VAULT, _VAULT_DIR
-    if not force and not security_gateway_enabled():
-        return None
-    data_dir = str(security_gateway_vault_dir())
-    with _VAULT_LOCK:
-        if _VAULT is not None:
-            if _VAULT_DIR == data_dir:
-                return _VAULT
-            old_key = id(_VAULT)
-            if _VAULT_PINS.get(old_key, 0) > 0:
-                # An explicit-handle caller is still using this handle: retire
-                # it and close it when the last pin is released.
-                _VAULT_RETIRED[old_key] = _VAULT
-            else:
-                try:
-                    _VAULT.close()
-                except Exception:  # noqa: BLE001 - switch must not fail on cleanup
-                    pass
-            _VAULT = None
-            _VAULT_DIR = ""
-        try:
-            from security_gateway.crypto.mode import parse_mode
-            from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
-            from security_gateway.vault import Config as VaultConfig
-            from security_gateway.vault import Vault
-        except Exception as exc:  # noqa: BLE001 - optional dependency, reported once
-            _warn_import_once(exc)
-            return None
-        mode = os.getenv(
-            "JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", DEFAULT_CRYPTO_MODE
-        ).strip() or DEFAULT_CRYPTO_MODE
-        try:
-            # ``getattr`` keeps the static open/close heuristic from treating
-            # this persistent store handle as an unclosed file object.
-            vault = getattr(Vault, "open")(
-                VaultConfig(
-                    data_dir=data_dir,
-                    crypto_mode=parse_mode(mode),
-                    multi_process=True,
-                ),
-                _schema(),
-            )
-        except Exception as exc:  # noqa: BLE001 - a vault failure must not break every caller
-            logger.warning("security-gateway vault at %s is unavailable: %s", data_dir, exc)
-            return None
-        _VAULT = vault
-        _VAULT_DIR = data_dir
-        return vault
+    return os.path.realpath(path) if path else ""
 
 
-def open_vault(*, force: bool = False) -> Any | None:
-    """Public vault opener for explicit-directory config helpers and tests."""
-    return _open_vault(force=force)
+def _open_vault_handle(data_dir: str) -> Any:
+    """Open one vault handle; the caller must hold ``_VAULT_LOCK``.
 
-
-@contextmanager
-def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
-    """Open a private vault handle for one explicit directory.
-
-    Unlike :func:`_open_vault` this never mutates ``os.environ`` and never
-    replaces or closes the process-wide ``_VAULT``/``_VAULT_DIR`` cache, so
-    callers handling different users' vault directories cannot cross-talk.
-    An already-open handle for the exact same directory is reused because the
-    vault library permits one open handle per database per process.
+    The vault library allows one open handle per database per process, so
+    every open of a given directory must go through the cache under the lock.
+    Raises ImportError when the optional package is missing and HelperError
+    when the vault itself cannot be opened.
     """
-    data_dir = str(vault_dir)
-    with _VAULT_LOCK:
-        cached = _VAULT if _VAULT is not None and _VAULT_DIR == data_dir else None
-        if cached is not None:
-            key = id(cached)
-            _VAULT_PINS[key] = _VAULT_PINS.get(key, 0) + 1
-    if cached is not None:
-        # The vault library allows only one open handle per database in a
-        # process. Reuse an already-open handle for the same directory without
-        # closing or replacing the cache entry, and pin it so a concurrent
-        # directory switch cannot close it mid-transaction.
-        try:
-            yield cached
-        finally:
-            retired: Any | None = None
-            with _VAULT_LOCK:
-                key = id(cached)
-                remaining = _VAULT_PINS.get(key, 0) - 1
-                if remaining > 0:
-                    _VAULT_PINS[key] = remaining
-                else:
-                    _VAULT_PINS.pop(key, None)
-                    retired = _VAULT_RETIRED.pop(key, None)
-            if retired is not None:
-                try:
-                    retired.close()
-                except Exception:  # noqa: BLE001 - close failure must not mask outcome
-                    pass
-        return
-    try:
-        from security_gateway.crypto.mode import parse_mode
-        from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
-        from security_gateway.vault import Config as VaultConfig
-        from security_gateway.vault import Vault
-    except Exception as exc:  # noqa: BLE001 - optional dependency
-        raise HelperError(
-            "VAULT_UNAVAILABLE",
-            f"openjiuwen-security is not importable ({type(exc).__name__})",
-        ) from exc
+    from security_gateway.crypto.mode import parse_mode
+    from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
+    from security_gateway.vault import Config as VaultConfig
+    from security_gateway.vault import Vault
+
     mode = (
         os.getenv("JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", DEFAULT_CRYPTO_MODE).strip()
         or DEFAULT_CRYPTO_MODE
@@ -426,7 +340,7 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
     try:
         # ``getattr`` keeps the static open/close heuristic from treating this
         # persistent store handle as an unclosed file object.
-        vault = getattr(Vault, "open")(
+        return getattr(Vault, "open")(
             VaultConfig(
                 data_dir=data_dir,
                 crypto_mode=parse_mode(mode),
@@ -439,13 +353,109 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
             "VAULT_UNAVAILABLE",
             f"security-gateway vault is unavailable ({type(exc).__name__})",
         ) from exc
+
+
+def _close_quietly(handle: Any) -> None:
     try:
-        yield vault
-    finally:
+        handle.close()
+    except Exception:  # noqa: BLE001 - close failure must not mask outcome
+        pass
+
+
+def _open_vault(*, force: bool = False) -> Any | None:
+    """Open the shared vault lazily.
+
+    ``force`` resolves an existing reference even when writes are disabled;
+    the reference itself is the request to read the store.
+    """
+    global _VAULT, _VAULT_DIR
+    if not force and not security_gateway_enabled():
+        return None
+    data_dir = str(security_gateway_vault_dir())
+    key = _canonical_vault_dir(data_dir)
+    with _VAULT_LOCK:
+        if _VAULT is not None:
+            if _VAULT_DIR == key:
+                return _VAULT
+            old_key = id(_VAULT)
+            if _VAULT_PINS.get(old_key, 0) > 0:
+                # An explicit-handle caller is still using this handle: retire
+                # it and close it when the last pin is released.
+                _VAULT_RETIRED[old_key] = _VAULT
+            else:
+                _close_quietly(_VAULT)
+            _VAULT = None
+            _VAULT_DIR = ""
+        # An explicit-directory caller may already hold the one handle the
+        # vault library allows for this database: adopt it instead of opening
+        # a second one.
+        adopted = _VAULT_HANDLES.pop(key, None)
+        if adopted is not None:
+            _VAULT = adopted
+            _VAULT_DIR = key
+            return adopted
         try:
-            vault.close()
-        except Exception:  # noqa: BLE001 - close failure must not mask outcome
-            pass
+            vault = _open_vault_handle(data_dir)
+        except ImportError as exc:
+            _warn_import_once(exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 - a vault failure must not break every caller
+            logger.warning("security-gateway vault at %s is unavailable: %s", data_dir, exc)
+            return None
+        _VAULT = vault
+        _VAULT_DIR = key
+        return vault
+
+
+def open_vault(*, force: bool = False) -> Any | None:
+    """Public vault opener for explicit-directory config helpers and tests."""
+    return _open_vault(force=force)
+
+
+@contextmanager
+def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
+    """Return the process-wide handle for one explicit directory.
+
+    Unlike :func:`_open_vault` this never mutates ``os.environ`` and never
+    replaces or closes the process-wide ``_VAULT``/``_VAULT_DIR`` cache, so
+    callers handling different users' vault directories cannot cross-talk.
+    The vault library permits one open handle per database per process, so an
+    already-open handle for the same directory is reused and pinned; a new
+    handle is opened and cached under ``_VAULT_LOCK`` so concurrent callers
+    for the same directory cannot race into a second ``Vault.open()``.
+    """
+    data_dir = str(vault_dir)
+    key = _canonical_vault_dir(data_dir)
+    with _VAULT_LOCK:
+        if _VAULT is not None and _VAULT_DIR == key:
+            handle = _VAULT
+        else:
+            handle = _VAULT_HANDLES.get(key)
+            if handle is None:
+                try:
+                    handle = _open_vault_handle(data_dir)
+                except ImportError as exc:
+                    raise HelperError(
+                        "VAULT_UNAVAILABLE",
+                        f"openjiuwen-security is not importable ({type(exc).__name__})",
+                    ) from exc
+                _VAULT_HANDLES[key] = handle
+        pinned_key = id(handle)
+        _VAULT_PINS[pinned_key] = _VAULT_PINS.get(pinned_key, 0) + 1
+    try:
+        yield handle
+    finally:
+        retired: Any | None = None
+        with _VAULT_LOCK:
+            pinned_key = id(handle)
+            remaining = _VAULT_PINS.get(pinned_key, 0) - 1
+            if remaining > 0:
+                _VAULT_PINS[pinned_key] = remaining
+            else:
+                _VAULT_PINS.pop(pinned_key, None)
+                retired = _VAULT_RETIRED.pop(pinned_key, None)
+        if retired is not None:
+            _close_quietly(retired)
 
 
 @contextmanager
@@ -459,12 +469,21 @@ def reset_security_gateway_for_tests() -> None:
     """Close and forget the process-wide vault (unit tests only)."""
     global _VAULT, _VAULT_DIR, _PROVIDER, _SCHEMA
     with _VAULT_LOCK:
-        handles = [handle for handle in (_VAULT, *_VAULT_RETIRED.values()) if handle is not None]
+        handles = {
+            id(handle): handle
+            for handle in (
+                _VAULT,
+                *_VAULT_RETIRED.values(),
+                *_VAULT_HANDLES.values(),
+            )
+            if handle is not None
+        }
         _VAULT = None
         _VAULT_DIR = ""
         _VAULT_PINS.clear()
         _VAULT_RETIRED.clear()
-        for handle in handles:
+        _VAULT_HANDLES.clear()
+        for handle in handles.values():
             try:
                 handle.close()
             except Exception:  # noqa: BLE001 - test cleanup must not raise

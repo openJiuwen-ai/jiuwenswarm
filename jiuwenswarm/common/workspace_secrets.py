@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -14,35 +13,18 @@ import portalocker
 from jiuwenswarm.common.config_persistence import atomic_write
 from jiuwenswarm.common.utils import get_user_workspace_dir
 
-_vault_lock = threading.Lock()
-_vault: Any = None
-_vault_dir: Path | None = None
-
 
 def _open_vault(directory: Path) -> Any:
-    """Use the same schema and multiprocess mode as the model API key vault."""
-    from security_gateway.crypto.mode import parse_mode
-    from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
-    from security_gateway.vault import Config, FieldDef, Schema, Type, Vault
+    """Return a context manager yielding the vault for ``directory``.
 
-    global _vault, _vault_dir
-    with _vault_lock:
-        if _vault is not None and _vault_dir == directory:
-            return _vault
-        if _vault is not None:
-            _vault.close()
-            _vault = None
-        mode = os.getenv("JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", "").strip() or DEFAULT_CRYPTO_MODE
-        schema = Schema(version=1, fields=[
-            FieldDef(name="secret", type=Type.BYTES, encrypted=True),
-            FieldDef(name="kind", type=Type.STRING, encrypted=False),
-            FieldDef(name="meta", type=Type.BYTES, encrypted=False),
-        ])
-        _vault = Vault.open(Config(
-            data_dir=str(directory), crypto_mode=parse_mode(mode), multi_process=True,
-        ), schema)
-        _vault_dir = directory
-        return _vault
+    Delegates to the security-gateway handle cache: the vault library allows
+    one open handle per database per process, so a second ``Vault.open()``
+    while the model api_key vault is open fails with "this database is already
+    open in this process".
+    """
+    from jiuwenswarm.common.security.security_gateway import open_vault_at
+
+    return open_vault_at(directory)
 
 
 class WorkspaceSecret:
@@ -84,12 +66,12 @@ class WorkspaceSecret:
 
         from security_gateway.vault import NotFoundError
 
-        vault = _open_vault(self.directory)
-        try:
-            record = vault.get(self.record_id)
-        except NotFoundError:
-            return None
-        return record.get("secret").as_bytes()
+        with _open_vault(self.directory) as vault:
+            try:
+                record = vault.get(self.record_id)
+            except NotFoundError:
+                return None
+            return record.get("secret").as_bytes()
 
     def write(self, value: bytes) -> None:
         """Persist before publishing a reference. Never fall back to plaintext."""
@@ -106,7 +88,8 @@ class WorkspaceSecret:
             record.set("secret", Value.new_bytes(value))
             record.set("kind", Value.new_string(self.kind))
             record.set("meta", Value.new_bytes(b"{}"))
-            _open_vault(self.directory).put(record)
+            with _open_vault(self.directory) as vault:
+                vault.put(record)
         if self.read() != value:
             raise RuntimeError("Workspace secret verification failed")
 
@@ -118,6 +101,7 @@ class WorkspaceSecret:
         from security_gateway.vault import NotFoundError
 
         try:
-            _open_vault(self.directory).delete(self.record_id)
+            with _open_vault(self.directory) as vault:
+                vault.delete(self.record_id)
         except NotFoundError:
             pass

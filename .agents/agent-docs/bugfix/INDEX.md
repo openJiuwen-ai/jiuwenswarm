@@ -459,6 +459,7 @@ generated: true
 | [B_20261221_2256_normal-stream-timeout-retry](jiuwenswarm/agents/harness/minimal/B_20261221_2256_normal-stream-timeout-retry.md) | B | Normal 流式响应超时与重试缺失 | MengHan18 | 无独立 D：基于 Normal 现有运行契约与 Core 流式超时及重试能力的局部修复。 |
 | [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [B_20261227_1114_mcp-http-transport](jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
+| [B_20261229_1526_mcp-vault-shared-handle](jiuwenswarm/server/runtime/B_20261229_1526_mcp-vault-shared-handle.md) | B | 修复 MCP 凭据保存与模型密钥共用 vault 时的同进程重复打开失败 | liangfuqi | 无独立 D：对 S_04_workspace-secrets 存储契约的小范围修复，未单独立项设计。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -765,6 +766,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
+| [B_20261229_1526_mcp-vault-shared-handle](jiuwenswarm/server/runtime/B_20261229_1526_mcp-vault-shared-handle.md) | B | 修复 MCP 凭据保存与模型密钥共用 vault 时的同进程重复打开失败 | liangfuqi | 无独立 D：对 S_04_workspace-secrets 存储契约的小范围修复，未单独立项设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
@@ -932,3 +934,4 @@ generated: true
 | [B_20261026_1606_issue-5753-session-project-binding](jiuwenswarm/server/runtime/session/issue-5753-session-project-binding.md) | B | Issue #5753：普通会话发送消息后混入全局项目目录 | 待确认 | 待核实 |
 | [B_20261026_2035_gateway-contract-collection](tests/unit_tests/common/B_20261026_2035_gateway-contract-collection.md) | B | Gateway 拆包后协议契约测试无法收集 | 待确认 | 待核实 |
 | [B_20261026_2035_gateway-contract-collection](tests/unit_tests/common/gateway-contract-collection.md) | B | Gateway 拆包后协议契约测试无法收集 | 待确认 | 待核实 |
+| [team-quota-release](team-quota-release.md) | B | Release 团队配额修复引用 | 待确认 | 待核实 |
