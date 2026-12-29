@@ -78,7 +78,7 @@ def _serve_ws_proxy(
     """Serve the Web UI reverse proxy with ``/ws`` pointed at the fake gateway."""
 
     class _TestProxyHandler(handler_cls):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     _TestProxyHandler.ws_target = f"ws://127.0.0.1:{upstream_port}"
@@ -171,7 +171,7 @@ def _serve_tls_ws_proxy(upstream_port: int, directory: Path) -> Iterator[tuple[i
     """The same handler on the desktop's HTTPS listener, as Office's task panes reach it."""
 
     class _TestProxyHandler(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     _TestProxyHandler.ws_target = f"ws://127.0.0.1:{upstream_port}"

@@ -510,8 +510,8 @@ def _bypass_file_lock_if_broken(monkeypatch):
     guards cross-process writes — irrelevant to a single-process test.
     """
     try:
-        import portalocker  # noqa: F401
-        import pywintypes  # noqa: F401
+        import portalocker
+        import pywintypes
     except ImportError:
         import jiuwenswarm.common.config as m
         from contextlib import contextmanager
@@ -1142,7 +1142,7 @@ class TestRawMapDamagedConfig:
         monkeypatch.setattr(m, "get_crypto_provider", lambda: None)
         monkeypatch.setattr(models_handlers, "_get_crypto_provider", lambda: None)
 
-        from jiuwenswarm.common.auth.model_catalog import is_login_model  # noqa: F401
+        from jiuwenswarm.common.auth.model_catalog import is_login_model
 
         channel = SimpleNamespace(send_response=AsyncMock())
         import asyncio

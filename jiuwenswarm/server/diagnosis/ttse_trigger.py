@@ -44,7 +44,7 @@ def _is_agent_work_session(session_id: str) -> bool | None:
         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
         metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if not metadata:
         return None
@@ -67,7 +67,7 @@ def _resident_adapter(agent: Any, session_id: str) -> Any:
         return adapter
     try:
         child = getter(session_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[diagnosis] session adapter lookup failed: session_id=%s", session_id, exc_info=True)
         return adapter
     return child if child is not None else adapter
@@ -79,7 +79,7 @@ def _ttse_enabled_in_config() -> bool:
         from jiuwenswarm.common.config import get_config, get_ttse_enabled
 
         return bool(get_ttse_enabled(get_config()))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[diagnosis] TTSE config lookup failed", exc_info=True)
         return False
 
@@ -111,7 +111,7 @@ async def _resolve_target(agent: Any, session_id: str) -> tuple[Any | None, Any 
         return None, None
     try:
         await ensure()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[diagnosis] TTSE mount failed: session_id=%s", session_id, exc_info=True)
         return None, None
     return _extract_ttse_target(adapter)
@@ -158,7 +158,7 @@ async def _run_induction(rail: Any, jobs: Sequence[Mapping[str, Any]]) -> None:
     for job in jobs:
         try:
             await run_induction(dict(job["snapshot"]))
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[diagnosis] TTSE induction failed: id=%s", job.get("id"), exc_info=True)
 
 
@@ -201,7 +201,7 @@ async def trigger_ttse_induction(
                 channel_id=channel_id or "default",
                 session_id=session_id,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[diagnosis] agent lookup failed: session_id=%s", session_id, exc_info=True)
     manager, rail = await _resolve_target(agent, session_id)
     if rail is None:

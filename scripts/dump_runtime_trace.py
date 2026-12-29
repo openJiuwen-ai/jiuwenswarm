@@ -107,7 +107,7 @@ def _decode_span(raw: bytes) -> dict | None:
     try:
         payload = json.loads(zlib.decompress(bytes(raw)))
         return payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
-    except Exception:  # noqa: BLE001 - keep reading the rest of the database
+    except Exception:
         return None
 
 

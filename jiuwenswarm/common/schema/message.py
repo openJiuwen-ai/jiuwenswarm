@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from e2a.message import (  # noqa: F401
+from e2a.message import (
     PROMPT_SUGGESTION_READY_EVENT,
     SESSION_REQUEST_COMPLETED_EVENT,
     TEAM_ATTACH_ONLY_PARAM,

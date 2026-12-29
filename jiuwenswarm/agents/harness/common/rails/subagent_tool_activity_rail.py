@@ -73,7 +73,7 @@ class SubagentToolActivityRail(AgentRail):
                     },
                 )
             )
-        except Exception:  # noqa: BLE001 - panel emission must never break the tool
+        except Exception:
             logger.debug("subagent tool_call emit failed", exc_info=True)
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
@@ -104,5 +104,5 @@ class SubagentToolActivityRail(AgentRail):
             await session.write_stream(
                 OutputSchema(type="tool_result", index=0, payload={"tool_result": payload})
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("subagent tool_result emit failed", exc_info=True)

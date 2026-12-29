@@ -40,10 +40,10 @@ def _serve(handler) -> Iterator[int]:
 
 def _upstream(seen: list[dict], first_bytes: threading.Event):
     class _Upstream(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
-        def do_PUT(self) -> None:  # noqa: N802
+        def do_PUT(self) -> None:
             length = int(self.headers["Content-Length"])
             first = self.rfile.read(HALF)
             first_bytes.set()
@@ -53,7 +53,7 @@ def _upstream(seen: list[dict], first_bytes: threading.Event):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             seen.append({"method": "GET", "path": self.path})
             body = b"backup-bytes"
             self.send_response(200)
@@ -69,7 +69,7 @@ def _upstream(seen: list[dict], first_bytes: threading.Event):
 @contextmanager
 def _proxy(upstream_port: int, directory: Path, *, remote: bool = False) -> Iterator[int]:
     class _Proxy(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
         def setup(self) -> None:

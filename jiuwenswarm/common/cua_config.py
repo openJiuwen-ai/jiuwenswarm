@@ -36,7 +36,7 @@ def _installed_repl_unavailable_reason() -> str:
 
         check = getattr(paths, "installed_backend_unavailable_reason", None)
         return (check() or "") if check else ""
-    except Exception:  # noqa: BLE001 - SDK failures must not prevent settings from loading.
+    except Exception:
         logger.debug("Failed to inspect the installed Computer Use backend", exc_info=True)
         return "backend_missing"
 

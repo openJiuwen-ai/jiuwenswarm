@@ -121,5 +121,5 @@ def prime_evaluation_model_client() -> None:
         ):
             client._create_async_openai_client()  # pylint: disable=protected-access
             logger.debug("Evaluation model client primed in the shared cache")
-    except Exception:  # noqa: BLE001 - initialization remains available on demand
+    except Exception:
         logger.debug("Evaluation model client warmup deferred to first use")

@@ -158,5 +158,5 @@ async def _verify_written_regions(prov, doc_ref, regions, receipt) -> None:
         ]
         if drifted:
             sink.mark_unverified(receipt, detail="; ".join(drifted[:3]))
-    except Exception:  # noqa: BLE001 - verification must not kill a landed write
+    except Exception:
         logger.warning("[clouddoc] 区域回读校验未完成 doc=%s", doc_ref)

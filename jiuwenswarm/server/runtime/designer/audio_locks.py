@@ -39,7 +39,7 @@ def image_prompt_limit_guidance() -> str:
         )
 
         return _guide()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return (
             "IMAGE PROMPT LIMIT: follow the configured image backend's documented "
             "prompt length; write a dense shot-ready image prompt."
@@ -54,7 +54,7 @@ def video_prompt_limit_guidance() -> str:
         )
 
         return _guide()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return (
             "VIDEO PROMPT LIMIT: follow the configured video backend's documented "
             "prompt length; write a dense shot-ready clip prompt."
@@ -687,6 +687,6 @@ def stamp_audio_fields_on_clip_config(
         cfg = scrub_restated_speech(cfg)
         if bool(cfg.get("speech_continuation_only")) and not str(cfg.get("speech_line") or "").strip():
             cfg["include_speech"] = False
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return cfg

@@ -106,7 +106,7 @@ class TrafficRuntime:
                 rail._upsert_prompt_attachment = capture_attachment
                 self.shell_rails.append(rail)
         if mode == "slow-logging":
-            from jiuwenswarm.common import utils  # noqa: F401
+            from jiuwenswarm.common import utils
             from jiuwenswarm.common.background_logging import wrap_log_handlers
 
             self.log_started = threading.Event()
@@ -126,7 +126,7 @@ class TrafficRuntime:
             self.slow_logger.setLevel(logging.INFO)
             wrap_log_handlers(self.slow_logger)
         if mode == "regex-logging":
-            from jiuwenswarm.common import utils  # noqa: F401
+            from jiuwenswarm.common import utils
 
             self.utils_origin = utils.__file__
         if mode == "exception-logging":

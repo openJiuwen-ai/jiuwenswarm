@@ -48,7 +48,7 @@ def main():
     ]
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=180)
-    except subprocess.CalledProcessError as e:  # noqa: BLE001
+    except subprocess.CalledProcessError as e:
         print("LibreOffice failed: " + (e.stderr or str(e)), file=sys.stderr)
         return 1
     base = os.path.splitext(os.path.basename(src))[0]

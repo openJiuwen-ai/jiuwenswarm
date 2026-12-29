@@ -146,7 +146,7 @@ def _record_exit_breadcrumb(
                 )
                 + "\n"
             )
-    except Exception:  # noqa: BLE001 - diagnostics must never break supervision
+    except Exception:
         logger.debug("[app] exit breadcrumb write failed", exc_info=True)
 
 

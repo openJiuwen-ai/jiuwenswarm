@@ -70,7 +70,7 @@ def resolve_status_code_graph(config: dict | None, workspace: str) -> dict[str, 
         if payload.get("message"):
             payload["message"] = rewrite_code_graph_limit_message(payload["message"])
         return payload
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {"present": False, "state": "unavailable", "message": str(exc)}
 
 _MANUAL_COMPACT_PROCESSOR_TYPES = [
@@ -262,7 +262,7 @@ async def handle_command_workflows(ctx: RequestContext) -> None:
         # + ``recovered`` (buttons grey, advisory lists it), not as live.
         try:
             workflows = restored_workflows(session_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[WF_DBG] command.workflows checkpoint_restore_failed session_id=%s error=%s",
                 session_id,
@@ -502,7 +502,7 @@ async def handle_command_add_dir(ctx: RequestContext) -> None:
                 "persist": persist,
             },
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.add_dir failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -525,7 +525,7 @@ async def handle_command_chrome(ctx: RequestContext) -> None:
             ok=True,
             payload={},
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.chrome failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -551,7 +551,7 @@ async def handle_command_compact(ctx: RequestContext) -> None:
             ok=True,
             payload=payload,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.compact failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -600,7 +600,7 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
             ok=True,
             payload={"operation_id": operation.operation_id, "status": "accepted"},
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.compact submit failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -647,7 +647,7 @@ async def _run_compact_operation(
             "status": "failed",
             "error": {"code": "INTERNAL_ERROR", "message": operation.error},
         }
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.compact task failed: %s", e)
         operation.status = "failed"
         operation.error = str(e)
@@ -721,12 +721,12 @@ async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str
     request = ctx.request
     # 提前 import 观测 span 工具（同 interface_deep 处理）：原 import 若放 try 内，
     # 中途异常会让 finally 的 close_agent_run_span 因名字未绑定抛 UnboundLocalError。
-    from openjiuwen.harness.observability import (  # noqa: E402
+    from openjiuwen.harness.observability import (
         close_agent_run_span,
         open_agent_run_span,
     )
 
-    from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
+    from jiuwenswarm.agents.harness.agent_observability import (
         sync_agent_observability,
     )
     _run_span: Any = None
@@ -961,7 +961,7 @@ async def handle_command_context(ctx: RequestContext) -> None:
             ok=True,
             payload=result_data,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.context failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1005,7 +1005,7 @@ async def handle_command_recap(ctx: RequestContext) -> None:
             ok=True,
             payload=result_data,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.recap failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1090,7 +1090,7 @@ async def handle_command_btw(ctx: RequestContext) -> None:
             ok=True,
             payload=result_data,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.btw failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1177,7 +1177,7 @@ async def handle_command_simplify(ctx: RequestContext) -> None:
             ok=True,
             payload={"prompt": prompt},
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.simplify failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1273,7 +1273,7 @@ async def handle_command_model(ctx: RequestContext) -> None:
                 payload={"current": os.getenv("MODEL_NAME", "unknown"), "available": ["default-model"]},
             )
 
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.model failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1301,7 +1301,7 @@ async def handle_command_resume(ctx: RequestContext) -> None:
                 "preview": "Mock resumed conversation",
             },
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.resume failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1327,7 +1327,7 @@ async def handle_command_session(ctx: RequestContext) -> None:
                 "qr_text": f"session:{session_id}",
             },
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.session failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1362,7 +1362,7 @@ async def handle_command_status(ctx: RequestContext) -> None:
                             created, tz=_dt.timezone.utc
                         ).strftime("%Y-%m-%d")
                         active_days_set.add(day_str)
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         pass
                 if created and last:
                     longest_hours = max(longest_hours, (last - created) / 3600)
@@ -1478,7 +1478,7 @@ async def handle_command_status(ctx: RequestContext) -> None:
 
             if is_agentos_runtime():
                 resp.payload["code_graph"] = resolve_status_code_graph(config, workspace_dir)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] command.status failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,

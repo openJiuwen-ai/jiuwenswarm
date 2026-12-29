@@ -74,7 +74,7 @@ def _list_ability_tool_cards(ability_manager: Any) -> list[Any]:
                 cards = fn()
                 if cards is not None:
                     return list(cards)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
     raw_map = getattr(ability_manager, "_tools", None) or getattr(ability_manager, "tools", None)
     if isinstance(raw_map, dict):
@@ -185,7 +185,7 @@ class PTCRail(DeepAgentRail):
                         add_ability_fn(tool.card, tool)
                     elif callable(add_fn):
                         add_fn(tool.card)
-                except Exception:  # noqa: BLE001 - duplicate registration is harmless
+                except Exception:
                     logger.debug("[PTCRail] tool registration skipped for %s", tool.card.name)
 
     def uninit(self, agent: Any) -> None:
@@ -200,7 +200,7 @@ class PTCRail(DeepAgentRail):
                         remove_ability_fn(name)
                     elif callable(remove_fn):
                         remove_fn(name)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[PTCRail] tool unregistration skipped for %s", name)
         self._run_code_tool = None
         self._wait_code_tool = None
@@ -294,7 +294,7 @@ class PTCRail(DeepAgentRail):
                 extra = {}
                 try:
                     exec_ctx.extra = extra
-                except Exception:  # noqa: BLE001 - lightweight test contexts may be immutable
+                except Exception:
                     extra = None
             if extra is not None:
                 raw_count = extra.get(_PTC_NESTED_TOOL_CALL_COUNT_KEY, 0)
@@ -354,7 +354,7 @@ class PTCRail(DeepAgentRail):
             if getattr(card, "exposure", None) == ToolExposure.DIRECT:
                 try:
                     card.exposure = ToolExposure.DEFERRED
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
 
     def _ensure_frozen_surface(self, ctx: AgentCallbackContext) -> PTCToolPartition:
@@ -410,7 +410,7 @@ class PTCRail(DeepAgentRail):
                 for section_name in _CONFLICTING_PROMPT_SECTIONS:
                     try:
                         remove_fn(section_name)
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         pass
             add_fn = getattr(builder, "add_section", None)
             if callable(add_fn) and self._frozen_prompt_body is not None:

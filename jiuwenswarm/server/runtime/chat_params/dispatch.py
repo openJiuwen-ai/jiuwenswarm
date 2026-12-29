@@ -70,7 +70,7 @@ async def prepare_chat_params(request: AgentRequest) -> None:
     event_input = ChatParamsInput(params=raw)
     try:
         bus = _get_extension_bus()
-    except Exception as exc:  # noqa: BLE001 - assembly failure is not a successful policy result
+    except Exception as exc:
         raise ChatParamsError("CHAT_PARAMS_UNAVAILABLE") from exc
     if bus is None:
         # Standalone Runtime without an extension host retains its old behavior.
@@ -96,7 +96,7 @@ async def prepare_chat_params(request: AgentRequest) -> None:
                 result = await bus.trigger(Event(CHAT_PARAMS_EVENT, event_input), context)
         except TimeoutError as exc:
             raise ChatParamsError("CHAT_PARAMS_TIMEOUT") from exc
-        except Exception as exc:  # noqa: BLE001 - no unvalidated result may enter an Agent
+        except Exception as exc:
             raise ChatParamsError("CHAT_PARAMS_INVALID_RESULT") from exc
         if deadline.expired():
             raise ChatParamsError("CHAT_PARAMS_TIMEOUT")

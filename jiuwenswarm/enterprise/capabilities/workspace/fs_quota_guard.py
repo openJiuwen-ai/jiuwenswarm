@@ -27,7 +27,7 @@ def install_write_quota_guard(sys_operation: Any) -> None:
         return
     try:
         fs = sys_operation.fs()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     if fs is None or getattr(fs, _GUARD_FLAG, False):
         return
@@ -90,7 +90,7 @@ def install_write_quota_guard(sys_operation: Any) -> None:
                     },
                     result_cls=WriteFileResult,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 raise exc from None
 
         return await original(

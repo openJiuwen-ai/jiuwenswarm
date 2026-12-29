@@ -352,7 +352,7 @@ class _AgentServerSkillWsClient:
             return
         try:
             await self._ws.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[skills_multipart_http] 关闭 AgentServer 连接异常: %s", exc)
         finally:
             self._ws = None

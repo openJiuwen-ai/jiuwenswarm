@@ -97,7 +97,7 @@ class _FakeAgentDownloadServer(BaseHTTPRequestHandler):
     file_path: Path | None = None
     omit_headers: frozenset[str] = frozenset()
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         query = parse_qs(urlsplit(self.path).query)
         if "token" not in query:
             self._plain(400, b"missing_token")
@@ -151,7 +151,7 @@ class _FakeAgentDownloadServer(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 
@@ -532,7 +532,7 @@ def test_download_handler_proxies_agent_server_403(
     file_path.write_bytes(b"secret")
 
     class _ForbiddenServer(_FakeAgentDownloadServer):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self.send_response(403)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(b"path_outside_workspace")))
@@ -938,7 +938,7 @@ def test_agentos_download_proxy_streams_upstream_body(
     upstream_requests: list[str] = []
 
     class StreamingUpstream(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             upstream_requests.append(self.path)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -951,7 +951,7 @@ def test_agentos_download_proxy_streams_upstream_body(
             self.wfile.write(part2)
             self.wfile.flush()
 
-        def log_message(self, format, *args) -> None:  # noqa: A002
+        def log_message(self, format, *args) -> None:
             pass
 
     (tmp_path / "index.html").write_text("<html>SPA entry</html>", encoding="utf-8")
@@ -963,7 +963,7 @@ def test_agentos_download_proxy_streams_upstream_body(
         class FrontendHandler(_SpaStaticHandler):
             api_target = f"http://127.0.0.1:{upstream.server_address[1]}"
 
-            def log_message(self, format, *args) -> None:  # noqa: A002
+            def log_message(self, format, *args) -> None:
                 pass
 
         frontend = ThreadingHTTPServer(
@@ -1003,7 +1003,7 @@ def _agentos_streaming_frontend(
     class FrontendHandler(_SpaStaticHandler):
         api_target = f"http://127.0.0.1:{upstream.server_address[1]}"
 
-        def log_message(self, format, *args) -> None:  # noqa: A002
+        def log_message(self, format, *args) -> None:
             pass
 
     frontend = ThreadingHTTPServer(
@@ -1034,7 +1034,7 @@ def test_agentos_download_proxy_mid_stream_upstream_reset_is_observable(
     release = threading.Event()
 
     class ResettingUpstream(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(part1) + 8))
@@ -1049,7 +1049,7 @@ def test_agentos_download_proxy_mid_stream_upstream_reset_is_observable(
             )
             self.connection.close()
 
-        def log_message(self, format, *args) -> None:  # noqa: A002
+        def log_message(self, format, *args) -> None:
             pass
 
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), ResettingUpstream)
@@ -1097,7 +1097,7 @@ def test_agentos_download_proxy_upstream_truncation_appends_no_second_response(
     part1 = b"A" * 16384
 
     class TruncatingUpstream(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(part1) + 8))
@@ -1106,7 +1106,7 @@ def test_agentos_download_proxy_upstream_truncation_appends_no_second_response(
             self.wfile.write(part1)
             self.wfile.flush()
 
-        def log_message(self, format, *args) -> None:  # noqa: A002
+        def log_message(self, format, *args) -> None:
             pass
 
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), TruncatingUpstream)

@@ -57,7 +57,7 @@ def _session_team_member_names(session_id: str | None) -> list[str]:
             if isinstance(event, dict) and event.get("type") == "team.member.spawned":
                 add_name(event.get("name"))
                 add_name(event.get("member_id"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
     return names
 
@@ -319,7 +319,7 @@ def get_session_extra_history_roots(session_id: str | None) -> list[str]:
         # Team roots may be written by a different process; force disk read so
         # diff/restore sees the latest persisted metadata.
         metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
     raw_roots = metadata.get("team_file_monitor_roots")
     roots: list[str] = []
@@ -348,7 +348,7 @@ def get_session_extra_history_roots(session_id: str | None) -> list[str]:
                 raw_path = Path(raw.strip()).expanduser()
                 if raw_path.name == "team-workspace":
                     add_root(str(raw_path.parent / "workspaces"))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
 
     team_name = str(metadata.get("team_name") or "").strip()
@@ -373,7 +373,7 @@ def get_session_extra_history_roots(session_id: str | None) -> list[str]:
                     for member_name in spawned_member_names:
                         safe_member = _safe_team_path_segment(member_name)
                         add_root(str(home / "workspaces" / f"{safe_member}_workspace"))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
         try:
             from openjiuwen.agent_teams.paths import (
@@ -390,7 +390,7 @@ def get_session_extra_history_roots(session_id: str | None) -> list[str]:
                 safe_member = _safe_team_path_segment(member_name)
                 add_root(str(home / "workspaces" / f"{safe_member}_workspace"))
                 add_root(str(independent_member_workspace(member_name)))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     _discover_sub_agent_workspaces(sid, add_root)
@@ -781,7 +781,7 @@ class DiffStatusService:
                     include_hunks=include_hunks,
                     hunk_paths=hunk_paths,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[DiffStatus] get_git_diff failed (project=%s dir=%s): %s",
                     project_id, project_dir, exc,
@@ -810,7 +810,7 @@ class DiffStatusService:
                     },
                     extra_history_roots=extra_history_roots,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # 与 get_git_diff 保持对称:错误向上抛,让 handler 感知并触发
                 # 订阅状态回滚。否则 source=last_turn 时会静默
                 # 返回空数据,客户端误以为订阅成功但拿不到内容。

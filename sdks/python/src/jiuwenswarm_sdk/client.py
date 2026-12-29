@@ -298,7 +298,7 @@ class _Invocation:
                 try:
                     tool_result = await self.callback(on_tool_call(record))
                     control = {"result": tool_result}
-                except Exception:  # noqa: BLE001 - tool failure is returned to the Agent
+                except Exception:
                     control = {"error": "Host tool callback failed."}
                 if not self.cancel_sent:
                     await self.write(

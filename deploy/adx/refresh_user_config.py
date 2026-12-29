@@ -471,7 +471,7 @@ def run_all(options: Options, rt: Runtime) -> int:
         try:
             ctx = preflight(replace(options, username=username), rt)
             refresh_config(ctx, rt)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 单个用户的任何异常都不能中断批量刷新（YAML 解析错误、ruamel 写入异常、
             # 意外类型错误等）。KeyboardInterrupt 属于 BaseException，仍会正常中断。
             if isinstance(exc, FatalError):

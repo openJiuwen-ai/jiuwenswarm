@@ -35,5 +35,5 @@ def record_task(
             "error" if failed else "slow",
             mono_end=end_mono_ns,
         )
-    except Exception:  # noqa: BLE001 - task tracing never changes scheduler flow
+    except Exception:
         return

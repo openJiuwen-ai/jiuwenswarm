@@ -191,7 +191,7 @@ class PlanApprovalInterruptRail(ConfirmInterruptRail):
         """
         self._agent = agent
 
-    def uninit(self, agent: "DeepAgent") -> None:  # noqa: ARG002
+    def uninit(self, agent: "DeepAgent") -> None:
         """Release the agent reference."""
         self._agent = None
 

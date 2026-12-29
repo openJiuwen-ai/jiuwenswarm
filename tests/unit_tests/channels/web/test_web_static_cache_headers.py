@@ -25,7 +25,7 @@ from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
 
 
 class _QuietSpaHandler(_SpaStaticHandler):
-    def log_message(self, format: str, *args) -> None:  # noqa: A002
+    def log_message(self, format: str, *args) -> None:
         pass
 
 

@@ -29,12 +29,12 @@ class _FakeChannel:
         self.methods: dict[str, object] = {}
         self.local_only: set[str] = set()
 
-    def register_method(self, method, handler, *, local_only=False) -> None:  # noqa: ANN001
+    def register_method(self, method, handler, *, local_only=False) -> None:
         self.methods[method] = handler
         if local_only:
             self.local_only.add(method)
 
-    async def send_response(self, ws, req_id, **payload) -> None:  # noqa: ANN001
+    async def send_response(self, ws, req_id, **payload) -> None:
         ws.append({"id": req_id, **payload})
 
 
@@ -58,7 +58,7 @@ class _TestPlugin(ApplicationPluginExtension):
             package_type="application",
         )
 
-    async def initialize(self, config) -> None:  # noqa: ANN001
+    async def initialize(self, config) -> None:
         return None
 
     async def shutdown(self) -> None:
@@ -67,11 +67,11 @@ class _TestPlugin(ApplicationPluginExtension):
     def is_enabled(self) -> bool:
         return self.enabled
 
-    def bind_web_channel(self, channel, services) -> None:  # noqa: ANN001
-        async def ping(ws, req_id, params, session_id):  # noqa: ANN001
+    def bind_web_channel(self, channel, services) -> None:
+        async def ping(ws, req_id, params, session_id):
             await channel.send_response(ws, req_id, ok=True, payload={"pong": True})
 
-        async def settings(ws, req_id, params, session_id):  # noqa: ANN001
+        async def settings(ws, req_id, params, session_id):
             await channel.send_response(ws, req_id, ok=True, payload={"settings": True})
 
         channel.register_method("example.ping", ping, local_only=True)
@@ -104,7 +104,7 @@ class _AliasedTestPlugin(_TestPlugin):
         return metadata
 
     def websocket_routes(self) -> tuple[WebSocketRouteContribution, ...]:
-        async def endpoint(websocket) -> None:  # noqa: ANN001
+        async def endpoint(websocket) -> None:
             del websocket
 
         return (WebSocketRouteContribution(path="/ws/runtime-plugin", endpoint=endpoint),)

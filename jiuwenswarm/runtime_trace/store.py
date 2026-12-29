@@ -203,7 +203,7 @@ class RuntimeTraceStore:
             return
         try:
             lease.release()
-        except Exception:  # noqa: BLE001 - releasing a lease cannot fail business
+        except Exception:
             logger.debug("runtime trace: lease release failed", exc_info=True)
 
     # -- writes ---------------------------------------------------------
@@ -226,7 +226,7 @@ class RuntimeTraceStore:
                     dropped += 1
                     continue
                 raw = zlib.compress(record.raw_json, _PAYLOAD_COMPRESSION_LEVEL)
-            except Exception:  # noqa: BLE001 - one bad record must not stop the batch
+            except Exception:
                 dropped += 1
                 continue
             prepared.append((record, raw, pending))
@@ -339,7 +339,7 @@ def reclaim_history(
             str(root / _MAINTENANCE_LOCK_NAME), timeout=_MAINTENANCE_LOCK_TIMEOUT
         )
         maintenance.acquire()
-    except Exception:  # noqa: BLE001 - another process is sweeping; skip this round
+    except Exception:
         return 0
 
     removed = 0
@@ -350,7 +350,7 @@ def reclaim_history(
                 continue
             try:
                 removed += _reclaim_one(database, cutoff_ns)
-            except Exception:  # noqa: BLE001 - a damaged database is skipped
+            except Exception:
                 logger.warning(
                     "runtime trace: reclaim failed for %s", database.name,
                     exc_info=True,
@@ -372,13 +372,13 @@ def _reclaim_one(database: Path, cutoff_ns: int) -> int:
             flags=portalocker.LOCK_EX | portalocker.LOCK_NB,
         )
         lease.acquire()
-    except Exception:  # noqa: BLE001 - a live writer owns this database
+    except Exception:
         return 0
 
     try:
         try:
             conn = sqlite3.connect(str(database), timeout=_BUSY_TIMEOUT_MS / 1000.0)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return 0
         expired = False
         try:
@@ -386,7 +386,7 @@ def _reclaim_one(database: Path, cutoff_ns: int) -> int:
                 row = conn.execute(
                     "SELECT closed_at, last_write_at FROM meta"
                 ).fetchone()
-            except Exception:  # noqa: BLE001 - damaged database: skip this round
+            except Exception:
                 logger.warning(
                     "runtime trace: unreadable database %s; skipping", database.name
                 )
@@ -410,7 +410,7 @@ def _reclaim_one(database: Path, cutoff_ns: int) -> int:
             # releases its handle.
             try:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except Exception:  # noqa: BLE001 - best effort before delete
+            except Exception:
                 logger.debug(
                     "runtime trace: checkpoint failed for %s", database.name,
                     exc_info=True,
@@ -438,5 +438,5 @@ def _reclaim_one(database: Path, cutoff_ns: int) -> int:
     finally:
         try:
             lease.release()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("runtime trace: reclaim lease release failed", exc_info=True)

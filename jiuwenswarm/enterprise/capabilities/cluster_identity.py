@@ -47,7 +47,7 @@ async def load_cluster_identity() -> ClusterIdentity:
             _READ_TIMEOUT,
         )
         return ClusterIdentity()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[enterprise.cluster_identity] read failed: %s", exc)
         return ClusterIdentity()
     row = rows[0] if rows else None

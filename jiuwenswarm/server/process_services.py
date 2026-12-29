@@ -67,7 +67,7 @@ class ProcessServices:
             try:
                 await server.start_agent_runtime()
                 await server.start_heartbeat_scheduler()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[ProcessServices] Runtime warmup failed; retrying in %.1fs: %s",
                     retry_delay,
@@ -86,7 +86,7 @@ class ProcessServices:
             from jiuwenswarm.common.mcp_config import prewarm_connected_mcps
 
             await prewarm_connected_mcps()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[ProcessServices] MCP prewarm failed (will lazy-connect on first chat): %s",
                 exc,

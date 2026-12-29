@@ -431,7 +431,7 @@ class RsiTaskService:
         progress: dict[str, Any] | None = None
         try:
             progress = projector.derive_progress(task_id)
-        except Exception:  # noqa: BLE001 - 进度投影失败不阻断详情
+        except Exception:
             progress = None
         usage = usage_recorder.usage_summary(task_id)
         best_artifact = artifact_service.best_artifact(task_id)
@@ -722,7 +722,7 @@ class RsiArtifactDownloadService:
         if artifact_id is None or artifact.is_best:
             try:
                 self.store.mark_active_ref_released(task_id)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[RSI] 在用产物标记释放失败 task=%s: %s", task_id, exc)
         result = {
             "path": artifact.path,
@@ -779,7 +779,7 @@ class RsiArtifactDownloadService:
         if is_best:
             try:
                 self.store.mark_active_ref_released(task_id)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[RSI] 在用产物标记释放失败 task=%s: %s", task_id, exc)
         result = {
             "path": str(path),

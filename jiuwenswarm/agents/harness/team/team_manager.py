@@ -220,7 +220,7 @@ def _persist_session_paused_flag(session_id: str, *, is_paused: bool) -> None:
             touch_last_message_at=False,
             sync_write=True,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[TeamManager] persist is_paused failed: session_id=%s is_paused=%s error=%s",
             sid,
@@ -1782,7 +1782,7 @@ class TeamManager:
                         team_name=team_name,
                         session_id=session_id,
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     # Cancelling the local consumer below is the mandatory
                     # fallback: it closes the active Runner generator even if the
                     # public pool stop reports a transient teardown error.
@@ -2282,7 +2282,7 @@ class TeamManager:
 
         try:
             return ModelCatalog().group_display_name(group_id)
-        except Exception:  # noqa: BLE001 - naming must never fail the Team build
+        except Exception:
             logger.debug("[TeamManager] model group %s has no catalog entry", group_id, exc_info=True)
             return group_id
 

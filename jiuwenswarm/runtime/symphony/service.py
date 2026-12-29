@@ -534,7 +534,7 @@ class SwarmSymphonyService:
             payload = public_payload.to_dict()
         except _PlanningPreparationError as exc:
             return exc.payload
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Symphony planning failed")
             return {"success": False, "detail": str(exc)}
         finally:
@@ -627,7 +627,7 @@ class SwarmSymphonyService:
                     )
                     await probe_model_connection(llm_config)
                     build_logger.record("model.probe.done", model=model_name)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     # 日志/诊断保留原始异常，用户可见的 detail 与 error 走友好提示。
                     raw_error = str(exc).strip() or type(exc).__name__
                     error = user_facing_model_error(exc, fallback=raw_error)
@@ -670,7 +670,7 @@ class SwarmSymphonyService:
                 }
                 payload.update(_build_log_payload(graph_dir))
                 return payload
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 error = str(exc).strip() or type(exc).__name__
                 detail = f"Symphony 总谱构建失败: {error}"
                 build_logger.record(
@@ -775,7 +775,7 @@ class SwarmSymphonyService:
             task.result()
         except asyncio.CancelledError:
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Retired Symphony runtime close failed (%s)",
                 type(exc).__name__,
@@ -852,7 +852,7 @@ class SwarmSymphonyService:
                 # must not surface an unrelated historical recommendation.
                 self._recovered_candidates = _unique_candidates(recovered)
                 recovered = ()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Symphony Flow startup recovery failed (%s)",
                 type(exc).__name__,
@@ -872,7 +872,7 @@ class SwarmSymphonyService:
                         await self._offer_reviewed_skillpack_candidate(
                             preview, identity, session_id=session_id, channel_id=channel_id, force=False,
                         )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "Symphony candidate delivery failed (%s)",
                     type(exc).__name__,
@@ -986,7 +986,7 @@ class SwarmSymphonyService:
             return
         try:
             runtime.flow.release_candidate(*key)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Symphony deferred candidate release failed (%s)",
                 type(exc).__name__,
@@ -1005,7 +1005,7 @@ class SwarmSymphonyService:
             return
         try:
             flow.acknowledge_candidate(recipe_id, recipe_version)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Symphony installed candidate acknowledgement failed (%s)",
                 type(exc).__name__,
@@ -1470,7 +1470,7 @@ class SwarmSymphonyService:
                             package_id=actual_package_id,
                             integrity=actual_integrity,
                         )
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning(
                             "Symphony Skill install failed (%s)",
                             type(exc).__name__,
@@ -1587,7 +1587,7 @@ class SwarmSymphonyService:
             task.result()
         except asyncio.CancelledError:
             return
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("Background Skill Graph build failed")
 
     async def _repair_interrupted_build_state(self, graph_dir: Path) -> bool:
@@ -1662,7 +1662,7 @@ def _scan_graph_skills(config: SymphonyConfig, skills_root: Path) -> dict[str, P
             max_scan_asset_bytes=limits.max_scan_asset_bytes,
             excluded_paths=(Path(config.storage.artifact_root),),
         ).scan()
-    except Exception as exc:  # noqa: BLE001 - a failed scan cannot establish absence.
+    except Exception as exc:
         code = getattr(exc, "code", None) or getattr(exc, "errno", None)
         logger.warning("Failed to scan installed skills for the web graph: %s (code=%s)", type(exc).__name__, code)
         return None
@@ -1692,7 +1692,7 @@ def _web_graph_payload(
     skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
     try:
         skillpacks = scan_skillpacks(skills_dir)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Failed to scan skillpacks for the web graph: %s", type(exc).__name__)
         skillpacks = []
     skillpack_ids = {definition.name for definition in skillpacks}
@@ -1794,7 +1794,7 @@ def _web_graph_payload(
         label = label_source[:50] + "..." if len(label_source) > 50 else label_source
         try:
             execution_narrative = read_skillpack_section(skills_dir / skillpack_id, "Execution Process")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to read execution narrative for skillpack %s: %s", skillpack_id, type(exc).__name__)
             execution_narrative = ""
         skillpack_nodes.append({
@@ -2174,7 +2174,7 @@ def _current_token_usage_summary() -> dict[str, Any]:
         from jiuwenswarm.runtime.symphony.llm import get_llm_token_usage_summary
 
         usage = get_llm_token_usage_summary()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
     return usage if isinstance(usage, dict) else {}
 
@@ -2376,7 +2376,7 @@ class _OrderedProgressDispatcher:
                 if current is not None and current.cancelling():
                     raise
                 logger.warning("Symphony threaded progress delivery cancelled")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "Symphony threaded progress delivery failed",
                     exc_info=True,
@@ -2436,7 +2436,7 @@ class _OrderedProgressDispatcher:
                 if current is not None and current.cancelling():
                     raise
                 logger.warning("Symphony progress callback cancelled")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("Symphony progress callback failed", exc_info=True)
             finally:
                 self.queue.task_done()

@@ -246,7 +246,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str, str | None]:
         return {}, body, "缺少 YAML frontmatter（文件需以 '---' 开头）"
     try:
         data = load_yaml(raw)
-    except yaml.YAMLError as exc:  # noqa: BLE001 - 转成可读消息
+    except yaml.YAMLError as exc:
         return {}, body, f"frontmatter YAML 解析失败：{exc}"
     if data is None:
         return {}, body, "frontmatter 为空"

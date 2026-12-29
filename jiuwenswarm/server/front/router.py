@@ -174,7 +174,7 @@ class MethodRouter:
             except asyncio.CancelledError:
                 await asyncio.shield(task)
                 raise
-            except Exception:  # noqa: BLE001 - first use retains its normal error path
+            except Exception:
                 logger.warning("[Front] optional control preparation failed", exc_info=True)
             logger.info("[Front] preparation stage=%s duration_ms=%.3f",
                         loader.__name__, (time.monotonic() - began) * 1000)
@@ -288,7 +288,7 @@ class MethodRouter:
                                 state_store.get_with_owner_check,
                                 session_id, snapshot.get("worker_instance"),
                             )
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             logger.exception("[Front] execution state read failed session_id=%s", session_id)
                             snapshot = {**snapshot, "recovery_pending": True,
                                         "recovery_reason": "state_unavailable"}
@@ -381,7 +381,7 @@ class MethodRouter:
                     response = build_error_response(
                         request, f"unsupported control method: {method}", code="BAD_REQUEST"
                     )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[Front] control dispatch failed: method=%s", method)
             response = build_error_response(request, str(exc), code="INTERNAL_ERROR")
         wire = encode_response(response, response_id=request.request_id)
@@ -552,7 +552,7 @@ class MethodRouter:
 
             try:
                 todos = await asyncio.to_thread(_load_todos)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[Front] history todo snapshot unavailable: "
                     "request_id=%s session_id=%s",
@@ -592,7 +592,7 @@ class MethodRouter:
                 session_usage = await asyncio.to_thread(
                     _LOAD_HISTORY_SESSION_USAGE, session_id.strip()
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[Front] history session usage unavailable: "
                     "request_id=%s session_id=%s",

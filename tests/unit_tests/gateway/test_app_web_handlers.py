@@ -46,12 +46,12 @@ from jiuwenswarm.common.config_panel.config_set_handlers import (
 # gateway 进程的 bridge 已退役；测试进程按 server 侧同款"import 即注册"
 # 装配注入点（tests 不受 R3 约束），使 config 面板等 common 消费路径
 # 在本测试进程内可执行（生产形态为 gateway 经 WS 访问 AgentServer）。
-import jiuwenswarm.server.runtime.a2ui.integration  # noqa: F401,E402
-import jiuwenswarm.server.runtime.mcp.credential  # noqa: F401,E402
-import jiuwenswarm.server.runtime.mcp.state_store  # noqa: F401,E402
-import jiuwenswarm.server.runtime.session.session_metadata  # noqa: F401,E402
-import jiuwenswarm.server.runtime.team_binding_store  # noqa: F401,E402
-import jiuwenswarm.server.runtime.team_entity_store  # noqa: F401,E402
+import jiuwenswarm.server.runtime.a2ui.integration
+import jiuwenswarm.server.runtime.mcp.credential
+import jiuwenswarm.server.runtime.mcp.state_store
+import jiuwenswarm.server.runtime.session.session_metadata
+import jiuwenswarm.server.runtime.team_binding_store
+import jiuwenswarm.server.runtime.team_entity_store
 from jiuwenswarm.common.external_providers import register as _register_test_provider
 from jiuwenswarm.server.runtime.mcp import registry as _mcp_registry_module
 

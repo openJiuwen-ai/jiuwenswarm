@@ -124,7 +124,7 @@ def install_custom_subagent_tools_hook() -> None:
             spec = find_spec(subagent_type) if callable(find_spec) else None
             if spec is not None:
                 resolve_custom_subagent_tools(self, spec)
-        except Exception as exc:  # noqa: BLE001 - resolution must never break the tool
+        except Exception as exc:
             logger.debug("[CustomSubagentTools] tool resolution skipped: %s", exc)
         return original(self, subagent_type, subsession_id, *args, **kwargs)
 

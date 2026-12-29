@@ -502,4 +502,4 @@ async def execute_core_agent(
 
 
 # Keep the established import path; lifecycle ownership lives in Host TaskService.
-from .task_adapter import VideoSearchManager  # noqa: E402,F401
+from .task_adapter import VideoSearchManager

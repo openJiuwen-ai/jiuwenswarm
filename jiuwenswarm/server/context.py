@@ -271,7 +271,7 @@ class RequestContext:
 
 
 # 租户信封实现在 enterprise；此处再导出以兼容 dispatch / HTTP / 测试既有 import。
-from jiuwenswarm.enterprise.tenant.bind_request import bind_request_tenant  # noqa: E402
+from jiuwenswarm.enterprise.tenant.bind_request import bind_request_tenant
 
 
 def build_ws_request_context(

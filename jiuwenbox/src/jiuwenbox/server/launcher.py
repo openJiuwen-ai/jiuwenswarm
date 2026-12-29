@@ -276,13 +276,13 @@ def _cleanup_orphans_best_effort(reason: str) -> None:
         from jiuwenbox.supervisor.network import cleanup_orphaned_uplinks
 
         cleanup_orphaned_uplinks(reason=reason)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("[launcher] orphan network cleanup (%s) failed", reason)
     try:
         from jiuwenbox.supervisor.cgroup import cleanup_orphaned_cgroups
 
         cleanup_orphaned_cgroups(reason=reason)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("[launcher] orphan cgroup cleanup (%s) failed", reason)
 
 
@@ -303,7 +303,7 @@ def _set_parent_death_signal(signum: int, parent_pid: int) -> None:
 
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         ret = libc.prctl(_PR_SET_PDEATHSIG, int(signum), 0, 0, 0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[launcher] PR_SET_PDEATHSIG failed", exc_info=True)
         return
     if ret != 0:
@@ -769,7 +769,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.pop(_ENV_API_TOKEN_NAME, None)
 
     try:
-        import uvicorn  # noqa: F401  # 延迟导入: argparse / URI 校验失败时不必拖 uvicorn 进来
+        import uvicorn  # 延迟导入: argparse / URI 校验失败时不必拖 uvicorn 进来
     except ImportError as exc:  # pragma: no cover - declared in pyproject
         logger.error("jiuwenbox-server: uvicorn is required (%s)", exc)
         return 3

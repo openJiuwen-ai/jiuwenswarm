@@ -91,7 +91,7 @@ class CallbackRegistryOwner:
             operation = self._invoke_async(future, method, args, kwargs)
             try:
                 task = context.run(self._loop.create_task, operation)
-            except Exception as exc:  # noqa: BLE001 - any scheduling failure must reject the future
+            except Exception as exc:
                 operation.close()
                 if future.set_running_or_notify_cancel():
                     future.set_exception(exc)

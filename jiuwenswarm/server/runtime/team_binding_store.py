@@ -340,7 +340,7 @@ class TeamBindingStore:
             return {}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8") or "{}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise TeamBindingStoreError(
                 f"failed to read team bindings: {exc}",
                 code="INTERNAL_ERROR",

@@ -2,7 +2,7 @@
 
 """兼容别名：provider 方言兼容补丁已下沉 ``jiuwenswarm.common.llm_provider_compat_patch``。"""
 
-from jiuwenswarm.common.llm_provider_compat_patch import (  # noqa: F401
+from jiuwenswarm.common.llm_provider_compat_patch import (
     apply_provider_compat_patches,
 )
 

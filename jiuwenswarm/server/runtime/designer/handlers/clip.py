@@ -754,13 +754,13 @@ class ClipNodeHandler:
                     vlim.max_chars,
                     vlim.model,
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         try:
             from jiuwenswarm.server.runtime.designer.prompt_publish import emit_prompt_artifact
 
             emit_prompt_artifact(ctx, prompt)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("clip early prompt handoff failed", exc_info=True)
         from jiuwenswarm.server.runtime.designer.media_settings import video_settings
 
@@ -817,7 +817,7 @@ class ClipNodeHandler:
                     prompt=str(prompt),
                     reference_images=[str(p) for p in ref_files],
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("regenerate packet stamp failed", exc_info=True)
             try:
                 from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
@@ -832,7 +832,7 @@ class ClipNodeHandler:
                     clip_action=str(cfg.get("clip_action") or ""),
                     speech_line=str(cfg.get("speech_line") or ""),
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("post-clip wan-prompt stamp failed", exc_info=True)
             try:
                 stamp_speech_onto_next_clips(
@@ -843,7 +843,7 @@ class ClipNodeHandler:
                         cfg.get("speech_line") or cfg.get("previous_clip_speech") or ""
                     ),
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("post-clip speech handoff stamp failed", exc_info=True)
         except Exception as exc:
             raise RuntimeError(

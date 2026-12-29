@@ -53,7 +53,7 @@ def check_py_deps(results):
             m = importlib.import_module(mod)
             ver = getattr(m, "__version__", "?")
             results.append({"check": f"py:{mod}", "ok": True, "detail": ver, "required": required})
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             results.append({
                 "check": f"py:{mod}", "ok": False,
                 "detail": f"missing ({e}); install: pip install {pip_name}",
@@ -81,7 +81,7 @@ def check_cjk_font(results):
                                  capture_output=True, text=True, timeout=20).stdout
             families = {line.strip() for line in out.splitlines() if line.strip()}
             found = sorted(families)[:8]
-        except Exception:  # noqa: BLE001
+        except Exception:
             found = []
     if not found:
         # Fall back to a name-hint scan over all fonts.
@@ -89,7 +89,7 @@ def check_cjk_font(results):
             try:
                 allf = subprocess.run([fc, "family"], capture_output=True, text=True, timeout=20).stdout
                 found = sorted({h for h in CJK_FONT_HINTS if h.lower() in allf.lower()})
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
     results.append({
         "check": "font:CJK",

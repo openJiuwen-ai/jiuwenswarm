@@ -710,10 +710,10 @@ def warm_up_config() -> None:
         return
     started = time.monotonic()
     try:
-        from jiuwenswarm.common import symphony_config  # noqa: F401 - warm the heavy import
+        from jiuwenswarm.common import symphony_config
 
         get_config()
-    except Exception:  # noqa: BLE001 - a broken config must not stop warm-up retries elsewhere
+    except Exception:
         logger.warning("[Config] warm-up failed", exc_info=True)
     finally:
         _CONFIG_WARMED.set()
@@ -3387,7 +3387,7 @@ def get_available_models(
         # The wait must be bounded: a stalled login service would time out the
         # whole list, including the user's own configured models.
         login_entries = list_login_model_entries_bounded(session_id)
-    except Exception as exc:  # noqa: BLE001 — 登录模型拿不到不该影响已配置模型
+    except Exception as exc:
         logger.debug("Skip login-provided models: %s", exc)
         return configured
     if not login_entries:
@@ -4411,7 +4411,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
             # skill-only MCPs return None
             if entry is not None:
                 state_mcps.append(entry)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[config] failed to merge mcp state.json: %s", exc)
 
     # Merge: state.json wins on name conflict (dedup by name, state first).
@@ -4457,7 +4457,7 @@ def get_default_equipment_mcp_names() -> list[str]:
                 if isinstance(name, str) and name.strip()
             }
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[config] failed to read state.json default mcps: %s", exc)
         return []
 
@@ -4570,7 +4570,7 @@ def _mcp_name_in_state(name: str) -> bool:
     try:
         from jiuwenswarm.common.external_providers import provider
         return provider("mcp_state").get_mcp_record(name) is not None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 

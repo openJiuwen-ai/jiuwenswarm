@@ -84,7 +84,7 @@ async def _active_team_backend(runtime_team_name: str) -> Any | None:
         )
 
         agent = await _current_pool_team_agent(runtime_team_name)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamMembership] pool lookup failed", exc_info=True)
         return None
     if agent is None:
@@ -102,7 +102,7 @@ async def _db_member_roles(runtime_team_name: str) -> dict[str, str]:
         )
 
         members = await TeamMonitorHandler.get_member_list_from_db(runtime_team_name)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamMembership] db member lookup failed", exc_info=True)
         return {}
     roles: dict[str, str] = {}
@@ -170,7 +170,7 @@ def _broadcast_membership(
                 "mode": "human",
             },
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamMembership] broadcast failed", exc_info=True)
 
 
@@ -371,7 +371,7 @@ def resolve_sender_member_name(
         if entity is None:
             return ""
         membership = store.get_membership(entity.team_id, uid)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamMembership] resolve_sender_member_name failed", exc_info=True)
         return ""
     if membership is None or not membership.is_active:

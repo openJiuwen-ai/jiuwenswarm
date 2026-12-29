@@ -313,7 +313,7 @@ class ProcessCliPermissionInterruptRail(JiuwenSwarmPermissionInterruptRail):
                 tool_call.name, normalized_name, self.parse_tool_args(tool_call),
                 self._resolve_session_id(ctx),
             )
-        except Exception:  # noqa: BLE001 — the deciding check stays fail-closed
+        except Exception:
             logger.debug(
                 "[ProcessCliPermission] admission pre-check failed tool=%s",
                 normalized_name,

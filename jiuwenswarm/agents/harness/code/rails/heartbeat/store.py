@@ -997,7 +997,7 @@ class HeartbeatJobStore:
                 else:
                     try:
                         mr = int(raw_mr)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         raise ValueError("max_runs must be int or null") from exc
                     if mr < 1:
                         raise ValueError("max_runs must be at least 1")

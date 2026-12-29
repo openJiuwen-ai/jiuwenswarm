@@ -35,7 +35,7 @@ def verify_ptc_bundle() -> Path:
     try:
         module = importlib.import_module("jiuwenswarm_ptc_v8")
         native_module = importlib.import_module("jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8")
-    except Exception as exc:  # noqa: BLE001 - report the frozen import failure clearly
+    except Exception as exc:
         raise RuntimeError("Bundled jiuwenswarm_ptc_v8 could not be imported") from exc
 
     origin = Path(getattr(native_module, "__file__", ""))

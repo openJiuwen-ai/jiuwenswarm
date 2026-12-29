@@ -140,7 +140,7 @@ class ApplyingTools(ToolkitBase):
                     return _fail("授权登记不可用，无法核验授权状态，写入被拒绝。")
             if not checker(doc_id):
                 return _fail("授权已撤销、已到期或档位不符，本轮写入被拦截。")
-        except Exception as exc:  # noqa: BLE001 - fail-closed: unverifiable = refused
+        except Exception as exc:
             return _fail(f"无法核验授权状态（{exc}），写入被拒绝。")
         return None
 
@@ -225,7 +225,7 @@ class ApplyingTools(ToolkitBase):
         # The range rail, fail-closed.
         try:
             from jiuwenswarm.clouddoc.edits.range_rail import check_range
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return _fail(f"范围轨不可用（{exc}），写入被拒绝。")
         try:
             snap = await self._provider.read(doc_id)

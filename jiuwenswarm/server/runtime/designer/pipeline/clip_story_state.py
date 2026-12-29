@@ -355,7 +355,7 @@ def apply_story_state_to_next_cfg(
                 cfg.pop(key, None)
             cfg["previous_clip_handoff_ready"] = False
             return cfg
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     narrative = narrative_from_wan_prompt(from_prompt, limit=2500)
     action = str(from_action or src.get("clip_action") or "").strip()

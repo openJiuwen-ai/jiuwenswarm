@@ -1115,7 +1115,7 @@ class TopicService:
         answered = ""
         try:
             answered = await previous
-        except Exception:  # noqa: BLE001 - the queued run keeps its own audit
+        except Exception:
             pass
         # From here this is the scope's run; later requests queue behind it.
         slot.current, slot.queued = asyncio.current_task(), None
@@ -1738,7 +1738,7 @@ class TopicService:
             # The store rate-limits itself to one prune per hour; keep its single
             # throttle rather than a second drifting interval here.
             self.store.prune(now=self._now())
-        except Exception:  # noqa: BLE001 - serving must not fail on maintenance
+        except Exception:
             logger.warning("[Topic] store prune failed", exc_info=True)
         _, feedback = self._scope_state(context_scope=context_scope, project_id=project_id)
         trigger_key = self._trigger_key(

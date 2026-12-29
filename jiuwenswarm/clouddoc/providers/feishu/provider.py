@@ -338,7 +338,7 @@ class FeishuDocsProvider(FeishuCommenter, DocProvider):
                 source=str(meta.get("source") or ""),
                 executor=str(meta.get("executor") or ""),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # IC-2: a write the ledger cannot record is refused. This runs before the
             # platform call, so nothing has landed; refusing here is the whole point
             # of the write-ahead order. Swallowing it (the old behaviour) let the
@@ -363,7 +363,7 @@ class FeishuDocsProvider(FeishuCommenter, DocProvider):
             self.receipt_sink.commit(
                 receipt_id, revision_after=new_rev, highlighted=highlighted
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[clouddoc] receipt commit failed")
 
     def receipt_abort(self, receipt_id, reason):
@@ -371,7 +371,7 @@ class FeishuDocsProvider(FeishuCommenter, DocProvider):
             return
         try:
             self.receipt_sink.abort(receipt_id, reason=reason)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[clouddoc] receipt abort failed")
 
     async def confirm_absent(self, doc_ref: DocRef) -> bool:
@@ -401,7 +401,7 @@ class FeishuDocsProvider(FeishuCommenter, DocProvider):
             return exc.kind == "not_found" and (
                 "deleted" in text.lower() or "1063005" in text
             )
-        except Exception:  # noqa: BLE001 - could not tell; never retire on a maybe
+        except Exception:
             return False
         return _names_nothing_but_absence(data, str(doc_ref))
 
@@ -436,7 +436,7 @@ class FeishuDocsProvider(FeishuCommenter, DocProvider):
             if exc.kind in PRE_MUTATION_KINDS:
                 self.receipt_abort(receipt_id, str(exc)[:200])
             raise
-        except Exception as exc:  # noqa: BLE001 - outcome unknown: leave the receipt pending
+        except Exception as exc:
             raise ProviderError("unknown", f"新增页的结果未知：{exc}") from exc
         self.receipt_commit(receipt_id, "")
         return PageAdded(address=str(address), receipt_id=receipt_id)
@@ -550,7 +550,7 @@ class FeishuDocsProvider(FeishuCommenter, DocProvider):
                     self._identity = AgentIdentity(
                         display_name=self._identity.display_name, address=owner,
                     )
-        except Exception:  # noqa: BLE001 - the create must not fail on this
+        except Exception:
             logger.debug("[clouddoc] owner-based identity learning skipped", exc_info=True)
 
     async def share_document(

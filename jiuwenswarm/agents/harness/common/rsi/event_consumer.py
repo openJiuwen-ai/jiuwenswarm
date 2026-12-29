@@ -58,7 +58,7 @@ class RsiEventConsumer:
         if self.event_journal is not None:
             try:
                 self.event_journal.append(self.task_id, event)
-            except Exception:  # noqa: BLE001 - observability must not stop training
+            except Exception:
                 logger.exception("[RSI] 引擎事件日志写入失败: task=%s", self.task_id)
         provider_event_type = getattr(event, "event_type", None)
         if provider_event_type == "status":
@@ -238,7 +238,7 @@ async def consume_queue(
             if event is None:
                 return
             await consumer.on_engine_event(event)
-        except Exception:  # noqa: BLE001 - 单事件失败不终止消费者
+        except Exception:
             logger.exception(
                 "[RSI] 事件消费失败: %s",
                 getattr(event, "event_type", f"{getattr(event, 'family', '')}/{getattr(event, 'kind', '')}"),

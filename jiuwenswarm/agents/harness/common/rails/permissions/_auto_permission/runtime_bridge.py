@@ -126,7 +126,7 @@ class AutoPermissionRuntimeBridgeMixin:
                 extra=extra,
                 local_details=local_details,
             )
-        except Exception:  # noqa: BLE001 - observation must not affect authorization
+        except Exception:
             logger.exception(
                 "permission_terminal observation failed tool_name=%s",
                 facts.tool_name,

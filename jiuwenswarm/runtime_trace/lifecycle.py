@@ -202,18 +202,18 @@ def attach_runtime_trace(
         )
         if role == "worker":
             _replay_early_marks(recorder, clock)
-    except Exception:  # noqa: BLE001 - assembly failure keeps business running
+    except Exception:
         logger.warning("runtime trace: attach failed; trace disabled", exc_info=True)
         if processor is not None and sink is not None:
             try:
                 processor.remove_consumer(sink, timeout_millis=100)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         if writer is not None:
             try:
                 writer.request_stop()
                 writer.join(timeout=0.5)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         return None
 
@@ -315,7 +315,7 @@ def shutdown_runtime_trace(
                 mono_end=time.monotonic_ns(),
                 attributes=attributes,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "runtime trace: shutdown root end failed", exc_info=True
             )
@@ -325,7 +325,7 @@ def shutdown_runtime_trace(
         components.processor.remove_consumer(
             components.sink, timeout_millis=remaining_ms
         )
-    except Exception:  # noqa: BLE001 - draining still makes progress
+    except Exception:
         logger.warning(
             "runtime trace: consumer unregister exceeded budget", exc_info=True
         )
@@ -350,7 +350,7 @@ def _flush_exporter_with_budget(provider: Any, deadline: float) -> None:
             # decides when to give up. ``provider.shutdown`` is never called:
             # its BatchSpanProcessor join has no usable budget.
             provider.force_flush(timeout_millis=int(remaining * 1000))
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("runtime trace: exporter flush failed", exc_info=True)
 
     thread = threading.Thread(target=_flush, name="runtime-trace-flush", daemon=True)
@@ -393,7 +393,7 @@ def attach_runtime_trace_on_failure(
                 worker_instance=worker_instance,
                 generation=generation,
             )
-        except Exception:  # noqa: BLE001 - failure path keeps its original error
+        except Exception:
             logger.warning(
                 "runtime trace: failure attach skipped", exc_info=True
             )

@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         index_path.write_text(content, encoding="utf-8")
         print(f"✓ 已生成 {lib.INDEX_FILE}（{len([r for r in records if not r.parse_error])} 篇文档）。")
         return 0
-    except Exception as exc:  # noqa: BLE001 - 顶层兜底
+    except Exception as exc:
         print(f"内部错误：{exc}", file=sys.stderr)
         return 2
 

@@ -430,7 +430,7 @@ def _sniff_kind(package_dir: Path) -> AssetKind:
         try:
             if adapter.sniff_package(package_dir):
                 return kind
-        except Exception:  # noqa: BLE001 单个适配器嗅探失败不阻断其余 kind
+        except Exception:
             logger.warning(
                 "[assets] sniff_package failed for kind=%s", kind.value, exc_info=True
             )

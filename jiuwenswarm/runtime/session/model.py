@@ -24,7 +24,7 @@ TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM = "_team_pause_fence_request_ids"
 
 # ``chat.send`` requests carrying this truthy param attach a response
 # subscription to an already-running Team Session without submitting input.
-from jiuwenswarm.common.schema.message import TEAM_ATTACH_ONLY_PARAM  # noqa: F401,E402  re-export
+from jiuwenswarm.common.schema.message import TEAM_ATTACH_ONLY_PARAM
 
 
 class NoControlTargetError(RuntimeError):

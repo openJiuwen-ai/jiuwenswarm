@@ -181,7 +181,7 @@ def run_doctor(
                     status="ok",
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - every import failure is diagnostic data
+        except Exception as exc:
             checks.append(
                 _check_result(
                     name=module_name,
@@ -486,7 +486,7 @@ def doctor_main(argv: Sequence[str] | None = None) -> int:
             if result.get("status") == "ok"
             else DOCTOR_EXIT_ENVIRONMENT_ERROR
         )
-    except Exception as exc:  # noqa: BLE001 - diagnostic failures use a distinct exit code
+    except Exception as exc:
         message = f"{DISPLAY_NAME} 自检程序执行失败: {type(exc).__name__}: {exc}"
         if "args" in locals() and args.doctor_summary_output:
             try:

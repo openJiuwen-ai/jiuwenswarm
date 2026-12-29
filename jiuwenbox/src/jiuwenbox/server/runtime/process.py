@@ -618,7 +618,7 @@ def enable_child_subreaper() -> bool:
     except OSError as exc:
         logger.warning("PR_SET_CHILD_SUBREAPER prctl failed: %s", exc)
         return False
-    except Exception:  # noqa: BLE001 - ctypes is permissive about errors
+    except Exception:
         logger.warning("PR_SET_CHILD_SUBREAPER prctl raised", exc_info=True)
         return False
     if ret != 0:
@@ -1529,7 +1529,7 @@ class ProcessRuntime(RuntimeAdapter):
                 try:
                     with perf_trace.span("firewall.host", sandbox_id):
                         network_module.apply_uplink_firewall(handle)
-                except BaseException as exc:  # noqa: BLE001
+                except BaseException as exc:
                     host_error = exc
 
             def _netns() -> None:
@@ -1555,7 +1555,7 @@ class ProcessRuntime(RuntimeAdapter):
                                 namespace=None,
                                 bring_up_loopback=False,
                             )
-                except BaseException as exc:  # noqa: BLE001
+                except BaseException as exc:
                     netns_error = exc
 
             workers = (
@@ -2043,7 +2043,7 @@ class ProcessRuntime(RuntimeAdapter):
             self._reaper_loop = None
         try:
             self._reap_zombies()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "final _reap_zombies pass raised during unregister",
                 exc_info=True,
@@ -2104,7 +2104,7 @@ class ProcessRuntime(RuntimeAdapter):
                 await asyncio.sleep(interval)
                 try:
                     self._reap_zombies()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception(
                         "periodic zombie reaper iteration raised",
                     )
@@ -2114,7 +2114,7 @@ class ProcessRuntime(RuntimeAdapter):
             # before the event loop closes.
             try:
                 self._reap_zombies()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "periodic zombie reaper final pass raised",
                 )
@@ -2501,7 +2501,7 @@ class ProcessRuntime(RuntimeAdapter):
                     err = ctypes.get_errno()
                     raise OSError(err, os.strerror(err))
                 network_module.replace_network_isolation(network_policy)
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:
                 errors.append(exc)
             finally:
                 os.close(duplicated)
@@ -3303,7 +3303,7 @@ class ProcessRuntime(RuntimeAdapter):
         for sandbox_id, handle in handles:
             try:
                 network_module.teardown_network_uplink(handle)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "Failed to drop host uplink for sandbox %s during shutdown",
                     sandbox_id,

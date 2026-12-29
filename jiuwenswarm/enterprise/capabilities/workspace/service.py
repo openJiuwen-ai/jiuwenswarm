@@ -312,7 +312,7 @@ class WorkspaceService:
         except UnicodeDecodeError:
             try:
                 text = sample.decode("utf-8", errors="replace")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return {
                     "relative_path": rel,
                     "truncated": truncated,

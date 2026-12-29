@@ -59,7 +59,7 @@ def _audit_send_file(envelope: Any, *, success: bool, message: str) -> None:
             request_id=getattr(envelope, "routing_request_id", None) or None,
             message=message or "send_file_to_user",
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("send_file_to_user audit skipped", exc_info=True)
 
 
@@ -204,7 +204,7 @@ def _resolve_send_file_language(language: object | None = None) -> str:
         return mapped
     try:
         return to_runtime_language(resolve_preferred_language()) or "en"
-    except Exception:  # noqa: BLE001 - toolkit init must not fail on language lookup
+    except Exception:
         return "en"
 
 
@@ -766,7 +766,7 @@ class SendFileToolkit:
                     timestamp=time.time(),
                     extra={"files": files_payload},
                 )
-            except Exception as history_error:  # noqa: BLE001
+            except Exception as history_error:
                 logger.warning(
                     "[SendFileToolkit] file delivered but history persistence failed: "
                     "session_id=%s error=%s",

@@ -175,7 +175,7 @@ class SessionAdapter(GatewayAdapter):
             )
         try:
             payload = await asyncio.to_thread(list_session_turns, session_id=session_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] history.list_turns failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         return AgentResponse(
@@ -215,7 +215,7 @@ class SessionAdapter(GatewayAdapter):
             )
         except ValueError as exc:
             return build_error_response(request, str(exc), code="BAD_REQUEST")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] session.restore_files failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         return AgentResponse(
@@ -265,7 +265,7 @@ class SessionAdapter(GatewayAdapter):
                 sessions = matching[offset: offset + limit]
             else:
                 sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] session.list failed: %s", exc)
             # 按通道保持迁移前的失败契约：
             # - TUI：迁移前由 AgentServer handler 处理，元数据读失败时降级为
@@ -321,7 +321,7 @@ class SessionAdapter(GatewayAdapter):
         try:
             # cache_bust=True 强制读盘，跨进程（Gateway 读 / AgentServer 写）拿最新
             meta = get_session_metadata(sid, cache_bust=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] session.get_metadata failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         if not meta:
@@ -342,7 +342,7 @@ class SessionAdapter(GatewayAdapter):
             )
 
             live_paused = bool(await is_team_session_paused(sid))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[SessionAdapter] is_paused lookup failed session_id=%s error=%s",
                 sid,
@@ -375,7 +375,7 @@ class SessionAdapter(GatewayAdapter):
             # 查询模式：cache_bust=True 强制读盘，跨进程拿最新（与 _handle_get_metadata 一致）
             try:
                 metadata = get_session_metadata(target, cache_bust=True)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[SessionAdapter] session.color_set query failed: %s", exc)
                 return build_error_response(request, str(exc), code="INTERNAL_ERROR")
             accent_color = metadata.get("accent_color", "default") if metadata else "default"
@@ -396,7 +396,7 @@ class SessionAdapter(GatewayAdapter):
             metadata = _read_metadata(target)
             metadata["accent_color"] = str(color)
             _write_metadata_sync(target, metadata)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] session.color_set failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         return AgentResponse(
@@ -424,7 +424,7 @@ class SessionAdapter(GatewayAdapter):
         try:
             raw = load_history_records(target)
             preview_messages = _build_preview_messages(raw, preview_count)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 与迁移前 TUI 行为一致：历史读取异常时优雅降级为空预览，
             # 而非整条失败（前端据 ok=True + 空列表渲染空预览）。
             logger.warning("[SessionAdapter] session.preview read failed: %s", exc)
@@ -485,7 +485,7 @@ class SessionAdapter(GatewayAdapter):
                             owner_user_id=owner,
                             require_owner=True,
                         )
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.warning(
                             "[SessionAdapter] enterprise offline team purge failed: "
                             "session_id=%s",
@@ -501,7 +501,7 @@ class SessionAdapter(GatewayAdapter):
                 channel_id=str(request.channel_id or ""),
                 session_id=target,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] offline session.delete failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         if not result.ok:
@@ -531,7 +531,7 @@ class SessionAdapter(GatewayAdapter):
                     len(records),
                     target,
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[SessionAdapter] session.delete mailbox cleanup failed; "
                 "mailbox records for this session remain pending: "
@@ -561,7 +561,7 @@ class SessionAdapter(GatewayAdapter):
                 request.session_id or "",
                 init_channel_id=channel,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[SessionAdapter] session.rename failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         if ok:

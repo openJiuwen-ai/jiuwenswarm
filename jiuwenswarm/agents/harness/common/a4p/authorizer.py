@@ -296,7 +296,7 @@ class WebAuthorizerBroker:
                 event_type="a4p.authorization_terminated",
                 terminal={"reason": reason, "code": code},
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[A4P] failed to push authorization terminal event request=%s",
                 request.request_id,

@@ -247,7 +247,7 @@ class WebUIRuntime:
             action.delivery = None
         try:
             await self._commit_state_reads(frame.target, ops)
-        except Exception:  # noqa: BLE001 - the equivalent frame was already delivered
+        except Exception:
             logger.exception("[WebUI] could not commit state dependencies: %s", frame.target.key)
         return True
 
@@ -460,7 +460,7 @@ class WebUIRuntime:
             return None, None
         try:
             located = await self._locate_workspace(session_id, channel_id)
-        except Exception:  # noqa: BLE001 - a lookup failure must not block dispatch
+        except Exception:
             logger.debug("[WebUI] session workspace lookup failed: %s", session_id, exc_info=True)
             return None, None
         if getattr(located, "status", "") != "ready":

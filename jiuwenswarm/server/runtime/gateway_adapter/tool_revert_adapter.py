@@ -96,7 +96,7 @@ class ToolRevertAdapter(GatewayAdapter):
             return build_error_response(request, f"unsupported method: {method}", code="BAD_REQUEST")
         except RequestError as exc:
             return build_error_response(request, str(exc), code="BAD_REQUEST")
-        except Exception as exc:  # noqa: BLE001 - every outcome goes back to the page
+        except Exception as exc:
             from openjiuwen.core.common.exception.errors import ValidationError as Refusal
 
             if isinstance(exc, Refusal):  # The manager's refusals carry their reason.

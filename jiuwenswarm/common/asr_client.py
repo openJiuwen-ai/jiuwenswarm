@@ -70,7 +70,7 @@ def decrypt_api_key(value: str) -> str:
 
         crypto = get_crypto_provider()
         return str(crypto.decrypt(value)) if crypto else value
-    except Exception:  # noqa: BLE001
+    except Exception:
         return value
 
 
@@ -198,7 +198,7 @@ def _find_ffmpeg() -> str | None:
         import imageio_ffmpeg
 
         return str(imageio_ffmpeg.get_ffmpeg_exe() or "").strip() or None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 

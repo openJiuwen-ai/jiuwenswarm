@@ -68,7 +68,7 @@ def _email_mcp_cleanup_exit_code() -> int:
         return 2
     try:
         return _stop_bundled_email_mcp()
-    except Exception:  # noqa: BLE001 - installer logs the exit code
+    except Exception:
         return 2
 
 
@@ -150,7 +150,7 @@ if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
         try:
             ctypes.windll.kernel32.SetConsoleOutputCP(65001)
             ctypes.windll.kernel32.SetConsoleCP(65001)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     _frozen_exe_dir = Path(sys.executable).resolve().parent
@@ -478,7 +478,7 @@ def _show_already_running_message() -> None:
                 stdout=_sp.DEVNULL,
                 stderr=_sp.DEVNULL,
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 

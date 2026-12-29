@@ -14,7 +14,7 @@ import uuid
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
-from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+from recheck_issues import Client, WS_URL, note, collect_state
 
 logger = logging.getLogger(__name__)
 

@@ -148,7 +148,7 @@ class GatewayCronIntentTokenStore:
             filters["token_json"] = current_encoded
         try:
             await handler.delete(A4P_CRON_INTENT_TOKEN_TABLE, filters)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[A4P] failed to prune expired cron token job_id=%s: %s",
                 job_id,

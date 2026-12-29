@@ -442,7 +442,7 @@ async def _apply_team_skill_selection(
     if callable(reload_views):
         try:
             await reload_views(session_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Providers re-read visibility metadata on the next call; the eager
             # reload is only a latency optimization for already-running rails.
             logger.warning(
@@ -1896,7 +1896,7 @@ def _framework_bootstrap_will_build(session_id: str) -> bool:
         from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata
 
         metadata = _read_metadata(session_id, cache_bust=True) or {}
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug(
             "[TeamHelpers] framework build metadata read failed: session_id=%s",
             session_id,
@@ -2583,7 +2583,7 @@ async def _switch_live_team_model(
             session_id=session_id,
             agent_team=team_spec,
         )
-    except Exception:  # noqa: BLE001 - the user is told; the team is left as it is
+    except Exception:
         logger.exception(
             "[TeamHelpers] model switch failed, the team is left unchanged: session_id=%s",
             session_id,
@@ -3632,7 +3632,7 @@ def _record_session_team_occupancy(
             session_id,
             runtime_team_name,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamHelpers] session team occupancy record failed", exc_info=True)
 
 
@@ -3807,7 +3807,7 @@ async def _apply_enterprise_runtime_ready_hooks(
                 if entity is not None:
                     team_id = entity.team_id
                     owner = entity.owner
-            except Exception:  # noqa: BLE001
+            except Exception:
                 team_id = ""
             max_teammates = 0
             from jiuwenswarm.enterprise.edition import is_enterprise
@@ -3849,7 +3849,7 @@ async def _apply_enterprise_runtime_ready_hooks(
                             owner,
                         )
                         max_teammates = int(limits.max_teammates_per_team)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[TeamHelpers] teammate limit resolve failed", exc_info=True)
                 if max_teammates <= 0:
                     # Enterprise quota always has a platform default. If the
@@ -3902,7 +3902,7 @@ async def _apply_enterprise_runtime_ready_hooks(
             if not mode:
                 try:
                     mode = str(get_session_metadata(session_id).get("mode") or "").strip()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     mode = ""
             if is_enterprise() and max_teammates > 0 and mode != NEW_TEAM_DESIGN:
                 from jiuwenswarm.enterprise.team.member_limits import (
@@ -3939,7 +3939,7 @@ async def _apply_enterprise_runtime_ready_hooks(
                         team_id,
                         names,
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[TeamHelpers] teammate quota roster reconcile failed", exc_info=True)
         else:
             logger.warning(
@@ -3948,7 +3948,7 @@ async def _apply_enterprise_runtime_ready_hooks(
                 session_id,
                 runtime_team_name,
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamHelpers] teammate limit guard attach failed", exc_info=True)
 
     try:
@@ -3959,7 +3959,7 @@ async def _apply_enterprise_runtime_ready_hooks(
             session_id=session_id,
             channel_id=channel_id,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamHelpers] materialize pending memberships failed", exc_info=True)
 
     try:
@@ -3982,7 +3982,7 @@ async def _apply_enterprise_runtime_ready_hooks(
                 },
             )
             parsed.setdefault("team_status", entity.get("status"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamHelpers] runtime_ready entity enrich failed", exc_info=True)
 
 
@@ -4488,7 +4488,7 @@ def _team_spec_monitor_roots(team_spec: Any, session_id: str | None = None) -> l
             # 无法覆盖,需显式补上,否则该 member 的 file_ops 不会被收集。
             try:
                 add_root(str(independent_member_workspace(str(member_name))))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug(
                     "[TeamHelpers] failed to resolve independent member workspace: "
                     "member=%s error=%s",
@@ -4538,7 +4538,7 @@ def _persist_team_file_monitor_roots(session_id: str, team_spec: Any) -> None:
             preserve_pin_fields=True,
             sync_write=True,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # 写盘失败会影响 last_turn 文件追踪(读取侧只能靠 team_name 兜底推断,
         # 无法覆盖 independent_member_workspace 等非标准布局),升级为 warning
         # 以便在日志中及时发现。
@@ -4796,7 +4796,7 @@ async def _recovery_swarmflow_config_base() -> dict:
         from jiuwenswarm.enterprise.team.swarmflow_policy import resolve_enterprise_swarmflow
 
         policy = await resolve_enterprise_swarmflow(None)
-    except Exception:  # noqa: BLE001 - loader-aligned fail-closed on any read/parse error
+    except Exception:
         logger.warning(
             "[TeamHelpers] swarmflow policy load failed during recovery; failing closed"
         )
@@ -6127,7 +6127,7 @@ async def _process_team_message_stream(
                     team_leader_identity = resolve_agent_group_leader_identity(
                         agent_group_name
                     )
-                except Exception as identity_exc:  # noqa: BLE001 — identity is optional
+                except Exception as identity_exc:
                     logger.warning(
                         "[TeamHelpers] unable to resolve AgentGroup leader identity: "
                         "session_id=%s agent_group_name=%s error=%s",
@@ -6146,7 +6146,7 @@ async def _process_team_message_stream(
                     team_group_identity = resolve_agent_group_display_identity(
                         agent_group_name
                     )
-                except Exception as identity_exc:  # noqa: BLE001 — identity is optional
+                except Exception as identity_exc:
                     logger.warning(
                         "[TeamHelpers] unable to resolve AgentGroup display identity: "
                         "session_id=%s agent_group_name=%s error=%s",
@@ -6506,7 +6506,7 @@ async def _process_team_message_stream(
                     "continues): names=%s session_id=%s",
                     dropped_mcps, session_id,
                 )
-        except Exception as preflight_exc:  # noqa: BLE001 — never block the stream
+        except Exception as preflight_exc:
             logger.warning(
                 "[TeamHelpers] team MCP preflight failed (continuing): "
                 "session_id=%s error=%s",

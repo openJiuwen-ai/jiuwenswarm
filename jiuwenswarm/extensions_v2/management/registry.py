@@ -1396,7 +1396,7 @@ class ExtensionManager:
                 root,
                 skip_dependencies=skip_dependencies,
             )
-        except Exception:  # noqa: BLE001 - keep the original switch failure
+        except Exception:
             logger.warning("[ExtensionsV2] failed to restore %s@%s", package_id, version, exc_info=True)
 
     async def release_missing_version(self, package_id: str, version: str) -> bool:
@@ -1443,7 +1443,7 @@ class ExtensionManager:
             report = ActivationReport(
                 "", package_id, "uninstall", "FAILED", None, None, exc.as_error(),
             )
-        except Exception:  # noqa: BLE001 - a busy instance stays for the next refresh
+        except Exception:
             logger.warning(
                 "[ExtensionsV2] could not release missing copy %s@%s",
                 package_id, version, exc_info=True,
@@ -1472,7 +1472,7 @@ class ExtensionManager:
         service = context.install_report
         try:
             rows = await service.read_packages()
-        except Exception:  # noqa: BLE001 - reconciliation must not block the install
+        except Exception:
             logger.warning("[ExtensionsV2] install report unavailable", exc_info=True)
             return
         store = ExtensionInstallState.for_install_dir(self.install_dir)
@@ -1791,7 +1791,7 @@ class ExtensionManager:
                             package_id, active[package_id].generation, reason="shutdown",
                         )
                         runtime.drop_active(package_id)
-                    except Exception:  # noqa: BLE001 - continue releasing independent packages
+                    except Exception:
                         logger.exception("[ExtensionsV2] failed to release package %s", package_id)
                         failed.append(package_id)
                     else:
@@ -1826,7 +1826,7 @@ class ExtensionManager:
             return
         try:
             await callback(package_id)
-        except Exception:  # noqa: BLE001 - view cleanup must not fail management
+        except Exception:
             logger.exception("[ExtensionsV2] inactive callback failed for %s", package_id)
 
     def _require_ready(self) -> None:
@@ -2018,5 +2018,5 @@ def _record_recovery_change(
         return
     try:
         SystemPluginRecovery(install_dir, data_dir).record(action, package_ids)
-    except Exception:  # noqa: BLE001 - recovery history must not break a successful operation
+    except Exception:
         logger.warning("[ExtensionsV2] could not record system plugin recovery history", exc_info=True)

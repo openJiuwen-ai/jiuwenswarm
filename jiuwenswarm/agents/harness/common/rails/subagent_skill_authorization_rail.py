@@ -172,7 +172,7 @@ def build_context_expiry_sender(session_provider=None) -> ApprovalExpirySender:
             return
         try:
             await emit_subagent_approval_expired(session, request, reason)
-        except Exception:  # noqa: BLE001 — 过期通知失败不影响授权语义
+        except Exception:
             logger.warning(
                 "[skill_authorization] subagent approval expiry notify failed",
                 exc_info=True,
@@ -321,7 +321,7 @@ class SubagentSkillAuthorizationRail(SkillAuthorizationRail):
                 self.reject(tool_result="[PERMISSION_REJECTED] 子 Agent 审批请求过多，请稍后重试。"),
             )
             return
-        except Exception:  # noqa: BLE001 — 审批通道异常（如 WebSocket 断开）不得击穿子 Agent
+        except Exception:
             logger.warning(
                 "[skill_authorization] subagent.skill.approval_channel_error skill=%s scope=%s",
                 manifest.skill_name, agent_scope_id, exc_info=True,

@@ -177,7 +177,7 @@ async def _probe_all(targets: dict[str, str | None], timeout_s: float) -> dict[s
         try:
             async with asyncio.timeout(timeout_s):
                 return cli_agent, await _probe_models(cli_agent, cli_path)
-        except Exception as exc:  # noqa: BLE001 - a health check must not break the switch
+        except Exception as exc:
             return cli_agent, f"{type(exc).__name__}: {exc}"
 
     results = await asyncio.gather(*(one(agent, path) for agent, path in targets.items()))

@@ -760,7 +760,7 @@ async def distill_trigger_interests(
     request_payload["request_id"] = request_id
     try:
         response = await invoke_distiller(request_payload)
-    except Exception:  # noqa: BLE001 - provider failures are closed results
+    except Exception:
         return None, "rid_distillation_failed"
 
     response = _coerce_rid_response(response, set(input_by_id))

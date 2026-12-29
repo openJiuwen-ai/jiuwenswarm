@@ -103,7 +103,7 @@ async def handle_chat_cancel(ctx: RequestContext) -> None:
                 ok=True,
                 payload={"success": True},
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             response = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

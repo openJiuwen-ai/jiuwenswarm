@@ -222,7 +222,7 @@ def _fetch_models_dev_catalog() -> dict[str, dict[str, Any]]:
         resp = httpx.get(MODELS_DEV_URL, timeout=_FETCH_TIMEOUT_SECONDS)
         resp.raise_for_status()
         payload = resp.json()
-    except Exception as exc:  # noqa: BLE001 - any failure ⇒ cannot identify free
+    except Exception as exc:
         _last_fetch_error = f"models.dev: {exc}"
         logger.warning(
             "[OpencodeZen] failed to fetch models.dev catalog (%s); "
@@ -278,7 +278,7 @@ def _fetch_zen_free_models() -> list[dict[str, Any]]:
             for item in data:
                 if isinstance(item, dict):
                     live_ids.add(str(item.get("id") or "").strip())
-    except Exception as exc:  # noqa: BLE001 - cannot confirm live servability
+    except Exception as exc:
         _last_fetch_error = f"Zen /models: {exc}"
         logger.warning(
             "[OpencodeZen] failed to fetch live Zen model list (%s); "
@@ -396,7 +396,7 @@ async def warm_zen_free_models(*, reason: str, report_status: bool = False) -> b
             _WARM_TOTAL_TIMEOUT_SECONDS,
             reason,
         )
-    except Exception as exc:  # noqa: BLE001 - defensive; _populate already swallows
+    except Exception as exc:
         logger.warning("[OpencodeZen] fetch failed (%s): %s", reason, exc)
 
     # 预热失败后启动后台定时重试（高频→低频持续，直到成功或开关关闭）
@@ -623,5 +623,5 @@ def _dispatch_models_ready() -> None:
     for cb in _models_ready_callbacks:
         try:
             cb()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[OpencodeZen] models ready callback failed", exc_info=True)

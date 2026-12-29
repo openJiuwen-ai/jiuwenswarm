@@ -22,7 +22,7 @@ class FakeHooksConfig:
 
 def _stub_deep_rail_builders(adapter, monkeypatch, *, permission_rail):
     """Replace rail builders so _build_agent_rails only needs permission gating."""
-    noop = lambda **_kwargs: None  # noqa: E731
+    noop = lambda **_kwargs: None
     for name in (
         "_build_runtime_prompt_rail",
         "_build_response_prompt_rail",

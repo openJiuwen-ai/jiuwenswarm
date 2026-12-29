@@ -266,7 +266,7 @@ class MediaGuaranteeBackend:
         )
         try:
             media = await get_node_handler(node).execute(node, ctx)
-        except Exception as exc:  # noqa: BLE001 — gate failure, not a crash
+        except Exception as exc:
             logger.exception(
                 "[design-guarantee] materialization failed: node=%s", node_id
             )

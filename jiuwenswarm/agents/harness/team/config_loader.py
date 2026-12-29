@@ -22,11 +22,11 @@ from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_
 from jiuwenswarm.server.runtime.opencode_zen import get_zen_free_model_entries
 
 from jiuwenswarm.common.team_template_config import (
-    TeamTemplateNotFoundError,  # noqa: F401
+    TeamTemplateNotFoundError,
     _resolve_legacy_team_template,
     _select_modes_team,
-    get_team_template_snapshot,  # noqa: F401
-    list_team_template_summaries,  # noqa: F401
+    get_team_template_snapshot,
+    list_team_template_summaries,
 )
 
 logger = logging.getLogger(__name__)

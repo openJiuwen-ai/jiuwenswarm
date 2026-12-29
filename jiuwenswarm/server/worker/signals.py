@@ -22,7 +22,7 @@ def _trace_recorder() -> object | None:
         from jiuwenswarm.runtime_trace.state import current_recorder
 
         return current_recorder()
-    except Exception:  # noqa: BLE001 - tracing must not break readiness signals
+    except Exception:
         return None
 
 
@@ -155,7 +155,7 @@ class RuntimeSignalSink:
                 mono_start=last_stage,
             )
             recorder.end(wait, "success", mono_end=now_mono)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[Worker] runtime trace agent_ready wait failed", exc_info=True
             )
@@ -171,7 +171,7 @@ class RuntimeSignalSink:
                 {"runtime.reason_code": reason_code} if reason_code else None
             )
             recorder.end(handle, outcome, attributes=attributes)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[Worker] runtime trace startup finish failed", exc_info=True)
 
     @staticmethod
@@ -182,7 +182,7 @@ class RuntimeSignalSink:
             if handle is None:
                 return
             recorder.event(handle, name)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[Worker] runtime trace event failed", exc_info=True)
 
     def _emit(self, state: str, reason: str) -> None:
@@ -209,5 +209,5 @@ class RuntimeSignalSink:
             return
         try:
             await send(message)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[Worker] readiness send failed", exc_info=True)

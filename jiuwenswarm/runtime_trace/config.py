@@ -84,7 +84,7 @@ def _warn_once(message: str, *args: Any) -> None:
 def _load_yaml(path: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001 - configuration must never break startup
+    except Exception as exc:
         _warn_once("runtime trace: cannot read %s (%s); using defaults", path, exc)
         return {}
     return data if isinstance(data, dict) else {}

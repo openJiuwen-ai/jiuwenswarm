@@ -250,7 +250,7 @@ async def _ground_candidate(
                 MAX_SEARCH_RESULTS,
                 SEARCH_TIMEOUT_SECONDS,
             )
-        except Exception:  # noqa: BLE001 - candidate-level fail closed
+        except Exception:
             rows = []
             search_engine = ""
         bounded_rows = rows[:MAX_SEARCH_RESULTS] if isinstance(rows, list) else []
@@ -285,7 +285,7 @@ async def _ground_candidate(
                     )
                     fetch_cache[url] = fetch_task
                 page = await fetch_task
-            except Exception:  # noqa: BLE001 - one URL does not fail the batch
+            except Exception:
                 continue
             try:
                 status_code = int(page.get("status_code") or 0)

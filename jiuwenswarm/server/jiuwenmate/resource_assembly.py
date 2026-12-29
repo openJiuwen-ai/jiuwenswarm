@@ -675,7 +675,7 @@ class InstalledResourceCatalog:
 
         try:
             record = get_mcp_record(name)
-        except Exception:  # noqa: BLE001 — a missing state file means the connector is not installed
+        except Exception:
             record = None
         if not isinstance(record, dict):
             return None
@@ -685,7 +685,7 @@ class InstalledResourceCatalog:
             return None
         try:
             secrets = CredentialStore().get_all(name)
-        except Exception:  # noqa: BLE001 — no stored secret leaves placeholders unresolved
+        except Exception:
             secrets = {}
         return ConnectorSource(name=name, entry=entry, skill_directories=skills, secrets=secrets)
 
@@ -723,7 +723,7 @@ class InstalledResourceCatalog:
         found: list[SkillSource] = []
         try:
             entries = connected_mcp_skill_dirs()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return found
         for entry in entries:
             if str(entry.get("name") or "") != name:

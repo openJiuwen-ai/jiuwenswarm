@@ -73,7 +73,7 @@ def metadata_from_exception(exc: BaseException | None) -> dict[str, Any]:
         if response is not None:
             try:
                 payload = response.json()
-            except Exception:  # noqa: BLE001 - 保留原始模型异常
+            except Exception:
                 payload = None
             if isinstance(payload, Mapping):
                 metadata.update(extract_provider_metadata(payload))

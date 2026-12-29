@@ -219,7 +219,7 @@ async def observe_steer_stream(
                     return LiveInputReceipt("accepted", "补充输入已受理")
                 if not event.ok or event.event_type in TERMINAL_ERROR_EVENT_TYPES:
                     return classify_delivery_error(*_event_error_details(event))
-    except Exception as error:  # noqa: BLE001 - receipt classification boundary
+    except Exception as error:
         return classify_delivery_error(*_error_details(error))
     return LiveInputReceipt(
         "unknown",

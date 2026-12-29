@@ -623,7 +623,7 @@ async def resolve_team_snapshot(
             snapshot = await monitor_handler.get_team_snapshot()
             if snapshot is not None:
                 source = "live"
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("[AgentWebSocketServer] team.snapshot (live) failed: %s", e)
 
     # Resolve one exact identity for the runtime probe and DB fallback.
@@ -662,7 +662,7 @@ async def resolve_team_snapshot(
                 if scoped_snapshot is not None:
                     snapshot = scoped_snapshot
                     source = "live-scoped"
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning(
                 "[AgentWebSocketServer] team.snapshot (scoped live) failed: "
                 "session_id=%s team_name=%s error=%s",
@@ -684,7 +684,7 @@ async def resolve_team_snapshot(
                 db_snapshot = await TeamMonitorHandler.get_team_snapshot_from_db(
                     session_id, team_name
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.warning(
                     "[AgentWebSocketServer] team.snapshot (db) failed: "
                     "session_id=%s team_name=%s error=%s",
@@ -720,7 +720,7 @@ async def resolve_team_snapshot(
             db_members = await TeamMonitorHandler.get_member_list_from_db(
                 snapshot_team_name, exclude_leader=True
             )
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning(
                 "[AgentWebSocketServer] team.snapshot (db members) failed: "
                 "session_id=%s team_name=%s error=%s",
@@ -1030,7 +1030,7 @@ async def handle_team_history_get(ctx: RequestContext) -> None:
                 read_team_history_records,
                 session_id,
             )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[team.history.get] read failed: session_id=%s error=%s", session_id, exc)
         records = []
 

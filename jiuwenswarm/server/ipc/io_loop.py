@@ -91,7 +91,7 @@ def _drain(loop: asyncio.AbstractEventLoop, batch: _CallbackBatch) -> None:
     for callback in batch:
         try:
             callback()
-        except Exception as exc:  # noqa: BLE001 - one failed callback must not break the batch
+        except Exception as exc:
             loop.call_exception_handler({"message": "IPC callback failed", "exception": exc})
 
 
@@ -127,7 +127,7 @@ async def on_loop(loop: asyncio.AbstractEventLoop, coro: Coroutine[Any, Any, _T]
         nonlocal task
         try:
             task = context.run(loop.create_task, coro)
-        except Exception as exc:  # noqa: BLE001 - route any scheduling failure to the caller
+        except Exception as exc:
             coro.close()
             failure = loop.create_future()
             failure.set_exception(exc)

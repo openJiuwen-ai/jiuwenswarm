@@ -129,7 +129,7 @@ def infer_shot_budget(prompt: str, analysis: dict[str, Any]) -> int:
         )
 
         style_floor = int(video_style_min_shots(detect_video_style(prompt or "")) or 0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         style_floor = 0
     # A no-LLM skeleton is a floor, never a ceiling — otherwise a failed opening
     # LLM call pins the whole film to its 1-shot placeholder.

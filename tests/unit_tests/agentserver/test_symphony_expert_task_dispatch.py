@@ -65,12 +65,12 @@ def _reset_core_fs_lock_state() -> None:
     """
     from openjiuwen.core.sys_operation.local._rw_lock_manager import ReadWriteLockManager
 
-    for entry in tuple(ReadWriteLockManager._locks.values()):  # noqa: SLF001
+    for entry in tuple(ReadWriteLockManager._locks.values()):
         entry.lock.evict_singleton()
-    ReadWriteLockManager._locks.clear()  # noqa: SLF001
-    ReadWriteLockManager._idle_heap.clear()  # noqa: SLF001
-    ReadWriteLockManager._idle_deadlines.clear()  # noqa: SLF001
-    ReadWriteLockManager._state_lock = None  # noqa: SLF001
+    ReadWriteLockManager._locks.clear()
+    ReadWriteLockManager._idle_heap.clear()
+    ReadWriteLockManager._idle_deadlines.clear()
+    ReadWriteLockManager._state_lock = None
 
 
 @pytest.fixture(autouse=True)

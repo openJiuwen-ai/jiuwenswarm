@@ -19,7 +19,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue i
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter import interface
-from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold
 
 
 class _Script:

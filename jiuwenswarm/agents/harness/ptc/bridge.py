@@ -386,7 +386,7 @@ class PTCSubCallBridge:
 
                     shell_sid_token = set_shell_session_id(self._session_id)
                     reset_shell_sid = reset_shell_session_id
-                except Exception:  # noqa: BLE001 - optional registry
+                except Exception:
                     pass
             status = "succeeded"
             result_summary: Any = ""
@@ -420,7 +420,7 @@ class PTCSubCallBridge:
                 )
                 result_summary = str(exc)
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if _is_interrupt_or_ask_exception(exc):
                     # INV-03 P0 fail-closed: NEVER let ToolInterruptException replay the script.
                     status = "rejected"

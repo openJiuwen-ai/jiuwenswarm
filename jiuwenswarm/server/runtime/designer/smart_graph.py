@@ -372,7 +372,7 @@ def _shot_budget(analysis: dict[str, Any], shots: list[dict[str, Any]]) -> int:
         explicit = _explicit_clip_count_from_prompt(prompt)
         if explicit >= 1:
             target = explicit if target < 1 else min(target, explicit)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     if target >= 1:
         return max(1, min(target, n))
@@ -786,7 +786,7 @@ def build_smart_video_graph(
         )
 
         analysis = apply_shot_scope(analysis, prompt_text)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     from jiuwenswarm.common.schema.designer_node_labels import (
         derive_clip_name,
@@ -846,7 +846,7 @@ def build_smart_video_graph(
 
         shots = ensure_clip_start_end_states(shots)
         analysis["clips"] = shots
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     # Continuity: scene specs + on-screen character specs; storyboard start/end owns continuity.
     analysis["scene_consistency_mode"] = "scene_specs_plus_clips"
@@ -861,7 +861,7 @@ def build_smart_video_graph(
 
         bible = build_production_specs(analysis, user_prompt=prompt_text)
         analysis["production_specs"] = bible
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     graph_id = new_graph_id()
@@ -971,7 +971,7 @@ def build_smart_video_graph(
                 "cast_group_size": str(sheet.get("cast_group_size") or ""),
             }
             prompt = compose_character_sheet_prompt(cfg=seed_cfg, graph=None, seed="")
-        except Exception:  # noqa: BLE001
+        except Exception:
             prompt = (
                 f"One person only: {display}, as a three-view turnaround with a head close-up "
                 "— four views in one row from left to right on one continuous pure white "
@@ -1200,7 +1200,7 @@ def build_smart_video_graph(
                 tod["time_of_day"] = str(scene_specs_setting.get("time_of_day"))
             if isinstance(scene_specs_setting, dict) and scene_specs_setting.get("lighting"):
                 tod["lighting"] = str(scene_specs_setting.get("lighting"))
-        except Exception:  # noqa: BLE001
+        except Exception:
             tod = {}
         place_name = visual_place_name(
             (scene_specs_setting or {}).get("scene_name")
@@ -1601,7 +1601,7 @@ def build_smart_video_graph(
                     scene_specs["lighting"] = tod_shot["lighting"]
                     if tod_shot.get("time_of_day"):
                         scene_specs.setdefault("time_of_day", tod_shot["time_of_day"])
-        except Exception:  # noqa: BLE001
+        except Exception:
             tod_shot = {}
         shot_cfg: dict[str, Any] = {
             "role": NODE_ROLE_CLIP,
@@ -1670,7 +1670,7 @@ def build_smart_video_graph(
             )
 
             shot_cfg = stamp_shot_states_on_clip_cfg(shot_cfg, shot=shot)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         nodes.append(
             {
@@ -1757,7 +1757,7 @@ def build_smart_video_graph(
 
             # nodes is a flat list; wrap briefly as a graph for the chain helper.
             chain_prior_speech_across_clips({"nodes": nodes})
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     # Seed each clip's initial generate.prompt *after* audio_policy / sfx / speech
     # have been stamped so _sound_line renders the real audio state.

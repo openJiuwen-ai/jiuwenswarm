@@ -892,7 +892,7 @@ async def test_list_and_create_wait_for_startup_sweep_once(
 
     reserve_calls = {"n": 0}
 
-    async def _stop_after_wait(fn, *args, **kwargs):  # noqa: ANN001
+    async def _stop_after_wait(fn, *args, **kwargs):
         reserve_calls["n"] += 1
         if reserve_calls["n"] == 1:
             raise RuntimeError("stop-after-wait")

@@ -368,7 +368,7 @@ def ensure_still_tool_prompt(
         user = resolve_user_origin_prompt(cfg, "")
         if user:
             return user, ["image_user_authority"]
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     role_l = str(role or cfg.get("role") or "").lower()
     notes: list[str] = []

@@ -580,7 +580,7 @@ def test_concurrent_different_vault_dirs_stay_isolated(tmp_path) -> None:
                 config_path=path,
                 vault_dir=tmp_path / f"vault_{name}",
             )
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=run, args=(name,)) for name in ("a", "b")]

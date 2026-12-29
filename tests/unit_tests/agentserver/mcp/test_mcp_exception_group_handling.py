@@ -45,9 +45,9 @@ def test_root_cause_group_with_generator_exit_not_caught_by_except_exception() -
     try:
         try:
             raise group
-        except Exception:  # noqa: BLE001 — the point of the test
+        except Exception:
             caught_by_exception = True
-    except BaseException:  # noqa: BLE001 — re-caught at the outer level
+    except BaseException:
         pass
     assert not caught_by_exception, (
         "BaseExceptionGroup with GeneratorExit must NOT be caught by except Exception"

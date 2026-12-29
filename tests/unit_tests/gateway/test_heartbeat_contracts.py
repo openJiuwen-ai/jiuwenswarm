@@ -38,7 +38,7 @@ async def test_agent_tools_call_agentserver_local_service() -> None:
     calls: list[tuple[str, dict, dict]] = []
 
     class Service:
-        async def handle_operation(self, action, data, **context):  # noqa: ANN001
+        async def handle_operation(self, action, data, **context):
             calls.append((action, data, context))
             return {"ok": True}
 
@@ -117,12 +117,12 @@ async def test_gateway_proxy_roundtrips_over_real_agentserver_websocket() -> Non
         is_available = True
         execution = Execution()
 
-        async def handle_operation(self, action, data, **context):  # noqa: ANN001
+        async def handle_operation(self, action, data, **context):
             calls.append((action, data, context))
             return {"jobs": [{"id": "job-wire"}]}
 
     class Manager:
-        async def cancel_all_inflight_work(self, **kwargs):  # noqa: ANN003
+        async def cancel_all_inflight_work(self, **kwargs):
             cancel_calls.append(kwargs)
             return None
 

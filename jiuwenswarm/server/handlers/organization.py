@@ -68,7 +68,7 @@ def _resolve_team_backend(session_id: str, team_id: str) -> Any | None:
         if active is None or getattr(active, "current_session_id", None) != session_id:
             return None
         return getattr(active.agent, "team_backend", None)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[AgentWebSocketServer] resolve team backend failed: session_id=%s team_id=%s error=%s",
             session_id,
@@ -305,7 +305,7 @@ async def _team_list_entries(session_id: str, channel_id: str) -> list[dict[str,
 
         runtime_mgr = getattr(GLOBAL_RUNNER, "_team_runtime_manager", None)
         runner_pool = getattr(runtime_mgr, "pool", None)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[AgentWebSocketServer] team.list pool lookup failed: %s", exc)
 
     if runner_pool is not None and session_id:
@@ -328,7 +328,7 @@ async def _team_list_entries(session_id: str, channel_id: str) -> list[dict[str,
                     agent_group_name=spec_metadata.get("agent_group_name"),
                     source="pool",
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] team.list pool read failed: session_id=%s error=%s",
                 session_id,
@@ -410,7 +410,7 @@ async def handle_team_list(ctx: RequestContext) -> None:
     try:
         if session_id:
             teams = await _team_list_entries(session_id, channel_id)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[AgentWebSocketServer] team.list failed: session_id=%s error=%s", session_id, exc)
 
     default_team_id = None
@@ -474,7 +474,7 @@ async def _build_org_snapshot(
     if team_id:
         try:
             pending_reviews = await task_pool.list_pending_reviews(team_id=team_id, limit=50)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] org.snapshot pending reviews failed: "
                 "organization_id=%s team_id=%s error=%s",
@@ -575,4 +575,4 @@ async def handle_org_snapshot(ctx: RequestContext) -> None:
 
 
 # 兼容旧 import 路径：handle_a4p_request 已迁到 handlers.a4p
-from jiuwenswarm.server.handlers.a4p import handle_a4p_request  # noqa: F401
+from jiuwenswarm.server.handlers.a4p import handle_a4p_request

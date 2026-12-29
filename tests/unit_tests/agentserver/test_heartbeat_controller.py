@@ -33,7 +33,7 @@ class _FakeExecution:
     def has_active_run(self, run_id: str) -> bool:
         return False
 
-    async def dispatch(self, job, run_id: str, msg) -> bool:  # noqa: ANN001
+    async def dispatch(self, job, run_id: str, msg) -> bool:
         return True
 
     async def cancel(self, run_id: str) -> bool:

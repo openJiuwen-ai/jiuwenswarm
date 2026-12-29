@@ -81,7 +81,7 @@ def _desktop(
     """The desktop's HTTP server and its Office HTTPS listener, sharing one handler class as in production."""
 
     class _Handler(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     _Handler.ws_target = f"ws://127.0.0.1:{gateway_port}"

@@ -87,7 +87,7 @@ def _cleanup_stale_auth_proc(name: str) -> None:
         return
     try:
         old.kill()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -273,7 +273,7 @@ def _binary_dir_from_package() -> str | None:
         return None
     try:
         binary = get_binary_path()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if not binary or not binary.is_file():
         return None
@@ -294,7 +294,7 @@ def _binary_dir_from_package() -> str | None:
 
 def default_runner(command: str, timeout: float = 120.0, env: dict[str, str] | None = None) -> CommandResult:
     try:
-        proc = subprocess.run(  # noqa: S603 - command from trusted cli.json
+        proc = subprocess.run(
             _safe_split_command(command),
             shell=False,
             capture_output=True,
@@ -344,7 +344,7 @@ def _version_eq(a: str, b: str) -> bool:
     try:
         from packaging.version import parse as _parse
         return _parse(a) == _parse(b)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return a == b
 
 
@@ -581,7 +581,7 @@ class CliDriver:
         """
         try:
             from jiuwenswarm.server.runtime.mcp import cli_sandbox
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[cli_driver] sandbox runner unavailable: %s", exc)
             return None
         if not cli_sandbox.sandbox_cli_enabled():
@@ -609,18 +609,18 @@ class CliDriver:
                 CredentialStore,
                 required_tokens_from_schema,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         try:
             keys = required_tokens_from_schema(self.name)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         if not keys:
             return None
         self._cred_keys = list(keys)
         try:
             stored = CredentialStore().get_all(self.name)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         if not stored:
             return None
@@ -776,7 +776,7 @@ class CliDriver:
             return self._start_sandbox_auth_proc(index, cmd, domain, url_wait_s=url_wait_s)
         import time
         try:
-            proc = subprocess.Popen(  # noqa: S603 - command from trusted cli.json
+            proc = subprocess.Popen(
                 _safe_split_command(cmd),
                 shell=False,
                 stdout=subprocess.PIPE,
@@ -951,7 +951,7 @@ class CliDriver:
             payload: dict | None = None
             try:
                 payload = _json.loads(out)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # CLI status output may have extra log lines/warnings mixed in
                 # (stderr merged via combined_output). Try to extract the JSON
                 # object substring (first { to last }) before giving up.
@@ -960,7 +960,7 @@ class CliDriver:
                 if start >= 0 and end > start:
                     try:
                         payload = _json.loads(out[start:end + 1])
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         payload = None
                 if payload is None:
                     logger.debug("[cli_driver] %s status JSON parse failed: %r", self.name, out[:200])

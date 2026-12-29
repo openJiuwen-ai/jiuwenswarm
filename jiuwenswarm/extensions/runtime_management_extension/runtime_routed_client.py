@@ -214,7 +214,7 @@ def _default_team_route_resolver() -> TeamRouteResolver | None:
         return None
     try:
         return TeamRouteResolver()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[RuntimeRouted] team route resolver unavailable; pinning disabled", exc_info=True)
         return None
 
@@ -329,7 +329,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
         if stale is not None:
             try:
                 await stale.disconnect()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[RuntimeRouted] 断开旧 Pod 推送客户端失败: %s (%s)",
                     base_url,
@@ -365,7 +365,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
         )
         try:
             await client.disconnect()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[RuntimeRouted] 断开旧 Pod 推送客户端失败: %s (%s)",
                 base_url,
@@ -427,7 +427,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             return None
         try:
             return resolver.resolve(envelope)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[RuntimeRouted] team route resolve failed", exc_info=True)
             return None
 
@@ -449,7 +449,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
                 route_id=route_id,
                 caller_triple=caller_triple,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[RuntimeRouted] team route record failed", exc_info=True)
 
     def _team_route_unhealthy(self, team_session_id: str) -> None:
@@ -467,7 +467,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             return
         try:
             resolver.record_runtime_ready(session_id, payload)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[RuntimeRouted] team runtime_ready capture failed", exc_info=True)
 
     def _ensure_connected(self) -> None:
@@ -600,7 +600,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
                 real or "(evict)",
                 action,
             )
-        except Exception as exc:  # noqa: BLE001 - 降级=现状（临时 key 等 TTL 过期）
+        except Exception as exc:
             now = time.monotonic()
             if now - self._last_rebind_warn >= 60.0:
                 self._last_rebind_warn = now
@@ -799,7 +799,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
                     await keepalive_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:  # noqa: BLE001 - 保活收尾不阻断推流清理
+                except Exception:
                     logger.debug(
                         "[RuntimeRouted] keepalive task cleanup error",
                         exc_info=True,
@@ -860,7 +860,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
                     )
                     self._session_keepalives.pop(session_id, None)
                     return
-        except Exception:  # noqa: BLE001 - 后续期失败只停掉自己
+        except Exception:
             logger.warning(
                 "[RuntimeRouted] deferred keepalive failed: session=%s",
                 session_id,
@@ -910,7 +910,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             await task
         except asyncio.CancelledError:
             pass
-        except Exception:  # noqa: BLE001 - 收口不阻断推送
+        except Exception:
             logger.debug(
                 "[RuntimeRouted] deferred keepalive cancel error",
                 exc_info=True,
@@ -954,7 +954,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
                 request_id=uuid.uuid4().hex,
                 user_id=user_id,
             )
-        except Exception as exc:  # noqa: BLE001 - 亲和恢复失败不打断推流
+        except Exception as exc:
             logger.warning(
                 "[RuntimeRouted] affinity restore failed: session=%s stream_base=%s err=%s",
                 session_id,
@@ -1026,7 +1026,7 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             try:
                 await self._ensure_pod_push(target)
                 result = await self._http.send_request(envelope, base_url=target)
-            except Exception as exc:  # noqa: BLE001 - 单 Pod 失败继续打其它
+            except Exception as exc:
                 last_error = exc
                 logger.warning(
                     "[RuntimeRouted] interrupt to %s failed: session=%s err=%s",

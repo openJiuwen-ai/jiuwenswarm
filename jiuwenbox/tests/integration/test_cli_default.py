@@ -192,7 +192,7 @@ def tracking_sandboxes(client):
     for sandbox_id in reversed(ids):
         try:
             client.delete(f"/api/v1/sandboxes/{sandbox_id}")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
@@ -1198,7 +1198,7 @@ def tracking_proxy_routes(client):
         try:
             client.post(f"/api/v1/proxies/{name}/stop")
             client.delete(f"/api/v1/proxies/{name}")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 

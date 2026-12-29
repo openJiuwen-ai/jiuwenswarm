@@ -753,7 +753,7 @@ def _start_process(
             from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
 
             inject_file_download_secret_env(env, create=True)
-        except Exception:  # noqa: BLE001 - dev server secret injection is best effort
+        except Exception:
             logging.debug("[start_services] could not inject file download secret", exc_info=True)
     cmd = resolve_python_command(cmd, env)
     logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
@@ -1069,7 +1069,7 @@ def _log_lan_origin_allowlist_hint(
     env_file = get_parsed_dotenv() or get_env_file()
     try:
         origin_check_enabled, allowed_origin_hosts = _resolve_gateway_origin_settings(env_file)
-    except Exception:  # noqa: BLE001 - the LAN access hint is best effort
+    except Exception:
         logging.debug("[start_services] could not resolve the gateway Origin allowlist", exc_info=True)
         return
     lines = _lan_origin_allowlist_hint(frontend_host, origin_check_enabled, allowed_origin_hosts)

@@ -271,7 +271,7 @@ def _resolve_now(ref: str, *, field_path: str, bypass_backoff: bool = False) -> 
         return
     try:
         value, reason = _exec_secret_command(ref)
-    except Exception:  # noqa: BLE001 — a broken command must not poison the store
+    except Exception:
         logger.warning("[credentials] unexpected error resolving %r", ref, exc_info=True)
         _release_claim(ref, "", "failed")
         _warn_degraded(ref, field_path, "unexpected error")
@@ -330,7 +330,7 @@ def _consume_queue() -> None:
     while True:
         try:
             ref, field_path = _RESOLVE_QUEUE.get()
-        except Exception:  # noqa: BLE001 — a malformed item must not kill the only worker
+        except Exception:
             logger.warning("[credentials] queue worker received a malformed item", exc_info=True)
             continue
         try:
@@ -345,7 +345,7 @@ def _consume_queue() -> None:
                     continue
             _resolve_now(ref, field_path=field_path)
             _ENQUEUED.discard(ref)
-        except Exception:  # noqa: BLE001 — worker must never die
+        except Exception:
             logger.warning("[credentials] queue worker error resolving %r", ref, exc_info=True)
             _ENQUEUED.discard(ref)
         finally:

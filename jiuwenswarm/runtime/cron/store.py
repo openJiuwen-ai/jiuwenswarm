@@ -261,7 +261,7 @@ class FileCronJobStore:
                     continue
                 try:
                     existing = CronJob.from_dict(item)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     # 与 get_job 一致：损坏条目视作不存在，不让单条脏数据炸掉更新。
                     logger.warning("Ignoring invalid cron job id=%s: %s", job_id, exc)
                     raise KeyError("job not found") from None

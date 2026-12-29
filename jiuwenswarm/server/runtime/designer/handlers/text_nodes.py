@@ -324,7 +324,7 @@ def _stamp_bible_on_text(text: str, ctx: NodeExecutionContext) -> str:
                 user_prompt=str(ctx.graph.get("description") or ""),
             )
         return append_specs_to_markdown(text, bible)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return text
 
 

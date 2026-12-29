@@ -13,8 +13,8 @@ import uuid
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
-from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
-from runtime_logs import count_agent_ready, latest_worker_pid, worker_log_path  # noqa: E402
+from recheck_issues import Client, WS_URL, note, collect_state
+from runtime_logs import count_agent_ready, latest_worker_pid, worker_log_path
 
 logger = logging.getLogger(__name__)
 

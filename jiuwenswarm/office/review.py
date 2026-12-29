@@ -124,7 +124,7 @@ async def review_renders(checklist: str, session_model: Model | None, renders: l
                                         REVIEW_TIMEOUT_SECONDS)
     except asyncio.TimeoutError as exc:
         raise ReviewFailed(f"{reviewer} did not answer within {REVIEW_TIMEOUT_SECONDS:.0f}s") from exc
-    except Exception as exc:  # noqa: BLE001 - whatever the provider raises, the review has no verdict
+    except Exception as exc:
         raise ReviewFailed(f"{reviewer} failed: {exc}") from exc
     if not review:
         raise ReviewFailed(f"{reviewer} answered nothing {REVIEW_ATTEMPTS} times")
@@ -232,7 +232,7 @@ async def check_claims(checklist: str, model: Model, evidence: str, edits: list[
                                           model.model_config.model_name)
             answer = await asyncio.wait_for(_first_answer(model, messages, reasoning, CLAIM_CHECK_MAX_TOKENS),
                                             REVIEW_TIMEOUT_SECONDS)
-        except Exception as exc:  # noqa: BLE001 - whatever the provider raises, the claims stay unverified
+        except Exception as exc:
             answer, failure = "", f"the checker failed: {str(exc) or type(exc).__name__}"
         else:
             failure = "the checker's answer was not one verdict per claim"

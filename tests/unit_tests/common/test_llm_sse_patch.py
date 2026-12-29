@@ -24,7 +24,7 @@ import jiuwenswarm.llm_sse_patch as sse_patch
 from jiuwenswarm.llm_sse_patch import _extract_message_content, _parse_chunk
 
 try:
-    import openai  # noqa: F401
+    import openai
 
     HAS_OPENAI = True
 except ImportError:  # pragma: no cover - 本地裁剪环境可能未装

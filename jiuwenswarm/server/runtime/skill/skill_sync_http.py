@@ -118,7 +118,7 @@ def resolve_skill_sync_token() -> str:
         section = (get_config_raw() or {}).get("skill_sync") or {}
         if isinstance(section, dict):
             return str(section.get("token") or "").strip()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     return ""
 
@@ -144,7 +144,7 @@ def skill_sync_enabled() -> bool:
         if enabled is not True:
             return False
         return bool(str(section.get("token") or "").strip())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -219,7 +219,7 @@ def _run_manager_coro(coro: Any) -> Any:
     def _runner() -> None:
         try:
             result["value"] = asyncio.run(coro)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             error.append(exc)
 
     thread = threading.Thread(target=_runner, daemon=True)
@@ -269,7 +269,7 @@ def _notify_agentserver_skills_landed(apply_result: Any) -> None:
             "[skill_sync_http] notified AgentServer to reload after apply: %s",
             ", ".join(names),
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[skill_sync_http] notify AgentServer reload failed (skills已落盘, "
             "等待下次agent重建生效): %s",

@@ -61,7 +61,7 @@ def _resolve_user_dirs() -> list[Path]:
     for factory in (get_user_workspace_dir, get_agent_sessions_dir, get_agent_workspace_dir):
         try:
             root = Path(factory()).resolve(strict=False)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         roots.append(root)
 
@@ -76,7 +76,7 @@ def _resolve_user_dirs() -> list[Path]:
                 roots.append(Path(project_dir).resolve(strict=False))
             except OSError:
                 continue
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return roots
 

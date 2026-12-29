@@ -774,7 +774,7 @@ async def prepare_member_extra_tools(ctx: SwarmBuildContext) -> None:
 
     try:
         loaded = await asyncio.to_thread(load_extra_tools_from_env)
-    except Exception as exc:  # noqa: BLE001 - one bad extension must not block member build
+    except Exception as exc:
         logger.warning("[swarm.agent_extra_tools] preparation failed: %s", exc)
         loaded = []
     ctx.extra_tools = loaded

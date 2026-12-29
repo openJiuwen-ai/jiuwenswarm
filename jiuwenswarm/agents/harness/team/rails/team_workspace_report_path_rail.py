@@ -75,7 +75,7 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
             from jiuwenswarm.common.config import get_config
 
             return is_send_file_enabled(get_config(), channel)
-        except Exception as exc:  # noqa: BLE001 - 判定失败时保持原有提示
+        except Exception as exc:
             logger.warning(
                 "[TeamWorkspaceReportPathRail] send_file policy lookup failed: %s",
                 exc,

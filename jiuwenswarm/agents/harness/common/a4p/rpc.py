@@ -79,7 +79,7 @@ async def _dispatch_config(request: AgentRequest) -> AgentResponse:
                 update_a4p_in_config(updates)
                 try:
                     await reconfigure_a4p_runtime(config=get_config())
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     return _err(
                         request,
                         f"A4P config saved but runtime reconfiguration failed: {exc}",
@@ -92,7 +92,7 @@ async def _dispatch_config(request: AgentRequest) -> AgentResponse:
             else:
                 config = get_a4p_config(config=get_config())
             return _ok(request, {key: bool(config.get(key, False)) for key in _CONFIG_FIELDS})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return _err(request, str(exc), code="INTERNAL_ERROR")
 
 
@@ -231,7 +231,7 @@ async def dispatch_a4p_request(request: AgentRequest) -> AgentResponse:
             str(exc),
             code="A4P_AUTHORIZATION_INVALID",
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _err(request, str(exc), code="INTERNAL_ERROR")
 
     await asyncio.sleep(0)

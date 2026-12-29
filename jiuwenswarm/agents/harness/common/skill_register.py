@@ -100,7 +100,7 @@ async def resolve_extension_skill_dirs(
             role=role,
             session_id=session_id,
         )
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         logger.warning("[skill_register] failed to resolve extension skill dirs: %s", error)
         return ()
 

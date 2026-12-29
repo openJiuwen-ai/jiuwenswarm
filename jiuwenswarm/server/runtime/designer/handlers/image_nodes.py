@@ -164,7 +164,7 @@ async def _require_image(
                 lim.max_chars,
                 lim.model,
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     # Per-node check, before the call: a Settings gap is logged against this
@@ -176,7 +176,7 @@ async def _require_image(
         from jiuwenswarm.server.runtime.designer.prompt_publish import emit_prompt_artifact
 
         emit_prompt_artifact(ctx, prompt)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("early image prompt publish failed", exc_info=True)
 
     save_dir = None
@@ -269,7 +269,7 @@ def _note_unused_references(
         return
     try:
         emit("stage", text, "reference_image")
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("reference notice failed", exc_info=True)
 
 
@@ -299,7 +299,7 @@ class CharacterDesignNodeHandler:
                 )
 
                 user_prompt = resolve_user_origin_prompt(cfg, "")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 user_prompt = ""
             if user_prompt:
                 prompt = user_prompt
@@ -319,7 +319,7 @@ class CharacterDesignNodeHandler:
                 prompt = apply_image_call_locks(
                     prompt, cfg=cfg, graph=ctx.graph if isinstance(ctx.graph, dict) else {}
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             if roster:
                 prompt = (
@@ -381,7 +381,7 @@ class SceneNodeHandler:
             )
 
             user_prompt = resolve_user_origin_prompt(cfg, "")
-        except Exception:  # noqa: BLE001
+        except Exception:
             user_prompt = ""
         if user_prompt:
             scene_prompt = user_prompt
@@ -398,7 +398,7 @@ class SceneNodeHandler:
             scene_prompt = apply_image_call_locks(
                 scene_prompt, cfg=cfg, graph=ctx.graph
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         roster = prompt_slot_roster(_references_for_paths(ctx.graph, refs))
         if roster:

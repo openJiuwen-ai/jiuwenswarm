@@ -259,7 +259,7 @@ class _CliClient:
     def close(self) -> None:
         try:
             self._client.close()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     @property

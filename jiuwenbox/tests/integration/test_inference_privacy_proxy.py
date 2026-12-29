@@ -2660,7 +2660,7 @@ class TestBasicAuthYamlLoad:
         for r in await manager.list_proxies():
             try:
                 await manager.stop_proxy(r["name"])
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     @pytest.mark.asyncio

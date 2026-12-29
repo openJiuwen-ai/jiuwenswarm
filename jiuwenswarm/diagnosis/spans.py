@@ -221,7 +221,7 @@ def _tool_result_has_error(value: str | None) -> bool:
         )
 
         return bool(ToolResultErrorDetector.has_error(value))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[diagnosis] ToolResultErrorDetector unavailable", exc_info=True)
         return value.lstrip().upper().startswith("[ERROR]:")
 

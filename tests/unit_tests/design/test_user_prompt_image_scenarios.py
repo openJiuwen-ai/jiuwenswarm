@@ -12,7 +12,7 @@ import sys
 import types
 
 try:
-    import openjiuwen.core.kv_cache  # noqa: F401
+    import openjiuwen.core.kv_cache
 except ImportError:
     _package = types.ModuleType("openjiuwen")
     _core = types.ModuleType("openjiuwen.core")

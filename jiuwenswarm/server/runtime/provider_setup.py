@@ -83,13 +83,13 @@ def install() -> None:
     global _INSTALLED
     if _INSTALLED:
         return
-    import jiuwenswarm.server.runtime.mcp.state_store  # noqa: F401
-    import jiuwenswarm.server.runtime.mcp.registry  # noqa: F401
-    import jiuwenswarm.server.runtime.mcp.credential  # noqa: F401
-    import jiuwenswarm.server.runtime.a2ui.integration  # noqa: F401
-    import jiuwenswarm.server.runtime.team_binding_store  # noqa: F401
-    import jiuwenswarm.server.runtime.team_entity_store  # noqa: F401
-    import jiuwenswarm.server.runtime.session.session_metadata  # noqa: F401
+    import jiuwenswarm.server.runtime.mcp.state_store
+    import jiuwenswarm.server.runtime.mcp.registry
+    import jiuwenswarm.server.runtime.mcp.credential
+    import jiuwenswarm.server.runtime.a2ui.integration
+    import jiuwenswarm.server.runtime.team_binding_store
+    import jiuwenswarm.server.runtime.team_entity_store
+    import jiuwenswarm.server.runtime.session.session_metadata
 
     from e2a.provider_domains import PROVIDER_DOMAIN_CRON_STORE_FACTORY
 

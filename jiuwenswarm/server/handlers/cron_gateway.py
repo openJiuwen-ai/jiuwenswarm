@@ -57,7 +57,7 @@ async def handle_cron_gateway_callback(ctx: RequestContext) -> None:
                 )
             )
             return
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[CronHandler] failed to process Gateway callback method=%s request_id=%s: %s",
             method,

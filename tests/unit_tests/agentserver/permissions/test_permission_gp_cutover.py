@@ -1,7 +1,6 @@
 """GP cutover preserves old children and publishes real SDK child definitions."""
 
 # Imported pytest fixtures intentionally share test parameter names.
-# ruff: noqa: F811
 
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail im
 from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import RuntimePromptRail
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
-from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold
 
 
 def _gp(instance):

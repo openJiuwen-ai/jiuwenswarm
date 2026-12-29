@@ -300,7 +300,7 @@ class RuntimeRecorder:
                 mono_start=mono_start,
                 attributes=attributes,
             )
-        except Exception:  # noqa: BLE001 - recording must never reach business code
+        except Exception:
             self._note_failure("start")
             return _NullHandle()
 
@@ -314,7 +314,7 @@ class RuntimeRecorder:
     ) -> None:
         try:
             self._end(handle, outcome, mono_end=mono_end, attributes=attributes)
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._note_failure("end")
 
     def event(
@@ -325,7 +325,7 @@ class RuntimeRecorder:
     ) -> None:
         try:
             self._event(handle, name, attributes)
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._note_failure("event")
 
     def set_worker_instance(self, instance: str) -> None:
@@ -336,7 +336,7 @@ class RuntimeRecorder:
                 self._base_attrs["runtime.worker_instance"] = instance
             if self._on_worker_meta is not None:
                 self._on_worker_meta(instance, None)
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._note_failure("set_worker_instance")
 
     def set_worker_generation(self, generation: int | None) -> None:
@@ -351,7 +351,7 @@ class RuntimeRecorder:
                 self._base_attrs["runtime.generation"] = generation
             if self._on_worker_meta is not None:
                 self._on_worker_meta(None, generation)
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._note_failure("set_worker_generation")
 
     # -- internals ------------------------------------------------------
@@ -507,7 +507,7 @@ def build_runtime_tracer(
         def on_start(self, span: Any, parent_context: Any = None) -> None:
             try:
                 self._inner.on_start(span, parent_context=parent_context)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "runtime trace: processor on_start failed", exc_info=True
                 )
@@ -515,7 +515,7 @@ def build_runtime_tracer(
         def on_end(self, span: Any) -> None:
             try:
                 self._inner.on_end(span)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "runtime trace: processor on_end failed", exc_info=True
                 )
@@ -523,7 +523,7 @@ def build_runtime_tracer(
         def force_flush(self, timeout_millis: int = 30000) -> bool:
             try:
                 result = self._inner.force_flush(timeout_millis)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "runtime trace: processor force_flush failed", exc_info=True
                 )
@@ -536,7 +536,7 @@ def build_runtime_tracer(
             self._shutdown_called = True
             try:
                 self._inner.shutdown()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "runtime trace: processor shutdown failed", exc_info=True
                 )
@@ -603,7 +603,7 @@ def _build_exporter(settings: RuntimeTraceSettings) -> Any:
             headers=headers,
             timeout=timeout_seconds,
         )
-    except Exception:  # noqa: BLE001 - external export is best effort
+    except Exception:
         logger.warning(
             "runtime trace: exporter init failed; local-only", exc_info=True
         )

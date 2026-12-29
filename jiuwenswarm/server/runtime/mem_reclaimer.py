@@ -82,7 +82,7 @@ def _loop(interval: int) -> None:
         time.sleep(interval)
         try:
             _reclaim_once(interval)
-        except Exception:  # noqa: BLE001 - 回收失败不终止线程
+        except Exception:
             logger.warning("[mem-reclaimer] reclaim failed", exc_info=True)
 
 

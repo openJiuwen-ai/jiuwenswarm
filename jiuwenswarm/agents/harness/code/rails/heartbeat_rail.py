@@ -54,7 +54,7 @@ class HeartbeatRail(DeepAgentRail):
         for name in HEARTBEAT_TOOL_NAMES:
             try:
                 agent.ability_manager.remove(name)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug(
                     "[HeartbeatRail] tool already absent during uninit: %s", name
                 )

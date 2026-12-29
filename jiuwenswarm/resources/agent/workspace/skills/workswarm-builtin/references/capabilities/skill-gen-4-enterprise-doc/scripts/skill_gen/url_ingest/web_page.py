@@ -43,7 +43,7 @@ MAIN_CONTENT_SELECTORS = [
 
 def _parse_html(html: str) -> BeautifulSoup:
     try:
-        import lxml  # noqa: F401
+        import lxml
         return BeautifulSoup(html, "lxml")
     except ImportError:
         return BeautifulSoup(html, "html.parser")

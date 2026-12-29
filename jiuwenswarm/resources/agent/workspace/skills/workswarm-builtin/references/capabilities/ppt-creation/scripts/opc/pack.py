@@ -26,8 +26,8 @@ from xml.dom import minidom
 # Append rather than insert(0, ...): prepending shadows same-named stdlib or
 # site-packages modules for the whole process.
 sys.path.append(str(Path(__file__).resolve().parent))
-from repair import repair_all          # noqa: E402
-from validate import validate          # noqa: E402
+from repair import repair_all
+from validate import validate
 
 # Program output goes to stdout, diagnostics to stderr. Both travel through
 # logging, with a bare "%(message)s" format so the text is unchanged and the two

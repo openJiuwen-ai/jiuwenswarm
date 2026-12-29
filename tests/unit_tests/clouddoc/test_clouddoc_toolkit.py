@@ -542,7 +542,7 @@ def test_no_dangling_workmode_references_remain():
     assert callable(_Kit.workmode_get)
     assert callable(_Kit.workmode_edit)
 
-    from jiuwenswarm.clouddoc.workmode import (  # noqa: F401
+    from jiuwenswarm.clouddoc.workmode import (
         edit_workmode,
         load_workmode,
         resolve_workmode_path,

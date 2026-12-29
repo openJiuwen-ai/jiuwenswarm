@@ -22,7 +22,7 @@ def safe_directory_value(path: str) -> str:
     """Normalize a project path for ``git config safe.directory``."""
     try:
         return Path(path).expanduser().resolve().as_posix()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return str(path)
 
 

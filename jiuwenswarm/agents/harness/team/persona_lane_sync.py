@@ -54,7 +54,7 @@ def sync_leader_prompt_lane(spec: Any) -> bool:
     """
     try:
         return _sync(spec)
-    except Exception:  # noqa: BLE001 - restore robustness beats sync success
+    except Exception:
         logger.warning("[persona-lane-sync] leader lane sync failed", exc_info=True)
         return False
 

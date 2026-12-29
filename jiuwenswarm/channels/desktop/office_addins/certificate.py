@@ -145,7 +145,7 @@ def _key_usage(*, cert_sign: bool) -> x509.KeyUsage:
 
 def _sha1(cert_path: Path) -> str:
     cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
-    return cert.fingerprint(hashes.SHA1()).hex().upper()  # noqa: S324 - the store's identifier, not a signature
+    return cert.fingerprint(hashes.SHA1()).hex().upper()
 
 
 class TrustStore(Protocol):

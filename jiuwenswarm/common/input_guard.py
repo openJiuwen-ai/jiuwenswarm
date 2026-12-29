@@ -210,7 +210,7 @@ def estimate_text_tokens(text: str, token_counter: Any = None) -> int:
     if is_precise_counter(token_counter):
         try:
             counted = int(token_counter.count(text))
-        except Exception:  # noqa: BLE001 - estimation must never block a request
+        except Exception:
             counted = 0
         if counted > 0:
             return counted

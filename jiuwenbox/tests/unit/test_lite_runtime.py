@@ -143,7 +143,7 @@ rv_BASE_POLICY = {
 }
 
 
-class RvFakeEngine:  # noqa
+class RvFakeEngine:
     def __init__(self, deployment, script=None):
         self.deployment = deployment
         self.script = script
@@ -194,7 +194,7 @@ cx_BASE = {
 }
 
 
-class CxFakeEngine:  # noqa
+class CxFakeEngine:
     def __init__(self, deployment, script=None):
         self.deployment = deployment
         self.script = script
@@ -233,7 +233,7 @@ cl_BASE = {
 }
 
 
-class ClFakeEngine:  # noqa
+class ClFakeEngine:
     def __init__(self, script=None):
         self.script = script
         self.calls: list = []
@@ -274,7 +274,7 @@ cc_BASE_POLICY = {
 }
 
 
-class CcFakeEngine:  # noqa
+class CcFakeEngine:
     def __init__(self, deployment, script):
         self.deployment = deployment
         self.script = script
@@ -327,7 +327,7 @@ class TestRuntimeSelection:
             ref = await mgr.create_sandbox(SandboxSpec(sandbox_id="lite0001"))
             assert ref.runtime == "lite"
             assert ref.pid is None
-            adapter = mgr._runtime_for(ref)  # noqa
+            adapter = mgr._runtime_for(ref)
             assert isinstance(adapter, LiteRuntime)
             # explicit request overrides baseline
             ref2 = await mgr.create_sandbox(
@@ -365,7 +365,7 @@ class TestLifecycle:
             r = await rt.exec("sb1", RuntimeExecRequest(command=["echo", "hi"]))
             assert (r.exit_code, r.stdout) == (0, "echo hi")
             assert len(fake.calls) == 1
-            st = rt._states["sb1"]  # noqa
+            st = rt._states["sb1"]
             assert st.inflight == 0 and not st.active
 
             await rt.stop("sb1")
@@ -375,7 +375,7 @@ class TestLifecycle:
 
             await rt.create("sb2", pf)
             await rt.cleanup("sb2")
-            assert "sb2" not in rt._policies and "sb2" not in rt._states  # noqa
+            assert "sb2" not in rt._policies and "sb2" not in rt._states
 
     @pytest.mark.asyncio
     async def test_cancel_reaches_engine_event(self):
@@ -432,7 +432,7 @@ class TestLifecycle:
             await started.wait()
 
             await rt.stop("s1")
-            state = rt._states["s1"]  # must still be present  # noqa
+            state = rt._states["s1"]  # must still be present
             assert state.closing is True
             assert state.inflight == 1
             assert await rt.is_running("s1") is False
@@ -442,8 +442,8 @@ class TestLifecycle:
 
             with pytest.raises(SandboxStateError, match="unconfirmed"):
                 await rt.cleanup("s1")
-            assert _workspace_of("s1") in rt._pending  # noqa
-            assert "s1" in rt._states  # kept, not silently dropped  # noqa
+            assert _workspace_of("s1") in rt._pending
+            assert "s1" in rt._states  # kept, not silently dropped
 
             with pytest.raises(SandboxStateError, match="unconfirmed cleanup"):
                 await rt.create("s1", pf)  # no new generation over a live run
@@ -466,7 +466,7 @@ class TestLifecycle:
                 await rt.exec("s2", RuntimeExecRequest(command=["echo", "x"]))
 
             assert await rt.is_running("s2") is False
-            assert _workspace_of("s2") in rt._pending  # noqa
+            assert _workspace_of("s2") in rt._pending
             assert len(fake.calls) == 1
             with pytest.raises(SandboxNotFoundError):
                 await rt.exec("s2", RuntimeExecRequest(command=["echo", "y"]))
@@ -494,7 +494,7 @@ class TestLifecycle:
             )
             await started.wait()
             await rt.stop("s1")
-            assert rt._states["s1"].inflight == 0, "stop must drain before returning"  # noqa
+            assert rt._states["s1"].inflight == 0, "stop must drain before returning"
             await rt.create("s1", pf)  # must NOT raise in-flight error
             await task
 
@@ -593,9 +593,9 @@ class TestPolicyGuards:
             pf = cx_pf(Path(td))
             await rt.create("s1", pf)
             await rt.create("s2", pf)
-        e1, e2 = rt._engine_for("s1"), rt._engine_for("s2")  # noqa
+        e1, e2 = rt._engine_for("s1"), rt._engine_for("s2")
         assert e1 is not e2
-        assert e1._deployment["backing_root"] != e2._deployment["backing_root"]  # noqa
+        assert e1._deployment["backing_root"] != e2._deployment["backing_root"]
 
     @staticmethod
     def test_p2_blocked_rules_win_over_allowed():
@@ -606,8 +606,8 @@ class TestPolicyGuards:
                 "default": "deny",
                 "allowed_domains": ["ok.example.com"],
                 "blocked_domains": ["bad.example.com"],
-                "allowed_ips": [f"{_IP_A}.1/32", f"{_IP_A}.2/32"],  # noqa
-                "blocked_ips": [f"{_IP_A}.2/32"],  # noqa
+                "allowed_ips": [f"{_IP_A}.1/32", f"{_IP_A}.2/32"],
+                "blocked_ips": [f"{_IP_A}.2/32"],
                 "allowed_ports": [443, 80],
                 "blocked_ports": [80],
             }},
@@ -617,8 +617,8 @@ class TestPolicyGuards:
         assert 80 in rules.blocked_ports
         assert 443 not in rules.blocked_ports
         # build_network_rules subtracts blocked_ips from allowed_ips.
-        assert f"{_IP_A}.1/32" in rules.allowed_ips  # noqa
-        assert f"{_IP_A}.2/32" not in rules.allowed_ips  # noqa
+        assert f"{_IP_A}.1/32" in rules.allowed_ips
+        assert f"{_IP_A}.2/32" not in rules.allowed_ips
         # allowed_ports are carried verbatim (no 80/443 injection, no subtraction).
         assert set(rules.allowed_ports) == {443, 80}
 
@@ -678,8 +678,8 @@ class TestPolicyGuards:
     @pytest.mark.parametrize("egress", [
         {"default": "deny", "allowed_domains": ["*.example.com"]},
         {"default": "deny", "allowed_domains": ["svc"]},
-        {"default": "deny", "allowed_ips": [f"{_IP_A}.1/32"]},  # noqa
-        {"default": "deny", "allowed_ips": [f"{_IP_B}.0/24"]},  # noqa
+        {"default": "deny", "allowed_ips": [f"{_IP_A}.1/32"]},
+        {"default": "deny", "allowed_ips": [f"{_IP_B}.0/24"]},
     ])
     def test_p1_egress_rules_compile_without_endpoint_expansion(self, egress):
         """Compile a rules snapshot for domains and CIDRs without endpoint expansion."""
@@ -700,7 +700,7 @@ class TestPolicyGuards:
     def test_p1_public_egress_accepted():
         spec = SecurityPolicy.model_validate({
             **cl_BASE, "network": {"mode": "isolated", "egress": {
-                "allowed_domains": ["api.example.com"], "allowed_ips": [f"{_IP_PUBLIC}.8/32"]  # noqa
+                "allowed_domains": ["api.example.com"], "allowed_ips": [f"{_IP_PUBLIC}.8/32"]
             }}
         })
         policy = to_sandbox_policy(spec, "s1", None, cl_dep(backing_root="/tmp/lite-p1-ok"))
@@ -1236,7 +1236,7 @@ class TestPolicyGuards:
             target = Path(td) / "a.bin"
             target.write_bytes(b"x" * 100)
 
-            r = subprocess.run(  # noqa
+            r = subprocess.run(
                 [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(target)],
                 capture_output=True,
             )
@@ -1244,14 +1244,14 @@ class TestPolicyGuards:
             assert b"\n" not in r.stdout
             assert base64.b64decode(r.stdout) == b"x" * 100
 
-            missing = subprocess.run(  # noqa
+            missing = subprocess.run(
                 [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(Path(td) / "missing")],
                 capture_output=True,
             )
             assert missing.returncode == 44
             assert _map_file_error(ExecResult(exit_code=44)).error == "not_found"
 
-            isdir = subprocess.run(  # noqa
+            isdir = subprocess.run(
                 [BASH, "-c", _READ_FILE_SCRIPT, "lite-read", td], capture_output=True
             )
             assert isdir.returncode == 45
@@ -1314,20 +1314,20 @@ class TestPolicyGuards:
         with TemporaryDirectory() as td:
             target = Path(td) / "a.bin"
             target.write_bytes(b"x" * 100)
-            r = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(target)],  # noqa
+            r = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(target)],
                                capture_output=True)
             assert r.returncode == 0, r.stderr
             assert base64.b64decode(b"".join(r.stdout.split())) == b"x" * 100
-            missing = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(Path(td) / "no")],  # noqa
+            missing = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(Path(td) / "no")],
                                      capture_output=True)
             assert missing.returncode == 44
-            isdir = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", td],  # noqa
+            isdir = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", td],
                                    capture_output=True)
             assert isdir.returncode == 45
             # Oversize file -> explicit 46 never reaches base64.
             huge = Path(td) / "huge.bin"
             huge.write_bytes(b"x" * (64 * 1024 * 1024 + 1))
-            big = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(huge)],  # noqa
+            big = subprocess.run([BASH, "-c", _READ_FILE_SCRIPT, "lite-read", str(huge)],
                                  capture_output=True)
             assert big.returncode == 46
 
@@ -1345,7 +1345,7 @@ class TestPolicyGuards:
             (root / "plain").write_text("x")
             (root / "named.py").write_text("x")
             (root / "sub").mkdir()
-            r = subprocess.run([PYTHON, "-S", "-c", _LIST_DIR_SCRIPT, str(root), "0", "", "1", "1"],  # noqa
+            r = subprocess.run([PYTHON, "-S", "-c", _LIST_DIR_SCRIPT, str(root), "0", "", "1", "1"],
                                capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
             items = {i["name"]: i for i in json.loads(r.stdout)}
@@ -1532,11 +1532,11 @@ class TestConcurrency:
             await rt.stop("s1", timeout=2.0)
 
             assert task.done(), "stop returned while exec was still in flight"
-            state = rt._states["s1"]  # noqa
+            state = rt._states["s1"]
             assert state.inflight == 0
             assert state.closing is True
             await rt.create("s1", pf)  # must not raise SandboxStateError
-            assert rt._states["s1"].inflight == 0  # noqa
+            assert rt._states["s1"].inflight == 0
 
     @pytest.mark.asyncio
     async def test_c4_stop_timeout_marks_pending_and_blocks_create(self, monkeypatch):
@@ -1557,11 +1557,11 @@ class TestConcurrency:
             await started.wait()
 
             await rt.stop("s2", timeout=0.05)
-            assert rt._states["s2"].inflight == 1  # noqa
+            assert rt._states["s2"].inflight == 1
 
             with pytest.raises(SandboxStateError):
                 await rt.cleanup("s2")
-            assert _workspace_of("s2", dep) in rt._pending  # noqa
+            assert _workspace_of("s2", dep) in rt._pending
 
             release.set()
             with pytest.raises(SandboxStateError):  # cancelled run surfaces as error
@@ -1569,7 +1569,7 @@ class TestConcurrency:
             with pytest.raises(SandboxStateError):
                 await rt.create("s2", pf)
             await rt.cleanup("s2")
-            assert rt._states.get("s2") is None  # noqa
+            assert rt._states.get("s2") is None
 
     @pytest.mark.asyncio
     async def test_c5_cleanup_drains_and_keeps_workspace(self):
@@ -1594,9 +1594,9 @@ class TestConcurrency:
             await rt.cleanup("s3")
 
             assert task.done()
-            assert "s3" not in rt._states  # noqa
-            assert "s3" not in rt._policies  # noqa
-            assert "s3" not in rt._engines  # noqa
+            assert "s3" not in rt._states
+            assert "s3" not in rt._policies
+            assert "s3" not in rt._engines
             assert workspace.exists(), "cleanup must never delete the workspace"
 
     @pytest.mark.asyncio
@@ -1615,8 +1615,8 @@ class TestConcurrency:
             pids = await asyncio.gather(*(call() for _ in range(5)))
 
         assert pids == [None] * 5
-        assert list(rt._states) == ["same"]  # noqa
-        assert rt._states["same"].inflight == 0  # noqa
+        assert list(rt._states) == ["same"]
+        assert rt._states["same"].inflight == 0
 
     @pytest.mark.asyncio
     async def test_c7_parallel_cleanup_no_cross_talk(self):
@@ -1638,10 +1638,10 @@ class TestConcurrency:
             results = await asyncio.gather(*(one(f"p{i}") for i in range(4)))
 
         assert all(r.exit_code == 0 for r in results)
-        assert rt._states == {}  # noqa
-        assert rt._policies == {}  # noqa
-        assert rt._engines == {}  # noqa
-        assert rt._pending == {}  # noqa
+        assert rt._states == {}
+        assert rt._policies == {}
+        assert rt._engines == {}
+        assert rt._pending == {}
 
 
 @pytest.mark.asyncio

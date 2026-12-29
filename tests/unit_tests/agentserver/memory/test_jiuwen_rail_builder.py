@@ -28,7 +28,7 @@ adapter_mod = pytest.importorskip(
     "jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider"
 )
 
-from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as jrb  # noqa: E402
+from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as jrb
 from jiuwenswarm.common import paths
 
 

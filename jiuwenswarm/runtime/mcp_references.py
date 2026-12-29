@@ -194,7 +194,7 @@ def _read_inventory(
     try:
         config_servers = tuple(config_loader())
         runtime_state = state_loader()
-    except Exception:  # noqa: BLE001 - stable Runtime inventory boundary
+    except Exception:
         raise McpReferenceInventoryError(
             "MCP reference inventory is unavailable"
         ) from None

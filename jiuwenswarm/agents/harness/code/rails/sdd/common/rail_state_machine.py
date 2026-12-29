@@ -185,7 +185,7 @@ class RailStateMachineBase(DeepAgentRail):
                     type(self).__name__,
                     self.ADVANCE_TOOL,
                 )
-        except Exception as exc:  # noqa: BLE001 — never crash agent creation
+        except Exception as exc:
             logger.warning(
                 "[%s] register %s failed: %s",
                 type(self).__name__,
@@ -200,7 +200,7 @@ class RailStateMachineBase(DeepAgentRail):
         for name in list(self._owned_tool_names):
             try:
                 ability_manager.remove_ability(name)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[%s] unregister %s failed: %s",
                     type(self).__name__,
@@ -342,7 +342,7 @@ class RailStateMachineBase(DeepAgentRail):
                 target,
             )
             return {"ok": True, "from": current, "to": target}
-        except Exception as exc:  # noqa: BLE001 — never crash the tool call
+        except Exception as exc:
             logger.warning("[%s] _handle_advance failed: %s", type(self).__name__, exc)
             return {"ok": False, "error": str(exc)}
 

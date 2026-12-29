@@ -195,7 +195,7 @@ class EternalConversationRail(DeepAgentRail):
                     "query": query,
                     "matches": matches[:12],
                 }
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # Automatic prefetch enriches the prompt but is not required for
                 # the foreground task. The explicit search tool remains available.
                 logger.exception(
@@ -215,7 +215,7 @@ class EternalConversationRail(DeepAgentRail):
                             "error_type": type(exc).__name__,
                         },
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception(
                         "Failed to record automatic memory prefetch failure "
                         "for session=%s task=%s",
@@ -234,7 +234,7 @@ class EternalConversationRail(DeepAgentRail):
                             "status": "succeeded",
                         },
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception(
                         "Failed to audit automatic memory prefetch "
                         "for session=%s task=%s",

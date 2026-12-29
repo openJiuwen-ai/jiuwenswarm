@@ -13,11 +13,11 @@ from typing import Any
 from agent_gateway.common.mode_matrix import supports_single_agent_permission_profile
 from jiuwenswarm.common.permission_mode import (
     AUTO_PERMISSION_MODE,
-    MANUAL_PERMISSION_MODE,  # noqa: F401
-    is_auto_permission_enabled,  # noqa: F401
+    MANUAL_PERMISSION_MODE,
+    is_auto_permission_enabled,
     is_auto_permission_mode,
-    is_permission_boundary_enabled,  # noqa: F401
-    resolve_permission_runtime_mode,  # noqa: F401
+    is_permission_boundary_enabled,
+    resolve_permission_runtime_mode,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.protected_paths import (
     JIUWENCLAW_PROTECTED_WRITE_PATHS,

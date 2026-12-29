@@ -88,7 +88,7 @@ def _workspace_e2a_inline_max_bytes() -> int:
         from agent_gateway.routing.agent_http_bridge import E2A_PAYLOAD_MAX_BYTES
 
         return int(E2A_PAYLOAD_MAX_BYTES)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return _WORKSPACE_E2A_INLINE_MAX_BYTES
 
 
@@ -131,7 +131,7 @@ def _workspace_download_response(
             candidate = service.resolve(rel)
             if candidate.is_file() and candidate.stat().st_size == size_bytes:
                 source_path = candidate
-    except Exception:  # noqa: BLE001
+    except Exception:
         source_path = None
 
     if source_path is not None:
@@ -234,7 +234,7 @@ def _attachment_allowed_roots(session_id: str | None) -> list[Path]:
                         strict=False
                     )
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("cannot resolve session uploads for attachment guard", exc_info=True)
     roots.extend(_list_registered_project_dirs())
     return roots
@@ -254,7 +254,7 @@ def _list_registered_project_dirs() -> list[Path]:
                 roots.append(Path(project_dir).resolve(strict=False))
             except OSError:
                 continue
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("project store unavailable for attachment guard", exc_info=True)
     return roots
 
@@ -418,7 +418,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 force=True,
                 raise_on_error=True,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error(
                 "[workspace.quota] policy cache refresh failed: %s",
                 exc,
@@ -547,7 +547,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 normalized,
                 request.session_id,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[WorkspaceFileAdapter] media.persist failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         # 与 Web 原 handler 一致：只回传关心的 key
@@ -598,7 +598,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 normalized,
                 request.session_id,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[WorkspaceFileAdapter] document.persist failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         payload: dict[str, Any] = {}
@@ -723,7 +723,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
 
         try:
             files = await asyncio.to_thread(_enumerate_files)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[WorkspaceFileAdapter] path.select_files failed: %s", exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         return AgentResponse(
@@ -760,7 +760,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
 
         try:
             content = _base64.b64decode(raw_data, validate=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return build_error_response(request, f"invalid base64 data: {exc}", code="BAD_REQUEST")
         if not content:
             return build_error_response(request, "data (base64) is empty", code="BAD_REQUEST")
@@ -812,7 +812,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
             return build_error_response(request, "invalid_target_path", code="BAD_REQUEST")
         try:
             chunk = base64.b64decode(raw_chunk, validate=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return build_error_response(request, f"invalid base64 data: {exc}", code="BAD_REQUEST")
         if not chunk:
             return build_error_response(request, "data is empty", code="BAD_REQUEST")
@@ -1029,7 +1029,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
                     # AgentOS behavior and existing extension hooks.
                     result = await asyncio.to_thread(_import_url_file, item)
                 imported.append(result)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[WorkspaceFileAdapter] file.import_url item failed: %s", exc)
                 imported.append({**item, "error": str(exc)})
         return AgentResponse(
@@ -1070,7 +1070,7 @@ def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[s
     target = workspace_dir / filename if overwrite else unique_upload_path(workspace_dir / filename)
 
     req = urllib.request.Request(file_url, headers={"User-Agent": "jiuwenswarm-agent"})
-    with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
+    with urllib.request.urlopen(req, timeout=60) as upstream:
         with open(target, "wb") as out:
             while True:
                 chunk = upstream.read(65536)

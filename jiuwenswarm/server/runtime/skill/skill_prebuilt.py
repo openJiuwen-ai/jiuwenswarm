@@ -350,7 +350,7 @@ class SkillPrebuiltSynchronizer:
                 continue
             try:
                 outcome = await self._ensure_prebuilt_installed(item, installed_skills_map)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 msg = (
                     f"sync failed id={item.id} mode={mode} "
                     f"source={item.package_url or item.source_id}: {exc}"
@@ -468,7 +468,7 @@ class SkillPrebuiltSynchronizer:
                     continue
                 result.succeeded.append(f"removed:{name}")
                 installed_skills_map.pop(name, None)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 msg = f"remove prebuilt failed name={name}: {exc}"
                 logger.warning("[SkillPrebuilt] %s", msg)
                 self._mark_failed(

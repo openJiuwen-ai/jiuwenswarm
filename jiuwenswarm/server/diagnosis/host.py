@@ -74,7 +74,7 @@ def is_session_busy(agent_manager: Any, session_id: str) -> bool:
             try:
                 if _agent_session_busy(agent, session_id):
                     return True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("[diagnosis] busy probe failed: session_id=%s", session_id, exc_info=True)
     return False
 
@@ -199,7 +199,7 @@ class DiagnosisHost:
             payload = await self._dispatch(request.req_method, session_id, params)
         except DiagnosisHostError as exc:
             return self._error(request, exc.message, exc.code, exc.status)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[diagnosis] request failed: method=%s session_id=%s", request.req_method, session_id)
             return self._error(request, str(exc) or "diagnosis request failed", "INTERNAL_ERROR", 500)
         return AgentResponse(

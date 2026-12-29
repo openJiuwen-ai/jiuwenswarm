@@ -47,7 +47,7 @@ async def test_execute_list_filters_installed_state(monkeypatch) -> None:
         _card("available", installed=False),
     ]
 
-    async def fake_list(mcp_filter, **kwargs):  # noqa: ANN001
+    async def fake_list(mcp_filter, **kwargs):
         return CatalogResult(cards, total=2)
 
     monkeypatch.setattr(mcp_marketplace, "list_mcps_with_hub", fake_list)
@@ -69,7 +69,7 @@ async def test_execute_list_applies_query_sort_and_paging(monkeypatch) -> None:
         _card("gamma", update_time=200),
     ]
 
-    async def fake_list(mcp_filter, **kwargs):  # noqa: ANN001
+    async def fake_list(mcp_filter, **kwargs):
         calls.append({"filter": mcp_filter, **kwargs})
         query = str(kwargs.get("query") or "")
         matched = [card for card in cards if query in card["package_name"]]
@@ -106,7 +106,7 @@ async def test_execute_list_other_category_and_facets(monkeypatch) -> None:
         _card("plain", category=""),
     ]
 
-    async def fake_list(mcp_filter, **kwargs):  # noqa: ANN001
+    async def fake_list(mcp_filter, **kwargs):
         return CatalogResult(cards)
 
     monkeypatch.setattr(mcp_marketplace, "list_mcps_with_hub", fake_list)
@@ -127,7 +127,7 @@ async def test_execute_list_accepts_category_id(monkeypatch) -> None:
         _card("beta", category="Lifestyle & Health"),
     ]
 
-    async def fake_list(mcp_filter, **kwargs):  # noqa: ANN001
+    async def fake_list(mcp_filter, **kwargs):
         calls.append({"filter": mcp_filter, **kwargs})
         return CatalogResult(cards)
 
@@ -150,7 +150,7 @@ async def test_execute_list_accepts_category_id(monkeypatch) -> None:
 async def test_execute_uninstall_forwards_source_id(monkeypatch) -> None:
     seen: dict = {}
 
-    def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
+    def fake_uninstall(identifier, *, source_id=None):
         seen.update(identifier=identifier, source_id=source_id)
         return {"id": "asset", "name": "pkg", "removed": True}
 
@@ -172,12 +172,12 @@ async def test_execute_uninstall_forwards_source_id(monkeypatch) -> None:
 async def test_execute_uninstall_cleans_leftover_package_dir(monkeypatch) -> None:
     discarded: list[str] = []
 
-    def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
+    def fake_uninstall(identifier, *, source_id=None):
         return {
             "id": identifier, "name": "pkg", "removed": True, "dir_pending": True,
         }
 
-    async def fake_discard(name):  # noqa: ANN001
+    async def fake_discard(name):
         discarded.append(name)
 
     monkeypatch.setattr(mcp_marketplace, "uninstall_hub_mcp", fake_uninstall)
@@ -200,12 +200,12 @@ async def test_execute_uninstall_cleans_leftover_package_dir(monkeypatch) -> Non
 
 @pytest.mark.anyio
 async def test_execute_uninstall_reports_package_dir_in_use(monkeypatch) -> None:
-    def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
+    def fake_uninstall(identifier, *, source_id=None):
         return {
             "id": identifier, "name": "pkg", "removed": True, "dir_pending": True,
         }
 
-    async def fake_discard(_name):  # noqa: ANN001
+    async def fake_discard(_name):
         return None
 
     monkeypatch.setattr(mcp_marketplace, "uninstall_hub_mcp", fake_uninstall)
@@ -227,7 +227,7 @@ async def test_execute_uninstall_reports_package_dir_in_use(monkeypatch) -> None
 
 @pytest.mark.anyio
 async def test_execute_uninstall_source_mismatch_is_not_found(monkeypatch) -> None:
-    def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
+    def fake_uninstall(identifier, *, source_id=None):
         return {"id": identifier, "name": identifier, "removed": False}
 
     monkeypatch.setattr(mcp_marketplace, "uninstall_hub_mcp", fake_uninstall)
@@ -250,7 +250,7 @@ async def test_execute_uninstall_source_mismatch_is_not_found(monkeypatch) -> No
 
 @pytest.mark.anyio
 async def test_execute_uninstall_refuses_enterprise_preset(monkeypatch) -> None:
-    async def fake_preset_names(request):  # noqa: ANN001
+    async def fake_preset_names(request):
         return {"preset-connector"}
 
     monkeypatch.setattr(marketplace_ops, "_enterprise_preset_names", fake_preset_names)
@@ -281,7 +281,7 @@ async def test_execute_list_rejects_unknown_sort() -> None:
 
 @pytest.mark.anyio
 async def test_execute_list_maps_value_error_to_bad_request(monkeypatch) -> None:
-    async def fake_list(mcp_filter, **kwargs):  # noqa: ANN001
+    async def fake_list(mcp_filter, **kwargs):
         raise ValueError("source_id is required")
 
     monkeypatch.setattr(mcp_marketplace, "list_mcps_with_hub", fake_list)

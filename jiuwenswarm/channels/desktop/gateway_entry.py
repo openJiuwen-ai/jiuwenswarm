@@ -20,7 +20,7 @@ def main() -> None:
         from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
 
         inject_file_download_secret_env(env)
-    except Exception:  # noqa: BLE001 - download secret injection is best effort
+    except Exception:
         pass
     env.setdefault("AGENT_GATEWAY_APP_DISPLAY_NAME", DISPLAY_NAME)
     os.environ.update(env)

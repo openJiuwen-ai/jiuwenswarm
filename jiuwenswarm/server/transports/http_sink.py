@@ -51,7 +51,7 @@ def _annotate_model_error(payload: dict[str, Any], session_id: str | None) -> No
         from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
         annotate_chat_model_error(payload, session_id)
-    except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
+    except Exception:
         return
 
 

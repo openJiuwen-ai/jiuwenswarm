@@ -45,7 +45,7 @@ async def handle_extensions_list(ctx: RequestContext) -> None:
             ok=True,
             payload={"extensions": extensions},
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] extensions.list failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -79,7 +79,7 @@ async def handle_extensions_import(ctx: RequestContext) -> None:
             ok=True,
             payload=extension,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] extensions.import failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -109,7 +109,7 @@ async def handle_extensions_delete(ctx: RequestContext) -> None:
             ok=True,
             payload={"deleted": True, "name": name},
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] extensions.delete failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -149,7 +149,7 @@ async def handle_extensions_toggle(ctx: RequestContext) -> None:
             ok=True,
             payload=extension,
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] extensions.toggle failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,

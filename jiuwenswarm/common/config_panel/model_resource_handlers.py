@@ -148,7 +148,7 @@ async def model_resource_handler(
         await channel.send_response(ws, req_id, ok=True, payload=payload)
     except ModelSelectionError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
 
 
@@ -186,7 +186,7 @@ async def session_selection_handler(
             payload["moa_model_enabled"] = moa_model_enabled
         set_session_model_selection(target, selection, **selection_kwargs)
         await channel.send_response(ws, req_id, ok=True, payload=payload)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=getattr(exc, "code", "BAD_REQUEST"))
 
 

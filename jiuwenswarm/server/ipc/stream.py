@@ -736,7 +736,7 @@ class StreamConnection(_BufferedConnection):
             while not self._closed:
                 message = await self._recv_frame()
                 await self._accept_frame(message, self._last_frame_bytes)
-        except Exception as exc:  # noqa: BLE001 - recv owns transport/protocol errors
+        except Exception as exc:
             self._fail_reader(exc)
         finally:
             self._pending_ready.set()
@@ -770,7 +770,7 @@ class StreamConnection(_BufferedConnection):
             await asyncio.gather(task, return_exceptions=True)
         try:
             await self._writer.wait_closed()
-        except Exception as exc:  # noqa: BLE001 - closing cannot wait on a synchronous log handler
+        except Exception as exc:
             self._close_failure = type(exc).__name__
 
 
@@ -902,7 +902,7 @@ class PipeConnection(_BufferedConnection):
                 # results, receive credits, ACKs and heartbeat responders.
                 accepted = asyncio.run_coroutine_threadsafe(self._accept_frame(message, len(frame)), self._loop)
                 accepted.result()
-        except Exception as exc:  # noqa: BLE001 - recv owns native/protocol errors
+        except Exception as exc:
             if not self._loop.is_closed():
                 self._loop.call_soon_threadsafe(self._fail_reader, exc)
 

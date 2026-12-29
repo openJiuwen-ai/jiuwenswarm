@@ -36,7 +36,7 @@ class ReadNodeContext(Tool):
             if ticket is None:
                 return {"error": "missing_shot_ticket"}
             return await node_tools().read_node_context(ticket)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {"error": str(exc)}
 
     async def stream(self, inputs: Any, **kwargs: Any) -> AsyncIterator[dict]:

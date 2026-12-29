@@ -89,7 +89,7 @@ def close_for_drain(server: Any) -> bool:
     except TypeError:
         # websockets < 14 legacy WebSocketServer takes no argument.
         pass
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # Never turn a shutdown hook into a shutdown failure; the caller's own
         # close() below still runs.
         logger.warning("[AgentWebSocketServer] close(close_connections=False) failed: %s", exc)

@@ -396,7 +396,7 @@ def _run(
         kwargs["cwd"] = cwd
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.run(argv, check=False, **kwargs)  # noqa: S603
+    return subprocess.run(argv, check=False, **kwargs)
 
 
 def _node_version(node: Path) -> str | None:
@@ -1889,7 +1889,7 @@ def _download_component_artifact(
                 if user_agent:
                     command.extend(["--user-agent", user_agent])
                 command.append(source)
-                process = subprocess.Popen(  # noqa: S603
+                process = subprocess.Popen(
                     command,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -1956,7 +1956,7 @@ def _download_component_artifact(
                     process.kill()
                     process.wait(timeout=5)
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 last_error = str(exc)
                 continue
         raise RuntimeError(last_error)
@@ -2031,7 +2031,7 @@ def _download_component_artifact(
             return target
         except InstallCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             last_error = str(exc)
             temp.unlink(missing_ok=True)
     raise RuntimeError(last_error)
@@ -4150,7 +4150,7 @@ def install_managed_enhancements(
                         Path(executable),
                         workspace_path,
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     results.append(
                         {
                             "id": component_id,
@@ -4454,7 +4454,7 @@ def install_managed_enhancements(
             _raise_if_cancelled(cancel_check)
         except InstallCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             results.append(
                 {
                     "id": component_id,
@@ -4647,7 +4647,7 @@ def _verify_component(
                 ),
                 "checks": scope_checks or [],
             }
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {
                 "ok": False,
                 "code": "provider_probe_failed",
@@ -4711,7 +4711,7 @@ def _verify_component(
                 "version": inspection.get("providerVersion"),
                 "checks": checks or [],
             }
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {
                 "ok": False,
                 "code": "provider_probe_failed",
@@ -4889,7 +4889,7 @@ def _verify_component(
             "detail": detail,
             "version": summary.get("version") or data.get("version"),
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {
             "ok": False,
             "code": "client_probe_failed",
@@ -5275,7 +5275,7 @@ def _install_enhanced_components(
                     phase_result = future.result()
                 except InstallCancelled:
                     raise
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     result = {
                         "id": component_id,
                         "label": component_labels.get(component_id, component_id),
@@ -5686,7 +5686,7 @@ def open_rea_component(
             )
     elif sys.platform.startswith("linux"):
         target = launcher
-        subprocess.Popen(  # noqa: S603 - fixed manifest-configured executable
+        subprocess.Popen(
             [str(target)],
             cwd=str(target.parent),
             stdin=subprocess.DEVNULL,

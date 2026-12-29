@@ -336,7 +336,7 @@ async def handle_session_archived_list(ctx: RequestContext) -> None:
     except lc.LifecycleError as exc:
         ok = False
         payload = {"code": exc.code, "error": str(exc), **exc.details}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("session.archived.list failed")
         ok = False
         payload = {"code": "INTERNAL_ERROR", "error": str(exc)}
@@ -369,7 +369,7 @@ async def handle_project_sessions_lifecycle(ctx: RequestContext) -> None:
     except lc.LifecycleError as exc:
         ok = False
         payload = {"code": exc.code, "error": str(exc), **exc.details}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("%s failed", method)
         ok = False
         payload = {"code": "INTERNAL_ERROR", "error": str(exc)}
@@ -427,7 +427,7 @@ async def handle_cron_sessions_delete(ctx: RequestContext) -> None:
     except lc.LifecycleError as exc:
         ok = False
         payload = {"code": exc.code, "error": str(exc), **exc.details}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("cron.sessions.delete failed")
         ok = False
         payload = {"code": "INTERNAL_ERROR", "error": str(exc)}
@@ -504,7 +504,7 @@ async def _handle_session_lifecycle_action(
     except lc.LifecycleError as exc:
         ok = False
         payload = {"code": exc.code, "error": str(exc), **exc.details}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("session.%s failed", action)
         ok = False
         payload = {"code": "INTERNAL_ERROR", "error": str(exc)}
@@ -560,7 +560,7 @@ async def handle_session_list(ctx: RequestContext) -> None:
             offset=offset,
             channel_id=parse_session_list_channel(params),
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[AgentWebSocketServer] 获取会话列表失败: %s", exc)
         # Web/其他通道必须看到失败，不能把内部错误伪装成「没有会话」；TUI 保持原有空列表语义。
         if str(request.channel_id or "").strip().lower() != "tui":
@@ -672,7 +672,7 @@ async def handle_session_rebind_project(ctx: RequestContext) -> None:
             project = find_or_create_code_project_for_tui_params(
                 {"project_dir": candidate_dir}
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentServer] session.rebind_project resolve project failed: %s",
                 exc,
@@ -906,7 +906,7 @@ async def handle_session_switch(ctx: RequestContext) -> None:
                         "while preserving %s",
                         type(primary_error).__name__,
                     )
-                except Exception as abort_exc:  # noqa: BLE001
+                except Exception as abort_exc:
                     logger.warning(
                         "[AgentServer] session.switch abort failed: %s",
                         abort_exc,
@@ -1560,7 +1560,7 @@ async def handle_history_append_record(ctx: RequestContext) -> None:
                         title=title,
                         touch_last_message_at=False,
                     )
-            except Exception as title_exc:  # noqa: BLE001
+            except Exception as title_exc:
                 logger.warning(
                     "[AgentWebSocketServer] history.append_record title "
                     "backfill failed: session_id=%s error=%s",
@@ -1581,7 +1581,7 @@ async def handle_history_append_record(ctx: RequestContext) -> None:
             ok=True,
             payload={"persisted": True, "session_id": session_id},
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[AgentWebSocketServer] history.append_record failed: session_id=%s error=%s",
             session_id,
@@ -1746,7 +1746,7 @@ async def handle_session_equipment_defaults_get(ctx: RequestContext) -> None:
             payload=payload,
             metadata=request.metadata,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception(
             "[AgentWebSocketServer] session_equipment.defaults.get failed: %s", exc,
         )
@@ -1794,7 +1794,7 @@ async def handle_session_equipment_defaults_set(ctx: RequestContext) -> None:
             payload={"error": str(exc), "code": "BAD_REQUEST"},
             metadata=request.metadata,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception(
             "[AgentWebSocketServer] session_equipment.defaults.set failed: %s", exc,
         )

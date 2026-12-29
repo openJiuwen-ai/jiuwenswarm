@@ -152,7 +152,7 @@ def _read_multimodal_sync() -> tuple[list[dict[str, Any]], dict[str, dict[str, A
             return [], {}
         logger.warning("[ModelOps] multimodal read failed: code=%s", exc.code)
         return [], {}
-    except Exception as exc:  # noqa: BLE001 - best-effort isolation
+    except Exception as exc:
         logger.warning("[ModelOps] multimodal read failed: %s", type(exc).__name__)
         return [], {}
 
@@ -200,23 +200,23 @@ def _read_model_snapshot_sync(auth_session: str) -> dict[str, Any]:
     config: dict[str, Any] | None = None
     try:
         config = get_config()
-    except Exception as exc:  # noqa: BLE001 - best-effort isolation
+    except Exception as exc:
         logger.warning("[ModelOps] config read failed: %s", type(exc).__name__)
 
     if isinstance(config, dict):
         try:
             models = _read_models_sync(config, auth_session)
-        except Exception as exc:  # noqa: BLE001 - best-effort isolation
+        except Exception as exc:
             logger.warning("[ModelOps] models read failed: %s", type(exc).__name__)
 
         try:
             model_groups = _read_model_groups_sync(config)
-        except Exception as exc:  # noqa: BLE001 - best-effort isolation
+        except Exception as exc:
             logger.warning("[ModelOps] model_groups read failed: %s", type(exc).__name__)
 
         try:
             decision_models = _read_decision_models_sync(config)
-        except Exception as exc:  # noqa: BLE001 - best-effort isolation
+        except Exception as exc:
             logger.warning("[ModelOps] decision_models read failed: %s", type(exc).__name__)
 
     multimodal_models, multimodal_tools = _read_multimodal_sync()

@@ -149,7 +149,7 @@ def resolve_diagnosis_model(
             selection = get_session_model_selection(session_id)
         resolved = ModelSelectionResolver().resolve(selection)
         resolved = _sanitize_resolved_selection(resolved)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[diagnosis] model resolution failed: session_id=%s error=%s", session_id, exc)
         raise DiagnosisHostError(
             "MODEL_UNAVAILABLE",

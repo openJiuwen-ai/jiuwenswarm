@@ -856,7 +856,7 @@ async def _invoke_json(agent: Any, prompt: str, conversation_prefix: str) -> dic
         candidate = extract_json_from_response(extract_output_text(result))
         parsed = json.loads(candidate)
         return parsed if isinstance(parsed, dict) else None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[TopicStarter] %s invoke failed: %s", conversation_prefix, exc)
         return None
     finally:
@@ -865,7 +865,7 @@ async def _invoke_json(agent: Any, prompt: str, conversation_prefix: str) -> dic
                 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 
                 await CheckpointerFactory.get_checkpointer().release(conversation_id)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug("[TopicStarter] checkpoint release failed: %s", exc)
 
 
@@ -1613,7 +1613,7 @@ async def _eligible_topics(
     async def _fetch(url: str) -> Any:
         try:
             return await fetch_page(url)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("[TopicStarter] source fetch failed for %s: %s", url, exc)
             return None
 
@@ -1943,7 +1943,7 @@ def _build_topic_starter_agents() -> tuple[Any, Any, Any]:
 def build_default_topic_starter_service() -> TopicStarterService:
     try:
         curator, generator, fetch_page = _build_topic_starter_agents()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[TopicStarter] agent creation failed: %s", exc)
         curator, generator = None, None
 

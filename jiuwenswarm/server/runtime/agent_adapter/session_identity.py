@@ -36,7 +36,7 @@ def resolve_cron_session_identity(
                 channel_metadata = metadata.get("channel_metadata")
                 if isinstance(channel_metadata, dict):
                     user_id = str(channel_metadata.get("user_id") or "").strip()
-        except Exception:  # noqa: BLE001 - lookup must not block adapter creation
+        except Exception:
             logger.debug(
                 "Cron owner lookup failed: session_id=%s", sid, exc_info=True,
             )

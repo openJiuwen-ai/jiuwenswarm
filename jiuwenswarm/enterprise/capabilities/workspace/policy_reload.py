@@ -50,7 +50,7 @@ async def reload_quota_policies_from_gateway_db(
             filters={"enabled": True},
             order_by="priority",
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[workspace.quota] read workspace_quota_policy failed: %s", exc)
         if raise_on_error:
             raise

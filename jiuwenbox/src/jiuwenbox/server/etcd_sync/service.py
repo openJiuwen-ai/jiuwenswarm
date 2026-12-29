@@ -153,7 +153,7 @@ class PolicySyncService:
         worker = asyncio.create_task(apply_latest(), name="jiuwenbox-policy-applier")
         try:
             await client.watch_loop(receive)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[PolicySync] watcher exited unexpectedly")
         finally:
             worker.cancel()
@@ -189,7 +189,7 @@ class PolicySyncService:
                 update_default_policy=True,
                 update_existing_sandboxes=True,
             )
-        except Exception:  # noqa: BLE001 - isolate one bad revision
+        except Exception:
             logger.exception(
                 "[PolicySync] apply failed mod_revision=%s; not advancing",
                 mod_revision,

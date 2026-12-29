@@ -553,7 +553,7 @@ def _peek_subagent_id_from_history_dir(sub_dir: Path) -> str | None:
                 if path.suffix.lower() == ".jsonl"
                 else _read_history(path)
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         for record in records:
             if not isinstance(record, dict):
@@ -891,7 +891,7 @@ def _read_history(path: Path) -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("读取 history.json 失败，已忽略并重建: %s", exc)
         return []
     if isinstance(data, list):
@@ -917,7 +917,7 @@ def iter_history_jsonl_rows(path: Path) -> Iterator[dict[str, Any]]:
                 continue
             try:
                 item = json.loads(line)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "读取 history.jsonl 第 %d 行失败，已跳过: %s", lineno, exc
                 )
@@ -949,7 +949,7 @@ def _collect_history_records(records: list[dict[str, Any]] | Iterator[dict[str, 
         return records
     try:
         return list(records)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("读取 history.jsonl 失败，已忽略: %s", exc)
         return []
 
@@ -970,7 +970,7 @@ def iter_history_records(session_id: str) -> Iterator[dict[str, Any]]:
     records = _history_records_from_path(get_read_history_path(session_id))
     try:
         yield from records
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("读取 history.jsonl 失败，已忽略: %s", exc)
         raise
 
@@ -1252,7 +1252,7 @@ def _decode_history_cursor(cursor: str) -> dict[str, Any]:
         padding = "=" * (-len(token) % 4)
         decoded = base64.urlsafe_b64decode((token + padding).encode("ascii"))
         payload = json.loads(decoded.decode("ascii"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise InvalidHistoryCursor("history cursor is malformed") from exc
     if not isinstance(payload, dict) or payload.get("v") != _HISTORY_CURSOR_VERSION:
         raise InvalidHistoryCursor("history cursor version is unsupported")
@@ -1422,7 +1422,7 @@ def read_history_cursor_page(
                         continue
                     try:
                         item = json.loads(line.decode("utf-8"))
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning(
                             "读取 history.jsonl 游标记录失败，已跳过: session_id=%s error=%s",
                             normalized_session_id,
@@ -1890,7 +1890,7 @@ def _ensure_worker_started() -> None:
                                 _write_item(sid, item, subagent_id=subagent_id, require_write=receipt is not None)
                         return None
                     result = context.run(write)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     _settle_history_receipt(receipt, error=exc)
                     logger.warning("history 异步写入失败: %s", exc)
                 else:
@@ -2206,7 +2206,7 @@ def _precheck_workspace_quota_for_history_append(item: dict[str, Any]) -> None:
             check_workspace_write,
             is_workspace_quota_enabled,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     if not is_workspace_quota_enabled():
         return
@@ -2217,7 +2217,7 @@ def _precheck_workspace_quota_for_history_append(item: dict[str, Any]) -> None:
         check_workspace_write(additional_bytes=max(64, approx))
     except WorkspaceQuotaExceeded:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[workspace.quota] history precheck skipped: %s", exc)
 
 

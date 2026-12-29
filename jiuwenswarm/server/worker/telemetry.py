@@ -56,7 +56,7 @@ async def unbind_runtime_observability() -> None:
         from jiuwenswarm.observability.gateway_hints import trajectory_gateway_hint_bridge
 
         await trajectory_gateway_hint_bridge.unbind()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[Worker] trajectory hint bridge unbind failed: %s", exc)
 
 
@@ -65,11 +65,11 @@ def shutdown_runtime_observability() -> None:
         from jiuwenswarm.agents.harness.team.team_manager import shutdown_team_observability
 
         shutdown_team_observability()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[Worker] team observability shutdown failed: %s", exc)
     try:
         from jiuwenswarm.agents.harness.agent_observability import shutdown_agent_observability
 
         shutdown_agent_observability()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[Worker] agent observability shutdown failed: %s", exc)

@@ -1959,7 +1959,7 @@ def compose_required_predecessor_ids(
         pipeline = ""
         try:
             pipeline = str(node_pipeline(node) or "").strip().lower()  # type: ignore[misc]
-        except Exception:  # noqa: BLE001
+        except Exception:
             pipeline = role
         is_clip = (
             role in {"clip"}

@@ -176,7 +176,7 @@ def test_disconnect_cli_still_uninstalls_skills(tmp_path: Path) -> None:
     (pkg / "skills" / "lark-doc" / "SKILL.md").parent.mkdir(parents=True, exist_ok=True)
     (pkg / "skills" / "lark-doc" / "SKILL.md").write_text(
         "---\nname: lark-doc\ndescription: x\n---\nbody", encoding="utf-8"
-    )  # noqa: E501
+    )
     (pkg / "cli.json").write_text(json.dumps({"binary": "lark-cli"}), encoding="utf-8")
     write_manifest(pkg, "cli", credentials_type="cli-oauth", skills=True)
     _install_skill_marker(tmp_path, "feishu", "lark-doc")

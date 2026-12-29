@@ -195,7 +195,7 @@ class SwarmConnectorHubProvider(ConnectorSourceProvider):
                 detail = await self._hub.query_asset(
                     HubAssetQuery(kind="mcp", asset_id=item.asset_id)
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 results.append(
                     ConnectorUpdateStatus(
                         connector_ref=ref,

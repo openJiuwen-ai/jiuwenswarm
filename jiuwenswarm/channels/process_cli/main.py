@@ -476,7 +476,7 @@ def main() -> None:
         if not worker_interrupt.interrupted:
             raise
         code = 130
-    except Exception as exc:  # noqa: BLE001 - command-line boundary
+    except Exception as exc:
         detail = f"；详细日志：{diagnostic_log_path}" if diagnostic_log_path else ""
         _write_stderr(
             sys.stderr,

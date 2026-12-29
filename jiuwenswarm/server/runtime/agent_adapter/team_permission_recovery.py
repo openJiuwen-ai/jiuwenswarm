@@ -529,7 +529,7 @@ def _pending_create_leader(namespace: Mapping[str, Any], team_name: str) -> tupl
     # the Team/member fallback. Configurator uses this card for the native.
     leader_spec = (spec.get("agents") or {}).get("leader")
     if not isinstance(leader_spec, dict):
-        raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+        raise ValueError(
             "team_permission_recovery_checkpoint_identity_missing",
         )
     card = (AgentCard.model_validate(leader_spec["card"]) if leader_spec.get("card")
@@ -963,13 +963,13 @@ async def _assert_ordinary_roster_clear(
             continue
         entries = getattr(interruption, "interrupted_tools", None)
         if not isinstance(entries, Mapping):
-            raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+            raise ValueError(
                 "team_permission_recovery_checkpoint_identity_missing",
             )
         for entry in entries.values():
             requests = getattr(entry, "interrupt_requests", None)
             if not isinstance(requests, Mapping):
-                raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+                raise ValueError(
                     "team_permission_recovery_checkpoint_identity_missing",
                 )
             if any(getattr(request, "interrupt_owner", None) == _OWNER for request in requests.values()):

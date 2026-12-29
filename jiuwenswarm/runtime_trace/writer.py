@@ -195,7 +195,7 @@ class RuntimeTraceWriter(threading.Thread):
     def _write(self, batch: list[_Pending]) -> None:
         try:
             result = self._store.write_batch(batch)
-        except Exception:  # noqa: BLE001 - persistence must never surface
+        except Exception:
             self._bump("failed")
             logger.warning("runtime trace: batch write failed", exc_info=True)
             return
@@ -218,7 +218,7 @@ class RuntimeTraceWriter(threading.Thread):
                 logger.info(
                     "runtime trace: removed %d expired span records", deleted
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("runtime trace: active sweep failed", exc_info=True)
         try:
             reclaim_history(
@@ -227,13 +227,13 @@ class RuntimeTraceWriter(threading.Thread):
                 self._retention_days,
                 exclude_run_id=self._store.run_id,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("runtime trace: history reclaim failed", exc_info=True)
 
-    def run(self) -> None:  # noqa: C901 - one explicit writer loop
+    def run(self) -> None:
         try:
             self._store.open()
-        except Exception:  # noqa: BLE001 - degrade to no local storage
+        except Exception:
             self._bump("build_failed")
             with self._state_lock:
                 self._accepting = False
@@ -269,5 +269,5 @@ class RuntimeTraceWriter(threading.Thread):
             self._write(batch)
         try:
             self._store.close(time.time_ns())
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("runtime trace: store close failed", exc_info=True)

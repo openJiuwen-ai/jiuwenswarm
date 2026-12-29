@@ -277,7 +277,7 @@ def _is_transient_state(project_dir: str) -> tuple[bool, str]:
                 # 访问的 worktree gitdir 与 git 内部管理的真实路径不一致,导致
                 # transient 状态(merge/rebase 等)检测失败。
                 git_dir = git_dir.absolute()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False, ""
     if git_dir is None or not git_dir.exists():
         return False, ""
@@ -761,7 +761,7 @@ def _persist_git_snapshot(project: Project, status: GitRepoStatus) -> None:
     project.git = git_snapshot
     try:
         update_project_git(project)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[ProjectGit] failed to persist git snapshot for project=%s: %s",
             project.project_id, exc,
@@ -790,7 +790,7 @@ def _persist_probe_result(project: Project, result: GitProbeResult) -> None:
     project.git = git_snapshot
     try:
         update_project_git(project)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "[ProjectGit] failed to persist probe result for project=%s: %s",
             project.project_id, exc,

@@ -158,7 +158,7 @@ class DocumentTools(ToolkitBase):
                 titles[summary.doc_id] = summary.title
                 if summary.kind:
                     kinds[summary.doc_id] = summary.kind
-        except Exception as exc:  # noqa: BLE001 - titles are a convenience
+        except Exception as exc:
             logger.warning("[clouddoc] title lookup failed (%s)", getattr(exc, "kind", type(exc).__name__))
 
         # A listing does not reach every document: a Feishu app cannot enumerate what
@@ -473,7 +473,7 @@ class DocumentTools(ToolkitBase):
                 load_workmode,
                 resolve_workmode_path,
             )
-        except Exception as exc:  # noqa: BLE001 - style tool: report, never raise
+        except Exception as exc:
             return _fail(f"workmode 模块不可用：{exc}")
 
         wm = load_workmode(self._workmode_file, prefer_zh=self._workmode_prefer_zh)
@@ -494,7 +494,7 @@ class DocumentTools(ToolkitBase):
             return _fail("无人值守回合不提供本工具：批注只授权它圈中的那段内容。")
         try:
             from jiuwenswarm.clouddoc.workmode import edit_workmode
-        except Exception as exc:  # noqa: BLE001 - style tool: report, never raise
+        except Exception as exc:
             return _fail(f"workmode 模块不可用：{exc}")
 
         out = edit_workmode(

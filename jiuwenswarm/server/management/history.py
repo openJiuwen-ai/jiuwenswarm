@@ -570,7 +570,7 @@ class HistoryManagement:
         if is_initial_history_batch and is_parent_history_request and parent_session_id:
             try:
                 discovered_ids = list_session_subagent_ids(parent_session_id)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug(
                     "[history.get] list_session_subagent_ids failed: session_id=%s",
                     session_id,

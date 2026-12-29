@@ -191,7 +191,7 @@ class ManagementRequests:
                         pending = ensure(request)
                         if inspect.isawaitable(pending):
                             await pending
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.warning(
                             "[skills] enterprise source hydrate failed",
                             exc_info=True,
@@ -206,7 +206,7 @@ class ManagementRequests:
                 # local_skills / skill_configs），同步结果才与磁盘一致
                 try:
                     self._host._skill_manager.reload_state()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.warning("[skills] reload state before sync failed")
             if handler_name in (
                 "handle_skills_import_local",
@@ -863,7 +863,7 @@ class ManagementRequests:
                                 "plugin_packages", identifier
                             )
                             await unload_live("plugin_packages", runtime_name)
-                        except Exception as unload_exc:  # noqa: BLE001
+                        except Exception as unload_exc:
                             # A package still loaded in a live session must not be
                             # deleted; report it as a failed item instead.
                             blocked[str(identifier)] = str(unload_exc)
@@ -1043,7 +1043,7 @@ class ManagementRequests:
                 payload = await asyncio.to_thread(service.stage_url_asset, params, request)
             else:
                 payload = await asyncio.to_thread(service.stage_local_asset, params)
-        except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+        except Exception as exc:
             err_payload = converge_error_payload(exc)
             log = logger.error if err_payload.get("code") == "INTERNAL_ERROR" else logger.warning
             log(

@@ -152,7 +152,7 @@ class DuplexController:
                 self._add_stream(
                     answer.request_id, self._client.stream_interaction_answer(answer)
                 )
-        except Exception as error:  # noqa: BLE001 - control input must stop owned execution
+        except Exception as error:
             code = getattr(error, "code", "INVALID_CONTROL")
             self._terminate(
                 code=code,
@@ -211,7 +211,7 @@ class DuplexController:
             async for event in stream:
                 if not self._stopping_streams:
                     await self._queue.put(_StreamItem(operation_id, event=event))
-        except Exception as caught:  # noqa: BLE001 - propagate through the consumer queue
+        except Exception as caught:
             error = caught
         except builtins.SystemExit:
             error = RuntimeError("Runtime stream exited unexpectedly.")
@@ -220,7 +220,7 @@ class DuplexController:
             try:
                 if close is not None:
                     await close()
-            except (Exception, builtins.SystemExit) as caught:  # noqa: BLE001 - stream-close boundary
+            except (Exception, builtins.SystemExit) as caught:
                 if error is None:
                     error = (
                         RuntimeError("Runtime stream exited during close.")

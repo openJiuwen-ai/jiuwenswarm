@@ -9,7 +9,7 @@
 - ``get_tree`` → 复用引擎的 Epoch 节点投影；历史候选格式仅用于兼容旧状态。
 - ``pause/terminate`` → 引擎不支持中途取消，如实抛 ``RsiNotReady``。
 - ``validate_input`` → 引擎 ``load_cases`` 真校验（case 形状/case_id 空或重复）。
-"""  # noqa: W291
+"""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def engine_validate_input(dataset_path: str | None) -> Any:
             "sample_count": None,
             "errors": [{"code": "DATASET_INVALID", "message": str(exc)}],
         }
-    except Exception as exc:  # noqa: BLE001 - 引擎未归类错误统一映射 DATASET_INVALID
+    except Exception as exc:
         logger.warning("[RSI] harness validate_input 未归类异常: %s", exc)
         return {
             "valid": False,
@@ -139,9 +139,9 @@ def engine_validate_input(dataset_path: str | None) -> Any:
 def _engine_load_cases(dataset_files: list[str]) -> list[dict[str, Any]]:
     """调用引擎数据集校验/加载（新版本公开导出，旧版本回退私有实现）。"""
     try:
-        from openjiuwen.rsi import load_cases as _load_cases  # noqa: PLC0415
+        from openjiuwen.rsi import load_cases as _load_cases
     except ImportError:  # pragma: no cover - 兼容旧版 openjiuwen
-        from openjiuwen.rsi.harness_rsi.single_harness.iterative import (  # noqa: PLC0415
+        from openjiuwen.rsi.harness_rsi.single_harness.iterative import (
             _load_cases,
         )
     return list(_load_cases(dataset_files))
@@ -403,7 +403,7 @@ class HarnessProvider:
     def _build_config(self, request: HarnessEngineRequest) -> AutoCoordinatingHarnessConfig:
         config_path = request.orchestrator_config_path or self._orchestrator_config_path
         if config_path:
-            from openjiuwen.rsi.harness_rsi.config import (  # noqa: PLC0415
+            from openjiuwen.rsi.harness_rsi.config import (
                 load_auto_coordinating_harness_config,
             )
 
@@ -412,7 +412,7 @@ class HarnessProvider:
             config = AutoCoordinatingHarnessConfig.from_dict(dict(self._orchestrator_config))
         else:
             default_path = Path(self._tasks_root) / _DEFAULT_CONFIG_PATH
-            from openjiuwen.rsi.harness_rsi.config import (  # noqa: PLC0415
+            from openjiuwen.rsi.harness_rsi.config import (
                 load_auto_coordinating_harness_config,
             )
 
@@ -433,9 +433,9 @@ class HarnessProvider:
         refs = {str(k): str(v).strip() for k, v in (model_refs or {}).items() if str(v or "").strip()}
         if not refs:
             return config
-        from dataclasses import replace  # noqa: PLC0415
+        from dataclasses import replace
 
-        from openjiuwen.rsi import ModelConfigs  # noqa: PLC0415
+        from openjiuwen.rsi import ModelConfigs
 
         model_configs = ModelConfigs(
             evaluation=refs.get("tester") or config.model_configs.evaluation,

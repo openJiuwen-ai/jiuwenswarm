@@ -186,7 +186,7 @@ async def extract_media_intent(prompt: str, *, timeout_sec: float = 30.0) -> Med
             timeout=timeout_sec,
         )
         llm = _parse_llm_intent(model_text_or_raise(result))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.info("Media intent model call failed; using prompt patterns only", exc_info=True)
         return fallback
     return _merge(llm, fallback)

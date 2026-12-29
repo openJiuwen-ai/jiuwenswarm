@@ -274,7 +274,7 @@ def test_team_binding_store_concurrent_create_keeps_valid_json(tmp_path) -> None
     def create_team(index: int) -> None:
         try:
             store.create(team_name=f"team_{index}", template_id="default")
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [

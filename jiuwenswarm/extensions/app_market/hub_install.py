@@ -656,7 +656,7 @@ def _recover_after_failure(
     """Roll back a failed step, keeping the journal if rollback itself fails."""
     try:
         _recover_operation(operation, storage, operation_dir)
-    except Exception:  # noqa: BLE001 - preserve the original install error
+    except Exception:
         logger.exception(
             "Failed to recover app operation %s; journal retained for startup recovery",
             operation.get("job_id"),
@@ -681,7 +681,7 @@ def recover_interrupted_operations(
             _recover_operation(operation, storage, operation_dir)
             path.unlink()
             recovered.append(operation)
-        except Exception:  # noqa: BLE001 - recovery must not block startup
+        except Exception:
             logger.exception("Failed to recover interrupted app operation: %s", path.name)
     return recovered
 

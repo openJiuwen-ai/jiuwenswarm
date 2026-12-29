@@ -616,7 +616,7 @@ class InferencePrivacyProxyManager:
                 # ``_resolve_basic_credentials``); skip this route only.
                 skipped.append(prefix)
                 logger.error("Skipping proxy route '%s' during policy load: %s", prefix, e)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # Unexpected assembly error: skip without echoing the message
                 # (library reprs may echo raw input) so no credential can leak.
                 skipped.append(prefix)

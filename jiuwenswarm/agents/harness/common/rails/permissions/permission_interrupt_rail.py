@@ -110,7 +110,7 @@ class _ManagerEngineView:
 
         try:
             config = get_permission_manager().get_config(self._rail.permission_key)
-        except Exception:  # noqa: BLE001 - unregistered key falls back to the local mirror
+        except Exception:
             config = None
         if isinstance(config, Mapping):
             return config
@@ -206,7 +206,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
         try:
             raw = provider()
             items = [raw] if isinstance(raw, (str, Path)) else list(raw or ())
-        except Exception:  # noqa: BLE001 - no roots means no exemption
+        except Exception:
             return
         normalized = sorted(
             Path(str(item)).expanduser().resolve(strict=False).as_posix()

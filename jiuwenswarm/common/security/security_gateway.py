@@ -199,13 +199,13 @@ def _decrypt_legacy_for_migration(value: str) -> str:
         from jiuwenswarm.common import config as config_module
 
         crypto = config_module.get_crypto_provider()
-    except Exception:  # noqa: BLE001 - optional legacy extension
+    except Exception:
         return value
     if crypto is None:
         return value
     try:
         decrypted = crypto.decrypt(value)
-    except Exception:  # noqa: BLE001 - not legacy ciphertext
+    except Exception:
         return value
     return decrypted if isinstance(decrypted, str) and decrypted else value
 
@@ -331,7 +331,7 @@ def _open_vault(*, force: bool = False) -> Any | None:
             else:
                 try:
                     _VAULT.close()
-                except Exception:  # noqa: BLE001 - switch must not fail on cleanup
+                except Exception:
                     pass
             _VAULT = None
             _VAULT_DIR = ""
@@ -340,7 +340,7 @@ def _open_vault(*, force: bool = False) -> Any | None:
             from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
             from security_gateway.vault import Config as VaultConfig
             from security_gateway.vault import Vault
-        except Exception as exc:  # noqa: BLE001 - optional dependency, reported once
+        except Exception as exc:
             _warn_import_once(exc)
             return None
         mode = os.getenv(
@@ -357,7 +357,7 @@ def _open_vault(*, force: bool = False) -> Any | None:
                 ),
                 _schema(),
             )
-        except Exception as exc:  # noqa: BLE001 - a vault failure must not break every caller
+        except Exception as exc:
             logger.warning("security-gateway vault at %s is unavailable: %s", data_dir, exc)
             return None
         _VAULT = vault
@@ -406,7 +406,7 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
             if retired is not None:
                 try:
                     retired.close()
-                except Exception:  # noqa: BLE001 - close failure must not mask outcome
+                except Exception:
                     pass
         return
     try:
@@ -414,7 +414,7 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
         from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
         from security_gateway.vault import Config as VaultConfig
         from security_gateway.vault import Vault
-    except Exception as exc:  # noqa: BLE001 - optional dependency
+    except Exception as exc:
         raise HelperError(
             "VAULT_UNAVAILABLE",
             f"openjiuwen-security is not importable ({type(exc).__name__})",
@@ -434,7 +434,7 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
             ),
             _schema(),
         )
-    except Exception as exc:  # noqa: BLE001 - never expose vault internals
+    except Exception as exc:
         raise HelperError(
             "VAULT_UNAVAILABLE",
             f"security-gateway vault is unavailable ({type(exc).__name__})",
@@ -444,7 +444,7 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
     finally:
         try:
             vault.close()
-        except Exception:  # noqa: BLE001 - close failure must not mask outcome
+        except Exception:
             pass
 
 
@@ -467,7 +467,7 @@ def reset_security_gateway_for_tests() -> None:
         for handle in handles:
             try:
                 handle.close()
-            except Exception:  # noqa: BLE001 - test cleanup must not raise
+            except Exception:
                 pass
     _PROVIDER = None
     _SCHEMA = None
@@ -490,7 +490,7 @@ def _record_meta(record: Any) -> dict[str, Any]:
         return {}
     try:
         parsed = json.loads(value.as_bytes().decode("utf-8"))
-    except Exception:  # noqa: BLE001 - a damaged meta is an empty binding
+    except Exception:
         return {}
     return parsed if isinstance(parsed, dict) else {}
 
@@ -505,7 +505,7 @@ def _secret_reference_meta(reference: str, *, vault: Any | None = None) -> dict[
         return {}
     try:
         record = vault.get(reference[len(REFERENCE_PREFIX):])
-    except Exception:  # noqa: BLE001 - callers already validated the reference
+    except Exception:
         return {}
     return _record_meta(record)
 
@@ -550,7 +550,7 @@ def get_secret(
         raise ValueError("expected_model_id and media_section are mutually exclusive")
     try:
         from security_gateway.vault import NotFoundError
-    except Exception as exc:  # noqa: BLE001 - optional dependency
+    except Exception as exc:
         raise SecretStoreUnavailableError(
             f"openjiuwen-security is not importable ({type(exc).__name__})"
         ) from exc
@@ -629,7 +629,7 @@ def get_secret(
         )
     try:
         return value.as_bytes().decode("utf-8")
-    except Exception:  # noqa: BLE001 - a string secret is still a secret
+    except Exception:
         return value.as_string()
 
 
@@ -646,7 +646,7 @@ def put_secret(
         record_id = f"{RECORD_NAMESPACE}/{uuid.uuid4().hex}"
     try:
         from security_gateway.vault import Record, Value
-    except Exception as exc:  # noqa: BLE001 - optional dependency
+    except Exception as exc:
         raise SecretStoreUnavailableError(
             f"openjiuwen-security is not importable ({type(exc).__name__})"
         ) from exc
@@ -672,7 +672,7 @@ def delete_secret(reference: str, *, vault: Any | None = None) -> bool:
         return False
     try:
         from security_gateway.vault import NotFoundError
-    except Exception as exc:  # noqa: BLE001 - optional dependency
+    except Exception as exc:
         raise SecretStoreUnavailableError(
             f"openjiuwen-security is not importable ({type(exc).__name__})"
         ) from exc
@@ -711,7 +711,7 @@ def resolve_secret_reference(
             expected_api_base=expected_api_base,
             media_section=media_section,
         )
-    except Exception as exc:  # noqa: BLE001 - configuration reads must stay usable
+    except Exception as exc:
         logger.warning(
             "security-gateway reference %s could not be resolved: %s",
             field_path or "<unknown field>",
@@ -765,8 +765,8 @@ def get_security_gateway_crypto_provider() -> "SecurityGatewayCryptoProvider | N
         return None
     if _PROVIDER is None:
         try:
-            import security_gateway  # noqa: F401
-        except Exception as exc:  # noqa: BLE001 - optional dependency
+            import security_gateway
+        except Exception as exc:
             _warn_import_once(exc)
             return None
         _PROVIDER = SecurityGatewayCryptoProvider()
@@ -913,7 +913,7 @@ def _config_lock_path(config_path: Path) -> Path:
 def _acquire_config_lock(lock_path: Path, timeout: float) -> Any:
     try:
         import portalocker
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HelperError(
             "CONFIG_LOCK_UNAVAILABLE",
             f"portalocker unavailable: {type(exc).__name__}",
@@ -953,7 +953,7 @@ def _config_write_lock(
     finally:
         try:
             lock.release()
-        except Exception:  # noqa: BLE001 - release failure must not mask outcome
+        except Exception:
             pass
 
 
@@ -962,7 +962,7 @@ def _recover_multimodal_for_write(config_path: Path) -> None:
     try:
         from jiuwenswarm.common.config_persistence import recover_multimodal_transaction
         from jiuwenswarm.common.multimodal_models import MultimodalError
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HelperError(
             "MM_RECOVERY_REQUIRED",
             f"multimodal recovery unavailable: {type(exc).__name__}",
@@ -974,7 +974,7 @@ def _recover_multimodal_for_write(config_path: Path) -> None:
             exc.code,
             f"multimodal transaction recovery required: {exc.code}",
         ) from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HelperError(
             "MM_RECOVERY_REQUIRED",
             f"multimodal transaction recovery failed: {type(exc).__name__}",
@@ -1165,7 +1165,7 @@ def _snapshot_record(
         secret = get_secret(reference, vault=vault)
     except SecretNotFoundError:
         return None
-    except Exception as exc:  # noqa: BLE001 - damaged record blocks the transaction
+    except Exception as exc:
         raise HelperError(
             "VAULT_UNAVAILABLE", f"cannot read vault record: {type(exc).__name__}"
         ) from exc
@@ -1183,7 +1183,7 @@ def _restore_snapshots(
             else:
                 secret, meta = snapshot
                 put_secret(record_id, secret, meta=meta, vault=vault)
-        except Exception:  # noqa: BLE001 - best-effort rollback; never expose values
+        except Exception:
             logger.warning(
                 "security-gateway: failed to roll back vault record %s", record_id
             )
@@ -1255,7 +1255,7 @@ def _apply_one_operation(
             raise HelperError(
                 "SECRET_NOT_FOUND", "source model key record does not exist"
             ) from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HelperError(
                 "VAULT_UNAVAILABLE",
                 f"cannot read source record: {type(exc).__name__}",
@@ -1294,7 +1294,7 @@ def _apply_one_operation(
             raise HelperError("SECRET_BINDING_MISMATCH", "model key binding mismatch") from exc
         except SecretStoreUnavailableError as exc:
             raise HelperError("VAULT_UNAVAILABLE", "security-gateway vault is unavailable") from exc
-        except Exception as exc:  # noqa: BLE001 - never expose credential material
+        except Exception as exc:
             raise HelperError(
                 "VAULT_UNAVAILABLE", f"secret verification failed: {type(exc).__name__}"
             ) from exc
@@ -1331,7 +1331,7 @@ def _refresh_personal_sidecar(config_path: Path) -> list[str]:
         config_module.refresh_external_cli_state_sidecar(
             Path(config_path), Path(config_path).parent.parent
         )
-    except Exception as exc:  # noqa: BLE001 - post-commit; never roll back vault
+    except Exception as exc:
         logger.warning(
             "security-gateway: failed to refresh CLI state sidecar: %s",
             type(exc).__name__,
@@ -1394,7 +1394,7 @@ def _run_model_config_vault_transaction(
         except HelperError:
             _restore_snapshots(snapshots, vault)
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _restore_snapshots(snapshots, vault)
             raise HelperError(
                 "VAULT_UNAVAILABLE", f"transaction failed: {type(exc).__name__}"
@@ -1495,7 +1495,7 @@ def resolve_model_api_keys(
                 raise HelperError("SECRET_BINDING_MISMATCH", "model key binding mismatch") from exc
             except SecretStoreUnavailableError as exc:
                 raise HelperError("VAULT_UNAVAILABLE", "security-gateway vault is unavailable") from exc
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise HelperError(
                     "VAULT_UNAVAILABLE", f"secret resolution failed: {type(exc).__name__}"
                 ) from exc
@@ -1506,7 +1506,7 @@ def resolve_model_api_keys(
 def read_request_from_stdin() -> dict[str, Any]:
     try:
         raw = sys.stdin.buffer.read(_MAX_REQUEST_BYTES + 1)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HelperError("INVALID_REQUEST", "cannot read stdin") from exc
     if len(raw) > _MAX_REQUEST_BYTES:
         raise HelperError("INVALID_REQUEST", "request is too large")
@@ -1514,7 +1514,7 @@ def read_request_from_stdin() -> dict[str, Any]:
         raise HelperError("INVALID_REQUEST", "empty request")
     try:
         parsed = json.loads(raw.decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HelperError("INVALID_REQUEST", "request is not valid JSON") from exc
     if not isinstance(parsed, dict):
         raise HelperError("INVALID_REQUEST", "request must be a JSON object")
@@ -1809,7 +1809,7 @@ def migrate_model_api_keys(
                                 "ignore" if rebind_api_base else "allow_missing"
                             ),
                         )
-                    except Exception:  # noqa: BLE001 - not rebindable in this mode
+                    except Exception:
                         continue
                     canonical_ref = reference_for_record(record_id)
                     existing_hash = str(
@@ -1881,7 +1881,7 @@ def migrate_model_api_keys(
                     expected_api_base=api_base,
                     api_base_check=api_base_mode,
                 )
-            except Exception as exc:  # noqa: BLE001 - leave the reference for a later retry
+            except Exception as exc:
                 logger.warning(
                     "security-gateway: cannot rebind model %s reference: %s",
                     model_id,
@@ -1960,7 +1960,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 result = resolve_model_api_keys(request, vault_dir=args.vault_dir)
-        except Exception as exc:  # noqa: BLE001 - structured, secret-free error
+        except Exception as exc:
             return emit_error(exc)
         return emit_result(result)
     if args.command == "migrate-model-api-keys":
@@ -1968,7 +1968,7 @@ def main(argv: list[str] | None = None) -> int:
             result = migrate_model_api_keys(
                 dry_run=args.dry_run, rebind_api_base=args.rebind_api_base
             )
-        except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
+        except Exception as exc:
             os.write(2, f"migration failed: {exc}\n".encode("utf-8"))
             return 1
         os.write(1, (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -1982,7 +1982,7 @@ def main(argv: list[str] | None = None) -> int:
                 key = sys.stdin.readline().rstrip("\r\n")
         try:
             reference = set_model_api_key(args.model_id, key)
-        except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
+        except Exception as exc:
             os.write(2, f"failed to set model api_key: {exc}\n".encode("utf-8"))
             return 1
         os.write(1, (reference + "\n").encode("utf-8"))

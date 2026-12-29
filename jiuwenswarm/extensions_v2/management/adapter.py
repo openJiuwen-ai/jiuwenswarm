@@ -224,7 +224,7 @@ class PackageManagementAdapter(GatewayAdapter):
             return _error_response(request, exc.message(parsed.locale), code=None)
         except ConflictChoiceError as exc:
             return _error_response(request, str(exc), code=None)
-        except Exception as exc:  # noqa: BLE001 - keep management failures at the request boundary
+        except Exception as exc:
             return await _dispatch_failure(request, manager, method, parsed, exc)
         should_notify = method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value) or (
             method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value and parsed.enable is True
@@ -237,7 +237,7 @@ class PackageManagementAdapter(GatewayAdapter):
                 payload["ui_notified"] = await _notify_installed_packages(
                     payload.get("reports", ()), store,
                 )
-            except Exception:  # noqa: BLE001 - keep the management response authoritative
+            except Exception:
                 logger.warning("[ExtensionsV2] package change UI notification failed", exc_info=True)
                 payload["ui_notified"] = False
         is_change_request = method in _PACKAGE_CHANGE_METHODS and not parsed.inspect
@@ -245,7 +245,7 @@ class PackageManagementAdapter(GatewayAdapter):
             # Same rule as above: the package result is already committed.
             try:
                 await self._on_packages_changed()
-            except Exception:  # noqa: BLE001 - keep the management response authoritative
+            except Exception:
                 logger.warning("[ExtensionsV2] agent reload after package change failed", exc_info=True)
         try:
             return AgentResponse(
@@ -256,7 +256,7 @@ class PackageManagementAdapter(GatewayAdapter):
                 metadata=request.metadata,
                 agent_ref=request.agent_ref,
             )
-        except Exception:  # noqa: BLE001 - a received Report is not an unknown operation result
+        except Exception:
             logger.exception("[ExtensionsV2] could not encode management result")
             return _error_response(request, "Could not encode V2 package management result")
 
@@ -472,7 +472,7 @@ async def _dispatch(
                         detail.get("versions") or [], hub_projected.get("versions") or [],
                     )
                     detail["preview"] = detail.get("preview") or hub_projected.get("preview")
-                except Exception:  # noqa: BLE001 - installed details must survive Hub outages
+                except Exception:
                     logger.warning(
                         "[ExtensionsV2] Hub detail unavailable for %s",
                         bundle_record.asset_id,
@@ -492,7 +492,7 @@ async def _dispatch(
                 detail.get("versions") or [], hub_projected.get("versions") or [],
             )
             detail["preview"] = detail.get("preview") or hub_projected.get("preview")
-        except Exception:  # noqa: BLE001 - installed details must survive Hub outages
+        except Exception:
             logger.warning("[ExtensionsV2] Hub detail unavailable for %s", record.asset_id, exc_info=True)
         return {"package": detail}
     if method in (ReqMethod.EXTENSIONS_V2_FILE_LIST.value, ReqMethod.EXTENSIONS_V2_FILE_READ.value):
@@ -1226,7 +1226,7 @@ async def _batch_uninstall(
             item_reports = list(payload.get("reports") or ())
             reports.extend(item_reports)
             results.append(_batch_result(package_id, item_reports))
-        except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
+        except Exception as exc:
             results.append(_batch_failure(package_id, exc, parsed.locale))
     return {"reports": reports, "results": results}
 
@@ -1264,7 +1264,7 @@ async def _batch_set_enabled(
                 results.append({"package_id": package_id, "ok": True, "skipped": True, "pending_conflict": True})
             else:
                 results.append(_batch_result(package_id, item_reports))
-        except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
+        except Exception as exc:
             results.append(_batch_failure(package_id, exc, parsed.locale))
     return {"reports": reports, "results": results}
 
@@ -1338,7 +1338,7 @@ def _package_is_active(manager: ExtensionManager, package_id: str) -> bool:
                 getattr(record, "package_id", None) == package_id
                 for record in active_packages()
             )
-        except Exception:  # noqa: BLE001 - fall back to the runtime record
+        except Exception:
             logger.warning("[ExtensionsV2] active package lookup failed", exc_info=True)
     runtime = getattr(getattr(manager, "registry", None), "runtime", None)
     get_active = getattr(runtime, "get_active", None)
@@ -1425,7 +1425,7 @@ async def _hub_file_payload(
         return await hub_file_content(package_id, path, version=version)
     except ValueError:
         raise
-    except Exception as exc:  # noqa: BLE001 - a Hub outage must not break the detail page
+    except Exception as exc:
         logger.warning("[ExtensionsV2] Hub file preview failed: %s", package_id, exc_info=True)
         if method == ReqMethod.EXTENSIONS_V2_FILE_LIST.value:
             return {"tree": []}
@@ -1462,7 +1462,7 @@ async def _notify_installed_packages(
     try:
         runtime = get_webui_runtime()
         return await runtime.notify_packages_changed(sorted(package_ids)) if runtime is not None else False
-    except Exception:  # noqa: BLE001 - notification failure does not undo a successful install
+    except Exception:
         logger.warning("[ExtensionsV2] package change UI notification failed", exc_info=True)
         return False
 
@@ -1858,7 +1858,7 @@ async def _failed_request(
             extra["state"] = await asyncio.to_thread(
                 _encode_query_state, _agentserver_query_result(state), store, package_id,
             )
-        except Exception:  # noqa: BLE001 - keep the original operation error if state encoding fails
+        except Exception:
             logger.exception("[ExtensionsV2] could not encode current package state")
             extra["query_error"] = "Current package state could not be confirmed"
     return _error_response(request, error, code=code, extra=extra)
@@ -1904,7 +1904,7 @@ async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
     try:
         containers.prune_missing_records(store, install_dir)
         store.reconcile_claims()
-    except Exception:  # noqa: BLE001 - reconciliation must not block the install
+    except Exception:
         logger.warning("[ExtensionsV2] install state reconciliation failed", exc_info=True)
         return
     active_packages = getattr(manager, "active_packages", None)
@@ -1916,7 +1916,7 @@ async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
                 continue
             try:
                 await release_missing(record.package_id, record.version)
-            except Exception:  # noqa: BLE001 - reconciliation must not block the install
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] stale copy %s@%s was not released",
                     record.package_id, record.version, exc_info=True,
@@ -1925,7 +1925,7 @@ async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
     if callable(prune_rows):
         try:
             await prune_rows()
-        except Exception:  # noqa: BLE001 - reconciliation must not block the install
+        except Exception:
             logger.warning("[ExtensionsV2] stale report rows were not pruned", exc_info=True)
 
 

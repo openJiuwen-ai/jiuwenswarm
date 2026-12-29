@@ -1408,7 +1408,7 @@ def find_or_create_code_project_for_dir(project_dir: str) -> Project | None:
     from jiuwenswarm.server.runtime.session.project_git import get_project_git_service
     try:
         get_project_git_service().probe(proj)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug(
             "[ProjectStore] git probe failed for dir=%s restored=%s",
             pd, restored, exc_info=True,

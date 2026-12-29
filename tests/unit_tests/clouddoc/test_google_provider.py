@@ -665,7 +665,7 @@ async def test_the_first_write_into_an_empty_document_leaves_a_receipt():
         def documents(self):
             return self
 
-        def batchUpdate(self, **kw):  # noqa: N802 - the SDK's own spelling
+        def batchUpdate(self, **kw):
             return _Execute()
 
     p._clients = lambda: (_Docs(), None)
@@ -708,7 +708,7 @@ async def test_an_unknown_failure_of_the_first_write_leaves_the_receipt_pending(
         def documents(self):
             return self
 
-        def batchUpdate(self, **kw):  # noqa: N802 - the SDK's own spelling
+        def batchUpdate(self, **kw):
             return self
 
         def execute(self):

@@ -29,7 +29,7 @@ def register_updater_handlers(channel: Any, service: UpdaterService | None = Non
             await channel.send_response(
                 ws, req_id, ok=True, payload=updater_service.get_status()
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await _send_error(ws, req_id, "updater.get_status", exc)
 
     async def _updater_check(ws, req_id, params, session_id):
@@ -39,21 +39,21 @@ def register_updater_handlers(channel: Any, service: UpdaterService | None = Non
             )
             payload = await asyncio.to_thread(updater_service.check, manual)
             await channel.send_response(ws, req_id, ok=True, payload=payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await _send_error(ws, req_id, "updater.check", exc)
 
     async def _updater_download(ws, req_id, params, session_id):
         try:
             payload = updater_service.start_download()
             await channel.send_response(ws, req_id, ok=True, payload=payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await _send_error(ws, req_id, "updater.download", exc)
 
     async def _updater_upgrade(ws, req_id, params, session_id):
         try:
             payload = await asyncio.to_thread(updater_service.start_upgrade)
             await channel.send_response(ws, req_id, ok=True, payload=payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await _send_error(ws, req_id, "updater.upgrade", exc)
 
     async def _updater_get_conf(ws, req_id, params, session_id):
@@ -61,13 +61,13 @@ def register_updater_handlers(channel: Any, service: UpdaterService | None = Non
             await channel.send_response(
                 ws, req_id, ok=True, payload=updater_service.get_runtime_config()
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await _send_error(ws, req_id, "updater.get_conf", exc)
 
     async def _updater_reset_source(ws, req_id, params, session_id):
         try:
             update_updater_in_config(dict(DEFAULT_SOURCE_CONFIG))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[updater.reset_source] 写回更新配置失败: %s", exc)
             await channel.send_response(
                 ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR"
@@ -129,7 +129,7 @@ def register_updater_handlers(channel: Any, service: UpdaterService | None = Non
 
         try:
             update_updater_in_config(updates)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[updater.set_conf] 写回更新配置失败: %s", exc)
             await channel.send_response(
                 ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR"

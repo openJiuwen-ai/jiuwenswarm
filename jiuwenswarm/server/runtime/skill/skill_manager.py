@@ -916,7 +916,7 @@ def _knowledge_skill_language() -> str:
         )
 
         return resolve_preferred_language()
-    except Exception:  # noqa: BLE001 - language lookup must never break the flow
+    except Exception:
         return "en"
 
 
@@ -1797,7 +1797,7 @@ class SkillManager:
         self._register_unmanaged_local_skills()
         try:
             self._register_builtin_skill_sources()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[SkillManager] builtin skill source registration skipped", exc_info=True)
         if is_enterprise():
             if _env_bool(_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV, default=False):
@@ -6784,7 +6784,7 @@ class SkillManager:
             ):
                 _discard_uploaded_skill_zip(src)
             raise
-        except Exception:  # noqa: BLE001 - 清理后仍向上抛出原始异常
+        except Exception:
             _discard_uploaded_skill_zip(src)
             raise
         _discard_uploaded_skill_zip(src)
@@ -11154,7 +11154,7 @@ class SkillManager:
                 connected_mcp_skill_dirs,
             )
             return connected_mcp_skill_dirs()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return []
 
     # -----------------------------------------------------------------------
@@ -12272,7 +12272,7 @@ class SkillManager:
         for factory in factories:
             try:
                 config = factory.default_source_config()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "skill source extension %s failed to provide default source config",
                     getattr(factory, "provider_type", "?"),
@@ -12428,7 +12428,7 @@ class SkillManager:
             loaded = await load_effective_enterprise_config(
                 request, DEFAULT_AGENT_LOAD_SLOTS
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[SkillManager] enterprise skill source load failed",
                 exc_info=True,
@@ -12444,7 +12444,7 @@ class SkillManager:
             await self.apply_skill_source_configs(
                 [{"custom_config": {"skill_sources": entries}}]
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.error(
                 "[SkillManager] enterprise skill source apply failed",
                 exc_info=True,
@@ -12697,7 +12697,7 @@ class SkillManager:
             }
         except SourceRegistryError as exc:
             return self._source_error(exc.code, str(exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Skill Source search failed: source_id=%s error=%s", source_id, exc)
             return self._source_error("source_unavailable", str(exc))
 
@@ -13022,7 +13022,7 @@ class SkillManager:
                 ),
                 self._source_context({}),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "source skill author lookup failed: source_id=%s skill_id=%s error=%s",
                 source_id,
@@ -13124,7 +13124,7 @@ class SkillManager:
             }
         except SourceRegistryError as exc:
             return {"ok": False, "error_code": exc.code, "detail": str(exc)}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "prebuilt provider install failed: source_id=%s skill_id=%s version_id=%s error=%s",
                 source_id,
@@ -13221,7 +13221,7 @@ class SkillManager:
             return self._source_error(exc.code, str(exc))
         except ValueError as exc:
             return self._source_error("invalid_package", str(exc))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Skill Source install failed: source_id=%s skill_id=%s version_id=%s error=%s",
                 source_id,
@@ -13378,7 +13378,7 @@ class SkillManager:
                             "remote_status": status.remote_status,
                             "update_checked_at": checked_at,
                         }
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 code = exc.code if isinstance(exc, SourceRegistryError) else "update_check_failed"
                 logger.warning("Skill update check failed: source_id=%s error=%s", source_id, exc)
                 for record in records:

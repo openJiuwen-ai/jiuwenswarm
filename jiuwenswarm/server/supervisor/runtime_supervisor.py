@@ -658,7 +658,7 @@ class RuntimeSupervisor:
                         self._validated_conn = None
                         try:
                             await conn.close()
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             logger.debug(
                                 "[Supervisor] recovery ipc close failed", exc_info=True
                             )
@@ -703,7 +703,7 @@ class RuntimeSupervisor:
             if conn is not None:
                 try:
                     await conn.close()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[Supervisor] worker shutdown close failed", exc_info=True)
         self._process = None
         self._owns_process = False
@@ -862,7 +862,7 @@ class RuntimeSupervisor:
             logger.info("[Supervisor] request_wait_cancelled request_id=%s dispatch_id=%s session_id=%s",
                         request_id, dispatch_id, request.session_id)
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await self._emit_error(
                 ws, request, send_lock, f"runtime worker closed: {exc}", history_revision=history_revision,
             )
@@ -938,7 +938,7 @@ class RuntimeSupervisor:
             self._terminating = True
             try:
                 await self._shutdown_owned_worker(deadline=deadline)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 shutdown_error = exc
                 logger.exception("[Supervisor] final Worker shutdown failed")
         self._stopping = True
@@ -1012,7 +1012,7 @@ class RuntimeSupervisor:
         while not self._stopping:
             try:
                 await self._bring_up()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if isinstance(exc, WorkerIdentityError):
                     self._fatal = True
                     self._retryable_failure = False
@@ -1048,7 +1048,7 @@ class RuntimeSupervisor:
             self._ipc_ready.set()
             try:
                 await self._pump()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[Supervisor] worker session ended: %r", exc)
                 if not self._stopping and not self._terminating:
                     self._log_diagnostics(repr(exc))
@@ -1127,7 +1127,7 @@ class RuntimeSupervisor:
                 if unhealthy_reason or self._ipc_mode == FRONT_LOOPBACK:
                     try:
                         await self._retire_unhealthy_worker()
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         reason = f"unhealthy Worker could not be retired: {exc}"
                         if isinstance(exc, WorkerExitUnconfirmed):
                             # Recovery rechecks the retained identity and exit
@@ -1586,7 +1586,7 @@ class RuntimeSupervisor:
     async def _resume_streams_connected(self, conn: IpcConnection) -> None:
         try:
             await self._resume_streams(conn)
-        except Exception as exc:  # noqa: BLE001 - observe the connection-owned task
+        except Exception as exc:
             logger.warning("[Supervisor] stream resubscribe failed: %s", type(exc).__name__)
             if self._conn is conn:
                 await self._close_failed_connection(conn)
@@ -1595,7 +1595,7 @@ class RuntimeSupervisor:
         """Retire broken IPC without discarding the original stream waiters."""
         try:
             await conn.close()
-        except Exception:  # noqa: BLE001 - recovery must outlive a broken transport
+        except Exception:
             logger.debug("[Supervisor] failed IPC close during recovery", exc_info=True)
 
     def _stream_worker_identity(self) -> tuple[str, int, ProcessIdentity] | None:
@@ -1800,11 +1800,11 @@ class RuntimeSupervisor:
         """Keep observation failures out of watchdog and forwarding decisions."""
         try:
             self._write_diagnostics(reason)
-        except Exception as exc:  # noqa: BLE001 - diagnostics are best effort
+        except Exception as exc:
             try:
                 logger.warning("[Supervisor] runtime diagnostics unavailable; reason=%s error=%s",
                                reason, type(exc).__name__)
-            except Exception:  # noqa: BLE001 - a broken sink must not block recovery
+            except Exception:
                 pass
 
     @staticmethod
@@ -1817,7 +1817,7 @@ class RuntimeSupervisor:
             if not isinstance(result, dict):
                 return {"diagnostics_error": "invalid_result"}
             return result
-        except Exception as exc:  # noqa: BLE001 - never log exception payloads
+        except Exception as exc:
             return {"diagnostics_error": type(exc).__name__}
 
     def _write_diagnostics(self, reason: str) -> None:
@@ -1868,7 +1868,7 @@ class RuntimeSupervisor:
             logger.warning(
                 "[Supervisor] runtime diagnostic dump=%s", self._last_dump_path
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[Supervisor] runtime diagnostic dump failed", exc_info=True)
 
     def _route_is_current(self, message: dict[str, Any], route: _GatewayRoute) -> bool:
@@ -2108,7 +2108,7 @@ class RuntimeSupervisor:
             )
             self._log_diagnostics(error)
             self._fail_forwarding(route_key, error)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[Supervisor] dropped worker wire; Gateway forward failed request_id=%s",
                 request_id,
@@ -2434,7 +2434,7 @@ class RuntimeSupervisor:
             try:
                 if await self.recover_from_failed():
                     return
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("[Supervisor] automatic runtime recovery failed")
             if not self._retryable_failure:
                 return
@@ -2597,7 +2597,7 @@ class RuntimeSupervisor:
         try:
             async with asyncio.timeout(5.0):
                 return await run_failure_history_io(read_revision)
-        except Exception:  # noqa: BLE001 - unavailable storage must not reject execution
+        except Exception:
             logger.warning("[Supervisor] Failure history revision unavailable; request_id=%s",
                            request.request_id, exc_info=True)
             return None
@@ -2628,7 +2628,7 @@ class RuntimeSupervisor:
                 "history_revision=%s",
                 request.request_id, time.monotonic() - persist_started, history_revision,
             )
-        except Exception:  # noqa: BLE001 - live failure delivery must survive storage errors
+        except Exception:
             logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s "
                            "duration=%.3fs", request.request_id,
                            time.monotonic() - persist_started, exc_info=True)
@@ -2684,7 +2684,7 @@ class RuntimeSupervisor:
             else:
                 logger.warning("[Supervisor] rejection_not_sent reason=no_forwarder request_id=%s code=%s",
                                request.request_id, code)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[Supervisor] Gateway error delivery failed; request_id=%s error=%s",
                 request.request_id,
@@ -2994,7 +2994,7 @@ class RuntimeSupervisor:
             recovered = await asyncio.to_thread(
                 SessionExecutionStateStore().reconcile_exited_owner, instance,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Supervisor] execution recovery failed worker_instance=%s", instance)
             return
         logger.warning(
@@ -3019,7 +3019,7 @@ class RuntimeSupervisor:
             recovered = await asyncio.to_thread(
                 SessionExecutionStateStore().reconcile_front_restart, live,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Supervisor] owner survival scan failed")
             return
         await self._publish_recovered(recovered, "front-restart")
@@ -3063,7 +3063,7 @@ class RuntimeSupervisor:
                 })
                 try:
                     await self._forwarder.send(wire, ws=self._gateway_ws, send_lock=self._gateway_lock)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception(
                         "[Supervisor] execution recovery push failed session_id=%s revision=%s",
                         projection.session_id, projection.revision,

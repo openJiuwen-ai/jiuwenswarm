@@ -24,5 +24,5 @@ def open_macos_cua_permission_guide() -> None:
         # Use the same materialized bundle as the REPL so both share permissions.
         bundle = Path(native_driver()["command"]).parents[2]
         open_permission_guide(bundle, timeout=5)
-    except Exception:  # noqa: BLE001 - SDK launch failures leave the saved preference intact.
+    except Exception:
         logger.warning("Could not open the Jiuwen CUA permission guide", exc_info=True)

@@ -216,7 +216,7 @@ async def run_director_chain(
         raise DirectorChainError(str(exc.user_message or exc)) from exc
     except DirectorChainError:
         raise
-    except Exception as exc:  # noqa: BLE001 — chain failures are tool errors
+    except Exception as exc:
         logger.exception("graph authoring chain failed")
         raise DirectorChainError(f"建图链失败: {exc}") from exc
 

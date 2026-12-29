@@ -123,7 +123,7 @@ def _desktop(tmp_path: Path, *, desktop_mode: bool = True, token: str = TOKEN) -
     (shell / "index.html").write_text("<!doctype html><title>shell</title>", encoding="utf-8")
 
     class Handler(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     with _upstream_gateway() as gateway_port:

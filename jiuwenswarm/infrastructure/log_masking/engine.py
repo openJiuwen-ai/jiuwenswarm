@@ -386,7 +386,7 @@ class LogMaskingEngine:
                     len(engine.rules),
                     engine.uses_external_rules,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _logger.warning(
                     "[log_masking_db] log_masking_rule read failed: %s",
                     exc,

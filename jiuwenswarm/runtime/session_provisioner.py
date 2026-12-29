@@ -2605,7 +2605,7 @@ class RuntimeSessionProvisioner:
                 team_name=result.team_name or None,
                 session_id=result.session_id,
             )
-        except Exception as exc:  # noqa: BLE001 - deletion already committed
+        except Exception as exc:
             logger.warning(
                 "Runtime failed to unbind deleted team session: "
                 "session_id=%s team_name=%s error=%s",
@@ -2627,7 +2627,7 @@ class RuntimeSessionProvisioner:
             )
 
             await ensure_persistent_checkpointer()
-        except Exception as exc:  # noqa: BLE001 - public result compatibility
+        except Exception as exc:
             logger.exception(
                 "Runtime persistent checkpointer unavailable: session_id=%s error=%s",
                 session_id,
@@ -2655,7 +2655,7 @@ class RuntimeSessionProvisioner:
             return None
         try:
             await start()
-        except Exception as exc:  # noqa: BLE001 - established best effort
+        except Exception as exc:
             logger.warning(
                 "Runtime Session delete lifecycle is not ready yet: %s",
                 exc,
@@ -2716,7 +2716,7 @@ class RuntimeSessionProvisioner:
                 )
 
                 abort_trajectory_session_delete(result.session_id)
-            except Exception as exc:  # noqa: BLE001 - preserve primary failure
+            except Exception as exc:
                 logger.warning(
                     "Runtime trajectory delete rollback failed: session_id=%s error=%s",
                     result.session_id,
@@ -2737,7 +2737,7 @@ class RuntimeSessionProvisioner:
                 )
                 if self._prepared_session_deletes.get(result.session_id) is delete_lifecycle:
                     self._prepared_session_deletes.pop(result.session_id, None)
-            except Exception as exc:  # noqa: BLE001 - preserve primary failure
+            except Exception as exc:
                 logger.warning(
                     "Runtime Session delete lifecycle rollback failed: "
                     "session_id=%s error=%s",
@@ -2821,7 +2821,7 @@ class RuntimeSessionProvisioner:
                     commit_trajectory_session_delete,
                     result.session_id,
                 )
-            except Exception as exc:  # noqa: BLE001 - deletion already committed
+            except Exception as exc:
                 logger.warning(
                     "Runtime trajectory delete commit failed: session_id=%s error=%s",
                     result.session_id,
@@ -2835,7 +2835,7 @@ class RuntimeSessionProvisioner:
                 )
                 if self._prepared_session_deletes.get(result.session_id) is delete_lifecycle:
                     self._prepared_session_deletes.pop(result.session_id, None)
-            except Exception as exc:  # noqa: BLE001 - deletion already committed
+            except Exception as exc:
                 logger.warning(
                     "Runtime Session delete lifecycle commit failed: "
                     "session_id=%s error=%s",

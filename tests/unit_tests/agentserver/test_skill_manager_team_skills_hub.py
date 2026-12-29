@@ -80,7 +80,7 @@ async def test_handle_skills_team_skills_hub_info(tmp_path, monkeypatch):
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         assert path == "/api/v1/artifacts/demo-skill"
         assert kwargs.get("params") == {"version": "1.0.0"}
         return {
@@ -102,7 +102,7 @@ async def test_handle_skills_team_skills_hub_info(tmp_path, monkeypatch):
 async def test_handle_skills_team_skills_hub_search_maps_response(tmp_path):
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         assert path == "/api/v1/plugins"
         return {
             "items": [
@@ -139,7 +139,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_maps_response(tmp_path, 
     monkeypatch.setenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN", "sys-token-demo")
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_post_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_post_data(path, **kwargs):
         assert path == "/api/v1/recommend"
         assert kwargs["json_body"]["user_id"] == "u-1"
         assert kwargs["json_body"]["top_k"] == 5
@@ -172,7 +172,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_maps_response(tmp_path, 
             ],
         }
 
-    async def _should_not_list(path, **kwargs):  # noqa: ANN001
+    async def _should_not_list(path, **kwargs):
         raise AssertionError(f"hydrated recommend must not GET {path}")
 
     manager.set_mock_post_data(_fake_post_data)
@@ -210,7 +210,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_filters_plugin_type(tmp_
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
     posted_bodies: list[dict] = []
 
-    async def _fake_post_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_post_data(path, **kwargs):
         assert path == "/api/v1/recommend"
         posted_bodies.append(kwargs["json_body"])
         assert kwargs["json_body"]["top_k"] == 2
@@ -234,7 +234,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_filters_plugin_type(tmp_
             ],
         }
 
-    async def _should_not_list(path, **kwargs):  # noqa: ANN001
+    async def _should_not_list(path, **kwargs):
         raise AssertionError(f"hydrated recommend must not GET {path}")
 
     manager.set_mock_post_data(_fake_post_data)
@@ -263,7 +263,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_enrich_skips_plugins(tmp
     monkeypatch.setenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN", "sys-token-demo")
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_post_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_post_data(path, **kwargs):
         assert path == "/api/v1/recommend"
         return {
             "request_id": "r1",
@@ -272,7 +272,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_enrich_skips_plugins(tmp
             "items": [{"asset_id": "hydrated-skill", "score": 0.5, "name": "hydrated-skill"}],
         }
 
-    async def _should_not_list(path, **kwargs):  # noqa: ANN001
+    async def _should_not_list(path, **kwargs):
         raise AssertionError(f"enrich=True must not GET {path}")
 
     manager.set_mock_post_data(_fake_post_data)
@@ -291,7 +291,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_unauth_posts_without_hea
     monkeypatch.delenv("TEAM_SKILLS_HUB_USER_TOKEN", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_post_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_post_data(path, **kwargs):
         assert path == "/api/v1/recommend"
         headers = kwargs.get("headers") or {}
         assert "Authorization" not in headers
@@ -304,7 +304,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_unauth_posts_without_hea
             "items": [{"asset_id": "cold-skill", "score": 1.0}],
         }
 
-    async def _should_not_list(path, **kwargs):  # noqa: ANN001
+    async def _should_not_list(path, **kwargs):
         raise AssertionError(f"unauth path must POST recommend, not GET {path}")
 
     manager.set_mock_post_data(_fake_post_data)
@@ -322,7 +322,7 @@ async def test_handle_skills_swarm_skills_hub_recommend_hide_internal_error(tmp_
     monkeypatch.setenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN", "sys-token-demo")
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _boom(path, **kwargs):  # noqa: ANN001
+    async def _boom(path, **kwargs):
         raise RuntimeError("secret-internal")
 
     manager.set_mock_post_data(_boom)
@@ -336,7 +336,7 @@ async def test_handle_skills_team_skills_hub_install_success(tmp_path):
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
     zip_bytes = _build_skill_zip_bytes(skill_name="demo-skill")
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         assert path == "/api/v1/artifacts/demo-skill"
         assert kwargs.get("params") == {"is_cli_download": True}
         return {
@@ -345,7 +345,7 @@ async def test_handle_skills_team_skills_hub_install_success(tmp_path):
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         assert url == _TEAM_SKILLS_HUB_ZIP_URL
         return zip_bytes
 
@@ -384,14 +384,14 @@ async def test_handle_skills_team_skills_hub_install_uses_installed_catalog_capa
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
     zip_bytes = _build_skill_zip_bytes(skill_name="swarmskill-creator")
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return zip_bytes
 
     manager.set_mock_get_data(_fake_get_data)
@@ -418,14 +418,14 @@ async def test_handle_skills_team_skills_hub_install_normalizes_mirror_permissio
     )
     zip_bytes = _build_skill_zip_bytes(skill_name="mirror-skill")
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return zip_bytes
 
     manager.set_mock_get_data(_fake_get_data)
@@ -446,14 +446,14 @@ async def test_handle_skills_team_skills_hub_install_flat_zip_does_not_copy_stag
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
     zip_bytes = _build_skill_zip_bytes_flat_root(skill_name="flat-demo")
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return zip_bytes
 
     manager.set_mock_get_data(_fake_get_data)
@@ -489,7 +489,7 @@ async def test_handle_skills_team_skills_hub_install_idempotent_same_asset(tmp_p
         checksum_sha256="abc",
     )
 
-    async def _should_not_call(*_a, **_k):  # noqa: ANN001
+    async def _should_not_call(*_a, **_k):
         raise AssertionError("idempotent install must not hit remote")
 
     manager.set_mock_get_data(_should_not_call)
@@ -530,7 +530,7 @@ async def test_handle_skills_team_skills_hub_install_same_version_latest_is_idem
         checksum_sha256="abc",
     )
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         assert path == "/api/v1/artifacts/demo-skill"
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
@@ -538,7 +538,7 @@ async def test_handle_skills_team_skills_hub_install_same_version_latest_is_idem
             "version": "1.0.0",
         }
 
-    async def _should_not_download(*_a, **_k):  # noqa: ANN001
+    async def _should_not_download(*_a, **_k):
         raise AssertionError("版本一致时幂等成功不应下载制品")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -580,14 +580,14 @@ async def test_handle_skills_team_skills_hub_install_newer_version_reports_confl
         checksum_sha256="abc",
     )
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "2.0.0",
         }
 
-    async def _should_not_download(*_a, **_k):  # noqa: ANN001
+    async def _should_not_download(*_a, **_k):
         raise AssertionError("版本决策只看远端元数据，不应下载制品")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -636,7 +636,7 @@ async def test_handle_skills_team_skills_hub_install_renamed_republish_never_cre
         checksum_sha256="abc",
     )
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         # 市场把同一 asset_id 改名为 demo-skill-pro 后重发 v2.0.0
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
@@ -644,7 +644,7 @@ async def test_handle_skills_team_skills_hub_install_renamed_republish_never_cre
             "version": "2.0.0",
         }
 
-    async def _should_not_download(*_a, **_k):  # noqa: ANN001
+    async def _should_not_download(*_a, **_k):
         raise AssertionError("已装资产的重装决策不应下载改名后的包")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -688,7 +688,7 @@ async def test_handle_skills_team_skills_hub_install_explicit_newer_version_repo
         checksum_sha256="abc",
     )
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         assert kwargs.get("params") == {"version": "2.0.0", "is_cli_download": True}
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
@@ -696,7 +696,7 @@ async def test_handle_skills_team_skills_hub_install_explicit_newer_version_repo
             "version": "2.0.0",
         }
 
-    async def _should_not_download(*_a, **_k):  # noqa: ANN001
+    async def _should_not_download(*_a, **_k):
         raise AssertionError("已装资产的版本决策只看远端元数据，不应下载制品")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -740,14 +740,14 @@ async def test_handle_skills_team_skills_hub_install_output_dir_backstop_guard_r
         checksum_sha256="abc",
     )
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "2.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         # 兜底守卫在下载后的落盘前生效：此路径允许下载
         return _build_skill_zip_bytes(skill_name="demo-skill", version="2.0.0")
 
@@ -778,14 +778,14 @@ async def test_handle_skills_team_skills_hub_install_name_conflict_even_with_for
         encoding="utf-8",
     )
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return zip_bytes
 
     manager.set_mock_get_data(_fake_get_data)
@@ -838,7 +838,7 @@ async def test_handle_skills_team_skills_hub_publish_writes_remote_metadata(tmp_
         encoding="utf-8",
     )
 
-    async def _fake_publish_request(**kwargs):  # noqa: ANN001
+    async def _fake_publish_request(**kwargs):
         return {"asset_id": "asset-999", "name": "pub-demo", "version": "1.0.0"}
 
     monkeypatch.setattr(manager, "_teamskills_hub_publish_request", _fake_publish_request)
@@ -876,7 +876,7 @@ async def test_handle_skills_team_skills_hub_publish_version_conflict(tmp_path, 
         skill, remote_asset_id="asset-1", last_published_version="1.0.0"
     )
 
-    async def _should_not_publish(**kwargs):  # noqa: ANN001
+    async def _should_not_publish(**kwargs):
         raise AssertionError("conflict must short-circuit before remote publish")
 
     monkeypatch.setattr(manager, "_teamskills_hub_publish_request", _should_not_publish)
@@ -892,14 +892,14 @@ async def test_handle_skills_team_skills_hub_publish_version_conflict(tmp_path, 
 async def test_handle_skills_team_skills_hub_install_invalid_zip(tmp_path):
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return b"not-a-zip"
 
     manager.set_mock_get_data(_fake_get_data)
@@ -915,14 +915,14 @@ async def test_handle_skills_team_skills_hub_install_invalid_zip(tmp_path):
 async def test_handle_skills_team_skills_hub_install_download_failure(tmp_path):
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         raise RuntimeError("download failed")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -938,7 +938,7 @@ async def test_handle_skills_team_skills_hub_install_download_failure(tmp_path):
 async def test_handle_skills_team_skills_hub_search_hide_internal_error(tmp_path):
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         raise RuntimeError("internal endpoint detail")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -952,14 +952,14 @@ async def test_handle_skills_team_skills_hub_search_hide_internal_error(tmp_path
 async def test_handle_skills_team_skills_hub_install_rejects_untrusted_download_host(tmp_path):
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": "https://example.com/demo.zip",
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         raise AssertionError("should not download when host is untrusted")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -1035,14 +1035,14 @@ async def test_handle_skills_team_skills_hub_install_rejects_zip_slip(tmp_path):
         zf.writestr("../evil.txt", b"x")
     bad_zip = buf.getvalue()
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {
             "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
             "checksum_sha256": "",
             "version": "1.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return bad_zip
 
     manager.set_mock_get_data(_fake_get_data)

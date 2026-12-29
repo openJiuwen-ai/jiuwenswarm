@@ -21,7 +21,7 @@ from jiuwenswarm.server.client_attachments import directory
 from jiuwenswarm.server.client_attachments.directory import LEASE_SECONDS, RENEW_EVERY_SECONDS
 from jiuwenswarm.server.runtime import extension_package_manager as packages
 from jiuwenswarm.server.runtime.session import session_metadata
-from tests.unit_tests.agentserver.client_attachments_support import (  # noqa: F401 - the fixture
+from tests.unit_tests.agentserver.client_attachments_support import (
     RESOURCE,
     OTHER_APP,
     CLIENT_APP,

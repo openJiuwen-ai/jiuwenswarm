@@ -144,7 +144,7 @@ def notify_turn_failure(
         from jiuwenswarm.extensions_v2.assembly import get_extension_bus
 
         bus = get_extension_bus()
-    except Exception:  # noqa: BLE001 - reporting must not break the failing request
+    except Exception:
         logger.debug("[ExtensionsV2] turn failure notification skipped: bus unavailable", exc_info=True)
         return None
     if bus is None:
@@ -163,5 +163,5 @@ def notify_turn_failure(
 async def _dispatch(bus: ExtensionEventBus, failure: SessionTurnFailure, context: SessionContext) -> None:
     try:
         await bus.trigger(Event(SESSION_TURN_FAILED_EVENT, failure), context)
-    except Exception:  # noqa: BLE001 - a plugin failure must not break the failing request
+    except Exception:
         logger.debug("[ExtensionsV2] turn failure event failed", exc_info=True)

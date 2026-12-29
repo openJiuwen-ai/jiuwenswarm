@@ -412,7 +412,7 @@ def _initial_model_defaults(server: Any, settings: dict[str, Any], org: str, use
         try:
             if _publish_model_defaults(server, settings, org, user):
                 return settings
-        except Exception as exc:  # noqa: BLE001 - Keep optional publication isolated and credentials private.
+        except Exception as exc:
             logger.warning("Memory initial model publication failed (%s)", type(exc).__name__)
     return {}
 
@@ -535,7 +535,7 @@ class ManagedMemoryHttp:
                     _sync_bundled_local_model(pending[1])
                 else:
                     self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
-            except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
+            except Exception as exc:
                 logger.warning("Memory default model update failed (%s)", type(exc).__name__)
 
     def sync_default_model(self, host_config: dict[str, Any]) -> None:
@@ -886,7 +886,7 @@ async def warm_bundled_memory_http() -> None:
         builtin["provider"] = "jiuwen"
         builtin["jiuwen"] = mutable_config(options)
         provider = await asyncio.to_thread(build_jiuwen_memory_provider, config)
-    except Exception as exc:  # noqa: BLE001 - warm-up is best effort
+    except Exception as exc:
         logger.debug("Managed memory warm-up skipped: %s", type(exc).__name__)
         return
     identity = memory_provider_identity(config)
@@ -909,10 +909,10 @@ async def warm_bundled_memory_http() -> None:
             "Managed memory warm-up finished: duration_ms=%.1f",
             (time.perf_counter() - started) * 1000,
         )
-    except Exception as exc:  # noqa: BLE001 - a warm-up must never block startup
+    except Exception as exc:
         logger.debug("Managed memory warm-up failed: %s", type(exc).__name__)
     finally:
         try:
             await provider.shutdown()
-        except Exception:  # noqa: BLE001 - cleanup must stay best effort
+        except Exception:
             logger.debug("Managed memory warm-up shutdown failed", exc_info=True)

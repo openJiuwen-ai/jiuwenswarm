@@ -153,7 +153,7 @@ def detect_audio_backends() -> dict[str, Any]:
         model = configured_video_gen_model()
         can_video_audio = bool(model) and video_model_supports_native_audio(model)
         video_audio_model = model if can_video_audio else ""
-    except Exception:  # noqa: BLE001
+    except Exception:
         can_video_audio = False
         video_audio_model = ""
     return {
@@ -360,7 +360,7 @@ async def inspect_image_for_rating(image_path: str, question: str) -> str:
 
         result = await visual_question_answering(image_path, question)
         return str(result or "")[:2000]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("inspect_image_for_rating failed: %s", exc)
         return ""
 

@@ -45,7 +45,7 @@ from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover imp
     _request,
     answer_host,
 )
-from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold
 
 
 pytestmark = pytest.mark.asyncio

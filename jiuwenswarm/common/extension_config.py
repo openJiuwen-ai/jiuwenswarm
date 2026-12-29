@@ -162,7 +162,7 @@ def _read_config() -> Mapping[str, Any]:
         from jiuwenswarm.common.config import get_config_without_symphony
 
         value = get_config_without_symphony()
-    except Exception:  # noqa: BLE001 - a broken config only disables the feature
+    except Exception:
         logger.warning(
             "[Extensions] cannot read the configuration; falling back to environment and default directories",
             exc_info=True,

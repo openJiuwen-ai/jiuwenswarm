@@ -215,7 +215,7 @@ class SymphonyToolkit:
                 return timeout_payload()
             logger.exception("Symphony service failed: %s", operation)
             return {"success": False, "detail": f"symphony.{operation}: {exc}"}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Symphony service failed: %s", operation)
             return {"success": False, "detail": f"symphony.{operation}: {exc}"}
 
@@ -243,7 +243,7 @@ class SymphonyToolkit:
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         try:
             llm_config = self._llm_config_provider()
-        except Exception as exc:  # noqa: BLE001 - tool boundary returns a payload
+        except Exception as exc:
             logger.exception(
                 "Symphony request model resolution failed: %s",
                 operation,
@@ -499,7 +499,7 @@ class SymphonyToolkit:
             if config is None:
                 return bool(load_symphony_config().orchestration.enabled)
             return bool(load_symphony_config(config).orchestration.enabled)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("failed to load Symphony config; tools disabled: %s", exc)
             return False
 

@@ -53,7 +53,7 @@ class HarmonyOSAdapter(GatewayAdapter):
                 )
         except HarmonyOSProjectError as exc:
             return build_error_response(request, str(exc), code="BAD_REQUEST")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[HarmonyOSAdapter] %s failed: %s", request.req_method, exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         return AgentResponse(

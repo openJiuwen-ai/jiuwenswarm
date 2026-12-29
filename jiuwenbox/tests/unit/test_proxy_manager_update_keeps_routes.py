@@ -228,7 +228,7 @@ async def test_update_resets_cached_tls_context():
         await manager.start_proxy("secure")
         instance = manager.get_global_instance()
         proxy = instance.proxy
-        assert proxy._get_ssl_context(instance.config.routes[0]).verify_mode == ssl.CERT_REQUIRED  # noqa
+        assert proxy._get_ssl_context(instance.config.routes[0]).verify_mode == ssl.CERT_REQUIRED
 
         await manager.update_proxy(
             "secure",
@@ -244,7 +244,7 @@ async def test_update_resets_cached_tls_context():
         )
 
         assert instance.proxy is proxy
-        assert proxy._get_ssl_context(instance.config.routes[0]).verify_mode == ssl.CERT_NONE  # noqa
+        assert proxy._get_ssl_context(instance.config.routes[0]).verify_mode == ssl.CERT_NONE
     finally:
         await _stop_listener(manager)
 

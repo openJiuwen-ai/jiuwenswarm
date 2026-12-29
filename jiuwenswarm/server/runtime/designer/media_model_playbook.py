@@ -458,7 +458,7 @@ def synchronize_graph_style_from_brief(
         )
         analysis["production_specs"] = bible
         meta["production_specs"] = bible
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     graph["metadata"] = meta
     for node in graph.get("nodes") or []:

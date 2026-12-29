@@ -85,7 +85,7 @@ class HeartbeatSessionResolver:
             if not isinstance(data, dict) or not data:
                 raise RuntimeError("metadata.json must contain a non-empty object")
             return data
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(
                 f"temporary session metadata read failure for {session_id}: {exc}"
             ) from exc
@@ -151,7 +151,7 @@ class HeartbeatSessionResolver:
             return
         try:
             await self._scheduler.on_session_deleted(sid)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception(
                 "[HeartbeatSessionResolver] on_session_deleted callback failed "
                 "session_id=%s: %s",

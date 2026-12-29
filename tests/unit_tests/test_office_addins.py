@@ -53,13 +53,13 @@ def _load(path: str | Path) -> x509.Certificate:
 
 
 def _sha1(cert: x509.Certificate) -> str:
-    return cert.fingerprint(hashes.SHA1()).hex().upper()  # noqa: S324
+    return cert.fingerprint(hashes.SHA1()).hex().upper()
 
 
 def _issued_by(leaf: x509.Certificate, ca: x509.Certificate) -> bool:
     try:
         leaf.verify_directly_issued_by(ca)
-    except Exception:  # noqa: BLE001 - any failure means "not this CA"
+    except Exception:
         return False
     return True
 

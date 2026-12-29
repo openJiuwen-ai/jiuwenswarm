@@ -221,7 +221,7 @@ class RunCoordinator:
                 run_id,
                 self._graph_id,
             )
-        except Exception:  # noqa: BLE001 — healing must never block a trigger
+        except Exception:
             logger.debug(
                 "[design-run] zombie heal failed: graph=%s", self._graph_id, exc_info=True
             )

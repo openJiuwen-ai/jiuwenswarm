@@ -111,7 +111,7 @@ def notify_context_usage(
             name: bound_metadata[name] for name in ("channel_id", "user_id")
             if name in bound_metadata
         }
-    except Exception:  # noqa: BLE001 - failed observation must not break a completed round
+    except Exception:
         logger.debug("[ExtensionsV2] usage identity capture failed", exc_info=True)
         return None
     if project_root is not None:
@@ -168,5 +168,5 @@ async def _dispatch(
             Event(CONTEXT_USAGE_EVENT, update),
             context,
         )
-    except Exception:  # noqa: BLE001 - telemetry must not break the round
+    except Exception:
         logger.debug("[ExtensionsV2] context usage event failed", exc_info=True)

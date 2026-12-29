@@ -116,7 +116,7 @@ class SessionExecutionStateStore:
                 else:
                     with TenantContext.scoped(tenant_key):
                         result = self._retire_owner(session_id, owner_instance, tenant_key)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("execution recovery failed session_id=%s tenant_key=%s",
                                  session_id, tenant_key)
                 continue
@@ -159,7 +159,7 @@ class SessionExecutionStateStore:
             from jiuwenswarm.common.process_identity import read_process_identity
 
             front_boot = read_process_identity(os.getpid())
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("front process identity unavailable for admission recovery")
             front_boot = None
         candidates: set[tuple[str, int, float | str]] = set()
@@ -169,7 +169,7 @@ class SessionExecutionStateStore:
                 result = self._reconcile_restart_session(
                     session_id, live_owner_instances, front_boot, candidates,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("front restart recovery failed session_id=%s", session_id)
                 continue
             if result is not None:

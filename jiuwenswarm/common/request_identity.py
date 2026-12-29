@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from e2a.identity import (  # noqa: F401
+from e2a.identity import (
     ROUTING_METADATA_KEY,
     TENANT_ROUTING_FIELDS,
     USER_ID_FIELD,

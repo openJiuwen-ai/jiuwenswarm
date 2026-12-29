@@ -263,7 +263,7 @@ def llm_available() -> bool:
     _load_runtime_env()
     try:
         models = list_configured_models()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     for m in models:
         if not str(m.get("id") or m.get("model_name") or "").strip():
@@ -280,7 +280,7 @@ def _load_runtime_env() -> None:
         from jiuwenswarm.dotenv_early import load_dotenv_runtime
 
         load_dotenv_runtime(dotenv_path=get_env_file(), override=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -654,7 +654,7 @@ async def call_model_tool(
             _chat_confirmed = True
             clear_chat_model_billing_block()
         return result
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         blocked = note_chat_model_unavailable(exc)
         code, _ = classify_llm_failure(exc)
         logger.warning("call_model_tool failed: %s", exc)

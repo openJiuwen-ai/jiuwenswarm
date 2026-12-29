@@ -2,7 +2,7 @@
 
 """兼容别名：MCP 包清单解析已下沉 ``jiuwenswarm.common.mcp_package_manifest``。"""
 
-from jiuwenswarm.common.mcp_package_manifest import (  # noqa: F401
+from jiuwenswarm.common.mcp_package_manifest import (
     McpPackageError,
     McpPackageManifest,
     load_mcp_package,

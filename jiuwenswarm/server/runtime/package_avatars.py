@@ -93,7 +93,7 @@ def cached_package_avatar_url(
         return cached[1]
     try:
         url = resolve_package_avatar_url(raw, package_dir=package_dir)
-    except Exception:  # noqa: BLE001 - a broken icon must not break the catalog
+    except Exception:
         logger.debug("Unable to resolve package avatar URL", exc_info=True)
         return ""
     if url:

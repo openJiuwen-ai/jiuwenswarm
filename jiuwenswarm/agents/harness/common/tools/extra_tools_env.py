@@ -76,7 +76,7 @@ def load_extra_tools_from_env() -> list[Any]:
                         module_path,
                     )
             extra_tools.extend(cached)
-        except Exception as exc:  # noqa: BLE001 — one bad module must not block the rest
+        except Exception as exc:
             logger.warning(
                 "[extra_tools_env] Failed to load extra tools from '%s': %s",
                 module_path,

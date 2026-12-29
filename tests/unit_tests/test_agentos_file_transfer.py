@@ -226,8 +226,8 @@ def _make_router_with_runtime(*, sandbox_id: str = "inst-1") -> AgentOSRouterCli
         metadata={"session_id": "sess-1"},
     )
     runtime = AgentRuntime(info=info, key=key)
-    manager._runtimes[key] = runtime  # noqa: SLF001 - test helper
-    router._current_agent_types["user-1"] = "claude"  # noqa: SLF001 - test helper
+    manager._runtimes[key] = runtime
+    router._current_agent_types["user-1"] = "claude"
     return router
 
 
@@ -458,15 +458,15 @@ async def test_router_mkdir_container_dir_idempotent_created_false() -> None:
 async def test_router_third_party_upload_acquires_and_releases_runtime() -> None:
     """Third-party path must acquire so idle reaper cannot reap mid-transfer."""
     router = _make_router_with_runtime()
-    manager = router._agent_manager  # noqa: SLF001 - test helper
+    manager = router._agent_manager
     backend: _FileBackend = router._backend  # type: ignore[assignment]
-    key = next(iter(manager._runtimes))  # noqa: SLF001 - test helper
+    key = next(iter(manager._runtimes))
     seen_counts: list[int] = []
 
     original_upload = backend.upload_agent_file
 
     async def _upload_checking_hold(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        seen_counts.append(manager._runtimes[key].task_count)  # noqa: SLF001
+        seen_counts.append(manager._runtimes[key].task_count)
         return await original_upload(*args, **kwargs)
 
     backend.upload_agent_file = _upload_checking_hold  # type: ignore[method-assign]
@@ -481,7 +481,7 @@ async def test_router_third_party_upload_acquires_and_releases_runtime() -> None
 
     assert payload["success"] is True
     assert seen_counts == [1]
-    assert manager._runtimes[key].task_count == 0  # noqa: SLF001 - released in finally
+    assert manager._runtimes[key].task_count == 0
 
 
 @pytest.mark.asyncio

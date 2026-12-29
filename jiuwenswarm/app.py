@@ -160,7 +160,7 @@ def main() -> None:
         # (~80 MB of heap) into a process that never serves configuration requests.
         try:
             begin_system_plugin_recovery_session()
-        except Exception:  # noqa: BLE001 - recovery history must not block service startup
+        except Exception:
             logger.warning("[SystemPluginRecovery] could not create startup record", exc_info=True)
 
     threading.Thread(
@@ -178,7 +178,7 @@ def main() -> None:
         from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
 
         inject_file_download_secret_env(gateway_env, create=True)
-    except Exception:  # noqa: BLE001 - download secret injection must not block startup
+    except Exception:
         logger.debug("[SystemPluginRecovery] could not inject file download secret", exc_info=True)
     prepare_local_gateway_config(gateway_env)
     gateway_env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_config_dir))
@@ -226,7 +226,7 @@ def main() -> None:
     def _backend_restart_requested() -> bool:
         try:
             return _recovery().consume_backend_restart(recovery_session_id)
-        except Exception:  # noqa: BLE001 - recovery must not stop supervision
+        except Exception:
             logger.warning("[SystemPluginRecovery] could not read restart request", exc_info=True)
             return False
 

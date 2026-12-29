@@ -2578,7 +2578,7 @@ def main():
     log("=" * 60)
 
     global start_time
-    start_time = time.time()  # noqa: PLW0603
+    start_time = time.time()
 
     # 执行各阶段
     phase1_env_check()

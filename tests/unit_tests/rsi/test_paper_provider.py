@@ -135,7 +135,7 @@ def test_paper_provider_reads_usage_from_persisted_snapshots(tmp_path: Path):
     task_id = "rsi-paper"
     run_dir = tasks_root / task_id / "run"
     provider = PaperProvider(tasks_root)
-    provider._initialize_snapshots(task_id, run_dir, 1)  # noqa: SLF001 - snapshot contract
+    provider._initialize_snapshots(task_id, run_dir, 1)
     (run_dir / "model_calls.jsonl").write_text(
         json.dumps(
             {
@@ -173,7 +173,7 @@ def test_paper_provider_accepts_a_regular_file_and_stages_it(tmp_path: Path):
     validation = provider.validate_input(str(source))
     assert validation.valid is True
 
-    staged = provider._stage_input_file(source, run_dir)  # noqa: SLF001 - input staging contract
+    staged = provider._stage_input_file(source, run_dir)
     assert staged == [run_dir / "input" / "paper" / "paper.pdf"]
     assert staged[0].read_bytes() == b"paper input"
 
@@ -191,7 +191,7 @@ def test_paper_provider_accepts_and_stages_a_paper_directory(tmp_path: Path):
     provider = PaperProvider(tmp_path / "tasks")
 
     assert provider.validate_input(str(source)).valid is True
-    staged = provider._stage_input_file(source, run_dir)  # noqa: SLF001 - input staging contract
+    staged = provider._stage_input_file(source, run_dir)
 
     assert staged == [run_dir / "input" / "paper" / "paper"]
     assert (staged[0] / "main.tex").is_file()
@@ -261,7 +261,7 @@ def test_paper_provider_warns_before_truncating_node_files(tmp_path: Path):
     with patch(
         "jiuwenswarm.agents.harness.common.rsi.paper_provider.logger.warning"
     ) as warning:
-        files = provider._collect_provider_files(  # noqa: SLF001 - truncation contract
+        files = provider._collect_provider_files(
             run_dir,
             ["reports"],
             node_id="node-1",
@@ -283,7 +283,7 @@ def test_paper_provider_logs_when_model_environment_lock_is_busy():
     release_lock = threading.Event()
 
     def hold_lock() -> None:
-        with PaperProvider._MODEL_ENV_LOCK:  # noqa: SLF001 - lock observability contract
+        with PaperProvider._MODEL_ENV_LOCK:
             lock_started.set()
             release_lock.wait(timeout=2)
 
@@ -294,7 +294,7 @@ def test_paper_provider_logs_when_model_environment_lock_is_busy():
     waiter_done = threading.Event()
 
     def wait_for_lock() -> None:
-        with PaperProvider._temporary_model_environment(model):  # noqa: SLF001
+        with PaperProvider._temporary_model_environment(model):
             pass
         waiter_done.set()
 
@@ -358,7 +358,7 @@ async def test_paper_provider_projects_live_manager_reports_and_downloadable_pac
         )
         report_written.set()
         release.wait(timeout=5)
-        provider._make_iteration_package(  # noqa: SLF001 - seed the provider's final artifact
+        provider._make_iteration_package(
             run_dir,
             f"{task_id}-iteration-001",
             1,

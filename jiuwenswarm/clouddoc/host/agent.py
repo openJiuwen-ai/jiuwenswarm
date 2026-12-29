@@ -73,7 +73,7 @@ def user_text(session_id: str | None) -> str:
                     records.append(json.loads(line))
                 except ValueError:
                     continue  # a torn last line while the file is being appended to
-    except Exception:  # noqa: BLE001 - a missing or corrupt history must not break tools
+    except Exception:
         return ""
 
     out: list[str] = []
@@ -220,7 +220,7 @@ class CloudDocSessionTools:
             self.restore_stripped(instance)
         try:
             self._register(instance, unattended, config_base, register, unregister)
-        except Exception:  # noqa: BLE001 - co-scribe must not stop the request
+        except Exception:
             logger.exception("[clouddoc] tool registration failed; the turn runs without co-scribe tools")
 
     @staticmethod
@@ -395,7 +395,7 @@ class CloudDocSessionTools:
                     agent_roster=roster,
                     log=logger,
                 )
-        except Exception:  # noqa: BLE001 - a corrupt key must not end session setup
+        except Exception:
             logger.exception("[clouddoc] provider construction failed, tools not registered")
             return None
 
@@ -410,7 +410,7 @@ class CloudDocSessionTools:
             if turn_doc:
                 docs.add(str(turn_doc))
             prime_provider_kinds(provider, docs)
-        except Exception:  # noqa: BLE001 - priming must not stop the turn
+        except Exception:
             logger.debug("[clouddoc] turn-side kind priming skipped", exc_info=True)
 
         def live_specs() -> list[dict]:
@@ -445,7 +445,7 @@ class CloudDocSessionTools:
                 from jiuwenswarm.clouddoc.receipts import ReceiptStore
 
                 provider.receipt_sink = ReceiptStore()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # The chat path tolerates a missing sink (attended, ask-gated); the
                 # unattended direct-apply path re-checks and refuses without one.
                 logger.exception("[clouddoc] receipt sink unavailable on the toolkit path")

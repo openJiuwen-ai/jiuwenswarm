@@ -53,7 +53,7 @@ def _canonical(provider: Any, ref: str) -> str | None:
     """``ref`` as the provider names it, or None when it is not a reference it knows."""
     try:
         return str(provider.parse_doc_ref(ref) or "") or None
-    except Exception:  # noqa: BLE001 - "not mine" is an answer, whatever the shape
+    except Exception:
         return None
 
 # Host words that name a platform in a pasted link. A token alone says nothing about
@@ -441,7 +441,7 @@ def build_routed_provider(
         cf = str(spec["credentials_file"])
         try:
             children.append((cf, build(cf, agent_roster=agent_roster)))
-        except Exception:  # noqa: BLE001 - one bad key must not hide the other connections
+        except Exception:
             if log is not None:
                 log.exception("[clouddoc] connection %s could not be built; routing skips it", cf)
 

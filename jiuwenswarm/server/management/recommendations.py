@@ -125,7 +125,7 @@ class RecommendationsManagement:
             host = host._recommendation_host_instance()
             activate_recommendation_host(host)
             await host.start()
-        except Exception:  # noqa: BLE001 - recommendation must not block server start
+        except Exception:
             logger.warning(
                 "[AgentWebSocketServer] recommendation host failed to start",
                 exc_info=True,
@@ -144,7 +144,7 @@ class RecommendationsManagement:
         owner._recommendation_host = None
         try:
             await host.shutdown()
-        except Exception:  # noqa: BLE001 - recommendation must not block server stop
+        except Exception:
             logger.warning(
                 "[AgentWebSocketServer] recommendation host failed to stop",
                 exc_info=True,

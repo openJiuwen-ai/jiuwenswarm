@@ -831,7 +831,7 @@ async def test_dependency_state_reads_persisted_records(
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
     requires = (("demo.top", ">=1.0.0"),)
 
-    assert containers._dependency_state(requires, store) == "waiting"  # noqa: SLF001
+    assert containers._dependency_state(requires, store) == "waiting"
 
     store.upsert(
         ExtensionInstallRecord(
@@ -839,11 +839,11 @@ async def test_dependency_state_reads_persisted_records(
             active=False, enabled=True, domain="gateway", status="failed",
         )
     )
-    assert containers._dependency_state(requires, store) == "failed"  # noqa: SLF001
+    assert containers._dependency_state(requires, store) == "failed"
     store.remove("demo.top", "1.0.0")
 
     _simulate_gateway(store, "demo.top")
-    assert containers._dependency_state(requires, store) == "ready"  # noqa: SLF001
+    assert containers._dependency_state(requires, store) == "ready"
 
 @pytest.mark.asyncio
 async def test_cross_domain_dependency_keeps_the_member_pending(
@@ -862,7 +862,7 @@ async def test_cross_domain_dependency_keeps_the_member_pending(
         record = store.get_bundle("demo.bundle")
         assert record is not None and record.status == "partial"
     finally:
-        containers._cancel_retry("demo.bundle@2.0.0")  # noqa: SLF001 - stop the background retry
+        containers._cancel_retry("demo.bundle@2.0.0")
 
 
 @pytest.mark.asyncio

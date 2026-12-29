@@ -103,7 +103,7 @@ def run_in_sandbox(
                 environment=dict(extra_env) if extra_env else None,
             )
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_sandbox] exec failed for %r: %s", command, exc)
         return CommandResult(
             command=command, returncode=-1, stderr=f"sandbox exec failed: {exc}",
@@ -281,7 +281,7 @@ def _sandbox_settings() -> tuple[dict[str, Any], dict[str, Any]] | None:
 
         endpoint = get_sandbox_endpoint() or {}
         runtime = get_sandbox_runtime() or {}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_sandbox] sandbox config unavailable: %s", exc)
         return None
     if not runtime.get("enabled"):
@@ -297,7 +297,7 @@ def _get_sys_operation() -> Any | None:
     """Return the sandbox SysOperation used for installs, registering it lazily."""
     try:
         from openjiuwen.core.runner.runner import Runner
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_sandbox] openjiuwen Runner unavailable: %s", exc)
         return None
     existing = _registered(Runner, _SYSOP_ID)
@@ -327,7 +327,7 @@ def _get_sys_operation() -> Any | None:
                 return shared
         try:
             added = Runner.resource_mgr.add_sys_operation(card)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[mcp.cli_sandbox] add sandbox sys_operation failed: %s", exc)
             return None
         if added is not None and hasattr(added, "is_err") and added.is_err():
@@ -368,7 +368,7 @@ def _build_card(endpoint: dict[str, Any], runtime: dict[str, Any]) -> Any | None
             fallback_on_failure=False,
             project_dir=_project_dir(),
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_sandbox] build sandbox sysop card failed: %s", exc)
         return None
     if card is None:
@@ -435,7 +435,7 @@ def _runtime_dir() -> Path | None:
         from jiuwenswarm.common.paths import get_agent_workspace_dir
 
         return Path(get_agent_workspace_dir()) / "mcp" / ".cli_runtime"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_sandbox] runtime dir unavailable: %s", exc)
         return None
 
@@ -526,7 +526,7 @@ def _registered(runner: Any, sysop_id: str) -> Any | None:
         return None
     try:
         return runner.resource_mgr.get_sys_operation(sysop_id)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[mcp.cli_sandbox] sys_operation lookup failed: %s", exc)
         return None
 
@@ -546,7 +546,7 @@ def _sandbox_key_owner(card: Any) -> str | None:
         manager = registry.sys_operation()
         owner_map = getattr(manager, "_sandbox_key_owner_map", {}) or {}
         return owner_map.get(key)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[mcp.cli_sandbox] isolation key resolve failed: %s", exc)
         return None
 

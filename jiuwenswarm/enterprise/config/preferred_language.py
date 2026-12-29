@@ -46,7 +46,7 @@ def _yaml_or_en() -> str:
         lang = _normalize(configured_language())
         if lang:
             return lang
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("read yaml preferred_language failed", exc_info=True)
     return "en"
 
@@ -88,7 +88,7 @@ async def resolve_preferred_language_async(user_id: str | None) -> str:
                 return memo[uid]
             try:
                 lang = await _db_get_language(uid)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("preferred_language db get failed user_id=%s", uid)
                 lang = None
             if lang:
@@ -102,7 +102,7 @@ async def resolve_preferred_language_async(user_id: str | None) -> str:
             return resolved
         try:
             default_lang = await _db_get_language(DEFAULT_USER_ID)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "preferred_language db get failed user_id=%s", DEFAULT_USER_ID
             )
@@ -508,7 +508,7 @@ async def resolve_model_response_language_async(user_id: str | None) -> str:
         value = await _db_get_model_response_language(DEFAULT_USER_ID)
         if value:
             return value
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception(
             "model_response_language db get failed user_id=%s", user_id,
         )

@@ -360,7 +360,7 @@ class FeishuReader:
         if key not in self._object_tokens:
             try:
                 await self._resolve_meta(doc_ref)
-            except Exception:  # noqa: BLE001 - fall back to the reference itself
+            except Exception:
                 pass
         return self._object_tokens.get(key, key)
 

@@ -144,7 +144,7 @@ def build_render_core_handler(
             elif on_delivered is not None:
                 try:
                     await on_delivered(request, ops)
-                except Exception:  # noqa: BLE001 - bookkeeping must not turn a delivered frame into failure
+                except Exception:
                     logger.exception("[WebUI] could not commit state dependencies: %s", request.target.key)
 
             for evicted in claim.evicted:
@@ -165,7 +165,7 @@ def _notify_dropped(callback: Callable[[RenderTarget], None] | None, target: Ren
         return
     try:
         callback(target)
-    except Exception:  # noqa: BLE001 - cleanup bookkeeping must not fail a delivered clear
+    except Exception:
         logger.exception("[WebUI] could not drop state dependencies: %s", target.key)
 
 

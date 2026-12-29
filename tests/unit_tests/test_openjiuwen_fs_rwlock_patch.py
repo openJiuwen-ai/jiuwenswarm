@@ -42,7 +42,7 @@ async def test_concurrent_readers_release_without_task_mismatch(tmp_path: Path) 
             async with lock.read(timeout=5.0):
                 await barrier.wait()
                 await asyncio.sleep(0.05)
-        except BaseException as exc:  # noqa: BLE001 — collect for assertion
+        except BaseException as exc:
             errors.append(exc)
 
     await asyncio.gather(reader(), reader())

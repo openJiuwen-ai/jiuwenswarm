@@ -223,7 +223,7 @@ def _read_raw_config() -> dict[str, Any]:
             from jiuwenswarm.common.yaml_utils import safe_yaml_load
 
             loaded = safe_yaml_load(handle) or {}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[config_service] failed to read config.yaml: %s", exc)
         return {}
     return loaded if isinstance(loaded, dict) else {}
@@ -596,7 +596,7 @@ def get_panel() -> dict[str, Any]:
             payload["a2ui_enabled"] = (
                 "true" if get_a2ui_config(raw).enabled else "false"
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             payload["a2ui_enabled"] = "false"
         trajectory_cfg = raw.get("trajectory_ui") or {}
         payload["trajectory_ui_enabled"] = _bool_text(trajectory_cfg.get("enabled"), False)
@@ -712,13 +712,13 @@ def get_panel() -> dict[str, Any]:
                     payload["swarmflow_default_enabled"] = (
                         "true" if policy.get("default_enabled") is True else "false"
                     )
-            except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+            except Exception:
                 logger.warning(
                     "[config_service] swarmflow policy resolve failed; failing closed",
                     exc_info=True,
                 )
                 payload["swarmflow_allowed"] = "false"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[config_service] panel yaml merge failed: %s", exc)
         for key, value in flatten_moa_for_config_panel({}).items():
             payload.setdefault(key, value)
@@ -761,7 +761,7 @@ def get_panel() -> dict[str, Any]:
             from jiuwenswarm.enterprise.edition import is_enterprise as _is_enterprise
 
             payload.setdefault("swarmflow_allowed", "false" if _is_enterprise() else "true")
-        except Exception:  # noqa: BLE001
+        except Exception:
             payload.setdefault("swarmflow_allowed", "true")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
         payload.setdefault("team_leader_harness", NATIVE_LEADER_HARNESS)
@@ -811,7 +811,7 @@ def _overlay_swarmflow_gate_for_request(
         )
 
         policy = asyncio.run(resolve_enterprise_swarmflow(request))
-    except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+    except Exception:
         logger.warning(
             "[config_service] swarmflow policy resolve failed; failing closed",
             exc_info=True,

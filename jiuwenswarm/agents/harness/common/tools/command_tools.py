@@ -1011,7 +1011,7 @@ def _execution_process_environment() -> dict[str, str]:
         from jiuwenswarm.common.paths import get_agent_root_dir
 
         env["JIUWENSWARM_AGENT_ROOT"] = str(get_agent_root_dir())
-    except Exception:  # noqa: BLE001 - path hint is best-effort only
+    except Exception:
         pass
     return env
 

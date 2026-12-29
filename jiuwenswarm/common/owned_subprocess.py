@@ -101,7 +101,7 @@ def stop_owned_process(pid: int) -> bool:
         return False
     try:
         return _stop_one(owned)
-    except Exception:  # noqa: BLE001 - caller can fall back to its own kill
+    except Exception:
         logger.warning("owned subprocess %s pid=%s did not stop", owned.label, owned.pid, exc_info=True)
         return False
 
@@ -114,7 +114,7 @@ def stop_owned_subprocesses() -> None:
     for item in owned:
         try:
             _stop_one(item)
-        except Exception:  # noqa: BLE001 - one leftover must not keep the others
+        except Exception:
             logger.warning("owned subprocess %s pid=%s did not stop", item.label, item.pid, exc_info=True)
 
 

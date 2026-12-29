@@ -309,7 +309,7 @@ class Scheduler:
                 time.monotonic_ns(),
                 failed=failed,
             )
-        except Exception:  # noqa: BLE001 - tracing never changes scheduling
+        except Exception:
             return
 
     async def _execute_scheduled_task(self, task: dict[str, Any]) -> None:

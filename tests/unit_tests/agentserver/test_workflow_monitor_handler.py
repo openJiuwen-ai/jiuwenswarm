@@ -549,7 +549,7 @@ class TestExtractProgressPassthrough:
             script_path = "/abs/path/foo.py"
 
         class _Ev:
-            def get_payload(self):  # noqa: ANN202
+            def get_payload(self):
                 return _Payload()
 
         p = h._extract_progress(_Ev())
@@ -582,7 +582,7 @@ class TestExtractProgressPassthrough:
             agent_type = "codex"
 
         class _Ev:
-            def get_payload(self):  # noqa: ANN202
+            def get_payload(self):
                 return _Payload()
 
         p = h._extract_progress(_Ev())
@@ -603,7 +603,7 @@ class TestExtractProgressPassthrough:
             agent_type = None; agent_template = "clip"; display_name = "视频镜头师"
 
         class _Ev:
-            def get_payload(self):  # noqa: ANN202
+            def get_payload(self):
                 return _Payload()
 
         p = h._extract_progress(_Ev())

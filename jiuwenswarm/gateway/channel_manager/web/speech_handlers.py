@@ -64,7 +64,7 @@ def create_voice_handlers(
             return
         try:
             audio, mime, model = await speech.synthesize_speech(text)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             error = service_failure(exc, stage="TTS 合成", request_id=req_id)
             await asyncio.to_thread(log_event, {
                 **request_log,
@@ -136,7 +136,7 @@ def create_voice_handlers(
             transcript = await speech.transcribe_audio(
                 [(data_url, "用户麦克风")],
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             error = service_failure(exc, stage="ASR 语音识别", request_id=req_id)
             await asyncio.to_thread(log_asr, {
                 **request_log,

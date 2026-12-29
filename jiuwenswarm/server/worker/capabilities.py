@@ -69,7 +69,7 @@ async def start_optional_preparation(
                     "request_id": "zen-models-ready", "channel_id": "web",
                     "payload": {"event_type": "models.updated"},
                 }), name="zen-models-ready-push")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("[Worker] models.updated push failed", exc_info=True)
 
     async def prepare_zen() -> bool:
@@ -110,7 +110,7 @@ async def start_optional_preparation(
         runtime.zen_task = asyncio.create_task(prepare_zen(), name="zen-free-models-warmup")
         try:
             await prepare_teammate()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[Worker] teammate bootstrap daemon start failed: %s", exc)
     get_manager = getattr(server, "get_agent_manager", None)
     manager = get_manager() if callable(get_manager) else None

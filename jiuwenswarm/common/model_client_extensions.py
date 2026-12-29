@@ -125,7 +125,7 @@ def load_extra_model_clients() -> list[ModuleType]:
 
         try:
             module = _import_module(name, source)
-        except Exception:  # noqa: BLE001 - isolate customer extension failures
+        except Exception:
             logger.exception(
                 "[ModelClientExtensions] Failed to load %s from %s",
                 name,

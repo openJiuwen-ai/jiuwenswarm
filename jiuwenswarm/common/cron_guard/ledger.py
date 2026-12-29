@@ -93,7 +93,7 @@ class CronRunLedger:
             self._conn = conn
             self._degraded = False
             return conn
-        except Exception as exc:  # noqa: BLE001 — ledger failure degrades, never blocks
+        except Exception as exc:
             logger.warning("[cron_guard] ledger unavailable at %s: %s (degraded: memory-only)", self._path, exc)
             self._degraded = True
             return None
@@ -112,7 +112,7 @@ class CronRunLedger:
                     (run_id, job_id, sid, STATE_RUNNING, time.time()),
                 )
                 conn.commit()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[cron_guard] ledger start_run(%s) failed: %s", run_id, exc)
 
     def update_budget(self, run_id: str, snapshot: dict[str, Any]) -> None:
@@ -133,7 +133,7 @@ class CronRunLedger:
                     ),
                 )
                 conn.commit()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[cron_guard] ledger update_budget(%s) failed: %s", run_id, exc)
 
     def finish_run(
@@ -182,7 +182,7 @@ class CronRunLedger:
                          state, time.time(), time.time(), trip_reason, 1 if reaped else 0),
                     )
                 conn.commit()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[cron_guard] ledger finish_run(%s) failed: %s", run_id, exc)
 
     def mark_orphans(self) -> int:
@@ -211,7 +211,7 @@ class CronRunLedger:
                 )
                 conn.commit()
                 return cur.rowcount
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[cron_guard] ledger mark_orphans failed: %s", exc)
             return 0
 
@@ -241,7 +241,7 @@ class CronRunLedger:
                 cur = conn.execute(sql, params)
                 row = cur.fetchone()
                 return dict(row) if row is not None else None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[cron_guard] ledger query failed: %s", exc)
             return None
 
@@ -250,7 +250,7 @@ class CronRunLedger:
             if self._conn is not None:
                 try:
                     self._conn.close()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
                 self._conn = None
 
@@ -270,7 +270,7 @@ def get_run_ledger(path: str | os.PathLike[str] | None = None) -> CronRunLedger:
                     from .config import get_cron_guard_config
 
                     cfg_path = (get_cron_guard_config().get("budget_ledger") or {}).get("path")
-                except Exception:  # noqa: BLE001
+                except Exception:
                     cfg_path = None
             _ledger = CronRunLedger(path or cfg_path)
         return _ledger
@@ -284,7 +284,7 @@ def sync_budget_to_ledger(ctx: Any) -> None:
     """
     try:
         get_run_ledger().update_budget(ctx.run_id, ctx.budget.snapshot())
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[cron_guard] ledger sync failed: %s", exc)
 
 

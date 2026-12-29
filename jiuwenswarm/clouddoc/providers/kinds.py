@@ -51,7 +51,7 @@ def prime_provider_kinds(provider, doc_ids) -> None:
                 kind = ((docs.get(str(doc)) or {}).get("panel_meta") or {}).get("kind") or ""
                 if kind:
                     note(str(doc), kind)
-    except Exception:  # noqa: BLE001 - priming must never take a host down
+    except Exception:
         logger.debug("[clouddoc] kind priming skipped", exc_info=True)
 
 
@@ -107,7 +107,7 @@ def persisted_kinds(doc_ids) -> dict[str, str]:
             if kind:
                 out[str(doc)] = str(kind)
         return out
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
 
 
@@ -134,7 +134,7 @@ def adopted_titles(doc_ids) -> list[str]:
             if title:
                 out.append(str(title))
         return out
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
 

@@ -598,7 +598,7 @@ class TopicPreparePipeline:
             return "context_limit_unverified"
         try:
             base_invoke_stage = self._stage_invoker_factory(config)
-        except Exception:  # noqa: BLE001 - unavailable provider is fail-closed
+        except Exception:
             return "background_model_unavailable"
         provider_unavailable = False
 
@@ -608,7 +608,7 @@ class TopicPreparePipeline:
             try:
                 with provider_invocation_context(host_attempt_id=attempt_id):
                     return await base_invoke_stage(stage, system_prompt, payload)
-            except Exception:  # noqa: BLE001 - v4 adapters classify the stage
+            except Exception:
                 provider_unavailable = True
                 raise
 
@@ -627,7 +627,7 @@ class TopicPreparePipeline:
                 records_loader=self._records_loader,
                 now=self._now,
             ).refresh(state_only_for_v5=True)
-        except Exception:  # noqa: BLE001 - do not start I1–I5 on state failure
+        except Exception:
             return (
                 "background_model_unavailable"
                 if provider_unavailable
@@ -662,7 +662,7 @@ class TopicPreparePipeline:
                 )
             except StateMaintenanceReceiptError as exc:
                 return exc.reason
-            except Exception:  # noqa: BLE001 - receipt is a hard S1 boundary
+            except Exception:
                 return "state_receipt_persist_failed"
             return ""
         if provider_unavailable:

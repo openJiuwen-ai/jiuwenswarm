@@ -59,7 +59,7 @@ class SessionsManagement:
         offset = max(0, offset)
         try:
             sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[AgentWebSocketServer] 获取会话列表失败: %s", exc)
             # Web/其他通道必须看到失败，不能把内部错误伪装成「没有会话」；TUI 保持原有空列表语义。
             if str(request.channel_id or "").strip().lower() != "tui":
@@ -238,7 +238,7 @@ class SessionsManagement:
                                 and previous_project_id != project.project_id
                             ):
                                 await recommendation_host.session_left_project(previous_project_id, sid)
-                        except Exception:  # noqa: BLE001 - rebind already persisted
+                        except Exception:
                             logger.warning(
                                 "[AgentWebSocketServer] session rebind recommendation "
                                 "hook failed: session_id=%s",

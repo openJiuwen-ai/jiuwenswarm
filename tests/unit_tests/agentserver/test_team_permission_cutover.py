@@ -34,7 +34,7 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
     RootPermissionDispatch,
 )
 from tests.unit_tests.agentserver.permissions.test_round_state_persistence import (
-    sqlite_checkpoint,  # noqa: F401
+    sqlite_checkpoint,
 )
 
 
@@ -642,7 +642,7 @@ async def _save_native_batch(child, batch):
 
 
 @pytest.fixture
-async def native_cutover(tmp_path, monkeypatch, request, sqlite_checkpoint):  # noqa: F811
+async def native_cutover(tmp_path, monkeypatch, request, sqlite_checkpoint):
     """Persist inert interrupted steps in the real native SQLite provider."""
     from openjiuwen.agent_teams.runtime.metadata import (
         TEAM_DB_STATE_KEY,

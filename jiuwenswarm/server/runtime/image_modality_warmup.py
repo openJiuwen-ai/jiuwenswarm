@@ -154,7 +154,7 @@ def _enumerate_probe_targets(config_base: dict[str, Any]) -> dict[tuple[str, str
             continue
         try:
             model = build_model_from_entry(model_client_config, model_config_obj)
-        except Exception as exc:  # noqa: BLE001 - a bad entry must not stop the rest
+        except Exception as exc:
             logger.warning("[ImageModalityWarmup] %s: unusable entry, not probed: %s", label, exc)
             continue
         key = probe_cache_key(model)
@@ -222,7 +222,7 @@ def _neutralize_contested_target(target: _ProbeTarget) -> bool:
     )
     try:
         target.model = build_model_from_entry(target.model_client_config, {})
-    except Exception as exc:  # noqa: BLE001 - a bad entry must not stop the rest
+    except Exception as exc:
         logger.warning(
             "[ImageModalityWarmup] %s: cannot rebuild without request configuration, "
             "not probed: %s",

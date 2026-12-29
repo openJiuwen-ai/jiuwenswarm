@@ -1,7 +1,6 @@
 """Real SDK coverage for root coordination without session Smart ownership."""
 
 # Imported pytest fixtures intentionally share test parameter names.
-# ruff: noqa: F811
 
 from copy import deepcopy
 from unittest.mock import AsyncMock, Mock
@@ -19,7 +18,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
-from tests.unit_tests.agentserver.permissions.test_permission_admission_edges import built_edges  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_admission_edges import built_edges
 
 
 SMART_ROOT_TYPES = (

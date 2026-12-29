@@ -38,7 +38,7 @@ def _audit_skill_authorize(event: str, skill_name: str) -> None:
             message=event,
             extra={"skill_name": skill_name},
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("skill_authorize audit skipped", exc_info=True)
 
 
@@ -201,7 +201,7 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
                     _audit_skill_authorize("skill_authorize_check", skill_name)
             else:
                 _audit_skill_authorize("skill_authorize_decision", skill_name)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("skill_authorize audit skipped", exc_info=True)
         await super()._run_approval_flow(call)
 

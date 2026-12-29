@@ -275,7 +275,7 @@ def register_request_model(model: Any) -> str:
         config = LLMConfig.from_model(model)
         reference = config.identity_digest()
         entry = _RegisteredRequestModel(config=config)
-    except Exception as exc:  # noqa: BLE001 - converted to a tool result later
+    except Exception as exc:
         reference = hashlib.sha256(
             f"invalid:{id(model)}:{type(exc).__name__}".encode("utf-8")
         ).hexdigest()

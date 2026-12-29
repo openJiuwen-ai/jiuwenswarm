@@ -126,8 +126,8 @@ def ensure_dependencies(auto_install: bool) -> None:
 AUTO_INSTALL = "--no-auto-install" not in sys.argv
 ensure_dependencies(AUTO_INSTALL)
 
-import pymupdf  # type: ignore  # noqa: E402
-from PIL import Image, ImageDraw, ImageFont  # type: ignore  # noqa: E402
+import pymupdf  # type: ignore
+from PIL import Image, ImageDraw, ImageFont  # type: ignore
 
 
 ARXIV_ID_RE = re.compile(r"^(?P<id>\d{4}\.\d{4,5}(?:v\d+)?)$")

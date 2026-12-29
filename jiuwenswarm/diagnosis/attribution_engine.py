@@ -342,7 +342,7 @@ def _default_workspace_resolver(session_id: str) -> str:
     default = str(get_default_project_session_workspace_dir(session_id))
     try:
         metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False) or {}
-    except Exception:  # noqa: BLE001 - metadata is a hint; keep the default
+    except Exception:
         return default
     project_dir = metadata.get("project_dir")
     if not isinstance(project_dir, str) or not project_dir.strip():
@@ -387,7 +387,7 @@ class _QueueStatusSink:
             self._queue.put_nowait(
                 EngineEvent(stage_id, "output_delta", text_delta=_render_llm_line(event, self._text)),
             )
-        except Exception:  # noqa: BLE001 - status loss must not break the run
+        except Exception:
             logger.debug("[diagnosis] llm status line dropped", exc_info=True)
 
 
@@ -673,7 +673,7 @@ class _StreamingRuntime(NodeBackedRuntime):
     def _log(self, line: str) -> None:
         try:
             self._queue.put_nowait(EngineEvent("attribute", "output_delta", text_delta=line))
-        except Exception:  # noqa: BLE001 - a lost log line must not break the run
+        except Exception:
             logger.debug("[diagnosis] attribution log line dropped", exc_info=True)
 
     def _updated(self, status: str) -> str:
@@ -689,7 +689,7 @@ class _StreamingRuntime(NodeBackedRuntime):
                 )
             judges, _ = _translate_evolution_judge(self, self._signals, self.nodes)
             self._queue.put_nowait(EngineEvent("attribute", "evolution_judge", evolution_judge=judges))
-        except Exception:  # noqa: BLE001 - a lost update must not break the run
+        except Exception:
             logger.debug("[diagnosis] attribution table update dropped", exc_info=True)
 
     def _record_cause(self, bucket: str, signal_id: str, entries: list[dict[str, Any]]) -> str:
@@ -990,7 +990,7 @@ class AttributionCoreEngine:
                     text["parse_invalid"].format(reason=exc.message),
                 ) from exc
             raise EngineError("TASK_INCOMPLETE", text["parse_incomplete"]) from exc
-        except Exception as exc:  # noqa: BLE001 - a failed call after retries is a named failure
+        except Exception as exc:
             raise EngineError(
                 "MODEL_CALL_FAILED",
                 text["model_failed"].format(reason=str(exc)[:200] or type(exc).__name__),

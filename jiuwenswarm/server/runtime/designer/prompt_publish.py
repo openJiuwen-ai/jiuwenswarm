@@ -103,7 +103,7 @@ def persist_and_publish_node_prompt(
                 cfg[key] = live_cfg[key]
         stored_node["config"] = cfg
         saved = store.save_graph(target)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("persist node prompt failed: node=%s", node_id, exc_info=True)
         return None
     _push_saved_graph(saved)
@@ -125,7 +125,7 @@ def _push_saved_graph(saved: dict[str, Any]) -> None:
             if callable(callback):
                 callback(dict(saved))
                 return
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("prompt graph push via context failed", exc_info=True)
     if not session_id:
         return
@@ -133,7 +133,7 @@ def _push_saved_graph(saved: dict[str, Any]) -> None:
         from jiuwenswarm.server.runtime.design.team_bridge import push_graph_update
 
         push_graph_update(channel_id, session_id, dict(saved))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("prompt graph push failed: session=%s", session_id, exc_info=True)
 
 
@@ -147,7 +147,7 @@ def emit_prompt_artifact(ctx: Any, prompt: str) -> None:
         try:
             callback(text)
             return
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("on_prompt_artifact callback failed", exc_info=True)
     if ctx is None:
         return

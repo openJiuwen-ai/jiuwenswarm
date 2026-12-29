@@ -31,5 +31,5 @@ class RuntimeRecordSink:
         try:
             level, name, outcome = self._kinds.take(record.span_id)
             self._writer.offer(_Pending(record, name, outcome), level=level)
-        except Exception:  # noqa: BLE001 - consumer failures must stay local
+        except Exception:
             logger.warning("runtime trace: consumer failed", exc_info=True)

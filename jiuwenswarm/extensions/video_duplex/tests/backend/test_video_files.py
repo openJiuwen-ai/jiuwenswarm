@@ -9,7 +9,7 @@ import pytest
 
 
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
-    empty_task_file_query,  # noqa: F401 -- pytest fixture
+    empty_task_file_query,
 )
 
 from jiuwenswarm.extensions.video_duplex.backend import video_live, video_search

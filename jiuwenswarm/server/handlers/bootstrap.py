@@ -90,7 +90,7 @@ async def handle_initialize(ctx: RequestContext) -> None:
         logger.info("[AgentServer] initialize completed: capabilities=%s", capabilities)
 
     except Exception as e:
-        logger.exception("[AgentServer] initialize failed: %s", e)  # noqa: TRY401
+        logger.exception("[AgentServer] initialize failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -185,7 +185,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 "preserving %s",
                 type(primary_error).__name__,
             )
-        except Exception as abort_error:  # noqa: BLE001
+        except Exception as abort_error:
             logger.warning(
                 "[AgentServer] session.create abort failed while preserving %s: %s",
                 (
@@ -360,7 +360,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
         )
         await ctx.sink.send_response(response)
     except Exception as error:
-        logger.exception("[AgentServer] %s failed: %s", operation, error)  # noqa: TRY401
+        logger.exception("[AgentServer] %s failed: %s", operation, error)
         await abort_prepared(error)
         if response_delivered:
             return
@@ -482,7 +482,7 @@ async def handle_session_fork(ctx: RequestContext) -> None:
         )
         await ctx.sink.send_response(resp)
     except Exception as e:
-        logger.exception("[AgentServer] session.fork failed: %s", e)  # noqa: TRY401
+        logger.exception("[AgentServer] session.fork failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -507,7 +507,7 @@ async def handle_session_fork(ctx: RequestContext) -> None:
                     "preserving %s",
                     type(primary_error).__name__,
                 )
-            except Exception as abort_exc:  # noqa: BLE001
+            except Exception as abort_exc:
                 logger.warning(
                     "[AgentServer] session.fork abort failed: %s",
                     abort_exc,

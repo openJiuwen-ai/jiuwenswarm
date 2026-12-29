@@ -543,7 +543,7 @@ def _heuristic_clips(prompt: str, characters: list[dict[str, str]]) -> list[dict
         )
 
         shot_ceiling = _explicit_clip_count_from_prompt(prompt)
-    except Exception:  # noqa: BLE001
+    except Exception:
         shot_ceiling = 0
     covered = {cid for s in shots for cid in s.get("character_ids") or []}
     for ch in characters:
@@ -731,7 +731,7 @@ def _director_pipeline_decisions(
         explicit = _explicit_clip_count_from_prompt(prompt or "")
         if explicit >= 1:
             budget = explicit
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     budget = max(1, budget)
 
@@ -963,7 +963,7 @@ def heuristic_analysis(prompt: str) -> dict[str, Any]:
         )
 
         explicit = int(_explicit_clip_count_from_prompt(prompt) or 0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         explicit = 0
 
     primary_setting = str((scenes[0] or {}).get("id") or "set_1") if scenes else "set_1"
@@ -1495,7 +1495,7 @@ def _normalize_llm_analysis(
         )
 
         explicit = int(_explicit_clip_count_from_prompt(user_prompt) or 0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         explicit = 0
     # The user's explicit N-shot is the only ceiling. Otherwise keep every shot.
     # Heuristic budget is only a fallback when the model returned no shots.
@@ -1859,7 +1859,7 @@ async def analyze_creative_brief(
             f"Chat model timed out after {elapsed:.0f}s during script analysis ({detail}).",
             code=LLM_API_ERROR,
         ) from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("LLM script analysis failed: %s", exc)
         raise DesignerLlmError(
             f"Chat model request failed during script analysis: {exc}",

@@ -19,6 +19,6 @@ async def query_after_error(
     """Query once without retrying the write or replacing its original error."""
     try:
         return await manager.query(package_id), None
-    except Exception:  # noqa: BLE001 - a query failure does not prove the package is inactive
+    except Exception:
         logger.exception("[ExtensionsV2] state query failed after management error")
         return None, "Current package state could not be confirmed"

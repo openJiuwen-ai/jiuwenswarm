@@ -23,7 +23,7 @@ import pytest
 pytestmark = [pytest.mark.integration, pytest.mark.system]
 
 try:
-    from jiuwenswarm.agents.harness.common.memory.dreaming import DreamingOrchestrator  # noqa: F401
+    from jiuwenswarm.agents.harness.common.memory.dreaming import DreamingOrchestrator
 except ImportError:
     pytest.skip("openjiuwen dreaming module is not available", allow_module_level=True)
 

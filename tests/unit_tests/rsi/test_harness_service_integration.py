@@ -33,7 +33,7 @@ async def _wait_for_status(context, task_id: str, expected: str) -> None:
 
 
 async def _stop_worker(context) -> None:
-    runner = context.worker._run_task  # noqa: SLF001 - test lifecycle cleanup
+    runner = context.worker._run_task
     if runner is not None and not runner.done():
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):

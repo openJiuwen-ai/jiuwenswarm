@@ -30,15 +30,15 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from docx import Document                    # noqa: E402
-from docx.shared import Pt, Cm               # noqa: E402
-from docx.enum.text import WD_ALIGN_PARAGRAPH  # noqa: E402
-from docx.oxml.ns import qn                  # noqa: E402
+from docx import Document
+from docx.shared import Pt, Cm
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
 
-import renderer                               # noqa: E402
-import docx_replace                           # noqa: E402
-from md_parser import parse_markdown          # noqa: E402
-from md_export import docx_to_markdown        # noqa: E402
+import renderer
+import docx_replace
+from md_parser import parse_markdown
+from md_export import docx_to_markdown
 
 logger = logging.getLogger("docx_pro")
 

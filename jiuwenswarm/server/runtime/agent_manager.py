@@ -661,7 +661,7 @@ class AgentManager:
             mcp_enabled = sorted(
                 str(r.get("name", "")) for r in list_tui_enabled_mcps()
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             mcp_enabled = []
         payload = {
             "config": config,
@@ -844,7 +844,7 @@ class AgentManager:
                         await refresher()
                 except asyncio.CancelledError as exc:
                     cancelled = exc
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[AgentManager] PersonalContext Rail refresh failed: %s",
                         type(exc).__name__,
@@ -1027,7 +1027,7 @@ class AgentManager:
             return False
         try:
             return bool(probe(session_id))
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[AgentManager] live subagent probe failed: session_id=%s",
                 session_id,
@@ -1177,7 +1177,7 @@ class AgentManager:
                             f"adapter on {channel_key} returned ok=False for "
                             f"'{name}'/{action} (register/unregister rejected)"
                         )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     # register_mcp_by_name surfaces plain Exceptions only
                     # (openjiuwen add_tool_server coerces cancel-scope errors to
                     # WorkflowError). Collect the first failure so the caller
@@ -1241,7 +1241,7 @@ class AgentManager:
                 try:
                     if agent.sync_mcp_credentials():
                         return  # synced — env is process-global
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.debug(
                         "[AgentManager] sync_mcp_credentials on %s failed: %s",
                         _cache_key, exc,
@@ -1261,7 +1261,7 @@ class AgentManager:
                 try:
                     if agent.clear_mcp_credentials(name):
                         return  # cleared — env is process-global
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.debug(
                         "[AgentManager] clear_mcp_credentials '%s' on %s failed: %s",
                         name, _cache_key, exc,
@@ -1280,7 +1280,7 @@ class AgentManager:
             for _cache_key, agent in list(channel_agents.items()):
                 try:
                     await agent.refresh_skill_rails()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[AgentManager] refresh_skill_rails on %s/%s failed: %s",
                         channel_key, _cache_key, exc,
@@ -1858,7 +1858,7 @@ class AgentManager:
                     )
                     succeeded += 1
                     applied.append(agent)
-                except Exception as exc:  # noqa: BLE001 - rollback below
+                except Exception as exc:
                     failed.append(
                         {
                             "channel": str(channel_key),
@@ -1889,7 +1889,7 @@ class AgentManager:
                             config_path=runtime_path,
                             installation_id=installation_id,
                         )
-                except Exception as exc:  # noqa: BLE001 - expose rollback conflict
+                except Exception as exc:
                     rollback_failures.append(str(exc))
             if rollback_failures:
                 raise RsiHarnessInstallConflict(
@@ -2082,7 +2082,7 @@ class AgentManager:
             from openjiuwen.core.foundation.llm.model_clients.anthropic_model_client import (
                 AnthropicModelClient,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[AgentManager] LLM client evict skipped (import failed): %s", exc)
             return
 
@@ -2115,7 +2115,7 @@ class AgentManager:
         new_configs: dict[tuple, Any] = {}
         try:
             entries = get_available_models(effective_config if isinstance(effective_config, dict) else None)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[AgentManager] build live model configs failed: %s", exc)
             return
         for entry in entries or []:
@@ -2125,7 +2125,7 @@ class AgentManager:
                 mcc_fields["client_provider"] = "OpenAI"
             try:
                 cfg = ModelClientConfig(**mcc_fields)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[AgentManager] skip invalid model config during evict: %s", exc)
                 continue
             new_configs[_diff_key(cfg)] = cfg
@@ -2137,7 +2137,7 @@ class AgentManager:
         for client_cls in (OpenAIModelClient, AnthropicModelClient):
             try:
                 await client_cls.aclose_connections(removed)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[AgentManager] %s.aclose_connections failed: %s", client_cls.__name__, exc)
 
     async def recreate_agent(self, channel_id: str, *, immediate: bool = True) -> None:
@@ -2180,7 +2180,7 @@ class AgentManager:
             if hasattr(agent, "cleanup"):
                 try:
                     await agent.cleanup()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[AgentManager] recreate cleanup failed (mode=%s): %s",
                         mode_key,
@@ -2219,7 +2219,7 @@ class AgentManager:
                     sub_mode=params.get("sub_mode"),
                     **create_kwargs,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error(
                     "[AgentManager] recreate_agent: rebuild failed (mode=%s): %s",
                     mode_key,

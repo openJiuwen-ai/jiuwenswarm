@@ -343,7 +343,7 @@ class HttpSseAgentServerClient(AgentServerClient):
             parsed = response.json()
             if isinstance(parsed, dict):
                 payload = parsed
-        except Exception:  # noqa: BLE001
+        except Exception:
             payload = {}
         if response.status_code >= 400 or not payload.get("ok", False):
             raise RuntimeError(
@@ -366,7 +366,7 @@ class HttpSseAgentServerClient(AgentServerClient):
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except (asyncio.CancelledError, Exception):
                 pass
         handlers = list(self._push_handlers)
         for handler_task in handlers:
@@ -594,7 +594,7 @@ class HttpSseAgentServerClient(AgentServerClient):
                         task = asyncio.create_task(self._handle_push(handler, frame))
                         self._push_handlers.add(task)
                         task.add_done_callback(self._push_handlers.discard)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if not self._running:
                     return
                 if not self._retry_push_connect and isinstance(
@@ -648,7 +648,7 @@ def _response_json(response: httpx.Response, *, request_id: str) -> dict[str, An
         parsed = response.json()
         if isinstance(parsed, dict):
             return parsed
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return {
         "request_id": request_id,
@@ -666,7 +666,7 @@ def _bytes_json(body: bytes, *, request_id: str) -> dict[str, Any]:
         parsed = json.loads(body.decode("utf-8") or "{}")
         if isinstance(parsed, dict):
             return parsed
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return {
         "request_id": request_id,

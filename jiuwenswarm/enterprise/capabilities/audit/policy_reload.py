@@ -24,7 +24,7 @@ def _disable_audit_emit() -> dict[str, Any] | None:
         from agent_gateway.config.audit.access import apply_audit_log_config_payload
 
         return apply_audit_log_config_payload(None, service=_AGENTSERVER_SERVICE)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[enterprise.audit] disable audit emit failed: %s", exc)
         return None
 
@@ -53,7 +53,7 @@ async def reload_audit_log_config_from_gateway_db() -> dict[str, Any] | None:
             _AUDIT_CONFIG_READ_TIMEOUT,
         )
         return _disable_audit_emit()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[enterprise.audit] read audit_log_config failed: %s", exc)
         return _disable_audit_emit()
 
@@ -64,7 +64,7 @@ async def reload_audit_log_config_from_gateway_db() -> dict[str, Any] | None:
         from agent_gateway.config.audit.access import apply_audit_log_config_row
 
         result = apply_audit_log_config_row(row, service=_AGENTSERVER_SERVICE)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[enterprise.audit] apply audit_log_config failed: %s", exc)
         return _disable_audit_emit()
     logger.info(

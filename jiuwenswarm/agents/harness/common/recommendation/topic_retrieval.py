@@ -1094,7 +1094,7 @@ async def extract_candidate_evidence(
             else "evidence_provider_invocation_failed"
         )
         raise invoked_failure(reason) from exc
-    except Exception as exc:  # noqa: BLE001 - provider failures fail closed
+    except Exception as exc:
         raise invoked_failure("evidence_provider_invocation_failed") from exc
     if not isinstance(response, dict):
         raise invoked_failure("evidence_output_contract_failed")
@@ -1553,7 +1553,7 @@ async def retrieve_fixed_starters(
     }
     try:
         response = await invoke_retriever(request_payload)
-    except Exception as exc:  # noqa: BLE001 - provider failures fail closed
+    except Exception as exc:
         raise invoked_failure("provider_invocation_failed") from exc
     with provider_validation(invoke_retriever, response):
         if not isinstance(response, dict) or set(response) != {"hits"} or not isinstance(

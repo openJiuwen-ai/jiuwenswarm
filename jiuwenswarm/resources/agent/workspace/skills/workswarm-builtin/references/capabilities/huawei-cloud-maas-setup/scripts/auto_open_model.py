@@ -38,15 +38,15 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.append(str(_SCRIPT_DIR))
 
-from lib.cdp_client import (  # noqa: E402
+from lib.cdp_client import (
     connect_page,
     emit,
     emit_progress,
     output_json,
     resolve_cdp_url,
 )
-from lib.flow_state import make_failure, make_success  # noqa: E402
-from lib.huawei_selectors import (  # noqa: E402
+from lib.flow_state import make_failure, make_success
+from lib.huawei_selectors import (
     MAAS_DEPLOYMENT_ROW_NAME,
     MAAS_DEPLOYMENT_ROW_OPEN_BTN,
     MAAS_DEPLOYMENT_ROW_STATUS,

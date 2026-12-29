@@ -408,7 +408,7 @@ def _build_jiuwen_sdk_config_dict(
 
                 name = logging.getLevelName(log_level_for_file(log_file, fallback="worker"))
                 log_level = name if name.isalpha() and name.isupper() else ""
-            except Exception:  # noqa: BLE001 - the level of one log must not keep memory from being set up
+            except Exception:
                 log_level = ""
         if log_level:
             globals_["log_level"] = log_level

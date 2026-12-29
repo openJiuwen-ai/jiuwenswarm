@@ -195,7 +195,7 @@ class TestWorkerRunLoop:
         await asyncio.wait_for(adapter.first_cancelled.wait(), timeout=1)
         await asyncio.wait_for(adapter.first_cleaned.wait(), timeout=1)
         await asyncio.wait_for(adapter.second_completed.wait(), timeout=1)
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
 
         assert adapter.started == [first, second]
         assert not adapter.overlap_detected
@@ -206,7 +206,7 @@ class TestWorkerRunLoop:
         ]
         assert ctx.store.get(first).status == TaskStatus.TERMINATED.value
         assert ctx.store.get(second).status == TaskStatus.COMPLETED.value
-        worker_loop = ctx.worker._run_task  # noqa: SLF001
+        worker_loop = ctx.worker._run_task
         assert worker_loop is not None
         assert not worker_loop.done()
         worker_loop.cancel()
@@ -244,7 +244,7 @@ class TestWorkerRunLoop:
         adapter.second_task_id = second
         supervisor_started = asyncio.Event()
         release_supervisor = asyncio.Event()
-        original = ctx.worker._run_until_slot_free  # noqa: SLF001
+        original = ctx.worker._run_until_slot_free
 
         async def delayed_supervisor(task_id, *, resume=False, generation):
             supervisor_started.set()
@@ -259,12 +259,12 @@ class TestWorkerRunLoop:
         assert ctx.worker.cancel(first, "terminate") == TaskStatus.TERMINATED.value
         release_supervisor.set()
         await asyncio.wait_for(adapter.second_started.wait(), timeout=1)
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
 
         assert adapter.run_calls == [second]
         assert ctx.store.get(first).status == TaskStatus.TERMINATED.value
         assert ctx.store.get(second).status == TaskStatus.COMPLETED.value
-        worker_loop = ctx.worker._run_task  # noqa: SLF001
+        worker_loop = ctx.worker._run_task
         assert worker_loop is not None
         assert not worker_loop.done()
         worker_loop.cancel()
@@ -289,9 +289,9 @@ class TestWorkerRunLoop:
         ctx.register_adapters({"HARNESS": adapter})
         task_id = _create(ctx, "stale-generation")
         _mark_running(ctx, task_id)
-        ctx.worker._execution_generations[task_id] = 2  # noqa: SLF001
+        ctx.worker._execution_generations[task_id] = 2
 
-        await ctx.worker._execute_task(task_id, generation=1)  # noqa: SLF001
+        await ctx.worker._execute_task(task_id, generation=1)
 
         assert ctx.store.get(task_id).status == TaskStatus.RUNNING.value
 
@@ -332,7 +332,7 @@ class TestWorkerRunLoop:
 
         adapter = StuckAdapter()
         ctx.worker.provider_poll_timeout = 0.02
-        result = await ctx.worker._wait_for_provider_terminal(  # noqa: SLF001
+        result = await ctx.worker._wait_for_provider_terminal(
             "rsi-stuck",
             adapter,
             SimpleNamespace(status="running"),
@@ -349,8 +349,8 @@ class TestWorkerRunLoop:
         program = SimpleNamespace(artifact_type="PROGRAM", max_iterations=3)
 
         assert ctx.worker.provider_poll_timeout is None
-        assert ctx.worker._provider_poll_timeout_for(paper) is None  # noqa: SLF001
-        assert ctx.worker._provider_poll_timeout_for(program) is None  # noqa: SLF001
+        assert ctx.worker._provider_poll_timeout_for(paper) is None
+        assert ctx.worker._provider_poll_timeout_for(program) is None
 
     async def test_paper_provider_waits_for_terminal_state_without_total_timeout(self, ctx):
         """A long-running paper Provider is allowed to finish normally."""
@@ -366,7 +366,7 @@ class TestWorkerRunLoop:
                 return SimpleNamespace(status=status, best_node_id="node-1")
 
         adapter = EventuallyCompleteAdapter()
-        result = await ctx.worker._wait_for_provider_terminal(  # noqa: SLF001
+        result = await ctx.worker._wait_for_provider_terminal(
             "rsi-paper-long-run",
             adapter,
             SimpleNamespace(status="running"),
@@ -404,7 +404,7 @@ class TestWorkerRunLoop:
 
         ctx.worker.enqueue(first)
         ctx.worker.enqueue(second)
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
 
         assert adapter.run_tasks == [first, second]
         assert ctx.store.get(first).status == TaskStatus.FAILED.value
@@ -432,12 +432,12 @@ class TestWorkerRunLoop:
         ctx.register_adapters({"HARNESS": InvalidAdapter()})
         task_id = _create(ctx, "deleted-input")
         ctx.worker.enqueue(task_id)
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
 
         task = ctx.store.get(task_id)
         assert task.status == TaskStatus.FAILED.value
         assert task.status_history[-1]["cause"] == "nothing at /tmp/deleted-program"
-        runner = ctx.worker._run_task  # noqa: SLF001
+        runner = ctx.worker._run_task
         assert runner is not None
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -460,12 +460,12 @@ class TestWorkerRunLoop:
         ctx.register_adapters({"HARNESS": FailedAdapter()})
         task_id = _create(ctx, "provider-failure")
         ctx.worker.enqueue(task_id)
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
 
         task = ctx.store.get(task_id)
         assert task.status == TaskStatus.FAILED.value
         assert task.status_history[-1]["cause"] == "scorecard.json is invalid: missing script"
-        runner = ctx.worker._run_task  # noqa: SLF001
+        runner = ctx.worker._run_task
         assert runner is not None
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -496,12 +496,12 @@ class TestWorkerRunLoop:
         ctx.register_adapters({"HARNESS": SnapshotFailureAdapter()})
         task_id = _create(ctx, "paper-snapshot-failure")
         ctx.worker.enqueue(task_id)
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
 
         task = ctx.store.get(task_id)
         assert task.status == TaskStatus.FAILED.value
         assert task.status_history[-1]["cause"] == "未生成可用的论文结果。"
-        runner = ctx.worker._run_task  # noqa: SLF001
+        runner = ctx.worker._run_task
         assert runner is not None
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -517,7 +517,7 @@ class TestProviderControl:
 
         assert ctx.worker.cancel(task_id, "pause") == TaskStatus.RUNNING.value
         assert ctx.store.get(task_id).status == TaskStatus.RUNNING.value
-        control = ctx.worker._control_tasks[task_id]  # noqa: SLF001 - inspect scheduled control
+        control = ctx.worker._control_tasks[task_id]
 
         adapter.pause_release.set()
         await control
@@ -582,8 +582,8 @@ class TestProviderControl:
         assert ctx.store.get(second).status == TaskStatus.RUNNING.value
 
         adapter.release.set()
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
-        runner = ctx.worker._run_task                                # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
+        runner = ctx.worker._run_task
         assert runner is not None
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -601,7 +601,7 @@ class TestProviderControl:
         _mark_running(ctx, task_id)
 
         assert ctx.worker.cancel(task_id, "pause") == TaskStatus.RUNNING.value
-        control = ctx.worker._control_tasks[task_id]  # noqa: SLF001 - inspect scheduled control
+        control = ctx.worker._control_tasks[task_id]
         with pytest.raises(RuntimeError, match="provider pause failed"):
             await control
 
@@ -625,7 +625,7 @@ class TestProviderControl:
         _mark_running(ctx, task_id)
 
         assert ctx.worker.cancel(task_id, "pause") == TaskStatus.RUNNING.value
-        await ctx.worker._control_tasks[task_id]  # noqa: SLF001 - wait for control result
+        await ctx.worker._control_tasks[task_id]
 
         task = ctx.store.get(task_id)
         assert task.status == TaskStatus.FAILED.value
@@ -639,7 +639,7 @@ class TestProviderControl:
 
         assert ctx.worker.cancel(task_id, "pause") == TaskStatus.RUNNING.value
         assert ctx.worker.cancel(task_id, "terminate") == TaskStatus.RUNNING.value
-        control = ctx.worker._control_tasks[task_id]  # noqa: SLF001 - inspect scheduled control
+        control = ctx.worker._control_tasks[task_id]
 
         await asyncio.wait_for(adapter.pause_started.wait(), timeout=1)
         assert adapter.calls == [f"pause:{task_id}"]
@@ -670,7 +670,7 @@ class TestProviderControl:
         ctx.store.update_status(task_id, ["RUNNING"], "PAUSED", cause="test")
 
         assert ctx.worker.cancel(task_id, "terminate") == TaskStatus.PAUSED.value
-        control = ctx.worker._control_tasks[task_id]  # noqa: SLF001 - inspect scheduled control
+        control = ctx.worker._control_tasks[task_id]
         await asyncio.wait_for(adapter.terminate_started.wait(), timeout=1)
         assert adapter.calls == [f"terminate:{task_id}"]
         assert ctx.store.get(task_id).status == TaskStatus.PAUSED.value
@@ -729,7 +729,7 @@ class TestPushScheduling:
             await release.wait()
 
         RsiAgentServerHandlers(ctx, send_push=async_send, harness_refs_provider=lambda: None)
-        callback = ctx.worker._push_callbacks["rsi.training.progress"]  # noqa: SLF001
+        callback = ctx.worker._push_callbacks["rsi.training.progress"]
         delivery = asyncio.create_task(
             callback(
                 "rsi.training.progress",
@@ -783,10 +783,10 @@ class TestPushScheduling:
         await asyncio.wait_for(progress_started.wait(), timeout=1)
         assert ctx.store.get(task_id).status == TaskStatus.RUNNING.value
         release.set()
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
         assert ctx.store.get(task_id).status == TaskStatus.COMPLETED.value
 
-        runner = ctx.worker._run_task  # noqa: SLF001
+        runner = ctx.worker._run_task
         assert runner is not None
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -962,14 +962,14 @@ class TestResumePauseSource:
         })["task_id"]
         ctx.register_adapters({"ARTIFACT:PAPER": adapter})
 
-        ctx.worker._ensure_runner = lambda: None  # noqa: SLF001 - 排队不自动执行
+        ctx.worker._ensure_runner = lambda: None
         assert ctx.worker.enqueue(task_id) == TaskStatus.QUEUED.value
         assert ctx.worker.cancel(task_id, "pause") == TaskStatus.PAUSED.value
         assert ctx.worker.resume(task_id) == TaskStatus.QUEUED.value
-        assert task_id not in ctx.worker._resume_task_ids  # noqa: SLF001
+        assert task_id not in ctx.worker._resume_task_ids
 
         runner = asyncio.create_task(ctx.worker._run_loop())
-        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)  # noqa: SLF001
+        await asyncio.wait_for(ctx.worker._queue.join(), timeout=1)
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await runner
@@ -995,16 +995,16 @@ class TestResumePauseSource:
         with pytest.raises(RsiScenarioNotSupported, match="不支持运行中暂停后的 resume"):
             ctx.worker.resume(task_id)
         assert ctx.store.get(task_id).status == TaskStatus.PAUSED.value
-        assert ctx.worker._queue.qsize() == 0  # noqa: SLF001 - 未入队
+        assert ctx.worker._queue.qsize() == 0
 
     def test_queued_pause_resume_keeps_provider_resume_when_supported(self, ctx):
         """排队暂停 + Provider 支持 resume（harness/program）→ 维持原 resume 路由。"""
         adapter = _ControlAdapter()
         ctx.register_adapters({"HARNESS": adapter})
         task_id = _create(ctx)
-        ctx.worker._ensure_runner = lambda: None  # noqa: SLF001
+        ctx.worker._ensure_runner = lambda: None
         assert ctx.worker.enqueue(task_id) == TaskStatus.QUEUED.value
         assert ctx.worker.cancel(task_id, "pause") == TaskStatus.PAUSED.value
         assert ctx.worker.resume(task_id) == TaskStatus.QUEUED.value
-        assert task_id in ctx.worker._resume_task_ids  # noqa: SLF001
+        assert task_id in ctx.worker._resume_task_ids
 

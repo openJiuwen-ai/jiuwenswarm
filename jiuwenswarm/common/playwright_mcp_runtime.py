@@ -381,7 +381,7 @@ def resolve_playwright_mcp_launch(
                 f"runtime/playwright-mcp/{manifest['version']}/{archive_hash[:12]}"
             ),
         )
-    except Exception as exc:  # noqa: BLE001 - bundle failures are intentionally browser-scoped
+    except Exception as exc:
         logger.warning(
             "Bundled Playwright MCP %s is unavailable (%s). Falling back to "
             "pinned npx resolution; this path may access the npm registry.",

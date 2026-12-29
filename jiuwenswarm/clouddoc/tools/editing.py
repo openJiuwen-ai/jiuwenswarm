@@ -89,7 +89,7 @@ def _declared_scope(edit: Any) -> str:
         return "exact"
     try:
         from jiuwenswarm.clouddoc.edits.range_rail import SCOPES
-    except Exception:  # noqa: BLE001 - no rail, no widening
+    except Exception:
         return "exact"
     return raw if raw in SCOPES else "exact"
 
@@ -230,7 +230,7 @@ class EditingTools(ToolkitBase):
                 check_range,
                 union_window,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             merged = [cids for _, cids, _sc in scoped if len(cids) > 1]
             if merged:
                 return _fail(
@@ -299,7 +299,7 @@ class EditingTools(ToolkitBase):
         """
         try:
             caps = await self._once("caps", doc_id)
-        except Exception:  # noqa: BLE001 - see the docstring: silence means capable
+        except Exception:
             return None
         if getattr(caps, "atomic_batch", True):
             return None
@@ -628,7 +628,7 @@ class EditingTools(ToolkitBase):
         # it is false the result says what protected the write instead.
         try:
             locked = bool((await self._once("caps", canonical)).has_revision_control)
-        except Exception:  # noqa: BLE001 - unknown is reported as no lock, never as one
+        except Exception:
             locked = False
         out = _ok(status=result.status, revision_id=result.new_revision_id,
                   edit_count=len(pairs), receipt_id=result.receipt_id,

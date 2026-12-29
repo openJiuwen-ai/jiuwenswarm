@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from jiuwenswarm.common.cron_settings import (  # noqa: F401
+from jiuwenswarm.common.cron_settings import (
     CronStoreSettings,
     load_cron_store_settings,
 )

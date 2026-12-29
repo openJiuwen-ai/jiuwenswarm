@@ -70,7 +70,7 @@ class _FakeExecution:
         self.active_runs: set[str] = set()
 
 
-    async def dispatch(self, job, run_id: str, msg) -> bool:  # noqa: ANN001
+    async def dispatch(self, job, run_id: str, msg) -> bool:
         if job.session_id in self.busy_sessions:
             return False
         self.messages.append(msg)
@@ -96,7 +96,7 @@ class _FakeExecution:
 class _FakeResolver:
     """可控的 session resolver:resolve 总返回非 None(模拟 session 存在)。"""
 
-    def set_scheduler(self, scheduler) -> None:  # noqa: ANN001
+    def set_scheduler(self, scheduler) -> None:
         pass
 
     def resolve(self, channel_id: str, session_id: str) -> SessionSummary | None:
@@ -109,7 +109,7 @@ class _FakeResolver:
 class _MissingResolver:
     """resolve 返回 None(模拟 session 不存在)。"""
 
-    def set_scheduler(self, scheduler) -> None:  # noqa: ANN001
+    def set_scheduler(self, scheduler) -> None:
         pass
 
     def resolve(self, channel_id: str, session_id: str) -> SessionSummary | None:
@@ -268,7 +268,7 @@ async def test_route_hydration_failure_finishes_claimed_run(setup) -> None:
     class ResolveOnceThenFail(_FakeResolver):
         calls = 0
 
-        def resolve(self, channel_id: str, session_id: str):  # noqa: ANN001
+        def resolve(self, channel_id: str, session_id: str):
             self.calls += 1
             if self.calls > 1:
                 raise RuntimeError("metadata temporarily unavailable")
@@ -766,7 +766,7 @@ async def test_two_real_heartbeats_share_sixty_second_busy_deadline(
     requests = []
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             requests.append(request)
             await release_first.wait()
 
@@ -823,7 +823,7 @@ async def test_real_execution_timeout_finishes_persisted_run(
     cancelled = asyncio.Event()
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             try:
                 await asyncio.Event().wait()
             finally:

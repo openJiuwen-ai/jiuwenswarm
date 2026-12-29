@@ -152,7 +152,7 @@ def test_single_agent_adapters_mount_heartbeat_rail(
 
     class AbilityManager:
         @staticmethod
-        def add_ability(card, tool) -> None:  # noqa: ANN001
+        def add_ability(card, tool) -> None:
             registered_tools[card.name] = tool
 
     rails[0].init(SimpleNamespace(ability_manager=AbilityManager()))
@@ -327,10 +327,10 @@ def test_retain_agent_transfers_pin_to_current_facade() -> None:
     events: list[tuple[str, object]] = []
 
     class Manager:
-        def pin_agent(self, agent) -> None:  # noqa: ANN001
+        def pin_agent(self, agent) -> None:
             events.append(("pin", agent))
 
-        def unpin_agent(self, agent) -> None:  # noqa: ANN001
+        def unpin_agent(self, agent) -> None:
             events.append(("unpin", agent))
 
     manager = Manager()
@@ -362,7 +362,7 @@ async def test_session_delete_quiesce_breaks_real_manager_retention_cycle(
         def get_agent_manager(self):
             return manager
 
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             run_started.set()
             await asyncio.Event().wait()
 
@@ -503,13 +503,13 @@ async def test_execution_uses_local_agentserver_and_exact_completion() -> None:
     completed: list[tuple[str, str, str]] = []
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             assert request.req_method.value == "chat.send"
             assert request.session_id == "s1"
             assert request.metadata["automation"]["kind"] == "heartbeat"
 
     class Scheduler:
-        async def on_run_finished(self, job_id, run_id, *, outcome, **kwargs):  # noqa: ANN001
+        async def on_run_finished(self, job_id, run_id, *, outcome, **kwargs):
             completed.append((job_id, run_id, outcome))
             return True
 
@@ -549,12 +549,12 @@ async def test_execution_cancel_is_exact() -> None:
     started = asyncio.Event()
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             started.set()
             await asyncio.Event().wait()
 
     class Scheduler:
-        async def on_run_finished(self, *args, **kwargs):  # noqa: ANN001
+        async def on_run_finished(self, *args, **kwargs):
             return True
 
     service = HeartbeatExecutionService(Server(), SessionRunAdmission())
@@ -590,7 +590,7 @@ async def test_user_request_preempts_active_heartbeat(team_request: bool) -> Non
     completed: list[tuple[str, str, str, str | None, bool]] = []
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             started.set()
             try:
                 await asyncio.Event().wait()
@@ -600,7 +600,7 @@ async def test_user_request_preempts_active_heartbeat(team_request: bool) -> Non
     class Scheduler:
         async def on_run_finished(
             self, job_id, run_id, *, outcome, error=None, consume_queue=True, **kwargs
-        ):  # noqa: ANN001
+        ):
             completed.append((job_id, run_id, outcome, error, consume_queue))
             return True
 
@@ -642,7 +642,7 @@ async def test_heartbeat_execution_timeout_releases_session() -> None:
     completed: list[tuple[str, str, str, str | None]] = []
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             assert isinstance(request.metadata.get("execution_deadline_at"), float)
             try:
                 await asyncio.Event().wait()
@@ -652,7 +652,7 @@ async def test_heartbeat_execution_timeout_releases_session() -> None:
     class Scheduler:
         async def on_run_finished(
             self, job_id, run_id, *, outcome, error=None, **kwargs
-        ):  # noqa: ANN001
+        ):
             completed.append((job_id, run_id, outcome, error))
             return True
 
@@ -728,7 +728,7 @@ async def test_concurrent_users_share_one_heartbeat_preemption() -> None:
     started = asyncio.Event()
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             started.set()
             await asyncio.Event().wait()
 
@@ -761,11 +761,11 @@ async def test_cancel_before_execution_task_starts_releases_admission() -> None:
     completed: list[tuple[str, str, str]] = []
 
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             await asyncio.Event().wait()
 
     class Scheduler:
-        async def on_run_finished(self, job_id, run_id, *, outcome, **kwargs):  # noqa: ANN001
+        async def on_run_finished(self, job_id, run_id, *, outcome, **kwargs):
             completed.append((job_id, run_id, outcome))
             return True
 
@@ -798,7 +798,7 @@ async def test_cancel_before_start_retries_finish_error() -> None:
     attempts = 0
 
     class Scheduler:
-        async def on_run_finished(self, *args, **kwargs):  # noqa: ANN001
+        async def on_run_finished(self, *args, **kwargs):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
@@ -825,7 +825,7 @@ async def test_stop_retries_finish_error_without_skipping_other_runs() -> None:
     class Scheduler:
         async def on_run_finished(
             self, job_id, run_id, *, outcome, **kwargs
-        ):  # noqa: ANN001
+        ):
             attempts[run_id] = attempts.get(run_id, 0) + 1
             if run_id == "run-stop-error" and attempts[run_id] == 1:
                 raise RuntimeError("persist failed")
@@ -883,11 +883,11 @@ async def test_active_heartbeat_prevents_session_adapter_cleanup() -> None:
 
 async def test_completion_hook_failure_is_retried_before_releasing_owner() -> None:
     class Server(_ManagedHeartbeatServer):
-        async def execute_internal_heartbeat(self, request) -> None:  # noqa: ANN001
+        async def execute_internal_heartbeat(self, request) -> None:
             return None
 
     class Scheduler:
-        async def on_run_finished(self, *args, **kwargs):  # noqa: ANN001
+        async def on_run_finished(self, *args, **kwargs):
             return True
 
     attempts = 0

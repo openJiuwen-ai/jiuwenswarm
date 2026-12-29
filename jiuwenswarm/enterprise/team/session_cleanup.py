@@ -261,7 +261,7 @@ def _purge_mysql(
                 session_id=session_id,
                 team_name=resolved_name or None,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[TeamCleanup] local team binding unbind skipped: session_id=%s",
                 session_id,
@@ -312,7 +312,7 @@ def purge_team_for_deleted_session(
     quota_on_mysql = False
     try:
         quota_on_mysql = bool(get_team_quota_service().use_mysql())
-    except Exception:  # noqa: BLE001
+    except Exception:
         quota_on_mysql = False
     if use_shared_team_store() and quota_on_mysql:
         return _purge_mysql(
@@ -336,7 +336,7 @@ def purge_team_for_deleted_session(
             lease = get_team_quota_service().peek_team_create_lease(sid)
             if lease:
                 team_id = _clean(lease.get("team_id"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug(
             "[TeamCleanup] peek create-lease skipped: session_id=%s",
             sid,
@@ -356,7 +356,7 @@ def purge_team_for_deleted_session(
         if entity is not None:
             team_id = _clean(entity.team_id) or team_id
             resolved_name = _clean(entity.team_name) or name
-    except Exception:  # noqa: BLE001 - control-plane purge must not fail the chat delete
+    except Exception:
         logger.warning(
             "[TeamCleanup] failed to load team entity: session_id=%s team_name=%s",
             sid,
@@ -381,7 +381,7 @@ def purge_team_for_deleted_session(
                 team_id = team_id or _clean(getattr(binding, "team_id", ""))
                 if not sid:
                     sid = _clean(getattr(binding, "team_session_id", ""))
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[TeamCleanup] route binding lookup skipped: session_id=%s team_id=%s",
                 sid,
@@ -415,7 +415,7 @@ def purge_team_for_deleted_session(
             store = get_team_control_store()
             store.set_status(entity.team_id, TEAM_STATUS_DELETED)
             store.delete_entity(entity.team_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[TeamCleanup] failed to delete team entity: session_id=%s team_name=%s",
             sid,
@@ -429,7 +429,7 @@ def purge_team_for_deleted_session(
         get_team_quota_service().drop_occupancy(
             session_id=sid, team_id=team_id, session_only=session_only,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[TeamCleanup] failed to drop quota leases: session_id=%s team_id=%s",
             sid,
@@ -445,7 +445,7 @@ def purge_team_for_deleted_session(
 
             # Drop the in-process swarmflow quota registration with the team.
             clear_swarmflow_worker_quota(session_id=sid, team_name=name)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamCleanup] failed to clear swarmflow quota", exc_info=True)
 
     try:
@@ -466,7 +466,7 @@ def purge_team_for_deleted_session(
                 extra_sid = _clean(getattr(extra, "team_session_id", ""))
                 if extra_sid and extra_sid != sid:
                     route_store.delete(extra_sid)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug(
             "[TeamCleanup] route binding delete skipped: session_id=%s team_id=%s",
             sid,
@@ -482,7 +482,7 @@ def purge_team_for_deleted_session(
                 session_id=sid,
                 team_name=resolved_name or None,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[TeamCleanup] local team binding unbind skipped: session_id=%s",
                 sid,
@@ -533,7 +533,7 @@ async def resolve_team_delete_via_control_plane(
         entity = await run_team_store(
             get_team_control_store().get_entity_by_name, team_name
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception(
             "[TeamCleanup] team delete control-plane lookup failed: "
             "team_name=%s",
@@ -593,7 +593,7 @@ async def purge_team_control_plane_after_delete(
         from jiuwenswarm.infrastructure.db.team_store_actor import (
             run_team_store,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception(
             "[TeamCleanup] team delete control-plane purge unavailable: "
             "team_name=%s",
@@ -610,7 +610,7 @@ async def purge_team_control_plane_after_delete(
                 require_owner=True,
                 session_only=session_only,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "[TeamCleanup] team delete control-plane purge failed: "
                 "team_name=%s session_id=%s",
@@ -684,7 +684,7 @@ def _reconcile_unlocked(identity: OwnerIdentity | None) -> int:
             sid = _clean(getattr(entity, "team_session_id", ""))
             if _session_id_is_safe(sid):
                 candidates[sid] = entity.owner
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamCleanup] reconcile entity scan failed", exc_info=True)
 
     try:
@@ -693,7 +693,7 @@ def _reconcile_unlocked(identity: OwnerIdentity | None) -> int:
         for sid, owner in get_team_quota_service().list_occupying_team_create_sessions(identity):
             if _session_id_is_safe(sid) and sid not in candidates:
                 candidates[sid] = owner
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamCleanup] reconcile lease scan failed", exc_info=True)
 
     purged = 0
@@ -702,7 +702,7 @@ def _reconcile_unlocked(identity: OwnerIdentity | None) -> int:
             continue
         try:
             purge_team_for_deleted_session(session_id=sid)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[TeamCleanup] reconcile purge failed: session_id=%s",
                 sid,
@@ -738,7 +738,7 @@ async def wait_for_startup_sweep() -> None:
         return
     try:
         await asyncio.shield(task)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamCleanup] startup sweep failed", exc_info=True)
 
 
@@ -748,7 +748,7 @@ async def run_startup_sweep() -> int:
 
     try:
         purged = await run_team_store(reconcile_teams_with_sessions)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamCleanup] startup reconcile failed", exc_info=True)
         return 0
     logger.info("[TeamCleanup] startup reconcile purged=%s", purged)

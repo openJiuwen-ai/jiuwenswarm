@@ -457,7 +457,7 @@ class SandboxManager:
                 # Already deleted between the snapshot above and now; treat
                 # as a clean teardown.
                 continue
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "shutdown_all_sandboxes: delete_sandbox(%s) failed",
                     sandbox_id,
@@ -556,9 +556,9 @@ class SandboxManager:
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except (asyncio.CancelledError, Exception):
                 pass
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("idle reaper raised on shutdown")
         finally:
             self._idle_reaper_task = None
@@ -589,7 +589,7 @@ class SandboxManager:
             jobs = await runtime.list_background_jobs(sandbox_id, running_only=False)
         except (SandboxNotFoundError, NotImplementedError):
             return 0, None, False
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "idle reaper: failed to inspect background jobs for sandbox %s; skipping this cycle",
                 sandbox_id,
@@ -613,7 +613,7 @@ class SandboxManager:
                 alive = await runtime.is_running(sandbox_id)
             except SandboxNotFoundError:
                 return 0, None, False
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "idle reaper: failed to check liveness for sandbox %s; skipping this cycle",
                     sandbox_id,
@@ -709,7 +709,7 @@ class SandboxManager:
                     )
                     continue
                 candidates.append((sid, self._runtime_for(ref)))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "idle reaper: failed to inspect sandbox %s",
                     sid,
@@ -789,7 +789,7 @@ class SandboxManager:
             except SandboxNotFoundError:
                 # Raced with an external delete; treat as a clean teardown.
                 continue
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "idle reaper: delete_sandbox(%s) failed", sid,
                 )
@@ -822,7 +822,7 @@ class SandboxManager:
 
             try:
                 await self._reap_idle_sandboxes_once(idle_timeout=idle_timeout)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("idle reaper: sweep cycle failed")
 
     def register_zombie_reaper(

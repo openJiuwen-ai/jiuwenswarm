@@ -35,7 +35,7 @@ def _load_config() -> Mapping[str, Any]:
         from jiuwenswarm.common.config import get_config
 
         config = get_config()
-    except Exception as exc:  # noqa: BLE001 - defaults still cover the workspace
+    except Exception as exc:
         print(f"warning: config not loaded, using default locations ({exc})", file=sys.stderr)
         return {}
     return config if isinstance(config, Mapping) else {}

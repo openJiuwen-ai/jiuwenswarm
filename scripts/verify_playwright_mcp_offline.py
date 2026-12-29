@@ -96,7 +96,7 @@ def _wait_for_cdp(endpoint: str, process: subprocess.Popen[bytes]) -> None:
         if process.poll() is not None:
             raise RuntimeError(f"Chrome exited before CDP was ready ({process.returncode})")
         try:
-            with urllib.request.urlopen(version_url, timeout=1) as response:  # noqa: S310 - loopback only
+            with urllib.request.urlopen(version_url, timeout=1) as response:
                 if response.status == 200:
                     return
         except OSError:

@@ -528,7 +528,7 @@ class SkillToolkit:
                     f"source={normalized_source} limit={search_limit}"
                 ),
             }
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("search_skill failed")
             return {
                 "success": False,
@@ -670,7 +670,7 @@ class SkillToolkit:
                         "force": False,
                     }
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("install_skill failed")
             return {
                 "success": False,
@@ -770,7 +770,7 @@ class SkillToolkit:
             payload = await self._manager.handle_skills_uninstall(
                 {"name": canonical_name}
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("uninstall_skill failed")
             return {
                 "success": False,
@@ -831,7 +831,7 @@ class SkillToolkit:
                 seen.add(name)
                 items.append(self._build_installed_item(name, source))
             return {"success": True, "items": items, "detail": ""}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("list_installed_skills failed")
             return {"success": False, "items": [], "detail": str(exc)}
 
