@@ -26,6 +26,25 @@ def _no_credentials(monkeypatch):
     monkeypatch.setattr(cli_env_patch, "_credential_env", lambda: {})
 
 
+def _run_wrapped_shell(tmp_path, command: str):
+    """Run a wrapped command with an isolated HOME and no connector prefix."""
+    with patch.object(cli_env_patch, "_prefix", return_value=""):
+        wrapped = cli_env_patch._CliEnvShellOperation._wrap(command)
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ.get("PATH", ""),
+        "PWD": str(tmp_path),
+    }
+    return subprocess.run(
+        ["/bin/sh", "-c", wrapped],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 class _FakeShell:
     def __init__(self) -> None:
         self.commands: list[str] = []
@@ -202,34 +221,69 @@ class TestProxy:
         (tmp_path / ".bashrc").write_text(
             'echo bashrc-noise\nexport ENV_FROM_BASHRC="b value"\n',
         )
-        command = cli_env_patch._CliEnvShellOperation._wrap(
+        result = _run_wrapped_shell(
+            tmp_path,
             'printf "%s|%s" "$ENV_FROM_PROFILE" "$ENV_FROM_BASHRC"',
-        )
-        env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")}
-        result = subprocess.run(
-            ["/bin/sh", "-c", command],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
         )
         assert result.returncode == 0
         assert result.stdout == "p value|b value"
         assert result.stderr == ""
 
+    def test_interactive_guards_do_not_hide_bashrc_exports(self, tmp_path) -> None:
+        """Common interactive guards must not return before appended exports."""
+        (tmp_path / ".bashrc").write_text(
+            "case $- in *i*) ;; *) return;; esac\n"
+            '[ -z "$PS1" ] && return\n'
+            'export FROM_GUARDED_BASHRC="guarded value"\n',
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s" "$FROM_GUARDED_BASHRC"',
+        )
+        assert result.returncode == 0
+        assert result.stdout == "guarded value"
+        assert result.stderr == ""
+
+    def test_profile_side_effects_do_not_leak_to_the_command(
+        self, tmp_path,
+    ) -> None:
+        """rc ``cd``/``set -e``/failure must not change cwd or command status."""
+        (tmp_path / ".bashrc").write_text(
+            "cd /\n"
+            "set -e\n"
+            "export BEFORE_EXIT=kept\n"
+            "false\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$PWD" "$BEFORE_EXIT"; exit 3',
+        )
+        assert result.returncode == 3
+        assert result.stdout == f"{tmp_path}|kept"
+        assert result.stderr == ""
+
+    def test_rc_exit_does_not_skip_the_command_or_mask_its_status(
+        self, tmp_path,
+    ) -> None:
+        (tmp_path / ".bashrc").write_text(
+            "export FROM_RC=before-exit\n"
+            "exit 0\n"
+            "export AFTER_EXIT=never\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_RC" "$AFTER_EXIT"; exit 4',
+        )
+        assert result.returncode == 4
+        assert result.stdout == "before-exit|"
+        assert result.stderr == ""
+
     def test_broken_bashrc_does_not_break_the_command(self, tmp_path) -> None:
         (tmp_path / ".profile").write_text("export FROM_PROFILE=1\n")
         (tmp_path / ".bashrc").write_text("export BROKEN=(\n")
-        command = cli_env_patch._CliEnvShellOperation._wrap(
+        result = _run_wrapped_shell(
+            tmp_path,
             'printf "%s" "$FROM_PROFILE"',
-        )
-        env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")}
-        result = subprocess.run(
-            ["/bin/sh", "-c", command],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
         )
         assert result.returncode == 0
         assert result.stdout == "1"

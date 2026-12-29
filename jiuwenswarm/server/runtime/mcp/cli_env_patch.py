@@ -37,14 +37,25 @@ _PATCHED = False
 
 # The sandbox runs commands with a non-interactive, non-login ``/bin/sh -c``
 # (ADX execd), which never reads ``~/.profile`` or ``~/.bashrc``. Source both
-# explicitly so exports written by earlier tool calls remain visible. Failures
-# and noise from malformed or interactive-only rc files must not affect the
-# command itself.
+# explicitly so exports written by earlier tool calls remain visible, but do so
+# in throwaway subshells: rc files are writable from the sandbox, and their
+# failures or side effects (``cd``, ``set -e``, ``exit``, syntax errors) must
+# not affect the command itself. ``set -i`` (where supported) and a non-empty
+# ``PS1`` keep common interactive-only guards in ``~/.bashrc`` from returning
+# early, while an EXIT trap emits ``export -p`` even when a profile calls
+# ``exit``. Only the exported variables are evaluated in the command shell, so
+# cwd and shell options never leak; noise and failures are suppressed.
 _PROFILE_SOURCE_SNIPPET = (
-    'if [ -r "$HOME/.profile" ] && /bin/sh -n "$HOME/.profile" 2>/dev/null; then '
-    '. "$HOME/.profile" >/dev/null 2>&1 || true; fi; '
-    'if [ -r "$HOME/.bashrc" ] && /bin/sh -n "$HOME/.bashrc" 2>/dev/null; then '
-    '. "$HOME/.bashrc" >/dev/null 2>&1 || true; fi'
+    'if [ -r "$HOME/.profile" ]; then '
+    'eval "$( ( set -i 2>/dev/null || :; PS1=1; '
+    'trap "unset PWD OLDPWD SHLVL _ 2>/dev/null; export -p" 0; '
+    '. "$HOME/.profile" >/dev/null 2>&1 || : ) </dev/null 2>/dev/null )" '
+    '>/dev/null 2>&1 || :; fi; '
+    'if [ -r "$HOME/.bashrc" ]; then '
+    'eval "$( ( set -i 2>/dev/null || :; PS1=1; '
+    'trap "unset PWD OLDPWD SHLVL _ 2>/dev/null; export -p" 0; '
+    '. "$HOME/.bashrc" >/dev/null 2>&1 || : ) </dev/null 2>/dev/null )" '
+    '>/dev/null 2>&1 || :; fi'
 )
 
 # Credential keys come from a package's token-schema.json, which is
@@ -133,8 +144,8 @@ class _CliEnvShellOperation:
         # first statement after the chain is skipped — which used to drop the
         # ``export HOME=`` and leave PATH pointing at ``//.local/bin``. The
         # leading ``true;`` puts every export after a ``;`` so they always run.
-        # Source profiles after the prefix because the prefix may override HOME
-        # (connector CLI runtime home).
+        # Source profiles in isolated subshells after the prefix because the
+        # prefix may override HOME (connector CLI runtime home).
         parts = ["true"]
         prefix = _prefix()
         if prefix:
