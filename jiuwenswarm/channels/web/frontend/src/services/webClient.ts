@@ -10,6 +10,7 @@ import {
   WsResponse,
 } from '../types';
 import { getWebTransport, getWsBase } from '../utils/env';
+import { getDefaultRequestTimeoutMs } from '../utils/requestTimeout';
 import { isEnterprise } from '../edition';
 import { resolveUserId } from '../utils/userId';
 import { WebHttpClient } from './webHttpClient';
@@ -48,7 +49,6 @@ interface PendingRequest {
   permissionAnswer: boolean;
 }
 
-const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 const MAX_RECOVERY_ATTEMPTS = 3;
 const MIN_RECOVERY_RETRY_MS = 1000;
@@ -402,7 +402,7 @@ class WebClient {
     }
 
     const id = this.generateRequestId();
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const message: WsRequest = browserClientCapabilities.bindWebSocket({
       type: 'req',
       id,

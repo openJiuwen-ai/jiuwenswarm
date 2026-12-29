@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { permissionQuestionKind } from '../stores/pendingQuestionQueue';
 import { getGatewayHttpBase } from '../utils/env';
+import { getDefaultRequestTimeoutMs } from '../utils/requestTimeout';
 import { isEnterprise } from '../edition';
 import i18n from '../i18n';
 import { buildRuntimeIdentityHeaders } from './runtimeScope';
@@ -66,7 +67,6 @@ function turnOffLiveLamp(sessionId: string): void {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 5;
-const DEFAULT_TIMEOUT_MS = 15000;
 /**
  * 后台会话可同时持有的回复连接数。HTTP/1.1 对同一域名只给 6 条连接：后台最多 2 条，
  * 前台会话的回复连接和 /live 各 1 条，剩下至少 2 条留给普通请求或别的标签页。
@@ -941,7 +941,7 @@ export class WebHttpClient {
       && !isSteerSessionInputParams(params);
     const controller = new AbortController();
     this.inflight.set(requestId, controller);
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const awaitRuntimeAccepted =
       options.awaitRuntimeAccepted === true && assembled.kind === 'sse';
     const timeoutId = window.setTimeout(() => {
