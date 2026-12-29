@@ -100,7 +100,7 @@ class HookMatcher:
 
         query: 主要匹配字段（PreToolUse 时为 tool_name，SessionStart 时为 source）
         """
-        pattern = self.matcher.strip()
+        pattern = self.matcher.strip() if isinstance(self.matcher, str) else ""
         if pattern == "*" or pattern == "":
             return True
 
@@ -190,10 +190,32 @@ def load_hooks_config(config_base: dict | None = None) -> HooksConfig:
                 msg = "hooks config: entry in event %s expects a dict, got %s"
                 logger.warning(msg, event.value, type(entry).__name__)
                 continue
-            matchers.append(HookMatcher(
-                matcher=entry.get("matcher", "*"),
-                hooks=entry.get("hooks", []),
-            ))
+            # YAML ``matcher:`` / ``hooks:`` (key present, value null) yield None; the
+            # get() default only covers a missing key, and None then crashed
+            # matches() / match() / get_event_summary() at runtime (#8854).
+            raw_matcher = entry.get("matcher")
+            if raw_matcher is None:
+                matcher = "*"
+            elif isinstance(raw_matcher, str):
+                matcher = raw_matcher
+            else:
+                logger.warning(
+                    "hooks config: matcher in event %s expects a string, got %s",
+                    event.value, type(raw_matcher).__name__,
+                )
+                matcher = str(raw_matcher)
+            raw_hooks = entry.get("hooks")
+            if raw_hooks is None:
+                hooks: list[dict] = []
+            elif isinstance(raw_hooks, list):
+                hooks = raw_hooks
+            else:
+                logger.warning(
+                    "hooks config: hooks in event %s expects a list, got %s",
+                    event.value, type(raw_hooks).__name__,
+                )
+                hooks = []
+            matchers.append(HookMatcher(matcher=matcher, hooks=hooks))
         if matchers:
             events[event.value] = matchers
 
