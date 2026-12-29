@@ -10,7 +10,9 @@ import logging
 import time
 from typing import Any, Awaitable, Callable
 
-from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS
+from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import (
+    USER_INTERACTION_EVENTS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +72,9 @@ class HistoryCommitter:
         self.written_input_ids: set[str] = set()
         self.unwritten_inputs: dict[str, dict[str, Any]] = {}
 
-    async def persist_team_member_pending(self, *, completed_at: float | None = None) -> None:
+    async def persist_team_member_pending(
+        self, *, completed_at: float | None = None
+    ) -> None:
         """Drain member buckets independently, retaining failed writes for retry."""
         await self.retry_pending_writes()
         history = self._team_member_history
@@ -83,13 +87,20 @@ class HistoryCommitter:
                 self._team_member_history = snapshot
                 continue
             extra = self._decorate_record("chat.final", dict(pending.extra), None)
-            record = self._assistant_record("chat.final", pending.content, extra, pending.started_at)
-            await self._commit_record(record, lambda value=snapshot: setattr(self, "_team_member_history", value))
+            record = self._assistant_record(
+                "chat.final", pending.content, extra, pending.started_at
+            )
+            await self._commit_record(
+                record,
+                lambda value=snapshot: setattr(self, "_team_member_history", value),
+            )
 
     async def handle_team_member_event(self, payload: dict[str, Any]) -> bool:
         """Keep teammate deltas and reasoning out of the leader's durable buffers."""
         from jiuwenswarm.server.runtime.agent_adapter.team_member_stream_history import (
-            MEMBER_SEGMENT_BOUNDARY_EVENTS, TeamMemberStreamHistory, team_member_stream_key,
+            MEMBER_SEGMENT_BOUNDARY_EVENTS,
+            TeamMemberStreamHistory,
+            team_member_stream_key,
         )
 
         key = team_member_stream_key(payload)
@@ -107,28 +118,48 @@ class HistoryCommitter:
         if event == "chat.reasoning":
             history.note_reasoning(key, content, payload)
             return True
-        if event in MEMBER_SEGMENT_BOUNDARY_EVENTS or (event == "chat.final" and not content):
+        if event in MEMBER_SEGMENT_BOUNDARY_EVENTS or (
+            event == "chat.final" and not content
+        ):
             snapshot = copy.deepcopy(history)
             pending = snapshot.take_pending_final(key)
             if pending is not None:
-                extra = self._decorate_record("chat.final", dict(pending.extra), payload)
-                record = self._assistant_record("chat.final", pending.content, extra, pending.started_at)
-                await self._commit_record(record, lambda: setattr(self, "_team_member_history", snapshot))
+                extra = self._decorate_record(
+                    "chat.final", dict(pending.extra), payload
+                )
+                record = self._assistant_record(
+                    "chat.final", pending.content, extra, pending.started_at
+                )
+                await self._commit_record(
+                    record, lambda: setattr(self, "_team_member_history", snapshot)
+                )
                 history = self._team_member_history
         if event in USER_INTERACTION_EVENTS:
             snapshot = copy.deepcopy(self._team_member_history)
             pending = snapshot.take_pending_reasoning(key)
             if pending is not None:
                 started_at, extra = pending
-                record = self._assistant_record("chat.reasoning", "", self._decorate_record("chat.reasoning", extra))
+                record = self._assistant_record(
+                    "chat.reasoning", "", self._decorate_record("chat.reasoning", extra)
+                )
                 record["timestamp"] = (started_at or time.time() * 1000) / 1000
-                await self._commit_record(record, lambda: setattr(self, "_team_member_history", snapshot))
+                await self._commit_record(
+                    record, lambda: setattr(self, "_team_member_history", snapshot)
+                )
                 history = self._team_member_history
-        if not (event.startswith("chat.") or event == "context.usage" or event in USER_INTERACTION_EVENTS):
+        if not (
+            event.startswith("chat.")
+            or event == "context.usage"
+            or event in USER_INTERACTION_EVENTS
+        ):
             return True
         snapshot = copy.deepcopy(history)
         started_at, order = snapshot.text_segment_start(key)
-        extra = {name: value for name, value in payload.items() if name not in {"event_type", "content"}}
+        extra = {
+            name: value
+            for name, value in payload.items()
+            if name not in {"event_type", "content"}
+        }
         if event in {"chat.final", "chat.tool_call"}:
             extra = snapshot.attach_reasoning(key, extra) or extra
         if event == "chat.final":
@@ -136,10 +167,14 @@ class HistoryCommitter:
                 extra["output_order"] = order
             snapshot.discard_text(key, final_content=content)
         record = self._assistant_record(
-            event, payload.get("content") or payload.get("error") or "",
-            self._decorate_record(event, extra, payload), started_at if event == "chat.final" else None,
+            event,
+            payload.get("content") or payload.get("error") or "",
+            self._decorate_record(event, extra, payload),
+            started_at if event == "chat.final" else None,
         )
-        await self._commit_record(record, lambda: setattr(self, "_team_member_history", snapshot))
+        await self._commit_record(
+            record, lambda: setattr(self, "_team_member_history", snapshot)
+        )
         return True
 
     def note_durable_reasoning_delta(self, payload: dict[str, Any]) -> None:
@@ -225,32 +260,46 @@ class HistoryCommitter:
         return chunks, extra
 
     def _accept_reasoning(self, chunks):
-        del self.pending_reasoning_chunks[:len(chunks)]
+        del self.pending_reasoning_chunks[: len(chunks)]
         if not self.pending_reasoning_chunks:
             self.pending_reasoning_started_at = None
             self.pending_reasoning_updated_at = None
             self.pending_reasoning_order = None
 
     def _decorate_record(self, event_type, extra_fields=None, payload=None):
-        return self._decorate_cross_session(
-            self._decorate_heartbeat(
-                self._decorate_web(
-                    dict(extra_fields or {}), self.params, self.channel_id,
-                    event_type=event_type, **({"payload": payload} if payload is not None else {}),
-                ), self.params,
-            ), self.params,
-        ) or {}
+        return (
+            self._decorate_cross_session(
+                self._decorate_heartbeat(
+                    self._decorate_web(
+                        dict(extra_fields or {}),
+                        self.params,
+                        self.channel_id,
+                        event_type=event_type,
+                        **({"payload": payload} if payload is not None else {}),
+                    ),
+                    self.params,
+                ),
+                self.params,
+            )
+            or {}
+        )
 
     def _assistant_record(self, event_type, content, extra, started_at=None):
-        return dict(
-            session_id=self.session_id, request_id=self.request_id,
-            channel_id=self.channel_id, role="assistant", event_type=event_type,
-            content=content,
-            timestamp=self._resolve_final_timestamp(
-                event_type=event_type, segment_started_at=started_at, extra_fields=extra,
+        return {
+            "session_id": self.session_id,
+            "request_id": self.request_id,
+            "channel_id": self.channel_id,
+            "role": "assistant",
+            "event_type": event_type,
+            "content": content,
+            "timestamp": self._resolve_final_timestamp(
+                event_type=event_type,
+                segment_started_at=started_at,
+                extra_fields=extra,
             ),
-            extra=extra or None, mode=self.params.get("mode", "unknown"),
-        )
+            "extra": extra or None,
+            "mode": self.params.get("mode", "unknown"),
+        }
 
     async def persist_pending_reasoning(self) -> None:
         """Persist unfinished reasoning; failed writes retain the same buffer."""
@@ -260,7 +309,9 @@ class HistoryCommitter:
             return
         started_at = self.pending_reasoning_started_at
         record = self._assistant_record(
-            "chat.reasoning", "", self._decorate_record("chat.reasoning", extra),
+            "chat.reasoning",
+            "",
+            self._decorate_record("chat.reasoning", extra),
         )
         record["timestamp"] = (started_at or time.time() * 1000) / 1000
         await self._commit_record(record, lambda: self._accept_reasoning(chunks))
@@ -299,14 +350,20 @@ class HistoryCommitter:
         # AG-UI has already reconciled native finals into deltas. Equal text
         # on opposite sides of a tool call belongs to two distinct segments.
         duplicate_final = (
-            self.channel_id != "ag-ui" and not self.pending_team_segment_id and text == self.final_content
+            self.channel_id != "ag-ui"
+            and not self.pending_team_segment_id
+            and text == self.final_content
         )
         if not text or duplicate_final:
             self.reset_durable_pending_final()
             return
         extra = {
             **self.output_phase_metadata,
-            **({"output_order": self.pending_final_order} if self.pending_final_order else {}),
+            **(
+                {"output_order": self.pending_final_order}
+                if self.pending_final_order
+                else {}
+            ),
             **(
                 {"team_output_segment_id": self.pending_team_segment_id}
                 if self.pending_team_segment_id
@@ -317,17 +374,29 @@ class HistoryCommitter:
             **({"partial": True} if partial else {}),
         }
         if self._inherit_request_source:
-            extra.update({
-                key: value for key, value in self.params.items()
-                if key in ("source", "proactive_type", "proactive_target", "automation", "proactive_rec_id")
-            })
+            extra.update(
+                {
+                    key: value
+                    for key, value in self.params.items()
+                    if key
+                    in (
+                        "source",
+                        "proactive_type",
+                        "proactive_target",
+                        "automation",
+                        "proactive_rec_id",
+                    )
+                }
+            )
         await self._persist_final(text, extra)
 
     async def _persist_final(self, text, extra, payload=None):
         pending_count = len(self.pending_final_chunks)
         reasoning, extra = self._reasoning_snapshot(extra)
         record = self._assistant_record(
-            "chat.final", text, self._decorate_record("chat.final", extra, payload),
+            "chat.final",
+            text,
+            self._decorate_record("chat.final", extra, payload),
             self.pending_final_started_at,
         )
 
@@ -365,7 +434,9 @@ class HistoryCommitter:
             if content:
                 self.note_durable_pending_final_delta(content, payload)
             return
-        if event_type == "chat.llm_call_start" and payload.get("team_output_segment_id"):
+        if event_type == "chat.llm_call_start" and payload.get(
+            "team_output_segment_id"
+        ):
             await self.persist_pending_final_text()
         if event_type == "chat.reasoning":
             if content:
@@ -376,25 +447,43 @@ class HistoryCommitter:
             return
         if event_type == "chat.final":
             segment_id = payload.get("team_output_segment_id")
-            is_new_segment = bool(segment_id) and segment_id != self.final_team_segment_id
+            is_new_segment = (
+                bool(segment_id) and segment_id != self.final_team_segment_id
+            )
             if not content:
                 await self.persist_pending_final_text()
                 await self.persist_pending_reasoning()
-            elif content != self.final_content or self.pending_final_chunks or is_new_segment:
-                extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
+            elif (
+                content != self.final_content
+                or self.pending_final_chunks
+                or is_new_segment
+            ):
+                extra = {
+                    key: value
+                    for key, value in payload.items()
+                    if key not in ("event_type", "content")
+                }
                 if self.pending_final_order:
                     extra["output_order"] = self.pending_final_order
                 await self._persist_final(content, extra, payload)
             return
-        boundary = event_type in ("chat.tool_call", "chat.error", "chat.done") or event_type in USER_INTERACTION_EVENTS
+        boundary = (
+            event_type in ("chat.tool_call", "chat.error", "chat.done")
+            or event_type in USER_INTERACTION_EVENTS
+        )
         if boundary:
             await self.persist_pending_final_text()
             await self.persist_pending_reasoning()
-        extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
+        extra = {
+            key: value
+            for key, value in payload.items()
+            if key not in ("event_type", "content")
+        }
         if event_type == "chat.client_tool_request":
             extra["tool_call_id"] = extra.pop("request_id", "")
         record = self._assistant_record(
-            event_type, payload.get("content") or payload.get("error") or "",
+            event_type,
+            payload.get("content") or payload.get("error") or "",
             self._decorate_record(event_type, extra, payload),
         )
 
@@ -407,7 +496,10 @@ class HistoryCommitter:
     def own_input(self, payload: Any) -> None:
         """Keep a ``chat.input_received`` payload the stream took from the adapter."""
 
-        if isinstance(payload, dict) and payload.get("event_type") == "chat.input_received":
+        if (
+            isinstance(payload, dict)
+            and payload.get("event_type") == "chat.input_received"
+        ):
             self.unwritten_inputs.setdefault(self._input_key(payload), payload)
 
     async def persist_input_boundary(self, payload: dict[str, Any]) -> None:
@@ -432,7 +524,9 @@ class HistoryCommitter:
         batch is one drained operation: a cancellation that arrives during it
         waits for every input to be written, in order, and is raised afterwards.
         """
-        await self._drain_accepted(self._commit_input_batch([*self.unwritten_inputs.values(), *held]))
+        await self._drain_accepted(
+            self._commit_input_batch([*self.unwritten_inputs.values(), *held])
+        )
 
     async def _commit_input_batch(self, payloads: list[dict[str, Any]]) -> None:
         for payload in payloads:
@@ -443,7 +537,9 @@ class HistoryCommitter:
             except Exception:
                 logger.warning(
                     "[JiuWenSwarm] supplemental input not written to history: request_id=%s input=%s",
-                    self.request_id, payload.get("input_request_id"), exc_info=True,
+                    self.request_id,
+                    payload.get("input_request_id"),
+                    exc_info=True,
                 )
 
     @staticmethod
@@ -475,8 +571,14 @@ class HistoryCommitter:
             timestamp=payload["timestamp"] / 1000,
             extra={
                 **(
-                    (self._history_user_extra({"media_items": payload.get("media_items")}) or {})
-                    if self._history_user_extra is not None else {}
+                    (
+                        self._history_user_extra(
+                            {"media_items": payload.get("media_items")}
+                        )
+                        or {}
+                    )
+                    if self._history_user_extra is not None
+                    else {}
                 ),
                 "output_order": payload.get("output_order"),
                 "is_supplemental_input": True,

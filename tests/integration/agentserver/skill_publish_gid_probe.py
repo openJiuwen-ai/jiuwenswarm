@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 from jiuwenswarm.server.runtime.marketplace import asset_publish_artifacts as artifacts
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishIdentity
-from jiuwenswarm.server.runtime.marketplace.asset_publish_service import AssetPublishService
+from jiuwenswarm.server.runtime.marketplace.asset_publish_service import (
+    AssetPublishService,
+)
 
 
 def _check(path, mode, gid):
@@ -35,17 +37,32 @@ def prepare(work, gid):
         assert stat.S_IMODE(package.artifact_path.parent.parent.stat().st_mode) == 0o700
         return package
 
-    with tempfile.TemporaryDirectory() as source, patch.object(artifacts, "build_asset_package", observe_stage):
-        (Path(source) / "SKILL.md").write_text("---\nname: demo\ndescription: Demo\n---\nbody\n", encoding="utf-8")
+    with (
+        tempfile.TemporaryDirectory() as source,
+        patch.object(artifacts, "build_asset_package", observe_stage),
+    ):
+        (Path(source) / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: Demo\n---\nbody\n", encoding="utf-8"
+        )
         package = artifacts.build_skill_artifact(
-            Path(source), PublishIdentity("skill", "demo", "1.0.0"), {"description": "Demo"}, root,
+            Path(source),
+            PublishIdentity("skill", "demo", "1.0.0"),
+            {"description": "Demo"},
+            root,
         )
     path = package.artifact_path
     for directory in (root.parent, root, path.parent):
         _check(directory, 0o2770, gid)
     _check(path, 0o640, gid)
-    return dict(draft=path.parent.name, sha256=package.artifact_sha256, owner=path.stat().st_uid,
-                staging="0700", publishing="2770", directory="2770", archive="0640")
+    return {
+        "draft": path.parent.name,
+        "sha256": package.artifact_sha256,
+        "owner": path.stat().st_uid,
+        "staging": "0700",
+        "publishing": "2770",
+        "directory": "2770",
+        "archive": "0640",
+    }
 
 
 def run(phase, base, group, *args):
@@ -53,7 +70,7 @@ def run(phase, base, group, *args):
     assert gid in (os.getegid(), *os.getgroups())
     work = Path(base).resolve(strict=True) / "skill-publish-probe"
     uid = os.geteuid()
-    result = dict(phase=phase, uid=uid, gid=gid)
+    result = {"phase": phase, "uid": uid, "gid": gid}
     if phase == "prepare":
         result.update(prepare(work, gid))
     else:
@@ -63,7 +80,9 @@ def run(phase, base, group, *args):
         _check(path.parent, 0o2770, gid)
         _check(path, 0o640, gid)
         if phase == "verify":
-            AssetPublishService._verify_artifact(SimpleNamespace(artifact_path=path, artifact_sha256=sha256))
+            AssetPublishService._verify_artifact(
+                SimpleNamespace(artifact_path=path, artifact_sha256=sha256)
+            )
             # Test opening for write without truncating or modifying the object.
             try:
                 fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)

@@ -23,7 +23,15 @@ from urllib.parse import quote, quote_from_bytes, unquote, urlsplit
 from urllib.request import Request as CookieRequest
 
 import httpx
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import URL, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -39,8 +47,14 @@ _CLUSTER_COOKIE = "cluster_id"
 _CONTEXT = "/api/v1/user-console"
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _HOP_HEADERS = {
-    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-    "te", "trailer", "transfer-encoding", "upgrade",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
 }
 
 
@@ -73,7 +87,8 @@ class Settings:
                 os.getenv("USER_BACKEND_DEFAULT_GATEWAY_WS", ""),
             )
         driver = {
-            "postgresql": "postgresql+asyncpg", "mysql": "mysql+aiomysql",
+            "postgresql": "postgresql+asyncpg",
+            "mysql": "mysql+aiomysql",
             "mariadb": "mysql+aiomysql",
         }[os.environ["WEB_SERVER_DB_TYPE"]]
         user = os.environ["WEB_SERVER_DB_USER"]
@@ -83,7 +98,9 @@ class Settings:
         schema = os.getenv("WEB_SERVER_PG_SCHEMA") or None
         return cls(
             URL.create(
-                driver, username=user, password=password,
+                driver,
+                username=user,
+                password=password,
                 host=os.environ["WEB_SERVER_DB_HOST"],
                 port=int(os.environ["WEB_SERVER_DB_PORT"]),
                 database=os.environ["WEB_SERVER_DB_NAME"],
@@ -107,13 +124,18 @@ class _ProxyCookiePolicy(DefaultCookiePolicy):
         return False
 
 
-def _headers(headers: httpx.Headers | Headers, exclude: set[str]) -> list[tuple[str, str]]:
+def _headers(
+    headers: httpx.Headers | Headers, exclude: set[str]
+) -> list[tuple[str, str]]:
     connection_fields = {
         part.strip().lower() for part in headers.get("connection", "").split(",")
     }
-    raw = headers.multi_items() if isinstance(headers, httpx.Headers) else headers.items()
+    raw = (
+        headers.multi_items() if isinstance(headers, httpx.Headers) else headers.items()
+    )
     return [
-        (name, value) for name, value in raw
+        (name, value)
+        for name, value in raw
         if name.lower() not in _HOP_HEADERS | exclude | connection_fields
     ]
 
@@ -147,20 +169,30 @@ def _gateway_origin(raw: str) -> str:
 
 def _allowed_identity_path(path: str) -> bool:
     return path in {
-        "/v1/auth/token", "/v1/auth/refresh", "/v1/auth/logout",
-        "/v1/auth/me", "/v1/auth/me/orgs", "/v1/auth/public_key",
+        "/v1/auth/token",
+        "/v1/auth/refresh",
+        "/v1/auth/logout",
+        "/v1/auth/me",
+        "/v1/auth/me/orgs",
+        "/v1/auth/public_key",
     } or path.startswith("/v1/auth/federation/")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create the enterprise backend independently of the personal Web server."""
     if os.getenv("JIUWENSWARM_EDITION", "").strip().lower() != "enterprise":
-        raise RuntimeError("The enterprise user backend requires JIUWENSWARM_EDITION=enterprise")
+        raise RuntimeError(
+            "The enterprise user backend requires JIUWENSWARM_EDITION=enterprise"
+        )
 
     cfg = settings or Settings.from_env()
     catalog = Catalog(cfg.schema)
     db = create_async_engine(
-        cfg.database, pool_size=5, max_overflow=5, pool_timeout=5, pool_pre_ping=True,
+        cfg.database,
+        pool_size=5,
+        max_overflow=5,
+        pool_timeout=5,
+        pool_pre_ping=True,
     )
     ordinary = httpx.Timeout(15, connect=5)
     gateway_timeout = httpx.Timeout(3600, connect=5, pool=5)
@@ -169,7 +201,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         os.getenv("JIUWENSWARM_EDITION", "").strip().lower() == "enterprise"
         and os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() == "enforce"
     ):
-        from openjiuwen_runtime.foundation.security.link_profile import load_service_identity
+        from openjiuwen_runtime.foundation.security.link_profile import (
+            load_service_identity,
+        )
 
         gateway_link = load_service_identity("web-server")
 
@@ -189,11 +223,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.identity = identity
             app.state.upstream = upstream
             if gateway_link is not None:
-                app.state.gateway = await stack.enter_async_context(httpx.AsyncClient(
-                    timeout=gateway_timeout, trust_env=False,
-                    cookies=CookieJar(policy=_ProxyCookiePolicy()),
-                    **gateway_link.client_kwargs(role="gateway"),
-                ))
+                app.state.gateway = await stack.enter_async_context(
+                    httpx.AsyncClient(
+                        timeout=gateway_timeout,
+                        trust_env=False,
+                        cookies=CookieJar(policy=_ProxyCookiePolicy()),
+                        **gateway_link.client_kwargs(role="gateway"),
+                    )
+                )
             try:
                 yield
             finally:
@@ -212,7 +249,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for view in catalog.tables():
                     # Require the deployed view to expose the columns used by the catalog.
                     await connection.execute(select(view).limit(0))
-            response = await app.state.identity.get(f"{cfg.identity}/v1/auth/public_key")
+            response = await app.state.identity.get(
+                f"{cfg.identity}/v1/auth/public_key"
+            )
             response.raise_for_status()
         except (SQLAlchemyError, httpx.HTTPError, TimeoutError):
             raise HTTPException(503, "user backend dependencies unavailable") from None
@@ -240,7 +279,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_id = body["user_id"]
             orgs = {
                 item["group_id"]: item.get("display_name") or item["group_id"]
-                for item in body["orgs"] if item["group_id"] != "__none__"
+                for item in body["orgs"]
+                if item["group_id"] != "__none__"
             }
             if not isinstance(user_id, str) or not user_id:
                 raise ValueError
@@ -262,7 +302,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(403, "Agent or instance not admitted")
         return row
 
-    async def resolve(request: Request | WebSocket, user: User, bot="", group="", jid=""):
+    async def resolve(
+        request: Request | WebSocket, user: User, bot="", group="", jid=""
+    ):
         selected = jid or request.cookies.get(_CLUSTER_COOKIE, "")
         try:
             async with asyncio.timeout(5), db.connect() as connection:
@@ -287,7 +329,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not items:
             empty_reason = "no_agent_template" if matched else "no_grant"
         return {
-            "code": 200, "message": "success",
+            "code": 200,
+            "message": "success",
             "data": {"contexts": items, "empty_reason": empty_reason},
         }
 
@@ -298,9 +341,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not jid:
             raise HTTPException(422, "instance required")
         await resolve(request, user, jid=jid)
-        cookie_kwargs = dict(
-            httponly=True, samesite="lax", max_age=30 * 24 * 60 * 60
-        )
+        cookie_kwargs = {
+            "httponly": True,
+            "samesite": "lax",
+            "max_age": 30 * 24 * 60 * 60,
+        }
         response.set_cookie(_CLUSTER_COOKIE, jid, **cookie_kwargs)
         return {"code": 200, "message": "success", "data": {"cluster_id": jid}}
 
@@ -312,27 +357,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def proxy(request: Request, origin: str, path: str, *, to_gateway=False):
         """Forward one HTTP request to ``origin`` with its headers and body as sent."""
         # Identity selects a registered OIDC callback by public host and port.
-        headers = _headers(request.headers, set() if origin == cfg.identity else {"host"})
+        headers = _headers(
+            request.headers, set() if origin == cfg.identity else {"host"}
+        )
         content = None
-        if (
-            request.headers.get("content-length") or request.headers.get("transfer-encoding")
+        if request.headers.get("content-length") or request.headers.get(
+            "transfer-encoding"
         ):
             content = request.stream()
         client = app.state.upstream
         if to_gateway and gateway_link is not None:
-            from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
+            from openjiuwen_runtime.foundation.security.link_profile import (
+                LinkProfileError,
+            )
 
             try:
                 origin = gateway_link.endpoint(origin, role="gateway")
-                binding = {name.lower(): value for name, value in gateway_link.headers().items()}
+                binding = {
+                    name.lower(): value
+                    for name, value in gateway_link.headers().items()
+                }
             except LinkProfileError:
                 raise HTTPException(502, "gateway link binding unavailable") from None
-            headers = [(name, value) for name, value in headers if name.lower() not in binding]
+            headers = [
+                (name, value) for name, value in headers if name.lower() not in binding
+            ]
             headers.extend(binding.items())
             client = app.state.gateway
         message = client.build_request(
-            request.method, _target(origin, path, request.scope.get("query_string", b"")),
-            headers=headers, content=content,
+            request.method,
+            _target(origin, path, request.scope.get("query_string", b"")),
+            headers=headers,
+            content=content,
         )
         try:
             response = await client.send(message, stream=True)
@@ -380,13 +436,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if root not in {"api", "gateway-api", "file-api", "share-api"}:
             raise HTTPException(404)
         if root == "gateway-api":
-            path = "api" + path[len(root):]
+            path = "api" + path[len(root) :]
         # Forwarded as-is, including the Authorization header and cookies: the
         # Gateway uses them to authenticate the request. A declared identity in the
         # request reaches the Gateway too, which reconciles it with the session.
         target = await instance(request)
         return await proxy(
-            request, _gateway_origin(target.gateway_http or cfg.default_http), path, to_gateway=True,
+            request,
+            _gateway_origin(target.gateway_http or cfg.default_http),
+            path,
+            to_gateway=True,
         )
 
     @app.websocket("/ws")
@@ -405,7 +464,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for name, value in _headers(websocket.headers, {"host"}):
                 if not name.startswith("sec-websocket-"):
                     headers.append((name, value))
-            async with connect_ws(str(url), extra_headers=headers, max_size=None) as upstream:
+            async with connect_ws(
+                str(url), extra_headers=headers, max_size=None
+            ) as upstream:
                 await websocket.accept()
 
                 async def upload():
@@ -414,7 +475,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         if message["type"] == "websocket.disconnect":
                             break
                         data = message.get("text")
-                        await upstream.send(data if data is not None else message["bytes"])
+                        await upstream.send(
+                            data if data is not None else message["bytes"]
+                        )
 
                 async def download():
                     async for data in upstream:

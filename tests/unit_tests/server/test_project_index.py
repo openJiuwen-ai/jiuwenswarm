@@ -22,20 +22,34 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         directory = paths.get_agent_sessions_dir() / sid
         directory.mkdir(parents=True)
         if sid != "legacy":
-            lc.atomic_json(directory / "metadata.json", {
-                "session_id": sid, "channel_id": "web", "work_mode": "work", "project_id": "default",
-                "last_user_message_at": 42, "last_message_at": 43, "message_count": 5,
-                "pinned": sid == "p", "ephemeral": sid == "hidden", "title": sid,
-                "model_selection": {"name": "kept"}, "type": "chat",
-            })
+            lc.atomic_json(
+                directory / "metadata.json",
+                {
+                    "session_id": sid,
+                    "channel_id": "web",
+                    "work_mode": "work",
+                    "project_id": "default",
+                    "last_user_message_at": 42,
+                    "last_message_at": 43,
+                    "message_count": 5,
+                    "pinned": sid == "p",
+                    "ephemeral": sid == "hidden",
+                    "title": sid,
+                    "model_selection": {"name": "kept"},
+                    "type": "chat",
+                },
+            )
     return paths.get_agent_sessions_index_dir()
 
 
 def _views() -> tuple:
     params = {"project_id": pq.DEFAULT_PROJECT_ID_WORK, "limit": 1}
     return (
-        pq.load_project_list({}), pq.load_project_info(params), pq.load_pinned_sessions(),
-        pq.load_project_sessions(params, "u"), pq.load_project_sessions(dict(params, offset=1), "u"),
+        pq.load_project_list({}),
+        pq.load_project_info(params),
+        pq.load_pinned_sessions(),
+        pq.load_project_sessions(params, "u"),
+        pq.load_project_sessions(dict(params, offset=1), "u"),
     )
 
 
@@ -50,7 +64,9 @@ def test_cold_build_then_page_only(root, monkeypatch):
     monkeypatch.setattr(idx, "_schedule", idx._build)
     assert pq.load_project_list({}) == reference[0]
     assert (root / "meta.json").exists()
-    monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+    monkeypatch.setattr(
+        pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan")
+    )
     assert _views() == reference
     assert reference[3][0]["total"] == 2
     assert reference[3][0]["sessions"][0]["session_id"] == "b"
@@ -64,11 +80,16 @@ def test_invalid_pin_order_keeps_pinned_sessions_visible(root, monkeypatch, inde
     sessions = paths.get_agent_sessions_dir()
     for sid, pin_order in (("a", "invalid"), ("b", "2")):
         path = sessions / sid / "metadata.json"
-        lc.atomic_json(path, {**json.loads(path.read_bytes()), "pinned": True, "pin_order": pin_order})
+        lc.atomic_json(
+            path,
+            {**json.loads(path.read_bytes()), "pinned": True, "pin_order": pin_order},
+        )
 
     if indexed:
         idx._build(root)
-        monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+        monkeypatch.setattr(
+            pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan")
+        )
     else:
         monkeypatch.setattr(idx, "_rows", lambda directory: None)
 
@@ -76,15 +97,23 @@ def test_invalid_pin_order_keeps_pinned_sessions_visible(root, monkeypatch, inde
     tied = [path.name for path in sessions.iterdir() if path.name in {"a", "p"}]
     assert [item["session_id"] for item in items] == [*tied, "b"]
     assert [item["pin_order"] for item in items] == [0, 0, 2]
-    assert json.loads((sessions / "a" / "metadata.json").read_bytes())["pin_order"] == "invalid"
+    assert (
+        json.loads((sessions / "a" / "metadata.json").read_bytes())["pin_order"]
+        == "invalid"
+    )
 
 
 def test_dirty_updates_and_logical_deletion(root, monkeypatch):
     idx._build(root)
     with lc.resource_lock("session", "a"):
         path = paths.get_agent_sessions_dir() / "a" / "metadata.json"
-        sm._atomic_write_metadata(path, dict(json.loads(path.read_bytes()), pinned=True, pin_order=1))
-    assert [s["session_id"] for s in pq.load_pinned_sessions()["sessions"]] == ["p", "a"]
+        sm._atomic_write_metadata(
+            path, dict(json.loads(path.read_bytes()), pinned=True, pin_order=1)
+        )
+    assert [s["session_id"] for s in pq.load_pinned_sessions()["sessions"]] == [
+        "p",
+        "a",
+    ]
     with lc.resource_lock("session", "a"):
         lc.save_locked("session", "a", {"deleted": True})
     assert [s["session_id"] for s in pq.load_pinned_sessions()["sessions"]] == ["p"]
@@ -104,7 +133,10 @@ def test_restart_and_rolling_check_reconcile_bypassed_writes(root):
     data = json.loads(path.read_bytes())
     lc.atomic_json(path, dict(data, pinned=True))
     idx._build(root)
-    assert {r["session_id"] for r in pq.load_pinned_sessions()["sessions"]} == {"a", "p"}
+    assert {r["session_id"] for r in pq.load_pinned_sessions()["sessions"]} == {
+        "a",
+        "p",
+    }
     lc.atomic_json(path, data)
     idx._checked[root] = (-100, idx._bucket("a"))
     assert [s["session_id"] for s in pq.load_pinned_sessions()["sessions"]] == ["p"]
@@ -133,11 +165,15 @@ def test_corrupt_metadata_degrades_one_row_and_recovers(root, monkeypatch):
     path.write_text("{broken", encoding="utf-8")
     reference = sm.collect_all_sessions_metadata(enable_writeback=False)
     idx._build(root)
-    monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+    monkeypatch.setattr(
+        pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan")
+    )
     rows = {row["session_id"]: row for row in idx._rows(root)}
     assert rows.keys() == {row["session_id"] for row in reference}
     expected = next(row for row in reference if row["session_id"] == "a")
-    assert {key: rows["a"].get(key) for key in idx._FIELDS} == {key: expected.get(key) for key in idx._FIELDS}
+    assert {key: rows["a"].get(key) for key in idx._FIELDS} == {
+        key: expected.get(key) for key in idx._FIELDS
+    }
     assert _views()[3][0]["total"] == 1
     path.write_bytes(original)
     idx._checked[root] = (-100, idx._bucket("a"))
@@ -150,7 +186,9 @@ def test_transient_read_failure_retries_even_with_unchanged_stamp(root, monkeypa
     def read(sid, cache_bust, *, lifecycle_state, archived):
         if sid == "a":
             return {}, True
-        return original(sid, cache_bust, lifecycle_state=lifecycle_state, archived=archived)
+        return original(
+            sid, cache_bust, lifecycle_state=lifecycle_state, archived=archived
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(sm, "_read_metadata_with_status", read)
@@ -164,19 +202,30 @@ def test_mismatched_id_reads_details_from_original_directory(root, monkeypatch):
     path = paths.get_agent_sessions_dir() / "a" / "metadata.json"
     lc.atomic_json(path, dict(json.loads(path.read_bytes()), session_id="old-id"))
     idx._build(root)
-    monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
-    result, error, _ = pq.load_project_sessions({"project_id": pq.DEFAULT_PROJECT_ID_WORK}, "u")
+    monkeypatch.setattr(
+        pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan")
+    )
+    result, error, _ = pq.load_project_sessions(
+        {"project_id": pq.DEFAULT_PROJECT_ID_WORK}, "u"
+    )
     assert error is None
-    assert {(row["session_id"], row["title"]) for row in result["sessions"]} == {("old-id", "a"), ("b", "b")}
+    assert {(row["session_id"], row["title"]) for row in result["sessions"]} == {
+        ("old-id", "a"),
+        ("b", "b"),
+    }
 
 
-def test_repeated_page_race_falls_back_once_without_invalidating_index(root, monkeypatch):
+def test_repeated_page_race_falls_back_once_without_invalidating_index(
+    root, monkeypatch
+):
     idx._build(root)
     scan = Mock(wraps=pq.collect_all_sessions_metadata)
     monkeypatch.setattr(pq, "collect_all_sessions_metadata", scan)
     hydrate = Mock(side_effect=idx._StalePage(("a",)))
     monkeypatch.setattr(idx, "hydrate", hydrate)
-    result, error, _ = pq.load_project_sessions({"project_id": pq.DEFAULT_PROJECT_ID_WORK}, "u")
+    result, error, _ = pq.load_project_sessions(
+        {"project_id": pq.DEFAULT_PROJECT_ID_WORK}, "u"
+    )
     assert error is None
     assert result["total"] == 2
     assert hydrate.call_count == 2
@@ -185,10 +234,16 @@ def test_repeated_page_race_falls_back_once_without_invalidating_index(root, mon
 
 
 def test_stale_page_refreshes_candidates_without_rebuilding(root, monkeypatch):
-    monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+    monkeypatch.setattr(
+        pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan")
+    )
     idx._build(root)
-    lc.atomic_json(paths.get_agent_sessions_dir() / "b" / "metadata.json", {"ephemeral": True})
-    result, error, _ = pq.load_project_sessions({"project_id": pq.DEFAULT_PROJECT_ID_WORK}, "u")
+    lc.atomic_json(
+        paths.get_agent_sessions_dir() / "b" / "metadata.json", {"ephemeral": True}
+    )
+    result, error, _ = pq.load_project_sessions(
+        {"project_id": pq.DEFAULT_PROJECT_ID_WORK}, "u"
+    )
     assert error is None
     assert result["total"] == 1
     assert result["sessions"][0]["session_id"] == "a"
@@ -240,11 +295,15 @@ def test_background_build_coalesces_and_catches_changes(root, monkeypatch):
 def test_legacy_ownership_resolved_at_query_time(root, monkeypatch):
     path = paths.get_agent_sessions_dir() / "a" / "metadata.json"
     directory = str(root.parent)
-    lc.atomic_json(path, {"channel_id": "web", "project_dir": directory, "project_id": ""})
+    lc.atomic_json(
+        path, {"channel_id": "web", "project_dir": directory, "project_id": ""}
+    )
     idx._build(root)
     key = sm._normalize_path_for_match_safe(directory)
     for pid in ("one", "two"):
-        monkeypatch.setattr(sm, "_build_project_lookup", lambda: ({key: [(pid, "work")]}, {pid: "work"}))
+        monkeypatch.setattr(
+            sm, "_build_project_lookup", lambda: ({key: [(pid, "work")]}, {pid: "work"})
+        )
         row = next(r for r in idx._rows(root) if r["session_id"] == "a")
         assert row["project_id"] == pid
     assert json.loads(path.read_bytes())["project_id"] == ""
@@ -284,15 +343,27 @@ def test_empty_install_builds_before_first_request(tmp_path, monkeypatch):
 def test_cron_page_uses_index_and_repairs_legacy_binding(root, monkeypatch):
     for sid, job in (("cron_123_job", ""), ("scheduled", "job")):
         path = paths.get_agent_sessions_dir() / sid / "metadata.json"
-        lc.atomic_json(path, {
-            "session_id": sid, "channel_id": "__cron__", "cron_id": job, "work_mode": "work",
-            "last_user_message_at": 10, "title": sid, "message_count": 9,
-            **({"tags": ["日报", "Review"]} if job else {}),
-        })
+        lc.atomic_json(
+            path,
+            {
+                "session_id": sid,
+                "channel_id": "__cron__",
+                "cron_id": job,
+                "work_mode": "work",
+                "last_user_message_at": 10,
+                "title": sid,
+                "message_count": 9,
+                **({"tags": ["日报", "Review"]} if job else {}),
+            },
+        )
     idx._build(root)
-    monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+    monkeypatch.setattr(
+        pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan")
+    )
     calls = []
-    monkeypatch.setattr(pq, "sync_session_request_metadata", lambda **fields: calls.append(fields))
+    monkeypatch.setattr(
+        pq, "sync_session_request_metadata", lambda **fields: calls.append(fields)
+    )
     params = {"project_id": pq.DEFAULT_PROJECT_ID_WORK, "cron_id": "job"}
     result, error, _ = pq.load_project_cron_sessions(params, "u")
     assert error is None
@@ -300,7 +371,14 @@ def test_cron_page_uses_index_and_repairs_legacy_binding(root, monkeypatch):
     assert [row["title"] for row in result["sessions"]] == ["scheduled", "cron_123_job"]
     assert [row["tags"] for row in result["sessions"]] == [["日报", "Review"], []]
     assert all(row["cron_id"] == "job" for row in result["sessions"])
-    assert calls == [dict(session_id="cron_123_job", cron_id="job", project_id=params["project_id"], is_chat_turn=False)]
+    assert calls == [
+        {
+            "session_id": "cron_123_job",
+            "cron_id": "job",
+            "project_id": params["project_id"],
+            "is_chat_turn": False,
+        }
+    ]
 
 
 def test_startup_prepares_all_existing_enterprise_tenants(tmp_path, monkeypatch):
@@ -315,7 +393,10 @@ def test_startup_prepares_all_existing_enterprise_tenants(tmp_path, monkeypatch)
     monkeypatch.setattr(paths, "get_profile_data_dir", lambda: tmp_path)
     for key in ("alpha", "beta"):
         with TenantContext.scoped(key):
-            lc.atomic_json(paths.get_agent_sessions_dir() / key / "metadata.json", {"session_id": key})
+            lc.atomic_json(
+                paths.get_agent_sessions_dir() / key / "metadata.json",
+                {"session_id": key},
+            )
     ready = threading.Event()
     built = set()
     build = idx._build
@@ -343,21 +424,33 @@ def test_pin_reorders_only_indexed_candidates(root, monkeypatch):
     assert {call.args[0] for call in read.call_args_list} == {"a", "p"}
     assert sm.set_session_pinned("p", False) == (False, 0)
     assert [row["session_id"] for row in pq.load_pinned_sessions()["sessions"]] == ["a"]
-    assert json.loads((paths.get_agent_sessions_dir() / "a" / "metadata.json").read_bytes())["pin_order"] == 1
+    assert (
+        json.loads(
+            (paths.get_agent_sessions_dir() / "a" / "metadata.json").read_bytes()
+        )["pin_order"]
+        == 1
+    )
 
 
 def test_pin_falls_back_to_scan_on_corrupt_shard(root):
     idx._build(root)
     (root / "00.json").write_text("broken", encoding="utf-8")
     assert sm.set_session_pinned("a", True) == (True, 2)
-    assert json.loads((paths.get_agent_sessions_dir() / "p" / "metadata.json").read_bytes())["pin_order"] == 1
+    assert (
+        json.loads(
+            (paths.get_agent_sessions_dir() / "p" / "metadata.json").read_bytes()
+        )["pin_order"]
+        == 1
+    )
 
 
 def test_temporary_directories_are_pruned_without_losing_legacy_sessions(root):
     sessions = paths.get_agent_sessions_dir()
     (sessions / "temporary").mkdir()
     (sessions / "unclaimed").mkdir()
-    lc.atomic_json(sessions / ".prewarm" / "unclaimed.json", {"session_id": "unclaimed"})
+    lc.atomic_json(
+        sessions / ".prewarm" / "unclaimed.json", {"session_id": "unclaimed"}
+    )
     idx._build(root)
     before = {row["session_id"] for row in idx._rows(root)}
     assert {"temporary", "legacy"} <= before
@@ -376,7 +469,9 @@ def test_pin_rechecks_unknown_candidate_before_assigning_first_place(root, monke
     def read(sid, cache_bust, *, lifecycle_state, archived):
         if sid == "p":
             return {}, True
-        return original(sid, cache_bust, lifecycle_state=lifecycle_state, archived=archived)
+        return original(
+            sid, cache_bust, lifecycle_state=lifecycle_state, archived=archived
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(sm, "_read_metadata_with_status", read)
@@ -391,15 +486,22 @@ def test_unreadable_candidate_aborts_pin_before_any_write(root, indexed, monkeyp
     path.write_text("{broken", encoding="utf-8")
     if indexed:
         idx._build(root)
-    monkeypatch.setattr(sm, "update_session_metadata", Mock(side_effect=AssertionError("unexpected write")))
+    monkeypatch.setattr(
+        sm,
+        "update_session_metadata",
+        Mock(side_effect=AssertionError("unexpected write")),
+    )
     with pytest.raises(sm.SessionPinReadError):
         sm.set_session_pinned("a", True)
     assert not lc.raw_metadata("a")["pinned"]
 
 
-def test_manifest_contention_falls_back_without_waiting_or_invalidating(root, monkeypatch):
+def test_manifest_contention_falls_back_without_waiting_or_invalidating(
+    root, monkeypatch
+):
     idx._build(root)
     with idx.file_lock(root / "meta.json"):
+
         def nonblocking(path, *, blocking=True):
             assert not blocking
             return lc.file_lock(path, blocking=blocking)
@@ -411,7 +513,9 @@ def test_manifest_contention_falls_back_without_waiting_or_invalidating(root, mo
         assert lock.call_count == 2
         assert all(call.kwargs == {"blocking": False} for call in lock.call_args_list)
         assert root in idx._checked
-    assert idx.query(lambda: pytest.fail("unexpected scan"), lambda rows, indexed: indexed)
+    assert idx.query(
+        lambda: pytest.fail("unexpected scan"), lambda rows, indexed: indexed
+    )
 
 
 def test_overlapping_reads_share_snapshot_and_pin_uses_fresh_read(root, monkeypatch):
@@ -467,7 +571,9 @@ def test_session_lock_retry_releases_manifest_before_sleep(root, monkeypatch):
 
 
 @pytest.mark.parametrize("consume_before_resume", [False, True])
-def test_joined_pinned_list_sees_pin_committed_during_publication(root, monkeypatch, consume_before_resume):
+def test_joined_pinned_list_sees_pin_committed_during_publication(
+    root, monkeypatch, consume_before_resume
+):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -504,7 +610,11 @@ def test_joined_pinned_list_sees_pin_committed_during_publication(root, monkeypa
                 return snapshot
 
             monkeypatch.setattr(pending, "result", resume)
-            monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+            monkeypatch.setattr(
+                pq,
+                "collect_all_sessions_metadata",
+                lambda: pytest.fail("unexpected scan"),
+            )
             rows = pq.load_pinned_sessions()["sessions"]
             assert [row["session_id"] for row in rows] == ["a"]
         finally:
@@ -516,13 +626,21 @@ def test_joined_pinned_list_sees_pin_committed_during_publication(root, monkeypa
 async def test_pin_read_error_has_same_code_on_control_and_worker(root):
     from jiuwenswarm.common.schema.agent import AgentRequest
     from jiuwenswarm.common.schema.message import ReqMethod
-    from jiuwenswarm.server.control.repositories.session_repository import handle_session_request
-    from jiuwenswarm.server.runtime.gateway_adapter.session_adapter import SessionAdapter
+    from jiuwenswarm.server.control.repositories.session_repository import (
+        handle_session_request,
+    )
+    from jiuwenswarm.server.runtime.gateway_adapter.session_adapter import (
+        SessionAdapter,
+    )
 
-    (paths.get_agent_sessions_dir() / "p" / "metadata.json").write_text("{broken", encoding="utf-8")
+    (paths.get_agent_sessions_dir() / "p" / "metadata.json").write_text(
+        "{broken", encoding="utf-8"
+    )
     idx._build(root)
     request = AgentRequest(
-        request_id="pin-error", channel_id="web", req_method=ReqMethod.SESSION_PIN,
+        request_id="pin-error",
+        channel_id="web",
+        req_method=ReqMethod.SESSION_PIN,
         params={"session_id": "a", "pinned": True},
     )
     adapter = SessionAdapter()

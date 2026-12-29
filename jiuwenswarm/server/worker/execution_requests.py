@@ -34,16 +34,24 @@ from e2a.constants import (
 )
 
 from jiuwenswarm.server.edition_gate import enterprise_only_denial
-from jiuwenswarm.server.heartbeat_push import merge_heartbeat_push_metadata, should_skip_heartbeat_push
+from jiuwenswarm.server.heartbeat_push import (
+    merge_heartbeat_push_metadata,
+    should_skip_heartbeat_push,
+)
 from jiuwenswarm.server.interrupt_intent import (
-    normalized_intent_request, reject_interrupt_result_payload, unknown_interrupt_intent_error,
+    normalized_intent_request,
+    reject_interrupt_result_payload,
+    unknown_interrupt_intent_error,
 )
 
 from jiuwenswarm.common.request_ext import lift_from_metadata
 from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
-from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
+from jiuwenswarm.runtime.interaction import (
+    USER_INTERACTION_EVENTS,
+    expired_permission_card_payload,
+)
 from jiuwenswarm.runtime.session.model import (
     AnswerInFlightError,
     NoControlTargetError,
@@ -56,7 +64,9 @@ from jiuwenswarm.server.middleware.chat import trigger_before_chat_request
 from jiuwenswarm.server.personal_context.ws_handler import (
     PERSONAL_CONTEXT_REQUEST_METHODS as _PERSONAL_CONTEXT_REQ_METHODS,
 )
-from jiuwenswarm.server.personal_context.ws_handler import handle_personal_context_request
+from jiuwenswarm.server.personal_context.ws_handler import (
+    handle_personal_context_request,
+)
 from jiuwenswarm.server.worker.execution_support import _DIAGNOSIS_REQ_METHODS
 from jiuwenswarm.server.worker.execution_support import _UNDELIVERED_ANSWER_ERRORS
 from jiuwenswarm.common.stage_timer import async_stage
@@ -125,10 +135,16 @@ from jiuwenswarm.server.worker.execution_support import (
     _TurnOutcomeTracker,
 )
 
-_DIAGNOSIS_METHOD_NAMES = frozenset({
-    "diagnosis.run", "diagnosis.list", "diagnosis.get", "diagnosis.cancel",
-    "diagnosis.delete", "diagnosis.ttse.trigger",
-})
+_DIAGNOSIS_METHOD_NAMES = frozenset(
+    {
+        "diagnosis.run",
+        "diagnosis.list",
+        "diagnosis.get",
+        "diagnosis.cancel",
+        "diagnosis.delete",
+        "diagnosis.ttse.trigger",
+    }
+)
 
 
 logger = logging.getLogger("jiuwenswarm.server.agent_ws_server")
@@ -193,17 +209,28 @@ class ExecutionRequests:
             return False
         try:
             response = await adapter.handle(request)
-            if (request.req_method in {
-                ReqMethod.JIUWENMATE_DINGTALK_AUTH_STATUS, ReqMethod.JIUWENMATE_DINGTALK_AUTH_POLL,
-                ReqMethod.JIUWENMATE_DINGTALK_AUTH_BEGIN,
-            } and response.ok and isinstance(response.payload, dict)):
-                auth = response.payload.get('dingtalk_auth') or response.payload.get('authorization')
-                if isinstance(auth, dict) and auth.get('status') == 'connected':
+            if (
+                request.req_method
+                in {
+                    ReqMethod.JIUWENMATE_DINGTALK_AUTH_STATUS,
+                    ReqMethod.JIUWENMATE_DINGTALK_AUTH_POLL,
+                    ReqMethod.JIUWENMATE_DINGTALK_AUTH_BEGIN,
+                }
+                and response.ok
+                and isinstance(response.payload, dict)
+            ):
+                auth = response.payload.get("dingtalk_auth") or response.payload.get(
+                    "authorization"
+                )
+                if isinstance(auth, dict) and auth.get("status") == "connected":
                     try:
                         # A first binding can be added after startup, before any bot callback exists.
                         await self._ensure_persistent_group_fanout()
                     except Exception as exc:
-                        logger.warning('DingTalk authorized group runtime startup failed (%s)', type(exc).__name__)
+                        logger.warning(
+                            "DingTalk authorized group runtime startup failed (%s)",
+                            type(exc).__name__,
+                        )
         except Exception as exc:  # noqa: BLE001
             logger.exception(
                 "[AgentWebSocketServer] Gateway adapter failed: request_id=%s method=%s",
@@ -350,19 +377,27 @@ class ExecutionRequests:
         denial = enterprise_only_denial(request.req_method)
         if denial is not None:
             response = AgentResponse(
-                request_id=request.request_id, channel_id=request.channel_id,
-                ok=False, payload={"error": denial, "code": "FORBIDDEN"},
-                metadata=request.metadata, agent_ref=request.agent_ref,
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={"error": denial, "code": "FORBIDDEN"},
+                metadata=request.metadata,
+                agent_ref=request.agent_ref,
             )
             async with send_lock:
                 await self.services.send(
-                    ws, self.services.encode_response(response, response_id=request.request_id)
+                    ws,
+                    self.services.encode_response(
+                        response, response_id=request.request_id
+                    ),
                 )
             return
         if request.req_method == ReqMethod.TTS_SYNTHESIZE:
             # The Gateway's voice extension owns synthesis. A missing handler
             # can forward this call, but it must never start a chat turn.
-            wire = self.services.error_payload(request, "Text-to-speech is unavailable.", "METHOD_NOT_FOUND")
+            wire = self.services.error_payload(
+                request, "Text-to-speech is unavailable.", "METHOD_NOT_FOUND"
+            )
             async with send_lock:
                 await self.services.send(ws, wire)
             return
@@ -372,25 +407,33 @@ class ExecutionRequests:
             try:
                 from jiuwenswarm.common.config import apply_channel_config_snapshot
 
-                applied = await asyncio.to_thread(apply_channel_config_snapshot, channels)
+                applied = await asyncio.to_thread(
+                    apply_channel_config_snapshot, channels
+                )
                 if applied:
                     ok, payload = True, {"applied": True}
                 else:
-                    ok, payload = False, {
-                        "applied": False,
-                        "error": "channel snapshot was not applied",
-                        "code": "BAD_REQUEST",
-                    }
+                    ok, payload = (
+                        False,
+                        {
+                            "applied": False,
+                            "error": "channel snapshot was not applied",
+                            "code": "BAD_REQUEST",
+                        },
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "[AgentServer] channel config sync failed: %s",
                     type(exc).__name__,
                 )
-                ok, payload = False, {
-                    "applied": False,
-                    "error": "channel config sync failed",
-                    "code": "INTERNAL_ERROR",
-                }
+                ok, payload = (
+                    False,
+                    {
+                        "applied": False,
+                        "error": "channel config sync failed",
+                        "code": "INTERNAL_ERROR",
+                    },
+                )
             response = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -400,23 +443,40 @@ class ExecutionRequests:
             )
             async with send_lock:
                 await self.services.send(
-                    ws, self.services.encode_response(response, response_id=request.request_id)
+                    ws,
+                    self.services.encode_response(
+                        response, response_id=request.request_id
+                    ),
                 )
             return
         if request.req_method == ReqMethod.JIUWENMATE_FEISHU_PREPARE:
             params = request.params if isinstance(request.params, dict) else {}
             agent_id = params.get("agent_id")
             payload = {"status": "unavailable"}
-            if isinstance(agent_id, str) and agent_id.strip() and set(params) == {"agent_id"}:
+            if (
+                isinstance(agent_id, str)
+                and agent_id.strip()
+                and set(params) == {"agent_id"}
+            ):
                 manager = getattr(self, "_feishu_agent_manager", None)
                 if manager is not None:
                     payload = manager.schedule_feishu_cli("local", agent_id)
                 else:
                     payload = await self._jiuwenmate_web.prepare_feishu_cli(agent_id)
-            response = AgentResponse(request_id=request.request_id, channel_id=request.channel_id,
-                                     ok=True, payload=payload, metadata=request.metadata)
+            response = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload=payload,
+                metadata=request.metadata,
+            )
             async with send_lock:
-                await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
+                await self.services.send(
+                    ws,
+                    self.services.encode_response(
+                        response, response_id=request.request_id
+                    ),
+                )
             return
         if request.req_method == ReqMethod.JIUWENMATE_GROUP_RESPONSE:
             await self._handle_feishu_group_response(ws, request, send_lock)
@@ -449,7 +509,8 @@ class ExecutionRequests:
                 request.request_id,
                 request.session_id,
                 request.channel_id,
-                "<evaluation>" if is_single_use_evaluation((request.params or {}).get("mode"))
+                "<evaluation>"
+                if is_single_use_evaluation((request.params or {}).get("mode"))
                 else preview_text(_request_query_text(request)),
             )
 
@@ -461,33 +522,46 @@ class ExecutionRequests:
 
                 accepted = False
                 if is_dll_sandbox_enabled() and request.session_id:
-                    from jiuwenswarm.server.runtime.runtime_guard import resolve_runtime_reply
+                    from jiuwenswarm.server.runtime.runtime_guard import (
+                        resolve_runtime_reply,
+                    )
 
-                    accepted = resolve_runtime_reply(request.session_id, approval_id, params)
+                    accepted = resolve_runtime_reply(
+                        request.session_id, approval_id, params
+                    )
                 payload = (
                     {
                         "event_type": "runtime.accepted",
                         "request_id": request.request_id,
                         "accepted": True,
                     }
-                    if accepted else expired_permission_card_payload()
+                    if accepted
+                    else expired_permission_card_payload()
                 )
                 await self._send_runtime_event(
                     ws,
                     RuntimeEvent(
-                        request_id=request.request_id, channel_id=request.channel_id,
-                        session_id=request.session_id, payload=payload, is_complete=True,
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        session_id=request.session_id,
+                        payload=payload,
+                        is_complete=True,
                         ok=accepted,
                     ),
-                    send_lock, streaming=request.is_stream, sequence=0,
+                    send_lock,
+                    streaming=request.is_stream,
+                    sequence=0,
                 )
                 return
 
         pending_chat_request: tuple[AgentRuntime, str, str] | None = None
         registry = getattr(self, "_preparation_registry", None)
         priority_token = None
-        if (registry is not None and not getattr(self, "_execution_minimum_observed", False)
-                and should_trigger_before_chat_request(request)):
+        if (
+            registry is not None
+            and not getattr(self, "_execution_minimum_observed", False)
+            and should_trigger_before_chat_request(request)
+        ):
             priority_token = registry.pause_background()
             tokens = getattr(self, "_startup_preparation_tokens", None)
             if tokens is None:
@@ -533,7 +607,9 @@ class ExecutionRequests:
                 await self._handle_asset_publish(ws, request, send_lock)
                 return
             if request.req_method in CLIENT_ATTACH_REQ_METHODS:
-                await handle_client_attach_request(ws, request, send_lock, self.send_push)
+                await handle_client_attach_request(
+                    ws, request, send_lock, self.send_push
+                )
                 return
             if request.req_method in _PERSONAL_CONTEXT_REQ_METHODS:
                 preparation = getattr(self, "_personal_context_start_task", None)
@@ -576,19 +652,30 @@ class ExecutionRequests:
                 return
             # A4P configuration belongs to the application. A legacy client
             # may still provide a session ID, even for an archived session.
-            if request.req_method in {ReqMethod.A4P_CONFIG_GET, ReqMethod.A4P_CONFIG_UPDATE}:
+            if request.req_method in {
+                ReqMethod.A4P_CONFIG_GET,
+                ReqMethod.A4P_CONFIG_UPDATE,
+            }:
                 await self._handle_a4p_request(ws, request, send_lock)
                 return
             from jiuwenswarm.server.runtime.session.lifecycle import (
                 LifecycleError,
                 guard,
             )
+
             guarded_params = request.params if isinstance(request.params, dict) else {}
             guarded_method = request.req_method.value if request.req_method else ""
             unguarded_methods = {
-                "session.list", "project.list", "project.info", "project.get_sessions",
-                "project.get_cron_sessions", "project.pinned_sessions", "chat.cancel",
-                "session.stop", "voice.task.checkpoint.ack", "recommendation.job",
+                "session.list",
+                "project.list",
+                "project.info",
+                "project.get_sessions",
+                "project.get_cron_sessions",
+                "project.pinned_sessions",
+                "chat.cancel",
+                "session.stop",
+                "voice.task.checkpoint.ack",
+                "recommendation.job",
                 # Application config reads remain available with an archived session ID.
                 "config.get",
                 # A released view only cleans up its existing association;
@@ -675,7 +762,10 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.SESSION_SWITCH:
                 await self._handle_session_switch(ws, request, send_lock)
                 return
-            if request.req_method in {ReqMethod.SESSION_PERMISSION_SET, ReqMethod.SESSION_PERMISSION_GET}:
+            if request.req_method in {
+                ReqMethod.SESSION_PERMISSION_SET,
+                ReqMethod.SESSION_PERMISSION_GET,
+            }:
                 await self._handle_session_permission(ws, request, send_lock)
                 return
             if request.req_method == ReqMethod.MODE_SET:
@@ -703,7 +793,9 @@ class ExecutionRequests:
 
                 session_id = str(request.session_id or "").strip()
                 try:
-                    cancelled = forks.cancel_suggestion(session_id) if session_id else False
+                    cancelled = (
+                        forks.cancel_suggestion(session_id) if session_id else False
+                    )
                 except Exception:  # noqa: BLE001 - a failed cancel still owns the client an answer
                     logger.warning(
                         "[AgentWebSocketServer] cancel suggestion failed: session_id=%s",
@@ -712,10 +804,14 @@ class ExecutionRequests:
                     )
                     cancelled = False
                 response = AgentResponse(
-                    request_id=request.request_id, channel_id=request.channel_id,
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
                     ok=bool(session_id),
-                    payload=({"cancelled": cancelled} if session_id
-                             else {"error": "session_id is required", "code": "BAD_REQUEST"}),
+                    payload=(
+                        {"cancelled": cancelled}
+                        if session_id
+                        else {"error": "session_id is required", "code": "BAD_REQUEST"}
+                    ),
                     metadata=request.metadata,
                 )
                 async with send_lock:
@@ -848,7 +944,9 @@ class ExecutionRequests:
                 from jiuwenswarm.server.context import build_ws_request_context
                 from jiuwenswarm.server.dispatch import try_dispatch
 
-                await try_dispatch(build_ws_request_context(self, ws, request, send_lock))
+                await try_dispatch(
+                    build_ws_request_context(self, ws, request, send_lock)
+                )
                 return
             if request.req_method == ReqMethod.COMMAND_CONTEXT:
                 await self._handle_command_context(ws, request, send_lock)
@@ -984,7 +1082,10 @@ class ExecutionRequests:
                 await self._handle_harness_packages_delete(ws, request, send_lock)
                 return
             # Trajectory diagnosis: run, query and TTSE writes proxied by the Gateway.
-            if request.req_method is not None and request.req_method.value in _DIAGNOSIS_METHOD_NAMES:
+            if (
+                request.req_method is not None
+                and request.req_method.value in _DIAGNOSIS_METHOD_NAMES
+            ):
                 await self._handle_diagnosis_request(ws, request, send_lock)
                 return
             if request.req_method in _TRAJECTORY_REQ_METHODS:
@@ -1088,19 +1189,28 @@ class ExecutionRequests:
                             intent,
                         )
                         response = AgentResponse(
-                            request_id=request.request_id, channel_id=request.channel_id,
+                            request_id=request.request_id,
+                            channel_id=request.channel_id,
                             ok=False,
-                            payload=reject_interrupt_result_payload(intent, intent_error),
+                            payload=reject_interrupt_result_payload(
+                                intent, intent_error
+                            ),
                         )
                         async with send_lock:
                             await self.services.send(
-                                ws, self.services.encode_response(response, response_id=request.request_id)
+                                ws,
+                                self.services.encode_response(
+                                    response, response_id=request.request_id
+                                ),
                             )
                         return
                 # Runtime owns exact execution cancellation for a
                 # target_request_id. Do not first terminate every response
                 # stream in the Session bucket.
-                owner_stop = params.get("organization_owner_stop") is True or params.get("organization_stop") is True
+                owner_stop = (
+                    params.get("organization_owner_stop") is True
+                    or params.get("organization_stop") is True
+                )
                 if (
                     params.get("target_request_id")
                     or owner_stop
@@ -1286,11 +1396,18 @@ class ExecutionRequests:
                 return
             if self._is_expired_web_permission_answer(request, e):
                 await self._send_runtime_event(
-                    ws, RuntimeEvent(
-                        request_id=request.request_id, channel_id=request.channel_id,
-                        session_id=request.session_id, payload=expired_permission_card_payload(),
-                        is_complete=True, ok=False,
-                    ), send_lock, streaming=True, sequence=0,
+                    ws,
+                    RuntimeEvent(
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        session_id=request.session_id,
+                        payload=expired_permission_card_payload(),
+                        is_complete=True,
+                        ok=False,
+                    ),
+                    send_lock,
+                    streaming=True,
+                    sequence=0,
                 )
                 return
             logger.exception(
@@ -1370,7 +1487,6 @@ class ExecutionRequests:
             ReqMethod.CHAT_ANSWER,
         )
 
-
     @staticmethod
     def _is_client_disconnect_cancel_request(request: AgentRequest) -> bool:
         metadata = request.metadata if isinstance(request.metadata, dict) else {}
@@ -1444,7 +1560,9 @@ class ExecutionRequests:
         ``_cancel_targeted_expert`` 的 "never the owner turn" 相悖。
         """
         params = request.params if isinstance(request.params, dict) else {}
-        session_cancel = params.get("intent", "cancel") == "cancel" and bool(request.session_id)
+        session_cancel = params.get("intent", "cancel") == "cancel" and bool(
+            request.session_id
+        )
         if session_cancel:
             # Colleague cancellation is additive: it must never block the existing
             # expert / organization stop below, and groups without colleagues skip it.
@@ -1452,20 +1570,37 @@ class ExecutionRequests:
                 from jiuwenswarm.server.runtime.group_service import read_group
 
                 group = read_group(request.session_id)
-                if group is not None and any(item.get("kind") == "colleague" for item in group.get("members", [])):
+                if group is not None and any(
+                    item.get("kind") == "colleague" for item in group.get("members", [])
+                ):
                     await self._jiuwenmate_web.stop_swarmchat_group(
-                        request.session_id, user_id=str(getattr(request, "user_id", "") or ""),
+                        request.session_id,
+                        user_id=str(getattr(request, "user_id", "") or ""),
                         channel_id=request.channel_id or "default",
                     )
             except Exception:
                 logger.warning(
                     "[AgentWebSocketServer] SwarmChat colleague stop failed; continuing group cancel: session=%s",
-                    request.session_id, exc_info=True,
+                    request.session_id,
+                    exc_info=True,
                 )
-        organization_stop = params.get("organization_owner_stop") is True or params.get("organization_stop") is True
-        targeted_stop = not organization_stop and self._is_targeted_expert_cancel_request(request)
-        scoped_stop = organization_stop or targeted_stop or bool(str(params.get("target_request_id") or "").strip())
-        if session_cancel and not scoped_stop and not self._is_client_disconnect_cancel_request(request):
+        organization_stop = (
+            params.get("organization_owner_stop") is True
+            or params.get("organization_stop") is True
+        )
+        targeted_stop = (
+            not organization_stop and self._is_targeted_expert_cancel_request(request)
+        )
+        scoped_stop = (
+            organization_stop
+            or targeted_stop
+            or bool(str(params.get("target_request_id") or "").strip())
+        )
+        if (
+            session_cancel
+            and not scoped_stop
+            and not self._is_client_disconnect_cancel_request(request)
+        ):
             # Also additive: a whole-group stop withdraws judgements and notifications nobody consumed yet.
             try:
                 from jiuwenswarm.server.runtime import group_auto_reply
@@ -1477,31 +1612,54 @@ class ExecutionRequests:
             except Exception:
                 logger.warning(
                     "[AgentWebSocketServer] Group auto-reply stop failed; continuing group cancel: session=%s",
-                    request.session_id, exc_info=True,
+                    request.session_id,
+                    exc_info=True,
                 )
         if organization_stop:
             resp = await self._cancel_organization(request)
         elif targeted_stop:
             resp = await self._cancel_targeted_expert(request)
         else:
-            from jiuwenswarm.server.runtime.organization_execution import owner_is_stopped, set_owner_stopped
+            from jiuwenswarm.server.runtime.organization_execution import (
+                owner_is_stopped,
+                set_owner_stopped,
+            )
 
-            resume_owner = params.get("intent") in {"resume", "supplement"} and owner_is_stopped(request.session_id)
+            resume_owner = params.get("intent") in {
+                "resume",
+                "supplement",
+            } and owner_is_stopped(request.session_id)
             if resume_owner:
-                from jiuwenswarm.server.runtime.organization_owner_inbox import owner_inbox
+                from jiuwenswarm.server.runtime.organization_owner_inbox import (
+                    owner_inbox,
+                )
 
-                owner_id = str((get_session_metadata(request.session_id) or {}).get("team_name") or "")
+                owner_id = str(
+                    (get_session_metadata(request.session_id) or {}).get("team_name")
+                    or ""
+                )
                 store = owner_inbox()
-                if await asyncio.to_thread(store.enabled_at, request.session_id, owner_id) is None:
-                    await asyncio.to_thread(store.enable, request.session_id, owner_id, 0.0)
+                if (
+                    await asyncio.to_thread(
+                        store.enabled_at, request.session_id, owner_id
+                    )
+                    is None
+                ):
+                    await asyncio.to_thread(
+                        store.enable, request.session_id, owner_id, 0.0
+                    )
                 set_owner_stopped(request.session_id, False)
             try:
-                resp = await self._execution_runtime().cancel_request(request, allow_create=allow_create)
+                resp = await self._execution_runtime().cancel_request(
+                    request, allow_create=allow_create
+                )
             except (Exception, asyncio.CancelledError):
                 if resume_owner:
                     set_owner_stopped(request.session_id, True)
                 raise
-            if resume_owner and (not resp.ok or (resp.payload or {}).get("success") is False):
+            if resume_owner and (
+                not resp.ok or (resp.payload or {}).get("success") is False
+            ):
                 set_owner_stopped(request.session_id, True)
 
         if send_response:
@@ -1593,10 +1751,7 @@ class ExecutionRequests:
         from jiuwenswarm.enterprise import is_enterprise
         from jiuwenswarm.server.runtime.mcp.ops_dispatch import MCP_PLAZA_METHODS
 
-        return bool(
-            is_enterprise()
-            and request.req_method in MCP_PLAZA_METHODS
-        )
+        return bool(is_enterprise() and request.req_method in MCP_PLAZA_METHODS)
 
     @staticmethod
     def _is_readonly_goal_get_request(request: AgentRequest) -> bool:
@@ -1898,7 +2053,10 @@ class ExecutionRequests:
                     # Same rule as the stream path: report only when the error
                     # frame itself reached the client, not a size fallback.
                     failure_reported = self._report_turn_failure(
-                        request, event, started=position > 0, streaming=False,
+                        request,
+                        event,
+                        started=position > 0,
+                        streaming=False,
                     )
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
@@ -1911,7 +2069,9 @@ class ExecutionRequests:
                 else ""
             )
         except _UNDELIVERED_ANSWER_ERRORS as exc:
-            resume_state = await self._message_settled_by_refused_answer(request, resume_state, exc)
+            resume_state = await self._message_settled_by_refused_answer(
+                request, resume_state, exc
+            )
             raise
         finally:
             try:
@@ -2020,13 +2180,19 @@ class ExecutionRequests:
             await self.services.send(ws, wire)
 
     async def execute_internal_background_notification(
-        self, driver: Any, instance: Any, parent_request: AgentRequest,
+        self,
+        driver: Any,
+        instance: Any,
+        parent_request: AgentRequest,
     ) -> None:
         """Offer a low-priority, attach-only turn on the originating Web SDK session."""
         from dataclasses import replace
         from functools import partial
 
-        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION, BackgroundOutputAttachError
+        from jiuwenswarm.runtime.background_notifications import (
+            BACKGROUND_NOTIFICATION,
+            BackgroundOutputAttachError,
+        )
         from jiuwenswarm.runtime.session.model import RuntimeSessionState
 
         sid = parent_request.session_id
@@ -2039,66 +2205,110 @@ class ExecutionRequests:
         generation = snapshot.generation
         request_id = "bg-turn-" + uuid.uuid4().hex
         retried_attach = False
-        while instance.interaction_started and instance.has_pending_background_notices():
+        while (
+            instance.interaction_started and instance.has_pending_background_notices()
+        ):
             snapshot = runtime.get_session_snapshot(sid)
             if (
-                snapshot is None or snapshot.generation != generation
-                or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
+                snapshot is None
+                or snapshot.generation != generation
+                or snapshot.state
+                in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
             ):
                 return
-            if not runtime.can_admit_background_notification(sid, generation, request_id):
+            if not runtime.can_admit_background_notification(
+                sid, generation, request_id
+            ):
                 await asyncio.sleep(0.25)
                 continue
             try:
-                await asyncio.wait_for(driver.wait_background_output_released(instance), timeout=0.5)
+                await asyncio.wait_for(
+                    driver.wait_background_output_released(instance), timeout=0.5
+                )
             except TimeoutError:
                 continue
 
-            params = parent_request.params if isinstance(parent_request.params, dict) else {}
+            params = (
+                parent_request.params if isinstance(parent_request.params, dict) else {}
+            )
             system_params = {
-                key: params[key] for key in ("mode", "work_mode", "project_id", "project_dir") if key in params
+                key: params[key]
+                for key in ("mode", "work_mode", "project_id", "project_dir")
+                if key in params
             }
             system_params.update(source="system", type=BACKGROUND_NOTIFICATION)
             request = replace(
-                parent_request, request_id=request_id, params=system_params,
+                parent_request,
+                request_id=request_id,
+                params=system_params,
                 timestamp=_dt.datetime.now(_dt.timezone.utc).timestamp(),
             )
 
             try:
                 consumed = await runtime.run_background_notification(
-                    sid, generation, request_id, driver.background_owner,
-                    partial(self._forward_background_notification, runtime, driver, instance, request),
+                    sid,
+                    generation,
+                    request_id,
+                    driver.background_owner,
+                    partial(
+                        self._forward_background_notification,
+                        runtime,
+                        driver,
+                        instance,
+                        request,
+                    ),
                 )
             except BackgroundOutputAttachError:
                 if retried_attach:
                     logger.exception(
-                        "Background output attach retry failed: session_id=%s request_id=%s", sid, request_id,
+                        "Background output attach retry failed: session_id=%s request_id=%s",
+                        sid,
+                        request_id,
                     )
                     return
                 retried_attach = True
                 consumed = False
             except Exception:
-                logger.exception("Background notification stream failed: session_id=%s request_id=%s", sid, request_id)
+                logger.exception(
+                    "Background notification stream failed: session_id=%s request_id=%s",
+                    sid,
+                    request_id,
+                )
                 return
             if consumed:
                 retried_attach = False
                 request_id = "bg-turn-" + uuid.uuid4().hex
             elif instance.has_pending_background_notices():
-                await asyncio.sleep(0.25)  # Retry reader races with the same request identity.
+                await asyncio.sleep(
+                    0.25
+                )  # Retry reader races with the same request identity.
 
     async def _forward_background_notification(
-        self, runtime: AgentRuntime, driver: Any, instance: Any, request: AgentRequest,
+        self,
+        runtime: AgentRuntime,
+        driver: Any,
+        instance: Any,
+        request: AgentRequest,
     ) -> bool:
         """Use a dedicated lease and the ordinary Web event/history protocol, without user input."""
         import time
 
         from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION
-        from jiuwenswarm.server.runtime.session.session_history import append_history_record
+        from jiuwenswarm.server.runtime.session.session_history import (
+            append_history_record,
+        )
 
         rid, sid = request.request_id, request.session_id
-        origin = {"message_origin": BACKGROUND_NOTIFICATION, "source": "system", "turn_request_id": rid}
+        origin = {
+            "message_origin": BACKGROUND_NOTIFICATION,
+            "source": "system",
+            "turn_request_id": rid,
+        }
         phase = f"background:{rid}"
-        phase_marker: dict[str, Any] = {"event_type": "chat.output_phase", "applied_input_ids": []}
+        phase_marker: dict[str, Any] = {
+            "event_type": "chat.output_phase",
+            "applied_input_ids": [],
+        }
         emitted = False
         final_seen = False
         failed = False
@@ -2108,28 +2318,51 @@ class ExecutionRequests:
         deltas: list[str] = []
 
         async def push(payload: dict[str, Any]) -> None:
-            await self.send_push(build_server_push_message(
-                session_id=sid, request_id=rid, fallback_channel_id="web",
-                payload={**payload, **origin, "request_id": payload.get("request_id") or rid, "session_id": sid},
-            ))
+            await self.send_push(
+                build_server_push_message(
+                    session_id=sid,
+                    request_id=rid,
+                    fallback_channel_id="web",
+                    payload={
+                        **payload,
+                        **origin,
+                        "request_id": payload.get("request_id") or rid,
+                        "session_id": sid,
+                    },
+                )
+            )
 
         async def save(payload: dict[str, Any], event_type: str) -> None:
             await asyncio.to_thread(
-                append_history_record, session_id=sid, request_id=rid, channel_id="web",
-                role="assistant", content=payload.get("content") or "", event_type=event_type,
-                timestamp=time.time(), extra={**payload, **origin, "id": f"{rid}:background:{sequence}"},
-                mode=(request.params or {}).get("mode") or "agent", wait_for_write=True,
+                append_history_record,
+                session_id=sid,
+                request_id=rid,
+                channel_id="web",
+                role="assistant",
+                content=payload.get("content") or "",
+                event_type=event_type,
+                timestamp=time.time(),
+                extra={**payload, **origin, "id": f"{rid}:background:{sequence}"},
+                mode=(request.params or {}).get("mode") or "agent",
+                wait_for_write=True,
             )
 
         async def emit(payload: dict[str, Any]) -> None:
             nonlocal sequence
             sequence += 1
             payload = {
-                **payload, "output_phase_id": phase,
-                "output_order": {"request_id": rid, "sequence": sequence}, "timestamp": time.time() * 1000,
+                **payload,
+                "output_phase_id": phase,
+                "output_order": {"request_id": rid, "sequence": sequence},
+                "timestamp": time.time() * 1000,
             }
             kind = payload.get("event_type")
-            if kind in {"chat.final", "chat.tool_call", "chat.tool_result", "chat.error"}:
+            if kind in {
+                "chat.final",
+                "chat.tool_call",
+                "chat.tool_result",
+                "chat.error",
+            }:
                 await save(payload, kind)
             await push(payload)
 
@@ -2152,23 +2385,37 @@ class ExecutionRequests:
                         continue
                     if event_type in ("execution.error", "chat.error"):
                         failed = True
-                        payload = {**payload, "event_type": "chat.error",
-                                   "error": payload.get("error") or payload.get("message")}
-                    elif event_type in USER_INTERACTION_EVENTS or event_type == "harness.activate_interaction":
+                        payload = {
+                            **payload,
+                            "event_type": "chat.error",
+                            "error": payload.get("error") or payload.get("message"),
+                        }
+                    elif (
+                        event_type in USER_INTERACTION_EVENTS
+                        or event_type == "harness.activate_interaction"
+                    ):
                         event = RuntimeEvent(rid, "web", sid, payload)
                         if await runtime.record_background_interaction(event):
                             waiting_for_input = True
                     elif event_type not in {
-                        "chat.delta", "chat.final", "chat.reasoning", "chat.tool_call", "chat.tool_result",
+                        "chat.delta",
+                        "chat.final",
+                        "chat.reasoning",
+                        "chat.tool_call",
+                        "chat.tool_result",
                     }:
                         continue
                     if event_type == "chat.final" and not payload.get("content"):
                         continue
                     if not emitted:
                         emitted = True
-                        await push({
-                            "event_type": "chat.processing_status", "is_processing": True, "is_complete": False,
-                        })
+                        await push(
+                            {
+                                "event_type": "chat.processing_status",
+                                "is_processing": True,
+                                "is_complete": False,
+                            }
+                        )
                         # Announce the phase before any phase-scoped output.
                         await emit(phase_marker)
                     content = payload.get("content")
@@ -2194,10 +2441,18 @@ class ExecutionRequests:
                         status = "error"
                     else:
                         status = "waiting_user" if waiting_for_input else "success"
-                    receipt = enqueue_history_request_completion(sid, rid, terminal_status=status)
+                    receipt = enqueue_history_request_completion(
+                        sid, rid, terminal_status=status
+                    )
                     if receipt is not None:
                         await asyncio.wrap_future(receipt)
-                    await push({"event_type": "chat.processing_status", "is_processing": False, "is_complete": True})
+                    await push(
+                        {
+                            "event_type": "chat.processing_status",
+                            "is_processing": False,
+                            "is_complete": True,
+                        }
+                    )
         if failed:
             raise RuntimeError("Background notification turn failed")
         return emitted
@@ -2804,7 +3059,11 @@ class ExecutionRequests:
         """流式处理：调用 process_message_stream，逐条发送 E2AResponse 线 JSON。"""
         session_id = self._organization_stream_key(request)
         targeted_expert = self._is_targeted_expert_chat(request)
-        resume_state = None if targeted_expert else await self._open_session_message_resume(request)
+        resume_state = (
+            None
+            if targeted_expert
+            else await self._open_session_message_resume(request)
+        )
         resume_outcome = "unknown"
         resume_error = "resumed turn ended before its outcome was confirmed"
         current_task = asyncio.current_task()
@@ -2812,7 +3071,9 @@ class ExecutionRequests:
         request = AgentRuntime.normalize_request(request)
         uses_session_runtime = AgentRuntime.uses_session_runtime(request)
         if current_task is not None and (targeted_expert or not uses_session_runtime):
-            self._session_stream_tasks.setdefault(session_id, {})[current_task] = stream_stop_event
+            self._session_stream_tasks.setdefault(session_id, {})[current_task] = (
+                stream_stop_event
+            )
             if targeted_expert:
                 if not hasattr(self, "_expert_stream_requests"):
                     self._expert_stream_requests = {}
@@ -2845,10 +3106,14 @@ class ExecutionRequests:
                     register_turn,
                 )
 
-                register_turn(OrganizationTurn(
-                    str(request.session_id or ""), str(request.params["target_team_id"]),
-                    request.request_id, "org_expert_direct",
-                ))
+                register_turn(
+                    OrganizationTurn(
+                        str(request.session_id or ""),
+                        str(request.params["target_team_id"]),
+                        request.request_id,
+                        "org_expert_direct",
+                    )
+                )
                 runtime_stream = self._targeted_expert_runtime_stream(request)
             else:
                 runtime_stream = self._execution_runtime().stream(
@@ -2898,7 +3163,10 @@ class ExecutionRequests:
                     # to extensions. An error sent as the first frame is a
                     # refusal before the turn started and is not reported.
                     failure_reported = self._report_turn_failure(
-                        request, event, started=chunk_count > 1, streaming=True,
+                        request,
+                        event,
+                        started=chunk_count > 1,
+                        streaming=True,
                     )
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
@@ -2911,7 +3179,9 @@ class ExecutionRequests:
                 else ""
             )
         except _UNDELIVERED_ANSWER_ERRORS as exc:
-            resume_state = await self._message_settled_by_refused_answer(request, resume_state, exc)
+            resume_state = await self._message_settled_by_refused_answer(
+                request, resume_state, exc
+            )
             raise
         finally:
             try:
@@ -2929,7 +3199,9 @@ class ExecutionRequests:
                     finally:
                         # 清除自身的宿主生命周期记录；同 session 的其它请求不受影响。
                         entries = self._session_stream_tasks.get(session_id)
-                        getattr(self, "_expert_stream_requests", {}).pop(current_task, None)
+                        getattr(self, "_expert_stream_requests", {}).pop(
+                            current_task, None
+                        )
                         if entries is not None and current_task is not None:
                             entries.pop(current_task, None)
                             if not entries:
@@ -3173,7 +3445,9 @@ class ExecutionRequests:
             error_value = source.get("error")
             error_payload: dict[str, Any] = {
                 "error": str(
-                    error_value if error_value is not None else "Runtime execution failed"
+                    error_value
+                    if error_value is not None
+                    else "Runtime execution failed"
                 ),
             }
             code = source.get("code")
@@ -3238,7 +3512,12 @@ class ExecutionRequests:
             return await self.services.send(ws, wire)
 
     def _report_turn_failure(
-        self, request: AgentRequest, event: RuntimeEvent, *, started: bool, streaming: bool
+        self,
+        request: AgentRequest,
+        event: RuntimeEvent,
+        *,
+        started: bool,
+        streaming: bool,
     ) -> bool:
         """Report a failed turn to extensions once its error reached the client.
 
@@ -3269,9 +3548,14 @@ class ExecutionRequests:
         )
         if failure is None:
             return False
-        return notify_turn_failure(failure, metadata=self._turn_failure_metadata(request)) is not None
+        return (
+            notify_turn_failure(failure, metadata=self._turn_failure_metadata(request))
+            is not None
+        )
 
-    def _client_error_payload(self, event: RuntimeEvent, *, streaming: bool) -> dict[str, Any]:
+    def _client_error_payload(
+        self, event: RuntimeEvent, *, streaming: bool
+    ) -> dict[str, Any]:
         """Return the error payload the client was given for ``event``.
 
         Mirrors the three branches of ``_send_runtime_event``: a failed
@@ -3283,7 +3567,11 @@ class ExecutionRequests:
             source = event.payload if isinstance(event.payload, dict) else {}
             error_value = source.get("error")
             payload = {
-                "error": str(error_value if error_value is not None else "Runtime execution failed"),
+                "error": str(
+                    error_value
+                    if error_value is not None
+                    else "Runtime execution failed"
+                ),
             }
             code = source.get("code")
             if isinstance(code, str) and code:
@@ -3314,7 +3602,11 @@ class ExecutionRequests:
         if request.channel_id:
             metadata["channel_id"] = request.channel_id
         request_metadata = getattr(request, "metadata", None)
-        ws_id = str(request_metadata.get("ws_id") or "").strip() if isinstance(request_metadata, dict) else ""
+        ws_id = (
+            str(request_metadata.get("ws_id") or "").strip()
+            if isinstance(request_metadata, dict)
+            else ""
+        )
         if ws_id:
             metadata["ws_id"] = ws_id
         return metadata
@@ -3362,15 +3654,33 @@ class ExecutionRequests:
 
         existing_team_name = str(metadata.get("team_name") or "").strip()
         if existing_team_name:
-            has_input = any(params.get(key) for key in ("content", "query", "media_items", "files", "attachments"))
-            if has_input and not params.get("attach_only") and not self._is_targeted_expert_chat(request):
+            has_input = any(
+                params.get(key)
+                for key in ("content", "query", "media_items", "files", "attachments")
+            )
+            if (
+                has_input
+                and not params.get("attach_only")
+                and not self._is_targeted_expert_chat(request)
+            ):
                 if metadata.get("organization_owner_stopped") is True:
-                    from jiuwenswarm.server.runtime.organization_execution import set_owner_stopped
-                    from jiuwenswarm.server.runtime.organization_owner_inbox import owner_inbox
+                    from jiuwenswarm.server.runtime.organization_execution import (
+                        set_owner_stopped,
+                    )
+                    from jiuwenswarm.server.runtime.organization_owner_inbox import (
+                        owner_inbox,
+                    )
 
                     store = owner_inbox()
-                    if await asyncio.to_thread(store.enabled_at, session_id, existing_team_name) is None:
-                        await asyncio.to_thread(store.enable, session_id, existing_team_name, 0.0)
+                    if (
+                        await asyncio.to_thread(
+                            store.enabled_at, session_id, existing_team_name
+                        )
+                        is None
+                    ):
+                        await asyncio.to_thread(
+                            store.enable, session_id, existing_team_name, 0.0
+                        )
                     set_owner_stopped(session_id, False)
             params.setdefault("team_name", existing_team_name)
             template_id = str(metadata.get("team_template_id") or "").strip()
@@ -3384,24 +3694,38 @@ class ExecutionRequests:
         return is_team_mode(metadata.get("mode"))
 
     @staticmethod
-    def _is_expired_web_permission_answer(request: AgentRequest, error: Exception) -> bool:
-        if not isinstance(error, NoControlTargetError) or isinstance(error, AnswerInFlightError):
+    def _is_expired_web_permission_answer(
+        request: AgentRequest, error: Exception
+    ) -> bool:
+        if not isinstance(error, NoControlTargetError) or isinstance(
+            error, AnswerInFlightError
+        ):
             return False
-        if request.channel_id != "web" or not request.is_stream or request.req_method is not ReqMethod.CHAT_SEND:
+        if (
+            request.channel_id != "web"
+            or not request.is_stream
+            or request.req_method is not ReqMethod.CHAT_SEND
+        ):
             return False
         params = request.params or {}
         answers = params.get("answers")
         if params.get("source") != "permission_interrupt":
             return False
-        if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
+        if (
+            not isinstance(answers, list)
+            or len(answers) != 1
+            or not isinstance(answers[0], dict)
+        ):
             return False
         if isinstance(error, PermissionCardExpiredError):
             return True
         card_id = answers[0].get("card_id")
         return (
-            isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512
+            isinstance(card_id, str)
+            and 0 < len(card_id.strip()) <= 512
             and card_id == params.get("request_id")
-            and resolve_request_runtime_mode(request).canonical_mode in {"agent.work.normal", "agent.code.normal"}
+            and resolve_request_runtime_mode(request).canonical_mode
+            in {"agent.work.normal", "agent.code.normal"}
         )
 
     def _send_error_response(
@@ -3427,7 +3751,8 @@ class ExecutionRequests:
         team_id = str(params.get("target_team_id") or "").strip()
         return (
             f"{session_id}::organization::{team_id}"
-            if cls._is_targeted_expert_request(request) else session_id
+            if cls._is_targeted_expert_request(request)
+            else session_id
         )
 
     @classmethod
@@ -3487,13 +3812,21 @@ class ExecutionRequests:
                 native_acp_session_response,
             )
 
-            if request.channel_id == "acp" and isinstance(params.get(ACP_SESSION_EXTENSION), dict):
-                payload = await native_acp_session_response(self._execution_runtime(), request)
-                resp = AgentResponse(
-                    request_id=request.request_id, channel_id=request.channel_id,
-                    ok=True, payload=payload,
+            if request.channel_id == "acp" and isinstance(
+                params.get(ACP_SESSION_EXTENSION), dict
+            ):
+                payload = await native_acp_session_response(
+                    self._execution_runtime(), request
                 )
-                wire = self.services.encode_response(resp, response_id=request.request_id)
+                resp = AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=True,
+                    payload=payload,
+                )
+                wire = self.services.encode_response(
+                    resp, response_id=request.request_id
+                )
                 async with send_lock:
                     await self.services.send(ws, wire)
                 return
@@ -3604,11 +3937,17 @@ class ExecutionRequests:
                     code="BAD_REQUEST",
                 )
 
-            if "moa_model_enabled" in params and not isinstance(params["moa_model_enabled"], bool):
-                raise SessionProvisionError("moa_model_enabled must be a boolean", code="BAD_REQUEST")
+            if "moa_model_enabled" in params and not isinstance(
+                params["moa_model_enabled"], bool
+            ):
+                raise SessionProvisionError(
+                    "moa_model_enabled must be a boolean", code="BAD_REQUEST"
+                )
 
             if "moa_enabled" in params and not isinstance(params["moa_enabled"], bool):
-                raise SessionProvisionError("moa_enabled must be a boolean", code="BAD_REQUEST")
+                raise SessionProvisionError(
+                    "moa_enabled must be a boolean", code="BAD_REQUEST"
+                )
 
             explicit_work_mode_marker = params.get("_work_mode_explicit")
             requested = params.get("session_id")
@@ -3667,7 +4006,9 @@ class ExecutionRequests:
                     npc_team=params.get("npc_team"),
                     role_tools=params.get("tools"),
                     role_mcp=params.get("mcp") if is_app_role else None,
-                    role_app_instance=params.get("app_instance") if is_app_role else None,
+                    role_app_instance=params.get("app_instance")
+                    if is_app_role
+                    else None,
                     npc_session=params.get("npc_session", False),
                 )
             )
@@ -3984,7 +4325,9 @@ class ExecutionRequests:
     @staticmethod
     def _annotate_model_error(payload: dict, session_id: Optional[str]) -> None:
         try:
-            from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
+            from jiuwenswarm.common.auth.chat_model_errors import (
+                annotate_chat_model_error,
+            )
 
             annotate_chat_model_error(payload, session_id)
         except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
@@ -3995,6 +4338,7 @@ class ExecutionRequests:
         from jiuwenswarm.server.runtime.session.session_archive import (
             SessionArchiveService,
         )
+
         method = request.req_method.value if request.req_method else ""
         methods = {
             "session.archive",
@@ -4049,6 +4393,7 @@ class ExecutionRequests:
                     from jiuwenswarm.server.runtime.session.project_store import (
                         get_project_by_id,
                     )
+
                     return lc.state("project", project_id), get_project_by_id(
                         project_id, cache_bust=True
                     )
@@ -4124,24 +4469,25 @@ class ExecutionRequests:
                         }
                         if ok
                         else {
-                            key: value for key, value in results[0].items()
+                            key: value
+                            for key, value in results[0].items()
                             if key not in {"session_id", "ok"}
                         }
                     )
                 else:
                     succeeded = sum(item["ok"] for item in results)
-                    payload = dict(
-                        succeeded_count=succeeded,
-                        failed_count=len(results) - succeeded,
-                        results=results,
-                    )
+                    payload = {
+                        "succeeded_count": succeeded,
+                        "failed_count": len(results) - succeeded,
+                        "results": results,
+                    }
             # methods 集合已穷尽上面的分支;不再有项目级删除级联,
             # 任何新增方法都必须在这里拿到显式分支。
         except lc.LifecycleError as exc:
             ok, payload = False, dict(code=exc.code, error=str(exc), **exc.details)
         except Exception as exc:
             logger.exception("lifecycle operation failed")
-            ok, payload = False, dict(code="INTERNAL_ERROR", error=str(exc))
+            ok, payload = False, {"code": "INTERNAL_ERROR", "error": str(exc)}
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -4364,10 +4710,12 @@ class ExecutionRequests:
             return True
         return method.startswith(cls._SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES)
 
-    _SESSION_LIFECYCLE_GUARD_SKIP_METHODS = frozenset({
-        "skills.list",
-        "plugins.list",
-    })
+    _SESSION_LIFECYCLE_GUARD_SKIP_METHODS = frozenset(
+        {
+            "skills.list",
+            "plugins.list",
+        }
+    )
 
     # 企业网关共享路由亲和号前缀（见 agent-gateway web/outbound.py），
     # 不是业务会话号。
@@ -4443,37 +4791,43 @@ class ExecutionRequests:
     #    信封或 shared_user_* / webhttp_* 亲和号（与 team.list 同口径）。
     #    team.mq.publish 例外：信封就是外部事件的投递目标，属默认分支，
     #    不入本组。
-    _TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS = frozenset({
-        "team.create",
-        "team.get",
-        "team.stop",
-        "team.member.join",
-        "team.member.leave",
-        "team.members.list",
-        "team.snapshot",
-        "team.members.get",
-        "team.session.bind",
-    })
+    _TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS = frozenset(
+        {
+            "team.create",
+            "team.get",
+            "team.stop",
+            "team.member.join",
+            "team.member.leave",
+            "team.members.list",
+            "team.snapshot",
+            "team.members.get",
+            "team.session.bind",
+        }
+    )
     # 2) 目录/恢复组：handler 只用 params.team_id / team_name 定位目标，不
     #    读信封会话号（management/teams.py 的 templates/bindings 目录四件
     #    套）；team.delete 是残留清理的恢复路径，死信封不得在专属处理器
     #    之前拦死删除。仅显式 params.session_id 参与存活校验。
-    _TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS = frozenset({
-        "team.delete",
-        "team.templates.list",
-        "team.bindings.list",
-        "team.binding.create",
-        "team.binding.generate",
-    })
+    _TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS = frozenset(
+        {
+            "team.delete",
+            "team.templates.list",
+            "team.bindings.list",
+            "team.binding.create",
+            "team.binding.generate",
+        }
+    )
 
     _SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES = (
         "skills.swarmskillshub.",
         "skills.online_search.",
     )
 
-
     async def _inspect_feishu_group(
-        self, app_id: str, chat_id: str, message_ids: tuple[str, ...] = (),
+        self,
+        app_id: str,
+        chat_id: str,
+        message_ids: tuple[str, ...] = (),
     ) -> dict[str, object]:
         """Ask the owning Gateway to verify current membership; never authorize from history alone."""
         from uuid import uuid4
@@ -4485,10 +4839,19 @@ class ExecutionRequests:
         future = asyncio.get_running_loop().create_future()
         waiters[query_id] = (future, app_id, chat_id, bool(message_ids))
         try:
-            sent = await self.send_push({"request_id": f"jm11_{query_id}", "channel_id": "feishu", "payload": {
-                "event_type": "jiuwenmate.group.inspect", "query_id": query_id, "app_id": app_id, "chat_id": chat_id,
-                "message_ids": list(message_ids),
-            }})
+            sent = await self.send_push(
+                {
+                    "request_id": f"jm11_{query_id}",
+                    "channel_id": "feishu",
+                    "payload": {
+                        "event_type": "jiuwenmate.group.inspect",
+                        "query_id": query_id,
+                        "app_id": app_id,
+                        "chat_id": chat_id,
+                        "message_ids": list(message_ids),
+                    },
+                }
+            )
             if not sent:
                 return {"status": "unknown"}
             return await asyncio.wait_for(future, timeout=25)
@@ -4497,19 +4860,29 @@ class ExecutionRequests:
         finally:
             waiters.pop(query_id, None)
 
-
     async def _handle_feishu_group_response(self, ws, request, send_lock) -> None:
         params = request.params if isinstance(request.params, dict) else {}
         pending = getattr(self, "_feishu_group_waiters", {}).get(params.get("query_id"))
-        ok = bool(pending and (pending[1], pending[2]) == (params.get("app_id"), params.get("chat_id"))
-                  and params.get("status") in ({"ok", "unknown"} if pending[3] else {"active", "left", "unknown"}))
+        ok = bool(
+            pending
+            and (pending[1], pending[2])
+            == (params.get("app_id"), params.get("chat_id"))
+            and params.get("status")
+            in ({"ok", "unknown"} if pending[3] else {"active", "left", "unknown"})
+        )
         if ok and not pending[0].done():
             pending[0].set_result(dict(params))
-        response = AgentResponse(request_id=request.request_id, channel_id=request.channel_id, ok=ok,
-                                 payload={"accepted": ok})
+        response = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload={"accepted": ok},
+        )
         async with send_lock:
-            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
-
+            await self.services.send(
+                ws,
+                self.services.encode_response(response, response_id=request.request_id),
+            )
 
     async def _send_thinking_notice(self, job: dict[str, object]) -> None:
         """Ask Gateway to show one waiting line on the request's own channel."""
@@ -4546,12 +4919,20 @@ class ExecutionRequests:
 
         try:
             if not await self.send_push(push):
-                logger.warning("[JiuwenMate] thinking notice was not pushed: key=%s", idempotency_key)
+                logger.warning(
+                    "[JiuwenMate] thinking notice was not pushed: key=%s",
+                    idempotency_key,
+                )
                 return
             try:
-                result = await asyncio.wait_for(asyncio.shield(waiter), timeout=GATEWAY_ACK_TIMEOUT)
+                result = await asyncio.wait_for(
+                    asyncio.shield(waiter), timeout=GATEWAY_ACK_TIMEOUT
+                )
             except TimeoutError:
-                logger.warning("[JiuwenMate] thinking notice ACK timed out: key=%s", idempotency_key)
+                logger.warning(
+                    "[JiuwenMate] thinking notice ACK timed out: key=%s",
+                    idempotency_key,
+                )
                 return
             if result.get("outcome") != "delivered":
                 logger.warning(
@@ -4562,7 +4943,6 @@ class ExecutionRequests:
         finally:
             if waiters.get(idempotency_key) is waiter:
                 waiters.pop(idempotency_key, None)
-
 
     async def _handle_thinking_notice_ack(
         self,
@@ -4585,8 +4965,10 @@ class ExecutionRequests:
             metadata=request.metadata,
         )
         async with send_lock:
-            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
-
+            await self.services.send(
+                ws,
+                self.services.encode_response(response, response_id=request.request_id),
+            )
 
     async def _send_result_delivery(self, job: dict[str, object]) -> dict[str, object]:
         """Push one durable Feishu result to Gateway and await its platform receipt."""
@@ -4626,9 +5008,16 @@ class ExecutionRequests:
             push["payload"]["mention_targets"] = mentions
         if isinstance(job.get("file"), dict):
             push["payload"]["file"] = dict(job["file"])
-        from jiuwenswarm.server.jiuwenmate.delivery_service import GATEWAY_ACK_TIMEOUT, GATEWAY_FILE_ACK_TIMEOUT
+        from jiuwenswarm.server.jiuwenmate.delivery_service import (
+            GATEWAY_ACK_TIMEOUT,
+            GATEWAY_FILE_ACK_TIMEOUT,
+        )
 
-        ack_timeout = GATEWAY_FILE_ACK_TIMEOUT if "file" in push["payload"] else GATEWAY_ACK_TIMEOUT
+        ack_timeout = (
+            GATEWAY_FILE_ACK_TIMEOUT
+            if "file" in push["payload"]
+            else GATEWAY_ACK_TIMEOUT
+        )
         try:
             if not await self.send_push(push):
                 return {
@@ -4638,7 +5027,9 @@ class ExecutionRequests:
                     "error_code": "GATEWAY_UNAVAILABLE",
                 }
             try:
-                return await asyncio.wait_for(asyncio.shield(waiter), timeout=ack_timeout)
+                return await asyncio.wait_for(
+                    asyncio.shield(waiter), timeout=ack_timeout
+                )
             except TimeoutError:
                 return {
                     "delivery_id": delivery_id,
@@ -4649,7 +5040,6 @@ class ExecutionRequests:
         finally:
             if self._result_delivery_waiters.get(delivery_id) is waiter:
                 self._result_delivery_waiters.pop(delivery_id, None)
-
 
     async def _handle_result_delivery_ack(
         self,
@@ -4668,14 +5058,24 @@ class ExecutionRequests:
         else:
             try:
                 row = await delivery_service.apply_ack(params)
-                response_payload = {"status": row.get("status"), "delivery_id": params.get("delivery_id")}
+                response_payload = {
+                    "status": row.get("status"),
+                    "delivery_id": params.get("delivery_id"),
+                }
                 delivery_id = params.get("delivery_id")
-                waiter = self._result_delivery_waiters.get(delivery_id) if isinstance(delivery_id, str) else None
+                waiter = (
+                    self._result_delivery_waiters.get(delivery_id)
+                    if isinstance(delivery_id, str)
+                    else None
+                )
                 if waiter is not None and not waiter.done():
                     waiter.set_result(dict(params))
             except Exception as exc:
                 ok = False
-                response_payload = {"error": "invalid or unpersistable delivery ACK", "error_type": type(exc).__name__}
+                response_payload = {
+                    "error": "invalid or unpersistable delivery ACK",
+                    "error_type": type(exc).__name__,
+                }
 
         response = AgentResponse(
             request_id=request.request_id,
@@ -4687,7 +5087,6 @@ class ExecutionRequests:
         wire = self.services.encode_response(response, response_id=request.request_id)
         async with send_lock:
             await self.services.send(ws, wire)
-
 
     async def _handle_feishu_inbound(
         self,
@@ -4705,7 +5104,10 @@ class ExecutionRequests:
         try:
             params = request.params if isinstance(request.params, dict) else {}
             event = FeishuInboundEvent.from_payload(params.get("event"))
-            if not isinstance(event.expected_agent_id, str) or not event.expected_agent_id.strip():
+            if (
+                not isinstance(event.expected_agent_id, str)
+                or not event.expected_agent_id.strip()
+            ):
                 disposition = InboundDisposition.REJECTED
             else:
                 fanout = await self._ensure_persistent_group_fanout()
@@ -4728,7 +5130,6 @@ class ExecutionRequests:
         async with send_lock:
             await self.services.send(ws, wire)
 
-
     async def _handle_dingtalk_inbound(
         self,
         ws: Any,
@@ -4743,20 +5144,30 @@ class ExecutionRequests:
         try:
             params = request.params if isinstance(request.params, dict) else {}
             raw_event = params.get("event")
-            lifecycle = isinstance(raw_event, dict) and raw_event.get("event_kind") == "group_lifecycle"
+            lifecycle = (
+                isinstance(raw_event, dict)
+                and raw_event.get("event_kind") == "group_lifecycle"
+            )
             if lifecycle:
-                from jiuwenswarm.server.jiuwenmate.dingtalk_group_events import DingTalkGroupEvent
+                from jiuwenswarm.server.jiuwenmate.dingtalk_group_events import (
+                    DingTalkGroupEvent,
+                )
 
                 event = DingTalkGroupEvent.from_payload(raw_event)
             else:
                 event = DingTalkInboundEvent.from_payload(raw_event)
-            if not isinstance(event.expected_agent_id, str) or not event.expected_agent_id.strip():
+            if (
+                not isinstance(event.expected_agent_id, str)
+                or not event.expected_agent_id.strip()
+            ):
                 disposition = InboundDisposition.REJECTED
             else:
                 fanout = await self._ensure_persistent_group_fanout()
                 if fanout is not None:
                     if lifecycle:
-                        disposition = await fanout.dingtalk_inbound.handle_group_change(event)
+                        disposition = await fanout.dingtalk_inbound.handle_group_change(
+                            event
+                        )
                     else:
                         disposition = await fanout.dingtalk_inbound.handle(event)
         except Exception as exc:
@@ -4776,7 +5187,6 @@ class ExecutionRequests:
         async with send_lock:
             await self.services.send(ws, wire)
 
-
     async def _handle_dingtalk_binding_check(
         self,
         ws: Any,
@@ -4784,22 +5194,32 @@ class ExecutionRequests:
         send_lock: asyncio.Lock,
     ) -> None:
         """Tell Gateway whether a colleague may serve a DingTalk app before that binding is saved."""
-        from jiuwenswarm.server.jiuwenmate.execution_repository import ExecutionRepository
+        from jiuwenswarm.server.jiuwenmate.execution_repository import (
+            ExecutionRepository,
+        )
         from jiuwenswarm.common.paths import get_jiuwenmate_dir
 
         params = request.params if isinstance(request.params, dict) else {}
         agent_id, app_id = params.get("agent_id"), params.get("app_id")
         ok, payload = False, {"error": "invalid DingTalk binding check"}
-        if all(isinstance(value, str) and value.strip() for value in (agent_id, app_id)):
+        if all(
+            isinstance(value, str) and value.strip() for value in (agent_id, app_id)
+        ):
             try:
-                repository = ExecutionRepository(get_jiuwenmate_dir() / "agents.sqlite3")
+                repository = ExecutionRepository(
+                    get_jiuwenmate_dir() / "agents.sqlite3"
+                )
                 served_elsewhere = await asyncio.to_thread(
-                    repository.has_sessions_outside_dingtalk_app, "local", agent_id.strip(), app_id.strip(),
+                    repository.has_sessions_outside_dingtalk_app,
+                    "local",
+                    agent_id.strip(),
+                    app_id.strip(),
                 )
                 ok, payload = True, {"allowed": not served_elsewhere}
             except Exception as exc:  # noqa: BLE001 - an unknown answer must not approve the binding
                 logger.warning(
-                    "[AgentWebSocketServer] DingTalk binding check failed: error_type=%s", type(exc).__name__,
+                    "[AgentWebSocketServer] DingTalk binding check failed: error_type=%s",
+                    type(exc).__name__,
                 )
                 payload = {"error": "binding check unavailable"}
         response = AgentResponse(
@@ -4812,7 +5232,6 @@ class ExecutionRequests:
         wire = self.services.encode_response(response, response_id=request.request_id)
         async with send_lock:
             await self.services.send(ws, wire)
-
 
     async def _handle_jiuwenmate_connection_request(
         self,
@@ -4832,16 +5251,24 @@ class ExecutionRequests:
                 payload = await adapter.colleague_connections(params)
             else:
                 payload = await adapter.remove_colleague(
-                    params, im_runtime=getattr(self, "_feishu_agent_manager", None),
+                    params,
+                    im_runtime=getattr(self, "_feishu_agent_manager", None),
                 )
             ok = True
         except PersistentAgentError as exc:
             ok, payload = False, {"error": str(exc), "code": exc.code}
         except Exception as exc:  # noqa: BLE001 - Gateway must not change bindings on an unknown answer
             logger.warning(
-                "[AgentWebSocketServer] colleague connection request failed: error_type=%s", type(exc).__name__,
+                "[AgentWebSocketServer] colleague connection request failed: error_type=%s",
+                type(exc).__name__,
             )
-            ok, payload = False, {"error": "colleague connection request failed", "code": "INTERNAL_ERROR"}
+            ok, payload = (
+                False,
+                {
+                    "error": "colleague connection request failed",
+                    "code": "INTERNAL_ERROR",
+                },
+            )
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -4853,7 +5280,6 @@ class ExecutionRequests:
         async with send_lock:
             await self.services.send(ws, wire)
 
-
     async def _handle_welink_inbound(
         self,
         ws: Any,
@@ -4863,7 +5289,8 @@ class ExecutionRequests:
         """Accept one polled WeLink group message for the bound colleague."""
         from jiuwenswarm.server.jiuwenmate.feishu_group_fanout import InboundDisposition
         from jiuwenswarm.server.jiuwenmate.welink_inbound import (
-            WelinkInboundEvent, welink_binding_for_agent,
+            WelinkInboundEvent,
+            welink_binding_for_agent,
         )
 
         disposition = InboundDisposition.RETRYABLE
@@ -4876,8 +5303,12 @@ class ExecutionRequests:
         if event is not None:
             try:
                 binding = welink_binding_for_agent(event.expected_agent_id)
-                if binding is None or (binding.account, binding.assistant_credential_id) != (
-                    event.account.strip(), event.assistant_credential_id.strip(),
+                if binding is None or (
+                    binding.account,
+                    binding.assistant_credential_id,
+                ) != (
+                    event.account.strip(),
+                    event.assistant_credential_id.strip(),
                 ):
                     disposition = InboundDisposition.REJECTED
                 else:
@@ -4901,9 +5332,12 @@ class ExecutionRequests:
         async with send_lock:
             await self.services.send(ws, wire)
 
-
     async def _answer_calls_no_client_runs(
-        self, session_id: str, channel_id: str, owner_id: str, pending: list[dict[str, Any]],
+        self,
+        session_id: str,
+        channel_id: str,
+        owner_id: str,
+        pending: list[dict[str, Any]],
     ) -> None:
         """Resume a conversation that no client stayed attached to, its client tool calls unanswerable.
 
@@ -4914,8 +5348,11 @@ class ExecutionRequests:
         from openjiuwen.core.foundation.tool import ClientToolStatus
 
         answers = [
-            {"interrupt_id": payload["interrupt_id"], "request_id": payload["request_id"],
-             "result": {"status": ClientToolStatus.CLIENT_GONE.value}}
+            {
+                "interrupt_id": payload["interrupt_id"],
+                "request_id": payload["request_id"],
+                "result": {"status": ClientToolStatus.CLIENT_GONE.value},
+            }
             for payload in pending
         ]
         request = AgentRequest(
@@ -4927,13 +5364,21 @@ class ExecutionRequests:
             is_stream=True,
             params={"source": CLIENT_TOOL_INTERRUPT_SOURCE, "answers": answers},
         )
-        logger.info("[AgentWebSocketServer] answering %d client tool call(s) no client runs: session_id=%s",
-                    len(answers), session_id)
+        logger.info(
+            "[AgentWebSocketServer] answering %d client tool call(s) no client runs: session_id=%s",
+            len(answers),
+            session_id,
+        )
         resume_state = await self._open_session_message_resume(request)
         outcome_tracker = _TurnOutcomeTracker()
-        outcome, error = "unknown", "resumed turn ended before its outcome was confirmed"
+        outcome, error = (
+            "unknown",
+            "resumed turn ended before its outcome was confirmed",
+        )
         try:
-            async for event in self._execution_runtime().stream(request, trigger_hook=False):
+            async for event in self._execution_runtime().stream(
+                request, trigger_hook=False
+            ):
                 outcome_tracker.observe(event)
                 await self._persist_repeated_session_question(event, resume_state)
                 message = build_server_push_message(
@@ -4946,14 +5391,22 @@ class ExecutionRequests:
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             outcome = outcome_tracker.outcome()
-            error = (outcome_tracker.error if outcome == "failed"
-                     else outcome_tracker.unconfirmed_error() if outcome == "unknown" else "")
+            error = (
+                outcome_tracker.error
+                if outcome == "failed"
+                else outcome_tracker.unconfirmed_error()
+                if outcome == "unknown"
+                else ""
+            )
         except _UNDELIVERED_ANSWER_ERRORS as exc:
-            resume_state = await self._message_settled_by_refused_answer(request, resume_state, exc)
+            resume_state = await self._message_settled_by_refused_answer(
+                request, resume_state, exc
+            )
             raise
         finally:
-            await self._finalize_session_message_resume(request, resume_state, outcome=outcome, error=error)
-
+            await self._finalize_session_message_resume(
+                request, resume_state, outcome=outcome, error=error
+            )
 
     async def _message_settled_by_refused_answer(
         self,
@@ -4969,7 +5422,9 @@ class ExecutionRequests:
         settles the item it opened as ``unknown``.
         """
         # A refused client tool resume raises ClientToolAnswerMismatch from the coordinator's error.
-        in_flight = isinstance(exc, AnswerInFlightError) or isinstance(exc.__cause__, AnswerInFlightError)
+        in_flight = isinstance(exc, AnswerInFlightError) or isinstance(
+            exc.__cause__, AnswerInFlightError
+        )
         if resume_state is None or in_flight:
             return None
         service = getattr(self, "_session_message_service", None)
@@ -4979,8 +5434,11 @@ class ExecutionRequests:
             resume_state.target_session_id,
             self._execution_runtime().resumed_interactions(request),
         )
-        return resume_state if record is not None and record.message_id == resume_state.message_id else None
-
+        return (
+            resume_state
+            if record is not None and record.message_id == resume_state.message_id
+            else None
+        )
 
     async def _handle_mcp_app(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
@@ -5007,7 +5465,9 @@ class ExecutionRequests:
         except ValueError as exc:
             ok, payload = False, {"error": str(exc), "code": "MCP_BAD_REQUEST"}
         except Exception as exc:  # noqa: BLE001
-            logger.exception("[AgentWebSocketServer] %s failed: %s", request.req_method, exc)
+            logger.exception(
+                "[AgentWebSocketServer] %s failed: %s", request.req_method, exc
+            )
             ok, payload = False, {"error": str(exc), "code": "MCP_INTERNAL"}
         resp = AgentResponse(
             request_id=request.request_id,
@@ -5019,7 +5479,9 @@ class ExecutionRequests:
         async with send_lock:
             await self.services.send(ws, wire)
 
-    async def _handle_session_permission(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+    async def _handle_session_permission(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
         """Use the existing per-session control lock and wire response path."""
         from jiuwenswarm.runtime.service import SessionModeSwitchError
         from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
@@ -5027,12 +5489,15 @@ class ExecutionRequests:
         try:
             params = request.params or {}
             if not request.session_id or params.get("session_id") != request.session_id:
-                raise SessionModeSwitchError("session_id is required", code="BAD_REQUEST")
+                raise SessionModeSwitchError(
+                    "session_id is required", code="BAD_REQUEST"
+                )
             async with self._mode_request_lock(request.session_id):
                 runtime = self._execution_runtime()
                 await runtime.start()
                 payload = await runtime.control_session_permission(
-                    request, commit=request.req_method == ReqMethod.SESSION_PERMISSION_SET,
+                    request,
+                    commit=request.req_method == ReqMethod.SESSION_PERMISSION_SET,
                 )
             ok = True
         except (SessionModeSwitchError, LifecycleError) as exc:
@@ -5040,31 +5505,50 @@ class ExecutionRequests:
         except (TypeError, ValueError, RuntimeError) as exc:
             ok, payload = False, {"error": str(exc), "code": "PERMISSION_CONFLICT"}
         response = AgentResponse(
-            request_id=request.request_id, channel_id=request.channel_id,
-            ok=ok, payload=payload, metadata=request.metadata,
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+            metadata=request.metadata,
         )
         async with send_lock:
-            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
+            await self.services.send(
+                ws,
+                self.services.encode_response(response, response_id=request.request_id),
+            )
 
     async def _handle_mode_set(
-        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
+        self,
+        ws: Any,
+        request: AgentRequest,
+        send_lock: asyncio.Lock,
     ) -> None:
         """Commit a Session's explicit execution mode."""
         await self._answer_mode_request(ws, request, send_lock, commit=True)
 
     async def _handle_mode_get(
-        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
+        self,
+        ws: Any,
+        request: AgentRequest,
+        send_lock: asyncio.Lock,
     ) -> None:
         """Read the authoritative mode after an uncertain switch."""
         await self._answer_mode_request(ws, request, send_lock, commit=False)
 
     async def _answer_mode_request(
-        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, *, commit: bool,
+        self,
+        ws: Any,
+        request: AgentRequest,
+        send_lock: asyncio.Lock,
+        *,
+        commit: bool,
     ) -> None:
         """Validate one mode request, run it, and send its single response."""
         from jiuwenswarm.runtime.service import SessionModeSwitchError
         from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
-        from jiuwenswarm.server.runtime.session.session_metadata import MODE_SWITCH_CHANNELS
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            MODE_SWITCH_CHANNELS,
+        )
 
         method = "mode.set" if commit else "mode.get"
         params = request.params if isinstance(request.params, dict) else {}
@@ -5076,14 +5560,21 @@ class ExecutionRequests:
                     f"{method} is not available to channel {request.channel_id!r}",
                     code="BAD_REQUEST",
                 )
-            if not session_id or str(params.get("session_id") or "").strip() != session_id:
-                raise SessionModeSwitchError("session_id is required", code="BAD_REQUEST")
+            if (
+                not session_id
+                or str(params.get("session_id") or "").strip() != session_id
+            ):
+                raise SessionModeSwitchError(
+                    "session_id is required", code="BAD_REQUEST"
+                )
             if commit:
                 # A switch names the mode it replaces, so a client acting on a
                 # stale view gets MODE_CONFLICT instead of overwriting silently.
                 expected_mode = params.get("expected_mode")
                 if not isinstance(expected_mode, str) or not expected_mode.strip():
-                    raise SessionModeSwitchError("expected_mode is required", code="BAD_REQUEST")
+                    raise SessionModeSwitchError(
+                        "expected_mode is required", code="BAD_REQUEST"
+                    )
                 mode = params.get("mode")
                 if not isinstance(mode, str):
                     raise SessionModeSwitchError("mode is required", code="BAD_REQUEST")
@@ -5094,8 +5585,13 @@ class ExecutionRequests:
 
                     plan_proof = {}
                     if is_team_plan_mode(mode):
-                        plan_proof["recheck_team_plan"] = await runtime.prepare_team_plan_switch(
-                            session_id=session_id, target_mode=mode, channel_id=request.channel_id, user_id=user_id,
+                        plan_proof[
+                            "recheck_team_plan"
+                        ] = await runtime.prepare_team_plan_switch(
+                            session_id=session_id,
+                            target_mode=mode,
+                            channel_id=request.channel_id,
+                            user_id=user_id,
                         )
                     payload = runtime.switch_session_mode(
                         session_id=session_id,
@@ -5116,14 +5612,22 @@ class ExecutionRequests:
         except (SessionModeSwitchError, LifecycleError) as exc:
             ok, payload = False, {"error": str(exc), "code": exc.code}
         except Exception as exc:
-            logger.exception("[AgentWebSocketServer] %s failed: session=%s", method, session_id)
+            logger.exception(
+                "[AgentWebSocketServer] %s failed: session=%s", method, session_id
+            )
             ok, payload = False, {"error": str(exc), "code": "INTERNAL_ERROR"}
         response = AgentResponse(
-            request_id=request.request_id, channel_id=request.channel_id,
-            ok=ok, payload=payload, metadata=request.metadata,
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+            metadata=request.metadata,
         )
         async with send_lock:
-            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
+            await self.services.send(
+                ws,
+                self.services.encode_response(response, response_id=request.request_id),
+            )
 
     def _mode_request_lock(self, session_id: str) -> asyncio.Lock:
         """Serialize mode reads after in-flight writes for one Session."""
@@ -5133,12 +5637,17 @@ class ExecutionRequests:
             self._mode_request_locks[session_id] = lock
         return lock
 
-    async def _handle_session_detach(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+    async def _handle_session_detach(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
         """Release one current view identity without ending its Session."""
         params = request.params if isinstance(request.params, dict) else {}
         participant = getattr(self, "_session_association_participant", None)
         if participant is None:
-            ok, payload = False, {"error": "Session associations are not ready", "code": "NOT_READY"}
+            ok, payload = (
+                False,
+                {"error": "Session associations are not ready", "code": "NOT_READY"},
+            )
         else:
             try:
                 detached = await participant.detach(
@@ -5147,18 +5656,28 @@ class ExecutionRequests:
                     view_id=params.get("view_id"),
                     attachment_id=params.get("attachment_id"),
                 )
-                ok, payload = True, {
-                    "session_id": params["session_id"], "surface_id": params["view_id"],
-                    "attachment_id": params["attachment_id"], "detached": detached,
-                }
+                ok, payload = (
+                    True,
+                    {
+                        "session_id": params["session_id"],
+                        "surface_id": params["view_id"],
+                        "attachment_id": params["attachment_id"],
+                        "detached": detached,
+                    },
+                )
             except ValueError as exc:
                 ok, payload = False, {"error": str(exc), "code": "BAD_REQUEST"}
             except LookupError as exc:
                 ok, payload = False, {"error": str(exc), "code": "STALE_ATTACHMENT"}
         response = AgentResponse(
-            request_id=request.request_id, channel_id=request.channel_id, ok=ok,
-            payload=payload, metadata=request.metadata,
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+            metadata=request.metadata,
         )
         async with send_lock:
-            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
-
+            await self.services.send(
+                ws,
+                self.services.encode_response(response, response_id=request.request_id),
+            )

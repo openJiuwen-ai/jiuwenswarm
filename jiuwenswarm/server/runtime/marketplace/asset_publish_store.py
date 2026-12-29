@@ -19,7 +19,10 @@ import uuid
 
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishIdentity
 from jiuwenswarm.server.runtime.marketplace.hub_publish_client import PublishRequest
-from jiuwenswarm.server.runtime.marketplace.hub_publish_errors import HUB_ERRORS, valid_upload_guidance
+from jiuwenswarm.server.runtime.marketplace.hub_publish_errors import (
+    HUB_ERRORS,
+    valid_upload_guidance,
+)
 
 _SAFE_ERRORS = HUB_ERRORS | frozenset(
     {
@@ -58,12 +61,12 @@ def _request_json(request: PublishRequest) -> str:
     identity = request.identity
     return json.dumps(
         {
-            "identity": dict(
-                kind=identity.kind,
-                package_name=identity.package_name,
-                version=identity.version,
-                target_asset_id=identity.target_asset_id,
-            ),
+            "identity": {
+                "kind": identity.kind,
+                "package_name": identity.package_name,
+                "version": identity.version,
+                "target_asset_id": identity.target_asset_id,
+            },
             "artifact_path": str(request.artifact_path),
             "artifact_sha256": request.artifact_sha256,
             "display_name": request.display_name,
@@ -112,7 +115,9 @@ def _safe_error(value: dict | None) -> str | None:
         raise PublishStoreError("invalid_record")
     if not isinstance(value.get("code"), str) or value["code"] not in _SAFE_ERRORS:
         raise PublishStoreError("invalid_record")
-    if ("detail_key" in value or "detail_params" in value) and not valid_upload_guidance(
+    if (
+        "detail_key" in value or "detail_params" in value
+    ) and not valid_upload_guidance(
         value["code"], value.get("detail_key"), value.get("detail_params", {})
     ):
         raise PublishStoreError("invalid_record")
@@ -173,7 +178,11 @@ def _safe_result(value: dict | None, draft: sqlite3.Row) -> str:
 
 def publish_record(op, draft) -> dict:
     operation_fields = (
-        "operation_id", "draft_id", "execution_status", "created_at", "updated_at"
+        "operation_id",
+        "draft_id",
+        "execution_status",
+        "created_at",
+        "updated_at",
     )
     draft_fields = ("kind", "local_id", "package_name", "version", "target_asset_id")
     result = {key: op[key] for key in operation_fields}
@@ -457,17 +466,22 @@ class PublishStore:
         """Release only a draft that has never become an upload operation."""
         with self._transaction():
             draft = self._db.execute(
-                "SELECT * FROM publish_drafts WHERE scope=? AND draft_id=?", (scope, draft_id),
+                "SELECT * FROM publish_drafts WHERE scope=? AND draft_id=?",
+                (scope, draft_id),
             ).fetchone()
             if draft is None:
                 return None
             operation = self._db.execute(
-                "SELECT 1 FROM publish_operations WHERE scope=? AND draft_id=?", (scope, draft_id),
+                "SELECT 1 FROM publish_operations WHERE scope=? AND draft_id=?",
+                (scope, draft_id),
             ).fetchone()
             if operation:
                 return None
             artifact = _request(draft["request_json"]).artifact_path
-            self._db.execute("DELETE FROM publish_drafts WHERE scope=? AND draft_id=?", (scope, draft_id))
+            self._db.execute(
+                "DELETE FROM publish_drafts WHERE scope=? AND draft_id=?",
+                (scope, draft_id),
+            )
             return artifact
 
     def records(self, scope: str, kind: str, local_id: str) -> list[dict]:
@@ -479,7 +493,9 @@ class PublishStore:
             ).fetchall()
             return [self._record(row) for row in rows]
 
-    def local_status(self, kind: str, local_id: str, *, scope: str | None = None) -> str:
+    def local_status(
+        self, kind: str, local_id: str, *, scope: str | None = None
+    ) -> str:
         """Workspace asset summary only; never expose account-scoped records or IDs."""
         with self._lock:
             rows = self._db.execute(

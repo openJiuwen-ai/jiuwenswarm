@@ -64,7 +64,10 @@ BEGIN_TEAM_TASK = "swarm.group_begin_team_task"
 def resolve_group_members(session_id: str, requested, *, is_first_request: bool):
     """Restore the saved roster; chat messages cannot silently replace it."""
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
-    from jiuwenswarm.server.runtime.group_service import normalize_group_member, read_group
+    from jiuwenswarm.server.runtime.group_service import (
+        normalize_group_member,
+        read_group,
+    )
 
     group = read_group(session_id)
     stored = (
@@ -94,7 +97,10 @@ def assemble_group_members(spec, members: list[dict]) -> None:
         _merge_team_prompt,
         template_external_cli_config,
     )
-    from openjiuwen.agent_teams.experts import compose_template_member, load_agent_group_package_bundle
+    from openjiuwen.agent_teams.experts import (
+        compose_template_member,
+        load_agent_group_package_bundle,
+    )
     from jiuwenswarm.server.runtime.extension_package_manager import (
         resolve_agent_group_dir,
         resolve_agent_template_dir,
@@ -126,8 +132,10 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             # colleague joins and before each execution, so a disabled or deleted
             # colleague never prevents the rest of the group from starting.
             member = TeamMemberSpec(
-                member_name=name, display_name=item.get("display_name") or name,
-                desc=item.get("description") or "AI colleague", prompt="",
+                member_name=name,
+                display_name=item.get("display_name") or name,
+                desc=item.get("description") or "AI colleague",
+                prompt="",
                 role_type=TeamRole.HOST_MANAGED,
             )
             prepared.append((name, None, member))
@@ -169,11 +177,15 @@ def assemble_group_members(spec, members: list[dict]) -> None:
                     },
                 ),
             ]
-            from jiuwenswarm.agents.swarm.group_execution import GROUP_MEMBER_RULES, EXPERT_TEAM_RULES
+            from jiuwenswarm.agents.swarm.group_execution import (
+                GROUP_MEMBER_RULES,
+                EXPERT_TEAM_RULES,
+            )
 
             prompt = _merge_team_prompt(
                 prompt,
-                GROUP_MEMBER_RULES + EXPERT_TEAM_RULES
+                GROUP_MEMBER_RULES
+                + EXPERT_TEAM_RULES
                 + "For private-team work, call run_team with a stable run_id and the task. "
                 "The tool starts background work and returns its execution_id; remain available for new messages. "
                 "Use run_team action=update or cancel to change that execution. "
@@ -194,12 +206,14 @@ def assemble_group_members(spec, members: list[dict]) -> None:
                 "Only the Owner posts the group's reply. "
                 "Do not build the outer group.",
             )
-        member_params = dict(
-            member_name=name,
-            display_name=item.get("display_name") or template.agent_card.name or name,
-            desc=template.agent_card.description or "",
-            prompt=prompt,
-        )
+        member_params = {
+            "member_name": name,
+            "display_name": item.get("display_name")
+            or template.agent_card.name
+            or name,
+            "desc": template.agent_card.description or "",
+            "prompt": prompt,
+        }
         external = template_external_cli_config(spec, template)
         member = (
             ExternalCliMemberSpec(**member_params, external_cli=external)
@@ -209,7 +223,9 @@ def assemble_group_members(spec, members: list[dict]) -> None:
         if external is not None:
             agent = base.model_copy(deep=True)
         if external is None:
-            from jiuwenswarm.agents.swarm.group_execution import install_execution_policy
+            from jiuwenswarm.agents.swarm.group_execution import (
+                install_execution_policy,
+            )
 
             install_execution_policy(agent)
         prepared.append((name, agent, member))
@@ -225,10 +241,16 @@ def assemble_group_members(spec, members: list[dict]) -> None:
 def enabled_group_cli_kinds() -> set[str]:
     """Read the same live switches used by the external-agent settings panel."""
     from jiuwenswarm.common.config import get_config
-    from jiuwenswarm.common.config_panel.config_set_handlers import flatten_external_cli_agents_for_config_panel
+    from jiuwenswarm.common.config_panel.config_set_handlers import (
+        flatten_external_cli_agents_for_config_panel,
+    )
 
     switches = flatten_external_cli_agents_for_config_panel(get_config())
-    return {kind for kind in GROUP_CLI_KINDS if switches.get(f"external_cli_agent_{kind}_enabled") == "true"}
+    return {
+        kind
+        for kind in GROUP_CLI_KINDS
+        if switches.get(f"external_cli_agent_{kind}_enabled") == "true"
+    }
 
 
 def declare_group_cli_kinds(spec) -> None:
@@ -238,14 +260,18 @@ def declare_group_cli_kinds(spec) -> None:
     members use their own config; a member added later can only use the kind
     config declared here. Configs the host already declares are kept.
     """
-    from openjiuwen.agent_teams.external.cli_agent.backends import missing_sdk_requirement
+    from openjiuwen.agent_teams.external.cli_agent.backends import (
+        missing_sdk_requirement,
+    )
 
     enabled = enabled_group_cli_kinds()
     declared = {config.cli_agent for config in spec.external_cli_agents}
     additions = [
         ExternalCliAgentSpec(cli_agent=kind, skill_conflict="append")
         for kind in GROUP_CLI_KINDS
-        if kind in enabled and kind not in declared and missing_sdk_requirement(kind) is None
+        if kind in enabled
+        and kind not in declared
+        and missing_sdk_requirement(kind) is None
     ]
     if additions:
         spec.external_cli_agents = [*spec.external_cli_agents, *additions]
@@ -270,7 +296,10 @@ def group_runs_dir(team_name: str) -> Path:
 
 def run_ticket_path(runs_dir: Path, legacy_dir: Path, key: str) -> Path:
     """Return the run ticket for ``key``, keeping a ticket of an older layout in place."""
-    for path in (legacy_dir / f"{key}.json", legacy_dir / f"{key[:RUN_PATH_HASH_LENGTH]}.json"):
+    for path in (
+        legacy_dir / f"{key}.json",
+        legacy_dir / f"{key[:RUN_PATH_HASH_LENGTH]}.json",
+    ):
         if path.is_file():
             return path
     return runs_dir / f"{key[:RUN_PATH_HASH_LENGTH]}.json"
@@ -307,7 +336,8 @@ async def cancel_waiting_runs(execution_ids) -> None:
     for execution_id in execution_ids:
         _private_run_tools.pop(execution_id, None)
     workers = [
-        _execution_workers[execution_id] for execution_id in execution_ids
+        _execution_workers[execution_id]
+        for execution_id in execution_ids
         if execution_id in _waiting_runs and execution_id in _execution_workers
     ]
     for worker in workers:
@@ -316,7 +346,9 @@ async def cancel_waiting_runs(execution_ids) -> None:
         await asyncio.wait(workers)
 
 
-def with_output_files(outputs_dir: str | None, attachments: list[dict], since: float | None = None) -> list[dict]:
+def with_output_files(
+    outputs_dir: str | None, attachments: list[dict], since: float | None = None
+) -> list[dict]:
     """Append files under ``outputs_dir`` that ``attachments`` does not already name.
 
     With ``since``, only files written at or after it count, so a follow-up run
@@ -326,7 +358,9 @@ def with_output_files(outputs_dir: str | None, attachments: list[dict], since: f
     if not outputs_dir:
         return attachments
     root = Path(outputs_dir).resolve()
-    paths = {item.get("path") for item in attachments if isinstance(item.get("path"), str)}
+    paths = {
+        item.get("path") for item in attachments if isinstance(item.get("path"), str)
+    }
     for file in sorted(root.rglob("*")):
         resolved = file.resolve()
         if not file.is_file() or not resolved.is_relative_to(root):
@@ -357,7 +391,9 @@ _TERMINAL_TASK_STATUSES = frozenset({"completed", "cancelled"})
 _PRIVATE_IDLE_GRACE_WINDOWS = 4
 
 
-async def unfinished_run_tasks(backend, started_at: float | None, *, session_id: str | None = None) -> list:
+async def unfinished_run_tasks(
+    backend, started_at: float | None, *, session_id: str | None = None
+) -> list:
     """Private-board tasks this run touched that have not reached a terminal status.
 
     Tasks last changed before the run started belong to earlier runs and are
@@ -374,14 +410,18 @@ async def unfinished_run_tasks(backend, started_at: float | None, *, session_id:
     try:
         tasks = await manager.list_tasks(with_content=False)
     except Exception:
-        logger.warning("Could not read the private task board before submission", exc_info=True)
+        logger.warning(
+            "Could not read the private task board before submission", exc_info=True
+        )
         return []
     finally:
         if token is not None:
             reset_session_id(token)
     return [
-        task for task in tasks
-        if task.status not in _TERMINAL_TASK_STATUSES and (task.updated_at or 0) >= started_at * 1000
+        task
+        for task in tasks
+        if task.status not in _TERMINAL_TASK_STATUSES
+        and (task.updated_at or 0) >= started_at * 1000
     ]
 
 
@@ -413,7 +453,9 @@ class CompleteTeamRun(_GroupTool):
                         "attachments": {"type": "array", "items": {"type": "object"}},
                     },
                     "required": (
-                        ["result", "execution_id"] if _private_runs.get(key, {}).get("execution_id") else ["result"]
+                        ["result", "execution_id"]
+                        if _private_runs.get(key, {}).get("execution_id")
+                        else ["result"]
                     ),
                 },
             )
@@ -440,22 +482,36 @@ class CompleteTeamRun(_GroupTool):
         current = _private_runs.get(self.key)
         if current is not None and current.get("execution_id"):
             if inputs.get("execution_id") != current["execution_id"]:
-                return ToolOutput(success=False, error="execution_id must match the active private-team task")
+                return ToolOutput(
+                    success=False,
+                    error="execution_id must match the active private-team task",
+                )
         started_at = current.get("started_at") if current is not None else None
         unfinished = await unfinished_run_tasks(self.backend, started_at)
         if future.done():
-            return ToolOutput(success=False, error="expert-team execution is not awaiting a result")
+            return ToolOutput(
+                success=False, error="expert-team execution is not awaiting a result"
+            )
         if unfinished:
-            listed = ", ".join(f"#{task.task_id} ({task.status})" for task in unfinished[:8])
-            return ToolOutput(success=False, error=(
-                f"Tasks of this run are not finished yet: {listed}. Do not submit a progress note as the result. "
-                "End your turn without a reply; you are notified as they finish. Call complete_team_run with the "
-                "final deliverable once they are done, or cancel a task with update_task if it is no longer needed."
-            ))
+            listed = ", ".join(
+                f"#{task.task_id} ({task.status})" for task in unfinished[:8]
+            )
+            return ToolOutput(
+                success=False,
+                error=(
+                    f"Tasks of this run are not finished yet: {listed}. Do not submit a progress note as the result. "
+                    "End your turn without a reply; you are notified as they finish. Call complete_team_run with the "
+                    "final deliverable once they are done, or cancel a task with update_task if it is no longer needed."
+                ),
+            )
         attachments = with_output_files(
-            current.get("outputs_dir") if current is not None else None, attachments, since=started_at,
+            current.get("outputs_dir") if current is not None else None,
+            attachments,
+            since=started_at,
         )
-        submission = {"result": result, "attachments": attachments} if attachments else result
+        submission = (
+            {"result": result, "attachments": attachments} if attachments else result
+        )
         future.set_result(submission)
         return ToolOutput(success=True, data={"submitted": True})
 
@@ -473,9 +529,9 @@ def _sync_child_model_config(child: TeamAgentSpec, backend) -> None:
         return
     outer_strategy = getattr(outer, "model_pool_strategy", None)
     is_group_pool = (
-        (callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool())
-        or outer_strategy == "intelli_router"
-    )
+        callable(getattr(backend, "is_model_group_pool", None))
+        and backend.is_model_group_pool()
+    ) or outer_strategy == "intelli_router"
     if is_group_pool:
         target_model = "*"
     elif len(outer_pool) == 1 and getattr(outer_pool[0], "model_name", None):
@@ -495,7 +551,10 @@ def _sync_child_model_config(child: TeamAgentSpec, backend) -> None:
         child.leader.model_name = target_model
     for member in child.predefined_members or []:
         role_type = getattr(member, "role_type", None)
-        if role_type != TeamRole.EXTERNAL_CLI and getattr(role_type, "value", role_type) != "external_cli":
+        if (
+            role_type != TeamRole.EXTERNAL_CLI
+            and getattr(role_type, "value", role_type) != "external_cli"
+        ):
             member.model_name = target_model
 
 
@@ -513,13 +572,22 @@ class RunTeam(_GroupTool):
                 input_params={
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["start", "continue", "update", "cancel"]},
+                        "action": {
+                            "type": "string",
+                            "enum": ["start", "continue", "update", "cancel"],
+                        },
                         "run_id": {"type": "string"},
                         "content": {"type": "string"},
                         "execution_id": {"type": "string"},
                         "reason": {"type": "string"},
-                        "task": {"type": "string", "description": "Legacy alias for content."},
-                        "continue_from_execution_id": {"type": "string", "description": "Legacy continuation alias."},
+                        "task": {
+                            "type": "string",
+                            "description": "Legacy alias for content.",
+                        },
+                        "continue_from_execution_id": {
+                            "type": "string",
+                            "description": "Legacy continuation alias.",
+                        },
                     },
                     "required": [],
                 },
@@ -533,21 +601,36 @@ class RunTeam(_GroupTool):
         action = inputs.get("action")
         if action is None:
             action = "continue" if inputs.get("continue_from_execution_id") else "start"
-        if not isinstance(action, str) or action not in {"start", "continue", "update", "cancel"}:
+        if not isinstance(action, str) or action not in {
+            "start",
+            "continue",
+            "update",
+            "cancel",
+        }:
             return ToolOutput(success=False, error="invalid run_team action")
         if self.backend.conversation_mode != "group_chat":
-            return ToolOutput(success=False, error="run_team requires a group_chat runtime")
+            return ToolOutput(
+                success=False, error="run_team requires a group_chat runtime"
+            )
         from jiuwenswarm.agents.swarm.group_turn import current_group_turn
 
         turn = current_group_turn(self.context.session_id, self.backend.member_name)
         if turn is not None and turn.route == "unknown":
-            return ToolOutput(success=False, error="run_team requires an unambiguous triggering group message")
+            return ToolOutput(
+                success=False,
+                error="run_team requires an unambiguous triggering group message",
+            )
         if turn is not None and turn.route == "organization":
             if action == "cancel":
-                return ToolOutput(success=False, error="one expert team cannot cancel a Team Organization")
+                return ToolOutput(
+                    success=False,
+                    error="one expert team cannot cancel a Team Organization",
+                )
             from jiuwenswarm.agents.swarm.group_route import activate
 
-            result = await activate(self.context.session_id, turn.client_message_id, self.backend)
+            result = await activate(
+                self.context.session_id, turn.client_message_id, self.backend
+            )
             if result is not None:
                 return result
             return await self._invoke_bound_organization(turn.client_message_id)
@@ -582,9 +665,18 @@ class RunTeam(_GroupTool):
         remember_proxy_backend(session, self.backend)
         remember_proxy_tool(session, self)
 
-        bound = peek_member_turn(session, self.backend.member_name) if turn is None else None
-        message_plan_id = turn.client_message_id if turn is not None else (
-            bound or await triggering_plan_id(self.backend, self.backend.member_name)
+        bound = (
+            peek_member_turn(session, self.backend.member_name)
+            if turn is None
+            else None
+        )
+        message_plan_id = (
+            turn.client_message_id
+            if turn is not None
+            else (
+                bound
+                or await triggering_plan_id(self.backend, self.backend.member_name)
+            )
         )
         if bound and bound == message_plan_id:
             consume_member_turn(session, self.backend.member_name)
@@ -595,7 +687,9 @@ class RunTeam(_GroupTool):
         ) or bool(turn is not None and getattr(turn, "mixed_mentions", False))
         live = pending_organization_plan(session, self.backend.member_name)
         recorded = (
-            recorded_organization_plan(session, self.backend.member_name, message_plan_id)
+            recorded_organization_plan(
+                session, self.backend.member_name, message_plan_id
+            )
             if turn is None and message_plan_id and not direct
             else None
         )
@@ -607,8 +701,12 @@ class RunTeam(_GroupTool):
             plan = organization_plan_for_member(
                 session, self.backend.member_name, message_plan_id
             )
-        elif turn is None and live is not None and not organization_plan_accepted(
-            session, str(live.get("plan_id") or ""), self.backend.member_name
+        elif (
+            turn is None
+            and live is not None
+            and not organization_plan_accepted(
+                session, str(live.get("plan_id") or ""), self.backend.member_name
+            )
         ):
             # The proxy still owes its join to an older organization message.
             if message_plan_id:
@@ -650,11 +748,17 @@ class RunTeam(_GroupTool):
                     run_id=run_id,
                     task=task,
                 )
-        previous_id = inputs.get("execution_id") or inputs.get("continue_from_execution_id")
+        previous_id = inputs.get("execution_id") or inputs.get(
+            "continue_from_execution_id"
+        )
         if action == "continue" and not previous_id:
-            return ToolOutput(success=False, error="continue requires a source execution_id")
+            return ToolOutput(
+                success=False, error="continue requires a source execution_id"
+            )
         if action == "start" and previous_id:
-            return ToolOutput(success=False, error="use action=continue to reuse an execution context")
+            return ToolOutput(
+                success=False, error="use action=continue to reuse an execution context"
+            )
         key = hashlib.sha256(
             json.dumps(
                 [session, self.backend.team_name, self.backend.member_name, run_id]
@@ -666,7 +770,9 @@ class RunTeam(_GroupTool):
         lock_key = key
         if managed:
             # Serializes only binding a run to an execution; the runs execute concurrently.
-            lock_key = json.dumps([session, self.backend.team_name, self.backend.member_name])
+            lock_key = json.dumps(
+                [session, self.backend.team_name, self.backend.member_name]
+            )
         lock = _locks.setdefault(lock_key, asyncio.Lock())
         async with lock:
             from jiuwenswarm.server.runtime.group_execution import GroupExecutions
@@ -685,10 +791,16 @@ class RunTeam(_GroupTool):
                     except ValueError as exc:
                         return ToolOutput(success=False, error=str(exc))
                     if previous["member_name"] != self.backend.member_name:
-                        return ToolOutput(success=False, error="continuation must belong to this member")
-                    if previous["status"] != "completed" or not previous.get("team_session_id"):
                         return ToolOutput(
-                            success=False, error="continuation requires a completed private-team execution",
+                            success=False,
+                            error="continuation must belong to this member",
+                        )
+                    if previous["status"] != "completed" or not previous.get(
+                        "team_session_id"
+                    ):
+                        return ToolOutput(
+                            success=False,
+                            error="continuation requires a completed private-team execution",
                         )
                 manager = get_team_manager(self.context.channel_id)
                 for record in store.read().values():
@@ -698,26 +810,49 @@ class RunTeam(_GroupTool):
                 if execution is None:
                     # Bind a task the user assigned to this member, if this run carries it out.
                     assigned = store.active(self.backend.member_name)
-                    if assigned is not None and not assigned.get("run_key") and assigned["task"] == task:
+                    if (
+                        assigned is not None
+                        and not assigned.get("run_key")
+                        and assigned["task"] == task
+                    ):
                         execution = assigned
                 if execution is None:
                     running = len(store.background_runs(self.backend.member_name))
                     if running >= MAX_PRIVATE_RUNS_PER_PROXY:
-                        return ToolOutput(success=False, error=(
-                            f"this expert team already has {running} unfinished tasks, the limit; "
-                            "wait for one to finish or cancel one before starting another"
-                        ))
+                        return ToolOutput(
+                            success=False,
+                            error=(
+                                f"this expert team already has {running} unfinished tasks, the limit; "
+                                "wait for one to finish or cancel one before starting another"
+                            ),
+                        )
                     # Each new run gets its own private team, so runs of one proxy proceed concurrently.
-                    execution = (await store.create(
-                        [self.backend.member_name], task, key, defer_card=True, concurrent=True,
-                    ))[0]
+                    execution = (
+                        await store.create(
+                            [self.backend.member_name],
+                            task,
+                            key,
+                            defer_card=True,
+                            concurrent=True,
+                        )
+                    )[0]
                 if execution["task"] != task:
-                    return ToolOutput(success=False, error="run_id was already used for a different task")
-                if execution.get("run_key") and execution.get("previous_execution_id") != previous_id:
-                    return ToolOutput(success=False, error="run_id was used with another continuation")
+                    return ToolOutput(
+                        success=False,
+                        error="run_id was already used for a different task",
+                    )
+                if (
+                    execution.get("run_key")
+                    and execution.get("previous_execution_id") != previous_id
+                ):
+                    return ToolOutput(
+                        success=False, error="run_id was used with another continuation"
+                    )
                 team_key = execution.get("private_team_key") or key
                 if previous is not None:
-                    team_key = previous.get("private_team_key") or previous.get("run_key")
+                    team_key = previous.get("private_team_key") or previous.get(
+                        "run_key"
+                    )
                 child_session = f"group-run-{team_key[:32]}"
                 from jiuwenswarm.server.runtime.group_service import group_lock
 
@@ -725,57 +860,90 @@ class RunTeam(_GroupTool):
                     # Replaying the same run_id must not resume a stopped card.
                     execution = store.get(execution["execution_id"])
                     if execution["status"] in {"pausing", "paused"}:
-                        return ToolOutput(success=True, data={
-                            "execution_id": execution["execution_id"], "status": execution["status"],
-                        })
+                        return ToolOutput(
+                            success=True,
+                            data={
+                                "execution_id": execution["execution_id"],
+                                "status": execution["status"],
+                            },
+                        )
                     if execution["status"] in TERMINAL:
                         if execution["status"] == "completed":
                             return ToolOutput(success=True, data=execution)
-                        return ToolOutput(success=False, error="execution ended; use a new run_id")
+                        return ToolOutput(
+                            success=False, error="execution ended; use a new run_id"
+                        )
                     scheduled = _execution_workers.get(execution["execution_id"])
                     if scheduled is not None and not scheduled.done():
-                        return ToolOutput(success=True, data={
-                            "execution_id": execution["execution_id"], "accepted": True,
-                            "queued": execution["execution_id"] in _waiting_runs,
-                        })
+                        return ToolOutput(
+                            success=True,
+                            data={
+                                "execution_id": execution["execution_id"],
+                                "accepted": True,
+                                "queued": execution["execution_id"] in _waiting_runs,
+                            },
+                        )
                     # A continuation reuses its private session, so it waits for the run already there.
                     predecessor = _session_tails.get(child_session)
                     if predecessor is None or predecessor.done():
                         predecessor = manager.get_stream_task(child_session)
                     if predecessor is not None and predecessor.done():
                         predecessor = None
-                    waiting = {"phase": "waiting_for_team"} if predecessor is not None else {}
+                    waiting = (
+                        {"phase": "waiting_for_team"} if predecessor is not None else {}
+                    )
                     execution = await store.update(
-                        execution["execution_id"], run_key=key, execution_kind="team", background=True,
-                        private_team_key=team_key, team_session_id=child_session,
+                        execution["execution_id"],
+                        run_key=key,
+                        execution_kind="team",
+                        background=True,
+                        private_team_key=team_key,
+                        team_session_id=child_session,
                         previous_execution_id=previous_id,
-                        team_id=f"group-expert-{team_key[:24]}", **waiting,
+                        team_id=f"group-expert-{team_key[:24]}",
+                        **waiting,
                     )
                     from jiuwenswarm.server.runtime.session import lifecycle
 
                     async with group_lock(session):
                         current_group = read_group(session)
-                        if current_group is None or current_group["status"] == "deleting":
-                            return ToolOutput(success=False, error="group is unavailable")
+                        if (
+                            current_group is None
+                            or current_group["status"] == "deleting"
+                        ):
+                            return ToolOutput(
+                                success=False, error="group is unavailable"
+                            )
                         lifecycle.guard(session)
-                        self.schedule_background_run(execution, manager, after=predecessor)
+                        self.schedule_background_run(
+                            execution, manager, after=predecessor
+                        )
                         if predecessor is not None:
                             _waiting_runs.add(execution["execution_id"])
-                    return ToolOutput(success=True, data={
-                        "execution_id": execution["execution_id"], "accepted": True,
-                        "queued": predecessor is not None, "posted_to_group": False,
-                    })
+                    return ToolOutput(
+                        success=True,
+                        data={
+                            "execution_id": execution["execution_id"],
+                            "accepted": True,
+                            "queued": predecessor is not None,
+                            "posted_to_group": False,
+                        },
+                    )
             try:
                 return await self._run(key, task, execution=execution)
             except asyncio.CancelledError:
                 if execution is not None:
-                    await store.update(execution["execution_id"], status="cancelled", phase="cancelled")
+                    await store.update(
+                        execution["execution_id"], status="cancelled", phase="cancelled"
+                    )
                 raise
             except (ValueError, OSError, RuntimeError) as exc:
                 if execution is not None:
                     current = store.get(execution["execution_id"])
                     if current["phase"] != "publishing":
-                        await store.update(execution["execution_id"], status="failed", phase="failed")
+                        await store.update(
+                            execution["execution_id"], status="failed", phase="failed"
+                        )
                 return ToolOutput(success=False, error=str(exc))
 
     async def _invoke_bound_organization(self, plan_id: str) -> ToolOutput:
@@ -797,23 +965,33 @@ class RunTeam(_GroupTool):
         member = self.backend.member_name
         plan = recorded_organization_plan(session, member, plan_id)
         if plan is None:
-            return ToolOutput(success=False, error="the triggering message has no organization plan for this member")
+            return ToolOutput(
+                success=False,
+                error="the triggering message has no organization plan for this member",
+            )
         if plan.get("status") not in {"pending", "running"}:
             release_member_turn(session, member, plan_id)
             return closed_organization_plan_result(plan)
         remember_proxy_backend(session, self.backend)
         remember_proxy_tool(session, self)
         route, plan = route_bound_organization_plan(session, member, plan)
-        from jiuwenswarm.agents.swarm.group_turn import bind_group_turn, reset_group_turn
+        from jiuwenswarm.agents.swarm.group_turn import (
+            bind_group_turn,
+            reset_group_turn,
+        )
 
         # Background tasks carry their explicit plan, not this proxy tool's
         # invocation context. Otherwise asyncio would retain a stale turn.
         token = bind_group_turn(None)
         try:
             if route == "queue":
-                result = queue_organization_plan(backend=self.backend, session_id=session, plan=plan)
+                result = queue_organization_plan(
+                    backend=self.backend, session_id=session, plan=plan
+                )
             else:
-                result = await run_organization_member(backend=self.backend, session_id=session, plan=plan)
+                result = await run_organization_member(
+                    backend=self.backend, session_id=session, plan=plan
+                )
         except Exception:
             release_organization_plan_claim(session, plan_id, member)
             raise
@@ -825,7 +1003,10 @@ class RunTeam(_GroupTool):
             # Consume only the accepted message, even if an older turn is still queued.
             release_member_turn(session, member, plan_id)
             if isinstance(result.data, dict):
-                result.data.update(plan_id=plan_id, execution_id=organization_execution_id(session, plan_id))
+                result.data.update(
+                    plan_id=plan_id,
+                    execution_id=organization_execution_id(session, plan_id),
+                )
         return result
 
     async def _adjust(self, inputs):
@@ -849,10 +1030,15 @@ class RunTeam(_GroupTool):
             if record["member_name"] != self.backend.member_name:
                 raise GroupError("NOT_FOUND", "execution not found")
             if record["status"] in TERMINAL:
-                raise GroupError("CONFLICT", "execution has ended; use run_team continuation for follow-up")
+                raise GroupError(
+                    "CONFLICT",
+                    "execution has ended; use run_team continuation for follow-up",
+                )
             child_session = record.get("team_session_id")
             if not child_session:
-                raise GroupError("UNSUPPORTED_RUNTIME", "execution has no private team to adjust")
+                raise GroupError(
+                    "UNSUPPORTED_RUNTIME", "execution has no private team to adjust"
+                )
             # Serialize cancellation with a continuation that reuses the same team.
             async with group_lock(f"group-adjust-{record['private_team_key']}"):
                 record = store.get(record["execution_id"])
@@ -861,61 +1047,114 @@ class RunTeam(_GroupTool):
                 manager = get_team_manager(self.context.channel_id)
                 worker = _execution_workers.get(record["execution_id"])
                 if worker is None or worker.done():
-                    raise GroupError("NOT_RUNNING", "private-team worker is not running on this server")
+                    raise GroupError(
+                        "NOT_RUNNING",
+                        "private-team worker is not running on this server",
+                    )
                 waiting = record["execution_id"] in _waiting_runs
                 if action == "cancel":
                     reason = inputs.get("reason", "user_cancelled")
                     if not isinstance(reason, str):
                         raise GroupError("BAD_REQUEST", "reason must be text")
-                    await store.update(record["execution_id"], phase="cancelling", cancellation_reason=reason)
+                    await store.update(
+                        record["execution_id"],
+                        phase="cancelling",
+                        cancellation_reason=reason,
+                    )
                     if waiting:
                         # Not started yet: the private session keeps serving the run ahead of it.
                         worker.cancel()
                         await asyncio.wait({worker})
-                        result = await store.update(record["execution_id"], status="cancelled", phase="cancelled")
+                        result = await store.update(
+                            record["execution_id"],
+                            status="cancelled",
+                            phase="cancelled",
+                        )
                         return ToolOutput(success=True, data=result)
-                    await manager.stop_session_runtime(child_session, reason="group.execution.cancel")
+                    await manager.stop_session_runtime(
+                        child_session, reason="group.execution.cancel"
+                    )
                     current = store.get(record["execution_id"])
-                    if current["status"] in TERMINAL and current["status"] != "cancelled":
-                        raise GroupError("CONFLICT", "execution ended with status " + current["status"])
-                    result = await store.update(record["execution_id"], status="cancelled", phase="cancelled")
+                    if (
+                        current["status"] in TERMINAL
+                        and current["status"] != "cancelled"
+                    ):
+                        raise GroupError(
+                            "CONFLICT",
+                            "execution ended with status " + current["status"],
+                        )
+                    result = await store.update(
+                        record["execution_id"], status="cancelled", phase="cancelled"
+                    )
                     return ToolOutput(success=True, data=result)
                 instruction = inputs.get("content") or inputs.get("instruction")
                 if not isinstance(instruction, str) or not instruction.strip():
                     raise GroupError("BAD_REQUEST", "instruction must be nonempty text")
                 if len(instruction) > 20000:
-                    raise GroupError("BAD_REQUEST", "instruction exceeds 20000 characters")
+                    raise GroupError(
+                        "BAD_REQUEST", "instruction exceeds 20000 characters"
+                    )
                 if waiting:
                     # Delivered with the task once the private session is free.
-                    adjustments = [*record.get("adjustments", []), {"instruction": instruction, "delivered": False}]
-                    result = await store.update(record["execution_id"], adjustments=adjustments)
-                    return ToolOutput(success=True, data={**result, "instruction_delivered": False, "queued": True})
+                    adjustments = [
+                        *record.get("adjustments", []),
+                        {"instruction": instruction, "delivered": False},
+                    ]
+                    result = await store.update(
+                        record["execution_id"], adjustments=adjustments
+                    )
+                    return ToolOutput(
+                        success=True,
+                        data={**result, "instruction_delivered": False, "queued": True},
+                    )
                 delivered = await Runner.interact_agent_team(
-                    GodViewMessage(body=instruction), team_name=record["team_id"], session_id=child_session,
+                    GodViewMessage(body=instruction),
+                    team_name=record["team_id"],
+                    session_id=child_session,
                 )
                 if not delivered.ok:
-                    raise GroupError("DELIVERY_FAILED", delivered.reason or "instruction was not accepted")
+                    raise GroupError(
+                        "DELIVERY_FAILED",
+                        delivered.reason or "instruction was not accepted",
+                    )
                 current = store.get(record["execution_id"])
-                adjustments = [*current.get("adjustments", []), {"instruction": instruction, "delivered": True}]
-                result = await store.update(record["execution_id"], adjustments=adjustments)
-                return ToolOutput(success=True, data={**result, "instruction_delivered": True})
+                adjustments = [
+                    *current.get("adjustments", []),
+                    {"instruction": instruction, "delivered": True},
+                ]
+                result = await store.update(
+                    record["execution_id"], adjustments=adjustments
+                )
+                return ToolOutput(
+                    success=True, data={**result, "instruction_delivered": True}
+                )
         except (ValueError, OSError, RuntimeError) as exc:
             return ToolOutput(success=False, error=str(exc))
 
-    async def _adjust_organization(self, record: dict, action: str, inputs) -> ToolOutput:
+    async def _adjust_organization(
+        self, record: dict, action: str, inputs
+    ) -> ToolOutput:
         """Pass a related request to this proxy's instance in a running organization."""
-        from jiuwenswarm.agents.swarm.group_org_bootstrap import deliver_organization_instruction
+        from jiuwenswarm.agents.swarm.group_org_bootstrap import (
+            deliver_organization_instruction,
+        )
         from jiuwenswarm.server.runtime.group_service import GroupError
 
         if action == "cancel":
-            raise GroupError("UNSUPPORTED_RUNTIME", "one expert team cannot cancel a Team Organization")
+            raise GroupError(
+                "UNSUPPORTED_RUNTIME",
+                "one expert team cannot cancel a Team Organization",
+            )
         instruction = inputs.get("content") or inputs.get("instruction")
         if not isinstance(instruction, str) or not instruction.strip():
             raise GroupError("BAD_REQUEST", "instruction must be nonempty text")
         if len(instruction) > 20000:
             raise GroupError("BAD_REQUEST", "instruction exceeds 20000 characters")
         delivered = await deliver_organization_instruction(
-            self.context.session_id, self.backend.member_name, record["execution_id"], instruction,
+            self.context.session_id,
+            self.backend.member_name,
+            record["execution_id"],
+            instruction,
         )
         return ToolOutput(success=True, data=delivered)
 
@@ -930,9 +1169,15 @@ class RunTeam(_GroupTool):
         """Schedule an admitted execution and claim its private session once its predecessor exits."""
         execution_id = execution["execution_id"]
         child_session = execution["team_session_id"]
-        key = execution.get("run_key") or execution.get("private_team_key") or execution_id
+        key = (
+            execution.get("run_key")
+            or execution.get("private_team_key")
+            or execution_id
+        )
         worker = asyncio.create_task(
-            self._execute_background(key, execution["task"], execution, manager, after=after, query=query),
+            self._execute_background(
+                key, execution["task"], execution, manager, after=after, query=query
+            ),
         )
         _execution_workers[execution_id] = worker
         _session_tails[child_session] = worker
@@ -971,23 +1216,35 @@ class RunTeam(_GroupTool):
                     # A cancelled queued predecessor ends before the run ahead of it releases the
                     # session, so keep waiting for whichever run still owns the session.
                     owner = manager.get_stream_task(child_session)
-                    if owner is not None and owner is not current_task and not owner.done():
+                    if (
+                        owner is not None
+                        and owner is not current_task
+                        and not owner.done()
+                    ):
                         after = owner
                         continue
                     after = None
                     manager.register_stream_task(child_session, current_task)
                     _waiting_runs.discard(execution_id)
                     current = store.get(execution_id)
-                    pending = [item["instruction"] for item in current.get("adjustments", []) if not item["delivered"]]
+                    pending = [
+                        item["instruction"]
+                        for item in current.get("adjustments", [])
+                        if not item["delivered"]
+                    ]
                     if pending:
                         active_query = (
                             active_query
                             + "\n\nAdditional instructions:\n"
                             + "\n".join(f"- {item}" for item in pending)
                         )
-                        await store.update(execution_id, adjustments=[
-                            {**item, "delivered": True} for item in current["adjustments"]
-                        ])
+                        await store.update(
+                            execution_id,
+                            adjustments=[
+                                {**item, "delivered": True}
+                                for item in current["adjustments"]
+                            ],
+                        )
             await self._run(key, task, execution=execution, query=active_query)
         except asyncio.CancelledError:
             group = read_group(self.context.session_id)
@@ -999,33 +1256,45 @@ class RunTeam(_GroupTool):
                     and current.get("status") not in {"paused", "pausing"}
                 ):
                     await store.update(
-                        execution_id, expected_control_epoch=my_epoch, status="cancelled", phase="cancelled",
+                        execution_id,
+                        expected_control_epoch=my_epoch,
+                        status="cancelled",
+                        phase="cancelled",
                     )
             raise
         except Exception as exc:
             group = read_group(self.context.session_id)
-            current = store.read().get(execution["execution_id"]) if group is not None else None
-            if (
-                current is not None
-                and (
-                    int(current.get("control_epoch", 0) or 0) != my_epoch
-                    or current.get("status") in {"paused", "pausing"}
-                )
+            current = (
+                store.read().get(execution["execution_id"])
+                if group is not None
+                else None
+            )
+            if current is not None and (
+                int(current.get("control_epoch", 0) or 0) != my_epoch
+                or current.get("status") in {"paused", "pausing"}
             ):
                 logger.info(
                     "Ignoring expected exit of superseded/paused private execution=%s epoch=%s",
-                    execution["execution_id"], my_epoch,
+                    execution["execution_id"],
+                    my_epoch,
                 )
                 return
-            logger.exception("Private group execution failed execution=%s", execution["execution_id"])
+            logger.exception(
+                "Private group execution failed execution=%s", execution["execution_id"]
+            )
             if group is not None and group["status"] != "deleting":
                 if current is not None and current["phase"] != "publishing":
                     failed = await store.update(
-                        execution_id, expected_control_epoch=my_epoch, status="failed", phase="failed",
+                        execution_id,
+                        expected_control_epoch=my_epoch,
+                        status="failed",
+                        phase="failed",
                     )
                     if failed["status"] != "failed":
                         return
-                    from jiuwenswarm.server.runtime.group_execution import post_member_error
+                    from jiuwenswarm.server.runtime.group_execution import (
+                        post_member_error,
+                    )
 
                     error_msg_id = (
                         f"execution-error-{execution_id}"
@@ -1033,7 +1302,10 @@ class RunTeam(_GroupTool):
                         else f"execution-error-{execution_id}-e{my_epoch}"
                     )
                     await post_member_error(
-                        self.backend, self.backend.member_name, str(exc), error_msg_id,
+                        self.backend,
+                        self.backend.member_name,
+                        str(exc),
+                        error_msg_id,
                     )
         finally:
             reset_session_id(session_token)
@@ -1049,7 +1321,9 @@ class RunTeam(_GroupTool):
                 if current is None or current["status"] in {"completed", "cancelled"}:
                     _private_run_tools.pop(execution_id, None)
 
-    async def _run(self, key: str, task: str, *, execution=None, query: str | None = None):
+    async def _run(
+        self, key: str, task: str, *, execution=None, query: str | None = None
+    ):
         from openjiuwen.agent_teams.team_workspace.frontmatter import atomic_write
         from jiuwenswarm.agents.swarm.assembly import enrich_team_spec_for_swarm
         from jiuwenswarm.server.runtime.group_execution import GroupExecutions
@@ -1070,13 +1344,18 @@ class RunTeam(_GroupTool):
         def save():
             atomic_write(state_path, json.dumps(state, ensure_ascii=False))
 
-        team_key = execution.get("private_team_key", key) if execution is not None else key
+        team_key = (
+            execution.get("private_team_key", key) if execution is not None else key
+        )
         if execution is not None:
             store = GroupExecutions(self.context.session_id)
             execution_id = execution["execution_id"]
             epoch = execution.get("control_epoch", 0)
             # A result saved just before a pause may never have reached the group.
-            if state.get("status") == "completed" and state.get("control_epoch", 0) != epoch:
+            if (
+                state.get("status") == "completed"
+                and state.get("control_epoch", 0) != epoch
+            ):
                 state.pop("result", None)
                 state.pop("attachments", None)
 
@@ -1084,7 +1363,10 @@ class RunTeam(_GroupTool):
             if execution is None:
                 return False
             current = store.get(execution_id)
-            return current["status"] in {"pausing", "paused"} or current.get("control_epoch", 0) != epoch
+            return (
+                current["status"] in {"pausing", "paused"}
+                or current.get("control_epoch", 0) != epoch
+            )
 
         if not state.get("result"):
             child = TeamAgentSpec.model_validate(self.child_spec)
@@ -1095,12 +1377,17 @@ class RunTeam(_GroupTool):
             if child.workspace is not None:
                 child.workspace = child.workspace.model_copy(
                     update={
-                        "root_path": str(run_workspace_path(runs_dir, legacy_runs, team_key)),
+                        "root_path": str(
+                            run_workspace_path(runs_dir, legacy_runs, team_key)
+                        ),
                     }
                 )
             # Build fresh host context for the private team, not the proxy's workspace.
             from jiuwenswarm.agents.swarm.config import resolve_team_config
-            from jiuwenswarm.enterprise.config.config_provider import ConfigSource, resolve_config_source
+            from jiuwenswarm.enterprise.config.config_provider import (
+                ConfigSource,
+                resolve_config_source,
+            )
 
             config_base = getattr(self.context, "config", None)
             needs_enterprise_snapshot = (
@@ -1117,7 +1404,9 @@ class RunTeam(_GroupTool):
             # Keep routing identity without assembling the outer members again.
             child_metadata.pop("group_members", None)
             child_metadata["mode"] = self.context.mode
-            from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+            from jiuwenswarm.agents.swarm.assembly import (
+                resolve_team_extension_skill_dirs,
+            )
             from jiuwenswarm.common.i18n import resolved_runtime_language
 
             extension_skill_dirs = await resolve_team_extension_skill_dirs(
@@ -1143,32 +1432,54 @@ class RunTeam(_GroupTool):
                 BuiltinToolSpec(type=COMPLETE_RUN, params={"key": team_key}),
             ]
             if execution is not None:
-                child.agents["leader"].tools.append(BuiltinToolSpec(type=BEGIN_TEAM_TASK, params={"key": team_key}))
+                child.agents["leader"].tools.append(
+                    BuiltinToolSpec(type=BEGIN_TEAM_TASK, params={"key": team_key})
+                )
                 from jiuwenswarm.agents.swarm.group_execution import GROUP_ASK_USER
 
                 leader_agent = child.agents["leader"]
                 leader_agent.rails = [
-                    rail for rail in (leader_agent.rails or []) if rail.type != "swarm.structured_ask_user"
+                    rail
+                    for rail in (leader_agent.rails or [])
+                    if rail.type != "swarm.structured_ask_user"
                 ]
-                leader_agent.rails.append(RailSpec(type=GROUP_ASK_USER, params={
-                    "group_id": self.context.session_id, "member_name": self.backend.member_name,
-                    "execution_id": execution["execution_id"],
-                }))
-                leader_agent.rails = [*(leader_agent.rails or []), RailSpec(
-                    type=PRIVATE_TASK_POLICY, params={"key": team_key},
-                )]
+                leader_agent.rails.append(
+                    RailSpec(
+                        type=GROUP_ASK_USER,
+                        params={
+                            "group_id": self.context.session_id,
+                            "member_name": self.backend.member_name,
+                            "execution_id": execution["execution_id"],
+                        },
+                    )
+                )
+                leader_agent.rails = [
+                    *(leader_agent.rails or []),
+                    RailSpec(
+                        type=PRIVATE_TASK_POLICY,
+                        params={"key": team_key},
+                    ),
+                ]
                 await store.update(
-                    execution_id, expected_control_epoch=epoch, status="running", phase="executing",
+                    execution_id,
+                    expected_control_epoch=epoch,
+                    status="running",
+                    phase="executing",
                     team_id=child.team_name,
                 )
                 if control_changed():
-                    return ToolOutput(success=True, data={"execution_id": execution_id, "paused": True})
+                    return ToolOutput(
+                        success=True,
+                        data={"execution_id": execution_id, "paused": True},
+                    )
             # A resume shares the original board and output window. A continuation
             # has a separate ticket, even when it reuses the same private session.
             started_at = state.setdefault("started_at", time.time())
             _private_runs[team_key] = {
                 "member_name": self.backend.member_name,
-                "execution_id": execution["execution_id"] if execution is not None else None,
+                "execution_id": execution["execution_id"]
+                if execution is not None
+                else None,
                 "group_id": self.context.session_id if execution is not None else None,
                 "outputs_dir": getattr(child.build_context, "team_outputs_dir", None),
                 "started_at": started_at,
@@ -1194,7 +1505,8 @@ class RunTeam(_GroupTool):
             idle_elapsed = 0.0
             idle_board: tuple | None = None
             idle_timeout = _PRIVATE_IDLE_GRACE_WINDOWS * max(
-                child.stale_claim_idle_timeout, child.stale_pending_idle_timeout,
+                child.stale_claim_idle_timeout,
+                child.stale_pending_idle_timeout,
             )
 
             def leave_idle():
@@ -1212,16 +1524,25 @@ class RunTeam(_GroupTool):
                     if idle_since is None:
                         continue
                     if execution is not None:
-                        pending = GroupQuestions(self.context.session_id).pending(self.backend.member_name)
-                        if any(item["execution_id"] == execution["execution_id"] for item in pending):
+                        pending = GroupQuestions(self.context.session_id).pending(
+                            self.backend.member_name
+                        )
+                        if any(
+                            item["execution_id"] == execution["execution_id"]
+                            for item in pending
+                        ):
                             idle_since = None
                             idle_elapsed = 0.0
                             continue
                     run = _private_runs.get(team_key, {})
                     tasks = await unfinished_run_tasks(
-                        run.get("backend"), run.get("started_at"), session_id=child_session,
+                        run.get("backend"),
+                        run.get("started_at"),
+                        session_id=child_session,
                     )
-                    if any(str(getattr(item, "status", "")) == "paused" for item in tasks):
+                    if any(
+                        str(getattr(item, "status", "")) == "paused" for item in tasks
+                    ):
                         idle_since = None
                         idle_elapsed = 0.0
                         continue
@@ -1232,20 +1553,32 @@ class RunTeam(_GroupTool):
                     # Activity may have resumed while the board read was awaiting I/O.
                     if idle_since is None:
                         continue
-                    board = tuple(sorted((item.task_id, item.status, item.updated_at) for item in tasks))
+                    board = tuple(
+                        sorted(
+                            (item.task_id, item.status, item.updated_at)
+                            for item in tasks
+                        )
+                    )
                     now = time.monotonic()
                     if board != idle_board:
                         idle_board = board
                         idle_since = now
                         idle_elapsed = 0.0
                     elif idle_elapsed + now - idle_since >= idle_timeout:
-                        raise RuntimeError("expert team remained idle without task progress or a submitted result")
+                        raise RuntimeError(
+                            "expert team remained idle without task progress or a submitted result"
+                        )
 
             async def consume():
                 nonlocal idle_since, idle_elapsed
-                from openjiuwen.agent_teams.context import set_session_id, reset_session_id
+                from openjiuwen.agent_teams.context import (
+                    set_session_id,
+                    reset_session_id,
+                )
                 from openjiuwen.agent_teams.interaction.payload import GodViewMessage
-                from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
+                from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
+                    TeamMonitorHandler,
+                )
 
                 handler = None
                 progress_worker = None
@@ -1256,16 +1589,22 @@ class RunTeam(_GroupTool):
                     run = _private_runs.get(team_key, {})
                     return bool(
                         await unfinished_run_tasks(
-                            run.get("backend"), run.get("started_at"), session_id=child_session,
+                            run.get("backend"),
+                            run.get("started_at"),
+                            session_id=child_session,
                         )
                     )
 
                 async def has_paused_tasks() -> bool:
                     run = _private_runs.get(team_key, {})
                     tasks = await unfinished_run_tasks(
-                        run.get("backend"), run.get("started_at"), session_id=child_session,
+                        run.get("backend"),
+                        run.get("started_at"),
+                        session_id=child_session,
                     )
-                    if any(str(getattr(item, "status", "")) == "paused" for item in tasks):
+                    if any(
+                        str(getattr(item, "status", "")) == "paused" for item in tasks
+                    ):
                         return True
                     return control_changed()
 
@@ -1277,11 +1616,21 @@ class RunTeam(_GroupTool):
                     # Some providers return this interruption sentinel as normal
                     # model text instead of a structured failure frame.
                     if text.endswith("[Request interrupted by an unexpected error]"):
-                        raise RuntimeError("expert-team response was interrupted by an unexpected error")
-                    logger.info("Private team finished without complete_team_run; using its last reply")
+                        raise RuntimeError(
+                            "expert-team response was interrupted by an unexpected error"
+                        )
+                    logger.info(
+                        "Private team finished without complete_team_run; using its last reply"
+                    )
                     run = _private_runs.get(team_key, {})
-                    attachments = with_output_files(run.get("outputs_dir"), [], since=run.get("started_at"))
-                    future.set_result({"result": text, "attachments": attachments} if attachments else text)
+                    attachments = with_output_files(
+                        run.get("outputs_dir"), [], since=run.get("started_at")
+                    )
+                    future.set_result(
+                        {"result": text, "attachments": attachments}
+                        if attachments
+                        else text
+                    )
                     return True
 
                 async def remind_leader() -> bool:
@@ -1295,18 +1644,27 @@ class RunTeam(_GroupTool):
                     reminded = True
                     delivered = await Runner.interact_agent_team(
                         GodViewMessage(body=PRIVATE_RESULT_REMINDER),
-                        team_name=child.team_name, session_id=child_session,
+                        team_name=child.team_name,
+                        session_id=child_session,
                     )
                     if not delivered.ok:
-                        logger.warning("Private leader reminder was not delivered: %s", delivered.reason)
+                        logger.warning(
+                            "Private leader reminder was not delivered: %s",
+                            delivered.reason,
+                        )
                         return False
                     leader_reply.clear()
                     return True
 
                 async def record_progress(event):
                     member_event = event.get("event", {})
-                    if event.get("event_type") == "team.member" and member_event.get("new_status") in {
-                        "starting", "running", "busy", "restarting",
+                    if event.get("event_type") == "team.member" and member_event.get(
+                        "new_status"
+                    ) in {
+                        "starting",
+                        "running",
+                        "busy",
+                        "restarting",
                     }:
                         leave_idle()
                     await store.task_event(execution_id, event)
@@ -1317,15 +1675,22 @@ class RunTeam(_GroupTool):
 
                 try:
                     async for chunk in Runner.run_agent_team_streaming(
-                        child, {"query": query or task}, session=child_session,
+                        child,
+                        {"query": query or task},
+                        session=child_session,
                     ):
-                        if getattr(chunk, "type", None) in {"llm_output", "tool_call", "tool_result"}:
+                        if getattr(chunk, "type", None) in {
+                            "llm_output",
+                            "tool_call",
+                            "tool_result",
+                        }:
                             leave_idle()
                         payload = getattr(chunk, "payload", None)
                         # Core task_failed uses a typed CustomSchema payload.
                         # Check it before the dictionary-only progress path.
                         payload_type = (
-                            payload.get("type") if isinstance(payload, dict)
+                            payload.get("type")
+                            if isinstance(payload, dict)
                             else getattr(payload, "type", None)
                         )
                         if payload_type == "task_failed":
@@ -1340,22 +1705,36 @@ class RunTeam(_GroupTool):
                                 token = set_session_id(child_session)
                                 try:
                                     monitor = await Runner.get_agent_team_monitor(
-                                        team_name=child.team_name, session_id=child_session, hide_dm=True,
+                                        team_name=child.team_name,
+                                        session_id=child_session,
+                                        hide_dm=True,
                                     )
                                 finally:
                                     reset_session_id(token)
                                 if monitor is not None:
                                     handler = TeamMonitorHandler(monitor, child_session)
                                     await handler.start()
-                                    progress_worker = asyncio.create_task(watch_progress())
+                                    progress_worker = asyncio.create_task(
+                                        watch_progress()
+                                    )
                         if event_type in {"team.interact.failed", "team.error"}:
                             raise RuntimeError("expert-team execution failed")
-                        if event_type in {"team.idle", "team.completed"} and not future.done():
-                            from jiuwenswarm.server.runtime.group_questions import GroupQuestions
+                        if (
+                            event_type in {"team.idle", "team.completed"}
+                            and not future.done()
+                        ):
+                            from jiuwenswarm.server.runtime.group_questions import (
+                                GroupQuestions,
+                            )
 
                             if execution is not None:
-                                pending = GroupQuestions(self.context.session_id).pending(self.backend.member_name)
-                                waiting = any(item["execution_id"] == execution["execution_id"] for item in pending)
+                                pending = GroupQuestions(
+                                    self.context.session_id
+                                ).pending(self.backend.member_name)
+                                waiting = any(
+                                    item["execution_id"] == execution["execution_id"]
+                                    for item in pending
+                                )
                                 if waiting:
                                     idle_since = None
                                     idle_elapsed = 0.0
@@ -1372,7 +1751,9 @@ class RunTeam(_GroupTool):
                                 continue
                             if settle_with_leader_reply():
                                 return
-                            raise RuntimeError("expert team became idle without submitting a result")
+                            raise RuntimeError(
+                                "expert team became idle without submitting a result"
+                            )
                     if not await has_unfinished_tasks():
                         settle_with_leader_reply()
                 finally:
@@ -1393,7 +1774,10 @@ class RunTeam(_GroupTool):
                 if future not in done:
                     await worker
                 if control_changed():
-                    return ToolOutput(success=True, data={"execution_id": execution_id, "paused": True})
+                    return ToolOutput(
+                        success=True,
+                        data={"execution_id": execution_id, "paused": True},
+                    )
                 if future not in done:
                     raise RuntimeError("expert team ended without submitting a result")
                 submission = future.result()
@@ -1424,15 +1808,23 @@ class RunTeam(_GroupTool):
                         save()
         if execution is not None:
             record = await store.finish(
-                execution_id, self.backend, state["result"], state.get("attachments", []),
+                execution_id,
+                self.backend,
+                state["result"],
+                state.get("attachments", []),
                 expected_control_epoch=epoch,
             )
             state.update(status="delivered", message_id=record["message_id"])
             save()
-            return ToolOutput(success=True, data={
-                "execution_id": execution["execution_id"], "message_id": record["message_id"],
-                "result": state["result"], "posted_to_group": True,
-            })
+            return ToolOutput(
+                success=True,
+                data={
+                    "execution_id": execution["execution_id"],
+                    "message_id": record["message_id"],
+                    "result": state["result"],
+                    "posted_to_group": True,
+                },
+            )
         # Stable client ID repairs a crash between result storage and publication.
         posted = await self.backend.append_group_message(
             self.backend.member_name,
@@ -1454,14 +1846,19 @@ class RunTeam(_GroupTool):
 
 class BeginTeamTask(_GroupTool):
     def __init__(self, key: str):
-        super().__init__(ToolCard(
-            id="group.begin_private_task", name="start_group_task",
-            description="Start substantive work for the current execution_id and create its public task card.",
-            input_params={
-                "type": "object", "required": ["execution_id"],
-                "properties": {"execution_id": {"type": "string"}}, "additionalProperties": False,
-            },
-        ))
+        super().__init__(
+            ToolCard(
+                id="group.begin_private_task",
+                name="start_group_task",
+                description="Start substantive work for the current execution_id and create its public task card.",
+                input_params={
+                    "type": "object",
+                    "required": ["execution_id"],
+                    "properties": {"execution_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            )
+        )
         # Group tools are this agent's primary interface; keep them out of progressive tool search.
         declare_team_tool_direct(self.card)
         self.key = key
@@ -1471,15 +1868,22 @@ class BeginTeamTask(_GroupTool):
 
         current = _private_runs.get(self.key)
         if current is None or inputs.get("execution_id") != current["execution_id"]:
-            return ToolOutput(success=False, error="execution_id must match the current private invocation")
+            return ToolOutput(
+                success=False,
+                error="execution_id must match the current private invocation",
+            )
         future = _results.get(self.key)
         if future is None or future.done():
             return ToolOutput(success=False, error="result submission has begun")
         try:
             record = await GroupExecutions(current["group_id"]).begin_task(
-                current["execution_id"], current["member_name"],
+                current["execution_id"],
+                current["member_name"],
             )
-            return ToolOutput(success=True, data={"execution_id": record["execution_id"], "task_started": True})
+            return ToolOutput(
+                success=True,
+                data={"execution_id": record["execution_id"], "task_started": True},
+            )
         except (ValueError, OSError) as exc:
             return ToolOutput(success=False, error=str(exc))
 
@@ -1501,7 +1905,8 @@ class PrivateTaskPolicy(DeepAgentRail):
         # Rails are reused on resume; bind the live board to each new run record.
         current["backend"] = get_team_backend(self.context)
         content = (
-            "Current execution_id: " + current["execution_id"]
+            "Current execution_id: "
+            + current["execution_id"]
             + ". If you can answer directly, call complete_team_run with this ID; do not start a task. "
             "Before substantive work or using other tools except build_team, call start_group_task with this ID. "
             "Follow the normal team collaboration rules for planning, delegation and task execution. "
@@ -1511,9 +1916,13 @@ class PrivateTaskPolicy(DeepAgentRail):
         )
         builder = ctx.agent.system_prompt_builder
         builder.remove_section("group_private_execution")
-        builder.add_section(PromptSection(
-            name="group_private_execution", content={"en": content, "cn": content}, priority=95,
-        ))
+        builder.add_section(
+            PromptSection(
+                name="group_private_execution",
+                content={"en": content, "cn": content},
+                priority=95,
+            )
+        )
 
     async def before_tool_call(self, ctx):
         from jiuwenswarm.server.runtime.group_execution import GroupExecutions
@@ -1522,7 +1931,12 @@ class PrivateTaskPolicy(DeepAgentRail):
         # build_team publishes nothing, and the leader's bootstrap makes it the first call.
         # tool_call relays a searched tool through the normal tool path, so the gate checks the inner call.
         if ctx.inputs.tool_name in {
-            "build_team", "start_group_task", "complete_team_run", "ask_user", "tool_call", "tool_search",
+            "build_team",
+            "start_group_task",
+            "complete_team_run",
+            "ask_user",
+            "tool_call",
+            "tool_search",
         }:
             return
         current = _private_runs.get(self.key)
@@ -1535,10 +1949,16 @@ class PrivateTaskPolicy(DeepAgentRail):
         call = ctx.inputs.tool_call
         ctx.extra["_skip_tool"] = True
         ctx.inputs.tool_result = {"error": error}
-        ctx.inputs.tool_msg = ToolMessage(content=error, tool_call_id=call.id if call else "")
+        ctx.inputs.tool_msg = ToolMessage(
+            content=error, tool_call_id=call.id if call else ""
+        )
 
 
-@harness_element(kind=ElementKind.TOOL, name=BEGIN_TEAM_TASK, description="Confirm private-team substantive work.")
+@harness_element(
+    kind=ElementKind.TOOL,
+    name=BEGIN_TEAM_TASK,
+    description="Confirm private-team substantive work.",
+)
 def build_begin_team_task(params, context):
     backend = get_team_backend(context)
     if backend is None or not backend.is_leader:
@@ -1546,7 +1966,11 @@ def build_begin_team_task(params, context):
     return BeginTeamTask(params["key"])
 
 
-@harness_element(kind=ElementKind.RAIL, name=PRIVATE_TASK_POLICY, description="Private response or task policy.")
+@harness_element(
+    kind=ElementKind.RAIL,
+    name=PRIVATE_TASK_POLICY,
+    description="Private response or task policy.",
+)
 def build_private_task_policy(params, context):
     return PrivateTaskPolicy(context, params["key"])
 

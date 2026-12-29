@@ -29,12 +29,19 @@ from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
 from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
-from jiuwenswarm.extensions.app_market.instructions import claim_pack, pack_binding, read_instructions
+from jiuwenswarm.extensions.app_market.instructions import (
+    claim_pack,
+    pack_binding,
+    read_instructions,
+)
 
 from .asset_package_builder import PackageBuildError
 from .asset_publish_adapters import PublishValidationError
 from .asset_publish_context import (
-    PERSONAL_KEYCLOAK_PUBLISH_KINDS, SKILL_DB_ID_PATTERN, keycloak_hub_url, publish_token_expired,
+    PERSONAL_KEYCLOAK_PUBLISH_KINDS,
+    SKILL_DB_ID_PATTERN,
+    keycloak_hub_url,
+    publish_token_expired,
 )
 from .asset_publish_models import PublishIdentity
 from .asset_publish_service import AssetPublishService, resolve_store
@@ -44,7 +51,16 @@ from .hub_publish_client import PublishAuth
 
 logger = logging.getLogger(__name__)
 _KIND_METHODS = frozenset({"describe", "prepare", "records", "local_status"})
-_PUBLISH_KINDS = {"skill", "skillpack", "agent_template", "agent_group", "plugin", "mcp", "system_plugin", "app"}
+_PUBLISH_KINDS = {
+    "skill",
+    "skillpack",
+    "agent_template",
+    "agent_group",
+    "plugin",
+    "mcp",
+    "system_plugin",
+    "app",
+}
 
 
 class PublishAPIError(ValueError):
@@ -56,11 +72,7 @@ class PublishAPIError(ValueError):
 def _safe_id(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise PublishAPIError("RESOURCE_NOT_FOUND")
-    if (
-        len(value) > 256
-        or value in {".", ".."}
-        or any(c in value for c in "/\\\0")
-    ):
+    if len(value) > 256 or value in {".", ".."} or any(c in value for c in "/\\\0"):
         raise PublishAPIError("RESOURCE_NOT_FOUND")
     return value
 
@@ -135,14 +147,18 @@ def resolve_local_asset(kind: str, local_id: str):
         candidates = [
             path
             for path in package_dir.iterdir()
-            if path.is_dir() and not path.is_symlink() and (path / "manifest.json").is_file()
+            if path.is_dir()
+            and not path.is_symlink()
+            and (path / "manifest.json").is_file()
         ]
         if not candidates:
             raise PublishAPIError("RESOURCE_NOT_FOUND")
         state = ExtensionInstallState.for_install_dir(root)
         record = state.get(local_id)
         preferred = (
-            record.version if record is not None else _active_bundle_version(state, local_id)
+            record.version
+            if record is not None
+            else _active_bundle_version(state, local_id)
         )
         chosen = next(
             (path for path in candidates if preferred and path.name == preferred),
@@ -177,11 +193,7 @@ def _resolve_local_app(local_id: str, owner_id: str) -> AppManifest:
         raise PublishAPIError("RESOURCE_NOT_FOUND")
     storage = MarketStorage(str(get_app_market_dir()))
     manifest = storage.load_manifest(local_id)
-    if (
-        manifest is None
-        or manifest.app_id != local_id
-        or manifest.owner_id != owner_id
-    ):
+    if manifest is None or manifest.app_id != local_id or manifest.owner_id != owner_id:
         raise PublishAPIError("RESOURCE_NOT_FOUND")
     if (
         manifest.source != "local"
@@ -195,7 +207,10 @@ def _resolve_local_app(local_id: str, owner_id: str) -> AppManifest:
 
 
 def _app_defaults(app: AppManifest) -> dict:
-    from jiuwenswarm.extensions.app_market.hub_install import AppInstallError, validate_package_name
+    from jiuwenswarm.extensions.app_market.hub_install import (
+        AppInstallError,
+        validate_package_name,
+    )
     from jiuwenswarm.extensions.app_market.manager import get_app_description
 
     try:
@@ -222,7 +237,9 @@ def _defaults(kind: str, local_id: str, source) -> dict:
     if isinstance(source, Path):
         if source.is_symlink():
             raise PublishAPIError("UNSAFE_PATH")
-        path = source / ("SKILL.md" if kind in {"skill", "skillpack"} else "manifest.json")
+        path = source / (
+            "SKILL.md" if kind in {"skill", "skillpack"} else "manifest.json"
+        )
         if not path.is_file() or path.is_symlink() or path.stat().st_size > 1024 * 1024:
             raise PublishAPIError("INVALID_PACKAGE")
         text = path.read_text(encoding="utf-8")
@@ -247,14 +264,16 @@ def _defaults(kind: str, local_id: str, source) -> dict:
         display = data.get("display") if isinstance(data.get("display"), dict) else {}
         name = label(package.get("id")) or local_id
         tags = display.get("tags")
-        return dict(
-            asset_name=name,
-            version=label(package.get("version")) or "1.0.0",
-            display_name=label(display.get("name")) or name,
-            description=label(display.get("description")),
-            tags=[tag for tag in (label(item) for item in tags) if tag] if isinstance(tags, list) else [],
-            visibility="public",
-        )
+        return {
+            "asset_name": name,
+            "version": label(package.get("version")) or "1.0.0",
+            "display_name": label(display.get("name")) or name,
+            "description": label(display.get("description")),
+            "tags": [tag for tag in (label(item) for item in tags) if tag]
+            if isinstance(tags, list)
+            else [],
+            "visibility": "public",
+        }
 
     manifest_name = label(data.get("name"))
     if kind in {"agent_template", "agent_group"} and isinstance(source, Path):
@@ -265,7 +284,9 @@ def _defaults(kind: str, local_id: str, source) -> dict:
         name = source.name
         display_name = label(data.get("display_name")) or manifest_name or name
     else:
-        name = label(data.get("id" if kind in {"plugin", "mcp"} else "name")) or local_id
+        name = (
+            label(data.get("id" if kind in {"plugin", "mcp"} else "name")) or local_id
+        )
         display_name = label(data.get("display_name")) or name
     version = label(data.get("version")) or "1.0.0"
     if not re.fullmatch(r"(?:\d+\.\d+\.\d+|[0-9a-f]{7})", version):
@@ -275,15 +296,17 @@ def _defaults(kind: str, local_id: str, source) -> dict:
         if isinstance(data.get("metadata", {}), dict)
         else []
     )
-    return dict(
-        asset_name=name,
-        version=version,
-        display_name=display_name,
-        description=label(data.get("description"))
+    return {
+        "asset_name": name,
+        "version": version,
+        "display_name": display_name,
+        "description": label(data.get("description"))
         or label(data.get("display_description")),
-        tags=[t for t in tags if isinstance(t, str)] if isinstance(tags, list) else [],
-        visibility="public",
-    )
+        "tags": [t for t in tags if isinstance(t, str)]
+        if isinstance(tags, list)
+        else [],
+        "visibility": "public",
+    }
 
 
 def _load_scope_key(path: Path) -> bytes:
@@ -342,8 +365,14 @@ class AssetPublishAPI:
         # Same configured destination as the publisher; the browser cannot override it.
         self.hub_url = HttpHubTransport(base_url=hub_url).base_url
         destination = urlsplit(self.hub_url)
-        if any((destination.username, destination.password,
-                destination.query, destination.fragment)):
+        if any(
+            (
+                destination.username,
+                destination.password,
+                destination.query,
+                destination.fragment,
+            )
+        ):
             raise PublishAPIError("INVALID_HUB_CONFIGURATION")
         self._publisher = publisher
         self._resolver = resolver
@@ -351,7 +380,11 @@ class AssetPublishAPI:
         self._shared_service = None
         self.service = None
         if not self._enterprise:
-            self.root = Path(state_root) / "keycloak" if auth_mode == "keycloak" else Path(state_root)
+            self.root = (
+                Path(state_root) / "keycloak"
+                if auth_mode == "keycloak"
+                else Path(state_root)
+            )
             self._init_local()
 
     def _new_service(self, store, root: Path | None) -> AssetPublishService:
@@ -363,9 +396,14 @@ class AssetPublishAPI:
             lambda scope, kind, local_id: self._resolver(kind, local_id),
             root,
             on_published=lambda request, result: (
-                invalidate_hub_catalog("skill" if request.identity.kind == "skillpack" else request.identity.kind),
+                invalidate_hub_catalog(
+                    "skill"
+                    if request.identity.kind == "skillpack"
+                    else request.identity.kind
+                ),
                 invalidate_hub_catalog("agent_template")
-                if request.identity.kind == "agent_group" else None,
+                if request.identity.kind == "agent_group"
+                else None,
             ),
         )
 
@@ -380,7 +418,11 @@ class AssetPublishAPI:
 
         self.skillpack_hub = self._skillpack_hub or SkillPackPublishHub(self.hub_url)
         self.skillpacks = SkillPackPublishService(
-            self.root / "skillpacks", self.service, self.store, self._resolver, self.skillpack_hub,
+            self.root / "skillpacks",
+            self.service,
+            self.store,
+            self._resolver,
+            self.skillpack_hub,
         )
 
     @staticmethod
@@ -411,7 +453,9 @@ class AssetPublishAPI:
         except PublishStoreError as exc:
             raise PublishAPIError(exc.code) from None
         except Exception as exc:
-            logger.error("Skill publish MariaDB initialization failed (%s)", type(exc).__name__)
+            logger.error(
+                "Skill publish MariaDB initialization failed (%s)", type(exc).__name__
+            )
             raise PublishAPIError("PUBLISH_UNAVAILABLE") from None
 
     def scope(self, gateway_user: str, auth_data: dict) -> str:
@@ -430,7 +474,11 @@ class AssetPublishAPI:
 
     @staticmethod
     def _auth(value: object, *, auth_mode: str = "gitcode") -> PublishAuth:
-        error_code = "PUBLISH_CREDENTIAL_REQUIRED" if auth_mode == "keycloak" else "AUTH_REQUIRED"
+        error_code = (
+            "PUBLISH_CREDENTIAL_REQUIRED"
+            if auth_mode == "keycloak"
+            else "AUTH_REQUIRED"
+        )
         if not isinstance(value, dict):
             raise PublishAPIError(error_code)
         if (
@@ -456,7 +504,10 @@ class AssetPublishAPI:
             except PublishStoreError as exc:
                 raise PublishAPIError(exc.code) from None
             except (sqlite3.Error, OSError) as exc:
-                logger.error("Local publish storage initialization failed (%s)", type(exc).__name__)
+                logger.error(
+                    "Local publish storage initialization failed (%s)",
+                    type(exc).__name__,
+                )
                 raise PublishAPIError("PUBLISH_UNAVAILABLE") from None
 
     async def close(self):
@@ -473,17 +524,38 @@ class AssetPublishAPI:
         return self._resolver(kind, local_id)
 
     def _iam_scope(self, owner: str) -> str:
-        value = json.dumps([
-            "iam", str(self.root.resolve()), self.hub_url, TenantContext.current_tenant_key(), owner,
-        ]).encode()
+        value = json.dumps(
+            [
+                "iam",
+                str(self.root.resolve()),
+                self.hub_url,
+                TenantContext.current_tenant_key(),
+                owner,
+            ]
+        ).encode()
         return hmac.new(self._secret, value, hashlib.sha256).hexdigest()
 
     async def call(
-        self, method: str, params: dict, *, gateway_user: str, iam_owner: str | None = None,
+        self,
+        method: str,
+        params: dict,
+        *,
+        gateway_user: str,
+        iam_owner: str | None = None,
     ) -> dict:
         forbidden_fields = (
-            "path", "scope", "workspace", "hub_url", "market_url", "publisher_id", "user_id",
-            "tenant_key", "iam_user_id", "workspace_id", "owner_hash", "auth_mode",
+            "path",
+            "scope",
+            "workspace",
+            "hub_url",
+            "market_url",
+            "publisher_id",
+            "user_id",
+            "tenant_key",
+            "iam_user_id",
+            "workspace_id",
+            "owner_hash",
+            "auth_mode",
         )
         if not isinstance(params, dict) or any(k in params for k in forbidden_fields):
             raise PublishAPIError("INVALID_PARAMETERS")
@@ -496,7 +568,10 @@ class AssetPublishAPI:
         else:
             if keycloak and method in _KIND_METHODS:
                 kind = params.get("kind")
-                if not isinstance(kind, str) or kind not in PERSONAL_KEYCLOAK_PUBLISH_KINDS:
+                if (
+                    not isinstance(kind, str)
+                    or kind not in PERSONAL_KEYCLOAK_PUBLISH_KINDS
+                ):
                     raise PublishAPIError("INVALID_KIND")
             await self.start()
             service = self.service
@@ -509,22 +584,42 @@ class AssetPublishAPI:
                 # Workspace access remains enforced by the Web/Gateway route and local
                 # resolver. This read-only summary never grants Hub account access.
                 self._resolve(kind, local_id, gateway_user)
-                return {"state": await resolve_store(service.local_status(kind, local_id, scope=owner_scope))}
+                return {
+                    "state": await resolve_store(
+                        service.local_status(kind, local_id, scope=owner_scope)
+                    )
+                }
             # Local defaults use workspace access; account records still require Hub auth.
             auth_data = params.get("auth")
-            local_describe = not keycloak and method == "describe" and (
-                auth_data is None
-                or (isinstance(auth_data, dict) and auth_data.get("access_token") in (None, ""))
+            local_describe = (
+                not keycloak
+                and method == "describe"
+                and (
+                    auth_data is None
+                    or (
+                        isinstance(auth_data, dict)
+                        and auth_data.get("access_token") in (None, "")
+                    )
+                )
             )
             if keycloak:
-                auth = self._auth(auth_data, auth_mode=self.auth_mode) if method == "commit" else None
+                auth = (
+                    self._auth(auth_data, auth_mode=self.auth_mode)
+                    if method == "commit"
+                    else None
+                )
                 scope = owner_scope
             else:
                 auth = None if local_describe else self._auth(auth_data)
-                scope = None if local_describe else self.scope(str(gateway_user or ""), auth_data)
+                scope = (
+                    None
+                    if local_describe
+                    else self.scope(str(gateway_user or ""), auth_data)
+                )
             member_record_scope = scope
             pack_request = not self._enterprise and (
-                params.get("kind") == "skillpack" or self.skillpacks.owns(
+                params.get("kind") == "skillpack"
+                or self.skillpacks.owns(
                     params.get("draft_id") or params.get("operation_id")
                 )
             )
@@ -547,14 +642,24 @@ class AssetPublishAPI:
                         code = "AUTH_REQUIRED"
                     identity_errors = [{"code": code}]
                 else:
-                    identity_scope = json.dumps([
-                        str(self.root.resolve()), self.hub_url, str(gateway_user or ""),
-                        auth.oauth_provider, publisher_id,
-                    ]).encode()
-                    scope = hmac.new(self._secret, identity_scope, hashlib.sha256).hexdigest()
+                    identity_scope = json.dumps(
+                        [
+                            str(self.root.resolve()),
+                            self.hub_url,
+                            str(gateway_user or ""),
+                            auth.oauth_provider,
+                            publisher_id,
+                        ]
+                    ).encode()
+                    scope = hmac.new(
+                        self._secret, identity_scope, hashlib.sha256
+                    ).hexdigest()
             if pack_request and method == "commit":
                 return await self.skillpacks.commit(
-                    scope, params.get("draft_id"), params.get("request_id"), auth=auth,
+                    scope,
+                    params.get("draft_id"),
+                    params.get("request_id"),
+                    auth=auth,
                 )
             if pack_request and method == "status":
                 operation_id = params.get("operation_id")
@@ -571,7 +676,9 @@ class AssetPublishAPI:
                         "records": (
                             self.skillpacks.records(scope, local_id)
                             if pack_request
-                            else await resolve_store(service.records(scope, kind, local_id))
+                            else await resolve_store(
+                                service.records(scope, kind, local_id)
+                            )
                         ),
                         "identity_verified": keycloak,
                     }
@@ -585,20 +692,24 @@ class AssetPublishAPI:
                             skillpack_publish_profile()
                         except PublishValidationError as exc:
                             capability_errors.append({"code": exc.code})
-                    return dict(
-                        kind=kind,
-                        local_id=local_id,
-                        defaults=_defaults(kind, local_id, source),
-                        can_publish=not capability_errors,
-                        hub_url=self.hub_url,
-                        errors=capability_errors,
-                        records=[] if local_describe else (
+                    return {
+                        "kind": kind,
+                        "local_id": local_id,
+                        "defaults": _defaults(kind, local_id, source),
+                        "can_publish": not capability_errors,
+                        "hub_url": self.hub_url,
+                        "errors": capability_errors,
+                        "records": []
+                        if local_describe
+                        else (
                             self.skillpacks.records(scope, local_id)
                             if pack_request
-                            else await resolve_store(service.records(scope, kind, local_id))
+                            else await resolve_store(
+                                service.records(scope, kind, local_id)
+                            )
                         ),
-                        identity_verified=keycloak,
-                    )
+                        "identity_verified": keycloak,
+                    }
                 metadata = params.get("metadata")
                 if not isinstance(metadata, dict):
                     raise PublishAPIError("INVALID_METADATA")
@@ -636,11 +747,18 @@ class AssetPublishAPI:
                     pack_metadata.pop("version", None)
                     pack_metadata["force"] = force
                     return await self.skillpacks.prepare(
-                        scope, publisher_id, local_id, identity, pack_metadata,
-                        auth=auth, member_record_scope=member_record_scope,
+                        scope,
+                        publisher_id,
+                        local_id,
+                        identity,
+                        pack_metadata,
+                        auth=auth,
+                        member_record_scope=member_record_scope,
                     )
                 package_metadata = {
-                    k: v for k, v in metadata.items() if k not in {"asset_name", "version"}
+                    k: v
+                    for k, v in metadata.items()
+                    if k not in {"asset_name", "version"}
                 }
                 package_metadata["force"] = force
                 if isinstance(source, AppManifest):
@@ -650,26 +768,40 @@ class AssetPublishAPI:
                     if job_id is not None:
                         if not instructions:
                             raise PublishAPIError("INVALID_PACKAGE")
-                        binding = pack_binding(local_id, source.owner_id, root, instructions["digest"])
+                        binding = pack_binding(
+                            local_id, source.owner_id, root, instructions["digest"]
+                        )
                         root = claim_pack(get_app_market_dir(), job_id, binding)
                     elif instructions is not None:
                         return {"pack_instructions": instructions}
-                    package_metadata["app_entry"] = source.page_entry_path or "index.html"
+                    package_metadata["app_entry"] = (
+                        source.page_entry_path or "index.html"
+                    )
                     package_metadata["app_permissions"] = source.permissions
                     try:
                         prepared = await service.prepare_snapshot(
-                            scope, local_id, identity, package_metadata, root,
+                            scope,
+                            local_id,
+                            identity,
+                            package_metadata,
+                            root,
                         )
                     finally:
                         if job_id is not None:
-                            await asyncio.to_thread(shutil.rmtree, root.parent, ignore_errors=True)
+                            await asyncio.to_thread(
+                                shutil.rmtree, root.parent, ignore_errors=True
+                            )
                 else:
-                    prepared = await service.prepare(scope, local_id, identity, package_metadata)
+                    prepared = await service.prepare(
+                        scope, local_id, identity, package_metadata
+                    )
                 version_conflict = not force and any(
                     record.get("package_name") == identity.package_name
                     and record.get("version") == identity.version
                     and record.get("execution_status") != "failed"
-                    for record in await resolve_store(service.records(scope, kind, local_id))
+                    for record in await resolve_store(
+                        service.records(scope, kind, local_id)
+                    )
                 )
                 return {
                     **prepared,
@@ -687,7 +819,9 @@ class AssetPublishAPI:
                     scope, params.get("draft_id"), params.get("request_id"), auth=auth
                 )
             if method == "status":
-                return await resolve_store(service.status(scope, params.get("operation_id")))
+                return await resolve_store(
+                    service.status(scope, params.get("operation_id"))
+                )
             raise PublishAPIError("UNKNOWN_METHOD")
         except PublishAPIError:
             raise

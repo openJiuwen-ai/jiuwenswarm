@@ -6,9 +6,13 @@ from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishI
 
 @pytest.mark.parametrize(
     "kind,version",
-    [("skill", "1.0.0"), ("agent_template", "abc1234"),
-     ("agent_group", "1.0.0"), ("plugin", "1.0.0"),
-     ("mcp", "abc1234")],
+    [
+        ("skill", "1.0.0"),
+        ("agent_template", "abc1234"),
+        ("agent_group", "1.0.0"),
+        ("plugin", "1.0.0"),
+        ("mcp", "abc1234"),
+    ],
 )
 def test_supported_identity(kind, version):
     assert PublishIdentity(kind, "sales-assistant", version).version == version
@@ -38,7 +42,7 @@ def test_no_silent_name_normalization(name):
     ],
 )
 def test_malformed_inputs_have_safe_validation_errors(field, value):
-    values = dict(kind="plugin", package_name="sales-assistant", version="1.0.0")
+    values = {"kind": "plugin", "package_name": "sales-assistant", "version": "1.0.0"}
     values[field] = value
     with pytest.raises(ValueError):
         PublishIdentity(**values)

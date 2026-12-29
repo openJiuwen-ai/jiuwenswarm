@@ -18,8 +18,12 @@ from jiuwenswarm.server.runtime.agent_adapter.session_assembler import SessionAs
 
 @pytest.mark.parametrize("mode", ["agent", "code"])
 def test_plugin_host_keeps_the_native_session_profile(tmp_path, mode):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
-    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
+        JiuwenSwarmCodeAdapter,
+    )
 
     adapter_type = JiuWenSwarmDeepAdapter if mode == "agent" else JiuwenSwarmCodeAdapter
     adapter = object.__new__(adapter_type)
@@ -65,7 +69,8 @@ async def test_full_handoff_queue_cannot_block_producer_cleanup():
 @pytest.mark.parametrize("late_error", [False, True], ids=["chunk", "error"])
 @pytest.mark.parametrize("capacity", [1, 2], ids=["full", "space"])
 async def test_close_rejects_output_after_stream_swallows_cancellation(
-    capacity: int, late_error: bool,
+    capacity: int,
+    late_error: bool,
 ) -> None:
     reading, closed = asyncio.Event(), asyncio.Event()
 
@@ -174,12 +179,12 @@ def test_failed_model_recipe_is_retryable_and_publishes_alias_only_on_success():
             raise ValueError("credential provider temporarily unavailable")
         return model
 
-    args = dict(
-        recipes={"selected": {"model_client_config": {"model_name": "chosen"}}},
-        aliases={"friendly": "selected"},
-        cache=cache,
-        build=build,
-    )
+    args = {
+        "recipes": {"selected": {"model_client_config": {"model_name": "chosen"}}},
+        "aliases": {"friendly": "selected"},
+        "cache": cache,
+        "build": build,
+    }
     assert ModelFactory.materialize("selected", **args) is None
     assert cache == {}
     assert ModelFactory.materialize("selected", **args) is model
@@ -208,10 +213,14 @@ def make_assembler(monkeypatch, children, *, can_access=None):
         _reload_session_adapter_if_stale=AsyncMock(),
         _drain_history_preparation=AsyncMock(),
         _model_selection_can_access=can_access,
-        _requested_model_name=lambda request, catalog_config=None: request.params["model_name"],
+        _requested_model_name=lambda request, catalog_config=None: request.params[
+            "model_name"
+        ],
         _is_cron_execution_session=lambda _sid: False,
     )
-    assembler = SessionAssembler(owner, configuration=lambda: {}, load_binding=lambda _sid: None)
+    assembler = SessionAssembler(
+        owner, configuration=lambda: {}, load_binding=lambda _sid: None
+    )
     owner._session_adapters = assembler.adapters
     owner._session_adapter_versions = {}
     owner._session_adapter_config_version = 0
@@ -252,27 +261,45 @@ def make_child():
 )
 @pytest.mark.asyncio
 async def test_session_assembly_binds_cron_owner_before_instance_creation(
-    monkeypatch, request_owner, metadata, expected_owner,
+    monkeypatch,
+    request_owner,
+    metadata,
+    expected_owner,
 ):
     from jiuwenswarm.server.runtime.session import session_metadata
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _RuntimeCronToolContext
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        _RuntimeCronToolContext,
+    )
 
     child = make_child()
-    child._runtime_cron_tool_context = _RuntimeCronToolContext(tool_scope="assembly-test")
+    child._runtime_cron_tool_context = _RuntimeCronToolContext(
+        tool_scope="assembly-test"
+    )
     child._restored_permission_fresh_input = lambda _request: False
     assembler, _owner = make_assembler(monkeypatch, [child])
     monkeypatch.setattr(session_metadata, "get_session_metadata", lambda _sid: metadata)
-    request = SimpleNamespace(
-        user_id=request_owner, params={"model_name": "chosen"}, metadata={},
-    ) if request_owner is not None else None
+    request = (
+        SimpleNamespace(
+            user_id=request_owner,
+            params={"model_name": "chosen"},
+            metadata={},
+        )
+        if request_owner is not None
+        else None
+    )
 
     async def create(*_args, **_kwargs):
         context = child._runtime_cron_tool_context
-        assert (context.session_id, context.user_id) == ("cron-owner-session", expected_owner)
+        assert (context.session_id, context.user_id) == (
+            "cron-owner-session",
+            expected_owner,
+        )
 
     child.create_instance = AsyncMock(side_effect=create)
 
-    assert await assembler.ensure("cron-owner-session", execution_request=request) is child
+    assert (
+        await assembler.ensure("cron-owner-session", execution_request=request) is child
+    )
     child.create_instance.assert_awaited_once()
     assert assembler.adapters["cron-owner-session"] is child
 
@@ -318,10 +345,13 @@ async def test_history_preparation_keeps_construction_before_interaction(monkeyp
 
     child.create_instance = construct
     child.start_interaction = start
-    monkeypatch.setattr(session_ops_service, "prefetch_session_history", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(
+        session_ops_service, "prefetch_session_history", lambda *_args, **_kwargs: {}
+    )
     assembler, _owner = make_assembler(monkeypatch, [child])
     result = await asyncio.wait_for(
-        assembler.ensure("history-session", history_before_request_id="first-request"), 2,
+        assembler.ensure("history-session", history_before_request_id="first-request"),
+        2,
     )
     assert result is child
     assert order == ["construct", "start"]
@@ -650,7 +680,8 @@ async def test_default_prewarm_and_authorized_stable_selection_share_owned_model
     warm_owner._model_recipes = {"chosen#0": config["models"]["defaults"][0]}
     warm_owner._get_model_factory().configuration = config
     request_owner = SimpleNamespace(
-        _kernel_identity=identity, _opencode_go_scope=warm_owner._opencode_go_scope,
+        _kernel_identity=identity,
+        _opencode_go_scope=warm_owner._opencode_go_scope,
     )
     request_factory = ModelFactory(lambda *_: None)
     requested = "model_group:mgp_selected" if group else "model:mdl_selected"
@@ -722,9 +753,7 @@ async def test_injected_memory_hooks_own_before_execution_and_completed_turn(
         pytest.fail("execution must use the injected hook service")
 
     monkeypatch.setattr(ExtensionRegistry, "get_instance", forbid_registry)
-    monkeypatch.setattr(
-        module, "restore_chat_send_equipment_params", AsyncMock()
-    )
+    monkeypatch.setattr(module, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(module, "_run_history_io", history_io)
     monkeypatch.setattr(
         module, "append_history_record", lambda **record: writes.append(record)
@@ -769,8 +798,14 @@ async def test_injected_memory_hooks_own_before_execution_and_completed_turn(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["agent", "code"])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_plugin_memory_skips_legacy_hooks_and_extraction(monkeypatch, mode, stream):
-    from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
+async def test_plugin_memory_skips_legacy_hooks_and_extraction(
+    monkeypatch, mode, stream
+):
+    from jiuwenswarm.common.schema.agent import (
+        AgentRequest,
+        AgentResponse,
+        AgentResponseChunk,
+    )
     from jiuwenswarm.server.runtime.agent_adapter import interface as module
 
     calls, writes = [], []
@@ -782,15 +817,19 @@ async def test_plugin_memory_skips_legacy_hooks_and_extraction(monkeypatch, mode
             assert "memory_block" not in inputs
             calls.append(request.request_id)
             return AgentResponse(
-                request_id=request.request_id, channel_id=request.channel_id,
-                ok=True, payload={"content": "plugin memory answer"},
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={"content": "plugin memory answer"},
             )
 
         async def process_message_stream_impl(self, request, inputs):
             response = await self.process_message_impl(request, inputs)
             yield AgentResponseChunk(
-                request_id=request.request_id, channel_id=request.channel_id,
-                payload={"event_type": "chat.final", **response.payload}, is_complete=False,
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                payload={"event_type": "chat.final", **response.payload},
+                is_complete=False,
             )
 
     async def history_io(function, **record):
@@ -798,34 +837,49 @@ async def test_plugin_memory_skips_legacy_hooks_and_extraction(monkeypatch, mode
 
     monkeypatch.setattr(module, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(module, "_run_history_io", history_io)
-    monkeypatch.setattr(module, "append_history_record", lambda **record: writes.append(record))
+    monkeypatch.setattr(
+        module, "append_history_record", lambda **record: writes.append(record)
+    )
     monkeypatch.setattr(module, "is_auto_memory_enabled", lambda *_args: True)
     monkeypatch.setattr(module, "is_memory_enabled", lambda *_args: True)
-    extract = Mock(side_effect=AssertionError("plugin memory must not run legacy extraction"))
+    extract = Mock(
+        side_effect=AssertionError("plugin memory must not run legacy extraction")
+    )
     monkeypatch.setattr(module, "_trigger_auto_memory_extraction", extract)
     hooks = SimpleNamespace(
-        before_memory=AsyncMock(side_effect=AssertionError("legacy recall must not run")),
-        after_memory=AsyncMock(side_effect=AssertionError("legacy writeback must not run")),
+        before_memory=AsyncMock(
+            side_effect=AssertionError("legacy recall must not run")
+        ),
+        after_memory=AsyncMock(
+            side_effect=AssertionError("legacy writeback must not run")
+        ),
     )
     swarm = object.__new__(module.JiuWenSwarm)
     swarm._sdk_name = "test"
     swarm._session_manager = SimpleNamespace(get_session_id=lambda value: value)
     swarm._ensure_adapter = lambda **_kwargs: Adapter()
     swarm._build_inputs = lambda _request: (
-        {"query": "hello"}, "cloud", SimpleNamespace(text="hello"),
+        {"query": "hello"},
+        "cloud",
+        SimpleNamespace(text="hello"),
     )
     swarm.reconcile_session_mcp = AsyncMock()
     swarm._make_retry_without_a2ui_call = lambda **_kwargs: None
     swarm.set_hook_services(hooks)
     request = AgentRequest(
-        request_id="plugin-memory-request", session_id="plugin-memory-session",
-        channel_id="web", params={"mode": mode, "query": "hello"}, is_stream=stream,
+        request_id="plugin-memory-request",
+        session_id="plugin-memory-session",
+        channel_id="web",
+        params={"mode": mode, "query": "hello"},
+        is_stream=stream,
     )
 
     if stream:
         chunks = [chunk async for chunk in swarm.process_message_stream(request)]
         assert chunks[-1].is_complete
-        assert any(chunk.payload.get("content") == "plugin memory answer" for chunk in chunks)
+        assert any(
+            chunk.payload.get("content") == "plugin memory answer" for chunk in chunks
+        )
     else:
         response = await swarm.execute_message(request)
         assert response.ok and response.payload["content"] == "plugin memory answer"

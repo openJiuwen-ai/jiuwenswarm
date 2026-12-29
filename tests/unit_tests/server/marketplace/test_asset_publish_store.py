@@ -159,15 +159,15 @@ def test_start_is_claimed_once_and_success_is_saved_atomically(
     op, _ = store.commit_draft("alice", draft, "one", now=101)
     assert store.start("alice", op)
     assert not store.start("alice", op)
-    result = dict(
-        asset_id="remote-id",
-        kind="plugin",
-        package_name="sales",
-        version="1.0.0",
-        publish_result="pending_moderation",
-        visibility=visibility,
-        deduplicated=False,
-    )
+    result = {
+        "asset_id": "remote-id",
+        "kind": "plugin",
+        "package_name": "sales",
+        "version": "1.0.0",
+        "publish_result": "pending_moderation",
+        "visibility": visibility,
+        "deduplicated": False,
+    }
     store.finish("alice", op, execution_status="completed", result=result)
     store.close()
     store = PublishStore(path)
@@ -214,9 +214,21 @@ def test_restart_marks_queued_failed_and_uploading_unknown(store, prepared):
         {"code": "TOP-SECRET"},
         {"code": "upload_timeout", "http_status": "TOP-SECRET"},
         {"code": "invalid_plugin_config", "detail_key": "TOP-SECRET"},
-        {"code": "invalid_plugin_config", "detail_key": "detailBytes", "detail_params": {"limit": "TOP-SECRET"}},
-        {"code": "invalid_skill_md", "detail_key": "rolesList", "detail_params": {"token": "TOP-SECRET"}},
-        {"code": "invalid_plugin_config", "detail_key": "configRequired", "detail_params": {"field": "TOP-SECRET"}},
+        {
+            "code": "invalid_plugin_config",
+            "detail_key": "detailBytes",
+            "detail_params": {"limit": "TOP-SECRET"},
+        },
+        {
+            "code": "invalid_skill_md",
+            "detail_key": "rolesList",
+            "detail_params": {"token": "TOP-SECRET"},
+        },
+        {
+            "code": "invalid_plugin_config",
+            "detail_key": "configRequired",
+            "detail_params": {"field": "TOP-SECRET"},
+        },
     ],
 )
 def test_unsafe_error_payload_never_persists(tmp_path, store, prepared, payload):
@@ -309,15 +321,15 @@ def test_invalid_results_do_not_change_status_or_persist(
     draft = save(store, prepared)
     op, _ = store.commit_draft("alice", draft, "one", now=101)
     store.start("alice", op)
-    result = dict(
-        asset_id="remote-id",
-        kind="plugin",
-        package_name="sales",
-        version="1.0.0",
-        publish_result="pending_moderation",
-        visibility="private",
-        deduplicated=False,
-    )
+    result = {
+        "asset_id": "remote-id",
+        "kind": "plugin",
+        "package_name": "sales",
+        "version": "1.0.0",
+        "publish_result": "pending_moderation",
+        "visibility": "private",
+        "deduplicated": False,
+    }
     result.update(change)
     assert_code(
         "invalid_record",
@@ -362,14 +374,14 @@ def test_future_publish_result_is_preserved(store, prepared):
     draft = save(store, prepared)
     op, _ = store.commit_draft("alice", draft, "one", now=101)
     store.start("alice", op)
-    result = dict(
-        asset_id="remote-id",
-        kind="plugin",
-        package_name="sales",
-        version="1.0.0",
-        publish_result="future_status",
-        visibility="private",
-        deduplicated=False,
-    )
+    result = {
+        "asset_id": "remote-id",
+        "kind": "plugin",
+        "package_name": "sales",
+        "version": "1.0.0",
+        "publish_result": "future_status",
+        "visibility": "private",
+        "deduplicated": False,
+    }
     store.finish("alice", op, execution_status="completed", result=result)
     assert store.status("alice", op)["result"]["publish_result"] == "future_status"

@@ -9,7 +9,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from jiuwenswarm.server.jiuwenmate.activity_query import ActivityQuery, assemble_activity
+from jiuwenswarm.server.jiuwenmate.activity_query import (
+    ActivityQuery,
+    assemble_activity,
+)
 from jiuwenswarm.server.jiuwenmate.models import PersistentAgentError
 
 NOW = datetime(2026, 10, 16, 12, 0, tzinfo=timezone.utc)
@@ -128,20 +131,34 @@ def test_ignored_request_is_not_a_task_reply_or_failure(tmp_path):
         ("exe_skip", "req_skip", "2026-10-16T10:30:00+00:00"),
         ("exe_fail", "req_fail", "2026-10-16T11:00:00+00:00"),
     ):
-        _insert(db, "INSERT INTO executions VALUES (?, ?, ?, NULL, ?)", (NS, execution_id, request_id, started))
+        _insert(
+            db,
+            "INSERT INTO executions VALUES (?, ?, ?, NULL, ?)",
+            (NS, execution_id, request_id, started),
+        )
     _insert(
         db,
         "INSERT INTO budget_calls (namespace_id, model_call_id, account_kind, account_key, ref_json, status,"
         " reserved_tokens, account_revision, charged_tokens, needs_reconciliation, admitted_at, settled_at)"
         " VALUES (?, 'call_known', 'agent', 'mate_a', ?, 'settled', 10, 0, 25, 0, ?, ?)",
-        (NS, json.dumps({"execution_id": "exe_done"}), "2026-10-16T09:00:00+00:00", "2026-10-16T09:01:00+00:00"),
+        (
+            NS,
+            json.dumps({"execution_id": "exe_done"}),
+            "2026-10-16T09:00:00+00:00",
+            "2026-10-16T09:01:00+00:00",
+        ),
     )
     _insert(
         db,
         "INSERT INTO budget_calls (namespace_id, model_call_id, account_kind, account_key, ref_json, status,"
         " reserved_tokens, account_revision, charged_tokens, needs_reconciliation, admitted_at, settled_at)"
         " VALUES (?, 'call_unknown', 'agent', 'mate_a', ?, 'settled', 40, 0, 40, 1, ?, ?)",
-        (NS, json.dumps({"execution_id": "exe_fail"}), "2026-10-16T11:00:00+00:00", "2026-10-16T11:01:00+00:00"),
+        (
+            NS,
+            json.dumps({"execution_id": "exe_fail"}),
+            "2026-10-16T11:00:00+00:00",
+            "2026-10-16T11:01:00+00:00",
+        ),
     )
     _insert(
         db,
@@ -160,7 +177,16 @@ def test_ignored_request_is_not_a_task_reply_or_failure(tmp_path):
     assert member["tokens"] == 65
     assert member["companion_days"] == 16
     assert member["days"] == [
-        {"date": "2026-10-16", "tasks": 2, "finished_tasks": 2, "failures": 1, "replies": 1, "minutes": 90, "calls": 2, "tokens": 65}
+        {
+            "date": "2026-10-16",
+            "tasks": 2,
+            "finished_tasks": 2,
+            "failures": 1,
+            "replies": 1,
+            "minutes": 90,
+            "calls": 2,
+            "tokens": 65,
+        }
     ]
     assert member["hours"] == [
         {"date": "2026-10-16", "hour": 9, "minutes": 60, "tasks": 1, "tokens": 25},
@@ -204,9 +230,21 @@ def test_activity_channels_merge_group_and_private_platform_and_exclude_web():
             },
         ],
         executions=[
-            {"execution_id": "exe_dm", "request_id": "req_dm", "started_at": "2026-10-16T10:00:00+00:00"},
-            {"execution_id": "exe_group", "request_id": "req_group", "started_at": "2026-10-16T10:01:00+00:00"},
-            {"execution_id": "exe_web", "request_id": "req_web", "started_at": "2026-10-16T10:02:00+00:00"},
+            {
+                "execution_id": "exe_dm",
+                "request_id": "req_dm",
+                "started_at": "2026-10-16T10:00:00+00:00",
+            },
+            {
+                "execution_id": "exe_group",
+                "request_id": "req_group",
+                "started_at": "2026-10-16T10:01:00+00:00",
+            },
+            {
+                "execution_id": "exe_web",
+                "request_id": "req_web",
+                "started_at": "2026-10-16T10:02:00+00:00",
+            },
         ],
         sessions=[
             {
@@ -232,12 +270,30 @@ def test_activity_channels_merge_group_and_private_platform_and_exclude_web():
             },
         ],
         calls=[
-            {"status": "settled", "charged_tokens": 10, "ref": {"execution_id": "exe_dm"}},
-            {"status": "settled", "charged_tokens": 20, "ref": {"execution_id": "exe_group"}},
-            {"status": "settled", "charged_tokens": 30, "ref": {"execution_id": "exe_web"}},
+            {
+                "status": "settled",
+                "charged_tokens": 10,
+                "ref": {"execution_id": "exe_dm"},
+            },
+            {
+                "status": "settled",
+                "charged_tokens": 20,
+                "ref": {"execution_id": "exe_group"},
+            },
+            {
+                "status": "settled",
+                "charged_tokens": 30,
+                "ref": {"execution_id": "exe_web"},
+            },
         ],
         deliveries=[],
-        groups=[{"group_chat_id": "grp", "platform": "feishu", "platform_chat_id": "oc_group"}],
+        groups=[
+            {
+                "group_chat_id": "grp",
+                "platform": "feishu",
+                "platform_chat_id": "oc_group",
+            }
+        ],
         now=NOW,
     )
 
@@ -245,7 +301,14 @@ def test_activity_channels_merge_group_and_private_platform_and_exclude_web():
     assert member["tasks"] == 3
     assert member["tokens"] == 60
     assert member["channels"] == [
-        {"channel": "feishu", "calls": 2, "tokens": 30, "tasks": 2, "replies": 2, "failures": 0}
+        {
+            "channel": "feishu",
+            "calls": 2,
+            "tokens": 30,
+            "tasks": 2,
+            "replies": 2,
+            "failures": 0,
+        }
     ]
 
 
@@ -262,15 +325,37 @@ def test_subminute_execution_keeps_its_hourly_activity_and_tokens():
                 "updated_at": "2026-10-16T10:00:30+00:00",
             }
         ],
-        executions=[{"execution_id": "exe_a", "request_id": "req_a", "started_at": "2026-10-16T10:00:00+00:00"}],
-        sessions=[{"session_id": "sess_a", "agent_id": "mate_a", "kind": "web_direct", "channel": "web", "conversation_key": "c"}],
-        calls=[{"status": "settled", "charged_tokens": 42, "ref": {"execution_id": "exe_a"}}],
+        executions=[
+            {
+                "execution_id": "exe_a",
+                "request_id": "req_a",
+                "started_at": "2026-10-16T10:00:00+00:00",
+            }
+        ],
+        sessions=[
+            {
+                "session_id": "sess_a",
+                "agent_id": "mate_a",
+                "kind": "web_direct",
+                "channel": "web",
+                "conversation_key": "c",
+            }
+        ],
+        calls=[
+            {
+                "status": "settled",
+                "charged_tokens": 42,
+                "ref": {"execution_id": "exe_a"},
+            }
+        ],
         deliveries=[],
         groups=[],
         now=NOW,
     )
 
-    assert report["members"][0]["hours"] == [{"date": "2026-10-16", "hour": 10, "minutes": 0, "tasks": 1, "tokens": 42}]
+    assert report["members"][0]["hours"] == [
+        {"date": "2026-10-16", "hour": 10, "minutes": 0, "tasks": 1, "tokens": 42}
+    ]
 
 
 def test_activity_buckets_follow_the_viewer_clock_zone():
@@ -286,16 +371,34 @@ def test_activity_buckets_follow_the_viewer_clock_zone():
                 "updated_at": "2026-10-15T22:00:30+00:00",
             }
         ],
-        executions=[{"execution_id": "exe_a", "request_id": "req_a", "started_at": "2026-10-15T22:00:00+00:00"}],
-        sessions=[{"session_id": "sess_a", "agent_id": "mate_a", "kind": "web_direct", "channel": "web", "conversation_key": "c"}],
-        calls=[{"status": "settled", "charged_tokens": 7, "ref": {"execution_id": "exe_a"}}],
+        executions=[
+            {
+                "execution_id": "exe_a",
+                "request_id": "req_a",
+                "started_at": "2026-10-15T22:00:00+00:00",
+            }
+        ],
+        sessions=[
+            {
+                "session_id": "sess_a",
+                "agent_id": "mate_a",
+                "kind": "web_direct",
+                "channel": "web",
+                "conversation_key": "c",
+            }
+        ],
+        calls=[
+            {"status": "settled", "charged_tokens": 7, "ref": {"execution_id": "exe_a"}}
+        ],
         deliveries=[],
         groups=[],
         now=NOW.astimezone(timezone(timedelta(hours=8))),
     )
 
     member = report["members"][0]
-    assert member["hours"] == [{"date": "2026-10-16", "hour": 6, "minutes": 0, "tasks": 1, "tokens": 7}]
+    assert member["hours"] == [
+        {"date": "2026-10-16", "hour": 6, "minutes": 0, "tasks": 1, "tokens": 7}
+    ]
     assert [day["date"] for day in member["days"]] == ["2026-10-16"]
     assert member["companion_days"] == 2
     assert member["history"][0]["started_at"] == "2026-10-15T22:00:00+00:00"
@@ -304,9 +407,13 @@ def test_activity_buckets_follow_the_viewer_clock_zone():
 def test_viewer_zone_prefers_the_named_zone_and_falls_back_to_offset_then_utc():
     from jiuwenswarm.server.jiuwenmate.web_adapter import _viewer_zone
 
-    shanghai = NOW.astimezone(_viewer_zone({"timezone": "Asia/Shanghai", "utc_offset_minutes": 0}))
+    shanghai = NOW.astimezone(
+        _viewer_zone({"timezone": "Asia/Shanghai", "utc_offset_minutes": 0})
+    )
     assert shanghai.utcoffset() == timedelta(hours=8)
-    assert _viewer_zone({"timezone": "Not/AZone", "utc_offset_minutes": 480}) == timezone(timedelta(hours=8))
+    assert _viewer_zone(
+        {"timezone": "Not/AZone", "utc_offset_minutes": 480}
+    ) == timezone(timedelta(hours=8))
     assert _viewer_zone({"utc_offset_minutes": 100_000}) == timezone.utc
     assert _viewer_zone({"utc_offset_minutes": True}) == timezone.utc
     assert _viewer_zone({}) == timezone.utc
@@ -345,12 +452,38 @@ def test_history_falls_back_to_plan_and_conversation_titles_when_request_text_is
             },
         ],
         executions=[
-            {"execution_id": "exe_plan", "request_id": "req_plan", "started_at": "2026-10-16T03:00:00+00:00"},
-            {"execution_id": "exe_chat", "request_id": "req_chat", "started_at": "2026-10-16T10:00:00+00:00"},
-            {"execution_id": "exe_skip", "request_id": "req_skip", "started_at": "2026-10-16T10:30:00+00:00"},
+            {
+                "execution_id": "exe_plan",
+                "request_id": "req_plan",
+                "started_at": "2026-10-16T03:00:00+00:00",
+            },
+            {
+                "execution_id": "exe_chat",
+                "request_id": "req_chat",
+                "started_at": "2026-10-16T10:00:00+00:00",
+            },
+            {
+                "execution_id": "exe_skip",
+                "request_id": "req_skip",
+                "started_at": "2026-10-16T10:30:00+00:00",
+            },
         ],
-        sessions=[{"session_id": "sess_a", "agent_id": "mate_a", "kind": "web_direct", "channel": "web", "conversation_key": "conv"}],
-        calls=[{"status": "settled", "charged_tokens": 12, "ref": {"execution_id": "exe_plan"}}],
+        sessions=[
+            {
+                "session_id": "sess_a",
+                "agent_id": "mate_a",
+                "kind": "web_direct",
+                "channel": "web",
+                "conversation_key": "conv",
+            }
+        ],
+        calls=[
+            {
+                "status": "settled",
+                "charged_tokens": 12,
+                "ref": {"execution_id": "exe_plan"},
+            }
+        ],
         deliveries=[],
         groups=[],
         conversation_titles={("mate_a", "conv"): "你有哪些skill"},
@@ -397,7 +530,14 @@ def test_private_chat_history_uses_each_request_text_instead_of_the_shared_conve
                 "status": "ended",
                 "outcome": "completed",
                 "updated_at": "2026-10-16T10:01:00+00:00",
-                "record_json": json.dumps({"request_input": {"kind": "direct_message", "text": "整理第一份案件材料"}}),
+                "record_json": json.dumps(
+                    {
+                        "request_input": {
+                            "kind": "direct_message",
+                            "text": "整理第一份案件材料",
+                        }
+                    }
+                ),
             },
             {
                 "request_id": "req_second",
@@ -407,14 +547,37 @@ def test_private_chat_history_uses_each_request_text_instead_of_the_shared_conve
                 "status": "ended",
                 "outcome": "completed",
                 "updated_at": "2026-10-16T10:02:00+00:00",
-                "record_json": json.dumps({"request_input": {"kind": "direct_message", "text": "计算十万元案件的受理费"}}),
+                "record_json": json.dumps(
+                    {
+                        "request_input": {
+                            "kind": "direct_message",
+                            "text": "计算十万元案件的受理费",
+                        }
+                    }
+                ),
             },
         ],
         executions=[
-            {"execution_id": "exe_first", "request_id": "req_first", "started_at": "2026-10-16T10:00:00+00:00"},
-            {"execution_id": "exe_second", "request_id": "req_second", "started_at": "2026-10-16T10:02:00+00:00"},
+            {
+                "execution_id": "exe_first",
+                "request_id": "req_first",
+                "started_at": "2026-10-16T10:00:00+00:00",
+            },
+            {
+                "execution_id": "exe_second",
+                "request_id": "req_second",
+                "started_at": "2026-10-16T10:02:00+00:00",
+            },
         ],
-        sessions=[{"session_id": "sess_a", "agent_id": "mate_a", "kind": "web_direct", "channel": "web", "conversation_key": "conv"}],
+        sessions=[
+            {
+                "session_id": "sess_a",
+                "agent_id": "mate_a",
+                "kind": "web_direct",
+                "channel": "web",
+                "conversation_key": "conv",
+            }
+        ],
         calls=[],
         deliveries=[],
         groups=[],
@@ -443,11 +606,17 @@ def test_activity_query_reads_request_text_for_private_history_title(tmp_path):
         "INSERT INTO requests VALUES (?, 'req_a', 'mate_a', 'sess_a', 'web:message', 1, 'ended', 'completed', ?, ?)",
         (
             NS,
-            json.dumps({"request_input": {"kind": "direct_message", "text": "整理合同证据"}}),
+            json.dumps(
+                {"request_input": {"kind": "direct_message", "text": "整理合同证据"}}
+            ),
             "2026-10-16T10:01:00+00:00",
         ),
     )
-    _insert(db, "INSERT INTO executions VALUES (?, 'exe_a', 'req_a', NULL, ?)", (NS, "2026-10-16T10:00:00+00:00"))
+    _insert(
+        db,
+        "INSERT INTO executions VALUES (?, 'exe_a', 'req_a', NULL, ?)",
+        (NS, "2026-10-16T10:00:00+00:00"),
+    )
     _insert(
         db,
         "INSERT INTO web_conversations VALUES (?, 'mate_a', 'conv_a', '首条消息的会话标题', ?, ?, NULL)",
@@ -478,7 +647,11 @@ def test_group_file_delivery_is_an_artifact_and_other_namespace_is_hidden(tmp_pa
         "INSERT INTO requests VALUES (?, 'req_g', 'mate_a', 'sess_g', 'src', 1, 'ended', 'completed', '{}', ?)",
         (NS, "2026-10-16T08:30:00+00:00"),
     )
-    _insert(db, "INSERT INTO executions VALUES (?, 'exe_g', 'req_g', NULL, ?)", (NS, "2026-10-16T08:00:00+00:00"))
+    _insert(
+        db,
+        "INSERT INTO executions VALUES (?, 'exe_g', 'req_g', NULL, ?)",
+        (NS, "2026-10-16T08:00:00+00:00"),
+    )
     _insert(
         db,
         "INSERT INTO candidate_outputs VALUES (?, 'out_1', 'req_g', 'exe_g', 'evt_1', 'target', 'upload', '{}', ?)",
@@ -509,13 +682,18 @@ def test_group_file_delivery_is_an_artifact_and_other_namespace_is_hidden(tmp_pa
             "last_response_at": "2026-10-16T08:30:00+00:00",
         }
     ]
-    assert [item["agent_id"] for item in ActivityQuery(db).report("other", now=NOW)["members"]] == ["mate_b"]
+    assert [
+        item["agent_id"]
+        for item in ActivityQuery(db).report("other", now=NOW)["members"]
+    ] == ["mate_b"]
 
 
 def test_group_label_prefers_the_stored_name():
-    shared = dict(
-        colleagues=[{"agent_id": "mate_a", "created_at": "2026-10-16T00:00:00+00:00"}],
-        requests=[
+    shared = {
+        "colleagues": [
+            {"agent_id": "mate_a", "created_at": "2026-10-16T00:00:00+00:00"}
+        ],
+        "requests": [
             {
                 "request_id": "req_g",
                 "agent_id": "mate_a",
@@ -525,8 +703,14 @@ def test_group_label_prefers_the_stored_name():
                 "updated_at": "2026-10-16T08:30:00+00:00",
             }
         ],
-        executions=[{"execution_id": "exe_g", "request_id": "req_g", "started_at": "2026-10-16T08:00:00+00:00"}],
-        sessions=[
+        "executions": [
+            {
+                "execution_id": "exe_g",
+                "request_id": "req_g",
+                "started_at": "2026-10-16T08:00:00+00:00",
+            }
+        ],
+        "sessions": [
             {
                 "session_id": "sess_g",
                 "agent_id": "mate_a",
@@ -535,17 +719,30 @@ def test_group_label_prefers_the_stored_name():
                 "conversation_key": "grp_1",
             }
         ],
-        calls=[],
-        deliveries=[],
-        now=NOW,
-    )
+        "calls": [],
+        "deliveries": [],
+        "now": NOW,
+    }
     named = assemble_activity(
         **shared,
-        groups=[{"group_chat_id": "grp_1", "platform": "feishu", "platform_chat_id": "oc_room", "name": " 设计讨论 "}],
+        groups=[
+            {
+                "group_chat_id": "grp_1",
+                "platform": "feishu",
+                "platform_chat_id": "oc_room",
+                "name": " 设计讨论 ",
+            }
+        ],
     )
     missing = assemble_activity(
         **shared,
-        groups=[{"group_chat_id": "grp_1", "platform": "feishu", "platform_chat_id": "oc_room"}],
+        groups=[
+            {
+                "group_chat_id": "grp_1",
+                "platform": "feishu",
+                "platform_chat_id": "oc_room",
+            }
+        ],
     )
     assert named["members"][0]["groups"][0]["name"] == "设计讨论"
     assert missing["members"][0]["groups"][0]["name"] == "oc_room"
@@ -565,7 +762,15 @@ def test_queued_request_without_execution_is_not_a_task():
             }
         ],
         executions=[],
-        sessions=[{"session_id": "sess_1", "agent_id": "mate_a", "kind": "web_direct", "channel": "web", "conversation_key": "c"}],
+        sessions=[
+            {
+                "session_id": "sess_1",
+                "agent_id": "mate_a",
+                "kind": "web_direct",
+                "channel": "web",
+                "conversation_key": "c",
+            }
+        ],
         calls=[],
         deliveries=[],
         groups=[],

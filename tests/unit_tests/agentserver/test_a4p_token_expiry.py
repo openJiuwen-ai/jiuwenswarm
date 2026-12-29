@@ -68,7 +68,7 @@ async def test_find_prunes_before_sdk_and_keeps_scope_mismatch():
     valid = token()
     instance._session_tokens = {"s": [expired, {}, valid], "old": [expired]}
     instance._verify_intent_token = AsyncMock(return_value=False)
-    kwargs = dict(identity=A4PIdentity("agent"), action="write_file", params={})
+    kwargs = {"identity": A4PIdentity("agent"), "action": "write_file", "params": {}}
     assert await instance.find_valid_intent_token(session_id="s", **kwargs) is None
     assert instance._verify_intent_token.await_count == 1
     assert instance._verify_intent_token.call_args.kwargs["token"] == valid
@@ -91,7 +91,9 @@ def test_cron_rejects_invalid_new_tokens_and_expires_existing(tmp_path, monkeypa
     monkeypatch.setattr(a4p_token_expiry.time, "time", lambda: 5_000_000_000)
     assert store.get("s") is None
     with closing(sqlite3.connect(store.path)) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM cron_intent_tokens").fetchone() == (0,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM cron_intent_tokens"
+        ).fetchone() == (0,)
 
 
 def seed_tokens(store):
@@ -117,7 +119,9 @@ def test_prune_expired_removes_all_stale_rows_without_accessing_jobs(tmp_path):
     assert store.prune_expired() == 4
     assert store.prune_expired() == 0
     with closing(sqlite3.connect(store.path)) as connection:
-        assert connection.execute("SELECT cron_job_id FROM cron_intent_tokens").fetchall() == [("valid",)]
+        assert connection.execute(
+            "SELECT cron_job_id FROM cron_intent_tokens"
+        ).fetchall() == [("valid",)]
     assert store.get("valid") == token()
 
 
@@ -136,14 +140,22 @@ def test_prune_preserves_concurrently_replaced_token(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_runtime_initialization_prunes_persisted_expired_tokens(tmp_path, monkeypatch):
+async def test_runtime_initialization_prunes_persisted_expired_tokens(
+    tmp_path, monkeypatch
+):
     from jiuwenswarm.agents.harness.common.a4p import runtime as a4p_runtime
-    from jiuwenswarm.agents.harness.common.a4p.cron_token_store import CRON_INTENT_TOKENS_DB_FILENAME
+    from jiuwenswarm.agents.harness.common.a4p.cron_token_store import (
+        CRON_INTENT_TOKENS_DB_FILENAME,
+    )
 
     monkeypatch.setattr(a4p_runtime, "get_config_dir", lambda: tmp_path)
-    store = SQLiteCronIntentTokenStore(tmp_path / "a4p" / CRON_INTENT_TOKENS_DB_FILENAME)
+    store = SQLiteCronIntentTokenStore(
+        tmp_path / "a4p" / CRON_INTENT_TOKENS_DB_FILENAME
+    )
     seed_tokens(store)
     instance = A4PRuntime({"a4p": {"enabled": True}})
     with closing(sqlite3.connect(store.path)) as connection:
-        assert connection.execute("SELECT cron_job_id FROM cron_intent_tokens").fetchall() == [("valid",)]
+        assert connection.execute(
+            "SELECT cron_job_id FROM cron_intent_tokens"
+        ).fetchall() == [("valid",)]
     assert await instance.cron_tokens.get("valid") == token()

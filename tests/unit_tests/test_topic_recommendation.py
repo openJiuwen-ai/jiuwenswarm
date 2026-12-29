@@ -8,12 +8,20 @@ from __future__ import annotations
 
 from jiuwenswarm.agents.harness.common.recommendation import switches
 
+
 def test_null_yaml_follows_code_defaults():
     config = {"recommendation": {"topic_enabled": None, "prompt_enabled": None}}
-    assert switches.is_topic_recommendation_enabled(config) is switches.DEFAULT_TOPIC_RECOMMENDATION_ENABLED
-    assert switches.is_prompt_suggestion_enabled(config) is switches.DEFAULT_PROMPT_SUGGESTION_ENABLED
+    assert (
+        switches.is_topic_recommendation_enabled(config)
+        is switches.DEFAULT_TOPIC_RECOMMENDATION_ENABLED
+    )
+    assert (
+        switches.is_prompt_suggestion_enabled(config)
+        is switches.DEFAULT_PROMPT_SUGGESTION_ENABLED
+    )
     assert switches.DEFAULT_TOPIC_RECOMMENDATION_ENABLED is False
     assert switches.DEFAULT_PROMPT_SUGGESTION_ENABLED is True
+
 
 def test_explicit_true_and_false_override_defaults():
     on = {"recommendation": {"topic_enabled": True, "prompt_enabled": False}}
@@ -23,11 +31,16 @@ def test_explicit_true_and_false_override_defaults():
     assert switches.is_topic_recommendation_enabled(off) is False
     assert switches.is_prompt_suggestion_enabled(off) is True
 
+
 def test_legacy_enabled_without_consent_stays_off():
     config = {"recommendation": {"enabled": True}}
     assert switches.is_topic_recommendation_enabled(config) is False
     # Prompt suggestion follows its own code default; legacy ``enabled`` is not consent.
-    assert switches.is_prompt_suggestion_enabled(config) is switches.DEFAULT_PROMPT_SUGGESTION_ENABLED
+    assert (
+        switches.is_prompt_suggestion_enabled(config)
+        is switches.DEFAULT_PROMPT_SUGGESTION_ENABLED
+    )
+
 
 def test_explicit_null_split_keys_ignore_legacy_enabled():
     config = {
@@ -39,7 +52,11 @@ def test_explicit_null_split_keys_ignore_legacy_enabled():
         }
     }
     assert switches.is_topic_recommendation_enabled(config) is False
-    assert switches.is_prompt_suggestion_enabled(config) is switches.DEFAULT_PROMPT_SUGGESTION_ENABLED
+    assert (
+        switches.is_prompt_suggestion_enabled(config)
+        is switches.DEFAULT_PROMPT_SUGGESTION_ENABLED
+    )
+
 
 def test_save_topic_switch_records_history_boundary(user_config):
     switches.save_recommendation_switches(topic_enabled=True, now=12.5)
@@ -55,7 +72,9 @@ def test_save_topic_switch_records_history_boundary(user_config):
     assert controls.load_recommendation_controls()["history_after"] == 12.5
 
 
-def test_common_save_does_not_import_agents_when_hook_missing(user_config, tmp_path, monkeypatch):
+def test_common_save_does_not_import_agents_when_hook_missing(
+    user_config, tmp_path, monkeypatch
+):
     """common switches stay layer-clean; freeze is hook-only, heal via repair on startup."""
     from jiuwenswarm.common import recommendation_switches as common_switches
 
@@ -72,7 +91,9 @@ def test_common_save_does_not_import_agents_when_hook_missing(user_config, tmp_p
 
 
 def test_repair_missing_consent_boundary_when_topics_already_enabled(
-    user_config, tmp_path, monkeypatch,
+    user_config,
+    tmp_path,
+    monkeypatch,
 ):
     """Enabled YAML without a store boundary is healed without requiring toggle off/on."""
     from jiuwenswarm.common import config as config_module
@@ -105,19 +126,39 @@ def test_prompt_suggestion_turns_are_revisit_eligible_like_hand_typed():
     assert not is_user_revisit_eligible("starter_click", "starter_click")
     mixed = (
         V6SourceMessage(
-            "e1", "s", 0, "手打问题", 1.0,
-            "manual_free_text", "none", "cluster", "natural_question", None,
+            "e1",
+            "s",
+            0,
+            "手打问题",
+            1.0,
+            "manual_free_text",
+            "none",
+            "cluster",
+            "natural_question",
+            None,
         ),
         V6SourceMessage(
-            "e2", "s", 1, "提示建议问题", 2.0,
-            "prompt_suggestion", "prompt_suggestion", "cluster", "natural_question", None,
+            "e2",
+            "s",
+            1,
+            "提示建议问题",
+            2.0,
+            "prompt_suggestion",
+            "prompt_suggestion",
+            "cluster",
+            "natural_question",
+            None,
         ),
     )
     assert all(message.natural for message in mixed)
     assert _summary_origins(mixed) == ("manual_free_text", "none")
 
+
 def test_recommendation_switches_reload_ui_only():
-    from jiuwenswarm.common.config_panel.config_set_handlers import ConfigChangeSet, needs_agent_reload
+    from jiuwenswarm.common.config_panel.config_set_handlers import (
+        ConfigChangeSet,
+        needs_agent_reload,
+    )
 
     for key in ("topic_recommendation_enabled", "prompt_suggestion_enabled"):
         change = ConfigChangeSet({}, [key])
@@ -126,6 +167,7 @@ def test_recommendation_switches_reload_ui_only():
     assert needs_agent_reload({"model"}) is True
     assert needs_agent_reload({"agent_runtime"}) is True
     assert needs_agent_reload(set()) is True
+
 
 # --- test_topic_controls.py ---
 
@@ -137,9 +179,15 @@ import pytest
 import yaml
 
 from jiuwenswarm.agents.harness.common.recommendation import topic_controls as controls
-from jiuwenswarm.agents.harness.common.recommendation.topic_starter import TopicStarterStore
+from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+    TopicStarterStore,
+)
 from jiuwenswarm.agents.harness.common.recommendation.topic_service import TopicService
-from jiuwenswarm.server.runtime.session.session_history import project_completed_session_prefix, project_completed_session_records
+from jiuwenswarm.server.runtime.session.session_history import (
+    project_completed_session_prefix,
+    project_completed_session_records,
+)
+
 
 @pytest.fixture
 def settings(monkeypatch):
@@ -149,11 +197,33 @@ def settings(monkeypatch):
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: value)
     return value
 
+
 def _records():
-    return [{"id": "old:user", "request_id": "old", "role": "user", "content": "private old history", "timestamp": 1.0},
-            {"id": "new:user", "request_id": "new", "role": "user", "content": "new independent request", "timestamp": 3.0},
-            {"id": "new:request_completed", "request_id": "new", "role": "assistant", "timestamp": 4.0,
-             "event_type": "chat.request_completed", "feedback_only": True, "status": "success"}]
+    return [
+        {
+            "id": "old:user",
+            "request_id": "old",
+            "role": "user",
+            "content": "private old history",
+            "timestamp": 1.0,
+        },
+        {
+            "id": "new:user",
+            "request_id": "new",
+            "role": "user",
+            "content": "new independent request",
+            "timestamp": 3.0,
+        },
+        {
+            "id": "new:request_completed",
+            "request_id": "new",
+            "role": "assistant",
+            "timestamp": 4.0,
+            "event_type": "chat.request_completed",
+            "feedback_only": True,
+            "status": "success",
+        },
+    ]
 
 
 class _UserConfig:
@@ -203,25 +273,37 @@ def user_config(tmp_path, monkeypatch):
 def shipped_template(tmp_path) -> str:
     from importlib import resources
 
-    return resources.files("jiuwenswarm.resources").joinpath("config.yaml").read_text(encoding="utf-8")
+    return (
+        resources.files("jiuwenswarm.resources")
+        .joinpath("config.yaml")
+        .read_text(encoding="utf-8")
+    )
+
 
 def test_new_and_unconsented_upgrade_start_disabled(settings):
     assert controls.load_recommendation_controls()["enabled"] is False
     settings["recommendation"] = {"enabled": True}
     assert controls.load_recommendation_controls()["enabled"] is False
-    assert "private old history" not in json.dumps(controls.permitted_recommendation_history(_records()))
+    assert "private old history" not in json.dumps(
+        controls.permitted_recommendation_history(_records())
+    )
+
 
 def test_accepted_consent_stays_in_force_across_reenable(settings):
     settings["recommendation"] = {"topic_enabled": True}
     controls.save_recommendation_controls(enabled=True, now=2.0)
     control = controls.load_recommendation_controls()
     assert (control["enabled"], control["history_after"]) == (True, 2.0)
-    assert controls.permitted_recommendation_history(_records(), control)[1] == _records()[1]
+    assert (
+        controls.permitted_recommendation_history(_records(), control)[1]
+        == _records()[1]
+    )
     controls.save_recommendation_controls(enabled=False, now=5.0)
     controls.save_recommendation_controls(enabled=True, now=6.0)
     # Re-enabling reuses the boundary the first opt-in froze rather than moving it forward.
     assert controls.load_recommendation_controls()["history_after"] == 2.0
     assert "consent_version" not in settings["recommendation"]
+
 
 def test_consent_default_boundary_and_explicit_history_reuse(settings):
     controls.save_recommendation_controls(enabled=True, now=2.0)
@@ -235,7 +317,9 @@ def test_consent_default_boundary_and_explicit_history_reuse(settings):
     controls.save_recommendation_controls(enabled=True, include_history=True, now=7.0)
     assert controls.permitted_recommendation_history(_records()) == _records()
 
+
 # --- the consent state, and the one-off moves out of config.yaml ---
+
 
 def test_the_retired_enabled_key_migrates_onto_both_switches(user_config):
     user_config.write(
@@ -271,7 +355,7 @@ def test_a_switch_the_user_chose_survives_the_migration(user_config):
     )
     controls.migrate_legacy_recommendation_switches()
     section = user_config.recommendation
-    assert section["topic_enabled"] is True    # repaired from the retired key
+    assert section["topic_enabled"] is True  # repaired from the retired key
     assert section["prompt_enabled"] is False  # an explicit choice wins
 
 
@@ -295,22 +379,39 @@ def test_the_template_merge_cannot_retire_the_legacy_key(user_config, shipped_te
     assert controls.load_recommendation_controls()["enabled"] is True
 
 
-def test_a_migrated_config_is_not_reinjected_by_the_next_template_merge(user_config, shipped_template):
+def test_a_migrated_config_is_not_reinjected_by_the_next_template_merge(
+    user_config, shipped_template
+):
     """Dropping the keys from the template is what keeps the merge from adding them back."""
     from jiuwenswarm.common.config import migrate_config_from_template
 
     template = user_config.path.parent / "template.yaml"
     template.write_text(shipped_template, encoding="utf-8")
     document = yaml.safe_load(shipped_template)
-    document["recommendation"] = {"enabled": True, "consent_version": "recommendation-consent-v2",
-                                  "history_after": 4.5, "updated_at": 9.0, "deleted_at": None,
-                                  "model": "follow_main"}
-    user_config.path.write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
+    document["recommendation"] = {
+        "enabled": True,
+        "consent_version": "recommendation-consent-v2",
+        "history_after": 4.5,
+        "updated_at": 9.0,
+        "deleted_at": None,
+        "model": "follow_main",
+    }
+    user_config.path.write_text(
+        yaml.safe_dump(document, allow_unicode=True), encoding="utf-8"
+    )
     controls.migrate_legacy_recommendation_switches()
     controls.migrate_recommendation_consent_state()
-    assert set(user_config.recommendation) == {"topic_enabled", "prompt_enabled", "model"}
+    assert set(user_config.recommendation) == {
+        "topic_enabled",
+        "prompt_enabled",
+        "model",
+    }
     migrate_config_from_template(template, user_config.path)
-    assert set(user_config.recommendation) == {"topic_enabled", "prompt_enabled", "model"}
+    assert set(user_config.recommendation) == {
+        "topic_enabled",
+        "prompt_enabled",
+        "model",
+    }
 
 
 def test_the_state_migration_moves_the_values_and_is_idempotent(user_config):
@@ -329,9 +430,15 @@ def test_the_deletion_epoch_survives_the_data_deletion(tmp_path):
     import sqlite3
 
     store = TopicStarterStore(tmp_path / "recommendation.db")
-    controls.save_recommendation_controls(enabled=False, deleted=True, now=7.0, store=store)
-    tables = {row[0] for row in sqlite3.connect(store.path).execute(
-        "SELECT name FROM sqlite_master WHERE type='table'")}
+    controls.save_recommendation_controls(
+        enabled=False, deleted=True, now=7.0, store=store
+    )
+    tables = {
+        row[0]
+        for row in sqlite3.connect(store.path).execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
     assert "recommendation_consent_state" in tables
     store.delete_recommendation_data()
     control = controls.load_recommendation_controls(store)
@@ -350,18 +457,26 @@ def test_an_unreadable_store_hides_history_instead_of_raising(user_config, tmp_p
     assert controls.permitted_at(9.0, control) is False
 
 
-def _topic_service(tmp_path, *, enabled: bool = False, now: float = 2.0) -> TopicService:
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+def _topic_service(
+    tmp_path, *, enabled: bool = False, now: float = 2.0
+) -> TopicService:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
 
     async def prepare(_config):
         return "no_eligible_history"
 
     return TopicService(
-        TopicStarterStore(tmp_path / "recommendation.db"), generate=None,
-        search_provider_id="test", prepare_state=prepare,
-        config_loader=lambda: ArkBackgroundConfig(api_key="test", model="test",
-                                                  context_window_tokens=131072),
-        enabled=enabled, now=lambda: now,
+        TopicStarterStore(tmp_path / "recommendation.db"),
+        generate=None,
+        search_provider_id="test",
+        prepare_state=prepare,
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072
+        ),
+        enabled=enabled,
+        now=lambda: now,
     )
 
 
@@ -373,12 +488,18 @@ async def test_preparation_reads_the_store_off_the_worker_loop(tmp_path, monkeyp
     executor rather than on the Runtime Worker's event loop.
     """
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_service as service_module
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_service as service_module,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_history import (
         load_latest_history_state,
     )
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     loop_thread = threading.get_ident()
     reads: list[int] = []
@@ -401,7 +522,9 @@ async def test_preparation_reads_the_store_off_the_worker_loop(tmp_path, monkeyp
         search_provider_id="test",
         prepare_state=prepare_state,
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 2.0,
@@ -421,7 +544,9 @@ async def test_preparation_reads_the_store_off_the_worker_loop(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_the_config_echo_puts_the_switch_in_force_without_writing_config(user_config, tmp_path):
+async def test_the_config_echo_puts_the_switch_in_force_without_writing_config(
+    user_config, tmp_path
+):
     service = _topic_service(tmp_path)
     try:
         await service.set_enabled(True, persist=False)
@@ -433,11 +558,17 @@ async def test_the_config_echo_puts_the_switch_in_force_without_writing_config(u
 
 @pytest.mark.asyncio
 async def test_reload_config_swaps_model_without_reseeding(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
 
     configs = [
-        ArkBackgroundConfig(api_key="test", model="old-model", context_window_tokens=131072),
-        ArkBackgroundConfig(api_key="test", model="new-model", context_window_tokens=131072),
+        ArkBackgroundConfig(
+            api_key="test", model="old-model", context_window_tokens=131072
+        ),
+        ArkBackgroundConfig(
+            api_key="test", model="new-model", context_window_tokens=131072
+        ),
     ]
     seeds: list[str] = []
 
@@ -472,7 +603,9 @@ async def test_reload_config_swaps_model_without_reseeding(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_missing_model_reports_missing_configuration_without_reading_history(tmp_path):
+async def test_missing_model_reports_missing_configuration_without_reading_history(
+    tmp_path,
+):
     """Without a model no pool can be written; history must not be read to learn that."""
 
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
@@ -546,11 +679,15 @@ async def test_deleting_the_data_writes_no_configuration(user_config, tmp_path):
 async def test_packaged_template_requires_fresh_consent(tmp_path, monkeypatch):
     from importlib import resources
     from jiuwenswarm.common import config
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
 
     path = tmp_path / "config.yaml"
     path.write_text(
-        resources.files("jiuwenswarm.resources").joinpath("config.yaml").read_text(encoding="utf-8"),
+        resources.files("jiuwenswarm.resources")
+        .joinpath("config.yaml")
+        .read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
@@ -565,32 +702,59 @@ async def test_packaged_template_requires_fresh_consent(tmp_path, monkeypatch):
         return "no_eligible_history"
 
     service = TopicService(
-        TopicStarterStore(tmp_path / "recommendation.db"), generate=None,
-        search_provider_id="test", prepare_state=prepare,
-        config_loader=lambda: ArkBackgroundConfig(api_key="test", model="test", context_window_tokens=131072),
-        enabled=control["enabled"], now=lambda: 2.0,
+        TopicStarterStore(tmp_path / "recommendation.db"),
+        generate=None,
+        search_provider_id="test",
+        prepare_state=prepare,
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072
+        ),
+        enabled=control["enabled"],
+        now=lambda: 2.0,
     )
     assert await service.schedule_seed("fresh-install") == "disabled"
     assert calls == []
     await service.set_enabled(True)
     assert controls.load_recommendation_controls(service.store)["history_after"] == 2.0
-    assert controls.permitted_recommendation_history(
-        _records(), controls.load_recommendation_controls(service.store),
-    )[0]["role"] == "recommendation_history_excluded"
+    assert (
+        controls.permitted_recommendation_history(
+            _records(),
+            controls.load_recommendation_controls(service.store),
+        )[0]["role"]
+        == "recommendation_history_excluded"
+    )
     await service.set_enabled(True, include_history=True)
     assert controls.load_recommendation_controls(service.store)["history_after"] == 0.0
     await service.shutdown()
 
-def test_profile_and_click_sources_hide_rewritten_or_unconsented_history(tmp_path, settings, monkeypatch):
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+def test_profile_and_click_sources_hide_rewritten_or_unconsented_history(
+    tmp_path, settings, monkeypatch
+):
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
+
     controls.save_recommendation_controls(enabled=True, include_history=True, now=2.0)
     records = _records()[1:]
     state = history.empty_history_state()
-    state["history_ledger"] = history.rescan_history(None, {"session": records}, {}).ledger
-    state["memory"]["units"] = [{"core": {"preference_summary": "保留独立事项"}, "companion": {"unit_id": "unit-1", "canonical_source_locators": [["session", 0]]}}]
+    state["history_ledger"] = history.rescan_history(
+        None, {"session": records}, {}
+    ).ledger
+    state["memory"]["units"] = [
+        {
+            "core": {"preference_summary": "保留独立事项"},
+            "companion": {
+                "unit_id": "unit-1",
+                "canonical_source_locators": [["session", 0]],
+            },
+        }
+    ]
     store = TopicStarterStore(tmp_path / "profile.db")
     history.save_history_state(store, state, now=4.0)
-    monkeypatch.setattr(history, "load_recommendation_source_records", lambda sid: records)
+    monkeypatch.setattr(
+        history, "load_recommendation_source_records", lambda sid: records
+    )
     profile = controls.inspect_recommendation_profile(store, now=5.0)
     assert profile["units"][0]["sources"][0]["content"] == "new independent request"
     records[0] = {**records[0], "content": "rewritten source"}
@@ -598,17 +762,33 @@ def test_profile_and_click_sources_hide_rewritten_or_unconsented_history(tmp_pat
     controls.save_recommendation_controls(enabled=False, deleted=True, now=5.0)
     assert controls.recommendation_sources(store, [["session", 0]]) == []
 
+
 def test_profile_reads_each_source_session_once(tmp_path, settings, monkeypatch):
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
+
     controls.save_recommendation_controls(enabled=True, include_history=True, now=2.0)
     records = _records()[1:]
     state = history.empty_history_state()
-    state["history_ledger"] = history.rescan_history(None, {"session": records}, {}).ledger
+    state["history_ledger"] = history.rescan_history(
+        None, {"session": records}, {}
+    ).ledger
     state["memory"]["units"] = [
-        {"core": {"preference_summary": "第一个单元"},
-         "companion": {"unit_id": "unit-1", "canonical_source_locators": [["session", 0]]}},
-        {"core": {"preference_summary": "第二个单元"},
-         "companion": {"unit_id": "unit-2", "canonical_source_locators": [["session", 0]]}},
+        {
+            "core": {"preference_summary": "第一个单元"},
+            "companion": {
+                "unit_id": "unit-1",
+                "canonical_source_locators": [["session", 0]],
+            },
+        },
+        {
+            "core": {"preference_summary": "第二个单元"},
+            "companion": {
+                "unit_id": "unit-2",
+                "canonical_source_locators": [["session", 0]],
+            },
+        },
     ]
     store = TopicStarterStore(tmp_path / "profile.db")
     history.save_history_state(store, state, now=4.0)
@@ -625,6 +805,7 @@ def test_profile_reads_each_source_session_once(tmp_path, settings, monkeypatch)
     assert reads == ["session"]
     assert len(profile["units"]) == 2
 
+
 # --- test_topic_configuration.py ---
 
 import json
@@ -632,16 +813,24 @@ import json
 import pytest
 
 from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
-    ArkBackgroundConfig, background_configuration_status,
+    ArkBackgroundConfig,
+    background_configuration_status,
 )
 
+
 def test_missing_configuration_is_secret_free_and_separate_from_chat():
-    values = {"ARK_API_KEY": "private-test-key", "ARK_MODEL": "deepseek-v4-flash-260425"}
-    state = background_configuration_status(ArkBackgroundConfig.from_environ(values), values)
+    values = {
+        "ARK_API_KEY": "private-test-key",
+        "ARK_MODEL": "deepseek-v4-flash-260425",
+    }
+    state = background_configuration_status(
+        ArkBackgroundConfig.from_environ(values), values
+    )
     assert state["missing_fields"] == ["ARK_CONTEXT_WINDOW_TOKENS"]
     assert state["status"] == "missing_configuration"
     assert state["provider"] == "recommendation"
     assert "private-test-key" not in json.dumps(state)
+
 
 _CHAT_MODELS = """
 models:
@@ -682,6 +871,7 @@ models:
       model_config_obj: {}
 """
 
+
 @pytest.fixture
 def chat_config(monkeypatch, tmp_path):
     """config.yaml as the chat path reads it, with only ARK_API_KEY for its placeholder in the environment."""
@@ -691,16 +881,24 @@ def chat_config(monkeypatch, tmp_path):
     path.write_text(_CHAT_MODELS, encoding="utf-8")
     monkeypatch.setattr(config_module, "get_config_file", lambda: path)
     monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", path)
-    for name in ("ARK_MODEL", "ARK_CONTEXT_WINDOW_TOKENS", "ARK_BASE_URL", "ARK_EXPECTED_MODEL"):
+    for name in (
+        "ARK_MODEL",
+        "ARK_CONTEXT_WINDOW_TOKENS",
+        "ARK_BASE_URL",
+        "ARK_EXPECTED_MODEL",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ARK_API_KEY", "placeholder-test-key")
     return path
+
 
 def _resolved():
     from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
         recommendation_model_config,
     )
+
     return recommendation_model_config()
+
 
 @pytest.mark.parametrize("selection", [None, "", "follow_main", "removed-model"])
 def test_unconfigured_topics_do_not_inherit_a_chat_model(chat_config, selection):
@@ -708,23 +906,30 @@ def test_unconfigured_topics_do_not_inherit_a_chat_model(chat_config, selection)
         recommendation_model_options,
     )
 
-    controls.update_config(lambda config: {**config, "recommendation": {"model": selection}})
+    controls.update_config(
+        lambda config: {**config, "recommendation": {"model": selection}}
+    )
     assert _resolved() is None
     options = recommendation_model_options(None)
     assert options["selected_model"] == ""
     assert options["configured_model"] == ""
     assert options["model_options"] == []
 
+
 def test_a_chosen_model_is_kept_in_config_and_decides_the_model(chat_config):
     from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
-        load_recommendation_controls, save_recommendation_model,
+        load_recommendation_controls,
+        save_recommendation_model,
     )
 
     assert save_recommendation_model("mdl_long") is True
     assert "model: mdl_long" in chat_config.read_text(encoding="utf-8")
     config = _resolved()
     assert (config.model, config.base_url, config.context_window_tokens) == (
-        "long-model", "https://long.example/v1", 65536)
+        "long-model",
+        "https://long.example/v1",
+        65536,
+    )
     # Choosing a model is not consent.
     assert load_recommendation_controls()["enabled"] is False
     assert "consent_version" not in chat_config.read_text(encoding="utf-8")
@@ -732,9 +937,11 @@ def test_a_chosen_model_is_kept_in_config_and_decides_the_model(chat_config):
     assert save_recommendation_model("follow_main") is False
     assert _resolved().model == "long-model"
 
+
 def test_clearing_topic_model_turns_off_topics_and_preserves_chat_models(chat_config):
     from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
-        load_recommendation_controls, recommendation_model_options,
+        load_recommendation_controls,
+        recommendation_model_options,
         save_recommendation_model,
     )
 
@@ -752,11 +959,15 @@ def test_clearing_topic_model_turns_off_topics_and_preserves_chat_models(chat_co
 def test_deleting_dedicated_topic_model_persists_disabled_state_on_disk(chat_config):
     import yaml
 
-    assert controls.save_recommendation_model_configuration({
-        "provider": "OpenAI", "model": "dedicated-topic-model",
-        "api_base": "https://topics.example/v1", "api_key": "test-topic-key",
-        "context_window_tokens": "128k",
-    })
+    assert controls.save_recommendation_model_configuration(
+        {
+            "provider": "OpenAI",
+            "model": "dedicated-topic-model",
+            "api_base": "https://topics.example/v1",
+            "api_key": "test-topic-key",
+            "context_window_tokens": "128k",
+        }
+    )
     switches.save_recommendation_switches(topic_enabled=True, now=1234.0)
     assert controls.save_recommendation_model("")
     saved = yaml.safe_load(chat_config.read_text(encoding="utf-8"))
@@ -767,7 +978,9 @@ def test_deleting_dedicated_topic_model_persists_disabled_state_on_disk(chat_con
     assert saved["models"], "deleting a dedicated topic model must preserve chat models"
 
 
-def test_clearing_topic_model_does_not_validate_the_model_catalog(settings, monkeypatch):
+def test_clearing_topic_model_does_not_validate_the_model_catalog(
+    settings, monkeypatch
+):
     settings["recommendation"] = {"model": "removed-model", "topic_enabled": True}
 
     def unavailable_catalog(config):
@@ -779,7 +992,9 @@ def test_clearing_topic_model_does_not_validate_the_model_catalog(settings, monk
 
 
 @pytest.mark.asyncio
-async def test_delete_topic_model_rpc_disables_runtime_and_notifies_clients(settings, monkeypatch):
+async def test_delete_topic_model_rpc_disables_runtime_and_notifies_clients(
+    settings, monkeypatch
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
     from jiuwenswarm.server.runtime import recommendation_rpc
@@ -787,11 +1002,22 @@ async def test_delete_topic_model_rpc_disables_runtime_and_notifies_clients(sett
     settings["recommendation"] = {"model": "removed-model", "topic_enabled": True}
     service = SimpleNamespace(reload_config=AsyncMock(), set_enabled=AsyncMock())
     host = SimpleNamespace(topic_service=service, ensure_services=Mock())
-    monkeypatch.setattr(recommendation_rpc, "_status_payload", AsyncMock(return_value={
-        "configured_model": "", "enabled": False,
-    }))
+    monkeypatch.setattr(
+        recommendation_rpc,
+        "_status_payload",
+        AsyncMock(
+            return_value={
+                "configured_model": "",
+                "enabled": False,
+            }
+        ),
+    )
     result = await recommendation_rpc.dispatch_recommendation(
-        host, action="select_model", params={"model": ""}, session_id="test", request_id="delete-model",
+        host,
+        action="select_model",
+        params={"model": ""},
+        session_id="test",
+        request_id="delete-model",
     )
     assert result.ok is True
     assert result.payload["configured_model"] == ""
@@ -802,9 +1028,15 @@ async def test_delete_topic_model_rpc_disables_runtime_and_notifies_clients(sett
 
 def test_dedicated_topic_configuration_does_not_add_chat_models(settings):
     settings["models"] = [{"model_id": "original-chat-model"}]
-    values = {"model": "topic-only", "provider": "OpenAI", "api_base": "https://topics.example/v1",
-              "api_key": "test-key", "vendor_key": "", "plan": "",
-              "context_window_tokens": "256k"}
+    values = {
+        "model": "topic-only",
+        "provider": "OpenAI",
+        "api_base": "https://topics.example/v1",
+        "api_key": "test-key",
+        "vendor_key": "",
+        "plan": "",
+        "context_window_tokens": "256k",
+    }
     assert controls.save_recommendation_model_configuration(values)
     assert settings["models"] == [{"model_id": "original-chat-model"}]
     config = controls.recommendation_model_config(environ={})
@@ -814,24 +1046,48 @@ def test_dedicated_topic_configuration_does_not_add_chat_models(settings):
     assert public["has_api_key"] is True
     assert public["context_window_tokens"] == 256 * 1024
     assert "api_key" not in public
-    assert controls.recommendation_model_configuration(include_api_key=True)["api_key"] == "test-key"
-    assert controls.save_recommendation_model_configuration({
-        **values, "model": "edited", "api_key": "", "context_window_tokens": "512K",
-    })
+    assert (
+        controls.recommendation_model_configuration(include_api_key=True)["api_key"]
+        == "test-key"
+    )
+    assert controls.save_recommendation_model_configuration(
+        {
+            **values,
+            "model": "edited",
+            "api_key": "",
+            "context_window_tokens": "512K",
+        }
+    )
     assert settings["recommendation"]["model_config"]["api_key"] == "test-key"
-    assert settings["recommendation"]["model_config"]["context_window_tokens"] == 512 * 1024
-    assert controls.recommendation_model_config(environ={}).context_window_tokens == 512 * 1024
-    assert not controls.save_recommendation_model_configuration({**values, "api_key": "", "api_base": "https://other.example"})
-    assert not controls.save_recommendation_model_configuration({
-        **{key: value for key, value in values.items() if key != "context_window_tokens"},
-    })
+    assert (
+        settings["recommendation"]["model_config"]["context_window_tokens"]
+        == 512 * 1024
+    )
+    assert (
+        controls.recommendation_model_config(environ={}).context_window_tokens
+        == 512 * 1024
+    )
+    assert not controls.save_recommendation_model_configuration(
+        {**values, "api_key": "", "api_base": "https://other.example"}
+    )
+    assert not controls.save_recommendation_model_configuration(
+        {
+            **{
+                key: value
+                for key, value in values.items()
+                if key != "context_window_tokens"
+            },
+        }
+    )
     assert controls.save_recommendation_model("")
     assert controls.recommendation_model_configuration() == {}
     assert settings["recommendation"]["topic_enabled"] is False
 
 
 @pytest.mark.asyncio
-async def test_dedicated_model_rpc_saves_without_disabling_an_enabled_switch(settings, monkeypatch):
+async def test_dedicated_model_rpc_saves_without_disabling_an_enabled_switch(
+    settings, monkeypatch
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
     from jiuwenswarm.server.runtime import recommendation_rpc
@@ -839,16 +1095,31 @@ async def test_dedicated_model_rpc_saves_without_disabling_an_enabled_switch(set
     settings["recommendation"] = {"topic_enabled": True}
     service = SimpleNamespace(reload_config=AsyncMock(), set_enabled=AsyncMock())
     host = SimpleNamespace(topic_service=service, ensure_services=Mock())
-    monkeypatch.setattr(recommendation_rpc, "_status_payload", AsyncMock(return_value={"enabled": True}))
+    monkeypatch.setattr(
+        recommendation_rpc, "_status_payload", AsyncMock(return_value={"enabled": True})
+    )
     result = await recommendation_rpc.dispatch_recommendation(
-        host, action="select_model", params={"model": "", "configuration": {
-            "provider": "OpenAI", "model": "topics", "api_base": "https://topics.example/v1",
-            "api_key": "test-key", "context_window_tokens": "128k",
-        }}, session_id="test", request_id="configure-model",
+        host,
+        action="select_model",
+        params={
+            "model": "",
+            "configuration": {
+                "provider": "OpenAI",
+                "model": "topics",
+                "api_base": "https://topics.example/v1",
+                "api_key": "test-key",
+                "context_window_tokens": "128k",
+            },
+        },
+        session_id="test",
+        request_id="configure-model",
     )
     assert result.ok is True
     assert settings["recommendation"]["model_config"]["model"] == "topics"
-    assert settings["recommendation"]["model_config"]["context_window_tokens"] == 128 * 1024
+    assert (
+        settings["recommendation"]["model_config"]["context_window_tokens"]
+        == 128 * 1024
+    )
     assert settings["recommendation"]["topic_enabled"] is True
     service.reload_config.assert_awaited_once()
     service.set_enabled.assert_not_awaited()
@@ -856,37 +1127,62 @@ async def test_dedicated_model_rpc_saves_without_disabling_an_enabled_switch(set
 
 
 def test_legacy_dedicated_topic_model_gets_default_context_window(settings):
-    settings["recommendation"] = {"model_config": {
-        "provider": "OpenAI", "model": "topics", "api_base": "https://topics.example/v1",
-        "api_key": "saved-test-key",
-    }}
+    settings["recommendation"] = {
+        "model_config": {
+            "provider": "OpenAI",
+            "model": "topics",
+            "api_base": "https://topics.example/v1",
+            "api_key": "saved-test-key",
+        }
+    }
     config = controls.recommendation_model_config(environ={})
     assert config is not None
     assert config.context_window_tokens == controls.RECOMMENDATION_CONTEXT_WINDOW_TOKENS
     public = controls.recommendation_model_configuration()
-    assert public["context_window_tokens"] == controls.RECOMMENDATION_CONTEXT_WINDOW_TOKENS
+    assert (
+        public["context_window_tokens"] == controls.RECOMMENDATION_CONTEXT_WINDOW_TOKENS
+    )
 
 
 @pytest.mark.asyncio
-async def test_status_returns_saved_key_only_when_explicitly_requested(settings, monkeypatch):
+async def test_status_returns_saved_key_only_when_explicitly_requested(
+    settings, monkeypatch
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
     from jiuwenswarm.server.runtime import recommendation_rpc
 
-    settings["recommendation"] = {"model_config": {
-        "provider": "OpenAI", "model": "topics", "api_base": "https://topics.example/v1",
-        "api_key": "saved-test-key",
-    }}
+    settings["recommendation"] = {
+        "model_config": {
+            "provider": "OpenAI",
+            "model": "topics",
+            "api_base": "https://topics.example/v1",
+            "api_key": "saved-test-key",
+        }
+    }
     monkeypatch.setattr(controls, "recommendation_model_options", Mock(return_value={}))
-    service = SimpleNamespace(configuration_status=Mock(return_value={"configured": True}))
+    service = SimpleNamespace(
+        configuration_status=Mock(return_value={"configured": True})
+    )
     host = SimpleNamespace(topic_service=service, ensure_services=Mock())
-    for params, includes_key in [({}, False), ({"include_api_key": "true"}, False), ({"include_api_key": True}, True)]:
+    for params, includes_key in [
+        ({}, False),
+        ({"include_api_key": "true"}, False),
+        ({"include_api_key": True}, True),
+    ]:
         result = await recommendation_rpc.dispatch_recommendation(
-            host, action="status", params=params, session_id="test", request_id="edit-model",
+            host,
+            action="status",
+            params=params,
+            session_id="test",
+            request_id="edit-model",
         )
         assert result.ok
         assert ("api_key" in result.payload["model_config"]) is includes_key
-        assert result.payload["model_config"]["context_window_tokens"] == controls.RECOMMENDATION_CONTEXT_WINDOW_TOKENS
+        assert (
+            result.payload["model_config"]["context_window_tokens"]
+            == controls.RECOMMENDATION_CONTEXT_WINDOW_TOKENS
+        )
         if includes_key:
             assert result.payload["model_config"]["api_key"] == "saved-test-key"
 
@@ -896,7 +1192,9 @@ def test_legacy_chat_binding_is_not_a_dedicated_configuration(settings):
     assert controls.recommendation_model_configuration() == {}
 
 
-def test_a_complete_ark_environment_still_overrides_the_choice(chat_config, monkeypatch):
+def test_a_complete_ark_environment_still_overrides_the_choice(
+    chat_config, monkeypatch
+):
     from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
         save_recommendation_model,
     )
@@ -908,17 +1206,29 @@ def test_a_complete_ark_environment_still_overrides_the_choice(chat_config, monk
     assert _resolved().model == "long-model"
     monkeypatch.setenv("ARK_BASE_URL", "https://experiment.example/v1")
     config = _resolved()
-    assert (config.model, config.base_url, config.context_window_tokens, config.api_key) == (
-        "experiment-model", "https://experiment.example/v1", 32768, "placeholder-test-key")
+    assert (
+        config.model,
+        config.base_url,
+        config.context_window_tokens,
+        config.api_key,
+    ) == (
+        "experiment-model",
+        "https://experiment.example/v1",
+        32768,
+        "placeholder-test-key",
+    )
+
 
 def test_turning_recommendations_on_keeps_the_chosen_model(chat_config):
     from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
-        save_recommendation_controls, save_recommendation_model,
+        save_recommendation_controls,
+        save_recommendation_model,
     )
 
     assert save_recommendation_model("mdl_long")
     save_recommendation_controls(enabled=True, now=5.0)
     assert _resolved().model == "long-model"
+
 
 # --- test_topic_store.py ---
 
@@ -937,6 +1247,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
     TopicStarterService,
     compute_interest_drift,
 )
+
 
 def test_interest_drift_uses_paper_weights_and_threshold() -> None:
     no_evidence = compute_interest_drift([], [])
@@ -959,6 +1270,7 @@ def test_interest_drift_uses_paper_weights_and_threshold() -> None:
     assert changed.js_divergence == 1.0
     assert changed.score == 1.8
     assert changed.should_update is True
+
 
 def test_topic_starter_store_keeps_only_two_tables_and_deduplicates_exposure(
     tmp_path: Path,
@@ -1009,6 +1321,7 @@ def test_topic_starter_store_keeps_only_two_tables_and_deduplicates_exposure(
         }
     assert tables == {"profile_snapshot", "recommendation_event"}
 
+
 def _component_result(*, selection_mode: str = "personalized_dynamic") -> dict:
     retrieved_at = "2026-08-20T12:00:01+00:00"
     return {
@@ -1036,6 +1349,7 @@ def _component_result(*, selection_mode: str = "personalized_dynamic") -> dict:
         ],
     }
 
+
 _RUNTIME_RECENT_PLAN = [
     {
         "intent": "recent_interest",
@@ -1045,6 +1359,7 @@ _RUNTIME_RECENT_PLAN = [
     }
 ]
 
+
 class FakeAgent:
     def __init__(self, output: dict):
         self.output = output
@@ -1053,6 +1368,7 @@ class FakeAgent:
     async def invoke(self, payload: dict) -> dict:
         self.calls.append(payload)
         return {"output": json.dumps(self.output, ensure_ascii=False)}
+
 
 def _grounded_topics(
     intents: list[str] | None = None,
@@ -1077,6 +1393,7 @@ def _grounded_topics(
         for index, intent in enumerate(intents, start=1)
     ]
 
+
 class FakeFetchPage:
     def __init__(self, page_text: str):
         self.page_text = page_text
@@ -1086,11 +1403,13 @@ class FakeFetchPage:
         self.calls.append(url)
         return self.page_text
 
+
 _FETCHED_PAGE_TEXT = (
     "URL: https://example.com\nStatus: 200\n"
     "Title: AI AKOrN RLVR robotics current report\n"
     "Content:\nAI AKOrN RLVR robotics evidence"
 )
+
 
 def _profile_interest(
     interest_id: str,
@@ -1107,6 +1426,7 @@ def _profile_interest(
         "first_observed_at": "2026-08-01T00:00:00Z",
         "last_observed_at": "2026-08-20T00:00:00Z",
     }
+
 
 # --- test_topic_lifecycle.py ---
 
@@ -1157,6 +1477,7 @@ LIFECYCLE_SEARCH_RECEIPT = {
     "engine": "ark-responses-web-search",
 }
 
+
 def _ledger_event(
     *,
     event_type: str,
@@ -1177,6 +1498,7 @@ def _ledger_event(
         "payload": payload,
         "created_at": created_at,
     }
+
 
 def _install_exact_exposure(
     store: TopicStarterStore,
@@ -1205,7 +1527,11 @@ def _install_exact_exposure(
                 "card_revision_ids": ["revision-1"],
                 "context_scope": context_scope,
                 "project_id": project_id,
-                **({"rid_result": {"trigger_interests": [interest]}} if interest else {}),
+                **(
+                    {"rid_result": {"trigger_interests": [interest]}}
+                    if interest
+                    else {}
+                ),
             },
         )
     )
@@ -1226,15 +1552,17 @@ def _install_exact_exposure(
                 "prompt": "Compare causal recommendation evaluation protocols",
                 "source_memory_unit_ids": list(source_memory_unit_ids),
                 "source_locators": source_locators or [],
-                **({"interest_summary_id": interest["interest_summary_id"]} if interest else {}),
+                **(
+                    {"interest_summary_id": interest["interest_summary_id"]}
+                    if interest
+                    else {}
+                ),
                 "source_starter_id": "starter-1",
                 "generation_input_snapshot_id": "input-snapshot-1",
                 "component_receipts": receipts,
                 "component_invocation_receipts": [
                     {
-                        "schema_version": (
-                            "topic-starter-v6-component-invocation-v2"
-                        ),
+                        "schema_version": ("topic-starter-v6-component-invocation-v2"),
                         "component_id": component_id,
                         "request_id": request_id,
                         "input_snapshot_id": "input-snapshot-1",
@@ -1245,9 +1573,7 @@ def _install_exact_exposure(
                         ),
                         "candidate_ids": [],
                         "starter_ids": (
-                            []
-                            if component_id == "icebreaker_rid"
-                            else ["starter-1"]
+                            [] if component_id == "icebreaker_rid" else ["starter-1"]
                         ),
                     }
                     for component_id, request_id in LIFECYCLE_REQUEST_IDS
@@ -1262,6 +1588,7 @@ def _install_exact_exposure(
         )
     )
     _install_exposure(store, "exposure-1", scope=scope)
+
 
 def _install_exposure(
     store: TopicStarterStore,
@@ -1294,6 +1621,7 @@ def _install_exposure(
         )
     )
 
+
 def _signal(
     *,
     outcome: str = "accepted",
@@ -1315,6 +1643,7 @@ def _signal(
         search_receipt=LIFECYCLE_SEARCH_RECEIPT,
         occurred_at=LIFECYCLE_NOW + 2,
     )
+
 
 def test_queue_drains_pre_attach_outcome_to_real_store_sink(tmp_path: Any) -> None:
     store = TopicStarterStore(tmp_path / "queue.sqlite3")
@@ -1341,6 +1670,7 @@ def test_queue_drains_pre_attach_outcome_to_real_store_sink(tmp_path: Any) -> No
     )
     assert events[0]["payload"]["search_receipt"] == LIFECYCLE_SEARCH_RECEIPT
 
+
 def test_outcome_signal_rejects_not_interested() -> None:
     try:
         _signal(outcome="not_interested")
@@ -1348,6 +1678,7 @@ def test_outcome_signal_rejects_not_interested() -> None:
         assert "accepted" in str(exc)
     else:
         raise AssertionError("not_interested outcome must be rejected")
+
 
 # --- test_topic_web_channel.py ---
 
@@ -1358,10 +1689,15 @@ from typing import Any
 
 import pytest
 
+
 @pytest.fixture
 def enabled_recommendation_consent(monkeypatch):
     from jiuwenswarm.agents.harness.common.recommendation import topic_controls
-    monkeypatch.setattr(topic_controls, "load_recommendation_controls", lambda: {"enabled": True})
+
+    monkeypatch.setattr(
+        topic_controls, "load_recommendation_controls", lambda: {"enabled": True}
+    )
+
 
 from agent_gateway.channel_manager.base import RobotMessageRouter  # pylint: disable=wrong-import-order
 from agent_gateway.channel_manager.web.app_web_handlers import (  # pylint: disable=wrong-import-order
@@ -1391,7 +1727,9 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_service import (
 
 
 @pytest.fixture
-async def recommendation_web_channel(enabled_recommendation_consent: None) -> AsyncIterator[WebChannel]:
+async def recommendation_web_channel(
+    enabled_recommendation_consent: None,
+) -> AsyncIterator[WebChannel]:
     """Close the channel and its lazy extension runtime after each test."""
     channel = WebChannel(WebChannelConfig(enabled=True), RobotMessageRouter())
     channel.on_message(lambda _msg: False)
@@ -1421,6 +1759,7 @@ CHANNEL_SEARCH_RECEIPT = {
     "requested_query": "search query 1",
     "engine": "ark-responses-web-search",
 }
+
 
 class _OpenWebSocket:
     def __init__(self, path: str) -> None:
@@ -1463,6 +1802,7 @@ class _OpenWebSocket:
             raise StopAsyncIteration
         return item
 
+
 async def _wait_response(ws: _OpenWebSocket, request_id: str) -> dict[str, Any]:
     for _ in range(500):
         for frame in ws.sent:
@@ -1470,6 +1810,7 @@ async def _wait_response(ws: _OpenWebSocket, request_id: str) -> dict[str, Any]:
                 return frame
         await asyncio.sleep(0.01)
     raise AssertionError(f"no response for {request_id}")
+
 
 def _channel_event(
     *,
@@ -1490,10 +1831,12 @@ def _channel_event(
         "created_at": CHANNEL_NOW,
     }
 
+
 class _TopicServiceStub:
     record_interaction = TopicService.record_interaction
     # A recommendation model is in force, so a read does not reload the configuration.
     ark_config = object()
+
     def schedule_news_check(self, *_args, **_kwargs):
         return None
 
@@ -1597,6 +1940,7 @@ class _TopicServiceStub:
         del work_mode
         self.successor_calls.append((context_scope, project_id, visit_id))
 
+
 def _install_manifest_and_card(store: TopicStarterStore) -> None:
     receipts = {
         component_id: {
@@ -1652,6 +1996,7 @@ def _install_manifest_and_card(store: TopicStarterStore) -> None:
         )
     )
 
+
 def _ui_event(
     *,
     event_type: str,
@@ -1688,6 +2033,7 @@ def _ui_event(
         },
     }
 
+
 def _register_panel(channel, *, service, store, queue) -> None:
     """Register the panel methods against an AgentServer that owns the stub pipeline."""
     from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
@@ -1720,11 +2066,17 @@ def _register_panel(channel, *, service, store, queue) -> None:
         async def send_request(self, envelope):
             socket = _Socket()
             await server.dispatch_parsed_request(
-                socket, e2a_to_agent_request(envelope), asyncio.Lock(),
+                socket,
+                e2a_to_agent_request(envelope),
+                asyncio.Lock(),
             )
-            return e2a_response_to_agent_response(E2AResponse.from_dict(socket.frames[-1]))
+            return e2a_response_to_agent_response(
+                E2AResponse.from_dict(socket.frames[-1])
+            )
 
-    _register_web_handlers(WebHandlersBindParams(channel=channel, agent_client=_Client()))
+    _register_web_handlers(
+        WebHandlersBindParams(channel=channel, agent_client=_Client())
+    )
 
 
 @pytest.mark.asyncio
@@ -1755,11 +2107,11 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
     response = await _wait_response(ws, "get-v6")
     assert response["ok"] is True
     assert response["payload"]["policy_id"] == POLICY_ID
-    assert service.serve_calls == [
-        ("visit-session", GLOBAL_NEW_CHAT_SCOPE, None)
-    ]
+    assert service.serve_calls == [("visit-session", GLOBAL_NEW_CHAT_SCOPE, None)]
 
-    ws.request("exposure", "topic_starters.event", _ui_event(event_type="dynamic_exposure"))
+    ws.request(
+        "exposure", "topic_starters.event", _ui_event(event_type="dynamic_exposure")
+    )
     assert (await _wait_response(ws, "exposure"))["payload"] == {"recorded": True}
 
     ws.request("accepted", "topic_starters.event", _ui_event(event_type="topic_click"))
@@ -1770,10 +2122,10 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
         "topic_starters.event",
         _ui_event(event_type="session_bound", session_id="real-chat-session"),
     )
-    assert (await _wait_response(ws, "session-bound"))["payload"] == {
-        "recorded": True
-    }
-    ws.request("ignored", "topic_starters.event", _ui_event(event_type="not_interested"))
+    assert (await _wait_response(ws, "session-bound"))["payload"] == {"recorded": True}
+    ws.request(
+        "ignored", "topic_starters.event", _ui_event(event_type="not_interested")
+    )
     assert (await _wait_response(ws, "ignored"))["payload"] == {"recorded": False}
     ws.request(
         "direct",
@@ -1786,9 +2138,7 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
         "topic_starters.event",
         _ui_event(event_type="page_left"),
     )
-    assert (await _wait_response(ws, "page-left"))["payload"] == {
-        "recorded": True
-    }
+    assert (await _wait_response(ws, "page-left"))["payload"] == {"recorded": True}
     assert service.successor_calls == []
 
     stored = store.query_events(
@@ -1800,12 +2150,15 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
     assert len(stored) == 1
     assert stored[0]["payload"]["manifest_id"] == "manifest-1"
     assert stored[0]["payload"]["generation_batch_id"] == "batch-1"
-    assert store.query_events(
-        event_type="not_interested",
-        slate_id="exposure-1",
-        topic_id="revision-1",
-        policy_id=POLICY_ID,
-    ) == []
+    assert (
+        store.query_events(
+            event_type="not_interested",
+            slate_id="exposure-1",
+            topic_id="revision-1",
+            policy_id=POLICY_ID,
+        )
+        == []
+    )
 
     bound = store.query_events(
         event_type="session_bound",
@@ -1838,9 +2191,7 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
         "topic_starters.event",
         _ui_event(event_type="topic_click", batch_id="tampered"),
     )
-    assert (await _wait_response(ws, "tampered"))["payload"] == {
-        "recorded": False
-    }
+    assert (await _wait_response(ws, "tampered"))["payload"] == {"recorded": False}
     assert len(service.successor_calls) == 0
     ws.request(
         "tampered-direct",
@@ -1853,6 +2204,7 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
 
     ws.release()
     await asyncio.wait_for(connection, timeout=5.0)
+
 
 @pytest.mark.asyncio
 async def test_webchannel_rebuilds_product_lane_when_free_search_is_off(
@@ -1894,27 +2246,44 @@ async def test_webchannel_rebuilds_product_lane_when_free_search_is_off(
     ws.release()
     await asyncio.wait_for(connection, timeout=5.0)
 
-def _save_profile_with_dismissals(store: TopicStarterStore, times: tuple[float, ...]) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+def _save_profile_with_dismissals(
+    store: TopicStarterStore, times: tuple[float, ...]
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     state = history.empty_history_state()
-    state["memory"]["units"] = [{
-        "core": {"preference_summary": "因果推荐的评估方法"},
-        "companion": {
-            "unit_id": "memory-causal-evaluation",
-            "canonical_source_locators": [["session-a", 0]],
-            "evidence_ids": ["session-a:req-0:user"],
-        },
-    }]
+    state["memory"]["units"] = [
+        {
+            "core": {"preference_summary": "因果推荐的评估方法"},
+            "companion": {
+                "unit_id": "memory-causal-evaluation",
+                "canonical_source_locators": [["session-a", 0]],
+                "evidence_ids": ["session-a:req-0:user"],
+            },
+        }
+    ]
     state["memory_sidecar"] = {
         "negative_preference_version": len(times),
-        "negative_preferences": [{
-            "context_scope": GLOBAL_NEW_CHAT_SCOPE, "project_id": None, "direction": "causal evaluation",
-            "source_id": "memory-causal-evaluation", "aliases": [], "anchors": [],
-            "reason": "explicit_not_interested", "dismissed_at": at, "evidence_session_ids": ["session-a"],
-        } for at in times],
+        "negative_preferences": [
+            {
+                "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                "project_id": None,
+                "direction": "causal evaluation",
+                "source_id": "memory-causal-evaluation",
+                "aliases": [],
+                "anchors": [],
+                "reason": "explicit_not_interested",
+                "dismissed_at": at,
+                "evidence_session_ids": ["session-a"],
+            }
+            for at in times
+        ],
     }
     history.save_history_state(store, state, now=CHANNEL_NOW)
+
 
 @pytest.mark.asyncio
 async def test_not_interested_event_is_rejected_without_refill(
@@ -1923,7 +2292,9 @@ async def test_not_interested_event_is_rejected_without_refill(
 ) -> None:
     store = TopicStarterStore(tmp_path / "dismiss.sqlite3")
     _install_manifest_and_card(store)
-    _save_profile_with_dismissals(store, (CHANNEL_NOW - 200 * 86_400.0, CHANNEL_NOW - 100 * 86_400.0))
+    _save_profile_with_dismissals(
+        store, (CHANNEL_NOW - 200 * 86_400.0, CHANNEL_NOW - 100 * 86_400.0)
+    )
     service = _TopicServiceStub(store)
     queue = NewPageOutcomeQueue()
     assert queue.attach_sink(TopicStarterStoreOutcomeSink(store)) == []
@@ -1932,14 +2303,19 @@ async def test_not_interested_event_is_rejected_without_refill(
     ws = _OpenWebSocket("/ws?user_id=alice&session_id=visit-session")
     connection = asyncio.create_task(channel.handle_connection(ws, path=ws.path))
 
-    ws.request("exposure", "topic_starters.event", _ui_event(event_type="dynamic_exposure"))
+    ws.request(
+        "exposure", "topic_starters.event", _ui_event(event_type="dynamic_exposure")
+    )
     assert (await _wait_response(ws, "exposure"))["payload"] == {"recorded": True}
-    ws.request("dismiss", "topic_starters.event", _ui_event(event_type="not_interested"))
+    ws.request(
+        "dismiss", "topic_starters.event", _ui_event(event_type="not_interested")
+    )
     assert (await _wait_response(ws, "dismiss"))["payload"] == {"recorded": False}
     assert service.successor_calls == []
 
     ws.release()
     await asyncio.wait_for(connection, timeout=5.0)
+
 
 # --- test_topic_startup.py ---
 
@@ -1960,6 +2336,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_service import (
 )
 from jiuwenswarm.server.runtime import recommendation_host
 
+
 def test_gateway_builds_product_lane_without_free_search_engines(
     monkeypatch,
     tmp_path,
@@ -1969,16 +2346,19 @@ def test_gateway_builds_product_lane_without_free_search_engines(
     monkeypatch.delenv("FREE_SEARCH_BING_ENABLED", raising=False)
     store = TopicStarterStore(tmp_path / "recommendation.db")
 
-    product_service, outcome_queue = (
-        recommendation_host._build_topic_starter_services(store)
+    product_service, outcome_queue = recommendation_host._build_topic_starter_services(
+        store
     )
 
     assert isinstance(product_service, TopicService)
     assert product_service._search_provider_id == OPENJIUWEN_NATIVE_SEARCH_PROVIDER_ID
     assert outcome_queue.pending_count == 0
 
+
 @pytest.mark.asyncio
-async def test_recommendation_host_start_does_not_seed_pools(tmp_path, monkeypatch) -> None:
+async def test_recommendation_host_start_does_not_seed_pools(
+    tmp_path, monkeypatch
+) -> None:
     monkeypatch.delenv("TOPIC_STARTER_SEARCH_PROVIDER", raising=False)
     monkeypatch.delenv("FREE_SEARCH_DDG_ENABLED", raising=False)
     monkeypatch.delenv("FREE_SEARCH_BING_ENABLED", raising=False)
@@ -2036,8 +2416,12 @@ def test_chat_completed_refreshes_only_matching_scope(tmp_path, monkeypatch) -> 
 
 
 def test_topic_click_records_without_scheduling_successor(tmp_path) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     store = TopicStarterStore(tmp_path / "click-no-schedule.db")
     service = TopicService(
@@ -2045,7 +2429,9 @@ def test_topic_click_records_without_scheduling_successor(tmp_path) -> None:
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 1_700_000_000.0,
@@ -2116,15 +2502,17 @@ def test_gateway_builds_product_lane_when_native_search_chain_is_configured(
     monkeypatch.setenv("FREE_SEARCH_BING_ENABLED", "true")
     store = TopicStarterStore(tmp_path / "recommendation.db")
 
-    product_service, _outcome_queue = (
-        recommendation_host._build_topic_starter_services(store)
+    product_service, _outcome_queue = recommendation_host._build_topic_starter_services(
+        store
     )
 
     assert isinstance(product_service, TopicService)
     assert product_service._search_provider_id == OPENJIUWEN_NATIVE_SEARCH_PROVIDER_ID
 
+
 def test_recommendation_host_builds_once_even_when_free_search_is_off(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     monkeypatch.delenv("TOPIC_STARTER_SEARCH_PROVIDER", raising=False)
     monkeypatch.delenv("TOPIC_STARTER_V6_SEARCH_PROVIDER", raising=False)
@@ -2148,15 +2536,21 @@ def test_recommendation_host_builds_once_even_when_free_search_is_off(
 
 
 def test_cold_start_serve_shows_corpus_cards_without_history(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     service = TopicService(
         TopicStarterStore(tmp_path / "recommendation.db"),
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 1_700_000_000.0,
@@ -2177,7 +2571,9 @@ def test_cold_start_serve_shows_corpus_cards_without_history(tmp_path):
 
 
 def test_topic_pools_isolate_by_work_mode(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         GLOBAL_NEW_CHAT_SCOPE,
         INPUT_REVISION_RECEIPT_VERSION,
@@ -2194,33 +2590,34 @@ def test_topic_pools_isolate_by_work_mode(tmp_path):
 
     assert normalize_topic_work_mode("Design") == "design"
     assert topic_slot_key(GLOBAL_NEW_CHAT_SCOPE, "code") != topic_slot_key(
-        GLOBAL_NEW_CHAT_SCOPE, "work",
+        GLOBAL_NEW_CHAT_SCOPE,
+        "work",
     )
     receipt = {
         "receipt_version": INPUT_REVISION_RECEIPT_VERSION,
         "context_scope": GLOBAL_NEW_CHAT_SCOPE,
         "revision_digest": "digest",
     }
-    common = dict(
-        local_date="2026-11-07",
-        context_scope=GLOBAL_NEW_CHAT_SCOPE,
-        project_id=None,
-        profile_semantic_version=0,
-        short_intent_version=0,
-        negative_preference_version=0,
-        component_contract_versions={
+    common = {
+        "local_date": "2026-11-07",
+        "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+        "project_id": None,
+        "profile_semantic_version": 0,
+        "short_intent_version": 0,
+        "negative_preference_version": 0,
+        "component_contract_versions": {
             component_id: TERMINAL_CONTRACT_VERSION
             for component_id in TERMINAL_COMPONENT_IDS
         },
-        model="test",
-        generation_config_version="cfg",
-        corpus_version="corpus",
-        document_snapshot_version="docs",
-        retrieval_config_version="retrieval",
-        evidence_extractor_version="evidence",
-        search_provider_id="test",
-        input_revision_receipt=receipt,
-    )
+        "model": "test",
+        "generation_config_version": "cfg",
+        "corpus_version": "corpus",
+        "document_snapshot_version": "docs",
+        "retrieval_config_version": "retrieval",
+        "evidence_extractor_version": "evidence",
+        "search_provider_id": "test",
+        "input_revision_receipt": receipt,
+    }
     work_key = build_generation_trigger_key(**common, work_mode="work")
     design_key = build_generation_trigger_key(**common, work_mode="design")
     assert work_key["work_mode"] == "work"
@@ -2228,9 +2625,15 @@ def test_topic_pools_isolate_by_work_mode(tmp_path):
     assert build_serving_compatibility_key(work_key) != build_serving_compatibility_key(
         design_key
     )
-    other_model = build_generation_trigger_key(**{**common, "model": "other"}, work_mode="work")
+    other_model = build_generation_trigger_key(
+        **{**common, "model": "other"}, work_mode="work"
+    )
     other_endpoint = build_generation_trigger_key(
-        **{**common, "model": "other", "generation_config_version": "cfg:base_url=https://other.example"},
+        **{
+            **common,
+            "model": "other",
+            "generation_config_version": "cfg:base_url=https://other.example",
+        },
         work_mode="work",
     )
     serving = build_serving_compatibility_key(work_key)
@@ -2250,7 +2653,9 @@ def test_topic_pools_isolate_by_work_mode(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: 1_700_000_000.0,
@@ -2298,12 +2703,18 @@ async def test_topic_web_search_is_optional_enrichment() -> None:
     )
 
     assert topic_web_search_engines_enabled(environ={}) is False
-    assert topic_web_search_engines_enabled(
-        environ={"FREE_SEARCH_DDG_ENABLED": "true"},
-    ) is True
-    assert topic_web_search_engines_enabled(
-        environ={"FREE_SEARCH_BING_ENABLED": "1"},
-    ) is True
+    assert (
+        topic_web_search_engines_enabled(
+            environ={"FREE_SEARCH_DDG_ENABLED": "true"},
+        )
+        is True
+    )
+    assert (
+        topic_web_search_engines_enabled(
+            environ={"FREE_SEARCH_BING_ENABLED": "1"},
+        )
+        is True
+    )
 
     pipeline = TopicPipeline(TopicStarterStore(":memory:"))
     trigger = {
@@ -2352,47 +2763,53 @@ def test_empty_personalized_pool_still_serves_presets_when_provider_refused(tmp_
     )
 
     store = TopicStarterStore(tmp_path / "recommendation.db")
-    store.record_event({
-        "session_id": "usage",
-        "slate_id": "usage",
-        "event_type": PROVIDER_INVOCATION_EVENT_TYPE,
-        "topic_id": "request_failed",
-        "policy_id": "topic-starter-provider-invocation-v1",
-        "selection_mode": "provider_invocation",
-        "propensity_reason": "not_estimated",
-        "payload": {
-            "request_id": "req-1",
-            "attempt_id": "attempt-1",
-            "status": "request_failed",
-            "model": "test",
-            "failure_reason": "invalid_key",
-        },
-        "created_at": 1_700_000_000.0,
-    })
-    store.record_event({
-        "session_id": "topic-starter-background",
-        "slate_id": "attempt",
-        "event_type": "background_generation_failed",
-        "topic_id": "attempt",
-        "policy_id": POLICY_ID,
-        "selection_mode": "background_generation",
-        "propensity_reason": "not_estimated",
-        "payload": {
-            "reason": "provider_request_failed",
-            "generation_trigger_key": {
-                "context_scope": GLOBAL_NEW_CHAT_SCOPE,
-                "work_mode": "work",
+    store.record_event(
+        {
+            "session_id": "usage",
+            "slate_id": "usage",
+            "event_type": PROVIDER_INVOCATION_EVENT_TYPE,
+            "topic_id": "request_failed",
+            "policy_id": "topic-starter-provider-invocation-v1",
+            "selection_mode": "provider_invocation",
+            "propensity_reason": "not_estimated",
+            "payload": {
+                "request_id": "req-1",
+                "attempt_id": "attempt-1",
+                "status": "request_failed",
                 "model": "test",
+                "failure_reason": "invalid_key",
             },
-        },
-        "created_at": 1_700_000_000.0,
-    })
+            "created_at": 1_700_000_000.0,
+        }
+    )
+    store.record_event(
+        {
+            "session_id": "topic-starter-background",
+            "slate_id": "attempt",
+            "event_type": "background_generation_failed",
+            "topic_id": "attempt",
+            "policy_id": POLICY_ID,
+            "selection_mode": "background_generation",
+            "propensity_reason": "not_estimated",
+            "payload": {
+                "reason": "provider_request_failed",
+                "generation_trigger_key": {
+                    "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                    "work_mode": "work",
+                    "model": "test",
+                },
+            },
+            "created_at": 1_700_000_000.0,
+        }
+    )
     service = TopicService(
         store,
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 1_700_000_000.0,
@@ -2412,7 +2829,9 @@ def test_empty_personalized_pool_still_serves_presets_when_provider_refused(tmp_
 
 @pytest.mark.asyncio
 async def test_no_content_stand_in_presets_do_not_self_schedule(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         GLOBAL_NEW_CHAT_SCOPE,
         POLICY_ID,
@@ -2426,30 +2845,34 @@ async def test_no_content_stand_in_presets_do_not_self_schedule(tmp_path):
         raise AssertionError("serve must not start generation from presets alone")
 
     store = TopicStarterStore(tmp_path / "recommendation.db")
-    store.record_event({
-        "session_id": "topic-starter-background",
-        "slate_id": "attempt",
-        "event_type": "background_generation_abstained",
-        "topic_id": "attempt",
-        "policy_id": POLICY_ID,
-        "selection_mode": "background_generation",
-        "propensity_reason": "not_estimated",
-        "payload": {
-            "reason": "no_eligible_history",
-            "generation_trigger_key": {
-                "context_scope": GLOBAL_NEW_CHAT_SCOPE,
-                "work_mode": "work",
-                "model": "test",
+    store.record_event(
+        {
+            "session_id": "topic-starter-background",
+            "slate_id": "attempt",
+            "event_type": "background_generation_abstained",
+            "topic_id": "attempt",
+            "policy_id": POLICY_ID,
+            "selection_mode": "background_generation",
+            "propensity_reason": "not_estimated",
+            "payload": {
+                "reason": "no_eligible_history",
+                "generation_trigger_key": {
+                    "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                    "work_mode": "work",
+                    "model": "test",
+                },
             },
-        },
-        "created_at": 1_700_000_000.0,
-    })
+            "created_at": 1_700_000_000.0,
+        }
+    )
     service = TopicService(
         store,
         generate=generate,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 1_700_000_001.0,
@@ -2473,12 +2896,20 @@ async def test_no_content_stand_in_presets_do_not_self_schedule(tmp_path):
 
 @pytest.mark.asyncio
 async def test_reload_model_keeps_preset_cards_without_preparing(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     configs = [
-        ArkBackgroundConfig(api_key="test", model="old-model", context_window_tokens=131072),
-        ArkBackgroundConfig(api_key="test", model="new-model", context_window_tokens=131072),
+        ArkBackgroundConfig(
+            api_key="test", model="old-model", context_window_tokens=131072
+        ),
+        ArkBackgroundConfig(
+            api_key="test", model="new-model", context_window_tokens=131072
+        ),
     ]
     started = asyncio.Event()
     successors: list[str] = []
@@ -2530,15 +2961,21 @@ async def test_reload_model_keeps_preset_cards_without_preparing(tmp_path):
 
 
 def test_disabled_serve_still_returns_preset_cards(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     service = TopicService(
         TopicStarterStore(tmp_path / "recommendation-disabled.db"),
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: 1_700_000_000.0,
@@ -2554,7 +2991,9 @@ def test_disabled_serve_still_returns_preset_cards(tmp_path):
 
 
 def test_disabled_project_serve_still_returns_preset_cards(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         scope_for_project,
     )
@@ -2565,7 +3004,9 @@ def test_disabled_project_serve_still_returns_preset_cards(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: 1_700_000_000.0,
@@ -2584,7 +3025,9 @@ def test_disabled_project_serve_still_returns_preset_cards(tmp_path):
 
 
 def test_empty_project_pool_still_serves_presets_when_enabled(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         scope_for_project,
     )
@@ -2596,7 +3039,9 @@ def test_empty_project_pool_still_serves_presets_when_enabled(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 1_700_000_000.0,
@@ -2686,7 +3131,10 @@ def test_corpus_avoids_anecdote_hunting_starters():
     )
 
     for starter in load_fixed_starter_corpus(CORPUS_VERSION):
-        assert card_copy_rejection_reason(starter.text, max_chars=_CARD_TITLE_MAX_CHARS) is None
+        assert (
+            card_copy_rejection_reason(starter.text, max_chars=_CARD_TITLE_MAX_CHARS)
+            is None
+        )
         assert "哪一次迷路" not in starter.text
 
 
@@ -2695,15 +3143,17 @@ def test_card_copy_allows_abbreviation_periods_in_a_question():
         card_copy_rejection_reason,
     )
 
-    assert card_copy_rejection_reason(
-        "What voting rights do Washington D.C. residents have?"
-    ) is None
-    assert card_copy_rejection_reason(
-        "How does U.S. federalism work?"
-    ) is None
-    assert card_copy_rejection_reason(
-        "First sentence. Second question?"
-    ) == "multiple_sentences"
+    assert (
+        card_copy_rejection_reason(
+            "What voting rights do Washington D.C. residents have?"
+        )
+        is None
+    )
+    assert card_copy_rejection_reason("How does U.S. federalism work?") is None
+    assert (
+        card_copy_rejection_reason("First sentence. Second question?")
+        == "multiple_sentences"
+    )
 
 
 def test_corpus_versions_select_language_files():
@@ -2723,15 +3173,20 @@ def test_corpus_versions_select_language_files():
         counts = Counter(starter.topic for starter in rows)
         assert set(counts) == {"生活", "科学", "文化", "实用", "好奇"}
         assert all(count == 20 for count in counts.values())
-    assert all(
-        not any("一" <= ch <= "鿿" for ch in starter.text) for starter in en
-    )
+    assert all(not any("一" <= ch <= "鿿" for ch in starter.text) for starter in en)
     assert any("一" <= ch <= "鿿" for ch in zh[0].text)
 
     removed = {
-        "culture-022", "practical-021", "curiosity-021",
-        "life-016", "life-020", "science-006", "science-015",
-        "culture-014", "practical-014", "curiosity-007",
+        "culture-022",
+        "practical-021",
+        "curiosity-021",
+        "life-016",
+        "life-020",
+        "science-006",
+        "science-015",
+        "culture-014",
+        "practical-014",
+        "curiosity-007",
     }
     assert not removed & {starter.starter_id for starter in zh}
 
@@ -2770,10 +3225,14 @@ def test_cold_start_cards_follow_language():
         return any("一" <= ch <= "鿿" for ch in text)
 
     en_cards = build_cold_start_cards(
-        trigger_key=trigger(CORPUS_VERSION_EN), now=now, target_count=4,
+        trigger_key=trigger(CORPUS_VERSION_EN),
+        now=now,
+        target_count=4,
     )
     zh_cards = build_cold_start_cards(
-        trigger_key=trigger(CORPUS_VERSION_ZH), now=now, target_count=4,
+        trigger_key=trigger(CORPUS_VERSION_ZH),
+        now=now,
+        target_count=4,
     )
 
     assert len(en_cards) == 4
@@ -2837,7 +3296,11 @@ def test_recommendation_language_normalizes_preferred_language(monkeypatch):
         lambda: False,
     )
     for raw, expected in (
-        ("en", "en"), ("EN", "en"), ("zh", "zh"), ("fr", "en"), (None, "en"),
+        ("en", "en"),
+        ("EN", "en"),
+        ("zh", "zh"),
+        ("fr", "en"),
+        (None, "en"),
     ):
         monkeypatch.setattr(
             pref,
@@ -2849,7 +3312,9 @@ def test_recommendation_language_normalizes_preferred_language(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_enterprise_recommendation_language_follows_bound_ui_preference(monkeypatch):
+async def test_enterprise_recommendation_language_follows_bound_ui_preference(
+    monkeypatch,
+):
     from jiuwenswarm.agents.harness.common.recommendation import topic_controls
     from jiuwenswarm.enterprise.config import preferred_language as pref
 
@@ -2877,14 +3342,17 @@ async def test_enterprise_recommendation_language_follows_bound_ui_preference(mo
         assert topic_controls.recommendation_language() == "en"
         # A Chinese turn must not rewrite welcome-page cards into the query language.
         with pref.bind_preferred_language_memo(
-            user_id="alice", language="zh", preference_language="en",
+            user_id="alice",
+            language="zh",
+            preference_language="en",
         ):
             assert topic_controls.recommendation_language() == "en"
 
 
 @pytest.mark.asyncio
 async def test_enterprise_welcome_get_rebuilds_pools_after_ui_language_change(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -2923,17 +3391,19 @@ async def test_enterprise_welcome_get_rebuilds_pools_after_ui_language_change(
     monkeypatch.setattr(
         recommendation_rpc,
         "dispatch_recommendation",
-        AsyncMock(return_value=recommendation_rpc.RecommendationResult(
-            ok=True,
-            payload={
-                "available": False,
-                "reason": "v6_pool_miss",
-                "preparation_state": "ready",
-                "context_scope": GLOBAL_NEW_CHAT_SCOPE,
-                "project_id": None,
-                "work_mode": "work",
-            },
-        )),
+        AsyncMock(
+            return_value=recommendation_rpc.RecommendationResult(
+                ok=True,
+                payload={
+                    "available": False,
+                    "reason": "v6_pool_miss",
+                    "preparation_state": "ready",
+                    "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                    "project_id": None,
+                    "work_mode": "work",
+                },
+            )
+        ),
     )
 
     first = await host.handle(
@@ -3060,15 +3530,21 @@ def test_cold_start_prefers_live_timely_corpus_cards():
 
 
 def test_preset_cards_serve_when_recommendation_is_off(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     service = TopicService(
         TopicStarterStore(tmp_path / "recommendation.db"),
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: 1_700_000_000.0,
@@ -3086,12 +3562,16 @@ def test_preset_cards_serve_when_recommendation_is_off(tmp_path):
 
 
 def test_product_rejects_not_interested_without_scheduling(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_outcomes import (
         NewPageOutcomeQueue,
         TopicStarterStoreOutcomeSink,
     )
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     store = TopicStarterStore(tmp_path / "recommendation.db")
     scheduled: list[str] = []
@@ -3100,7 +3580,9 @@ def test_product_rejects_not_interested_without_scheduling(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: 1_700_000_000.0,
@@ -3138,12 +3620,16 @@ def test_product_rejects_not_interested_without_scheduling(tmp_path):
 
 @pytest.mark.asyncio
 async def test_opened_preset_cards_are_resampled_from_the_corpus(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_outcomes import (
         NewPageOutcomeQueue,
         TopicStarterStoreOutcomeSink,
     )
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     clock = [1_700_000_000.0]
     store = TopicStarterStore(tmp_path / "recommendation.db")
@@ -3152,7 +3638,9 @@ async def test_opened_preset_cards_are_resampled_from_the_corpus(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: clock[0],
@@ -3164,37 +3652,47 @@ async def test_opened_preset_cards_are_resampled_from_the_corpus(tmp_path):
             project_id=None,
         )
         assert len(first["topics"]) == 4
-        assert service.record_exposure({
-            "session_id": "session-new",
-            "slate_id": first["slate_id"],
-            "manifest_id": first["manifest_id"],
-            "generation_batch_id": first["generation_batch_id"],
-            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
-            "project_id": None,
-            "exposure_slice_id": first["exposure_slice_id"],
-            "topics": [{"card_revision_id": topic["id"]} for topic in first["topics"]],
-        }) is True
+        assert (
+            service.record_exposure(
+                {
+                    "session_id": "session-new",
+                    "slate_id": first["slate_id"],
+                    "manifest_id": first["manifest_id"],
+                    "generation_batch_id": first["generation_batch_id"],
+                    "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                    "project_id": None,
+                    "exposure_slice_id": first["exposure_slice_id"],
+                    "topics": [
+                        {"card_revision_id": topic["id"]} for topic in first["topics"]
+                    ],
+                }
+            )
+            is True
+        )
 
         queue = NewPageOutcomeQueue()
         assert queue.attach_sink(TopicStarterStoreOutcomeSink(store)) == []
         opened = first["topics"][:2]
         for topic in opened:
-            assert service.record_interaction(
-                {
-                    "session_id": "session-new",
-                    "slate_id": first["slate_id"],
-                    "event_type": "topic_click",
-                    "topic_id": topic["id"],
-                    "payload": {
-                        "manifest_id": first["manifest_id"],
-                        "generation_batch_id": first["generation_batch_id"],
-                        "context_scope": GLOBAL_NEW_CHAT_SCOPE,
-                        "project_id": None,
-                        "card_revision_id": topic["id"],
+            assert (
+                service.record_interaction(
+                    {
+                        "session_id": "session-new",
+                        "slate_id": first["slate_id"],
+                        "event_type": "topic_click",
+                        "topic_id": topic["id"],
+                        "payload": {
+                            "manifest_id": first["manifest_id"],
+                            "generation_batch_id": first["generation_batch_id"],
+                            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                            "project_id": None,
+                            "card_revision_id": topic["id"],
+                        },
                     },
-                },
-                outcome_queue=queue,
-            )["recorded"] is True
+                    outcome_queue=queue,
+                )["recorded"]
+                is True
+            )
 
         # Returning to the welcome page reads without a slate: the two opened
         # preset cards must not linger as a half-empty screen.
@@ -3216,8 +3714,12 @@ async def test_opened_preset_cards_are_resampled_from_the_corpus(tmp_path):
 
 @pytest.mark.asyncio
 async def test_turning_recommendation_on_prepares_past_the_preset_pool(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     started = asyncio.Event()
 
@@ -3231,7 +3733,9 @@ async def test_turning_recommendation_on_prepares_past_the_preset_pool(tmp_path)
         generate=generate,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: 1_700_000_000.0,
@@ -3267,7 +3771,9 @@ async def test_turning_recommendation_on_prepares_past_the_preset_pool(tmp_path)
 
 @pytest.mark.asyncio
 async def test_design_and_code_welcome_skip_packaged_presets(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         GLOBAL_NEW_CHAT_SCOPE,
         build_cold_start_cards,
@@ -3281,7 +3787,9 @@ async def test_design_and_code_welcome_skip_packaged_presets(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: clock[0],
@@ -3328,10 +3836,14 @@ async def test_design_and_code_welcome_skip_packaged_presets(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_enterprise_disabled_welcome_hides_packaged_presets(tmp_path, monkeypatch):
+async def test_enterprise_disabled_welcome_hides_packaged_presets(
+    tmp_path, monkeypatch
+):
     """Enterprise manager-off must not serve the personal packaged stand-in."""
 
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         GLOBAL_NEW_CHAT_SCOPE,
     )
@@ -3347,7 +3859,9 @@ async def test_enterprise_disabled_welcome_hides_packaged_presets(tmp_path, monk
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: clock[0],
@@ -3371,7 +3885,9 @@ async def test_enterprise_disabled_welcome_hides_packaged_presets(tmp_path, monk
 async def test_design_welcome_serves_personalized_pool(tmp_path):
     """design/code skip packaged presets and serve a personalized pool only while on."""
 
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         GLOBAL_NEW_CHAT_SCOPE,
         LIST_SEARCH_VERSION,
@@ -3388,7 +3904,9 @@ async def test_design_welcome_serves_personalized_pool(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: clock[0],
@@ -3519,7 +4037,9 @@ async def test_design_welcome_serves_personalized_pool(tmp_path):
             generate=None,
             search_provider_id="test",
             config_loader=lambda: ArkBackgroundConfig(
-                api_key="test", model="test", context_window_tokens=131072,
+                api_key="test",
+                model="test",
+                context_window_tokens=131072,
             ),
             enabled=True,
             now=lambda: clock[0],
@@ -3534,9 +4054,7 @@ async def test_design_welcome_serves_personalized_pool(tmp_path):
         assert design["work_mode"] == "design"
         assert len(design["topics"]) >= 1
         assert design["topics"][0]["card_revision_id"] == revision_id
-        assert all(
-            not topic.get("cold_start") for topic in design["topics"]
-        )
+        assert all(not topic.get("cold_start") for topic in design["topics"])
         await enabled_service.shutdown()
     finally:
         await service.shutdown()
@@ -3544,12 +4062,16 @@ async def test_design_welcome_serves_personalized_pool(tmp_path):
 
 @pytest.mark.asyncio
 async def test_preset_click_does_not_suppress_other_work_modes(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_outcomes import (
         NewPageOutcomeQueue,
         TopicStarterStoreOutcomeSink,
     )
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     clock = [1_700_000_000.0]
     store = TopicStarterStore(tmp_path / "recommendation.db")
@@ -3558,7 +4080,9 @@ async def test_preset_click_does_not_suppress_other_work_modes(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=False,
         now=lambda: clock[0],
@@ -3571,35 +4095,45 @@ async def test_preset_click_does_not_suppress_other_work_modes(tmp_path):
             work_mode="work",
         )
         assert len(work["topics"]) == 4
-        assert service.record_exposure({
-            "session_id": "session-work",
-            "slate_id": work["slate_id"],
-            "manifest_id": work["manifest_id"],
-            "generation_batch_id": work["generation_batch_id"],
-            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
-            "project_id": None,
-            "exposure_slice_id": work["exposure_slice_id"],
-            "topics": [{"card_revision_id": topic["id"]} for topic in work["topics"]],
-        }) is True
-        queue = NewPageOutcomeQueue()
-        assert queue.attach_sink(TopicStarterStoreOutcomeSink(store)) == []
-        clicked = work["topics"][0]
-        assert service.record_interaction(
-            {
-                "session_id": "session-work",
-                "slate_id": work["slate_id"],
-                "event_type": "topic_click",
-                "topic_id": clicked["id"],
-                "payload": {
+        assert (
+            service.record_exposure(
+                {
+                    "session_id": "session-work",
+                    "slate_id": work["slate_id"],
                     "manifest_id": work["manifest_id"],
                     "generation_batch_id": work["generation_batch_id"],
                     "context_scope": GLOBAL_NEW_CHAT_SCOPE,
                     "project_id": None,
-                    "card_revision_id": clicked["id"],
+                    "exposure_slice_id": work["exposure_slice_id"],
+                    "topics": [
+                        {"card_revision_id": topic["id"]} for topic in work["topics"]
+                    ],
+                }
+            )
+            is True
+        )
+        queue = NewPageOutcomeQueue()
+        assert queue.attach_sink(TopicStarterStoreOutcomeSink(store)) == []
+        clicked = work["topics"][0]
+        assert (
+            service.record_interaction(
+                {
+                    "session_id": "session-work",
+                    "slate_id": work["slate_id"],
+                    "event_type": "topic_click",
+                    "topic_id": clicked["id"],
+                    "payload": {
+                        "manifest_id": work["manifest_id"],
+                        "generation_batch_id": work["generation_batch_id"],
+                        "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                        "project_id": None,
+                        "card_revision_id": clicked["id"],
+                    },
                 },
-            },
-            outcome_queue=queue,
-        )["recorded"] is True
+                outcome_queue=queue,
+            )["recorded"]
+            is True
+        )
 
         clock[0] += 1.0
         work_again = service.serve(
@@ -3626,12 +4160,16 @@ async def test_preset_click_does_not_suppress_other_work_modes(tmp_path):
 
 
 def test_cold_start_click_records_without_model_receipts(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_outcomes import (
         NewPageOutcomeQueue,
         TopicStarterStoreOutcomeSink,
     )
-    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
     store = TopicStarterStore(tmp_path / "recommendation.db")
     queue = NewPageOutcomeQueue()
@@ -3641,7 +4179,9 @@ def test_cold_start_click_records_without_model_receipts(tmp_path):
         generate=None,
         search_provider_id="test",
         config_loader=lambda: ArkBackgroundConfig(
-            api_key="test", model="test", context_window_tokens=131072,
+            api_key="test",
+            model="test",
+            context_window_tokens=131072,
         ),
         enabled=True,
         now=lambda: 1_700_000_000.0,
@@ -3776,9 +4316,12 @@ def test_generated_serve_counts_news_and_progress_without_interest():
     assert card_counts_as_generated_serve(hot_card) is True
     assert card_counts_as_generated_serve(progress_card) is True
     assert card_counts_as_generated_serve(preset_card) is False
-    assert card_counts_as_generated_serve(
-        {"card_id": "interest-1", "interest_summary_id": "interest-a"}
-    ) is True
+    assert (
+        card_counts_as_generated_serve(
+            {"card_id": "interest-1", "interest_summary_id": "interest-a"}
+        )
+        is True
+    )
 
 
 def test_global_refill_keeps_corpus_cards_without_an_interest_id():
@@ -3810,12 +4353,16 @@ def test_global_refill_keeps_corpus_cards_without_an_interest_id():
     # A dismissal refills from the previous slate; the preset cards it kept
     # on screen must survive that read, not only the first one.
     assert [item["card_revision_id"] for item in selected] == [
-        "revision-1", "revision-2", "revision-3",
+        "revision-1",
+        "revision-2",
+        "revision-3",
     ]
 
 
 @pytest.mark.asyncio
-async def test_gateway_shutdown_skips_unavailable_product_lane_and_awaits_prepare_lane() -> None:
+async def test_gateway_shutdown_skips_unavailable_product_lane_and_awaits_prepare_lane() -> (
+    None
+):
     calls: list[str] = []
 
     class PrepareLane:
@@ -3905,7 +4452,9 @@ async def test_recommendation_request_disables_thinking_for_every_model(
             return None
 
     invoke = build_ark_stage_invoker(
-        ArkBackgroundConfig(api_key="test", model=model_name, expected_model=model_name),
+        ArkBackgroundConfig(
+            api_key="test", model=model_name, expected_model=model_name
+        ),
         client_factory=lambda **_kwargs: _Client(),
     )
     await invoke("v6_utility_scorer", "system", "{}")
@@ -3944,12 +4493,15 @@ def test_clamp_topic_max_tokens_respects_context_window() -> None:
     assert _clamp_topic_max_tokens(16384, context_window_tokens=131072) == 16384
     assert _output_budget_for_stage("rid_interest_distiller", 32768) == 16384
     assert _output_budget_for_stage(
-        "v6_session_summarizer", 262144,
+        "v6_session_summarizer",
+        262144,
     ) == _v6_max_tokens("v6_session_summarizer")
 
 
 def test_load_all_session_records_caps_to_newest_fifty(monkeypatch) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     history.clear_session_window_cache()
     requested: dict[str, int] = {}
@@ -3961,7 +4513,7 @@ def test_load_all_session_records_caps_to_newest_fifty(monkeypatch) -> None:
     def fake_metadata(*, limit: int, offset: int):
         requested["limit"] = limit
         requested["offset"] = offset
-        return metadata[offset: offset + limit], len(metadata)
+        return metadata[offset : offset + limit], len(metadata)
 
     def fake_load(session_id: str):
         return [{"id": session_id}]
@@ -3979,11 +4531,14 @@ def test_load_all_session_records_caps_to_newest_fifty(monkeypatch) -> None:
 
 
 def test_recommendation_history_projection_keeps_ordinals_and_boundaries(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     """The scan drops transcript-only payloads without shifting physical ordinals."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     rows = [
         {
@@ -4054,11 +4609,14 @@ def test_recommendation_history_projection_keeps_ordinals_and_boundaries(
 
 
 def test_recommendation_history_stream_keeps_unicode_separators(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     """A U+2028 inside a record is content, not a line break."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     path = tmp_path / "history.jsonl"
     path.write_text(
@@ -4088,7 +4646,9 @@ def test_recommendation_history_stream_keeps_unicode_separators(
 def test_rescan_accepts_a_clipped_witness_for_a_long_user_turn() -> None:
     """Old ledgers store the full text; clipping both sides avoids a false rewrite."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     full = "u" * 40_000
     record = {
@@ -4105,17 +4665,19 @@ def test_rescan_accepts_a_clipped_witness_for_a_long_user_turn() -> None:
         "next_behavior_index": 2,
         "sessions": {
             "s": {
-                "entries": [{
-                    "ordinal": 0,
-                    "behavior_index": 1,
-                    "retracted": False,
-                    "witness": {
-                        "role": "user",
-                        "timestamp_or_0": 1.0,
-                        "content": full,
-                        "supported": True,
-                    },
-                }],
+                "entries": [
+                    {
+                        "ordinal": 0,
+                        "behavior_index": 1,
+                        "retracted": False,
+                        "witness": {
+                            "role": "user",
+                            "timestamp_or_0": 1.0,
+                            "content": full,
+                            "supported": True,
+                        },
+                    }
+                ],
                 "registered_upto": [],
             },
         },
@@ -4131,18 +4693,24 @@ def test_rescan_accepts_a_clipped_witness_for_a_long_user_turn() -> None:
 
 
 def test_record_witness_stores_a_digest_not_the_text() -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     full = "secret user text " * 100
     witness = history.record_witness(
-        {"role": "user", "content": full, "timestamp": 1.0}, True,
+        {"role": "user", "content": full, "timestamp": 1.0},
+        True,
     )
 
     assert full not in witness["content"]
     assert witness["content"].startswith("witness-sha256:v1:")
 
     legacy = {
-        "role": "user", "timestamp_or_0": 1.0, "content": full, "supported": True,
+        "role": "user",
+        "timestamp_or_0": 1.0,
+        "content": full,
+        "supported": True,
     }
     assert history.normalize_witness(legacy)["content"] == witness["content"]
     assert history.normalize_witness(witness) == witness
@@ -4151,7 +4719,9 @@ def test_record_witness_stores_a_digest_not_the_text() -> None:
 def test_history_scan_budget_keeps_newest_sessions(monkeypatch, tmp_path) -> None:
     """Newest-first: the first session is read, later ones stop at the budget."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     history.clear_session_window_cache()
     sizes = {"newest": 60, "middle": 60, "oldest": 60}
@@ -4186,11 +4756,15 @@ def test_history_scan_budget_keeps_newest_sessions(monkeypatch, tmp_path) -> Non
 
 
 def test_run_snapshot_serves_one_history_across_the_run(monkeypatch) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     reads: list[str] = []
     monkeypatch.setattr(
-        history, "load_session_records", lambda sid: reads.append(sid) or [],
+        history,
+        "load_session_records",
+        lambda sid: reads.append(sid) or [],
     )
     token = history.set_run_records_snapshot({"s1": [{"id": "s1"}]})
     try:
@@ -4209,13 +4783,16 @@ def test_run_snapshot_serves_one_history_across_the_run(monkeypatch) -> None:
 def test_session_records_are_read_once_per_burst(monkeypatch, tmp_path) -> None:
     """Revision, summaries and short intent in one run share one history read."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     reads: list[str] = []
     path = tmp_path / "s1.jsonl"
     path.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
+        history,
+        "get_all_sessions_metadata",
         lambda **_kwargs: ([{"session_id": "s1"}], 1),
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
@@ -4239,16 +4816,21 @@ def test_session_records_are_read_once_per_burst(monkeypatch, tmp_path) -> None:
         history.clear_session_window_cache()
 
 
-def test_clear_during_a_scan_does_not_repopulate_the_cache(monkeypatch, tmp_path) -> None:
+def test_clear_during_a_scan_does_not_repopulate_the_cache(
+    monkeypatch, tmp_path
+) -> None:
     """A clear that lands mid-scan must not be undone by the scan's late write."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     reads: list[str] = []
     path = tmp_path / "s1.jsonl"
     path.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
+        history,
+        "get_all_sessions_metadata",
         lambda **_kwargs: ([{"session_id": "s1"}], 1),
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
@@ -4277,14 +4859,17 @@ def test_clear_does_not_wait_for_an_in_flight_scan(monkeypatch, tmp_path) -> Non
     import threading
     import time
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     started = threading.Event()
     release = threading.Event()
     path = tmp_path / "s1.jsonl"
     path.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
+        history,
+        "get_all_sessions_metadata",
         lambda **_kwargs: ([{"session_id": "s1"}], 1),
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
@@ -4335,7 +4920,9 @@ async def test_a_queued_run_is_the_candidate_input_signal(tmp_path) -> None:
 def test_newest_session_window_is_shared_within_ttl(monkeypatch, tmp_path) -> None:
     """One burst of scans (enable seed, concurrent scopes) enumerates once."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     calls: list[dict] = []
 
@@ -4345,7 +4932,9 @@ def test_newest_session_window_is_shared_within_ttl(monkeypatch, tmp_path) -> No
 
     monkeypatch.setattr(history, "get_all_sessions_metadata", fake_metadata)
     monkeypatch.setattr(history, "load_session_records", lambda _sid: [])
-    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: tmp_path / "none.jsonl")
+    monkeypatch.setattr(
+        history, "get_read_history_path", lambda _sid: tmp_path / "none.jsonl"
+    )
     history.clear_session_window_cache()
     try:
         history.load_all_session_records()
@@ -4360,10 +4949,15 @@ def test_newest_session_window_is_shared_within_ttl(monkeypatch, tmp_path) -> No
 
 
 def test_scope_input_revision_reads_metadata_for_loaded_sessions_only(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_pipeline as pipeline_module
-    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import TopicPipeline
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_pipeline as pipeline_module,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        TopicPipeline,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
         GLOBAL_NEW_CHAT_SCOPE,
     )
@@ -4373,24 +4967,28 @@ def test_scope_input_revision_reads_metadata_for_loaded_sessions_only(
 
     pipeline = TopicPipeline(TopicStarterStore(tmp_path / "revision-metadata.db"))
     records = {
-        "s-alpha": [{
-            "id": "s-alpha:0",
-            "role": "user",
-            "request_id": "r-alpha",
-            "timestamp": 10.0,
-            "content": "alpha thought",
-            "input_origin": "manual_free_text",
-            "assistance_origin": "none",
-        }],
-        "s-beta": [{
-            "id": "s-beta:0",
-            "role": "user",
-            "request_id": "r-beta",
-            "timestamp": 11.0,
-            "content": "beta thought",
-            "input_origin": "manual_free_text",
-            "assistance_origin": "none",
-        }],
+        "s-alpha": [
+            {
+                "id": "s-alpha:0",
+                "role": "user",
+                "request_id": "r-alpha",
+                "timestamp": 10.0,
+                "content": "alpha thought",
+                "input_origin": "manual_free_text",
+                "assistance_origin": "none",
+            }
+        ],
+        "s-beta": [
+            {
+                "id": "s-beta:0",
+                "role": "user",
+                "request_id": "r-beta",
+                "timestamp": 11.0,
+                "content": "beta thought",
+                "input_origin": "manual_free_text",
+                "assistance_origin": "none",
+            }
+        ],
     }
     pipeline.completed_records_loader = lambda: records
     requested: list[str] = []
@@ -4408,10 +5006,15 @@ def test_scope_input_revision_reads_metadata_for_loaded_sessions_only(
 
 @pytest.mark.asyncio
 async def test_refresh_short_intent_reads_metadata_for_loaded_sessions_only(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_pipeline as pipeline_module
-    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import TopicPipeline
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_pipeline as pipeline_module,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        TopicPipeline,
+    )
     from jiuwenswarm.agents.harness.common.recommendation.topic_prepare import (
         V5GenerationInputs,
     )
@@ -4427,15 +5030,17 @@ async def test_refresh_short_intent_reads_metadata_for_loaded_sessions_only(
         now=lambda: 100.0,
     )
     records = {
-        "s-alpha": [{
-            "id": "s-alpha:0",
-            "role": "user",
-            "request_id": "r-alpha",
-            "timestamp": 10.0,
-            "content": "alpha thought",
-            "input_origin": "manual_free_text",
-            "assistance_origin": "none",
-        }],
+        "s-alpha": [
+            {
+                "id": "s-alpha:0",
+                "role": "user",
+                "request_id": "r-alpha",
+                "timestamp": 10.0,
+                "content": "alpha thought",
+                "input_origin": "manual_free_text",
+                "assistance_origin": "none",
+            }
+        ],
     }
     pipeline.completed_records_loader = lambda: records
     inputs = V5GenerationInputs(
@@ -4450,7 +5055,9 @@ async def test_refresh_short_intent_reads_metadata_for_loaded_sessions_only(
         requested.append(session_id)
         return {"project_id": ""}
 
-    monkeypatch.setattr(pipeline_module, "load_generation_inputs", lambda *_a, **_k: inputs)
+    monkeypatch.setattr(
+        pipeline_module, "load_generation_inputs", lambda *_a, **_k: inputs
+    )
     monkeypatch.setattr(pipeline_module, "get_session_metadata", fake_metadata)
 
     assert await pipeline.refresh_short_intent(GLOBAL_NEW_CHAT_SCOPE) == ""
@@ -4534,7 +5141,9 @@ async def test_recommendation_model_path_passes_minimal_reasoning(monkeypatch) -
         lambda _config: {"mode": "disabled"},
     )
     invoke = build_ark_stage_invoker(
-        ArkBackgroundConfig(api_key="k", model="glm-4-flash", expected_model="glm-4-flash"),
+        ArkBackgroundConfig(
+            api_key="k", model="glm-4-flash", expected_model="glm-4-flash"
+        ),
         model_factory=lambda _config: _Model(),
         max_tokens_for_stage=lambda _stage: 32768,
         require_response_metadata=False,
@@ -4546,7 +5155,9 @@ async def test_recommendation_model_path_passes_minimal_reasoning(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_recommendation_model_path_drops_reasoning_on_http_400(monkeypatch) -> None:
+async def test_recommendation_model_path_drops_reasoning_on_http_400(
+    monkeypatch,
+) -> None:
     from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
         ArkBackgroundConfig,
         build_ark_stage_invoker,
@@ -4578,7 +5189,9 @@ async def test_recommendation_model_path_drops_reasoning_on_http_400(monkeypatch
     )
     receipts: list[dict[str, Any]] = []
     invoke = build_ark_stage_invoker(
-        ArkBackgroundConfig(api_key="k", model="glm-4-flash", expected_model="glm-4-flash"),
+        ArkBackgroundConfig(
+            api_key="k", model="glm-4-flash", expected_model="glm-4-flash"
+        ),
         model_factory=lambda _config: _Model(),
         max_tokens_for_stage=lambda _stage: 4096,
         require_response_metadata=False,
@@ -4643,7 +5256,9 @@ async def test_v6_ark_stage_invoker_caps_parallel_provider_calls() -> None:
     limit = 2
     invoke = build_v6_ark_stage_invoker(
         ArkBackgroundConfig(
-            api_key="test", model="Qwen3.8-Flash", expected_model="Qwen3.8-Flash",
+            api_key="test",
+            model="Qwen3.8-Flash",
+            expected_model="Qwen3.8-Flash",
         ),
         client_factory=lambda **_kwargs: _Client(),
         max_concurrency=limit,
@@ -4651,10 +5266,12 @@ async def test_v6_ark_stage_invoker_caps_parallel_provider_calls() -> None:
     assert invoke.max_concurrency == limit
     assert _TOPIC_ARK_STAGE_CONCURRENCY == 3
 
-    await asyncio.gather(*(
-        invoke("v6_utility_scorer", "system", '{"request_id":"r","candidates":[]}')
-        for _ in range(6)
-    ))
+    await asyncio.gather(
+        *(
+            invoke("v6_utility_scorer", "system", '{"request_id":"r","candidates":[]}')
+            for _ in range(6)
+        )
+    )
     assert peak == limit
     assert inflight == 0
 
@@ -4730,7 +5347,9 @@ async def test_diversity_batches_carry_only_the_candidates_they_score() -> None:
     )
 
     assert len(sent) > 1
-    assert len(result["pairwise_scores"]) == len(candidates) * (len(candidates) - 1) // 2
+    assert (
+        len(result["pairwise_scores"]) == len(candidates) * (len(candidates) - 1) // 2
+    )
     for request in sent:
         involved = set(request["requested_marginal_candidate_ids"])
         for pair in request["requested_pairs"]:
@@ -4751,12 +5370,19 @@ def test_global_pool_target_leaves_five_ordinary_slots_beside_the_news_card() ->
     )
 
     assert GLOBAL_POOL_TARGET_SIZE == 6
-    assert ListSearchConstraints(
-        context_scope=GLOBAL_NEW_CHAT_SCOPE, leading_cards=1,
-    ).target_size == 5
-    assert ListSearchConstraints(
-        context_scope=GLOBAL_NEW_CHAT_SCOPE,
-    ).target_size == 6
+    assert (
+        ListSearchConstraints(
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            leading_cards=1,
+        ).target_size
+        == 5
+    )
+    assert (
+        ListSearchConstraints(
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+        ).target_size
+        == 6
+    )
 
 
 @pytest.mark.asyncio
@@ -4786,7 +5412,10 @@ async def test_recommendation_retries_when_model_rejects_disabled_thinking() -> 
     class _Completions:
         async def create(self, **kwargs):
             captured.append(kwargs)
-            if kwargs.get("extra_body", {}).get("thinking", {}).get("type") == "disabled":
+            if (
+                kwargs.get("extra_body", {}).get("thinking", {}).get("type")
+                == "disabled"
+            ):
                 raise RuntimeError(
                     "Error code: 400 - {'error': {'message': "
                     "'该模型始终思考，不支持关闭思考；请使用 low、high 或 max。'}}"
@@ -4865,7 +5494,9 @@ async def test_recommendation_stage_invoker_uses_core_model_factory() -> None:
 
 
 @pytest.mark.asyncio
-async def test_recommendation_stage_invoker_parses_fenced_json_without_response_format() -> None:
+async def test_recommendation_stage_invoker_parses_fenced_json_without_response_format() -> (
+    None
+):
     from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
         ArkBackgroundConfig,
         build_ark_stage_invoker,
@@ -5021,7 +5652,10 @@ async def test_saved_topic_sync_logs_when_agent_server_rejects(monkeypatch) -> N
         warnings.append(message % args if args else message)
 
     async def reject(**_kwargs):
-        return False, {"error": "AgentServer is unavailable", "code": "SERVICE_UNAVAILABLE"}
+        return False, {
+            "error": "AgentServer is unavailable",
+            "code": "SERVICE_UNAVAILABLE",
+        }
 
     monkeypatch.setattr("agent_gateway.routing.e2a_proxy.fetch_agent_unary", reject)
     monkeypatch.setattr("agent_gateway.app_gateway.logger.warning", record)
@@ -5052,7 +5686,9 @@ async def test_recommendation_host_stop_failure_does_not_escape() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rebind_reports_success_when_recommendation_hook_fails(monkeypatch) -> None:
+async def test_rebind_reports_success_when_recommendation_hook_fails(
+    monkeypatch,
+) -> None:
     from e2a.gateway_normalize import e2a_response_to_agent_response
     from e2a.models import E2AResponse
     from jiuwenswarm.common.schema.agent import AgentRequest
@@ -5137,11 +5773,15 @@ def test_topic_service_has_no_pending_hold_or_manual_retry() -> None:
 def test_dedicated_topic_model_uses_endpoint_mandated_sampling(settings) -> None:
     """Kimi endpoints accept one temperature; the 0.0 background default must not be sent."""
 
-    settings["recommendation"] = {"model_config": {
-        "provider": "OpenAI", "model": "kimi-k3.1-pro",
-        "api_base": "https://api.moonshot.cn/v1", "api_key": "test-key",
-        "context_window_tokens": 262144,
-    }}
+    settings["recommendation"] = {
+        "model_config": {
+            "provider": "OpenAI",
+            "model": "kimi-k3.1-pro",
+            "api_base": "https://api.moonshot.cn/v1",
+            "api_key": "test-key",
+            "context_window_tokens": 262144,
+        }
+    }
     config = controls.recommendation_model_config(environ={})
     assert config is not None
     assert (config.effective_temperature, config.effective_top_p) == (1.0, 0.95)
@@ -5152,11 +5792,14 @@ def test_environ_topic_model_uses_endpoint_mandated_sampling() -> None:
         ArkBackgroundConfig,
     )
 
-    config = ArkBackgroundConfig.from_environ({
-        "ARK_API_KEY": "test-key", "ARK_MODEL": "kimi-k3.1-pro",
-        "ARK_BASE_URL": "https://api.moonshot.cn/v1",
-        "ARK_CONTEXT_WINDOW_TOKENS": "262144",
-    })
+    config = ArkBackgroundConfig.from_environ(
+        {
+            "ARK_API_KEY": "test-key",
+            "ARK_MODEL": "kimi-k3.1-pro",
+            "ARK_BASE_URL": "https://api.moonshot.cn/v1",
+            "ARK_CONTEXT_WINDOW_TOKENS": "262144",
+        }
+    )
     assert config is not None
     assert (config.effective_temperature, config.effective_top_p) == (1.0, 0.95)
 
@@ -5166,21 +5809,27 @@ def test_history_model_copy_uses_endpoint_mandated_sampling() -> None:
         _effective_model_config_obj,
     )
 
-    kimi = _effective_model_config_obj({
-        "model_client_config": {
-            "api_base": "https://api.moonshot.cn/v1", "model_name": "kimi-k3.1-pro",
-        },
-        "model_config_obj": {"context_window": 262144},
-    })
+    kimi = _effective_model_config_obj(
+        {
+            "model_client_config": {
+                "api_base": "https://api.moonshot.cn/v1",
+                "model_name": "kimi-k3.1-pro",
+            },
+            "model_config_obj": {"context_window": 262144},
+        }
+    )
     assert (kimi["temperature"], kimi["top_p"]) == (1.0, 0.95)
     assert kimi["context_window"] == 262144
 
-    pinned = _effective_model_config_obj({
-        "model_client_config": {
-            "api_base": "https://api.deepseek.com", "model_name": "deepseek-chat",
-        },
-        "model_config_obj": {},
-    })
+    pinned = _effective_model_config_obj(
+        {
+            "model_client_config": {
+                "api_base": "https://api.deepseek.com",
+                "model_name": "deepseek-chat",
+            },
+            "model_config_obj": {},
+        }
+    )
     assert pinned["temperature"] == 0.0
     assert "top_p" not in pinned
 
@@ -5233,7 +5882,9 @@ async def test_stage_invoker_repairs_provider_required_temperature() -> None:
 
     invoke = build_ark_stage_invoker(
         ArkBackgroundConfig(
-            api_key="test", model="kimi-k3.1-pro", expected_model="kimi-k3.1-pro",
+            api_key="test",
+            model="kimi-k3.1-pro",
+            expected_model="kimi-k3.1-pro",
         ),
         client_factory=lambda **_kwargs: _Client(),
     )
@@ -5241,10 +5892,14 @@ async def test_stage_invoker_repairs_provider_required_temperature() -> None:
     assert await invoke("v6_utility_scorer", "system", "{}") == {}
     assert [call["temperature"] for call in captured] == [0.0, 0.6]
 
+
 def test_clicked_card_context_does_not_read_source_history(tmp_path, monkeypatch):
     """The click path must use the card's own evidence, not re-read source sessions."""
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_controls, topic_product
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_controls,
+        topic_product,
+    )
     from jiuwenswarm.server.runtime.agent_adapter import interface
 
     (tmp_path / "recommendation.db").touch()
@@ -5271,61 +5926,78 @@ def test_clicked_card_context_does_not_read_source_history(tmp_path, monkeypatch
     monkeypatch.setattr(topic_controls, "recommendation_sources", fail)
 
     context = interface._starter_interaction_context(
-        {"topic_starter": {"manifest_id": "manifest-1"}}, "怎样挑选陶瓷杯？",
+        {"topic_starter": {"manifest_id": "manifest-1"}},
+        "怎样挑选陶瓷杯？",
     )
 
     assert context.startswith("Answer the clicked question")
     assert "profile://interest/unit-1" in context
     assert "user_source_constraints" not in context
 
+
 def test_legacy_negative_preferences_are_scrubbed_once(tmp_path):
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     store = TopicStarterStore(tmp_path / "scrub.db")
     state = history.empty_history_state()
     state["memory_sidecar"] = {
         "negative_preference_version": 2,
-        "negative_preferences": [{
-            "reason": "explicit_not_interested",
-            "source_id": "unit-1",
-            "context_scope": "global_new_chat",
-            "project_id": None,
-            "dismissed_at": 1.0,
-        }],
+        "negative_preferences": [
+            {
+                "reason": "explicit_not_interested",
+                "source_id": "unit-1",
+                "context_scope": "global_new_chat",
+                "project_id": None,
+                "dismissed_at": 1.0,
+            }
+        ],
     }
     history.save_history_state(store, state, now=10.0)
-    assert store.record_event({
-        "session_id": "session-1",
-        "slate_id": "manifest-1",
-        "event_type": "not_interested",
-        "topic_id": "revision-1",
-        "policy_id": "topic-starter-mvp-v4",
-        "selection_mode": "personalized_dynamic",
-        "propensity_reason": "not_estimated",
-        "payload": {},
-        "created_at": 5.0,
-    })
+    assert store.record_event(
+        {
+            "session_id": "session-1",
+            "slate_id": "manifest-1",
+            "event_type": "not_interested",
+            "topic_id": "revision-1",
+            "policy_id": "topic-starter-mvp-v4",
+            "selection_mode": "personalized_dynamic",
+            "propensity_reason": "not_estimated",
+            "payload": {},
+            "created_at": 5.0,
+        }
+    )
 
     assert history.scrub_legacy_negative_preferences(store, now=11.0) is True
     scrubbed = history.load_latest_history_state(store)
     assert scrubbed["memory_sidecar"]["negative_preferences"] == []
     assert scrubbed["memory_sidecar"]["negative_preference_version"] == 0
-    assert store.query_events(
-        event_type="not_interested", policy_id="topic-starter-mvp-v4", limit=1,
-    ) == []
+    assert (
+        store.query_events(
+            event_type="not_interested",
+            policy_id="topic-starter-mvp-v4",
+            limit=1,
+        )
+        == []
+    )
 
     # The marker keeps later starts idle.
     assert history.scrub_legacy_negative_preferences(store, now=12.0) is False
 
+
 def test_session_file_cache_drops_superseded_versions(monkeypatch, tmp_path) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     history.clear_session_window_cache()
     path = tmp_path / "s1.jsonl"
     path.write_text("x" * 20, encoding="utf-8")
     reads: list[str] = []
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
+        history,
+        "get_all_sessions_metadata",
         lambda **_kwargs: ([{"session_id": "s1"}], 1),
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
@@ -5348,8 +6020,12 @@ def test_session_file_cache_drops_superseded_versions(monkeypatch, tmp_path) -> 
         history.clear_session_window_cache()
 
 
-def test_session_file_cache_evicts_oldest_past_byte_budget(monkeypatch, tmp_path) -> None:
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+def test_session_file_cache_evicts_oldest_past_byte_budget(
+    monkeypatch, tmp_path
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     history.clear_session_window_cache()
     paths = {}
@@ -5358,14 +6034,19 @@ def test_session_file_cache_evicts_oldest_past_byte_budget(monkeypatch, tmp_path
         path.write_text("x" * 20, encoding="utf-8")
         paths[session_id] = path
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
+        history,
+        "get_all_sessions_metadata",
         lambda **_kwargs: ([{"session_id": "s1"}, {"session_id": "s2"}], 2),
     )
     monkeypatch.setattr(
-        history, "get_read_history_path", lambda sid: paths[sid],
+        history,
+        "get_read_history_path",
+        lambda sid: paths[sid],
     )
     monkeypatch.setattr(
-        history, "load_session_records", lambda sid: [{"id": sid}],
+        history,
+        "load_session_records",
+        lambda sid: [{"id": sid}],
     )
     monkeypatch.setattr(history, "_SESSION_FILE_CACHE_BYTE_LIMIT", 25)
     try:
@@ -5382,7 +6063,9 @@ def test_load_history_state_at_does_not_classify_bounded_row(tmp_path) -> None:
     import json
     import sqlite3
 
-    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation import (
+        topic_history as history,
+    )
 
     store = TopicStarterStore(tmp_path / "state-at.db")
     older = {"schema_version": history._V4_SCHEMA_VERSION, "marker": "older"}
@@ -5440,4 +6123,3 @@ def test_selection_candidates_no_longer_need_dismissal_flags():
     )
 
     assert candidates[0].candidate_id == "candidate-1"
-

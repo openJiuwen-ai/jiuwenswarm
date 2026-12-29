@@ -8,9 +8,16 @@ from jiuwenswarm.extensions.video_duplex.backend.error_details import safe_error
 
 
 def history(count):
-    return [dict(id=f"turn-{i}", role="user" if i % 2 == 0 else "assistant",
-                 event_type="chat.final", content=f"Exact conversation statement {i}", timestamp=i)
-            for i in range(count)]
+    return [
+        {
+            "id": f"turn-{i}",
+            "role": "user" if i % 2 == 0 else "assistant",
+            "event_type": "chat.final",
+            "content": f"Exact conversation statement {i}",
+            "timestamp": i,
+        }
+        for i in range(count)
+    ]
 
 
 @pytest.fixture
@@ -23,39 +30,66 @@ def saved(monkeypatch, tmp_path):
 
 def test_transcript_preserves_roles_and_does_not_promote_assistant_claims():
     records = history(2) + [
-        dict(id="reason", role="assistant", event_type="chat.reasoning", content="private reasoning"),
-        dict(id="reported", role="assistant", event_type="chat.final",
-             presentation="tool_result", content="Core reports a file"),
+        {
+            "id": "reason",
+            "role": "assistant",
+            "event_type": "chat.reasoning",
+            "content": "private reasoning",
+        },
+        {
+            "id": "reported",
+            "role": "assistant",
+            "event_type": "chat.final",
+            "presentation": "tool_result",
+            "content": "Core reports a file",
+        },
     ]
     turns = context.transcript(records)
     assert len(turns) == 3
     assert turns[1]["origin"] == "conversation"
     assert turns[2]["origin"] == "core_report"
-    assert context.validated_memory([{"source_id": turns[0]["source_id"], "text": "Task completed"}], turns) == []
+    assert (
+        context.validated_memory(
+            [{"source_id": turns[0]["source_id"], "text": "Task completed"}], turns
+        )
+        == []
+    )
 
 
 def test_metadata_alone_over_limit_has_explicit_error():
-    package = {"session_id": "x" * context.MAX_CONTEXT_CHARS, "memory": [],
-               "recent_turns": [], "tasks": {"jobs": [], "omitted_jobs": 0}}
+    package = {
+        "session_id": "x" * context.MAX_CONTEXT_CHARS,
+        "memory": [],
+        "recent_turns": [],
+        "tasks": {"jobs": [], "omitted_jobs": 0},
+    }
     with pytest.raises(ValueError, match="metadata exceeds the size limit"):
         context.bound_context(package)
 
 
 def test_bound_context_can_remove_last_turn_without_popping_empty_list():
-    package = {"session_id": "chat-a", "memory": [], "context_incomplete": False,
-               "recent_turns": [{"text": "x" * context.MAX_CONTEXT_CHARS}],
-               "tasks": {"jobs": [], "omitted_jobs": 0}}
+    package = {
+        "session_id": "chat-a",
+        "memory": [],
+        "context_incomplete": False,
+        "recent_turns": [{"text": "x" * context.MAX_CONTEXT_CHARS}],
+        "tasks": {"jobs": [], "omitted_jobs": 0},
+    }
     result = context.bound_context(package)
     assert result["recent_turns"] == []
     assert result["context_incomplete"]
     assert len(json.dumps(result, ensure_ascii=False)) <= context.MAX_CONTEXT_CHARS
 
 
-async def test_short_history_needs_no_compressor_and_has_current_tasks(saved, monkeypatch):
+async def test_short_history_needs_no_compressor_and_has_current_tasks(
+    saved, monkeypatch
+):
     del saved[2:]
     compressor = AsyncMock()
     monkeypatch.setattr(context, "select_memory", compressor)
-    result = await context.prepare_context("chat-a", "alice", lambda: {"jobs": [], "queue_version": 2})
+    result = await context.prepare_context(
+        "chat-a", "alice", lambda: {"jobs": [], "queue_version": 2}
+    )
     assert len(result["recent_turns"]) == 2
     assert result["memory"] == []
     assert result["tasks"]["queue_version"] == 2
@@ -65,6 +99,7 @@ async def test_short_history_needs_no_compressor_and_has_current_tasks(saved, mo
 async def test_memory_is_cached_but_task_status_is_fresh(saved, monkeypatch):
     async def select(older):
         return [{"source_id": older[0]["source_id"], "text": older[0]["text"]}]
+
     compressor = AsyncMock(side_effect=select)
     monkeypatch.setattr(context, "select_memory", compressor)
     status = "running"
@@ -87,9 +122,18 @@ async def test_memory_is_cached_but_task_status_is_fresh(saved, monkeypatch):
 
 
 async def test_hallucinated_memory_falls_back_to_actual_excerpts(saved, monkeypatch):
-    monkeypatch.setattr(context, "select_memory", AsyncMock(return_value=[{
-        "source_id": "turn-0:0", "text": "I deleted all files successfully",
-    }]))
+    monkeypatch.setattr(
+        context,
+        "select_memory",
+        AsyncMock(
+            return_value=[
+                {
+                    "source_id": "turn-0:0",
+                    "text": "I deleted all files successfully",
+                }
+            ]
+        ),
+    )
     result = await context.prepare_context("chat-a", "alice", lambda: {"jobs": []})
     assert result["memory_method"] == "fallback_excerpts"
     assert "deleted all" not in json.dumps(result)
@@ -103,7 +147,12 @@ async def test_compressor_failure_uses_bounded_fallback(saved, monkeypatch):
         record["content"] += '"\\' * 2000
 
     def tasks():
-        return {"jobs": [dict(job_id=str(i), status="running", question="x" * 8000) for i in range(30)]}
+        return {
+            "jobs": [
+                {"job_id": str(i), "status": "running", "question": "x" * 8000}
+                for i in range(30)
+            ]
+        }
 
     result = await context.prepare_context("chat-a", "alice", tasks)
     assert len(json.dumps(result, ensure_ascii=False)) <= context.MAX_CONTEXT_CHARS
@@ -122,6 +171,7 @@ async def test_task_snapshot_is_read_after_compression(saved, monkeypatch):
     def tasks():
         assert ready
         return {"jobs": []}
+
     monkeypatch.setattr(context, "select_memory", select)
     await context.prepare_context("chat-a", "alice", tasks)
 
@@ -129,6 +179,7 @@ async def test_task_snapshot_is_read_after_compression(saved, monkeypatch):
 async def test_history_read_failure_prevents_restore(saved, monkeypatch):
     def fail(_session):
         raise OSError("History read failed")
+
     monkeypatch.setattr(context, "load_session_history_snapshot", fail)
     with pytest.raises(OSError, match="History read failed"):
         await context.prepare_context("chat-a", "alice", lambda: {"jobs": []})
@@ -136,20 +187,31 @@ async def test_history_read_failure_prevents_restore(saved, monkeypatch):
 
 async def test_empty_history_and_no_tasks_returns_no_background(saved):
     saved.clear()
-    assert await context.prepare_context("chat-a", "alice", lambda: {"jobs": []}) is None
+    assert (
+        await context.prepare_context("chat-a", "alice", lambda: {"jobs": []}) is None
+    )
 
 
-async def test_shared_restorer_preserves_history_and_refreshes_only_task_facts(monkeypatch):
+async def test_shared_restorer_preserves_history_and_refreshes_only_task_facts(
+    monkeypatch,
+):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    package = {"session_id": "chat-a", "memory": [{"role": "user", "text": "Remember Cedar"}],
-               "recent_turns": [], "tasks": {"jobs": []}, "context_incomplete": False}
+    package = {
+        "session_id": "chat-a",
+        "memory": [{"role": "user", "text": "Remember Cedar"}],
+        "recent_turns": [],
+        "tasks": {"jobs": []},
+        "context_incomplete": False,
+    }
     prepare = AsyncMock(return_value=package)
     monkeypatch.setattr(context, "prepare_context", prepare)
     manager = SimpleNamespace(
         authorized_scope=AsyncMock(return_value=("alice", "task-duplex:chat-a")),
-        snapshot=Mock(return_value={"jobs": [{"job_id": "job-a", "status": "running"}]}),
+        snapshot=Mock(
+            return_value={"jobs": [{"job_id": "job-a", "status": "running"}]}
+        ),
     )
     restorer = context.RealtimeContextRestorer(manager)
     assert await restorer.prepare(None, "standalone") is None
@@ -157,7 +219,9 @@ async def test_shared_restorer_preserves_history_and_refreshes_only_task_facts(m
     envelope = await restorer.prepare(None, "task-duplex:chat-a")
     assert context.RESTORE_INSTRUCTIONS in envelope["instructions"]
     assert json.loads(envelope["instructions"].rsplit("\n", 1)[1]) == package
-    refreshed = await restorer.instructions(None, "task-duplex:chat-a", envelope["token"])
+    refreshed = await restorer.instructions(
+        None, "task-duplex:chat-a", envelope["token"]
+    )
     current = json.loads(refreshed.rsplit("\n", 1)[1])
     assert current["memory"] == package["memory"]
     assert current["tasks"]["jobs"][0]["status"] == "running"
@@ -168,12 +232,15 @@ async def test_shared_restorer_preserves_history_and_refreshes_only_task_facts(m
         await restorer.instructions(None, "task-duplex:chat-a", envelope["token"])
 
 
-@pytest.mark.parametrize("reported", [
-    "sk-1234567890abcdefghijklmnop",
-    "sk-1234567890...",
-    "...ijklmnop",
-    "sk-123456***ijklmnop",
-])
+@pytest.mark.parametrize(
+    "reported",
+    [
+        "sk-1234567890abcdefghijklmnop",
+        "sk-1234567890...",
+        "...ijklmnop",
+        "sk-123456***ijklmnop",
+    ],
+)
 def test_provider_key_fragments_are_redacted(monkeypatch, reported):
     monkeypatch.setenv("QWEN_OMNI_API_KEY", "sk-1234567890abcdefghijklmnop")
     detail = safe_error_detail("401: invalid key " + reported + "; request rejected")
@@ -183,13 +250,23 @@ def test_provider_key_fragments_are_redacted(monkeypatch, reported):
 
 def test_short_common_key_fragments_do_not_erase_diagnostics(monkeypatch):
     monkeypatch.setenv("QWEN_OMNI_API_KEY", "sk-1234567890abcdefghijklmnop")
-    assert safe_error_detail("request timeout: model unavailable") == "request timeout: model unavailable"
+    assert (
+        safe_error_detail("request timeout: model unavailable")
+        == "request timeout: model unavailable"
+    )
 
 
-@pytest.mark.parametrize("name", [
-    "PROVIDER_API_KEY", "AUTH_TOKEN", "ACCESS_TOKEN", "SERVICE_PASSWORD",
-    "CLIENT_SECRET", "SIGNING_PRIVATE_KEY",
-])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PROVIDER_API_KEY",
+        "AUTH_TOKEN",
+        "ACCESS_TOKEN",
+        "SERVICE_PASSWORD",
+        "CLIENT_SECRET",
+        "SIGNING_PRIVATE_KEY",
+    ],
+)
 @pytest.mark.parametrize("truncated", [False, True])
 def test_other_configured_credentials_are_redacted(monkeypatch, name, truncated):
     secret = "credential-1234567890abcdef"
@@ -202,14 +279,24 @@ def test_other_configured_credentials_are_redacted(monkeypatch, name, truncated)
 
 def test_noncredential_environment_values_preserve_diagnostic_text(monkeypatch):
     monkeypatch.setenv("MODEL_NAME", "model-offline")
-    assert safe_error_detail("model-offline: unavailable") == "model-offline: unavailable"
+    assert (
+        safe_error_detail("model-offline: unavailable") == "model-offline: unavailable"
+    )
 
 
 def test_restore_prompt_is_stable_when_only_storage_diagnostics_change():
-    package = {"session_id": "chat", "memory": [], "recent_turns": [], "tasks": {"jobs": []},
-               "memory_method": "selected_excerpts", "as_of": "2026-11-30T01:00:00Z"}
+    package = {
+        "session_id": "chat",
+        "memory": [],
+        "recent_turns": [],
+        "tasks": {"jobs": []},
+        "memory_method": "selected_excerpts",
+        "as_of": "2026-11-30T01:00:00Z",
+    }
     first = context.render_context(package)
-    second = context.render_context({**package, "memory_method": "cached_excerpts", "as_of": "2026-11-30T02:00:00Z"})
+    second = context.render_context(
+        {**package, "memory_method": "cached_excerpts", "as_of": "2026-11-30T02:00:00Z"}
+    )
     assert first == second
     assert "memory_method" not in first
     assert "as_of" not in first

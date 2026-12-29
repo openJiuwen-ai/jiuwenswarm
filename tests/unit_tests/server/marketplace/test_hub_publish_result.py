@@ -10,18 +10,18 @@ from jiuwenswarm.server.runtime.marketplace.hub_publish_port import parse_publis
 
 @pytest.fixture
 def payload():
-    return dict(
-        asset_type="agent-plugin",
-        plugin_type="agent-plugin",
-        asset_id="asset-1",
-        plugin_id="asset-1",
-        name="sales-assistant",
-        version="1.0.0",
-        status="ACTIVE",
-        publish_result="pending_moderation",
-        visibility="public",
-        deduplicated=False,
-    )
+    return {
+        "asset_type": "agent-plugin",
+        "plugin_type": "agent-plugin",
+        "asset_id": "asset-1",
+        "plugin_id": "asset-1",
+        "name": "sales-assistant",
+        "version": "1.0.0",
+        "status": "ACTIVE",
+        "publish_result": "pending_moderation",
+        "visibility": "public",
+        "deduplicated": False,
+    }
 
 
 @pytest.mark.parametrize(
@@ -100,10 +100,10 @@ def test_agent_group_rejects_expert_template_result(payload):
 @pytest.mark.parametrize(
     "types",
     [
-        dict(asset_type="agent-mcp"),
-        dict(plugin_type="agent-template"),
-        dict(asset_type="agent-plugin", plugin_type="agent-mcp"),
-        dict(asset_type="agent-plugin", plugin_type="unexpected"),
+        {"asset_type": "agent-mcp"},
+        {"plugin_type": "agent-template"},
+        {"asset_type": "agent-plugin", "plugin_type": "agent-mcp"},
+        {"asset_type": "agent-plugin", "plugin_type": "unexpected"},
     ],
 )
 def test_rejects_wrong_or_conflicting_type(payload, types):

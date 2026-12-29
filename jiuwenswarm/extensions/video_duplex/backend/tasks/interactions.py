@@ -24,13 +24,13 @@ def information_question(payload):
         text = question.get("question")
         if not isinstance(text, str) or not text.strip():
             raise ValueError(error)
-    return dict(
-        request_id=payload["request_id"],
-        interrupt_id=str(payload.get("interrupt_id") or ""),
-        source=source,
-        questions=deepcopy(questions),
-        state="pending",
-    )
+    return {
+        "request_id": payload["request_id"],
+        "interrupt_id": str(payload.get("interrupt_id") or ""),
+        "source": source,
+        "questions": deepcopy(questions),
+        "state": "pending",
+    }
 
 
 NATIVE_APPROVAL_SOURCES = {"permission_interrupt", "confirm_interrupt"}
@@ -46,26 +46,36 @@ def native_approval_question(payload):
         raise ValueError("Approval request ID is required")
     if not isinstance(questions, list) or not questions or len(questions) > 32:
         raise ValueError("Invalid approval questions")
-    if any(not isinstance(q, dict) or not isinstance(q.get("question"), str)
-           or not q["question"].strip() for q in questions):
+    if any(
+        not isinstance(q, dict)
+        or not isinstance(q.get("question"), str)
+        or not q["question"].strip()
+        for q in questions
+    ):
         raise ValueError("Invalid approval questions")
-    return dict(
-        request_id=request_id,
-        interrupt_id=str(payload.get("interrupt_id") or ""),
-        source=payload["source"],
-        questions=deepcopy(questions),
-        approval_schema=payload.get("approval_schema"),
-        state="pending",
-    )
+    return {
+        "request_id": request_id,
+        "interrupt_id": str(payload.get("interrupt_id") or ""),
+        "source": payload["source"],
+        "questions": deepcopy(questions),
+        "approval_schema": payload.get("approval_schema"),
+        "state": "pending",
+    }
 
 
 def approval_cards(interaction):
     """Summarize a pending approval card for voice; None for voice-answerable questions."""
     interaction = interaction or {}
-    if interaction.get("source") not in VOICE_APPROVAL_SOURCES or interaction.get("state") != "pending":
+    if (
+        interaction.get("source") not in VOICE_APPROVAL_SOURCES
+        or interaction.get("state") != "pending"
+    ):
         return None
     return [
-        dict(header=str(q.get("header") or "")[:200], message=str(q.get("question") or "")[:500])
+        {
+            "header": str(q.get("header") or "")[:200],
+            "message": str(q.get("question") or "")[:500],
+        }
         for q in (interaction.get("questions") or [])[:3]
         if isinstance(q, dict)
     ]
@@ -101,13 +111,18 @@ def voice_approval_answers(interaction, answers):
         if isinstance(answer, dict):
             picked = answer.get("selected_options") or []
             if answer.get("custom_input") or answer.get("answer"):
-                raise ValueError("Approval answer must be one of the card options: " + " / ".join(labels))
+                raise ValueError(
+                    "Approval answer must be one of the card options: "
+                    + " / ".join(labels)
+                )
         else:
             picked = [answer]
         picked = [str(p).strip() for p in picked if isinstance(p, str)]
         if len(picked) != 1 or picked[0] not in labels:
-            raise ValueError("Approval answer must be one of the card options: " + " / ".join(labels))
-        item = dict(question=question["question"], selected_options=picked)
+            raise ValueError(
+                "Approval answer must be one of the card options: " + " / ".join(labels)
+            )
+        item = {"question": question["question"], "selected_options": picked}
         if isinstance(question.get("card_id"), str) and question["card_id"]:
             item["card_id"] = question["card_id"]
         result.append(item)
@@ -131,22 +146,31 @@ def validate_native_approval_answers(interaction, answers):
         options = answer.get("selected_options", [])
         if not isinstance(text, str) or len(text) > 4000:
             raise ValueError("Invalid approval answer")
-        if not isinstance(options, list) or len(options) > 32 or any(
-            not isinstance(option, str) or not option.strip() or len(option) > 1000
-            for option in options
+        if (
+            not isinstance(options, list)
+            or len(options) > 32
+            or any(
+                not isinstance(option, str) or not option.strip() or len(option) > 1000
+                for option in options
+            )
         ):
             raise ValueError("Invalid approval answer")
         if not text.strip() and not options:
             raise ValueError("Approval answer is empty")
-        item = dict(
-            question=question["question"], answer=text, selected_options=options
-        )
+        item = {
+            "question": question["question"],
+            "answer": text,
+            "selected_options": options,
+        }
         if "card_id" in answer:
             raw_card_id = answer["card_id"]
             card_id = raw_card_id.strip() if isinstance(raw_card_id, str) else ""
             if card_id and len(card_id) <= 512:
                 item["card_id"] = card_id
-            elif interaction["source"] == "permission_interrupt" and "card_id" in question:
+            elif (
+                interaction["source"] == "permission_interrupt"
+                and "card_id" in question
+            ):
                 raise ValueError("Invalid approval card ID")
         result.append(item)
     return result

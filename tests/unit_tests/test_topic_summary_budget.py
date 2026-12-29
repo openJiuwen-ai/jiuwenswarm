@@ -82,7 +82,9 @@ def _snapshot(messages: tuple[pipeline.V6SourceMessage, ...]) -> SimpleNamespace
 
 
 def test_bounded_turns_keep_the_newest_under_turn_and_char_budgets() -> None:
-    messages = [_message("s", ordinal, "用" * 3_000, "答" * 3_000) for ordinal in range(30)]
+    messages = [
+        _message("s", ordinal, "用" * 3_000, "答" * 3_000) for ordinal in range(30)
+    ]
 
     bounded = pipeline._bounded_summary_turns(messages)
 
@@ -135,7 +137,7 @@ def test_fit_summary_session_succeeds_on_small_context_window() -> None:
         "s",
         [_message("s", ordinal, "用" * 200, "答" * 200) for ordinal in range(3)],
     )
-    snapshot = _snapshot(tuple())
+    snapshot = _snapshot(())
     for window in (8192, 32768):
         fitted = pipeline._fit_summary_session(
             payload,
@@ -155,11 +157,14 @@ def test_fit_summary_session_drops_the_oldest_turns_to_meet_the_limit() -> None:
         "s",
         [_message("s", ordinal, "用" * 400) for ordinal in range(4)],
     )
-    snapshot = _snapshot(tuple())
+    snapshot = _snapshot(())
     # Half-window reserved means prompt fits iff prompt_tokens <= limit/2. Choose a
     # limit between 2*single_prompt and 2*full_prompt so dropping turns is required.
     prompt_full = pipeline._summary_batch_estimate(
-        _CharCounter(), snapshot, [payload], reserved_output=0,
+        _CharCounter(),
+        snapshot,
+        [payload],
+        reserved_output=0,
     )
     prompt_single = pipeline._summary_batch_estimate(
         _CharCounter(),
@@ -180,16 +185,19 @@ def test_fit_summary_session_drops_the_oldest_turns_to_meet_the_limit() -> None:
     assert fitted is not None
     assert 1 <= len(fitted["messages"]) < len(payload["messages"])
     assert fitted["messages"][-1]["ordinal"] == 3
-    assert pipeline._fit_summary_session(
-        payload,
-        counter=_CharCounter(),
-        snapshot=snapshot,
-        limit=1,
-    ) is None
+    assert (
+        pipeline._fit_summary_session(
+            payload,
+            counter=_CharCounter(),
+            snapshot=snapshot,
+            limit=1,
+        )
+        is None
+    )
 
 
 def test_plan_summary_batches_covers_every_session_once() -> None:
-    snapshot = _snapshot(tuple())
+    snapshot = _snapshot(())
     payloads = [
         pipeline._session_model_payload(
             f"s{index}", [_message(f"s{index}", 0, "用" * 300)]
@@ -197,10 +205,16 @@ def test_plan_summary_batches_covers_every_session_once() -> None:
         for index in range(5)
     ]
     prompt_two = pipeline._summary_batch_estimate(
-        _CharCounter(), snapshot, payloads[:2], reserved_output=0,
+        _CharCounter(),
+        snapshot,
+        payloads[:2],
+        reserved_output=0,
     )
     prompt_three = pipeline._summary_batch_estimate(
-        _CharCounter(), snapshot, payloads[:3], reserved_output=0,
+        _CharCounter(),
+        snapshot,
+        payloads[:3],
+        reserved_output=0,
     )
     assert prompt_three > prompt_two
     # Two sessions fit (prompt_two <= limit/2); three do not.
@@ -216,12 +230,15 @@ def test_plan_summary_batches_covers_every_session_once() -> None:
     assert batches is not None
     assert [index for batch in batches for index in batch] == list(range(5))
     assert all(len(batch) <= 2 for batch in batches)
-    assert pipeline._plan_summary_batches(
-        [payloads[0]],
-        counter=_CharCounter(),
-        snapshot=snapshot,
-        limit=1,
-    ) is None
+    assert (
+        pipeline._plan_summary_batches(
+            [payloads[0]],
+            counter=_CharCounter(),
+            snapshot=snapshot,
+            limit=1,
+        )
+        is None
+    )
 
 
 def _prefix(session_id: str, completed_at: float) -> Any:
@@ -243,12 +260,8 @@ def test_recent_summary_sessions_keeps_the_window_and_the_delta_sessions() -> No
     stale = _message("stale", 0, "很久以前")
     recent = _message("new", 0, "刚完成")
     prefixes = {
-        "old": _prefix(
-            "old", now - pipeline._SUMMARY_SESSION_WINDOW_SECONDS - 1
-        ),
-        "stale": _prefix(
-            "stale", now - pipeline._SUMMARY_SESSION_WINDOW_SECONDS - 1
-        ),
+        "old": _prefix("old", now - pipeline._SUMMARY_SESSION_WINDOW_SECONDS - 1),
+        "stale": _prefix("stale", now - pipeline._SUMMARY_SESSION_WINDOW_SECONDS - 1),
         "new": _prefix("new", now - 10.0),
     }
 
@@ -292,17 +305,19 @@ def test_store_prune_keeps_newest_counts_and_drops_training(tmp_path) -> None:
     day = 24 * 60 * 60
 
     def event(event_type: str, topic_id: str, created_at: float, payload=None) -> None:
-        store.record_event({
-            "session_id": "s",
-            "slate_id": "slate",
-            "event_type": event_type,
-            "topic_id": topic_id,
-            "policy_id": "test",
-            "selection_mode": "test",
-            "propensity_reason": "test",
-            "payload": payload or {},
-            "created_at": created_at,
-        })
+        store.record_event(
+            {
+                "session_id": "s",
+                "slate_id": "slate",
+                "event_type": event_type,
+                "topic_id": topic_id,
+                "policy_id": "test",
+                "selection_mode": "test",
+                "propensity_reason": "test",
+                "payload": payload or {},
+                "created_at": created_at,
+            }
+        )
 
     event("dynamic_exposure", "old-exposure", now - 31 * day)
     event("dynamic_exposure", "new-exposure", now - day)
@@ -311,7 +326,9 @@ def test_store_prune_keeps_newest_counts_and_drops_training(tmp_path) -> None:
     event("topic_click", "opened", now - 400 * day)
     event("session_bound", "bound", now - 400 * day)
     event("not_interested", "dismissed", now - 400 * day)
-    event("session_summary", "old-summary", now - 400 * day, {"session_id": "session-old"})
+    event(
+        "session_summary", "old-summary", now - 400 * day, {"session_id": "session-old"}
+    )
     for revision, offset in enumerate((1, 2, 3)):
         event(
             "session_summary",
@@ -340,9 +357,16 @@ def test_store_prune_keeps_newest_counts_and_drops_training(tmp_path) -> None:
     assert ("session_bound", "bound") in remaining
     assert ("not_interested", "dismissed") in remaining
     assert ("session_summary", "old-summary") in remaining
-    assert len([
-        row for row in store.list_events() if row["event_type"] == "provider_invocation"
-    ]) == 40
+    assert (
+        len(
+            [
+                row
+                for row in store.list_events()
+                if row["event_type"] == "provider_invocation"
+            ]
+        )
+        == 40
+    )
     # The interval marker skips a second pass within an hour.
     assert store.prune(now=now) == {}
 
@@ -367,10 +391,16 @@ async def test_summarize_sessions_splits_a_long_first_preparation(monkeypatch) -
         for index in range(4)
     ]
     prompt_one = pipeline._summary_batch_estimate(
-        counter, snapshot, payloads[:1], reserved_output=0,
+        counter,
+        snapshot,
+        payloads[:1],
+        reserved_output=0,
     )
     prompt_two = pipeline._summary_batch_estimate(
-        counter, snapshot, payloads[:2], reserved_output=0,
+        counter,
+        snapshot,
+        payloads[:2],
+        reserved_output=0,
     )
     assert prompt_two > prompt_one
     # One session fits under half-window reserved; two need another batch.
@@ -413,7 +443,10 @@ async def test_summarize_sessions_splits_a_long_first_preparation(monkeypatch) -
     )
 
     assert len(calls) > 1
-    assert len({session["session_id"] for call in calls for session in call["sessions"]}) == 4
+    assert (
+        len({session["session_id"] for call in calls for session in call["sessions"]})
+        == 4
+    )
     assert {artifact.session_id for artifact in batch.artifacts} == {
         f"s{index}" for index in range(4)
     }
@@ -565,13 +598,18 @@ def test_session_summary_content_digest_ignores_summarizer_config() -> None:
 
 
 @pytest.mark.asyncio
-async def test_summarize_sessions_reuses_content_matched_summary_after_model_change() -> None:
+async def test_summarize_sessions_reuses_content_matched_summary_after_model_change() -> (
+    None
+):
     messages = (_message("s1", 0, "qing emperors", "twelve"),)
     snapshot = _snapshot(messages)
     first_calls: list[str] = []
 
-    async def first_invoke(stage: str, system_prompt: str, payload: str) -> dict[str, Any]:
+    async def first_invoke(
+        stage: str, system_prompt: str, payload: str
+    ) -> dict[str, Any]:
         import json
+
         first_calls.append(stage)
         parsed = json.loads(payload)
         return {
@@ -595,7 +633,9 @@ async def test_summarize_sessions_reuses_content_matched_summary_after_model_cha
         context_window_tokens=128_000,
     )
     batch_a = await topic._summarize_sessions(
-        snapshot, config=config_a, invoke_stage=first_invoke,
+        snapshot,
+        config=config_a,
+        invoke_stage=first_invoke,
     )
     assert first_calls == ["v6_session_summarizer"]
     assert len(batch_a.artifacts) == 1
@@ -603,7 +643,9 @@ async def test_summarize_sessions_reuses_content_matched_summary_after_model_cha
 
     second_calls: list[str] = []
 
-    async def second_invoke(stage: str, system_prompt: str, payload: str) -> dict[str, Any]:
+    async def second_invoke(
+        stage: str, system_prompt: str, payload: str
+    ) -> dict[str, Any]:
         second_calls.append(stage)
         raise AssertionError("content-matched summary must not be rewritten")
 
@@ -625,7 +667,9 @@ async def test_summarize_sessions_reuses_content_matched_summary_after_model_cha
         context_window_tokens=262_144,
     )
     batch_b = await topic._summarize_sessions(
-        snapshot, config=config_b, invoke_stage=second_invoke,
+        snapshot,
+        config=config_b,
+        invoke_stage=second_invoke,
     )
     assert second_calls == []
     assert batch_b.generated_summary_ids == ()
@@ -648,7 +692,9 @@ async def test_summarize_sessions_reuses_content_matched_summary_after_model_cha
     manifest = {
         "generation_input_snapshot_id": snapshot.input_snapshot_id,
         "context_scope": snapshot.context_scope,
-        "session_summary_artifacts": [summary.as_payload() for summary in batch_b.artifacts],
+        "session_summary_artifacts": [
+            summary.as_payload() for summary in batch_b.artifacts
+        ],
         "session_summary_coverage_receipt": dict(batch_b.coverage_receipt),
         "session_summary_materialization_receipt": materialization,
     }

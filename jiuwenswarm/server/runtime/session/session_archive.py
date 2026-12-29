@@ -145,7 +145,11 @@ class SessionArchiveService:
                         await asyncio.gather(lease, return_exceptions=True)
                     finally:
                         await _run_lifecycle_io(
-                            lc.renew_operation, kind, resource_id, self._owner_id, release=True
+                            lc.renew_operation,
+                            kind,
+                            resource_id,
+                            self._owner_id,
+                            release=True,
                         )
             finally:
                 if acquired:
@@ -215,14 +219,24 @@ class SessionArchiveService:
                 cached = parsed.get(path.name)
                 if cached is None or cached[0] != stamp:
                     operation = lc.read_json(path).get("operation") or {}
-                    if isinstance(operation, dict) and operation.get("status") in ("completed", "abandoned"):
+                    if isinstance(operation, dict) and operation.get("status") in (
+                        "completed",
+                        "abandoned",
+                    ):
                         operation = {}
                     if operation:
-                        operation_id = operation.get("operation_id") if isinstance(operation, dict) else None
+                        operation_id = (
+                            operation.get("operation_id")
+                            if isinstance(operation, dict)
+                            else None
+                        )
                         try:
                             lc.validate_id(operation_id)
                         except lc.LifecycleError:
-                            logger.warning("Skipping lifecycle recovery file with invalid operation_id: %s", path.name)
+                            logger.warning(
+                                "Skipping lifecycle recovery file with invalid operation_id: %s",
+                                path.name,
+                            )
                             operation = {}
                     parsed[path.name] = (stamp, operation)
                 else:
@@ -232,7 +246,9 @@ class SessionArchiveService:
             except FileNotFoundError:
                 continue
             except Exception:
-                logger.debug("lifecycle recovery scan deferred: %s", path.name, exc_info=True)
+                logger.debug(
+                    "lifecycle recovery scan deferred: %s", path.name, exc_info=True
+                )
         for name in parsed.keys() - seen:
             del parsed[name]
         return operations
@@ -242,7 +258,9 @@ class SessionArchiveService:
         parsed: dict[str, tuple[tuple[int, int, int], dict]] = {}
         while True:
             try:
-                operations = await asyncio.to_thread(self._scan_recovery_operations, parsed)
+                operations = await asyncio.to_thread(
+                    self._scan_recovery_operations, parsed
+                )
             except OSError:
                 logger.debug("lifecycle recovery directory unavailable", exc_info=True)
                 operations = []
@@ -272,7 +290,10 @@ class SessionArchiveService:
                         )
                     else:
                         await self.session(
-                            sid, kind, "", recovery_operation_id=operation["operation_id"]
+                            sid,
+                            kind,
+                            "",
+                            recovery_operation_id=operation["operation_id"],
                         )
                     failures.pop(sid, None)
                 except Exception:
@@ -356,20 +377,25 @@ class SessionArchiveService:
         project_id = await _run_lifecycle_io(_session_project_id, session_id)
         if not parent_operation:
             async with self.lock("project", project_id):
-                parent = (await _run_lifecycle_io(lc.state, "project", project_id)).get("operation")
+                parent = (await _run_lifecycle_io(lc.state, "project", project_id)).get(
+                    "operation"
+                )
                 if parent and parent["status"] != "completed":
                     raise lc.LifecycleError(
                         "OPERATION_IN_PROGRESS", "project operation is pending"
                     )
                 return await self._session(
-                    session_id, action, channel_id, project_id,
+                    session_id,
+                    action,
+                    channel_id,
+                    project_id,
                     recovery_operation_id=recovery_operation_id,
                 )
-        return await self._session(
-            session_id, action, channel_id, project_id
-        )
+        return await self._session(session_id, action, channel_id, project_id)
 
-    async def delete_offline_and_wait(self, session_id: str, channel_id: str) -> SessionDeleteResult:
+    async def delete_offline_and_wait(
+        self, session_id: str, channel_id: str
+    ) -> SessionDeleteResult:
         """Use the same durable delete journal while the offline gateway waits for completion."""
         await self.session(session_id, "delete", channel_id)
         task = self._finalizing.get(session_id)
@@ -378,10 +404,16 @@ class SessionArchiveService:
         state = await _run_lifecycle_io(lc.state, "session", session_id)
         operation = state.get("operation") or {}
         if state.get("deleted") and operation.get("status") == "completed":
-            return SessionDeleteResult(ok=True, session_id=session_id, channel_id=channel_id, deleted=True)
+            return SessionDeleteResult(
+                ok=True, session_id=session_id, channel_id=channel_id, deleted=True
+            )
         return SessionDeleteResult.failure(
-            session_id, code="DELETE_COMMIT_PENDING", recovery_required=True,
-            message="; ".join(operation.get("errors") or ["session deletion is pending"]),
+            session_id,
+            code="DELETE_COMMIT_PENDING",
+            recovery_required=True,
+            message="; ".join(
+                operation.get("errors") or ["session deletion is pending"]
+            ),
         )
 
     def _session_message_service(self):
@@ -410,7 +442,9 @@ class SessionArchiveService:
                 exc_info=True,
             )
 
-    async def _stop_subagents(self, session_id: str, action: str, channel_id: str) -> None:
+    async def _stop_subagents(
+        self, session_id: str, action: str, channel_id: str
+    ) -> None:
         """Release the Session's resident subagents instead of waiting them out.
 
         A subagent stays resident until something explicitly releases it, so it
@@ -457,24 +491,24 @@ class SessionArchiveService:
         session_id: str, action: str, project_id: str, operation: dict
     ) -> dict:
         if action == "archive":
-            return dict(
-                session_id=session_id,
-                ok=True,
-                archived=True,
-                archived_at=operation.get("archived_at"),
-                accepted=True,
-                finalizing=True,
-                stop_pending=True,
-                project_id=project_id,
-            )
-        return dict(
-            session_id=session_id,
-            ok=True,
-            accepted=True,
-            finalizing=True,
-            stop_pending=True,
-            project_id=project_id,
-        )
+            return {
+                "session_id": session_id,
+                "ok": True,
+                "archived": True,
+                "archived_at": operation.get("archived_at"),
+                "accepted": True,
+                "finalizing": True,
+                "stop_pending": True,
+                "project_id": project_id,
+            }
+        return {
+            "session_id": session_id,
+            "ok": True,
+            "accepted": True,
+            "finalizing": True,
+            "stop_pending": True,
+            "project_id": project_id,
+        }
 
     def _spawn_finalizer(
         self,
@@ -547,7 +581,9 @@ class SessionArchiveService:
         recovering: bool = False,
     ) -> None:
         if operation_id is None:
-            operation = (await _run_lifecycle_io(lc.state, "session", session_id)).get("operation") or {}
+            operation = (await _run_lifecycle_io(lc.state, "session", session_id)).get(
+                "operation"
+            ) or {}
             operation_id = str(operation.get("operation_id") or "")
         async with self._finalize_semaphore:
             busy_exc: BaseException | None = None
@@ -595,7 +631,9 @@ class SessionArchiveService:
                         busy_exc = exc
                         await asyncio.sleep(0.05)
                         continue
-                    operation = (await _run_lifecycle_io(lc.state, "session", session_id)).get("operation") or {}
+                    operation = (
+                        await _run_lifecycle_io(lc.state, "session", session_id)
+                    ).get("operation") or {}
                     attempts = int(operation.get("cleanup_attempts") or 0) + 1
                     await self._record_finalize_failure(
                         session_id, action, attempts, exc, operation_id
@@ -610,7 +648,9 @@ class SessionArchiveService:
             # `_recover` 每 10 秒重新 spawn 一次，同一个被残留 flock 占住的会话会被
             # 无限重试，每次还占一个收尾槽位约 2 秒。记一次可重试失败：退避按
             # `_cleanup_backoff` 生效，达到 `_MAX_CLEANUP_ATTEMPTS` 后转入 abandoned。
-            operation = (await _run_lifecycle_io(lc.state, "session", session_id)).get("operation") or {}
+            operation = (await _run_lifecycle_io(lc.state, "session", session_id)).get(
+                "operation"
+            ) or {}
             attempts = int(operation.get("cleanup_attempts") or 0) + 1
             await self._record_finalize_failure(
                 session_id,
@@ -717,9 +757,7 @@ class SessionArchiveService:
                 # still own resources that must be released before rmtree.
                 # Archive retries must also finish a captured generation: a
                 # previous stop timeout can leave it QUIESCING after work exits.
-                stopper = getattr(
-                    self.runtime, "stop_session_for_lifecycle", None
-                )
+                stopper = getattr(self.runtime, "stop_session_for_lifecycle", None)
                 if callable(stopper):
                     await stopper(
                         channel_id=owner_channel,
@@ -751,13 +789,17 @@ class SessionArchiveService:
         await _run_lifecycle_io(lc.update, "session", session_id, phase="fence_writes")
         await _run_lifecycle_io(lc.fence_writes, "session", session_id)
         if action == "delete":
-            await _run_lifecycle_io(lc.update, "session", session_id, phase="delete_directory")
+            await _run_lifecycle_io(
+                lc.update, "session", session_id, phase="delete_directory"
+            )
             from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
                 clear_deleted_skill_authorization,
             )
 
             await _run_lifecycle_io(
-                clear_deleted_skill_authorization, session_id, sessions_root=active.parent,
+                clear_deleted_skill_authorization,
+                session_id,
+                sessions_root=active.parent,
             )
             result = await self.runtime.delete_session(
                 channel_id=owner_channel, session_id=session_id
@@ -779,7 +821,9 @@ class SessionArchiveService:
             )
             await self._complete_session_delete(session_id, project_id, operation)
             return
-        await _run_lifecycle_io(lc.update, "session", session_id, phase="move_directory")
+        await _run_lifecycle_io(
+            lc.update, "session", session_id, phase="move_directory"
+        )
         archived_at = float(operation.get("archived_at") or time.time())
         await _run_lifecycle_io(
             self._move_session_directory,
@@ -796,31 +840,35 @@ class SessionArchiveService:
         remove_session_metadata_cache(session_id)
         if bool(operation.get("pin_reindex_required")):
             await _run_lifecycle_io(self.reindex_pins)
-        payload = dict(
-            session_id=session_id,
-            ok=True,
-            archived=True,
-            archived_at=archived_at,
-            stop_pending=False,
-            project_id=project_id,
-        )
+        payload = {
+            "session_id": session_id,
+            "ok": True,
+            "archived": True,
+            "archived_at": archived_at,
+            "stop_pending": False,
+            "project_id": project_id,
+        }
         await _run_lifecycle_io(
             lc.complete, "session", session_id, archived=True, result=payload
         )
         await self._drop_webui_session(session_id)
 
-    async def _complete_session_delete(self, session_id: str, project_id: str, operation: dict) -> None:
+    async def _complete_session_delete(
+        self, session_id: str, project_id: str, operation: dict
+    ) -> None:
         """Resume evaluation, snapshot and mailbox cleanup after runtime deletion."""
         from jiuwenswarm.server.runtime import tool_revert_runtime
 
         if operation.get("evaluation_workspace"):
             await self._cleanup_evaluation_workspace(session_id)
         await tool_revert_runtime.delete_session(session_id)
-        await _run_lifecycle_io(lc.update, "session", session_id, phase="cleanup_mailbox")
+        await _run_lifecycle_io(
+            lc.update, "session", session_id, phase="cleanup_mailbox"
+        )
         mailbox = self._session_message_service()
         if mailbox is not None:
             await mailbox.on_target_deleted(session_id)
-        payload = dict(session_id=session_id, ok=True, project_id=project_id)
+        payload = {"session_id": session_id, "ok": True, "project_id": project_id}
         await _run_lifecycle_io(
             lc.complete, "session", session_id, deleted=True, result=payload
         )
@@ -860,19 +908,21 @@ class SessionArchiveService:
         """
         with lc.resource_lock("session", session_id):
             operation = lc.state("session", session_id).get("operation") or {}
-            if operation.get("operation_id") != operation_id or operation.get("status") in {
+            if operation.get("operation_id") != operation_id or operation.get(
+                "status"
+            ) in {
                 "completed",
                 "abandoned",
             }:
                 return None
-            changes: dict = dict(
-                status="abandoned" if exhausted else "failed",
-                stop_pending=False,
-                retryable=not exhausted,
-                cleanup_next_at=next_at,
-                cleanup_exhausted=exhausted,
-                errors=[reason],
-            )
+            changes: dict = {
+                "status": "abandoned" if exhausted else "failed",
+                "stop_pending": False,
+                "retryable": not exhausted,
+                "cleanup_next_at": next_at,
+                "cleanup_exhausted": exhausted,
+                "errors": [reason],
+            }
             if attempts is not None:
                 # 单调不减：并发/重入时不要把已经记下的次数写回更小的值。
                 changes["cleanup_attempts"] = max(
@@ -940,8 +990,7 @@ class SessionArchiveService:
         if operation is None:
             return
         logger.error(
-            "session cleanup abandoned: session_id=%s action=%s attempts=%d "
-            "reason=%s",
+            "session cleanup abandoned: session_id=%s action=%s attempts=%d reason=%s",
             session_id,
             action,
             attempts,
@@ -961,7 +1010,10 @@ class SessionArchiveService:
                     )
 
     def _load_session_for_action(
-        self, session_id: str, action: str, recovery_operation_id: str | None,
+        self,
+        session_id: str,
+        action: str,
+        recovery_operation_id: str | None,
         preloaded_meta: dict | None,
     ) -> tuple[Path, Path, dict | None, bool, dict] | None:
         active, archived = lc.session_paths(session_id)
@@ -994,8 +1046,12 @@ class SessionArchiveService:
         try:
             await _run_lifecycle_io(delete_evaluation_workspace, session_id)
         except (OSError, ValueError, RuntimeError) as exc:
-            logger.exception("Evaluation workspace cleanup failed: session_id=%s", session_id)
-            raise lc.LifecycleError("DELETE_FAILED", "evaluation workspace cleanup failed") from exc
+            logger.exception(
+                "Evaluation workspace cleanup failed: session_id=%s", session_id
+            )
+            raise lc.LifecycleError(
+                "DELETE_FAILED", "evaluation workspace cleanup failed"
+            ) from exc
 
     @staticmethod
     async def _drop_webui_session(session_id: str, *, permanent: bool = True) -> None:
@@ -1010,7 +1066,11 @@ class SessionArchiveService:
         await reopen_webui_session(session_id)
 
     async def _delete_evaluation(
-        self, session_id: str, channel_id: str, project_id: str, target: tuple[str, bool],
+        self,
+        session_id: str,
+        channel_id: str,
+        project_id: str,
+        target: tuple[str, bool],
     ) -> dict:
         owner, stopped = target
         if not stopped:
@@ -1018,10 +1078,14 @@ class SessionArchiveService:
             eval_sessions.release(session_id, confirmed=True)
         await self._cleanup_evaluation_workspace(session_id)
         await self._drop_webui_session(session_id)
-        return dict(
-            session_id=session_id, project_id=project_id, ok=True, accepted=True,
-            finalizing=False, stop_pending=False,
-        )
+        return {
+            "session_id": session_id,
+            "project_id": project_id,
+            "ok": True,
+            "accepted": True,
+            "finalizing": False,
+            "stop_pending": False,
+        }
 
     async def _session(
         self,
@@ -1036,10 +1100,18 @@ class SessionArchiveService:
         async with self.lock("session", session_id):
             try:
                 snapshot = await _run_lifecycle_io(
-                    self._load_session_for_action, session_id, action, recovery_operation_id, preloaded_meta
+                    self._load_session_for_action,
+                    session_id,
+                    action,
+                    recovery_operation_id,
+                    preloaded_meta,
                 )
             except lc.LifecycleError as exc:
-                if action != "delete" or recovery_operation_id is not None or exc.code != "NOT_FOUND":
+                if (
+                    action != "delete"
+                    or recovery_operation_id is not None
+                    or exc.code != "NOT_FOUND"
+                ):
                     raise
                 target = eval_sessions.delete_target(session_id)
                 if target is None:
@@ -1124,8 +1196,12 @@ class SessionArchiveService:
                 # A failed archive still holds the logical "archived" result.
                 # Deleting it must persist the new intent instead of bouncing
                 # off the leftover operation; physical cleanup stays best-effort.
-                await asyncio.to_thread(lc.abandon_failed_operation, "session", session_id, "archive")
-                previous = (await asyncio.to_thread(lc.state, "session", session_id)).get("operation")
+                await asyncio.to_thread(
+                    lc.abandon_failed_operation, "session", session_id, "archive"
+                )
+                previous = (
+                    await asyncio.to_thread(lc.state, "session", session_id)
+                ).get("operation")
                 pending = bool(previous and previous.get("status") != "completed")
             else:
                 raise lc.LifecycleError(
@@ -1146,21 +1222,25 @@ class SessionArchiveService:
                 previous.get("stop_generation"),
                 operation_id=str(previous.get("operation_id") or ""),
             )
-            return self._accepted_payload(
-                session_id, action, project_id, previous
-            )
-        if not pending and action == "archive" and await asyncio.to_thread(archived.exists):
+            return self._accepted_payload(session_id, action, project_id, previous)
+        if (
+            not pending
+            and action == "archive"
+            and await asyncio.to_thread(archived.exists)
+        ):
             await self._drop_webui_session(session_id)
-            return dict(
-                session_id=session_id,
-                ok=True,
-                archived=True,
-                archived_at=await asyncio.to_thread(self.archive_time, session_id, archived, meta),
-                accepted=True,
-                finalizing=False,
-                stop_pending=False,
-                project_id=project_id,
-            )
+            return {
+                "session_id": session_id,
+                "ok": True,
+                "archived": True,
+                "archived_at": await asyncio.to_thread(
+                    self.archive_time, session_id, archived, meta
+                ),
+                "accepted": True,
+                "finalizing": False,
+                "stop_pending": False,
+                "project_id": project_id,
+            }
         await asyncio.to_thread(
             lc.begin, "session", session_id, action, block_execution=True
         )
@@ -1176,13 +1256,15 @@ class SessionArchiveService:
             or operation.get("pin_reindex_required")
         )
         await asyncio.to_thread(
-            lc.update, "session",
+            lc.update,
+            "session",
             session_id,
             project_id=project_id,
             channel_id=owner_channel_id,
             stop_generation=generation,
             pin_reindex_required=pin_reindex_required,
-            evaluation_workspace=action == "delete" and (
+            evaluation_workspace=action == "delete"
+            and (
                 bool((previous or {}).get("evaluation_workspace"))
                 or eval_sessions.delete_target(session_id) is not None
             ),
@@ -1199,17 +1281,23 @@ class SessionArchiveService:
             # part of the background finalizer, so the response is not delayed.
             mailbox.block_target_delete(session_id)
         self._spawn_finalizer(
-            session_id, action, owner_channel_id, project_id, generation,
+            session_id,
+            action,
+            owner_channel_id,
+            project_id,
+            generation,
             operation_id=operation["operation_id"],
         )
         return self._accepted_payload(session_id, action, project_id, operation)
 
     def _begin_unarchive(
-        self, session_id: str, project_id: str, pin_reindex_required: bool, accepted: dict
+        self,
+        session_id: str,
+        project_id: str,
+        pin_reindex_required: bool,
+        accepted: dict,
     ) -> dict:
-        operation = lc.begin(
-            "session", session_id, "unarchive", block_execution=True
-        )
+        operation = lc.begin("session", session_id, "unarchive", block_execution=True)
         # The drained I/O may commit admission and then propagate cancellation
         # instead of returning. Preserve this exact operation for its cleanup.
         accepted.update(operation)
@@ -1240,8 +1328,12 @@ class SessionArchiveService:
             if previous.get("status") in {"failed", "abandoned"}:
                 # A failed cleanup must not make the Session impossible to
                 # unarchive.  Close the leftover operation, then take over.
-                await _run_lifecycle_io(lc.abandon_failed_operation, "session", session_id, "archive")
-                previous = (await _run_lifecycle_io(lc.state, "session", session_id)).get("operation")
+                await _run_lifecycle_io(
+                    lc.abandon_failed_operation, "session", session_id, "archive"
+                )
+                previous = (
+                    await _run_lifecycle_io(lc.state, "session", session_id)
+                ).get("operation")
                 pending = bool(previous and previous.get("status") != "completed")
                 took_over_failed_archive = True
             elif previous.get("status") != "completed":
@@ -1257,25 +1349,32 @@ class SessionArchiveService:
             await _run_lifecycle_io(self._restore_hidden_project, project_id)
             # Already back in the active area: make sure a stale fence from an
             # earlier failure cannot keep it hidden from the workspace.
-            await _run_lifecycle_io(lc.set_visibility, "session", session_id, blocked=False, deleted=False)
-            await self._reopen_webui_session(session_id)
-            return dict(
-                session_id=session_id,
-                ok=True,
-                restored=took_over_failed_archive,
-                project_id=project_id,
+            await _run_lifecycle_io(
+                lc.set_visibility, "session", session_id, blocked=False, deleted=False
             )
+            await self._reopen_webui_session(session_id)
+            return {
+                "session_id": session_id,
+                "ok": True,
+                "restored": took_over_failed_archive,
+                "project_id": project_id,
+            }
         operation = {}
         try:
             operation = await _run_lifecycle_io(
-                self._begin_unarchive, session_id, project_id, pin_reindex_required, operation
+                self._begin_unarchive,
+                session_id,
+                project_id,
+                pin_reindex_required,
+                operation,
             )
             pin_reindex_required = bool(operation.get("pin_reindex_required"))
             # 项目被移除时,归档区是它唯一还能被看到的内容。先把项目
             # 恢复出来,否则会话离开归档页后在工作区里也找不到。
             await _run_lifecycle_io(self._restore_hidden_project, project_id)
             await _run_lifecycle_io(
-                lc.update, "session",
+                lc.update,
+                "session",
                 session_id,
                 phase="move_directory",
                 status="running",
@@ -1300,27 +1399,32 @@ class SessionArchiveService:
             if pin_reindex_required:
                 # 刚搬回活跃区的会话仍在执行栅栏内，reindex_pins 默认跳过
                 # blocked 会话，这里显式让它写回这一条的序号。
-                await _run_lifecycle_io(
-                    self.reindex_pins, include_blocked=session_id
-                )
-            payload = dict(
-                session_id=session_id,
-                ok=True,
-                restored=True,
-                project_id=project_id,
-            )
+                await _run_lifecycle_io(self.reindex_pins, include_blocked=session_id)
+            payload = {
+                "session_id": session_id,
+                "ok": True,
+                "restored": True,
+                "project_id": project_id,
+            }
             await _run_lifecycle_io(lc.complete, "session", session_id, result=payload)
             await self._reopen_webui_session(session_id)
             return payload
         except BaseException as exc:
             retryable = getattr(exc, "code", "") not in {
-                "SESSION_ID_CONFLICT", "BAD_REQUEST", "PROJECT_NAME_CONFLICT",
+                "SESSION_ID_CONFLICT",
+                "BAD_REQUEST",
+                "PROJECT_NAME_CONFLICT",
             }
             reason = str(exc) if isinstance(exc, Exception) else "operation cancelled"
             if operation.get("operation_id"):
                 try:
                     await _run_lifecycle_io(
-                        self._save_unarchive_failure, session_id, operation["operation_id"], active, reason, retryable
+                        self._save_unarchive_failure,
+                        session_id,
+                        operation["operation_id"],
+                        active,
+                        reason,
+                        retryable,
                     )
                 finally:
                     self._poke_recovery()
@@ -1334,10 +1438,21 @@ class SessionArchiveService:
     ) -> None:
         with lc.resource_lock("session", session_id):
             operation = lc.state("session", session_id).get("operation") or {}
-            if operation.get("operation_id") != operation_id or operation.get("status") == "completed":
+            if (
+                operation.get("operation_id") != operation_id
+                or operation.get("status") == "completed"
+            ):
                 return
-            lc.update("session", session_id, status="failed", errors=[reason], retryable=retryable)
-            lc.set_visibility("session", session_id, blocked=not active.exists(), deleted=False)
+            lc.update(
+                "session",
+                session_id,
+                status="failed",
+                errors=[reason],
+                retryable=retryable,
+            )
+            lc.set_visibility(
+                "session", session_id, blocked=not active.exists(), deleted=False
+            )
 
     @staticmethod
     def _restore_hidden_project(project_id: str) -> None:
@@ -1393,7 +1508,7 @@ class SessionArchiveService:
                             raise
                         # Windows 句柄常被杀软/索引器多握几秒：线性 50ms 步进
                         # 累计约 0.5s 就放弃；指数退避把重试窗口放大到约 3s。
-                        time.sleep(0.2 * 2 ** attempt)
+                        time.sleep(0.2 * 2**attempt)
             meta = lc.read_json(destination / "metadata.json")
             if action == "archive":
                 # 置顶状态原样保留:归档只是离开活跃区,取消归档后会话要回到
@@ -1530,9 +1645,7 @@ class SessionArchiveService:
                 if meta and not meta.get("archived_at"):
                     self.archive_time(sid, directory, meta)
             except Exception:
-                logger.debug(
-                    "archived_at backfill deferred: %s", sid, exc_info=True
-                )
+                logger.debug("archived_at backfill deferred: %s", sid, exc_info=True)
 
     @staticmethod
     def _listing_archived_at(directory: Path, meta: dict, value: dict) -> float:
@@ -1631,9 +1744,7 @@ class SessionArchiveService:
                 # listing: a mid-scan unarchive/delete raises NOT_FOUND /
                 # OPERATION_IN_PROGRESS, stray directory names fail
                 # validate_id, corrupt metadata fails to parse.
-                logger.debug(
-                    "archived listing skipped session %s", sid, exc_info=True
-                )
+                logger.debug("archived listing skipped session %s", sid, exc_info=True)
                 continue
         # Archive is accepted before its directory moves.  Surface those
         # sessions immediately so a Session never disappears from both the
@@ -1676,9 +1787,7 @@ class SessionArchiveService:
                         "project_name": project.name if project else None,
                         "project_hidden": bool(project.hidden) if project else False,
                         "finalizing": operation.get("status") == "running",
-                        "cleanup_exhausted": bool(
-                            operation.get("cleanup_exhausted")
-                        ),
+                        "cleanup_exhausted": bool(operation.get("cleanup_exhausted")),
                         **lc.projection(
                             "session",
                             sid,
@@ -1773,9 +1882,12 @@ class SessionArchiveService:
                     continue
                 # Name match first: conventionally named cron_* sessions are
                 # identified without touching their metadata on disk.
-                if not SessionArchiveService._cron_session_name_matches(
-                    path.name, cron_id
-                ) and lc.raw_metadata(path.name).get("cron_id") != cron_id:
+                if (
+                    not SessionArchiveService._cron_session_name_matches(
+                        path.name, cron_id
+                    )
+                    and lc.raw_metadata(path.name).get("cron_id") != cron_id
+                ):
                     continue
                 result.append(path.name)
         return result
@@ -1790,9 +1902,10 @@ class SessionArchiveService:
                 if not path.is_dir():
                     continue
                 meta = lc.raw_metadata(path.name)
-                if SessionArchiveService._cron_session_name_matches(
-                    path.name, cron_id
-                ) or meta.get("cron_id") == cron_id:
+                if (
+                    SessionArchiveService._cron_session_name_matches(path.name, cron_id)
+                    or meta.get("cron_id") == cron_id
+                ):
                     result.append((path.name, meta))
         return result
 
@@ -1832,31 +1945,39 @@ class SessionArchiveService:
                                 sid, "delete", channel_id, pid, preloaded_meta=meta
                             )
                         except PermissionError:
-                            logger.exception("Cron session deletion denied: session_id=%s", sid)
-                            results[sid] = dict(
-                                session_id=sid,
-                                ok=False,
-                                code="SESSION_ACCESS_DENIED",
-                                error="SESSION_ACCESS_DENIED",
+                            logger.exception(
+                                "Cron session deletion denied: session_id=%s", sid
                             )
+                            results[sid] = {
+                                "session_id": sid,
+                                "ok": False,
+                                "code": "SESSION_ACCESS_DENIED",
+                                "error": "SESSION_ACCESS_DENIED",
+                            }
                         except lc.LifecycleError as exc:
-                            results[sid] = dict(
-                                session_id=sid, ok=False, code=exc.code, error=str(exc)
-                            )
+                            results[sid] = {
+                                "session_id": sid,
+                                "ok": False,
+                                "code": exc.code,
+                                "error": str(exc),
+                            }
             except lc.LifecycleError as exc:
                 # Lock entry or the parent-operation check failed for the
                 # group; mirror the former per-session failure entries.
                 for sid, _ in group[index:]:
-                    results[sid] = dict(
-                        session_id=sid, ok=False, code=exc.code, error=str(exc)
-                    )
+                    results[sid] = {
+                        "session_id": sid,
+                        "ok": False,
+                        "code": exc.code,
+                        "error": str(exc),
+                    }
         ordered = [results[sid] for sid in sorted(results, key=order.__getitem__)]
-        return dict(
-            cron_id=cron_id,
-            succeeded_count=sum(item["ok"] for item in ordered),
-            failed_count=sum(not item["ok"] for item in ordered),
-            results=ordered,
-        )
+        return {
+            "cron_id": cron_id,
+            "succeeded_count": sum(item["ok"] for item in ordered),
+            "failed_count": sum(not item["ok"] for item in ordered),
+            "results": ordered,
+        }
 
     async def project_batch(
         self, project_id: str, action: str, channel_id: str
@@ -1927,9 +2048,9 @@ class SessionArchiveService:
                         )
                     )
             succeeded = sum(item["ok"] for item in results)
-            return dict(
-                project_id=project_id,
-                succeeded_count=succeeded,
-                failed_count=len(results) - succeeded,
-                results=results,
-            )
+            return {
+                "project_id": project_id,
+                "succeeded_count": succeeded,
+                "failed_count": len(results) - succeeded,
+                "results": results,
+            }

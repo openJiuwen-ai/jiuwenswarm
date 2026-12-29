@@ -74,9 +74,9 @@ class _FakeRunner:
         )
 
 
-
 class _FakeAuthProc:
     """Fake auth proc: running (poll None) with stashed initial output."""
+
     def __init__(self, initial_output: str) -> None:
         self._initial = initial_output
         self._rc: int | None = None
@@ -86,6 +86,7 @@ class _FakeAuthProc:
 
     def set_done(self) -> None:
         self._rc = 0
+
 
 class TestVersionUtils:
     def test_parse_version(self) -> None:
@@ -98,14 +99,25 @@ class TestVersionUtils:
         assert _version_eq("1.0.70", "1.0.79") is False
 
     def test_pin_init_command(self) -> None:
-        assert _pin_init_command("npm install -g @wecom/cli@{version}", "0.1.9") == "npm install -g @wecom/cli@0.1.9"
-        assert _pin_init_command("py -m pip install gitcode-cli=={version}", "0.9.0") == "py -m pip install gitcode-cli==0.9.0"
-        assert _pin_init_command("npm install -g @wecom/cli", "0.1.9") == "npm install -g @wecom/cli"
+        assert (
+            _pin_init_command("npm install -g @wecom/cli@{version}", "0.1.9")
+            == "npm install -g @wecom/cli@0.1.9"
+        )
+        assert (
+            _pin_init_command("py -m pip install gitcode-cli=={version}", "0.9.0")
+            == "py -m pip install gitcode-cli==0.9.0"
+        )
+        assert (
+            _pin_init_command("npm install -g @wecom/cli", "0.1.9")
+            == "npm install -g @wecom/cli"
+        )
         assert _pin_init_command("", "0.1.9") == ""
 
 
 class TestCommandResolution:
-    def test_harmony_resolves_bare_executable_to_absolute_path(self, monkeypatch) -> None:
+    def test_harmony_resolves_bare_executable_to_absolute_path(
+        self, monkeypatch
+    ) -> None:
         monkeypatch.setenv("JIUWEN_HARMONY_RUNTIME", "1")
         monkeypatch.setattr(cli_driver.sys, "platform", "linux")
         monkeypatch.setattr(
@@ -121,7 +133,9 @@ class TestCommandResolution:
             "@larksuite/cli",
         ]
 
-    def test_harmony_hnp_path_enables_resolution_without_marker(self, monkeypatch) -> None:
+    def test_harmony_hnp_path_enables_resolution_without_marker(
+        self, monkeypatch
+    ) -> None:
         monkeypatch.delenv("JIUWEN_HARMONY_RUNTIME", raising=False)
         monkeypatch.setattr(cli_driver.sys, "platform", "linux")
         monkeypatch.setenv(
@@ -150,7 +164,9 @@ class TestCommandResolution:
             "--version",
         ]
 
-    def test_non_harmony_posix_keeps_existing_bare_command_behavior(self, monkeypatch) -> None:
+    def test_non_harmony_posix_keeps_existing_bare_command_behavior(
+        self, monkeypatch
+    ) -> None:
         monkeypatch.delenv("JIUWEN_HARMONY_RUNTIME", raising=False)
         monkeypatch.setattr(cli_driver.sys, "platform", "linux")
 
@@ -161,7 +177,9 @@ class TestCommandResolution:
 
         assert _safe_split_command("node --version") == ["node", "--version"]
 
-    def test_default_runner_passes_harmony_absolute_path_to_subprocess(self, monkeypatch) -> None:
+    def test_default_runner_passes_harmony_absolute_path_to_subprocess(
+        self, monkeypatch
+    ) -> None:
         monkeypatch.setenv("JIUWEN_HARMONY_RUNTIME", "1")
         monkeypatch.setattr(cli_driver.sys, "platform", "linux")
         monkeypatch.setattr(shutil, "which", lambda _: "/data/app/hnp/bin/node")
@@ -187,7 +205,9 @@ class TestCommandResolution:
 class TestExtractUrl:
     def test_prefers_domain_hint(self) -> None:
         text = "visit https://accounts.feishu.cn/abc and also https://open.feishu.cn/x"
-        assert _extract_url(text, "accounts.feishu.cn") == "https://accounts.feishu.cn/abc"
+        assert (
+            _extract_url(text, "accounts.feishu.cn") == "https://accounts.feishu.cn/abc"
+        )
 
     def test_no_url(self) -> None:
         assert _extract_url("plain text", "x") is None
@@ -195,14 +215,16 @@ class TestExtractUrl:
 
 class TestCliDriverInstall:
     def test_install_success_version_ok(self) -> None:
-        runner = _FakeRunner({
-            "npm install -g @larksuite/cli": CommandResult(
-                "npm install -g @larksuite/cli", 0, stdout="installed"
-            ),
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.79"
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "npm install -g @larksuite/cli": CommandResult(
+                    "npm install -g @larksuite/cli", 0, stdout="installed"
+                ),
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.79"
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.install()
         assert res.installed is True
@@ -211,25 +233,28 @@ class TestCliDriverInstall:
         assert res.error == ""
 
     def test_install_version_too_low(self) -> None:
-        runner = _FakeRunner({
-            "npm install -g @larksuite/cli": CommandResult(
-                "npm install -g @larksuite/cli", 0
-            ),
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.70"
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "npm install -g @larksuite/cli": CommandResult(
+                    "npm install -g @larksuite/cli", 0
+                ),
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.70"
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.install()
         assert res.version_ok is False
 
-
     def test_install_skips_init_when_version_ok(self) -> None:
-        runner = _FakeRunner({
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.79"
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.79"
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.install()
         assert res.version_ok is True
@@ -268,14 +293,16 @@ class TestCliDriverInstall:
         the frontend hint can show the exact upgrade/downgrade command."""
         m = _mkmanifest()
         m.init_cmd = "npm install -g @larksuite/cli@{version}"
-        runner = _FakeRunner({
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.70"
-            ),
-            "npm install -g @larksuite/cli@1.0.79": CommandResult(
-                "npm install -g @larksuite/cli@1.0.79", 0
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version", 0, stdout="lark-cli 1.0.70"
+                ),
+                "npm install -g @larksuite/cli@1.0.79": CommandResult(
+                    "npm install -g @larksuite/cli@1.0.79", 0
+                ),
+            }
+        )
         drv = CliDriver("feishu", m, runner)
         res = drv.install()
         assert res.install_cmd == "npm install -g @larksuite/cli@1.0.79"
@@ -286,18 +313,22 @@ class TestCliDriverInstall:
         it to MCP_RUNTIME_MISSING instead of leaking "[WinError 2]". The fake
         runner returns a CommandResult carrying the kind that default_runner
         would set when subprocess raises FileNotFoundError."""
-        runner = _FakeRunner({
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", -1,
-                stderr="[WinError 2] 系统找不到指定的文件",
-                error_kind=ERR_BINARY_NOT_FOUND,
-            ),
-            "npm install -g @larksuite/cli": CommandResult(
-                "npm install -g @larksuite/cli", -1,
-                stderr="[WinError 2]",
-                error_kind=ERR_BINARY_NOT_FOUND,
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version",
+                    -1,
+                    stderr="[WinError 2] 系统找不到指定的文件",
+                    error_kind=ERR_BINARY_NOT_FOUND,
+                ),
+                "npm install -g @larksuite/cli": CommandResult(
+                    "npm install -g @larksuite/cli",
+                    -1,
+                    stderr="[WinError 2]",
+                    error_kind=ERR_BINARY_NOT_FOUND,
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.install()
         assert res.version_ok is False
@@ -308,15 +339,20 @@ class TestCliDriverInstall:
         """npm install ran (rc!=0) with a network error stays error_kind=''
         — it is NOT binary_not_found, so _classify_install_failure maps it to
         MCP_INSTALL_NETWORK via stderr markers, not MCP_RUNTIME_MISSING."""
-        runner = _FakeRunner({
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", -1, stderr="not found",
-            ),
-            "npm install -g @larksuite/cli": CommandResult(
-                "npm install -g @larksuite/cli", 1,
-                stderr="npm ERR! code ETIMEDOUT registry timeout",
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version",
+                    -1,
+                    stderr="not found",
+                ),
+                "npm install -g @larksuite/cli": CommandResult(
+                    "npm install -g @larksuite/cli",
+                    1,
+                    stderr="npm ERR! code ETIMEDOUT registry timeout",
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.install()
         assert res.version_ok is False
@@ -327,16 +363,21 @@ class TestCliDriverInstall:
         """npm postinstall could not spawn powershell → error_kind=
         install_script_dep, surfacing the real cause (missing PowerShell)
         instead of a misleading MCP_CLI_INCOMPLETE / MCP_RUNTIME_MISSING."""
-        runner = _FakeRunner({
-            "lark-cli.cmd --version": CommandResult(
-                "lark-cli.cmd --version", -1, stderr="not found",
-                error_kind=ERR_BINARY_NOT_FOUND,
-            ),
-            "npm install -g @larksuite/cli": CommandResult(
-                "npm install -g @larksuite/cli", 1,
-                stderr="npm ERR! command failed\nnpm ERR! spawn powershell.exe ENOENT",
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd --version": CommandResult(
+                    "lark-cli.cmd --version",
+                    -1,
+                    stderr="not found",
+                    error_kind=ERR_BINARY_NOT_FOUND,
+                ),
+                "npm install -g @larksuite/cli": CommandResult(
+                    "npm install -g @larksuite/cli",
+                    1,
+                    stderr="npm ERR! command failed\nnpm ERR! spawn powershell.exe ENOENT",
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.install()
         assert res.version_ok is False
@@ -345,11 +386,16 @@ class TestCliDriverInstall:
         # install script's own diagnosis.
         assert "powershell" in res.error
 
+
 class TestCliDriverAuth:
     def test_auth_step_skipif_skips(self) -> None:
-        runner = _FakeRunner({
-            "lark-cli.cmd config show": CommandResult("lark-cli.cmd config show", 0),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd config show": CommandResult(
+                    "lark-cli.cmd config show", 0
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         r = drv.auth_step(0)
         assert r.succeeded is True
@@ -358,7 +404,12 @@ class TestCliDriverAuth:
     def test_auth_step_extracts_url(self) -> None:
         out = "open https://accounts.feishu.cn/login?token=abc to authorize"
         proc = _FakeAuthProc(out)
-        drv = CliDriver("feishu", _mkmanifest(), _FakeRunner({}), proc_runner=lambda cmd: (proc, out))
+        drv = CliDriver(
+            "feishu",
+            _mkmanifest(),
+            _FakeRunner({}),
+            proc_runner=lambda cmd: (proc, out),
+        )
         r = drv.auth_step(1)
         assert r.succeeded is True
         assert r.needs_user_action is True
@@ -396,7 +447,9 @@ class TestCliDriverAuthUrlDomain:
         runner = _FakeRunner({})
         out = "open https://meeting.tencent.com/auth?code=abc to authorize"
         proc = _FakeAuthProc(out)
-        drv = CliDriver("tmeet", _mk_tmeet_manifest(), runner, proc_runner=lambda cmd: (proc, out))
+        drv = CliDriver(
+            "tmeet", _mk_tmeet_manifest(), runner, proc_runner=lambda cmd: (proc, out)
+        )
         r = drv.auth_step(0)
         assert runner.calls == []
         assert r.succeeded is True
@@ -415,7 +468,9 @@ class TestCliDriverAuthUrlDomain:
         r = drv._start_auth_proc(0, cmd, "meeting.tencent.com")
         assert r.auth_url == "https://meeting.tencent.com/auth?code=xyz"
 
-    def test_domain_step_waits_past_the_default_window(self, tmp_path: Path, monkeypatch) -> None:
+    def test_domain_step_waits_past_the_default_window(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
         """A slow first run still gets its URL: domain steps use the longer window."""
         script = tmp_path / "slow_login.py"
         script.write_text(
@@ -436,7 +491,9 @@ class TestCliDriverAuthUrlDomain:
             cli_driver.cancel_pending_auth_proc("tmeet")
         assert r.auth_url == "https://meeting.tencent.com/auth?code=slow"
 
-    def test_silent_login_returns_within_the_url_wait(self, tmp_path: Path, monkeypatch) -> None:
+    def test_silent_login_returns_within_the_url_wait(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
         """A silent login must not block past _AUTH_URL_WAIT_S."""
         script = tmp_path / "silent_login.py"
         script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
@@ -456,22 +513,26 @@ class TestCliDriverAuthUrlDomain:
 
 class TestCliDriverStatus:
     def test_status_authenticated(self) -> None:
-        runner = _FakeRunner({
-            "lark-cli.cmd auth status": CommandResult(
-                "lark-cli.cmd auth status", 0, stdout='{"identity": "user"}'
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd auth status": CommandResult(
+                    "lark-cli.cmd auth status", 0, stdout='{"identity": "user"}'
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         r = drv.status()
         assert r.authenticated is True
         assert r.matched.get("identity") == "user"
 
     def test_status_not_authenticated(self) -> None:
-        runner = _FakeRunner({
-            "lark-cli.cmd auth status": CommandResult(
-                "lark-cli.cmd auth status", 0, stdout='{"identity": "guest"}'
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "lark-cli.cmd auth status": CommandResult(
+                    "lark-cli.cmd auth status", 0, stdout='{"identity": "guest"}'
+                ),
+            }
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         r = drv.status()
         assert r.authenticated is False
@@ -485,12 +546,15 @@ class TestCliDriverStatus:
             status_cmd="dws.cmd auth status",
             status_match={"authenticated": "true"},
         )
-        runner = _FakeRunner({
-            "dws.cmd auth status": CommandResult(
-                "dws.cmd auth status", 0,
-                stdout='{"authenticated": true, "user_name": "李雷"}',
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "dws.cmd auth status": CommandResult(
+                    "dws.cmd auth status",
+                    0,
+                    stdout='{"authenticated": true, "user_name": "李雷"}',
+                ),
+            }
+        )
         drv = CliDriver("dingtalk", m, runner)
         r = drv.status()
         assert r.authenticated is True
@@ -510,12 +574,15 @@ class TestCliDriverStatus:
             status_cmd="dws.cmd auth status",
             status_match_str=r'"authenticated"\s*:\s*true',
         )
-        runner = _FakeRunner({
-            "dws.cmd auth status": CommandResult(
-                "dws.cmd auth status", 0,
-                stdout='{"success": true, "authenticated": true, "user": "李雷"}',
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "dws.cmd auth status": CommandResult(
+                    "dws.cmd auth status",
+                    0,
+                    stdout='{"success": true, "authenticated": true, "user": "李雷"}',
+                ),
+            }
+        )
         drv = CliDriver("dingtalk", m, runner)
         r = drv.status()
         assert r.authenticated is True
@@ -526,12 +593,15 @@ class TestCliDriverStatus:
             status_cmd="dws.cmd auth status",
             status_match_str=r'"authenticated"\s*:\s*true',
         )
-        runner = _FakeRunner({
-            "dws.cmd auth status": CommandResult(
-                "dws.cmd auth status", 0,
-                stdout='{"success": false, "authenticated": false}',
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "dws.cmd auth status": CommandResult(
+                    "dws.cmd auth status",
+                    0,
+                    stdout='{"success": false, "authenticated": false}',
+                ),
+            }
+        )
         drv = CliDriver("dingtalk", m, runner)
         r = drv.status()
         assert r.authenticated is False
@@ -543,12 +613,15 @@ class TestCliDriverStatus:
             status_cmd="wecom-cli.cmd auth show",
             status_match_str=r'"id"\s*:\s*"',
         )
-        runner = _FakeRunner({
-            "wecom-cli.cmd auth show": CommandResult(
-                "wecom-cli.cmd auth show", 0,
-                stdout='{"create_time": 1785835061, "id": "aibZ8-8BABctqH8GwkBTBKPlqGxXABv9gwa"}',
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "wecom-cli.cmd auth show": CommandResult(
+                    "wecom-cli.cmd auth show",
+                    0,
+                    stdout='{"create_time": 1785835061, "id": "aibZ8-8BABctqH8GwkBTBKPlqGxXABv9gwa"}',
+                ),
+            }
+        )
         drv = CliDriver("wecom", m, runner)
         r = drv.status()
         assert r.authenticated is True
@@ -556,9 +629,9 @@ class TestCliDriverStatus:
 
 class TestCliDriverUnauth:
     def test_unauth_runs_logout(self) -> None:
-        runner = _FakeRunner({
-            "lark-cli.cmd auth logout": CommandResult("lark-cli.cmd auth logout", 0)
-        })
+        runner = _FakeRunner(
+            {"lark-cli.cmd auth logout": CommandResult("lark-cli.cmd auth logout", 0)}
+        )
         drv = CliDriver("feishu", _mkmanifest(), runner)
         res = drv.unauth()
         assert res.succeeded is True
@@ -567,6 +640,7 @@ class TestCliDriverUnauth:
 # ---------------------------------------------------------------------------
 # SkillInstaller
 # ---------------------------------------------------------------------------
+
 
 class TestSkillInstaller:
     def _setup_marketplace(self, tmp_path: Path) -> Path:
@@ -597,7 +671,10 @@ class TestSkillInstaller:
                 pass
 
         with (
-            patch("jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir", return_value=ws),
+            patch(
+                "jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir",
+                return_value=ws,
+            ),
             patch(
                 "jiuwenswarm.server.runtime.skill.skill_manager.SkillManager",
                 FakeMgr,
@@ -619,7 +696,10 @@ class TestSkillInstaller:
         ws = tmp_path / "workspace"
         ws.mkdir(parents=True)
         with (
-            patch("jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir", return_value=ws),
+            patch(
+                "jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir",
+                return_value=ws,
+            ),
             patch(
                 "jiuwenswarm.server.runtime.skill.skill_manager.SkillManager",
                 lambda *a, **k: None,
@@ -632,9 +712,11 @@ class TestSkillInstaller:
             with pytest.raises(KeyError):
                 install_mcp_skills("nope")
 
+
 # ---------------------------------------------------------------------------
 # awesun-style manifest: single-object auth + statusMatch substring
 # ---------------------------------------------------------------------------
+
 
 def _awesun_manifest_dict() -> dict:
     return {
@@ -662,11 +744,13 @@ class TestAwesunManifest:
 
     def test_status_match_str_authenticated(self) -> None:
         m = CliManifest.from_dict(_awesun_manifest_dict())
-        runner = _FakeRunner({
-            "awesun-cli login status": CommandResult(
-                "awesun-cli login status", 0, stdout="Logged in as user@example"
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "awesun-cli login status": CommandResult(
+                    "awesun-cli login status", 0, stdout="Logged in as user@example"
+                ),
+            }
+        )
         drv = CliDriver("awesun", m, runner)
         r = drv.status()
         assert r.authenticated is True
@@ -674,11 +758,13 @@ class TestAwesunManifest:
 
     def test_status_match_str_not_authenticated(self) -> None:
         m = CliManifest.from_dict(_awesun_manifest_dict())
-        runner = _FakeRunner({
-            "awesun-cli login status": CommandResult(
-                "awesun-cli login status", 0, stdout="not logged in"
-            ),
-        })
+        runner = _FakeRunner(
+            {
+                "awesun-cli login status": CommandResult(
+                    "awesun-cli login status", 0, stdout="not logged in"
+                ),
+            }
+        )
         drv = CliDriver("awesun", m, runner)
         r = drv.status()
         assert r.authenticated is False
@@ -687,7 +773,9 @@ class TestAwesunManifest:
         m = CliManifest.from_dict(_awesun_manifest_dict())
         out = "open https://cc.sunlogin.oray.com/qrcode/xyz to scan"
         proc = _FakeAuthProc(out)
-        drv = CliDriver("awesun", m, _FakeRunner({}), proc_runner=lambda cmd: (proc, out))
+        drv = CliDriver(
+            "awesun", m, _FakeRunner({}), proc_runner=lambda cmd: (proc, out)
+        )
         r = drv.auth_step(0)
         assert r.succeeded is True
         assert r.needs_user_action is True
@@ -698,6 +786,7 @@ class TestAwesunManifest:
 # flat skill layout (skills/SKILL.md directly under skills/)
 # ---------------------------------------------------------------------------
 
+
 class TestFlatSkillLayout:
     def _setup_flat_marketplace(self, tmp_path: Path) -> Path:
         ws = tmp_path / "workspace"
@@ -707,7 +796,9 @@ class TestFlatSkillLayout:
             "---\nname: awesun\ndescription: x\n---\nbody", encoding="utf-8"
         )
         (skills_dir / "references").mkdir()
-        (skills_dir / "references" / "ui-locator.md").write_text("ref", encoding="utf-8")
+        (skills_dir / "references" / "ui-locator.md").write_text(
+            "ref", encoding="utf-8"
+        )
         package = skills_dir.parent
         (package / "cli.json").write_text("{}", encoding="utf-8")
         write_manifest(package, "cli", credentials_type="cli-oauth", skills=True)
@@ -728,7 +819,10 @@ class TestFlatSkillLayout:
                 enabled.append((name, False))
 
         with (
-            patch("jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir", return_value=ws),
+            patch(
+                "jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir",
+                return_value=ws,
+            ),
             patch(
                 "jiuwenswarm.server.runtime.skill.skill_manager.SkillManager",
                 FakeMgr,
@@ -737,6 +831,7 @@ class TestFlatSkillLayout:
             from jiuwenswarm.server.runtime.mcp.skill_installer import (
                 install_mcp_skills,
             )
+
             r = install_mcp_skills("awesun")
         assert r["installed"] == ["awesun"]
         # flat layout is normalized to the same nested shape as multi-skill
@@ -771,20 +866,30 @@ class TestFlatSkillLayout:
                 pass
 
         with (
-            patch("jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir", return_value=ws),
-            patch("jiuwenswarm.server.runtime.skill.skill_manager.SkillManager", FakeMgr),
+            patch(
+                "jiuwenswarm.server.runtime.mcp.skill_installer.get_workspace_dir",
+                return_value=ws,
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.skill.skill_manager.SkillManager", FakeMgr
+            ),
         ):
             from jiuwenswarm.server.runtime.mcp.skill_installer import (
                 install_mcp_skills,
             )
+
             install_mcp_skills("awesun")
 
         # The skill dir passed to SkillUseRail is mcp/skills/<name>/; the SKILL.md
         # must sit in a child dir of it (nested normalization), not at its root.
         scan_root = ws / "mcp" / "skills" / "awesun"
-        assert not (scan_root / "SKILL.md").exists(), "SKILL.md must not sit at scan root"
+        assert not (scan_root / "SKILL.md").exists(), (
+            "SKILL.md must not sit at scan root"
+        )
         child = scan_root / "awesun" / "SKILL.md"
-        assert child.exists(), f"flat skill must be nested under <name>/<name>; got {child}"
+        assert child.exists(), (
+            f"flat skill must be nested under <name>/<name>; got {child}"
+        )
 
         # SkillUseRail scans scan_root.iterdir() children for <child>/SKILL.md.
         from openjiuwen.harness.rails import SkillUseRail
@@ -797,15 +902,19 @@ class TestFlatSkillLayout:
             )
             await rail.reload_skills()
             names = [s.name for s in rail.skills_meta]
-            assert "awesun" in names, f"flat skill not discovered by SkillUseRail: {names}"
+            assert "awesun" in names, (
+                f"flat skill not discovered by SkillUseRail: {names}"
+            )
 
         import asyncio
+
         asyncio.run(_run())
 
 
 # ---------------------------------------------------------------------------
 # Boundary-failure classification: _is_binary_not_found + _classify_install_failure
 # ---------------------------------------------------------------------------
+
 
 class TestBinaryNotFoundDetection:
     def test_file_not_found_error_is_binary_missing(self) -> None:
@@ -843,29 +952,43 @@ class TestClassifyInstallFailure:
 
     def _mk(self, **kw):
         from jiuwenswarm.server.runtime.mcp.cli_driver import InstallResult
-        base = dict(
-            name="dingtalk", installed=True, version=None,
-            min_version="1.0.54", version_ok=False, error="boom", error_kind="",
-            runtime="node", install_cmd="npm install -g dingtalk-workspace-cli",
-        )
+
+        base = {
+            "name": "dingtalk",
+            "installed": True,
+            "version": None,
+            "min_version": "1.0.54",
+            "version_ok": False,
+            "error": "boom",
+            "error_kind": "",
+            "runtime": "node",
+            "install_cmd": "npm install -g dingtalk-workspace-cli",
+        }
         base.update(kw)
         return InstallResult(**base)
 
     def test_binary_not_found_maps_to_runtime_missing(self) -> None:
         from jiuwenswarm.server.runtime.mcp.registry import (
-            CODE_RUNTIME_MISSING, _classify_install_failure,
+            CODE_RUNTIME_MISSING,
+            _classify_install_failure,
         )
-        exc = _classify_install_failure("dingtalk", self._mk(error_kind="binary_not_found"))
+
+        exc = _classify_install_failure(
+            "dingtalk", self._mk(error_kind="binary_not_found")
+        )
         assert exc.code == CODE_RUNTIME_MISSING
         assert exc.runtime == "node"
         assert exc.install_cmd == "npm install -g dingtalk-workspace-cli"
 
     def test_network_error_maps_to_install_network(self) -> None:
         from jiuwenswarm.server.runtime.mcp.registry import (
-            CODE_INSTALL_NETWORK, _classify_install_failure,
+            CODE_INSTALL_NETWORK,
+            _classify_install_failure,
         )
+
         exc = _classify_install_failure(
-            "dingtalk", self._mk(error="npm ERR! ETIMEDOUT registry timeout"),
+            "dingtalk",
+            self._mk(error="npm ERR! ETIMEDOUT registry timeout"),
         )
         assert exc.code == CODE_INSTALL_NETWORK
 
@@ -877,27 +1000,38 @@ class TestClassifyInstallFailure:
         ONLY an uppercase code (no lowercase 'registry'/'network' word) so
         the marker case-normalization is actually exercised."""
         from jiuwenswarm.server.runtime.mcp.registry import (
-            CODE_INSTALL_NETWORK, _classify_install_failure,
+            CODE_INSTALL_NETWORK,
+            _classify_install_failure,
         )
+
         exc = _classify_install_failure(
-            "dingtalk", self._mk(error="request failed: ECONNREFUSED 127.0.0.1:443"),
+            "dingtalk",
+            self._mk(error="request failed: ECONNREFUSED 127.0.0.1:443"),
         )
         assert exc.code == CODE_INSTALL_NETWORK
 
     def test_script_dep_maps_to_install_script_dep(self) -> None:
-        from jiuwenswarm.server.runtime.mcp.registry import CODE_INSTALL_SCRIPT_DEP, _classify_install_failure
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            CODE_INSTALL_SCRIPT_DEP,
+            _classify_install_failure,
+        )
+
         exc = _classify_install_failure(
             "dingtalk",
-            self._mk(error="npm ERR! spawn powershell.exe ENOENT",
-                     error_kind="install_script_dep"),
+            self._mk(
+                error="npm ERR! spawn powershell.exe ENOENT",
+                error_kind="install_script_dep",
+            ),
         )
         assert exc.code == CODE_INSTALL_SCRIPT_DEP
         assert exc.install_cmd == "npm install -g dingtalk-workspace-cli"
 
     def test_other_failure_maps_to_cli_incomplete(self) -> None:
         from jiuwenswarm.server.runtime.mcp.registry import (
-            CODE_CLI_INCOMPLETE, _classify_install_failure,
+            CODE_CLI_INCOMPLETE,
+            _classify_install_failure,
         )
+
         exc = _classify_install_failure("dingtalk", self._mk(error="version too low"))
         assert exc.code == CODE_CLI_INCOMPLETE
         # C scenario surfaces the install/upgrade command so the frontend can
@@ -906,10 +1040,13 @@ class TestClassifyInstallFailure:
 
     def test_empty_runtime_does_not_crash(self) -> None:
         from jiuwenswarm.server.runtime.mcp.registry import (
-            CODE_RUNTIME_MISSING, _classify_install_failure,
+            CODE_RUNTIME_MISSING,
+            _classify_install_failure,
         )
+
         exc = _classify_install_failure(
-            "dingtalk", self._mk(error_kind="binary_not_found", runtime=""),
+            "dingtalk",
+            self._mk(error_kind="binary_not_found", runtime=""),
         )
         assert exc.code == CODE_RUNTIME_MISSING
         assert exc.runtime == ""
@@ -919,8 +1056,10 @@ class TestClassifyInstallFailure:
         as a fallback (it's caught by the dedicated except CliConnectError first,
         but the subclass relationship guarantees no NameError fallback gap)."""
         from jiuwenswarm.server.runtime.mcp.registry import (
-            CliConnectError, _classify_install_failure,
+            CliConnectError,
+            _classify_install_failure,
         )
+
         exc = _classify_install_failure("dingtalk", self._mk())
         assert isinstance(exc, CliConnectError)
         assert isinstance(exc, ValueError)

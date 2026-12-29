@@ -56,14 +56,23 @@ def _records(tmp_path):
     groups = GroupChatRepository(tmp_path / "agents.sqlite3")
     archive = ConversationArchive(tmp_path / "group_messages", groups)
     sessions = ExecutionRepository(tmp_path / "agents.sqlite3")
-    return ChannelRecords(groups, archive, sessions, clock=lambda: NOW), groups, archive, sessions
+    return (
+        ChannelRecords(groups, archive, sessions, clock=lambda: NOW),
+        groups,
+        archive,
+        sessions,
+    )
 
 
 def _message(group_id, number, **changes):
-    values = dict(
-        message_id=f"m{number}", sender_id="user", sender_name="Alice", sender_kind="human",
-        received_at=NOW + timedelta(seconds=number), text=f"决定 {number}",
-    )
+    values = {
+        "message_id": f"m{number}",
+        "sender_id": "user",
+        "sender_name": "Alice",
+        "sender_kind": "human",
+        "received_at": NOW + timedelta(seconds=number),
+        "text": f"决定 {number}",
+    }
     return core.GroupMessage(**(values | changes))
 
 
@@ -71,10 +80,24 @@ def test_only_the_colleagues_active_group_is_listed_and_its_body_is_returned(tmp
     records, groups, archive, _sessions = _records(tmp_path)
     group = groups.resolve(NS, "feishu", "oc_product", now=NOW)
     groups.set_name(NS, group.group_chat_id, "产品群")
-    groups.observe_access(NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a")
+    groups.observe_access(
+        NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a"
+    )
     hidden = groups.resolve(NS, "feishu", "oc_other", now=NOW)
-    groups.observe_access(NS, OTHER, hidden.group_chat_id, "app-b", observed_at=NOW, source_ref="binding:b")
-    archive.append(NS, group.group_chat_id, _message(group.group_chat_id, 1), source_ref="feishu:message:m1")
+    groups.observe_access(
+        NS,
+        OTHER,
+        hidden.group_chat_id,
+        "app-b",
+        observed_at=NOW,
+        source_ref="binding:b",
+    )
+    archive.append(
+        NS,
+        group.group_chat_id,
+        _message(group.group_chat_id, 1),
+        source_ref="feishu:message:m1",
+    )
 
     listed = records.list_channels(NS, AGENT)
     assert [item["name"] for item in listed] == ["产品群"]
@@ -87,13 +110,20 @@ def test_only_the_colleagues_active_group_is_listed_and_its_body_is_returned(tmp
 def test_a_recalled_message_keeps_no_body(tmp_path):
     records, groups, archive, _sessions = _records(tmp_path)
     group = groups.resolve(NS, "feishu", "oc_product", now=NOW)
-    groups.observe_access(NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a")
+    groups.observe_access(
+        NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a"
+    )
     archive.append(
-        NS, group.group_chat_id, _message(group.group_chat_id, 1, status="recalled", text=None),
+        NS,
+        group.group_chat_id,
+        _message(group.group_chat_id, 1, status="recalled", text=None),
         source_ref="feishu:message:m1",
     )
     page = records.messages(NS, AGENT, group.group_chat_id)
-    assert page["messages"][0]["text"] == "" and page["messages"][0]["status"] == "recalled"
+    assert (
+        page["messages"][0]["text"] == ""
+        and page["messages"][0]["status"] == "recalled"
+    )
 
 
 def test_an_ambiguous_binding_is_not_listed(tmp_path):
@@ -101,7 +131,13 @@ def test_an_ambiguous_binding_is_not_listed(tmp_path):
     group = groups.resolve(NS, "feishu", "oc_product", now=NOW)
     for app_id in ("app-a", "app-b"):
         groups.update_membership(
-            NS, AGENT, group.group_chat_id, app_id, status="active", observed_at=NOW, source_ref=f"member:{app_id}",
+            NS,
+            AGENT,
+            group.group_chat_id,
+            app_id,
+            status="active",
+            observed_at=NOW,
+            source_ref=f"member:{app_id}",
         )
     assert records.list_channels(NS, AGENT) == []
 
@@ -109,27 +145,44 @@ def test_an_ambiguous_binding_is_not_listed(tmp_path):
 def test_trace_uses_this_colleagues_group_session(tmp_path):
     records, groups, _archive, sessions = _records(tmp_path)
     group = groups.resolve(NS, "feishu", "oc_product", now=NOW)
-    groups.observe_access(NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a")
-    session = sessions.resolve_session(NS, AGENT, ConversationRef.group(group.group_chat_id), now=NOW)
+    groups.observe_access(
+        NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a"
+    )
+    session = sessions.resolve_session(
+        NS, AGENT, ConversationRef.group(group.group_chat_id), now=NOW
+    )
     state, _created = sessions.accept_request(
         session,
         snapshot=_snapshot(),
         source_ref="feishu:message:m1",
         access=ACCESS,
-        request_input=core.RequestInput(kind="scheduled", text="整理进展", reply_target="reply-1"),
+        request_input=core.RequestInput(
+            kind="scheduled", text="整理进展", reply_target="reply-1"
+        ),
         received_at=NOW,
     )
     execution = sessions.start_execution(NS, state.record.request_id, now=NOW)
-    context = build_execution_context(state.record, execution, capability_snapshot=frozenset({"construction"}))
-    sessions.record_events([
-        core.AgentEvent.create(
-            context, event_type=core.EventType.TOOL_INTENT, local_seq=1, occurred_at=NOW,
-            payload={
-                "operation_id": "op-1", "tool_call_id": "call-1", "tool_name": "write_file",
-                "params_digest": "a" * 64, "args_summary": "写入 report.md",
-            },
-        ),
-    ], now=NOW)
+    context = build_execution_context(
+        state.record, execution, capability_snapshot=frozenset({"construction"})
+    )
+    sessions.record_events(
+        [
+            core.AgentEvent.create(
+                context,
+                event_type=core.EventType.TOOL_INTENT,
+                local_seq=1,
+                occurred_at=NOW,
+                payload={
+                    "operation_id": "op-1",
+                    "tool_call_id": "call-1",
+                    "tool_name": "write_file",
+                    "params_digest": "a" * 64,
+                    "args_summary": "写入 report.md",
+                },
+            ),
+        ],
+        now=NOW,
+    )
 
     report = records.trace(NS, AGENT, group.group_chat_id)
     contents = [row["content"] for row in report["rows"]]
@@ -154,12 +207,17 @@ class _TraceEvent:
 
 def test_a_streamed_reply_is_one_trace_row_not_one_character_per_row():
     fragments = [str(index % 10) for index in range(250)]
-    events = [_TraceEvent("reply.delta", index, text=fragment) for index, fragment in enumerate(fragments, start=1)]
-    events.extend([
-        _TraceEvent("model.completed", 251, model_call_id="mc-1"),
-        _TraceEvent("output.proposed", 252, text="".join(fragments)),
-        _TraceEvent("output.proposed", 253, text="附件说明"),
-    ])
+    events = [
+        _TraceEvent("reply.delta", index, text=fragment)
+        for index, fragment in enumerate(fragments, start=1)
+    ]
+    events.extend(
+        [
+            _TraceEvent("model.completed", 251, model_call_id="mc-1"),
+            _TraceEvent("output.proposed", 252, text="".join(fragments)),
+            _TraceEvent("output.proposed", 253, text="附件说明"),
+        ]
+    )
     tool_turn = (
         _TraceEvent("reply.delta", 1, text="先"),
         _TraceEvent("reply.delta", 2, text="查"),
@@ -184,13 +242,34 @@ def test_distinct_group_ids_with_the_same_display_name_remain_visible(tmp_path):
     for group in (older, newer, dingtalk):
         groups.set_name(NS, group.group_chat_id, "产品群")
         groups.observe_access(
-            NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref=f"binding:{group.group_chat_id}",
+            NS,
+            AGENT,
+            group.group_chat_id,
+            "app-a",
+            observed_at=NOW,
+            source_ref=f"binding:{group.group_chat_id}",
         )
-    archive.append(NS, older.group_chat_id, _message(older.group_chat_id, 1), source_ref="feishu:message:old")
-    archive.append(NS, newer.group_chat_id, _message(newer.group_chat_id, 2), source_ref="feishu:message:new")
+    archive.append(
+        NS,
+        older.group_chat_id,
+        _message(older.group_chat_id, 1),
+        source_ref="feishu:message:old",
+    )
+    archive.append(
+        NS,
+        newer.group_chat_id,
+        _message(newer.group_chat_id, 2),
+        source_ref="feishu:message:new",
+    )
 
-    listed = {(item["platform"], item["id"]) for item in records.list_channels(NS, AGENT)}
-    assert listed == {("feishu", older.group_chat_id), ("feishu", newer.group_chat_id), ("dingtalk", dingtalk.group_chat_id)}
+    listed = {
+        (item["platform"], item["id"]) for item in records.list_channels(NS, AGENT)
+    }
+    assert listed == {
+        ("feishu", older.group_chat_id),
+        ("feishu", newer.group_chat_id),
+        ("dingtalk", dingtalk.group_chat_id),
+    }
 
 
 def test_each_speaker_keeps_a_distinct_name(tmp_path):
@@ -204,29 +283,42 @@ def test_each_speaker_keeps_a_distinct_name(tmp_path):
         return "张三" if open_id == "ou_zhang" else None
 
     records = ChannelRecords(
-        groups, archive, sessions, clock=lambda: NOW,
+        groups,
+        archive,
+        sessions,
+        clock=lambda: NOW,
         agent_names={AGENT: "小九", OTHER: "小八"},
         app_agents={"cli_self": AGENT, "cli_other": OTHER},
         human_name=human_name,
     )
     group = groups.resolve(NS, "feishu", "oc_product", now=NOW)
-    groups.observe_access(NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a")
+    groups.observe_access(
+        NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a"
+    )
     speakers = (
-        dict(sender_id="cli_self", sender_name=AGENT, sender_kind="agent"),
-        dict(sender_id="cli_other", sender_name=OTHER, sender_kind="agent"),
-        dict(sender_id=OTHER, sender_name="小八", sender_kind="agent"),
-        dict(sender_id="ou_zhang", sender_name="ou_zhang", sender_kind="human"),
-        dict(sender_id="ou_li", sender_name="李四", sender_kind="human"),
+        {"sender_id": "cli_self", "sender_name": AGENT, "sender_kind": "agent"},
+        {"sender_id": "cli_other", "sender_name": OTHER, "sender_kind": "agent"},
+        {"sender_id": OTHER, "sender_name": "小八", "sender_kind": "agent"},
+        {"sender_id": "ou_zhang", "sender_name": "ou_zhang", "sender_kind": "human"},
+        {"sender_id": "ou_li", "sender_name": "李四", "sender_kind": "human"},
     )
     for number, speaker in enumerate(speakers, start=1):
         archive.append(
-            NS, group.group_chat_id, _message(group.group_chat_id, number, **speaker),
+            NS,
+            group.group_chat_id,
+            _message(group.group_chat_id, number, **speaker),
             source_ref=f"feishu:message:m{number}",
         )
 
     page = records.messages(NS, AGENT, group.group_chat_id)
     shown = [(item["sender"], item["own"]) for item in page["messages"]]
-    assert shown == [("小九", True), ("小八", False), ("小八", False), ("张三", False), ("李四", False)]
+    assert shown == [
+        ("小九", True),
+        ("小八", False),
+        ("小八", False),
+        ("张三", False),
+        ("李四", False),
+    ]
     assert looked_up == ["ou_zhang"]
 
 
@@ -240,14 +332,23 @@ def test_a_feishu_member_list_names_the_human(tmp_path):
         return {"ou_zhang": "张三"}
 
     records = ChannelRecords(
-        groups, archive, sessions, clock=lambda: NOW, member_names=member_names,
+        groups,
+        archive,
+        sessions,
+        clock=lambda: NOW,
+        member_names=member_names,
     )
     group = groups.resolve(NS, "feishu", "oc_product", now=NOW)
-    groups.observe_access(NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a")
+    groups.observe_access(
+        NS, AGENT, group.group_chat_id, "app-a", observed_at=NOW, source_ref="binding:a"
+    )
     archive.append(
-        NS, group.group_chat_id,
+        NS,
+        group.group_chat_id,
         _message(group.group_chat_id, 1, sender_id="ou_zhang", sender_name="ou_zhang"),
         source_ref="feishu:message:m1",
     )
     page = records.messages(NS, AGENT, group.group_chat_id)
-    assert page["messages"][0]["sender"] == "张三" and page["messages"][0]["own"] is False
+    assert (
+        page["messages"][0]["sender"] == "张三" and page["messages"][0]["own"] is False
+    )

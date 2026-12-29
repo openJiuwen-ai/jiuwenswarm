@@ -92,7 +92,7 @@ class _RetryExecutor:
                     if on_failure:
                         return on_failure(max_tries, e)
                     raise
-                await asyncio.sleep(base_delay ** i)
+                await asyncio.sleep(base_delay**i)
         if on_failure and last_err:
             return on_failure(max_tries, last_err)
         raise RuntimeError("Retry exhausted")
@@ -315,10 +315,16 @@ def _build_vqa_prompt(ocr_result: str, question: str) -> str:
 )
 async def visual_question_answering(image_path_or_url: str, question: str) -> str:
     vision_api_key, vision_api_base, vision_model = _get_vision_api_credentials()
-    logger.info("[visual_question_answering] using model: %s (api_base: %s)", vision_model, vision_api_base)
+    logger.info(
+        "[visual_question_answering] using model: %s (api_base: %s)",
+        vision_model,
+        vision_api_base,
+    )
 
     ocr_out = await _invoke_openai_vision(image_path_or_url, _OCR_INSTRUCTIONS)
-    vqa_out = await _invoke_openai_vision(image_path_or_url, _build_vqa_prompt(ocr_out, question))
+    vqa_out = await _invoke_openai_vision(
+        image_path_or_url, _build_vqa_prompt(ocr_out, question)
+    )
     logger.info("Visual Question Answering tool called via OpenRouter (Gemini model)")
     logger.info(f"OCR results: {ocr_out}")
     logger.info(f"VQA results: {vqa_out}")
@@ -372,14 +378,23 @@ async def _invoke_model_image_generation(
     Returns:
         dict with 'image_path' or 'error' key
     """
-    from openjiuwen.core.foundation.llm import ModelClientConfig, Model, UserMessage, ModelRequestConfig
+    from openjiuwen.core.foundation.llm import (
+        ModelClientConfig,
+        Model,
+        UserMessage,
+        ModelRequestConfig,
+    )
 
     if runtime_config is None:
-        return {"error": "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."}
+        return {
+            "error": "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."
+        }
     api_key = runtime_config.api_key
     api_base = runtime_config.api_base
     if not api_key:
-        return {"error": "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."}
+        return {
+            "error": "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."
+        }
 
     model = runtime_config.model
     provider = runtime_config.provider
@@ -402,15 +417,15 @@ async def _invoke_model_image_generation(
     try:
         if endpoint_profile == "dashscope":
             api_base = gen_toolkits.dashscope_generation_base(api_base)
-        _mcc_kwargs: dict[str, Any] = dict(
-            client_id="image_gen_client",
-            client_provider=provider,
-            api_key=api_key,
-            api_base=api_base,
-            verify_ssl=mc.get("verify_ssl", True),
-            ssl_cert=mc.get("ssl_cert"),
-            timeout=mc.get("timeout", 1800),
-        )
+        _mcc_kwargs: dict[str, Any] = {
+            "client_id": "image_gen_client",
+            "client_provider": provider,
+            "api_key": api_key,
+            "api_base": api_base,
+            "verify_ssl": mc.get("verify_ssl", True),
+            "ssl_cert": mc.get("ssl_cert"),
+            "timeout": mc.get("timeout", 1800),
+        }
         if endpoint_profile:
             _mcc_kwargs["endpoint_profile"] = endpoint_profile
         model_client_config = ModelClientConfig(**_mcc_kwargs)
@@ -420,8 +435,7 @@ async def _invoke_model_image_generation(
         )
 
         model_instance = Model(
-            model_config=model_config,
-            model_client_config=model_client_config
+            model_config=model_config, model_client_config=model_client_config
         )
 
         messages = [UserMessage(content=prompt)]
@@ -442,9 +456,13 @@ async def _invoke_model_image_generation(
         image_base64 = None
 
         # Handle ImageGenerationResponse object
-        if hasattr(result, 'images') and result.images and len(result.images) > 0:
+        if hasattr(result, "images") and result.images and len(result.images) > 0:
             image_url = result.images[0]
-        elif hasattr(result, 'images_base64') and result.images_base64 and len(result.images_base64) > 0:
+        elif (
+            hasattr(result, "images_base64")
+            and result.images_base64
+            and len(result.images_base64) > 0
+        ):
             image_base64 = result.images_base64[0]
 
         if image_base64:

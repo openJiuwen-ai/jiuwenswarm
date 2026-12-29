@@ -1,4 +1,5 @@
 """Regression coverage for overlapping scans and low-priority migrations."""
+
 from concurrent.futures import Future, ThreadPoolExecutor
 import json
 import queue
@@ -31,9 +32,18 @@ def isolated(tmp_path, monkeypatch):
 def seed(root, sid, mode="agent.work.normal"):
     folder = root / sid
     folder.mkdir()
-    data = dict(session_id=sid, mode=mode, work_mode="work", channel_id="web",
-                project_id="default", last_user_message_at=1, created_at=1,
-                pinned=True, pin_order=2, message_count=5)
+    data = {
+        "session_id": sid,
+        "mode": mode,
+        "work_mode": "work",
+        "channel_id": "web",
+        "project_id": "default",
+        "last_user_message_at": 1,
+        "created_at": 1,
+        "pinned": True,
+        "pin_order": 2,
+        "message_count": 5,
+    }
     path = folder / "metadata.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path, data
@@ -58,8 +68,13 @@ def test_migration_is_deduplicated_and_preserves_newer_fields(isolated):
     sm.collect_all_sessions_metadata()
     assert sm._METADATA_QUEUE.qsize() == 1
     sid, inferred, options = sm._METADATA_QUEUE.get_nowait()
-    current = {**original, "mode": "agent.code.normal", "message_count": 99,
-               "pinned": False, "pin_order": 0}
+    current = {
+        **original,
+        "mode": "agent.code.normal",
+        "message_count": 99,
+        "pinned": False,
+        "pin_order": 0,
+    }
     path.write_text(json.dumps(current), encoding="utf-8")
     sm._write_metadata_sync(sid, inferred, options)
     assert json.loads(path.read_text(encoding="utf-8")) == current
@@ -117,13 +132,17 @@ def test_migrations_are_bounded_and_retry_on_next_scan(isolated, monkeypatch):
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_overlapping_scans_share_work_but_not_mutable_results(isolated, monkeypatch, fail):
+def test_overlapping_scans_share_work_but_not_mutable_results(
+    isolated, monkeypatch, fail
+):
     entered, release, joined = threading.Event(), threading.Event(), threading.Event()
     calls = []
+
     class ObservedFuture(Future):
         def result(self, timeout=None):
             joined.set()
             return super().result(timeout)
+
     def scan(_user_id):
         calls.append(1)
         entered.set()
@@ -131,6 +150,7 @@ def test_overlapping_scans_share_work_but_not_mutable_results(isolated, monkeypa
         if fail:
             raise ValueError("scan failed")
         return [{"nested": {"value": 1}}]
+
     monkeypatch.setattr(sm, "Future", ObservedFuture)
     monkeypatch.setattr(sm, "_collect_all_sessions_metadata", scan)
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -151,5 +171,7 @@ def test_overlapping_scans_share_work_but_not_mutable_results(isolated, monkeypa
             assert b[0]["nested"]["value"] == 1
     assert len(calls) == 1
     assert not sm._COLLECT_INFLIGHT
-    monkeypatch.setattr(sm, "_collect_all_sessions_metadata", lambda _: [{"fresh": True}])
+    monkeypatch.setattr(
+        sm, "_collect_all_sessions_metadata", lambda _: [{"fresh": True}]
+    )
     assert sm.collect_all_sessions_metadata() == [{"fresh": True}]

@@ -11,8 +11,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage
 
-from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import AutoPermissionInterruptRail
-from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import RootPermissionQueueError
+from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import (
+    AutoPermissionInterruptRail,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
+    RootPermissionQueueError,
+)
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime import agent_manager as manager_module
@@ -29,19 +33,31 @@ def _manager(h, monkeypatch):
     manager = AgentManager()
     h.facade._adapter = h.adapter
     h.facade._session_manager = SimpleNamespace(has_session_runtime=lambda _sid: False)
-    manager.agents = {"web": {_make_agent_cache_key("agent", None, str(h.root)): h.facade}}
+    manager.agents = {
+        "web": {_make_agent_cache_key("agent", None, str(h.root)): h.facade}
+    }
     monkeypatch.setattr(manager_module, "get_config", lambda: deepcopy(h.raw))
-    monkeypatch.setattr(manager, "get_agent", AsyncMock(side_effect=AssertionError("no new answer owner")))
-    monkeypatch.setattr(h.facade, "prepare_session", AsyncMock(side_effect=AssertionError("no answer prepare")))
+    monkeypatch.setattr(
+        manager,
+        "get_agent",
+        AsyncMock(side_effect=AssertionError("no new answer owner")),
+    )
+    monkeypatch.setattr(
+        h.facade,
+        "prepare_session",
+        AsyncMock(side_effect=AssertionError("no answer prepare")),
+    )
     return manager
 
 
 def _answer_request(h, answer, **overrides):
-    values = dict(
-        request_id="manager-answer", session_id=h.adapter._parent_session_id,
-        channel_id="web", req_method=ReqMethod.CHAT_SEND,
-        params={"mode": "agent", "query": "", "project_dir": str(h.root), **answer},
-    )
+    values = {
+        "request_id": "manager-answer",
+        "session_id": h.adapter._parent_session_id,
+        "channel_id": "web",
+        "req_method": ReqMethod.CHAT_SEND,
+        "params": {"mode": "agent", "query": "", "project_dir": str(h.root), **answer},
+    }
     values.update(overrides)
     return AgentRequest(**values)
 
@@ -50,7 +66,10 @@ def _answer_request(h, answer, **overrides):
 @pytest.mark.parametrize("kind", ["ask", "permission"])
 @pytest.mark.parametrize("reload_state", ["pending", "failed", "cancelled"])
 async def test_manager_resumes_manual_sdk_call_before_installing_smart(
-    answer_host, monkeypatch, kind, reload_state,
+    answer_host,
+    monkeypatch,
+    kind,
+    reload_state,
 ):
     h = answer_host
     answer = await _interrupt(h, monkeypatch, mode="manual", kind=kind)
@@ -67,9 +86,13 @@ async def test_manager_resumes_manual_sdk_call_before_installing_smart(
         tail.cancel()
     admit = Mock(return_value=str(h.root))
     try:
-        owner = await asyncio.wait_for(manager.get_agent_for_request(
-            _answer_request(h, answer), admit_request=admit,
-        ), 1)
+        owner = await asyncio.wait_for(
+            manager.get_agent_for_request(
+                _answer_request(h, answer),
+                admit_request=admit,
+            ),
+            1,
+        )
         assert owner is h.facade
         admit.assert_called_once_with()
         manager.get_agent.assert_not_awaited()
@@ -89,7 +112,9 @@ async def test_manager_resumes_manual_sdk_call_before_installing_smart(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mismatch", ["session", "channel", "missing"])
-async def test_manager_does_not_create_missing_old_answer_owner(answer_host, monkeypatch, mismatch):
+async def test_manager_does_not_create_missing_old_answer_owner(
+    answer_host, monkeypatch, mismatch
+):
     h = answer_host
     answer = await _interrupt(h, monkeypatch, mode="manual", kind="ask")
     manager = _manager(h, monkeypatch)
@@ -102,7 +127,9 @@ async def test_manager_does_not_create_missing_old_answer_owner(answer_host, mon
     else:
         manager.agents.clear()
     admit = Mock(return_value=str(h.root))
-    with pytest.raises(RootPermissionQueueError, match="permission_resume_owner_missing"):
+    with pytest.raises(
+        RootPermissionQueueError, match="permission_resume_owner_missing"
+    ):
         await manager.get_agent_for_request(request, admit_request=admit)
     admit.assert_not_called()
     manager.get_agent.assert_not_awaited()
@@ -118,7 +145,12 @@ async def test_manager_prefers_installed_smart_answer_owner(answer_host, monkeyp
     lookup = Mock(side_effect=AssertionError("Smart owner must not use manual lookup"))
     monkeypatch.setattr(manager, "get_agent_for_session_nowait", lookup)
     admit = Mock(return_value=str(h.root))
-    assert await manager.get_agent_for_request(_answer_request(h, answer), admit_request=admit) is h.facade
+    assert (
+        await manager.get_agent_for_request(
+            _answer_request(h, answer), admit_request=admit
+        )
+        is h.facade
+    )
     lookup.assert_not_called()
     admit.assert_called_once_with()
     assert (await _request(h, **answer)).ok

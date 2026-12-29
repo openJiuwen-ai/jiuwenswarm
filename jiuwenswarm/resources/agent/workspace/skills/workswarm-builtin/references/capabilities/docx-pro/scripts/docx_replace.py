@@ -32,7 +32,10 @@ import re
 import zipfile
 
 __all__ = [
-    "replace_in_docx", "replace_in_xml", "count_in_docx", "REPLACE_ALL_PARTS",
+    "replace_in_docx",
+    "replace_in_xml",
+    "count_in_docx",
+    "REPLACE_ALL_PARTS",
 ]
 
 SENTINEL = "\x00"  # 段落/表格/制表符等造成的文本断点标记，永不参与匹配
@@ -42,14 +45,14 @@ WT_RE = re.compile(r"<w:t(\s[^>]*)?>(.*?)</w:t>", re.S)
 
 # 相邻 w:t 之间出现以下任一内容时，文本视为不连续（插入断点，禁止跨它们匹配）
 BREAK_PAT = re.compile(
-    r"</w:p"          # 段落结束（同时覆盖表格单元格/文本框边界）
-    r"|<w:tab"        # 制表符
-    r"|<w:br"         # 换行
-    r"|<w:cr"         # 回车
+    r"</w:p"  # 段落结束（同时覆盖表格单元格/文本框边界）
+    r"|<w:tab"  # 制表符
+    r"|<w:br"  # 换行
+    r"|<w:cr"  # 回车
     r"|<w:instrText"  # 域代码
     r"|<w:softHyphen"
     r"|<w:noBreakHyphen"
-    r"|<w:sym"        # 符号字符
+    r"|<w:sym"  # 符号字符
 )
 
 _ENTITY_MAP = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
@@ -57,7 +60,9 @@ _ENTITY_RE = re.compile(r"&(#[0-9]+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos);")
 
 # 参与替换的部件（--scope all）
 REPLACE_ALL_PARTS = (
-    "word/document.xml", "word/footnotes.xml", "word/endnotes.xml",
+    "word/document.xml",
+    "word/footnotes.xml",
+    "word/endnotes.xml",
 )
 REPLACE_ALL_PREFIXES = ("word/header", "word/footer", "word/comments")
 REPLACE_BODY_PARTS = ("word/document.xml",)
@@ -65,8 +70,10 @@ REPLACE_BODY_PARTS = ("word/document.xml",)
 
 # ---------------------------------------------------------------- XML 实体
 
+
 def _unescape(s):
     """XML 文本节点内容 -> 原始文本"""
+
     def _sub(m):
         e = m.group(1)
         if e.startswith("#"):
@@ -75,6 +82,7 @@ def _unescape(s):
             except (ValueError, OverflowError):
                 return m.group(0)
         return _ENTITY_MAP.get(e, m.group(0))
+
     return _ENTITY_RE.sub(_sub, s)
 
 
@@ -85,16 +93,17 @@ def _escape(s):
 
 # ---------------------------------------------------------------- 部件分析
 
+
 class _PartAnalysis(object):
     """对一个 XML 部件的分析结果：w:t 节点序列 + 拼接文本 + 位置映射"""
 
     def __init__(self, xml_text):
         self.xml = xml_text
-        self.matches = []       # WT_RE.match 对象列表（原文位置）
-        self.inner = []         # 各节点反转义后的原始文本
-        self.segments = []      # [(拼接文本起点, 节点序号, 文本)]
-        self.concat = []        # 逐段拼接（断点处插入 SENTINEL）
-        pos = 0                 # 拼接文本中的字符位置（注意：不是列表元素个数！）
+        self.matches = []  # WT_RE.match 对象列表（原文位置）
+        self.inner = []  # 各节点反转义后的原始文本
+        self.segments = []  # [(拼接文本起点, 节点序号, 文本)]
+        self.concat = []  # 逐段拼接（断点处插入 SENTINEL）
+        pos = 0  # 拼接文本中的字符位置（注意：不是列表元素个数！）
         for m in WT_RE.finditer(xml_text):
             self.matches.append(m)
             self.inner.append(_unescape(m.group(2)))
@@ -102,7 +111,7 @@ class _PartAnalysis(object):
         prev_end = None
         for i, m in enumerate(self.matches):
             if prev_end is not None:
-                gap = xml_text[prev_end:m.start()]
+                gap = xml_text[prev_end : m.start()]
                 if BREAK_PAT.search(gap):
                     self.concat.append(SENTINEL)  # 断点：段落/单元格/制表符/域代码边界
                     pos += 1
@@ -127,6 +136,7 @@ class _PartAnalysis(object):
 
 # ---------------------------------------------------------------- 出现查找
 
+
 def _find_occurrences(concat, old, case_sensitive=True):
     """在拼接文本中查找 old 的全部非重叠出现（跳过断点由 SENTINEL 天然保证）"""
     if not old:
@@ -146,6 +156,7 @@ def _find_occurrences(concat, old, case_sensitive=True):
 
 
 # ---------------------------------------------------------------- 单部件替换
+
 
 def replace_in_xml(xml_text, old, new, case_sensitive=True, count_only=False):
     """对一个 XML 部件执行一次查找（及替换）。
@@ -178,7 +189,7 @@ def replace_in_xml(xml_text, old, new, case_sensitive=True, count_only=False):
     stats["spans"] = len(touched)
 
     # 逐节点应用编辑，生成新节点文本
-    new_inner = dict()
+    new_inner = {}
     for idx, es in edits.items():
         es.sort(key=lambda e: e[0])
         pieces = []
@@ -203,18 +214,20 @@ def replace_in_xml(xml_text, old, new, case_sensitive=True, count_only=False):
         if needs_space_preserve and "xml:space" not in open_tag:
             open_tag = open_tag[:-1] + ' xml:space="preserve">'
         replacement = open_tag + _escape(text) + "</w:t>"
-        out = out[: m.start()] + replacement + out[m.end():]
+        out = out[: m.start()] + replacement + out[m.end() :]
     return (out, stats)
 
 
 # ---------------------------------------------------------------- 整包替换
 
+
 def _target_parts(names, scope):
     if scope == "body":
         return [n for n in names if n in REPLACE_BODY_PARTS]
     parts = [n for n in names if n in REPLACE_ALL_PARTS]
-    parts += [n for n in names
-              if n.endswith(".xml") and n.startswith(REPLACE_ALL_PREFIXES)]
+    parts += [
+        n for n in names if n.endswith(".xml") and n.startswith(REPLACE_ALL_PREFIXES)
+    ]
     return parts
 
 
@@ -237,26 +250,32 @@ def replace_in_docx(src, dst, pairs, **options):
         contents = {n: z.read(n) for n in names}
         infos = z.infolist()
 
-    pair_stats = []      # [(old, new, {部件: found}), ...]
-    modified = {}        # 部件名 -> 新文本
+    pair_stats = []  # [(old, new, {部件: found}), ...]
+    modified = {}  # 部件名 -> 新文本
     for old, new in pairs:
         per_part = {}
         for part in targets:
             xml = modified.get(part)
             if xml is None:
                 xml = contents[part].decode("utf-8")
-            new_xml, st = replace_in_xml(xml, old, new, case_sensitive,
-                                         count_only=dry_run)
+            new_xml, st = replace_in_xml(
+                xml, old, new, case_sensitive, count_only=dry_run
+            )
             per_part[part] = st
             if not dry_run and new_xml is not None:
                 modified[part] = new_xml
         pair_stats.append((old, new, per_part))
 
     report = {
-        "src": src, "dst": None if dry_run else dst, "scope": scope,
-        "dry_run": dry_run, "parts_scanned": targets,
-        "pairs": pair_stats, "total_found": sum(
-            st["found"] for _, _, pp in pair_stats for st in pp.values()),
+        "src": src,
+        "dst": None if dry_run else dst,
+        "scope": scope,
+        "dry_run": dry_run,
+        "parts_scanned": targets,
+        "pairs": pair_stats,
+        "total_found": sum(
+            st["found"] for _, _, pp in pair_stats for st in pp.values()
+        ),
     }
     if dry_run:
         return report
@@ -275,9 +294,14 @@ def replace_in_docx(src, dst, pairs, **options):
     report["parts_changed"] = sorted(modified.keys())
 
     if verify:
-        report.update(_verify(src, dst, modified, {
-            "pairs": pairs, "targets": targets,
-            "case_sensitive": case_sensitive}))
+        report.update(
+            _verify(
+                src,
+                dst,
+                modified,
+                {"pairs": pairs, "targets": targets, "case_sensitive": case_sensitive},
+            )
+        )
     return report
 
 
@@ -310,8 +334,7 @@ def _verify(src, dst, modified, replace_ctx):
             cnt = 0
             for name in targets:
                 xml = z2.read(name).decode("utf-8")
-                _, st = replace_in_xml(xml, old, new, case_sensitive,
-                                       count_only=True)
+                _, st = replace_in_xml(xml, old, new, case_sensitive, count_only=True)
                 cnt += st["found"]
             residual[old] = cnt
         v["residual"] = residual
@@ -319,6 +342,7 @@ def _verify(src, dst, modified, replace_ctx):
     # python-docx 复检
     try:
         from docx import Document
+
         d1, d2 = Document(src), Document(dst)
         v["opens_ok"] = True
         v["paragraphs"] = (len(d1.paragraphs), len(d2.paragraphs))
@@ -333,6 +357,7 @@ def _verify(src, dst, modified, replace_ctx):
 
 
 # ---------------------------------------------------------------- 计数工具
+
 
 def count_in_docx(path, old, scope="all", case_sensitive=True):
     """只统计 old 在 docx 中的出现次数（不改文件），返回 {部件: 次数}"""
