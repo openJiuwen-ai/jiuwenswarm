@@ -36,6 +36,11 @@ def _is_fixed_recursive_root(root: Path) -> bool:
     return root.is_absolute() and root != root.parent and _GLOB_CHARS.isdisjoint(str(root))
 
 
+def is_valid_recursive_root(root: Path) -> bool:
+    """Check a resolved scope root, including a directory that has yet to be created."""
+    return _is_fixed_recursive_root(root) and (not root.exists() or root.is_dir())
+
+
 def _recursive_parts(action: str, raw: str) -> tuple[Path, str]:
     """Parse a fixed absolute root followed by ** and an optional filename."""
     path = Path(raw)
@@ -56,7 +61,7 @@ def _recursive_parts(action: str, raw: str) -> tuple[Path, str]:
 def _recursive_constraint(action: str, raw: str) -> dict[str, str]:
     root, filename = _recursive_parts(action, raw)
     root = root.resolve()
-    if not _is_fixed_recursive_root(root) or (root.exists() and not root.is_dir()):
+    if not is_valid_recursive_root(root):
         raise ValueError(f"Invalid recursive root for {action}")
     # The SDK matches nested objects exactly. An old string ending in /** was
     # a filename glob and must never acquire recursive rights after an upgrade.
