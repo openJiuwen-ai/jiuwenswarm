@@ -134,6 +134,30 @@ def inputs(repo: Path, source: str, base: str, target: str, fork: str) -> dict:
     }
 
 
+def check_baseline(repo: Path, tested: str, current: str, source: str, max_lag: timedelta) -> None:
+    """Accept the current target tip, or an earlier tip that was superseded recently enough."""
+    if tested == current:
+        return
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tested) is None:
+        raise ValueError("Evidence baseline is not a commit SHA")
+    try:
+        later = git(repo, "rev-list", "--first-parent", "--parents", "--timestamp", f"{tested}..{current}")
+        superseding = later.splitlines()[-1].split() if later else []
+        # Only a tip that the target branch itself moved on from has its next commit parented on it.
+        if len(superseding) < 3 or superseding[2] != tested:
+            raise ValueError(f"Evidence baseline {tested} was never the target branch tip")
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"Evidence baseline {tested} is not in the target history") from exc
+    # Lag starts when the next change landed, so a quiet branch does not expire its own tip.
+    lag = datetime.now(timezone.utc) - datetime.fromtimestamp(int(superseding[0]), timezone.utc)
+    if lag > max_lag:
+        raise ValueError(f"Evidence baseline {tested} was superseded {lag} ago; the limit is {max_lag}")
+    try:
+        merge_tree(repo, current, source)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("PR source no longer merges cleanly into the current target") from exc
+
+
 def statistics(directory: Path) -> dict:
     """Check all JUnit suites and consistent nonempty worker collections."""
     root = ET.parse(directory / "junit.xml").getroot()
@@ -224,7 +248,10 @@ def verify_directory(args: argparse.Namespace, directory: Path) -> dict:
     """Reject stale, damaged, failed, or differently scoped evidence."""
     policy = policy_data(args.policy)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    expected = inputs(args.repo, args.source, args.base, args.target, args.fork)
+    tested = manifest["inputs"]["base"]
+    current = git(args.repo, "rev-parse", "--verify", f"{args.base}^{{commit}}")
+    check_baseline(args.repo, tested, current, args.source, timedelta(hours=policy.get("max_base_lag_hours", 0)))
+    expected = inputs(args.repo, args.source, tested, args.target, args.fork)
     if manifest["schema"] != 1 or manifest["inputs"] != expected:
         raise ValueError("Evidence does not match the current PR inputs")
     approved_image = policy["profiles"].get(manifest["platform"])
@@ -256,22 +283,22 @@ def verify(args: argparse.Namespace) -> None:
                 "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--depth=1",
                 "--single-branch", "--branch", EVIDENCE_BRANCH, args.fork, str(checkout),
             ])
-            git(checkout, "sparse-checkout", "set", f"proofs/{args.source}/{args.base}")
+            git(checkout, "sparse-checkout", "set", f"proofs/{args.source}")
             git(checkout, "checkout", "--quiet", EVIDENCE_BRANCH)
-            candidates = sorted((checkout / "proofs" / args.source / args.base).glob("*/manifest.json"), reverse=True)
+            candidates = sorted((checkout / "proofs" / args.source).glob("*/*/manifest.json"), reverse=True)
             if not candidates:
-                raise ValueError("No evidence for this PR source and target baseline")
+                raise ValueError("No evidence for this PR source")
             failures = []
             for candidate in candidates:
                 try:
                     manifest = verify_directory(args, candidate.parent)
                     break
-                except (ValueError, KeyError, OSError, ET.ParseError) as exc:
+                except (ValueError, KeyError, OSError, ET.ParseError, subprocess.CalledProcessError) as exc:
                     failures.append(str(exc))
             else:
                 raise ValueError(f"No valid evidence: {failures}")
     LOGGER.info("%s", json.dumps({
-        "verified": True, "run_id": manifest["run_id"],
+        "verified": True, "run_id": manifest["run_id"], "base": manifest["inputs"]["base"],
         "identity": manifest["inputs"]["identity"], "statistics": manifest["statistics"],
     }, sort_keys=True))
 
@@ -357,7 +384,7 @@ def main() -> None:
             profiles[runner_platform] = image_id
         dump(args.output, {
             "schema": 2, "profiles": profiles,
-            "scope": "tests/unit_tests", "max_age_days": 90,
+            "scope": "tests/unit_tests", "max_age_days": 90, "max_base_lag_hours": 24,
             "framework": {
                 name: digest(FRAMEWORK / name)
                 for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")

@@ -276,7 +276,7 @@ def publish(repo: Path, evidence: Path) -> int:
     if not manifest_path.is_file():
         raise LoopError(f"{evidence} holds no manifest; only a passing full run issues gate evidence")
     bound = json.loads(manifest_path.read_text(encoding="utf-8"))["inputs"]
-    source, base, target = bound["source"], bound["base"], bound["target"]
+    source, target = bound["source"], bound["target"]
     branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     if branch in PROTECTED or branch == "HEAD":
         raise LoopError(f"{branch} cannot be published; use a feature branch")
@@ -286,12 +286,12 @@ def publish(repo: Path, evidence: Path) -> int:
     if fork != bound["fork"] or git(repo, "remote", "get-url", "--push", "origin") != fork:
         raise LoopError("origin differs from the fork recorded in the evidence")
     git(repo, "fetch", "--no-tags", "upstream", f"refs/heads/{target}:refs/remotes/upstream/{target}")
-    if git(repo, "rev-parse", f"upstream/{target}") != base:
-        raise LoopError(f"upstream/{target} moved after the full run; CI would reject this evidence, run it again")
+    # The framework applies the CI rule for how far the tested baseline may lag behind this tip.
+    current = git(repo, "rev-parse", f"upstream/{target}")
     base_dir = framework(repo)
     print(output([
         product_python(repo), str(base_dir / "proof.py"), "publish", "--repo", str(repo), "--source", source,
-        "--base", base, "--target", target, "--fork", fork, "--policy", str(base_dir / "policy.json"),
+        "--base", current, "--target", target, "--fork", fork, "--policy", str(base_dir / "policy.json"),
         "--evidence", str(evidence),
     ]))
     # Evidence goes first so a PR pipeline triggered by the code push can find it.

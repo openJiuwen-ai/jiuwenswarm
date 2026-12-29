@@ -103,7 +103,7 @@ def main() -> None:
             if scenario == "source":
                 altered.source = base
             elif scenario == "base":
-                altered.base = source
+                manifest["inputs"]["base"] = source
             elif scenario == "identity":
                 manifest["inputs"]["identity"]["committer_email"] = "different@example.com"
             elif scenario == "image":

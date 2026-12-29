@@ -94,7 +94,7 @@ def checkout(tmp_path: Path) -> tuple[Path, Path, dict]:
 
 @pytest.mark.parametrize(("change", "message"), [
     ("manifest", "no manifest"), ("head", "HEAD changed"), ("branch", "feature branch"),
-    ("base", "moved"), ("dirty", "not clean"),
+    ("dirty", "not clean"),
 ])
 def test_publish_refuses_evidence_ci_would_reject(
     checkout: tuple[Path, Path, dict], change: str, message: str,
@@ -107,10 +107,43 @@ def test_publish_refuses_evidence_ci_would_reject(
         git("commit", "-q", "--allow-empty", "-m", "fix", cwd=repo)
     elif change == "branch":
         git("checkout", "-q", "develop", cwd=repo)
-    elif change == "base":
-        git("push", "-q", "upstream", "feature:develop", cwd=repo)
     else:
         (repo / "stray").write_text("x")
     with pytest.raises(local_ut.LoopError, match=message):
         local_ut.publish(repo, evidence)
     assert not git("ls-remote", "origin", cwd=repo)
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_publish_checks_evidence_against_the_moved_target(
+    checkout: tuple[Path, Path, dict], monkeypatch: pytest.MonkeyPatch, accepted: bool,
+) -> None:
+    """The framework judges a moved target, and its refusal keeps the code unpushed."""
+    repo, evidence, tools = checkout
+    git = tools["git"]
+    git("checkout", "-q", "develop", cwd=repo)
+    git("commit", "-q", "--allow-empty", "-m", "other PR", cwd=repo)
+    git("push", "-q", "upstream", "develop", cwd=repo)
+    current = git("rev-parse", "HEAD", cwd=repo)
+    git("checkout", "-q", "feature", cwd=repo)
+    received = []
+
+    def fake_output(command: list[str], *args: object, **kwargs: object) -> str:
+        if "publish" not in command:
+            return real_output(command, *args, **kwargs)
+        received.append(command[command.index("--base") + 1])
+        if not accepted:
+            raise local_ut.LoopError("superseded")
+        return "published"
+
+    real_output = local_ut.output
+    monkeypatch.setattr(local_ut, "output", fake_output)
+    monkeypatch.setattr(local_ut, "framework", lambda path: path)
+    monkeypatch.setattr(local_ut, "product_python", lambda path: "python")
+    if accepted:
+        assert local_ut.publish(repo, evidence) == 0
+    else:
+        with pytest.raises(local_ut.LoopError, match="superseded"):
+            local_ut.publish(repo, evidence)
+    assert received == [current]
+    assert bool(git("ls-remote", "origin", cwd=repo)) is accepted
