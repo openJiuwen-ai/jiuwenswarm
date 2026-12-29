@@ -15,6 +15,8 @@ The switch applies to the application and can be changed from Settings on a blan
 
 In the personal edition, Code and Deep sessions use the saved setting from the next turn onward. No service restart is required.
 
+In the personal edition, A4P uses the permission profile you select for each single-agent Web session. Even if the global setting is **Full Access**, you can enable A4P and select **Default** for the current session without changing the global permission setting.
+
 Enable it under **Settings → Experimental features → A4P Preauthorization**. It is off by default and only takes effect in the "default permission" mode. Smart Approval and Full Access do not inject A4P authorization guidance, expose the preauthorization tool, or use A4P tokens to approve calls. **In the enterprise edition**, the permission guardrail and A4P are independent: cron jobs enforce permission rules whenever the guardrail is enabled, and A4P only affects whether `ask` can pass via a cron intent token. **In the personal edition**, cron jobs still skip that permission rail by default and only mount it when A4P is enabled. You can also configure it in `config.yaml`:
 
 ```yaml

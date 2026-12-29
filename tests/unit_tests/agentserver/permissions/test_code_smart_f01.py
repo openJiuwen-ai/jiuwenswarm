@@ -128,6 +128,33 @@ async def test_code_spec_installs_verified_smart_graph_and_bound_cwd(code_cold, 
     _verify(a)
 
 
+@pytest.mark.parametrize(("profile", "global_enabled", "expected_active"), [
+    ("default", False, True),
+    ("full_access", True, False),
+])
+async def test_code_a4p_uses_inherited_web_session_permissions(
+    code_cold: _ColdBuild,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    global_enabled: bool,
+    expected_active: bool,
+) -> None:
+    from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    adapter = code_cold.adapter
+    adapter._channel_id = "web"
+    code_cold.raw["permissions"].update(enabled=global_enabled, mode="manual")
+    code_cold.raw["a4p"] = {"enabled": True}
+    metadata = {"channel_id": "web", "permission_selection": {"profile": profile, "revision": 0}}
+    monkeypatch.setattr(lifecycle, "raw_metadata", lambda _sid: metadata)
+    monkeypatch.setattr(adapter, "_register_mcp_servers_from_config", AsyncMock())
+
+    await adapter.create_instance({"channel_id": None, "project_dir": str(code_cold.root)}, mode="code")
+    assert is_a4p_preauthorization_active(adapter._a4p_runtime_config()) is expected_active
+    assert code_cold.raw["permissions"]["enabled"] is global_enabled
+
+
 async def test_permission_transitions_preserve_children_spec_and_external_rails(code_cold):
     h = code_cold
     await _create(h)

@@ -3870,6 +3870,18 @@ class JiuWenSwarmDeepAdapter:
         if self._restored_skill_retrieval_profile is None:
             self._discard_skill_retrieval_session_profile()
 
+    def _configure_instance_channel(self) -> None:
+        """Keep the inherited channel for session permissions and MCP loading across rebuilds."""
+        config = self._session_instance_config or {}
+        channel_id = str(config.get("channel_id") or "").strip()
+        if channel_id:
+            self._channel_id = channel_id
+        self._is_cron_execution = resolve_cron_execution_flag(
+            channel_id=self._channel_id,
+            is_session_scoped=self._is_session_scoped_adapter,
+            config=config,
+        )
+
     def _new_session_scoped_adapter(self, session_id: str) -> "JiuWenSwarmDeepAdapter":
         """Create a child adapter that owns one DeepAgent for a single session."""
         adapter = type(self)()
@@ -15695,20 +15707,7 @@ class JiuWenSwarmDeepAdapter:
         self._session_instance_agent_definition = (
             copy.deepcopy(agent_definition) if agent_definition is not None else None
         )
-        # Channel id drives the MCP load strategy (see _register_mcp_servers_
-        # from_config / _sync_mcp_servers_for_runtime): the TUI channel loads
-        # the global-default set (config.yaml ∪ state.json enabled) on init;
-        # the web channel loads nothing on init (session-level via chat.send's
-        # ``mcp`` field). Session children inherit this from the root.
-        self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
-            or ""
-        ).strip() or getattr(self, "_channel_id", "")
-        self._is_cron_execution = resolve_cron_execution_flag(
-            channel_id=self._channel_id,
-            is_session_scoped=self._is_session_scoped_adapter,
-            config=config,
-        )
+        self._configure_instance_channel()
         composition_scope = _resolve_agent_composition_scope(mode, sub_mode)
 
         await self.set_checkpoint()
@@ -16233,6 +16232,7 @@ class JiuWenSwarmDeepAdapter:
         else:
             config_base = resolve_env_vars(config_base)
 
+        config_base = self._session_permission_config(config_base)
         self._config_base_cache = config_base.copy()
         self._refresh_multimodal_configs(config_base)
         return config_base

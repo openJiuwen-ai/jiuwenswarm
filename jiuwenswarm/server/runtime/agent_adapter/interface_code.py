@@ -165,7 +165,6 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _deep_agent_kv_cache_affinity_config,
     _RailBuildInfo,
     parse_int,
-    resolve_cron_execution_flag,
 )
 from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import (
     PERMISSION_GROUP_TYPES,
@@ -1129,20 +1128,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         self._custom_code_spec_active = (
             spec is not None or agent_definition is not None
         )
-        # Channel id drives the MCP load strategy (see the init gate below and
-        # JiuWenSwarmDeepAdapter._sync_mcp_servers_for_runtime): TUI loads the
-        # global-default set on init, web loads nothing. Mirror the deep
-        # adapter so session children inherit it via _new_session_scoped_adapter.
-        self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
-            or ""
-        ).strip() or getattr(self, "_channel_id", "")
-
-        self._is_cron_execution = resolve_cron_execution_flag(
-            channel_id=self._channel_id,
-            is_session_scoped=self._is_session_scoped_adapter,
-            config=config,
-        )
+        self._configure_instance_channel()
 
         await self.set_checkpoint()
 
