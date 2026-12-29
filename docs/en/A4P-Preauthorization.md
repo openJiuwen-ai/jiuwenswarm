@@ -209,7 +209,23 @@ Authorization is bounded by the specific tool and security-critical parameters; 
 | Create a terminal | `create_terminal` | command `cmd` |
 | Call another Agent | `acp_chat` | target `agent` |
 
-File scopes can be a specific file or a file-name pattern under a fixed directory. File-name patterns for `read_file` do not cover subdirectories. Directory browsing and searching use explicit paths without directory wildcards; approving browsing or file-name search does not imply approving reading file contents.
+### File and directory authorization
+
+Request recursive access only when the task explicitly includes subdirectories. The approval card identifies operations that include subdirectories. Browsing, reading, writing, and editing require separate grants. You can review them together on one card.
+
+| Tool and parameter | Example scope | What it covers |
+|---|---|---|
+| `list_files.path` | `/project` | Browse the specified directory only |
+| `list_files.path` | `/project/**` | Browse the specified directory and all subdirectories |
+| `file_path` for `read_file`, `write_file`, or `edit_file` | `/project/a.md` or `/project/*.md` | The specified file or matching files directly under the directory |
+| Same file tools | `/project/**` | Files in the specified directory and all subdirectories |
+| Same file tools | `/project/**/a.md` or `/project/**/*.md` | Files matching the name or pattern in the specified directory and all subdirectories |
+
+For example, if the working directory is `/project` and you ask for a summary of Markdown files in the current directory, the Agent can request `list_files` for `/project` and `read_file` for `/project/*.md` together. If no files match, the Agent should report this result without exploring parent or sibling directories. If you explicitly include subdirectories, the corresponding scopes are `/project/**` and `/project/**/*.md`. After approval, the Agent uses concrete paths without requesting approval for each file.
+
+The directory before `**` must be a fixed absolute path below the filesystem root. Paths containing `..` segments or symlinks that lead outside the approved directory are disallowed. Existing grants do not gain recursive access automatically. Request a new grant if needed. File patterns can also match hidden files and files created during the grant's lifetime, so review the directory and operation before approving.
+
+Nonrecursive writes and edits still support relative file paths. Search tools `glob` and `grep` continue to require explicit search paths. Approval to browse or search file names does not grant permission to read file contents.
 
 `read_file`, `list_files`, `glob`, and `grep` require explicit absolute paths both when requesting and when executing; omitted paths, relative paths, `~`, or `..` path segments are not accepted. Ordinary parameters not listed as authorization constraints, such as search keywords and result limits, may vary within the approved scope.
 
