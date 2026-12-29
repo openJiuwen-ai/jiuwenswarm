@@ -15,6 +15,7 @@ import asyncio
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
+from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
     get_all_sessions_metadata,
 )
@@ -82,7 +83,8 @@ class SessionsManagement:
             channel_id=request.channel_id,
             ok=True,
             payload={
-                "sessions": sessions,
+                # This legacy endpoint retains the same full metadata as TUI.
+                "sessions": [to_session_info(item, for_tui=True) for item in sessions],
                 "total": total,
                 "limit": limit,
                 "offset": offset,
