@@ -13055,7 +13055,9 @@ async def test_consume_stream_with_query_silent_startup_suppresses_until_runtime
         for event_type, content in (
             ("chat.delta", "before-ready"),
             ("team.runtime_ready", ""),
-            ("chat.final", "after-ready"),
+            ("chat.delta", "before-recovered"),
+            ("team.recovered", ""),
+            ("chat.final", "after-recovered"),
         ):
             payload = {"event_type": event_type, "content": content}
             if event_type == "team.runtime_ready":
@@ -13142,12 +13144,129 @@ async def test_consume_stream_with_query_silent_startup_suppresses_until_runtime
         "chat.final",
         "chat.processing_status",
     ]
-    assert broadcasted[0]["content"] == "after-ready"
+    assert broadcasted[0]["content"] == "after-recovered"
     assert broadcasted[1]["is_complete"] is True
     assert "commit:sess-silent-ready:ready-team" in calls
     assert "hooks:sess-silent-ready:ready-team" in calls
     assert "sync" in calls and "monitor" in calls and "enterprise" in calls and "watcher" in calls
     assert not any(event.get("content") == "before-ready" for event in broadcasted)
+    assert not any(event.get("content") == "before-recovered" for event in broadcasted)
     assert not any(record.get("content") == "before-ready" for record in _record_unattended_team_history)
     assert not any(record.get("content") == "" and record.get("event_type") == "team.runtime_ready"
+                   for record in _record_unattended_team_history)
+    assert not any(record.get("event_type") == "team.recovered"
+                   for record in _record_unattended_team_history)
+
+
+@pytest.mark.anyio
+async def test_consume_stream_with_query_silent_startup_waits_for_team_recovered(
+    monkeypatch,
+    _record_unattended_team_history,
+):
+    broadcasted: list[dict] = []
+    calls: list[str] = []
+    startup_future = asyncio.get_running_loop().create_future()
+    session_id = "sess-silent-recovered"
+    ready_seen = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _fake_start_stream(**kwargs):
+        yield SimpleNamespace(
+            type="message",
+            payload={
+                "event_type": "team.runtime_ready",
+                "team_name": "spec-team",
+                "activation_kind": "cold_recover",
+            },
+            role=TeamRole.LEADER,
+        )
+        ready_seen.set()
+        await release.wait()
+        yield SimpleNamespace(
+            type="message",
+            payload={"event_type": "team.recovered"},
+            role=TeamRole.LEADER,
+        )
+        yield SimpleNamespace(
+            type="message",
+            payload={"event_type": "chat.final", "content": "after-recovered"},
+            role=TeamRole.LEADER,
+        )
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def commit_runtime_ready(sid: str, team_name: str) -> None:
+            calls.append(f"commit:{sid}:{team_name}")
+
+        @staticmethod
+        async def attach_distributed_hooks_for_runner_runtime(**kwargs) -> None:
+            calls.append(f"hooks:{kwargs['session_id']}:{kwargs['team_name']}")
+
+        @staticmethod
+        def resolve_team_agent(sid: str):
+            return None
+
+        @staticmethod
+        def get_workflow_handler(sid: str):
+            return None
+
+    manager = _FakeManager()
+
+    def _parse(chunk):
+        payload = dict(chunk.payload)
+        event_type = payload.pop("event_type")
+        return {
+            "event_type": event_type,
+            "session_id": session_id,
+            "role": TeamRole.LEADER.value,
+            **payload,
+        }
+
+    async def _noop_async(*args, **kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(team_helpers.Runner, "start_agent_team_streaming", _fake_start_stream)
+    monkeypatch.setattr(team_helpers, "parse_stream_chunk", _parse)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_broadcast_event", _broadcast_recorder(broadcasted, manager))
+    monkeypatch.setattr(team_helpers, "_broadcast_team_state_snapshot", _noop_broadcast)
+    monkeypatch.setattr(team_helpers, "_finalize_org_bound_team_after_idle", _noop_broadcast)
+    monkeypatch.setattr(team_helpers, "sync_team_identity_metadata", lambda **kwargs: None)
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "ensure_monitor_handlers_for_active_runtime", _noop_async)
+    monkeypatch.setattr(team_helpers, "_apply_enterprise_runtime_ready_hooks", _noop_async)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *a, **k: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **kwargs: None)
+    monkeypatch.setattr(team_helpers, "_persist_team_notice", lambda *a, **kw: None)
+
+    task = asyncio.create_task(
+        team_helpers._consume_stream_with_query(
+            "web",
+            session_id,
+            SimpleNamespace(team_name="spec-team", predefined_members=[]),
+            None,
+            round_id=1,
+            resume_only=True,
+            silent=True,
+            startup_future=startup_future,
+        )
+    )
+    await ready_seen.wait()
+    for _ in range(20):
+        if f"commit:{session_id}:spec-team" in calls:
+            break
+        await asyncio.sleep(0)
+    assert f"commit:{session_id}:spec-team" in calls
+    assert not startup_future.done()
+
+    release.set()
+    await task
+
+    assert startup_future.done()
+    assert startup_future.result() is None
+    assert [event["event_type"] for event in broadcasted] == [
+        "chat.final",
+        "chat.processing_status",
+    ]
+    assert not any(record.get("event_type") == "team.recovered"
                    for record in _record_unattended_team_history)

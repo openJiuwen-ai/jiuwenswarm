@@ -8594,6 +8594,14 @@ async def _consume_stream_with_query(
                             announced_members,
                         )
                     if silent_pending:
+                        # runtime_ready fires before stream_runtime starts the
+                        # leader harness; keep waiting for team.recovered.
+                        continue
+                elif parsed.get("event_type") == "team.recovered":
+                    if silent_pending:
+                        # team.recovered is emitted at the tail of
+                        # CoordinationKernel.start(), after the leader harness
+                        # has started and bound its native session.
                         _finish_silent_startup()
                         continue
                 elif parsed.get("event_type") == "team.interact.failed":

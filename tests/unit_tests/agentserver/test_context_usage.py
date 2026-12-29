@@ -392,17 +392,23 @@ async def test_team_context_usage_event_restores_leader_context_after_silent_res
 
 
 @pytest.mark.asyncio
-async def test_team_compact_without_leader_session_does_not_create_context(monkeypatch):
+async def test_team_compact_without_leader_session_does_not_create_context(
+    monkeypatch, caplog
+):
     adapter, _session, _leader_context, leader_engine, _react_agent, _ = (
         _make_team_adapter(monkeypatch, leader_session_missing=True)
     )
     leader_engine.get_context = lambda session_id: None
     leader_engine.create_context = AsyncMock()
 
-    result = await adapter.compress_context("team-session-1")
+    with caplog.at_level("WARNING"):
+        result = await adapter.compress_context("team-session-1")
 
     assert result == {"result": "noop", "stats": None}
     leader_engine.create_context.assert_not_awaited()
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("team leader session is not ready for context restore" in m for m in messages)
+    assert any("no context available for manual compaction" in m for m in messages)
 
 
 @pytest.mark.asyncio

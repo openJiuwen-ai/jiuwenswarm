@@ -25711,6 +25711,11 @@ class JiuWenSwarmDeepAdapter:
             return context
         session = leader_runtime.session
         if session is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] team leader session is not ready for context restore: "
+                "session_id=%s",
+                session_id,
+            )
             return None
         from jiuwenswarm.agents.harness.common.session_ops_service import (
             _get_context_processors,
@@ -25721,6 +25726,11 @@ class JiuWenSwarmDeepAdapter:
             processors=_get_context_processors(leader_runtime.react_agent),
         )
         if context is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] failed to restore team leader context from session state: "
+                "session_id=%s",
+                session_id,
+            )
             return None
         logger.info(
             "[JiuWenSwarmDeepAdapter] restored team leader context from session state: "
@@ -25845,6 +25855,12 @@ class JiuWenSwarmDeepAdapter:
         else:
             context = context_engine.get_context(session_id=session_id)
         if context is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] no context available for manual compaction: "
+                "session_id=%s team_leader=%s",
+                session_id,
+                leader_runtime is not None,
+            )
             return {"result": "noop", "stats": None}
 
         raw_total_tokens = None
