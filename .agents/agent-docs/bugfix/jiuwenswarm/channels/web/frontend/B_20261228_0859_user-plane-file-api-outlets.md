@@ -38,13 +38,13 @@ B_20261224_1746 只收编了下载/预览与 `gatewayFetch` 通道，`/file-api`
 
 - `WorkspacePanel/FileViewer.tsx`：GET/POST 改走 `gatewayFetch`（与 `AgentPanel/FileViewer`、`ReadOnlyFileModal` 一致；`gatewayFetch` 对 `/file-api` 直落 `userPlaneFetch`）。
 - `services/obsUpload.ts`：`upload-obs` 的 POST/DELETE 改走 `gatewayFetch`。
-- designer：新增 `components/DesignerUserPlaneMedia.tsx`（`DesignerUserPlaneImage/Video/Audio`，内部用 `useUserPlaneResourceGate`，pending 时不渲染）；`DesignerMediaNode` 在节点层用 hook 计算 gated src（`hasPreview` 在握手完成前保持占位）；`DesignerMaterialViewer` 用 hook 统一给 img/video/audio/`<a href>` 换 gated src；`DesignerChatPanel`、`DesignerMaterialStrip`、`DesignerAssetsPanel` 的预览 `<img>` 换成 `DesignerUserPlaneImage`。
+- designer：新增 `components/DesignerUserPlaneMedia.tsx`（仅 `DesignerUserPlaneImage`，内部用 `useUserPlaneResourceGate`，pending 或被拒时不渲染）；`DesignerMediaNode` 在节点层用 hook 计算 gated src，保持 `hasPreview` 原语义（`Boolean(previewSrc)`，已有输出不回落 `PlaceholderBody`、不改写布局尺寸），另以 `waitingPreview` 在握手未完成或被拒时渲染中性空占位（`aria-busy`）；`DesignerMaterialViewer` 用 hook 统一给 img/video/audio/`<a href>` 换 gated src，pending 时不渲染内容而非落 `placeholderHint`；`DesignerChatPanel`、`DesignerMaterialStrip`、`DesignerAssetsPanel` 的预览 `<img>` 换成 `DesignerUserPlaneImage`。
 - 非企业版、无 manager 凭据（含模拟登录）时 gate 同步放行，行为不变。
 
 ## 回归证据与适用范围
 
-- `node --test tests/enterpriseFiles.test.mjs`：新增 `enterprise attachment upload and cleanup ride the credentialed user-plane channel`，断言 upload-obs 的 POST/DELETE 都带 `Bearer token`；修复前 POST/DELETE 无 `Authorization`（裸 fetch），修复后通过。同时把 `setup()` 的 `globalThis.crypto = webcrypto` 改为 `Object.defineProperty`（Node 26 下 `crypto` 为只读 getter，原写法令整套用例在 setup 抛错），43/43 通过。
-- 设计器相关脚本：`test:designer-materials` 11/11、`test:designer-canvas-nodes` 23/23、`test:designer-canvas-preview` 10/10、`test:designer-toolbar-visibility` 5/5。
+- `node --test tests/enterpriseFiles.test.mjs`：新增 `enterprise attachment upload and cleanup ride the credentialed user-plane channel`，断言 upload-obs 的 POST/DELETE 都带 `Bearer token`（修复前无 `Authorization`）；另加 `designer preview image waits for the user-plane handshake before rendering`，断言 `DesignerUserPlaneImage` pending 期间不渲染 `<img>`、握手 200 后渲染、404 被拒后不渲染空 `src`。同时把 `setup()` 的 `globalThis.crypto = webcrypto` 改为 `Object.defineProperty`（Node 26 下 `crypto` 为只读 getter，原写法令整套用例在 setup 抛错），44/44 通过。
+- 设计器相关脚本：`test:designer-materials` 11/11、`test:designer-canvas-nodes` 23/23、`test:designer-canvas-preview` 10/10、`test:designer-toolbar-visibility` 5/5、`test:designer-mentions` 10/10。
 - `WorkspacePanel/FileViewer` 单独 esbuild 打包通过；未做真实企业部署下的 cookie 失效端到端复测。
 
 ## 防错模式与资料同步
