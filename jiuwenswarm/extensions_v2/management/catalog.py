@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,14 +36,9 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionInstallState,
     record_copy_exists,
 )
+from jiuwenswarm.server.runtime.package_avatars import resolve_package_avatar_url
 
-_AVATAR_MIME = {
-    ".png": "image/png",
-    ".svg": "image/svg+xml",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-}
+_AVATAR_SUFFIXES = {".png", ".svg", ".jpg", ".jpeg", ".webp"}
 _AVATAR_LIMIT = 1024 * 1024
 _PREVIEW_IMAGE = "assets/preview.png"
 _PREVIEW_IMAGE_LIMIT = 5 * 1024 * 1024
@@ -1070,21 +1064,24 @@ def _read_limited(root: Path, name: str) -> str:
         return ""
 
 
-def _data_url(root: Path, path: Path, limit: int) -> str | None:
-    """Return a package file as a data URL, or None when unusable."""
-
-    mime = _AVATAR_MIME.get(path.suffix.lower())
-    if mime is None or path.is_symlink() or not path.is_file():
-        return None
-    if not path.resolve().is_relative_to(root.resolve()) or path.stat().st_size > limit:
-        return None
-    return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+def _is_package_image(root: Path, path: Path, limit: int) -> bool:
+    """Keep the package boundary and size checks for both avatars and previews."""
+    try:
+        return (
+            not path.is_symlink() and path.is_file()
+            and path.resolve().is_relative_to(root.resolve()) and path.stat().st_size <= limit
+        )
+    except OSError:
+        return False
 
 
 def _preview_image(root: Path) -> str | None:
-    """Return the fixed package preview image as a data URL."""
+    """Keep preview bytes out of the WebSocket detail response."""
 
-    return _data_url(root, root / _PREVIEW_IMAGE, _PREVIEW_IMAGE_LIMIT)
+    path = root / _PREVIEW_IMAGE
+    if not _is_package_image(root, path, _PREVIEW_IMAGE_LIMIT):
+        return None
+    return resolve_package_avatar_url(_PREVIEW_IMAGE, package_dir=root) or None
 
 
 def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1126,10 +1123,12 @@ def _avatar(root: Path, display: Mapping[str, Any]) -> str | None:
     raw = display.get("avatar")
     if not isinstance(raw, str) or not raw.strip():
         return None
-    relative = Path(raw.strip())
+    relative = Path(raw.strip().replace("\\", "/"))
     if relative.is_absolute() or ".." in relative.parts:
         return None
-    return _data_url(root, root / relative, _AVATAR_LIMIT)
+    if relative.suffix.lower() not in _AVATAR_SUFFIXES or not _is_package_image(root, root / relative, _AVATAR_LIMIT):
+        return None
+    return resolve_package_avatar_url(relative.as_posix(), package_dir=root) or None
 
 
 def _version_key(root: Path) -> tuple[int, int, int]:

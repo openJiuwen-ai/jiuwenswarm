@@ -12,9 +12,9 @@ import type { SystemPluginDetail, SystemPluginSummary } from '../types/systemPlu
 import {
   normalizeAgentFileContent,
   normalizeAgentFileTree,
-  type AgentFileContent,
-  type DefinitionFileEntry,
-} from '../features/agentManagement';
+  normalizeAvatarUrl,
+} from '../features/agentManagement/adapter';
+import type { AgentFileContent, DefinitionFileEntry } from '../features/agentManagement/types';
 import type { RawAgentFileListPayload, RawAgentFileReadPayload } from '../features/agentManagement/raw';
 
 export interface SystemPluginReport {
@@ -85,6 +85,7 @@ type RawSystemPluginDetail = SystemPluginDetail & { update_time?: number };
 function normalizeSystemPlugin(raw: RawSystemPluginSummary): SystemPluginSummary {
   return {
     ...raw,
+    ...(raw.avatar !== undefined ? { avatar: normalizeAvatarUrl(raw.avatar) } : {}),
     ...(raw.category !== undefined ? { category: raw.category } : {}),
     ...(typeof raw.update_time === 'number'
       ? { updateTime: raw.update_time }

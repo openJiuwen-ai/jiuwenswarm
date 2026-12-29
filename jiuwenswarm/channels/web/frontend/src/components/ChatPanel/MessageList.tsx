@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { yieldBrowserTask } from '../../utils/yieldBrowserTask';
 import { LoaderCircle } from 'lucide-react';
@@ -432,6 +432,103 @@ function CompletedWorkChip({
   );
 }
 
+const REASONING_FOLLOW_THRESHOLD_PX = 32;
+// Start a new text node once the tail grows past this size. No content is truncated.
+const REASONING_TEXT_NODE_SIZE = 8192;
+
+function ReasoningBody({ body, live }: { body: string; live: boolean }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const renderedText = useRef('');
+  const autoScrollRef = useRef(true);
+
+  useLayoutEffect(() => {
+    const text = textRef.current;
+    const previous = renderedText.current;
+    if (!text || previous === body) return;
+
+    const render = () => {
+      renderedText.current = body;
+      if (!body.startsWith(previous)) {
+        text.textContent = body;
+        return;
+      }
+      // This container owns only text nodes. Keep the laid-out prefix intact.
+      const tail = text.lastChild as Text | null;
+      const delta = body.slice(previous.length);
+      if (tail && tail.length < REASONING_TEXT_NODE_SIZE) tail.appendData(delta);
+      else text.append(delta);
+    };
+    if (!previous || !live || typeof requestAnimationFrame === 'undefined') {
+      render();
+      return;
+    }
+    // Multiple mutations before one layout can force a full paragraph reshape in Chromium.
+    const frame = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(frame);
+  }, [body, live]);
+
+  useEffect(() => {
+    const viewport = bodyRef.current;
+    const text = textRef.current;
+    if (!live || !viewport || !text || typeof ResizeObserver === 'undefined') return;
+
+    let lastTop = viewport.scrollTop;
+    let viewportHeight = 0;
+    let textHeight = 0;
+    const bottom = () => Math.max(0, textHeight - viewportHeight);
+    const updateFollow = () => {
+      const top = viewport.scrollTop;
+      if (top < lastTop) {
+        autoScrollRef.current = false;
+      } else if (top > lastTop && bottom() - top <= REASONING_FOLLOW_THRESHOLD_PX) {
+        autoScrollRef.current = true;
+      }
+      lastTop = top;
+    };
+    const handleWheel = (event: WheelEvent) => {
+      // The bottom can move between a wheel gesture and its scroll event.
+      if (event.defaultPrevented || event.ctrlKey || event.shiftKey || event.deltaMode !== event.DOM_DELTA_PIXEL) {
+        return;
+      }
+      if (event.deltaY > 0 && lastTop + event.deltaY >= bottom()) {
+        autoScrollRef.current = true;
+      }
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      // Compare user movement with the previous layout before accounting for newly wrapped lines.
+      const previousBottom = bottom();
+      updateFollow();
+      for (const entry of entries) {
+        if (entry.target === viewport) viewportHeight = entry.contentRect.height;
+        else textHeight = entry.contentRect.height;
+      }
+      // Reflow can clamp scrollTop to a smaller bottom without a user scroll.
+      if (bottom() < previousBottom && lastTop >= bottom() - 1) autoScrollRef.current = true;
+      if (autoScrollRef.current) {
+        viewport.scrollTop = textHeight;
+        lastTop = viewport.scrollTop;
+      }
+    });
+    viewport.addEventListener('scroll', updateFollow);
+    viewport.addEventListener('wheel', handleWheel, { passive: true });
+    observer.observe(viewport);
+    observer.observe(text);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', updateFollow);
+      viewport.removeEventListener('wheel', handleWheel);
+    };
+  }, [live]);
+
+  return (
+    <div ref={bodyRef} className="reasoning-panel__body" data-testid="chat-panel-reasoning-panel-body">
+      <div ref={textRef} data-testid="chat-panel-reasoning-panel-text" />
+    </div>
+  );
+}
+
 function ReasoningSegmentBlock({
   segment,
   agentTemplateName,
@@ -453,8 +550,6 @@ function ReasoningSegmentBlock({
   const userToggledRef = useRef(userToggled);
   userToggledRef.current = userToggled;
   const prevClosedRef = useRef(segment.closed);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const autoScrollRef = useRef(true);
 
   useEffect(() => {
     if (!prevClosedRef.current && segment.closed && !userToggledRef.current) {
@@ -471,17 +566,6 @@ function ReasoningSegmentBlock({
   }, [segment.closed, setOpen]);
 
   const body = segment.text.replace(/\n{3,}/g, '\n\n').trim();
-
-  useEffect(() => {
-    if (!open || segment.closed) {
-      return;
-    }
-    const el = bodyRef.current;
-    if (!el || !autoScrollRef.current) {
-      return;
-    }
-    el.scrollTop = el.scrollHeight;
-  }, [open, segment.closed, body]);
 
   if (!body) {
     return null;
@@ -531,20 +615,7 @@ function ReasoningSegmentBlock({
       </button>
       <div className={clsx('reasoning-panel__collapse', open && 'is-open')}>
         <div className="reasoning-panel__collapse-inner">
-          <div
-            ref={bodyRef}
-            className="reasoning-panel__body"
-            data-testid="chat-panel-reasoning-panel-body"
-            onScroll={() => {
-              const el = bodyRef.current;
-              if (!el) {
-                return;
-              }
-              autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-            }}
-          >
-            {body}
-          </div>
+          <ReasoningBody body={body} live={open && running} />
         </div>
       </div>
     </div>

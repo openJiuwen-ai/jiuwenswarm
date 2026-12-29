@@ -3,7 +3,7 @@
 | 项 | 说明 |
 | --- | --- |
 | 类型 | 开发指南；系统插件包（`package_type: extension`）的清单与说明文档写法 |
-| 最近修订 | 2026-12-19 |
+| 最近修订 | 2026-12-28 |
 | 所属模块 | `jiuwenswarm/extensions_v2/` |
 | 字段契约 | [S_02 §1.2、§1.3](../specs/S_02_backend-package-management.md) |
 | 界面项 | [F_07](../features/F_07_ui-contributions.md)、[S_17](../specs/S_17_webui-component-props.md) |
@@ -119,7 +119,7 @@ example.fs-probe/
 | `description` | `{zh, en}`，一句话说明能力范围 |
 | `tags` | 双语文本数组，2～4 个为宜 |
 | `category` | 可选分类标签，用于市场分类筛选与 facet；缺省为空并归入“其他”。建议使用与 Hub 一致的英文标签，例如 `Software Development` |
-| `avatar` | 包内相对路径，推荐 `assets/avatar.png`；本地加载支持 png、svg、jpg、jpeg、webp，发布到 SkillHub 时仅 PNG 会生成市场图标，≤ 1 MB |
+| `avatar` | 填写包内相对路径，推荐 `assets/avatar.png`。格式与大小限制见[资源文件](#4-assets)。 |
 | `details` | `{zh, en}` Markdown，补充用法与配置说明 |
 | `events` | `[{name, description}]`，列出插件注册的事件 |
 
@@ -174,7 +174,7 @@ example.fs-probe/
 
 | 文件 | 约束 | 说明 |
 | --- | --- | --- |
-| `assets/avatar.*` | ≤ 1 MB | 包图标；本地加载支持 png、svg、jpg、jpeg、webp，SkillHub 市场图标仅取 PNG（优先 `assets/avatar.png`） |
+| `assets/avatar.*` | PNG、JPEG、WebP ≤ 1 MiB，SVG ≤ 64 KiB | 大图建议使用 PNG，避免触发[列表内联头像总量限制](../specs/S_02_backend-package-management.md#13-display-字段)。SkillHub 市场图标仅取 PNG，优先使用 `assets/avatar.png`。 |
 | `assets/preview.png` | ≤ 5 MB | 能力预览图，固定路径与文件名；发布到 SkillHub 时自动缩放到最长边 1600px 内并压缩到 2 MB 以内 |
 | `README.md`、`README_EN.md` | ≤ 64 KiB | 单一语言缺失时回落到另一语言，超出部分截断 |
 
