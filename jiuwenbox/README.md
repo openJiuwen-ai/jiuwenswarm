@@ -59,10 +59,13 @@ isolation policy in-process by spawning `bubblewrap` directly for each sandbox
 - `iproute2`, `iptables`, and `nftables` when `network.mode: isolated` is used
 - `NET_ADMIN` capability and `net.ipv4.ip_forward=1` on the host when isolated
   mode uses uplink egress
-- Kernel support for Landlock and seccomp when those features are enabled
+- Kernel support for Landlock and seccomp when those features are enabled;
+  the `lite` runtime enforces write-only Landlock confinement on every command
+  and requires Landlock support (Linux 5.13+)
 - `nodejs` if JavaScript execution is needed
-- For the `lite` runtime: `bubblewrap`, a host Python interpreter, and libseccomp;
-  user-namespace support in the kernel (see [Lite runtime](#lite-runtime))
+- For the `lite` runtime: `bubblewrap`, a host Python interpreter, libseccomp,
+  kernel Landlock support, and user-namespace support in the kernel
+  (see [Lite runtime](#lite-runtime))
 
 On Ubuntu:
 
@@ -729,6 +732,13 @@ create request takes precedence over the policy field. Accepted values are
 - Commands and file operations can run concurrently in one sandbox. When uploads
   target the same file, the last successful replacement wins. If order matters,
   wait for each write to finish before starting the next.
+- Write confinement: before the command starts, the Lite in-sandbox init applies
+  a write-only Landlock ruleset as a hard requirement. Writes are limited to
+  policy-granted writable roots plus sandbox-local `/tmp`, `/dev`, `/dev/shm`,
+  and `/run`; file-granularity rules anchor the exact declared file and never
+  widen to its parent directory. On a kernel without Landlock, or if the ruleset
+  cannot be installed, Lite execution fails closed instead of running
+  unconfined.
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.

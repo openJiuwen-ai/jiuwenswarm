@@ -215,6 +215,7 @@ class Supervisor:
                 "id": self.payload.run_id, "command": command, "env": env,
                 "proxy_fd": proxy_channel,
                 "startup": child_startup, "identity": list(self.payload.identity),
+                "filesystem_json": self.payload.filesystem_json,
             })
             start.callback(os.close, init_data)
             bpf_fd = anonymous_file(bytes.fromhex(self.payload.bpf))

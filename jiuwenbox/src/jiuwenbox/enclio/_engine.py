@@ -410,6 +410,7 @@ class LiteSandboxEngine:
                     env=tuple(sorted(request["env"].items())),
                 ),
                 environment=tuple(sorted(environment.items())),
+                filesystem_json=plan.filesystem_json,
             )
             result = await self._execute(payload, data, stop)
             if result.status == "cleanup_error" or not result.cleanup_complete:

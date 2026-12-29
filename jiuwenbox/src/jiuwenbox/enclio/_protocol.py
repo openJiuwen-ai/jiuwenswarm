@@ -94,6 +94,7 @@ _RUN_PAYLOAD_KEYS = frozenset({
     "bpf",
     "command",
     "environment",
+    "filesystem_json",
 })
 _BWRAP_KEYS = frozenset({"binary", "prefix", "suffix", "sandbox_python"})
 _LIMITS_KEYS = frozenset({"memory_max", "cpu_max", "pids_max"})
@@ -496,6 +497,7 @@ class RunPayload:
     bpf: str
     command: CommandPayload
     environment: tuple[tuple[str, str], ...]
+    filesystem_json: str = ""
 
 
 def encode_run_payload(payload: RunPayload) -> dict[str, object]:
@@ -515,6 +517,7 @@ def encode_run_payload(payload: RunPayload) -> dict[str, object]:
         "bpf": payload.bpf,
         "command": payload.command.to_dict(),
         "environment": dict(payload.environment),
+        "filesystem_json": payload.filesystem_json,
     }
 
 
@@ -563,6 +566,9 @@ def decode_run_payload(data: object) -> RunPayload:
         raise ValueError("invalid_bpf") from exc
     command = CommandPayload.from_dict(data["command"])
     environment = _check_env_map(data["environment"], _MAX_ENV_ITEMS, "invalid_environment")
+    filesystem_json = data["filesystem_json"]
+    if not isinstance(filesystem_json, str):
+        raise ValueError("invalid_filesystem_json")
     return RunPayload(
         version=version,
         run_id=run_id,
@@ -578,6 +584,7 @@ def decode_run_payload(data: object) -> RunPayload:
         bpf=bpf,
         command=command,
         environment=environment,
+        filesystem_json=filesystem_json,
     )
 
 
