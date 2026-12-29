@@ -145,11 +145,7 @@ class WorkBuildContext(AgentBuildContext):
 def _build_work_rail_bundle(params: dict, ctx: WorkBuildContext) -> list:
     selected = tuple(params.get("configured_rails") or ())
     if ctx.adapter is not None:
-        ctx.base_rails = ctx.adapter._build_agent_rails(
-            ctx.react_config, ctx.config_base, mode=ctx.mode, composition_scope=ctx.composition_scope,
-            event_loop=ctx.event_loop, selected=selected,
-        )
-        ctx.adapter._work_rail_keys = selected
+        ctx.base_rails = ctx.adapter.build_work_rails(ctx, selected)
     rails = ctx.base_rails
     # Fixed and environment rails do not appear in the dynamic config list.
     names = params.get("extension_names")
@@ -167,11 +163,7 @@ def _base_tool_cards(ctx: WorkBuildContext, params: dict) -> list[Any]:
         if ctx.adapter is None:
             return []
         selected = tuple(params["configured_tools"])
-        ctx.tool_cards = ctx.adapter._get_tool_cards_sync(
-            ctx.tool_owner_id, selected=selected, registered=ctx.registered_tools,
-        )
-        ctx.adapter._tool_cards = ctx.tool_cards
-        ctx.adapter._work_tool_keys = selected
+        ctx.tool_cards = ctx.adapter.build_work_tool_cards(ctx, selected)
     return ctx.tool_cards
 
 
@@ -247,7 +239,9 @@ def build_work_spec(
         skills=skills, max_iterations=max_iterations, completion_timeout=completion_timeout,
         enable_task_loop=enable_task_loop, tool_call_timeouts=tool_call_timeouts,
         progressive_tool=ProgressiveToolSpec(enabled=progressive_tool_enabled, search_limit=tool_search_limit),
-        workspace=WorkspaceSpec(root_path=str(ctx.workspace.root_path), language=ctx.language) if ctx.workspace else None,
+        workspace=(
+            WorkspaceSpec(root_path=str(ctx.workspace.root_path), language=ctx.language) if ctx.workspace else None
+        ),
         auto_create_workspace=False,
         restrict_to_sandbox=True,
         rail_registration_mode="event" if rail_registration_meta is not None else "legacy",
@@ -304,7 +298,8 @@ def bind_work_runtime(spec: DeepAgentSpec, ctx: WorkBuildContext) -> DeepAgentSp
             sub.agent_card.name for sub in plan.event_subagents
         ],
     }
-    if not ctx.subagents_composed and (ctx.build_subagents is not None or plan.static_subagents or plan.event_subagents):
+    has_subagents = ctx.build_subagents is not None or bool(plan.static_subagents or plan.event_subagents)
+    if not ctx.subagents_composed and has_subagents:
         updates["subagents"] = [
             SubAgentSpec(agent_card=spec.card, system_prompt="", factory_name=WORK_SUBAGENT_BUNDLE)
         ]
@@ -328,15 +323,10 @@ def build_work_agent(ctx: WorkBuildContext) -> DeepAgent:
         spec, runtime = ctx.bind_runtime(ctx.artifacts.effective_spec)
         runtime.registered_tools = registered
         instance = spec.build(runtime)
-        # general-purpose may first be enabled on reload.
+        instance.inherit_subagent_execution_environment = True
         adapter = runtime.adapter
-        if (
-            runtime.subagents_composed
-            and not runtime.subagents_disabled
-            and adapter is not None
-            and not adapter._general_purpose_rail_snapshot
-        ):
-            adapter._update_general_purpose_rail_snapshot(runtime.base_rails, runtime.config_base, reload=False)
+        if runtime.subagents_composed and not runtime.subagents_disabled and adapter is not None:
+            adapter.ensure_general_purpose_rail_snapshot(runtime.base_rails, runtime.config_base)
         return instance
     except BaseException:
         for tool in reversed(registered):

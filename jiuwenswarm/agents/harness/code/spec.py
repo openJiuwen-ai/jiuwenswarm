@@ -100,12 +100,11 @@ class CodeBuildContext(AgentBuildContext):
 
 def extension_tool_names(spec: DeepAgentSpec | None) -> set[str]:
     """Select only the tools contributed by packages, excluding Code's base tools."""
-    return {
-        name
-        for bundle in getattr(spec, "tools", None) or ()
-        if getattr(bundle, "type", None) == CODE_TOOL_BUNDLE
-        for name in bundle.params.get("extension_names", ())
-    }
+    names: set[str] = set()
+    for bundle in getattr(spec, "tools", None) or ():
+        if getattr(bundle, "type", None) == CODE_TOOL_BUNDLE:
+            names.update(bundle.params.get("extension_names", ()))
+    return names
 
 
 def _require_code_context(context: BuildContext | None) -> CodeBuildContext:
