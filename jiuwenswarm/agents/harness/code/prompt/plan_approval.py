@@ -85,6 +85,14 @@ PLAN_REVISE_PAYLOAD_KEY = "plan_revise"
 
 PLAN_REVISE_OPTION_VALUES: frozenset[str] = frozenset({"plan_revise"})
 
+# ── 完整计划正文（随中断请求一起下发）──────────────────────────────────────
+# 中断消息里的计划正文是预览：超过预览上限后会被截断，避免把整份长计划塞进
+# IM / TUI 的文本消息。Web 的计划审批正文要作为对话气泡完整展示，因此完整
+# 正文同时放进中断请求 metadata，由 ``chat.ask_user_question`` 的 plan_content
+# 优先取用；早期没有该字段的中断仍然回退到消息里的预览正文。
+PLAN_CONTENT_METADATA_KEY = "plan_content"
+PLAN_LANGUAGE_METADATA_KEY = "plan_language"
+
 # ── 进入 plan 时注入的提醒 ─────────────────────────────────────────────────
 # 进入 plan 的那一轮会把一段 <system-reminder> 拼到 ``params["query"]`` 前面。
 # 那段文字是给模型看的运行时上下文，不是用户说的话，所以写会话历史时必须还原
@@ -371,6 +379,8 @@ __all__ = [
     "PLAN_EXECUTE_PAYLOAD_KEY",
     "PLAN_REVISE_OPTION_VALUES",
     "PLAN_REVISE_PAYLOAD_KEY",
+    "PLAN_CONTENT_METADATA_KEY",
+    "PLAN_LANGUAGE_METADATA_KEY",
     "PLAN_SKIP_FEEDBACK",
     "PLAN_SKIP_OPTION_VALUES",
     "PLAN_REMINDER_ORIGINAL_QUERY_KEY",
