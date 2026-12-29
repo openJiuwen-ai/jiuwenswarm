@@ -35,6 +35,28 @@ logger = logging.getLogger(__name__)
 _SHELL_KEY = "shell"
 _PATCHED = False
 
+# ADX runs /bin/sh -c without reading startup files. Source each file in
+# its own subshell so exit, cd and shell options cannot affect the tool.
+# Transfer exported values as data (including newlines), never as shell code.
+_PROFILE_LOADER = r"""
+for __jw_rc in "$HOME/.profile" "$HOME/.bashrc"; do
+    [ -f "$__jw_rc" ] && [ -r "$__jw_rc" ] || continue
+    while IFS= read -r -d '' __jw_env; do
+        [[ $__jw_env =~ ^[a-zA-Z_][a-zA-Z0-9_]*= ]] || continue
+        case "$__jw_env" in HOME=*|PWD=*|OLDPWD=*|SHLVL=*|_=*) continue ;; esac
+        export "$__jw_env" 2>/dev/null || :
+    done < <(set --; . "$__jw_rc" </dev/null >/dev/null 2>&1 && /usr/bin/env -0)
+done
+exec /bin/sh -c "$1"
+""".strip()
+
+# Keep the provider's && chain intact. Skip Bash when there are no profiles.
+_PROFILE_SOURCE_SNIPPET = (
+    'if [ -x /bin/bash ] && { [ -f "$HOME/.profile" ] || [ -f "$HOME/.bashrc" ]; }; '
+    f"then set -- /bin/bash --noprofile --norc --posix -c {shlex.quote(_PROFILE_LOADER)} sh; "
+    'else set -- /bin/sh -c; fi && exec "$@"'
+)
+
 # Credential keys come from a package's token-schema.json, which is
 # marketplace-supplied data, so they must never be spliced into a shell
 # statement unchecked. Only plain shell identifiers are exported.
@@ -44,11 +66,8 @@ _ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def _prefix() -> str:
     """Connector environment prefix (exports), or ``""`` when there is none.
 
-    Credentials are exported here rather than through ``execute_cmd``'s
-    ``environment`` argument: the sandbox provider renders that argument as
-    ``export … &&`` in front of the command, so a failing ``cd <workdir>``
-    short-circuits it and the token silently disappears. Everything in this
-    prefix runs after a ``;`` and therefore always applies.
+    Apply connector exports after the user's profiles so the runtime HOME,
+    executable search path and stored credentials take precedence.
     """
     parts: list[str] = []
     try:
@@ -117,14 +136,9 @@ class _CliEnvShellOperation:
         if not isinstance(command, str) or not command:
             return command
         prefix = _prefix()
-        if not prefix:
-            return command
-        # The sandbox provider builds ``cd <cwd> && export <env> && <command>``.
-        # When the agent's workdir does not exist the ``cd`` fails and the
-        # first statement after the chain is skipped — which used to drop the
-        # ``export HOME=`` and leave PATH pointing at ``//.local/bin``. The
-        # leading ``true;`` puts every export after a ``;`` so they always run.
-        return f"true; {prefix}; {command}"
+        if prefix:
+            command = f"{prefix}; {command}"
+        return f"{_PROFILE_SOURCE_SNIPPET} {shlex.quote(command)}"
 
     async def execute_cmd(self, command: str, *args: Any, **kwargs: Any) -> Any:
         return await self._inner.execute_cmd(self._wrap(command), *args, **kwargs)
