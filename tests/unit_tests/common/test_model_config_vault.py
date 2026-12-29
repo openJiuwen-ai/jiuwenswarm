@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import threading
 
 import pytest
@@ -38,11 +39,17 @@ def _config(tmp_path, text="models:\n  agentos: []\n"):
     path = tmp_path / "config" / "config.yaml"
     path.parent.mkdir(parents=True)
     path.write_text(text, encoding="utf-8")
+    if os.name == "posix":
+        path.chmod(0o600)
     return path, text
 
 
 def _ref(model_id: str) -> str:
     return sg.reference_for_record(sg.record_id_for_model_api_key(model_id))
+
+
+def _media_ref(section: str = "image_gen") -> str:
+    return sg.reference_for_record(sg.record_id_for_media_api_key(section))
 
 
 def _apply(tmp_path, path, old_text, new_text, operations, **overrides):
@@ -82,7 +89,8 @@ def test_apply_writes_0600_config_and_bound_reference(tmp_path) -> None:
     assert result["ok"] is True
     assert result["results"][0]["reference"] == _ref("mdl_a")
     assert path.read_text(encoding="utf-8") == new
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
     assert yaml.safe_load(path.read_text())["models"]["agentos"][0]["model_client_config"]["api_key"] == _ref("mdl_a")
     assert (
         sg.get_secret(_ref("mdl_a"), expected_model_id="mdl_a", expected_api_base="http://base/v1")
@@ -470,6 +478,7 @@ def _fsync_fail_for(predicate):
     return _fake
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="uses /proc/self/fd")
 @pytest.mark.parametrize("payload_size", [128, 16 * 1024])
 def test_fsync_sees_flushed_complete_config(tmp_path, monkeypatch, payload_size) -> None:
     path, old = _config(tmp_path)
@@ -496,6 +505,7 @@ def test_fsync_sees_flushed_complete_config(tmp_path, monkeypatch, payload_size)
     assert path.read_text(encoding="utf-8") == new
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="uses /proc/self/fd")
 def test_pre_commit_fsync_failure_rolls_back_vault(tmp_path, monkeypatch) -> None:
     path, old = _config(tmp_path)
     new = "models:\n  agentos: []\n# pre-commit\n"
@@ -512,6 +522,7 @@ def test_pre_commit_fsync_failure_rolls_back_vault(tmp_path, monkeypatch) -> Non
         sg.get_secret(_ref("mdl_a"))
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="uses /proc/self/fd")
 def test_post_commit_dir_fsync_warning_does_not_rollback_vault(tmp_path, monkeypatch) -> None:
     path, old = _config(tmp_path)
     new = "models:\n  agentos: []\n# post-commit\n"
@@ -656,6 +667,7 @@ def test_cli_enabled_false_returns_structured_error(tmp_path, monkeypatch, capfd
     assert not (tmp_path / "vault").exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fchmod/fchown semantics")
 def test_write_without_fchmod_or_fchown_succeeds(tmp_path, monkeypatch) -> None:
     path, old = _config(tmp_path)
     new = "models:\n  agentos: []\n# no-fchmod\n"
@@ -770,6 +782,7 @@ def test_multimodal_recovery_failure_refuses_write(tmp_path) -> None:
         sg.get_secret(_ref("mdl_a"))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink semantics")
 def test_symlink_config_is_rejected_before_vault_mutation(tmp_path) -> None:
     target, old = _config(tmp_path)
     link = target.with_name("linked.yaml")
@@ -932,3 +945,350 @@ def test_open_vault_at_symlink_alias_reuses_handle(tmp_path, monkeypatch) -> Non
     with sg.open_vault_at(alias) as again:
         assert again is real_handle
     assert len(opens) == 1
+
+
+def test_emit_result_and_error_handle_short_writes_and_eintr(monkeypatch) -> None:
+    written: list[bytes] = []
+    calls = {"n": 0}
+
+    def fake_write(fd, data):
+        assert fd == 1
+        calls["n"] += 1
+        if calls["n"] in (2, 5):
+            raise InterruptedError("interrupted")
+        chunk = min(3, len(data))
+        written.append(bytes(data[:chunk]))
+        return chunk
+
+    monkeypatch.setattr(sg.os, "write", fake_write)
+    assert sg.emit_result({"ok": True, "text": "密钥"}, code=7) == 7
+    out = b"".join(written)
+    assert json.loads(out.decode("utf-8")) == {"ok": True, "text": "密钥"}
+    assert out.endswith(b"\n")
+
+    written.clear()
+    calls["n"] = 0
+    assert sg.emit_error(sg.HelperError("CONFIG_WRITE_FAILED", "boom")) == 1
+    out = b"".join(written)
+    assert json.loads(out.decode("utf-8")) == {
+        "ok": False,
+        "error": {"code": "CONFIG_WRITE_FAILED", "message": "boom"},
+    }
+    assert out.endswith(b"\n")
+
+
+def test_emit_result_and_error_swallow_broken_pipe(monkeypatch) -> None:
+    calls: list[bytes] = []
+
+    def broken_write(fd, data):
+        assert fd == 1
+        calls.append(bytes(data))
+        raise BrokenPipeError()
+
+    monkeypatch.setattr(sg.os, "write", broken_write)
+    assert sg.emit_result({"ok": True}, code=0) == 0
+    assert sg.emit_error(RuntimeError("boom")) == 1
+    assert len(calls) == 2
+
+
+def test_media_reference_verify_delete_and_resolve(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    api_base = "http://media.example/v1"
+    fingerprint = "sha256:" + hashlib.sha256(b"sk-media").hexdigest()[:12]
+    result = _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media-set\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": api_base,
+                "api_key": "sk-media",
+                "field_path": "models.image_gen.model_client_config.api_key",
+            }
+        ],
+    )
+    assert result["results"][0]["reference"] == media_ref
+    current = path.read_text(encoding="utf-8")
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# verify-explicit\n",
+        [
+            {
+                "type": "verify",
+                "media_section": "image_gen",
+                "reference": media_ref,
+                "api_base": api_base,
+                "expected_fingerprint": fingerprint,
+            }
+        ],
+    )
+    assert result["results"] == [{"type": "verify", "verified": True}]
+    current = path.read_text(encoding="utf-8")
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# verify-inferred\n",
+        [
+            {
+                "type": "verify",
+                "reference": media_ref,
+                "api_base": api_base,
+                "expected_fingerprint": fingerprint,
+            }
+        ],
+    )
+    assert result["results"] == [{"type": "verify", "verified": True}]
+    current = path.read_text(encoding="utf-8")
+
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            current,
+            current + "# verify-wrong-base\n",
+            [
+                {
+                    "type": "verify",
+                    "media_section": "image_gen",
+                    "api_base": "http://wrong.example/v1",
+                }
+            ],
+        )
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+    assert path.read_text(encoding="utf-8") == current
+
+    vault_dir = tmp_path / "vault"
+    assert sg.resolve_model_api_keys(
+        {
+            "items": [
+                {
+                    "reference": media_ref,
+                    "media_section": "image_gen",
+                    "api_base": api_base,
+                }
+            ]
+        },
+        vault_dir=vault_dir,
+    ) == {"ok": True, "secrets": ["sk-media"]}
+    assert sg.resolve_model_api_keys(
+        {"items": [{"reference": media_ref, "api_base": api_base}]},
+        vault_dir=vault_dir,
+    ) == {"ok": True, "secrets": ["sk-media"]}
+    assert sg.resolve_model_api_keys(
+        {
+            "items": [
+                {
+                    "reference": media_ref,
+                    "model_id": "image_gen",
+                    "api_base": api_base,
+                }
+            ]
+        },
+        vault_dir=vault_dir,
+    ) == {"ok": True, "secrets": ["sk-media"]}
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {
+                "items": [
+                    {
+                        "reference": media_ref,
+                        "media_section": "image_gen",
+                        "api_base": "http://wrong.example/v1",
+                    }
+                ]
+            },
+            vault_dir=vault_dir,
+        )
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {
+                "items": [
+                    {
+                        "reference": media_ref,
+                        "model_id": "other_model",
+                        "api_base": api_base,
+                    }
+                ]
+            },
+            vault_dir=vault_dir,
+        )
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# media-delete\n",
+        [{"type": "delete", "reference": media_ref}],
+    )
+    assert result["results"] == [{"type": "delete", "deleted": True}]
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(media_ref)
+
+
+def test_media_delete_rolls_back_on_config_write_failure(tmp_path, monkeypatch) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    api_base = "http://media.example/v1"
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": api_base,
+                "api_key": "sk-media",
+            }
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+
+    def fail_write(*args, **kwargs):
+        raise sg.HelperError("CONFIG_WRITE_FAILED", "simulated")
+
+    monkeypatch.setattr(sg, "_write_config_atomic", fail_write)
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            current,
+            current + "# fail\n",
+            [{"type": "delete", "reference": media_ref}],
+        )
+    assert exc.value.code == "CONFIG_WRITE_FAILED"
+    assert path.read_text(encoding="utf-8") == current
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=api_base)
+        == "sk-media"
+    )
+
+
+def test_copy_rejects_media_source_reference(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": "http://media.example/v1",
+                "api_key": "sk-media",
+            }
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+    fingerprint = "sha256:" + hashlib.sha256(b"sk-media").hexdigest()[:12]
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            current,
+            current + "# copy\n",
+            [
+                {
+                    "type": "copy",
+                    "source_reference": media_ref,
+                    "model_id": "mdl_copy",
+                    "api_base": "http://base/v1",
+                    "expected_fingerprint": fingerprint,
+                }
+            ],
+        )
+    assert exc.value.code == "INVALID_REFERENCE"
+    assert path.read_text(encoding="utf-8") == current
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(_ref("mdl_copy"))
+
+
+@pytest.mark.parametrize(
+    "bad_ref",
+    [
+        "sg://jiuwenswarm/config/media/video/api_key",
+        "sg://jiuwenswarm/config/media/image_gen/api_key/extra",
+        "sg://jiuwenswarm/config/media/image_gen/not_api_key",
+        "sg://jiuwenswarm/config/media//api_key",
+        "sg://jiuwenswarm/config/other/image_gen/api_key",
+        "not-a-secret-reference",
+    ],
+)
+def test_invalid_media_references_are_rejected(tmp_path, bad_ref: str) -> None:
+    path, old = _config(tmp_path)
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            old,
+            old + "# invalid-delete\n",
+            [{"type": "delete", "reference": bad_ref}],
+        )
+    assert exc.value.code == "INVALID_REFERENCE"
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            old,
+            old + "# invalid-verify\n",
+            [
+                {
+                    "type": "verify",
+                    "media_section": "image_gen",
+                    "reference": bad_ref,
+                    "api_base": "http://media.example/v1",
+                }
+            ],
+        )
+    assert exc.value.code == "INVALID_REFERENCE"
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {
+                "items": [
+                    {
+                        "reference": bad_ref,
+                        "media_section": "image_gen",
+                        "api_base": "http://media.example/v1",
+                    }
+                ]
+            },
+            vault_dir=tmp_path / "vault",
+        )
+    assert exc.value.code == "INVALID_REFERENCE"
+    assert path.read_text(encoding="utf-8") == old
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode semantics")
+def test_apply_preserves_existing_config_mode(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    path.chmod(0o640)
+    new = "models:\n  agentos: []\n# keep-mode\n"
+    result = _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == new
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode semantics")
+def test_apply_new_config_uses_private_default_mode(tmp_path) -> None:
+    path = tmp_path / "config" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    new = "models:\n  agentos: []\n# new-file\n"
+    result = _apply(tmp_path, path, None, new, [_ops_set("mdl_a", "sk-a")])
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == new
+    assert path.stat().st_mode & 0o777 == 0o600
