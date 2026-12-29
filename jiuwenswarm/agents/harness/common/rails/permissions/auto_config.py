@@ -38,10 +38,11 @@ from jiuwenswarm.common.permission_tools import (
 logger = logging.getLogger(__name__)
 
 _STRUCTURED_PERMISSION_RULE_MAP_KEYS = frozenset({"paths", "commands", "patterns"})
+DEFAULT_REVIEWER_TIMEOUT_MS = 60_000
 AUTO_PERMISSION_DEFAULT_OPTIONS = {
     "intent_max_turn_chars": ROOT_INTENT_MAX_TURN_CHARS,
     "intent_max_total_chars": ROOT_INTENT_MAX_TOTAL_CHARS,
-    "reviewer_timeout_ms": 60000,
+    "reviewer_timeout_ms": DEFAULT_REVIEWER_TIMEOUT_MS,
     "reviewer_output_format": "json_object",
     "persistent_audit_enabled": False,
     "bounded_write_max_files": 3,
