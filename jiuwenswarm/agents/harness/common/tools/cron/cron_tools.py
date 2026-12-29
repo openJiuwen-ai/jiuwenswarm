@@ -134,14 +134,35 @@ _PENDING_SCOPE_MAX = 128
 
 
 def register_gateway_run_ack(request_id: str) -> asyncio.Future[str] | None:
-    """注册等待 Gateway run_now 确认的 Future（按 request_id 关联）。"""
+    """注册等待 Gateway run_now 确认的 Future（按 request_id 关联）。
+
+    同一 request_id 已有一个未完成的等待方时返回 None：后到的并发调用不能覆盖
+    先注册的 Future（覆盖会让第一个调用永远等不到 ack，其超时清理还会抹掉第二个
+    调用的登记，见 #7413）。
+    """
     normalized = str(request_id or "").strip()
     if not normalized:
+        return None
+    pending = _gateway_run_acks.get(normalized)
+    if pending is not None and not pending.done():
         return None
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
     _gateway_run_acks[normalized] = fut
     return fut
+
+
+def discard_gateway_run_ack(request_id: str, fut: asyncio.Future[str] | None) -> None:
+    """Drop the ack future only while it is still the one registered for this request.
+
+    A timeout/cancel cleanup from an older call must never remove the registration a
+    later run_now installed under the same request_id (#7413).
+    """
+    normalized = str(request_id or "").strip()
+    if not normalized or fut is None:
+        return
+    if _gateway_run_acks.get(normalized) is fut:
+        _gateway_run_acks.pop(normalized, None)
 
 
 def resolve_gateway_run_ack(request_id: str, run_id: str) -> None:
@@ -898,17 +919,27 @@ class CronTools:
         route = self._route()
         request_id = str(route.request_id or "").strip()
         ack_fut = register_gateway_run_ack(request_id) if request_id else None
+        if request_id and ack_fut is None:
+            return {
+                "action": "run_now",
+                "status": "busy",
+                "data": None,
+                "message": (
+                    "another cron run_now for this request is still awaiting its ack; "
+                    "wait for it to settle before retrying"
+                ),
+            }
         try:
             await self._send("run_now", {"job_id": job_id})
         except asyncio.CancelledError:
             if ack_fut is not None:
-                _gateway_run_acks.pop(request_id, None)
+                discard_gateway_run_ack(request_id, ack_fut)
                 if not ack_fut.done():
                     ack_fut.cancel()
             raise
         except Exception:
             if ack_fut is not None:
-                _gateway_run_acks.pop(request_id, None)
+                discard_gateway_run_ack(request_id, ack_fut)
                 if not ack_fut.done():
                     ack_fut.cancel()
             raise
@@ -927,13 +958,13 @@ class CronTools:
             # shield 保护了 ack_fut 不被 wait_for 取消；超时后主动清理，
             # 避免 Future 长期滞留 _gateway_run_acks（后续 resolve 到达时
             # fut.done() 已为 True，set_result 被忽略，无副作用）。
-            _gateway_run_acks.pop(request_id, None)
+            discard_gateway_run_ack(request_id, ack_fut)
             logger.warning(
                 "[CronTools] run_now ack timeout for request=%s job=%s", request_id, job_id
             )
             run_id = ""
         except asyncio.CancelledError:
-            _gateway_run_acks.pop(request_id, None)
+            discard_gateway_run_ack(request_id, ack_fut)
             raise
         if not run_id:
             return {
