@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-28 |
+| 最近修订 | 2026-12-29 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -109,7 +109,9 @@ Gateway 将 V2 管理请求转发给 AgentServer，并据共享安装记录同�
 
 展示信息统一取 manifest 的 `display`，见 1.3。`readme` 分别取包根 `README.md` 与 `README_EN.md`；
 两者都编码为 `{zh, en}`，单一语言缺失时回落到另一语言。
-`preview` 取包内固定的 `assets/preview.png`，文件缺失或超过 5 MB 时为 `null`；
+本地 `preview` 取包内固定的 `assets/preview.png`。详情响应仅返回签名下载地址，界面通过 HTTP 加载原图。
+文件缺失、超过 5 MiB、文件本身为符号链接或解析后位于包目录之外时，本地预览为 `null`。
+关联 SkillHub 的包缺少可用的本地预览时，可使用 Hub 返回的预览地址。
 `display.events` 每项为 `{name, description: {zh, en}}`，只用于详情页展示，不参与加载校验。
 
 文件树和文件读取复用 AgentServer 的包预览能力：只列非隐藏文件和目录，`previewable` 覆盖

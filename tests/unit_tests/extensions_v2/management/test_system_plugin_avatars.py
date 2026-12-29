@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Local system plugin avatars share the expert download and inline SVG rules."""
+"""Local system plugin images use signed downloads or bounded inline SVGs."""
 
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ from jiuwenswarm.extensions_v2.management import adapter, catalog
 from .support import write_package
 
 
-def test_local_avatar_uses_signed_download_without_changing_preview(
+def test_local_avatar_and_preview_use_signed_downloads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = WebFileDownloadManager(secret="system-plugin-avatar-test")
@@ -29,18 +29,40 @@ def test_local_avatar_uses_signed_download_without_changing_preview(
     image = b"x" * (1024 * 1024)
     (root / "assets").mkdir()
     (root / "assets/avatar.png").write_bytes(image)
-    (root / "assets/preview.png").write_bytes(b"preview")
+    preview = b"p" * (5 * 1024 * 1024)
+    (root / "assets/preview.png").write_bytes(preview)
     state = SimpleNamespace(active=[], installed=[root])
     cards = catalog.list_mine(tmp_path / "examples", state)
     entry = catalog.entry_from_root(root)
     assert entry is not None
     detail = catalog.project_detail(entry, state)
-    assert detail["preview"].startswith("data:image/png;base64,")
-    for avatar in (cards[0]["avatar"], detail["avatar"]):
-        url = urlsplit(avatar)
+    assert "preview" not in cards[0]
+    for source, expected in (
+        (cards[0]["avatar"], image),
+        (detail["avatar"], image),
+        (detail["preview"], preview),
+    ):
+        url = urlsplit(source)
         assert url.path == "/file-api/download"
-        claims = manager.validate_token(parse_qs(url.query)["token"][0])
-        assert claims is not None and Path(claims["path"]).read_bytes() == image
+        query = parse_qs(url.query)
+        assert query["inline"] == ["1"]
+        claims = manager.validate_token(query["token"][0])
+        assert claims is not None and Path(claims["path"]).read_bytes() == expected
+
+
+def test_local_preview_rejects_missing_oversized_and_symlinked_images(tmp_path: Path) -> None:
+    root = tmp_path / "pkg"
+    assets = root / "assets"
+    assets.mkdir(parents=True)
+    preview = assets / "preview.png"
+    assert catalog._preview_image(root) is None
+    preview.write_bytes(b"x" * (5 * 1024 * 1024 + 1))
+    assert catalog._preview_image(root) is None
+    preview.unlink()
+    target = root / "other.png"
+    target.write_bytes(b"image")
+    preview.symlink_to(target)
+    assert catalog._preview_image(root) is None
 
 
 def test_local_avatar_limits_and_path_boundaries(tmp_path: Path) -> None:
