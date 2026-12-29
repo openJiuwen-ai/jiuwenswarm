@@ -63,6 +63,9 @@ _TITLE_MAX_LEN = 50
 _HEARTBEAT_SESSION_PREFIX = "heartbeat_"
 # 预热产生的内部会话/目录前缀与标记目录，不参与 session.list 等列表展示
 _PREWARM_MARKER_DIR = ".prewarm"
+# 预热专用 channel（config.yaml startup.warmup.channel_id 与 ws 兜底默认值），
+# 用于按 channel 判定内部会话（与目录名前缀判定 _is_internal_session_dir 互补）
+_PREWARM_CHANNEL_ID = "__prewarm__"
 # 诊断 Agent 的一次性会话前缀，不参与 session.list 等列表展示
 _DIAGNOSIS_SESSION_PREFIX = "diagnosis_"
 _DELIVERY_KIND_SERVER_PUSH = "server_push"
@@ -78,6 +81,18 @@ def _is_internal_session_dir(session_id: str) -> bool:
         or session_id.startswith(_DIAGNOSIS_SESSION_PREFIX)
         or session_id == _PREWARM_MARKER_DIR
     )
+
+
+def _is_internal_session_metadata(metadata: Any) -> bool:
+    """是否为内部会话元数据（预热专用 channel），不参与用户可见的会话扫描。
+
+    按 ``channel_id`` 精确判定而非 ``prewarm_`` 前缀——用户自建的
+    ``prewarm_notes`` 等会话不受影响。与 ``_is_internal_session_dir``
+    互补：目录名判定兜不住"channel 是预热专用、目录名普通"的会话。
+    """
+    if not isinstance(metadata, dict):
+        return False
+    return str(metadata.get("channel_id") or "").strip() == _PREWARM_CHANNEL_ID
 
 
 def resolve_session_runtime_team_name(metadata: dict[str, Any] | None) -> str:

@@ -157,10 +157,18 @@ def _scan_sessions(
     if not sessions_dir.exists():
         return []
 
+    # 内部会话过滤（heartbeat_ / __prewarm__* / diagnosis_* / .prewarm 目录，
+    # 以及预热专用 channel 的会话）。函数级导入避免模块加载期引入 server 层
+    # 副作用（本模块对 session_metadata 的其余读取同为函数级导入）。
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        _is_internal_session_dir,
+        _is_internal_session_metadata,
+    )
+
     summaries: list[SessionSummary] = []
 
     for session_dir in sessions_dir.iterdir():
-        if not session_dir.is_dir() or session_dir.name.startswith("heartbeat"):
+        if not session_dir.is_dir() or _is_internal_session_dir(session_dir.name):
             continue
 
         meta_path = session_dir / "metadata.json"
@@ -189,6 +197,11 @@ def _scan_sessions(
         )
         meta = get_session_metadata(session_id, enable_writeback=False)
         if not isinstance(meta, dict) or not meta:
+            continue
+
+        # 预热专用 channel 的会话不进入用户可见概览/推荐（目录名判定兜不住
+        # channel 带内部标记、目录名普通的会话）。
+        if _is_internal_session_metadata(meta):
             continue
 
         # Filter by session mode (agent / code / team ...) — 默认只扫 agent 类会话
