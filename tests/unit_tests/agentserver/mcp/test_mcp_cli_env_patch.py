@@ -18,6 +18,7 @@ from jiuwenswarm.server.runtime.mcp import cli_env_patch
 
 _REAL_CREDENTIAL_ENV = cli_env_patch._credential_env
 _PROFILE_SOURCE = cli_env_patch._PROFILE_SOURCE_SNIPPET
+_SHELLS = [path for path in ("/bin/sh", "/bin/bash") if os.path.exists(path)]
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +27,7 @@ def _no_credentials(monkeypatch):
     monkeypatch.setattr(cli_env_patch, "_credential_env", lambda: {})
 
 
-def _run_wrapped_shell(tmp_path, command: str):
+def _run_wrapped_shell(tmp_path, command: str, shell: str = "/bin/sh"):
     """Run a wrapped command with an isolated HOME and no connector prefix."""
     with patch.object(cli_env_patch, "_prefix", return_value=""):
         wrapped = cli_env_patch._CliEnvShellOperation._wrap(command)
@@ -36,7 +37,7 @@ def _run_wrapped_shell(tmp_path, command: str):
         "PWD": str(tmp_path),
     }
     return subprocess.run(
-        ["/bin/sh", "-c", wrapped],
+        [shell, "-c", wrapped],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -213,8 +214,11 @@ class TestProxy:
         assert wrapped.index("$HOME/.profile") < wrapped.index("$HOME/.bashrc")
         assert wrapped.index("$HOME/.bashrc") < wrapped.index("gitcode version")
 
-    def test_sourced_profiles_expose_exports_to_plain_sh(self, tmp_path) -> None:
-        """A non-interactive, non-login /bin/sh must see persisted exports."""
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_sourced_profiles_expose_exports_to_plain_sh(
+        self, tmp_path, shell,
+    ) -> None:
+        """A non-interactive, non-login shell must see persisted exports."""
         (tmp_path / ".profile").write_text(
             'echo profile-noise\nexport ENV_FROM_PROFILE="p value"\n',
         )
@@ -224,12 +228,16 @@ class TestProxy:
         result = _run_wrapped_shell(
             tmp_path,
             'printf "%s|%s" "$ENV_FROM_PROFILE" "$ENV_FROM_BASHRC"',
+            shell=shell,
         )
         assert result.returncode == 0
         assert result.stdout == "p value|b value"
         assert result.stderr == ""
 
-    def test_interactive_guards_do_not_hide_bashrc_exports(self, tmp_path) -> None:
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_interactive_guards_do_not_hide_bashrc_exports(
+        self, tmp_path, shell,
+    ) -> None:
         """Common interactive guards must not return before appended exports."""
         (tmp_path / ".bashrc").write_text(
             "case $- in *i*) ;; *) return;; esac\n"
@@ -239,13 +247,15 @@ class TestProxy:
         result = _run_wrapped_shell(
             tmp_path,
             'printf "%s" "$FROM_GUARDED_BASHRC"',
+            shell=shell,
         )
         assert result.returncode == 0
         assert result.stdout == "guarded value"
         assert result.stderr == ""
 
+    @pytest.mark.parametrize("shell", _SHELLS)
     def test_profile_side_effects_do_not_leak_to_the_command(
-        self, tmp_path,
+        self, tmp_path, shell,
     ) -> None:
         """rc ``cd``/``set -e``/failure must not change cwd or command status."""
         (tmp_path / ".bashrc").write_text(
@@ -257,13 +267,15 @@ class TestProxy:
         result = _run_wrapped_shell(
             tmp_path,
             'printf "%s|%s" "$PWD" "$BEFORE_EXIT"; exit 3',
+            shell=shell,
         )
         assert result.returncode == 3
         assert result.stdout == f"{tmp_path}|kept"
         assert result.stderr == ""
 
+    @pytest.mark.parametrize("shell", _SHELLS)
     def test_rc_exit_does_not_skip_the_command_or_mask_its_status(
-        self, tmp_path,
+        self, tmp_path, shell,
     ) -> None:
         (tmp_path / ".bashrc").write_text(
             "export FROM_RC=before-exit\n"
@@ -273,17 +285,22 @@ class TestProxy:
         result = _run_wrapped_shell(
             tmp_path,
             'printf "%s|%s" "$FROM_RC" "$AFTER_EXIT"; exit 4',
+            shell=shell,
         )
         assert result.returncode == 4
         assert result.stdout == "before-exit|"
         assert result.stderr == ""
 
-    def test_broken_bashrc_does_not_break_the_command(self, tmp_path) -> None:
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_broken_bashrc_does_not_break_the_command(
+        self, tmp_path, shell,
+    ) -> None:
         (tmp_path / ".profile").write_text("export FROM_PROFILE=1\n")
         (tmp_path / ".bashrc").write_text("export BROKEN=(\n")
         result = _run_wrapped_shell(
             tmp_path,
             'printf "%s" "$FROM_PROFILE"',
+            shell=shell,
         )
         assert result.returncode == 0
         assert result.stdout == "1"
