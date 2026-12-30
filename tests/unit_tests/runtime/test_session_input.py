@@ -343,12 +343,21 @@ async def test_persisted_input_reclaims_idle_session(setup_runtime, persisted_in
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["bound", "image"])
-async def test_persisted_input_keeps_idle_target_checks(setup_runtime, persisted_input, kind):
+@pytest.mark.parametrize("unary", [False, True])
+@pytest.mark.parametrize(("kind", "reason"), [
+    ("bound", "targeted execution has ended or changed"),
+    ("image", "image supplemental input requires an active execution"),
+])
+async def test_persisted_input_keeps_idle_target_checks(setup_runtime, persisted_input, monkeypatch, kind, reason, unary):
     from jiuwenswarm.runtime.session_input import SessionInputTargetError
+    from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
 
     runtime, agent, _ = setup_runtime
     req = persisted_input
+    req.is_stream = not unary
+    before = lifecycle.state("session", req.session_id)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_default_equipment_mcp_names", lambda: ["docs"])
+    assert session_metadata.get_session_equipment(req.session_id, cache_bust=True) == {}
     if kind == "bound":
         req.params["expected_execution_id"] = "previous-execution"
     else:
@@ -356,9 +365,15 @@ async def test_persisted_input_keeps_idle_target_checks(setup_runtime, persisted
             "type": "image", "path": "uploads/shot.png", "filename": "shot.png", "mime_type": "image/png",
         }]
 
-    with pytest.raises(SessionInputTargetError):
-        async for event in runtime.stream(req):
-            pytest.fail(f"unexpected event before rejection: {event.event_type}")
+    with pytest.raises(SessionInputTargetError, match=reason):
+        if unary:
+            await runtime.invoke(req)
+        else:
+            async for event in runtime.stream(req):
+                pytest.fail(f"unexpected event before rejection: {event.event_type}")
+    assert session_metadata.get_session_equipment(req.session_id, cache_bust=True) == {}
+    assert lifecycle.state("session", req.session_id) == before
+    assert runtime._session_coordinator.snapshot_session(req.session_id) is None
     runtime._prepare_chat_turn.assert_not_awaited()
     assert not agent.delivered
 
