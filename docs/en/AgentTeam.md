@@ -323,6 +323,8 @@ Enable **Leader goal mode** under **Settings → Experimental features → Sched
 
 When current tasks finish but the original goal remains unmet, the leader checks the goal and organizes further work as needed. The default policy uses `hybrid` evaluation and allows **10 automatic continuation attempts**, without a token budget. These attempts differ from model iterations and task retries. When the goal becomes blocked, the page ends the current processing state and displays the reason; additional input can resume work.
 
+When the automatic continuation limit is reached, the goal bar shows the attempts used and a short next step. Select **View details** to see the objective, time spent, and all remaining work. You can reopen the details after a page reload or service restart. Opening the conversation leaves the team stopped. Select **Add attempts and continue** to restore the original team and continue the goal.
+
 Turning off scheduled dispatch clears and disables the leader goal setting. Turning scheduled dispatch back on does not restore it. Autonomous sessions never enable the leader goal, including when YAML or an older template contains `leader.goal`. External CLI leaders do not support this setting.
 
 ![Leader goal mode in scheduled dispatch](../assets/images/team-leader-goal/en-narrow.png)

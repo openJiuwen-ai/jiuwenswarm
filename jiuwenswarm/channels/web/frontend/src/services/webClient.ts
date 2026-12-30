@@ -19,7 +19,7 @@ import i18n from '../i18n';
 import { appendRuntimeScopeQuery } from './runtimeScope';
 import { withExpertUiLanguage } from './expertUiLanguage';
 import { withSwarmChatSurface } from './swarmChatSurface';
-import { GoalRecord } from '../types/goal';
+import type { GoalExtension, GoalRecord } from '../types/goal';
 import { createSessionEventGate } from './sessionEventGate';
 import { RuntimeResume } from './runtimeResume';
 import { useChatStore } from '../stores/chatStore';
@@ -1219,23 +1219,28 @@ interface GoalCommandResponsePayload {
 }
 
 /**
- * Goal（持续目标）控制里"有真正 res"的三个一次性动作：get/pause/clear。这三个走的是非流式
- * 一次性响应（interface.py 的 process_message()），正常应该秒回，用默认超时兜底——这里超时
+ * get/pause/clear/extend 走非流式一次性响应（interface.py 的 process_message()）。
+ * 使用默认超时——这里超时
  * 是真的有问题，不是误判。见 cjh/goal/Goal持续目标Web前端对接.md §4。
  * clear 成功后 goal 应视为已清空，不用 cleared_goal 兜底出一个"已清除的目标"。
  */
-export async function requestGoalAction(params: {
-  sessionId: string;
-  action: 'get' | 'pause' | 'clear';
-  /** 当前会话模式（如 'agent'），协议文档 v2 §2.1 要求带上，不要写死 'code.normal' */
-  mode?: string;
-}): Promise<GoalRecord | null> {
+export async function requestGoalAction(
+  params: { sessionId: string; mode?: string } &
+    ({ action: 'get' | 'pause' | 'clear' } | { action: 'extend'; extension: GoalExtension }),
+): Promise<GoalRecord | null> {
   const { sessionId, action, mode } = params;
   const payload = await webRequest<GoalCommandResponsePayload>('command.goal', {
     session_id: sessionId,
     action,
     mode: mode ?? 'agent',
-  });
+    ...(params.action === 'extend'
+      ? {
+          goal_id: params.extension.goalId,
+          expected_revision: params.extension.expectedRevision,
+          additional_attempts: params.extension.additionalAttempts,
+        }
+      : {}),
+  }, action === 'extend' ? { timeoutMs: 65_000 } : undefined);
   if (action === 'clear') {
     return null;
   }

@@ -3611,6 +3611,23 @@
     "messageBadge": "来自会话：{{title}}"
   },
   "goal": {
+    "attemptLimitReached": "已到轮数上限（{{used}}/{{limit}}）",
+    "limitDetails": {
+      "show": "查看详情",
+      "hide": "收起详情",
+      "objective": "目标正文",
+      "elapsed": "已用时长",
+      "remainingWork": "待完成事项",
+      "nextStepLabel": "下一步建议",
+      "nextStep": "下一步：{{step}}"
+    },
+    "extendError": {
+      "stale_goal": "目标已变化，请确认当前状态后重试。",
+      "invalid_state": "当前目标没有用完轮数，无需追加。",
+      "invalid_attempts": "请输入正整数轮数。",
+      "team_runtime_unavailable": "当前团队运行已结束或不可用，无法追加轮数。",
+      "unknown": "追加目标轮数失败，请重试。"
+    },
     "formSubmit": "确定",
     "formCancel": "取消",
     "editTitle": "编辑目标",
@@ -3635,6 +3652,10 @@
       "editTooltip": "编辑目标",
       "pauseTooltip": "暂停目标",
       "resumeTooltip": "恢复目标",
+      "extend": "追加轮数并继续",
+      "additionalAttempts": "追加轮数",
+      "confirmExtend": "继续",
+      "cancelExtend": "取消",
       "deleteTooltip": "删除目标"
     },
     "completedCardTitle": "目标已完成",

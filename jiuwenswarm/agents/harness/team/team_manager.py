@@ -27,6 +27,7 @@ from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.foundation.llm import CompiledModelSelection
 from openjiuwen.core.runner import Runner
 from openjiuwen.harness import DeepAgent
+from openjiuwen.harness.goal.schema import GoalStatus
 from openjiuwen.harness.rails import (
     EvolutionInterruptRail,
     SkillEvolutionRail,
@@ -42,6 +43,7 @@ from jiuwenswarm.agents.harness.team.round_completion import TeamRoundCompletion
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
+from jiuwenswarm.server.runtime.session.history_io import is_team_goal_limit_notice
 
 configure_agent_teams_home()
 
@@ -1125,7 +1127,11 @@ class TeamManager:
         waiters = self._select_broadcast_waiters(session_id)
 
         if not waiters:
-            if self._is_workflow_terminal_event(event) or event_type == "team.recovery":
+            if (
+                self._is_workflow_terminal_event(event)
+                or event_type in {"team.recovery", "goal.updated"}
+                or is_team_goal_limit_notice(event)
+            ):
                 # Recovery runs without an interactive waiter. Its state must
                 # still reach the page through the existing server-push path.
                 # A cancel/stop kills the chat stream (and with it the waiters)
@@ -1401,7 +1407,7 @@ class TeamManager:
         current.completion_task = None
         if current.defer_terminal_release:
             return
-        if not current.completion.can_complete():
+        if not current.completion.can_complete() or self.is_leader_goal_active(session_id):
             return
         from jiuwenswarm.enterprise.edition import is_enterprise
 
@@ -3971,6 +3977,13 @@ class TeamManager:
     def get_team_agent(self, session_id: str) -> TeamAgent | None:
         """Return the live Team leader for either supported runtime path."""
         return self._team_agents.get(session_id) or self._runner_team_agents.get(session_id)
+
+    def is_leader_goal_active(self, session_id: str) -> bool:
+        """Check the live record when a streamed snapshot may still be pending."""
+        leader = self.get_team_agent(session_id)
+        manager = getattr(getattr(leader, "harness", None), "goal_manager", None)
+        goal = manager.peek() if manager is not None else None
+        return goal is not None and goal.status is GoalStatus.ACTIVE
 
     def get_monitor_handler(self, session_id: str) -> TeamMonitorHandler | None:
         return self._team_monitors.get(session_id)

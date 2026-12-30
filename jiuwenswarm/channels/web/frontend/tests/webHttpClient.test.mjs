@@ -29,10 +29,22 @@ test('agent group list is a gateway REST route', () => {
 });
 
 test('unknown method is null, no rpc fallback', () => {
-  assert.equal(assembleWebRest('command.goal', { session_id: 's1' }, BASE), null);
   assert.equal(assembleWebRest('memory.compute', {}, BASE), null);
   assert.equal(assembleWebRest('files.list', { session_id: 's1' }, BASE), null);
   assert.equal(lookupWebRestRoute('tts.synthesize'), null);
+});
+
+test('team goal queries and grants use the unary session command route', () => {
+  const goal = { goal_id: 'goal-1', expected_revision: 3, additional_attempts: 2 };
+  const grant = assembleWebRest(
+    'command.goal', { session_id: 's1', mode: 'team', action: 'extend', ...goal }, BASE,
+  );
+  assert.equal(grant.url, `${BASE}/sessions/s1/commands/goal`);
+  assert.equal(grant.verb, 'POST');
+  assert.equal(grant.kind, 'unary');
+  assert.deepEqual(grant.jsonBody, { mode: 'team', action: 'extend', ...goal });
+  assert.equal(assembleWebRest('command.goal', { session_id: 's1', action: 'get' }, BASE).url, grant.url);
+  assert.equal(assembleWebRest('command.goal', { session_id: 's1', action: 'resume' }, BASE), null);
 });
 
 test('session.list is GET query, not H1 /api/sessions', () => {
@@ -475,7 +487,6 @@ test('unmapped A2 and personal methods stay null', () => {
     'files.list',
     'files.get',
     'tts.synthesize',
-    'command.goal',
     'config.set',
     'chat.resume',
     'permissions.tools.get',

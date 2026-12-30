@@ -15,19 +15,20 @@
  * cjh/goal/Goal持续目标Web前端对接.md。真机联调受限于后端未实现，见 progress.md 待办清单。
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pause, Pencil, Play, Target, Trash2 } from 'lucide-react';
 import { useChatStore, useGoalStore, useSessionStore } from '../../stores';
-import type { GoalRecord, GoalStatus } from '../../types';
+import type { GoalExtension, GoalRecord, GoalStatus } from '../../types';
 import { hasPendingGoalAction } from '../../features/goalMode/goalModeGate';
+import { isTeamAgentMode } from '../../features/planMode/wireMode';
 import { EditGoalModal } from './EditGoalModal';
 import './GoalBar.css';
 
 interface GoalBarProps {
   onSetGoal: (sessionId: string, objective: string) => void;
   onPauseGoal: (sessionId: string) => void;
-  onResumeGoal: (sessionId: string) => void;
+  onResumeGoal: (sessionId: string, extension?: GoalExtension) => void;
   onClearGoal: (sessionId: string) => void;
 }
 
@@ -77,6 +78,7 @@ export function GoalBar({ onSetGoal, onPauseGoal, onResumeGoal, onClearGoal }: G
   // 前后端连接是否正常，复用 webClient 原生 WS 状态机的镜像（不是心跳消息判断，见真实环境
   // 联调方案）——跟专门播报 agent 心跳的 connection.heartbeat 是两回事。
   const isConnected = useSessionStore((s) => s.isConnected);
+  const isTeam = useSessionStore((s) => isTeamAgentMode(s.getRuntime(activeSessionId ?? '')?.mode));
   // 后端不下发 created_at（backend-requests.md #2），优先用真实值，没有时退回本地兜底时间
   const localCreatedAt = useGoalStore((s) => (goal ? s.localCreatedAt[goal.goal_id] : undefined));
   // completed 目标的 GoalBar 显隐单独用这个标记控制，不再靠 goal 是否存在于 store 里判断——
@@ -84,6 +86,10 @@ export function GoalBar({ onSetGoal, onPauseGoal, onResumeGoal, onClearGoal }: G
   // 的 applyIncomingGoal 注释。
   const bannerHidden = useGoalStore((s) => (goal ? Boolean(s.bannerHiddenGoalIds[goal.goal_id]) : false));
   const [editing, setEditing] = useState(false);
+  const [extending, setExtending] = useState<{ sessionId: string; goalId: string; revision: number } | null>(null);
+  const [additionalAttempts, setAdditionalAttempts] = useState('');
+  const [expandedLimit, setExpandedLimit] = useState<string | null>(null);
+  const limitDetailsId = useId();
   const [now, setNow] = useState(() => Date.now());
   // 暂停/恢复点击后的乐观图标翻转：只影响图标选哪个，不影响按钮是否可点（仍然沿用下面的
   // isDisabled 置灰）、也不影响状态文字颜色（那个继续等权威数据）。pendingAction
@@ -134,9 +140,23 @@ export function GoalBar({ onSetGoal, onPauseGoal, onResumeGoal, onClearGoal }: G
           ? 'unknown'
           : null;
 
+  const attemptLimitReached = isTeam && goal.status === 'blocked' && goal.last_stop_reason === 'attempt_limit_exhausted';
   const tone: DisplayTone = degraded ?? STATUS_TONE[goal.status as GoalStatus] ?? 'active';
   const isPausable = goal.status === 'active';
   const isResumable = goal.status === 'paused' || goal.status === 'blocked';
+  const limitKey = JSON.stringify([activeSessionId, goal.goal_id, goal.revision]);
+  const limitExpanded = expandedLimit === limitKey;
+  const nextStep = goal.last_assessment?.next_instruction?.trim();
+  const stepCharacters = Array.from(nextStep?.replace(/\s+/g, ' ') ?? '');
+  const nextStepPreview = stepCharacters.length > 100 ? `${stepCharacters.slice(0, 100).join('')}…` : stepCharacters.join('');
+  const remainingWork = goal.last_assessment?.remaining_work?.trim();
+  const elapsed = goal.time_used_seconds !== undefined
+    ? formatElapsedFromGoal(goal, now)
+    : formatElapsedFallback(goal.created_at ?? localCreatedAt, now);
+  const showExtension = attemptLimitReached && extending?.sessionId === activeSessionId
+    && extending.goalId === goal.goal_id && extending.revision === goal.revision;
+  const attempts = Number(additionalAttempts);
+  const validAttempts = Number.isSafeInteger(attempts) && attempts > 0;
   // bugfix 2026092201 bug001 第9轮修订（第7轮的方向反了，这里改回来）：GoalBar 的编辑/
   // 暂停(恢复)/删除三个按钮统一只用 hasPendingGoalAction 做"上一次操作还没回执"的双击
   // 防护，都不受 isGoalStatusActive 限制——这也是 bugfix 之前的原始语义。
@@ -153,24 +173,51 @@ export function GoalBar({ onSetGoal, onPauseGoal, onResumeGoal, onClearGoal }: G
 
   return (
     <div className="goal-bar-attached" data-testid="goal-bar-attached">
-      <div className={`goal-bar goal-bar--tone-${tone}`} data-testid="goal-bar" data-variant={tone}>
-        <Target size={16} strokeWidth={2} className="goal-bar__icon" data-testid="goal-bar-icon" />
+      <div
+        className={`goal-bar goal-bar--tone-${tone}${attemptLimitReached ? ' goal-bar--attempt-limit' : ''}`}
+        data-testid="goal-bar"
+        data-variant={tone}
+      >
         <div className="goal-bar__main" data-testid="goal-bar-main">
-          <span className={`goal-bar__status goal-bar__status--${tone}`} data-testid="goal-bar-status" data-variant={tone}>
-            {t(`goal.status.${degraded ?? goal.status}`, degraded ?? goal.status)}
+          <span className="goal-bar__status-group" data-testid="goal-bar-status-group">
+            <Target size={16} strokeWidth={2} className="goal-bar__icon" data-testid="goal-bar-icon" />
+            <span className={`goal-bar__status goal-bar__status--${tone}`} data-testid="goal-bar-status" data-variant={tone}>
+              {attemptLimitReached && !degraded
+                ? t('goal.attemptLimitReached', { used: goal.attempt_count, limit: goal.effective_max_attempts })
+                : t(`goal.status.${degraded ?? goal.status}`, degraded ?? goal.status)}
+            </span>
           </span>
-          <span className="goal-bar__objective" title={goal.objective} data-testid="goal-bar-objective">
-            {goal.objective}
-          </span>
-          <span className="goal-bar__elapsed" data-testid="goal-bar-elapsed">
-            ·{' '}
-            {goal.time_used_seconds !== undefined
-              ? formatElapsedFromGoal(goal, now)
-              : formatElapsedFallback(goal.created_at ?? localCreatedAt, now)}
-          </span>
+          {attemptLimitReached ? (
+            nextStep && (
+              <span className="goal-bar__next-step" data-testid="goal-bar-next-step">
+                {t('goal.limitDetails.nextStep', { step: nextStepPreview })}
+              </span>
+            )
+          ) : (
+            <>
+              <span className="goal-bar__objective" title={goal.objective} data-testid="goal-bar-objective">
+                {goal.objective}
+              </span>
+              <span className="goal-bar__elapsed" data-testid="goal-bar-elapsed">
+                · {elapsed}
+              </span>
+            </>
+          )}
         </div>
         <div className="goal-bar__actions" data-testid="goal-bar-actions">
-          {goal.status !== 'completed' && (
+          {attemptLimitReached && (
+            <button
+              type="button"
+              className="goal-bar__details-button"
+              aria-expanded={limitExpanded}
+              aria-controls={limitDetailsId}
+              onClick={() => setExpandedLimit(limitExpanded ? null : limitKey)}
+              data-testid="goal-bar-limit-details-toggle"
+            >
+              {t(limitExpanded ? 'goal.limitDetails.hide' : 'goal.limitDetails.show')}
+            </button>
+          )}
+          {!isTeam && goal.status !== 'completed' && (
             <button
               type="button"
               title={t('goal.action.editTooltip')}
@@ -182,7 +229,20 @@ export function GoalBar({ onSetGoal, onPauseGoal, onResumeGoal, onClearGoal }: G
               <Pencil size={14} strokeWidth={2} />
             </button>
           )}
-          {(isPausable || isResumable) && (
+          {attemptLimitReached && !showExtension ? (
+            <button
+              type="button"
+              className="goal-bar__extension-button"
+              data-testid="goal-bar-extend-button"
+              disabled={isDisabled}
+              onClick={() => {
+                setAdditionalAttempts('');
+                setExtending({ sessionId: activeSessionId, goalId: goal.goal_id, revision: goal.revision });
+              }}
+            >
+              {t('goal.action.extend')}
+            </button>
+          ) : !isTeam && (isPausable || isResumable) && (
             <button
               type="button"
               title={displayAsPausable ? t('goal.action.pauseTooltip') : t('goal.action.resumeTooltip')}
@@ -203,18 +263,80 @@ export function GoalBar({ onSetGoal, onPauseGoal, onResumeGoal, onClearGoal }: G
               {displayAsPausable ? <Pause size={14} strokeWidth={2} /> : <Play size={14} strokeWidth={2} />}
             </button>
           )}
-          <button
-            type="button"
-            title={t('goal.action.deleteTooltip')}
-            className="goal-bar__action-btn goal-bar__action-btn--danger"
-            disabled={isDisabled}
-            onClick={() => onClearGoal(activeSessionId)}
-            data-testid="goal-bar-delete-button"
-          >
-            <Trash2 size={14} strokeWidth={2} />
-          </button>
+          {!isTeam && (
+            <button
+              type="button"
+              title={t('goal.action.deleteTooltip')}
+              className="goal-bar__action-btn goal-bar__action-btn--danger"
+              disabled={isDisabled}
+              onClick={() => onClearGoal(activeSessionId)}
+              data-testid="goal-bar-delete-button"
+            >
+              <Trash2 size={14} strokeWidth={2} />
+            </button>
+          )}
+          {showExtension && extending && (
+            <form
+              className="goal-bar__extension"
+              data-testid="goal-bar-extension-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!validAttempts || isDisabled) return;
+                setExtending(null);
+                onResumeGoal(extending.sessionId, {
+                  goalId: extending.goalId,
+                  expectedRevision: extending.revision,
+                  additionalAttempts: attempts,
+                });
+              }}
+            >
+              <label>
+                <span>{t('goal.action.additionalAttempts')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  required
+                  value={additionalAttempts}
+                  onChange={(event) => setAdditionalAttempts(event.target.value)}
+                />
+              </label>
+              <button type="submit" className="goal-bar__extension-button" disabled={!validAttempts || isDisabled}>
+                {t('goal.action.confirmExtend')}
+              </button>
+              <button type="button" className="goal-bar__extension-button" onClick={() => setExtending(null)}>
+                {t('goal.action.cancelExtend')}
+              </button>
+            </form>
+          )}
         </div>
       </div>
+
+      {attemptLimitReached && (
+        <dl
+          id={limitDetailsId}
+          className="goal-bar__limit-details"
+          hidden={!limitExpanded}
+          data-testid="goal-bar-limit-details"
+        >
+          <dt>{t('goal.limitDetails.objective')}</dt>
+          <dd data-testid="goal-bar-objective">{goal.objective}</dd>
+          <dt>{t('goal.limitDetails.elapsed')}</dt>
+          <dd data-testid="goal-bar-elapsed">{elapsed}</dd>
+          {remainingWork && (
+            <>
+              <dt>{t('goal.limitDetails.remainingWork')}</dt>
+              <dd data-testid="goal-bar-remaining-work">{remainingWork}</dd>
+            </>
+          )}
+          {nextStep && (
+            <>
+              <dt>{t('goal.limitDetails.nextStepLabel')}</dt>
+              <dd data-testid="goal-bar-full-next-step">{nextStep}</dd>
+            </>
+          )}
+        </dl>
+      )}
 
       {editing && (
         <div data-testid="goal-bar-edit-modal-slot">

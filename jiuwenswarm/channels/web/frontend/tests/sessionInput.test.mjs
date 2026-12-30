@@ -11,7 +11,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 import { A2UIProvider } from '@a2ui/react';
 
 const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
-let parseHistoryJsonFileToPreviewMessages, i18n;
+let parseHistoryJsonFileToPreviewMessages, mergePersistedGoalCompletionMessages, i18n;
 let useWebSocket, useChatStore, useSessionStore, useGoalStore, webClient, TaskQueue, ChatTimelineList, buildTimelineItems;
 let useAgentCatalogStore;
 
@@ -62,7 +62,7 @@ before(async () => {
     outdir,
   });
   const load = (name) => import(pathToFileURL(join(outdir, `${name}.js`)).href);
-  ({ useWebSocket } = await load('hook'));
+  ({ useWebSocket, mergePersistedGoalCompletionMessages } = await load('hook'));
   ({ useChatStore } = await load('chatStore'));
   ({ useSessionStore } = await load('sessionStore'));
   ({ useGoalStore } = await load('goalStore'));
@@ -2592,6 +2592,52 @@ test('a late supplement rejection preserves the message without starting a new t
   }
 });
 
+test('Team Goal completion restores from server history and deduplicates cached and live cards', async (context) => {
+  const c = await mount(context);
+  const goalStore = useGoalStore.getState();
+  const goalId = 'team-completion-history';
+  const cardId = `goal-completed-${goalId}`;
+  const evidence = 'Checked output\nVerified result';
+  const content = 'goal.completed:' + JSON.stringify({ evidence });
+  const goal = { goal_id: goalId, session_id: c.sid, objective: 'verify results', attempt_count: 1 };
+  try {
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    const restored = parseHistoryJsonFileToPreviewMessages([{
+      id: cardId, request_id: cardId, event_type: 'chat.final', role: 'assistant',
+      mode: 'team', goal_id: goalId, is_goal_completed_message: true, content, timestamp: 1800000000,
+    }], c.sid);
+    assert.equal(goalStore.getCompletedGoalMessagesForSession(c.sid).length, 0);
+    const fromFreshBrowser = mergePersistedGoalCompletionMessages(c.sid, restored);
+    assert.equal(fromFreshBrowser.length, 1);
+    assert.equal(fromFreshBrowser[0].id, cardId);
+    assert.equal(fromFreshBrowser[0].role, 'assistant');
+    assert.equal(fromFreshBrowser[0].content, content);
+    c.receive('goal.updated', { goal: { ...goal, status: 'active', revision: 1 } });
+    c.receive('goal.updated', {
+      goal: { ...goal, status: 'completed', revision: 2, last_assessment: { evidence } },
+    });
+    act(() => c.store.replaceHistoryMessages(c.sid, fromFreshBrowser, true));
+    await c.flush();
+
+    act(() => goalStore.recordCompletedGoalMessage({
+      sessionId: c.sid, id: cardId,
+      content: 'goal.completed:' + JSON.stringify({ evidence: 'Cached evidence' }),
+      timestamp: new Date().toISOString(),
+    }));
+    assert.deepEqual(mergePersistedGoalCompletionMessages(c.sid, restored), fromFreshBrowser);
+
+    act(() => c.store.setProcessing(c.sid, false));
+    await c.flush();
+    assert.equal(c.runtime().messages.filter((message) => message.id === cardId).length, 1);
+    const cards = document.querySelectorAll('[data-testid="goal-bar-completed-card"]');
+    assert.equal(cards.length, 1);
+    assert.match(cards[0].textContent, /Verified result/);
+  } finally {
+    act(() => goalStore.clearCompletedGoalMessage(goalId));
+    await c.dispose();
+  }
+});
+
 test('automatic Goal phases keep the same visible answer and reasoning segment', async (context) => {
   const c = await mount(context);
   try {
@@ -3647,6 +3693,51 @@ test('chat.send carries enable_swarmflow once the user touched the toggle', asyn
     assert.equal(req.params.enable_swarmflow, true);
     c.receive('runtime.accepted', { request_id: req.id });
     await c.flush();
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('recovered Team supports supplements while running and normal messages after versioned idle', async (context) => {
+  const c = await mount(context);
+  const report = (processing, revision, requestId = 'cold-goal-grant') =>
+    c.receive('chat.processing_status', {
+      request_id: requestId,
+      is_processing: processing,
+      is_complete: !processing,
+      runtime_state_revision: revision,
+    });
+  try {
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    report(true, 12);
+    assert.equal(c.runtime().isProcessing, true);
+    let supplement;
+    await act(async () => {
+      supplement = c.api().supplement(c.sid, 'Check the remaining files');
+    });
+    const request = c.socket.requests.find((item) => item.method === 'chat.interrupt');
+    assert.equal(request.params.intent, 'supplement');
+    assert.equal(request.params.new_input, 'Check the remaining files');
+    assert.equal(request.params.team, true);
+    await act(async () => {
+      c.socket.response(request.id, true, { payload: { success: true } });
+      await supplement;
+    });
+    assert.equal(c.runtime().isProcessing, true);
+
+    report(false, 13);
+    assert.equal(c.runtime().isProcessing, false);
+    report(true, 14);
+    assert.equal(c.runtime().isProcessing, true);
+    report(false, 15);
+    assert.equal(c.runtime().isProcessing, false);
+
+    const sent = await sendNormalMessage(c);
+    assert.equal(c.requests().at(-1).id, sent.requestId);
+    assert.equal(c.requests().at(-1).params.input_mode, undefined);
+    report(true, 16, sent.requestId);
+    report(false, 15);
+    assert.equal(c.runtime().isProcessing, true);
   } finally {
     await c.dispose();
   }

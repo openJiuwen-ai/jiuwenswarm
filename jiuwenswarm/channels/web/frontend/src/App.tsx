@@ -3716,9 +3716,7 @@ function AppContent({
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyRestoreFromPanelHintRef.current = false;
         suppressedEmptyHintSessionIdsRef.current.delete(sessionId);
-        // "目标完成"回显消息纯前端合成，从未写进后端 session 历史，history.get 拉回来的
-        // messages 里不会有它——按时间戳把本地持久化的记录补回去，见
-        // hooks/useWebSocket.ts 的 applyIncomingGoal/mergePersistedGoalCompletionMessages。
+        // Restore cached completion cards only when they are absent from server history.
         // 同时给命中"曾经设置过目标"的 user 消息回填 isGoalObjectiveMessage 徽章标记，
         // 见 stampGoalObjectiveMessages。
         const restored = stampGoalObjectiveMessages(
@@ -4121,7 +4119,12 @@ function AppContent({
       // 等 get 落地这段时间里用户可能已经切到别的会话，避免对着旧会话发 resume。
       if (sessionIdRef.current !== sessionId) return;
       const goal = useGoalStore.getState().runtimes[sessionId]?.goal;
-      if (goal?.status === 'active') {
+      // Team output uses the resident Team attachment.
+      if (
+        goal?.status === 'active' &&
+        goal.scope !== 'team' &&
+        !isTeamAgentMode(useSessionStore.getState().getRuntime(sessionId)?.mode)
+      ) {
         void resumeGoal(sessionId);
       }
     })();

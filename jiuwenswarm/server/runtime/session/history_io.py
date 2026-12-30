@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from typing import Any, TypeVar
 
 from jiuwenswarm.common.eval_mode import is_eval_mode, is_single_use_evaluation
@@ -11,6 +11,12 @@ from jiuwenswarm.common.eval_mode import is_eval_mode, is_single_use_evaluation
 _SKIP_EVAL_PROCESS_HISTORY = is_eval_mode()
 _EVAL_PROCESS_EVENTS = frozenset({"context.usage", "chat.llm_call_end", "chat.usage_metadata"})
 _T = TypeVar("_T")
+TEAM_GOAL_LIMIT_NOTICE = "goal_attempt_limit"
+
+
+def is_team_goal_limit_notice(event: Mapping[str, Any]) -> bool:
+    """Identify notices persisted once by the Team stream producer."""
+    return event.get("event_type") == "chat.notice" and event.get("notice_type") == TEAM_GOAL_LIMIT_NOTICE
 
 
 def skips_process_history(event_type: str | None) -> bool:

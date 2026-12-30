@@ -6,13 +6,15 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
-from jiuwenswarm.server.runtime.agent_adapter import interface
+from jiuwenswarm.server.management.history import HistoryManagement
+from jiuwenswarm.server.runtime.agent_adapter import interface, team_helpers
 from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
 from jiuwenswarm.server.runtime.session import session_history, session_metadata
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
@@ -38,6 +40,90 @@ def record(**extra):
 def rows(target):
     path = target / "receipt-session" / "history.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@pytest.mark.asyncio
+async def test_team_goal_completion_history_survives_writer_restart(
+    history_target, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target, _, _ = history_target
+    goal = {
+        "goal_id": "leader-goal",
+        "status": "completed",
+        "last_assessment": {"evidence": "First line\nSecond line"},
+    }
+    await asyncio.gather(
+        team_helpers._persist_goal_completed_card("web", "receipt-session", goal),
+        team_helpers._persist_goal_completed_card("web", "receipt-session", goal),
+    )
+
+    with monkeypatch.context() as restarted:
+        restarted.setattr(session_history, "_ACCEPTED_HISTORY", OrderedDict())
+        replay = {**goal, "last_assessment": {"evidence": "Replayed evidence"}}
+        await team_helpers._persist_goal_completed_card("web", "receipt-session", replay)
+
+    persisted = rows(target)
+    assert len(persisted) == 1
+    card = persisted[0]
+    assert card["id"] == card["message_id"] == "goal-completed-leader-goal"
+    assert card["event_type"] == "chat.final"
+    assert card["role"] == "assistant"
+    assert card["mode"] == "team"
+    assert card["is_goal_completed_message"] is True
+    assert card["goal_id"] == goal["goal_id"]
+    assert card["content"].startswith("goal.completed:")
+    assert json.loads(card["content"].removeprefix("goal.completed:")) == goal["last_assessment"]
+    history_page = HistoryManagement.get_conversation_history_cursor("receipt-session", cursor=None)
+    assert [record["id"] for record in history_page["messages"]] == [card["id"]]
+    assert history_page["messages"][0]["content"] == card["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_chunk", [False, True])
+async def test_goal_notice_commits_once_and_still_reaches_the_foreground(
+    history_target, monkeypatch: pytest.MonkeyPatch, as_chunk: bool,
+) -> None:
+    target, _, _ = history_target
+    notice = {
+        "event_type": "chat.notice",
+        "notice_type": "goal_attempt_limit",
+        "message_id": "goal-limit-leader-2",
+        "content": "Goal attempt limit reached (2/2)",
+    }
+    # Simulate redelivery by the Team producer while the original append is queued.
+    await asyncio.gather(
+        team_helpers._persist_goal_attempt_limit_notice("web", "receipt-session", notice),
+        team_helpers._persist_goal_attempt_limit_notice("web", "receipt-session", notice),
+    )
+    assert len(rows(target)) == 1
+
+    class Adapter:
+        async def process_message_stream_impl(self, request: AgentRequest, inputs: dict):
+            yield (
+                AgentResponseChunk(request_id=request.request_id, channel_id="web", payload=dict(notice))
+                if as_chunk else dict(notice)
+            )
+
+    monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
+    monkeypatch.setattr(interface, "is_auto_memory_enabled", lambda *args: False)
+    facade = interface.JiuWenSwarm.__new__(interface.JiuWenSwarm)
+    facade._sdk_name = "test"
+    facade._session_manager = SimpleNamespace(get_session_id=lambda sid: sid)
+    facade._ensure_adapter = lambda **kwargs: Adapter()
+    facade._build_inputs = lambda request: ({"query": "hello"}, "local", SimpleNamespace(text="hello"))
+    facade.reconcile_session_mcp = AsyncMock()
+    facade._make_retry_without_a2ui_call = lambda **kwargs: None
+    request = AgentRequest(
+        request_id="receipt-request", session_id="receipt-session", channel_id="web",
+        params={"mode": "agent", "query": "hello"}, is_stream=True,
+    )
+    emitted = [chunk.payload async for chunk in facade.process_message_stream(request) if chunk.payload]
+    assert [event["message_id"] for event in emitted if event.get("event_type") == "chat.notice"] == [
+        notice["message_id"],
+    ]
+    assert [item["message_id"] for item in rows(target) if item.get("event_type") == "chat.notice"] == [
+        notice["message_id"],
+    ]
 
 
 @pytest.mark.asyncio

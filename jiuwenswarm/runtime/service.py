@@ -5456,6 +5456,9 @@ class AgentRuntime:
         if not request.session_id:
             return None
         params = request.params if isinstance(request.params, dict) else {}
+        if request.req_method is ReqMethod.COMMAND_GOAL and params.get("action") == "extend":
+            # The grant controls the resident Team and creates no Session work.
+            return None
         if cls._request_targets_team(request):
             if request.req_method not in cls._chat_turn_methods():
                 return None
@@ -5689,7 +5692,7 @@ class AgentRuntime:
         session_id: str,
         channel_id: str,
         request_id: str,
-        restore: Callable[[int], Awaitable[asyncio.Task | None]],
+        restore: Callable[[int, Callable[[bool], None]], Awaitable[asyncio.Task | None]],
     ) -> None:
         """Adopt interrupted Team work without manufacturing a chat request.
 
@@ -5703,7 +5706,10 @@ class AgentRuntime:
         admitted = asyncio.get_running_loop().create_future()
 
         async def operation(context: TeamExecutionContext) -> AsyncIterator[None]:
-            stream_task = await restore(context.session.generation)
+            def report_activity(running: bool) -> None:
+                self._session_coordinator.report_recovered_team_activity(context, running=running)
+
+            stream_task = await restore(context.session.generation, report_activity)
             yield None
             if stream_task is not None:
                 await stream_task

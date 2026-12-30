@@ -29,7 +29,7 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
     sanitize_self_check_output,
 )
 from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
-from jiuwenswarm.server.runtime.session.history_io import skips_process_history
+from jiuwenswarm.server.runtime.session.history_io import is_team_goal_limit_notice, skips_process_history
 
 
 logger = logging.getLogger(__name__)
@@ -545,6 +545,8 @@ class StreamResponsePipeline:
                 return
             self.history_committer.note_goal_stream_payload(et, data.payload)
             should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
+            if is_team_goal_limit_notice(data.payload):
+                should_record = False
             if et == "chat.subtask_update" and data.payload.get("_cua_cancel_history_persisted"):
                 payload = dict(data.payload)
                 payload.pop("_cua_cancel_history_persisted")
@@ -946,6 +948,8 @@ class StreamResponsePipeline:
             return
         self.history_committer.note_goal_stream_payload(et, data)
         should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
+        if is_team_goal_limit_notice(data):
+            should_record = False
         if et == "chat.subtask_update" and data.get("_cua_cancel_history_persisted"):
             data = dict(data)
             data.pop("_cua_cancel_history_persisted")
