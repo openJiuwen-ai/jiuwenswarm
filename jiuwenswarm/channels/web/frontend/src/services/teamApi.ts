@@ -2,7 +2,7 @@
  * Enterprise Team control-plane API (phase 1).
  *
  * Thin typed wrappers over the Gateway Web RPC methods
- * `team.create / team.get / team.list / team.stop / team.member.join /
+ * `team.create / team.get / team.list / team.member.join /
  * team.member.leave / team.members.list`. Works over both WebSocket and the
  * enterprise HTTP transport (see `webHttpClient.ROUTES`).
  */
@@ -56,26 +56,12 @@ export interface TeamMembership {
   updated_at: number;
 }
 
-export interface TeamLookup {
-  team_id?: string;
-  session_id?: string;
-  team_name?: string;
-}
-
 export async function listTeams(includeDeleted = false): Promise<TeamEntity[]> {
   const payload = await webRequest<{ teams: TeamEntity[]; count: number }>(
     'team.list',
     includeDeleted ? { include_deleted: true } : {},
   );
   return Array.isArray(payload?.teams) ? payload.teams : [];
-}
-
-export async function stopTeam(lookup: TeamLookup): Promise<TeamEntity> {
-  const payload = await webRequest<{ team: TeamEntity; runtime_stopped: boolean }>(
-    'team.stop',
-    lookup as Record<string, unknown>,
-  );
-  return payload.team;
 }
 
 export interface TeamQuotaSlice {
