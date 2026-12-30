@@ -81,12 +81,19 @@ def supports_subagent_events() -> bool:
         return False
     return (
         "origin" in getattr(SubAgentSpec, "model_fields", {})
-        and callable(getattr(subagent_compose, "subagent_dispose_handler", None))
-        and callable(getattr(subagent_compose, "subagent_register_handler", None))
         and callable(getattr(subagent_compose, "compose_deep_agent_spec", None))
         and callable(getattr(subagent_compose, "compose_subagent_specs", None))
         and callable(getattr(subagent_compose, "build_composed_subagents", None))
     )
+
+
+def supports_subagent_output() -> bool:
+    """Older SDKs still collect changes instead of handing out the complete roster."""
+    try:
+        from openjiuwen.harness import subagent_compose
+    except ImportError:
+        return False
+    return hasattr(subagent_compose, "SubagentOutput")
 
 
 def _build_preset_subagent(factory_kwargs: dict[str, Any], context: Any) -> Any:
@@ -180,4 +187,5 @@ __all__ = [
     "register_preset_subagent_provider",
     "roster_to_specs",
     "supports_subagent_events",
+    "supports_subagent_output",
 ]

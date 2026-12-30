@@ -2057,8 +2057,25 @@ modes:
     # plan / fast 已合并为单一 agent 模式：记忆固定被动（is_proactive 开关已下线）。
     memory:
       enabled: true
+    # Work 动态组件。缺省或 null 沿用旧版默认值，[] 关闭该组动态组件。
+    # 权限、安全、文件系统和模式切换等固定 Rail 不受此列表影响。
     rails:
+      - SkillUseRail
+      - TaskPlanningRail
+    # 搜索和技能工具使用与 Code 相同的配置名。付费搜索还需配置有效的 key。
+    # 多模态、手机、能力检索、Symphony 等仍使用各自的开关。
     tools:
+      - read_pdf
+      - read_docx
+      - read_spreadsheet
+      - read_pptx
+      - inspect_archive
+      - extract_archive
+      - diff_files
+      - web_paid_search
+      - web_free_search
+      - web_fetch_webpage
+      - skill_toolkit
   code:
     # 单人编码记忆总开关 — 控制编码 Rail（原生或 jiuwen）和 ProjectMemoryRail。
     # 关闭后不注册对应记忆工具，也不自动加载项目说明书。

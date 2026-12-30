@@ -177,7 +177,7 @@ async def test_single_enabled_member_uses_its_model_without_moa(moa_config, jev_
     adapter.mark_as_session_scoped("single-member-group")
     adapter._moa_runtime = runtime
     adapter._session_instance_mode = "agent.work.normal"
-    config = adapter._make_deep_agent_config(
+    config = adapter._prepare_reload_candidate(
         model=runtime.aggregator, config={}, config_base=moa_config,
         agent_card=AgentCard(id="single-member-group", name="main"), tool_cards=[], rails=[],
     )
@@ -398,7 +398,7 @@ async def test_unrelated_work_reload_keeps_the_installed_moa_objects(moa_config,
     adapter._moa_runtime = runtime
     adapter._session_instance_mode = "agent.work.normal"
     monkeypatch.setattr(adapter, "_build_subagents_with_general_purpose", lambda **_: [])
-    reloaded = adapter._make_deep_agent_config(
+    reloaded = adapter._prepare_reload_candidate(
         model=runtime.aggregator, config={}, config_base=moa_config,
         agent_card=AgentCard(id="moa-reload", name="main"), tool_cards=[], rails=[],
     )
@@ -462,6 +462,9 @@ async def test_moa_build_precedes_invalid_ordinary_default_group(moa_config, mon
 async def test_work_public_creation_uses_moa_before_ordinary_selection(moa_config, monkeypatch, tmp_path):
     from unittest.mock import MagicMock
 
+    from openjiuwen.core.sys_operation import SysOperation, SysOperationCard
+    from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
+
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
     moa_config["models"]["groups"].insert(0, {
@@ -482,22 +485,21 @@ async def test_work_public_creation_uses_moa_before_ordinary_selection(moa_confi
         monkeypatch.setattr(adapter, name, MagicMock())
     monkeypatch.setattr(adapter, "_build_agent_rails", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(adapter, "_build_subagents_with_general_purpose", lambda **_kwargs: [])
-    monkeypatch.setattr(adapter, "_create_sys_operation", lambda: object())
+    operation = SysOperation(SysOperationCard(id="moa-work"))
+    monkeypatch.setattr(adapter, "_create_sys_operation", lambda: operation)
     ordinary_build = MagicMock(side_effect=AssertionError("invalid ordinary default must not build"))
     monkeypatch.setattr(adapter, "_create_model", ordinary_build)
-    captured = {}
 
-    def factory(**kwargs):
-        captured.update(kwargs)
+    def build(spec, ctx):
         return SimpleNamespace(
-            deep_config=SimpleNamespace(model=kwargs["model"], moa=kwargs["moa"]),
+            deep_config=SimpleNamespace(model=spec.model.build(), moa=ctx.moa),
             ensure_initialized=AsyncMock(), add_rail=MagicMock(),
         )
 
-    monkeypatch.setattr(interface_deep, "create_deep_agent", factory)
+    monkeypatch.setattr(DeepAgentSpec, "build", build)
     await adapter.create_instance({"channel_id": "web", "moa_model_selection": SELECTION}, mode="agent.work.normal")
-    assert captured["model"] is adapter._moa_runtime.aggregator
-    assert captured["moa"] is adapter._moa_runtime.config
+    assert adapter._instance.deep_config.model is adapter._moa_runtime.aggregator
+    assert adapter._instance.deep_config.moa is adapter._moa_runtime.config
     ordinary_build.assert_not_called()
 
 

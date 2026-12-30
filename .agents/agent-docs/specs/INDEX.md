@@ -19,6 +19,7 @@ generated: true
 | [agent-harness](#module-agent-harness) |
 | [agent-runtime](#module-agent-runtime) |
 | [agent-server](#module-agent-server) |
+| [code-agent](#module-code-agent) |
 | [cron](#module-cron) |
 | [enterprise](#module-enterprise) |
 | [extension-runtime](#module-extension-runtime) |
@@ -119,6 +120,7 @@ generated: true
 | [S_01_action-approval](jiuwenswarm/agents/harness/common/a4p/S_01_action-approval.md) | S | A4P 工具范围与交互审批 | yukuanj | — |
 | [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
+| [S_28_agent-spec-build](jiuwenswarm/extensions_v2/S_28_agent-spec-build.md) | S | 主代理构建事件 agent.spec.build | cycong_1 | — |
 
 <a id="module-agent-runtime"></a>
 
@@ -139,6 +141,14 @@ generated: true
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
 | [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
+
+<a id="module-code-agent"></a>
+
+## code-agent
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_28_agent-spec-build](jiuwenswarm/extensions_v2/S_28_agent-spec-build.md) | S | 主代理构建事件 agent.spec.build | cycong_1 | — |
 
 <a id="module-cron"></a>
 
@@ -166,6 +176,7 @@ generated: true
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
 | [S_25_request-method](jiuwenswarm/extensions_v2/S_25_request-method.md) | S | 自定义方法命名空间与 request.method 分发规约 | 刘瑜 | — |
 | [S_26_session-measure](jiuwenswarm/extensions_v2/S_26_session-measure.md) | S | session.measure / ops.session.measure 会话用量变化通知契约 | 刘瑜 | — |
+| [S_28_agent-spec-build](jiuwenswarm/extensions_v2/S_28_agent-spec-build.md) | S | 主代理构建事件 agent.spec.build | cycong_1 | — |
 | [S_28_server-end](jiuwenswarm/extensions_v2/S_28_server-end.md) | S | Worker 系统关闭事件 | y00841611 | — |
 | [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
 | [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |

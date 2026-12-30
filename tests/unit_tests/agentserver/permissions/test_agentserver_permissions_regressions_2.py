@@ -184,7 +184,7 @@ def _isolate_optional_providers(monkeypatch, h):
         monkeypatch.setattr(adapter, name, Mock())
     monkeypatch.setattr(adapter, "_create_model", Mock(return_value=adapter._model))
     monkeypatch.setattr(adapter, "_get_current_agent_rails", Mock(return_value=[rail]))
-    monkeypatch.setattr(adapter, "_make_deep_agent_config", lambda **kw: DeepAgentConfig(
+    monkeypatch.setattr(adapter, "_prepare_reload_candidate", lambda **kw: DeepAgentConfig(
         rails=kw["rails"], auto_create_workspace=False,
     ))
     return rail

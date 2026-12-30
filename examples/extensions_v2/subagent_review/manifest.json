@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "example.subagent-review",
+    "domain": "agentserver",
+    "version": "1.0.1"
+  },
+  "display": {
+    "name": {
+      "zh": "A03 代码审查子代理",
+      "en": "A03 Code review subagent"
+    },
+    "description": {
+      "zh": "移除预置 plan_agent，注册带审查清单、调用日志和行号工具的 review_agent。",
+      "en": "Remove the plan_agent preset and register review_agent with a review checklist, a logging rail and a line numbering tool."
+    }
+  },
+  "extensions": [
+    {"id": "main", "runtime": "backend", "module": "extension.py"}
+  ]
+}

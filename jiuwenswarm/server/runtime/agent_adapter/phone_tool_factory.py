@@ -8,7 +8,7 @@ from typing import Any
 
 
 # Preserve the established registration order, independently of package exports.
-_PHONE_TOOL_NAMES = (
+PHONE_TOOL_NAMES = (
     "get_user_location",
     "create_note",
     "search_notes",
@@ -43,4 +43,4 @@ def get_xiaoyi_phone_tools() -> list[Any]:
     """Return the original decorated tools, without wrapping or rebuilding them."""
     from jiuwenswarm.agents.harness.common.tools import xiaoyi_phone_tools
 
-    return [getattr(xiaoyi_phone_tools, name) for name in _PHONE_TOOL_NAMES]
+    return [getattr(xiaoyi_phone_tools, name) for name in PHONE_TOOL_NAMES]

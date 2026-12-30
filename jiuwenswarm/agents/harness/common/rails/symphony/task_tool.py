@@ -278,6 +278,7 @@ class _ExpertNodeTask(TaskTool):
             kv_cache_affinity_config=parent.kv_cache_affinity_config,
             invocation_log_dir=recipe.invocation_log_dir or parent.invocation_log_dir,
         )
+        self.parent_agent.bind_subagent_execution_environment(self._child)
         attach_subagent_observability(self._child)
         # Use the pinned Core's workspace binding for a child built from a custom recipe.
         return self.parent_agent._bind_inherited_artifact_root(self._child)  # pylint: disable=protected-access
