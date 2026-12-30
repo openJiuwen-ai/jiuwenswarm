@@ -5453,6 +5453,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",

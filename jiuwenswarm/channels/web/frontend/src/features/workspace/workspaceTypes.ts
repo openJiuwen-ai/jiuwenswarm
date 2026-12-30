@@ -28,6 +28,10 @@ export interface WorkspaceEntry {
 export interface WorkspaceTreeData {
   relative_path: string;
   entries: WorkspaceEntry[];
+  offset?: number;
+  limit?: number;
+  has_more?: boolean;
+  next_offset?: number | null;
 }
 
 export interface WorkspaceUsageData {
