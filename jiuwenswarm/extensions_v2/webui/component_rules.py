@@ -50,6 +50,10 @@ PRESET_COLORS = (
 INPUT_PROPS = {"disabled": BOOL, "ariaLabel": TEXT, "size": SIZE, "variant": VARIANT,
                "status": token("error", "warning")}
 OPTION_VALUE = union(TEXT, NUMBER)
+SELECT_ITEM_PROPS = {
+    "value": OPTION_VALUE, "label": LOCALIZED_TEXT, "description": LOCALIZED_TEXT,
+    "icon": token(*WEBUI_ICON_NAMES), "order": NUMBER, "disabled": BOOL,
+}
 SELECTION = union(TEXT, NIL, array(TEXT))
 NO_DATA = obj({})
 VALUE_TEXT = obj({"value": TEXT}, "value")
@@ -255,6 +259,13 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
     "Icon": {
         "props": {"name": token(*WEBUI_ICON_NAMES), "size": SIZE, "aria-label": TEXT},
         "required": ("name",),
+    },
+    "SelectItem": {
+        "props": SELECT_ITEM_PROPS,
+        "required": ("value", "label"),
+        "events": {"ui.change": obj({
+            "value": OPTION_VALUE, "option": obj(SELECT_ITEM_PROPS, "value", "label"),
+        }, "value", "option")},
     },
     "ModeItem": {
         "props": {
@@ -702,6 +713,11 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
             )
             if not has_effective_policy:
                 return "hidden menu item requires menuPolicy"
+    if component == "SelectItem":
+        label = props["label"]
+        labels = label.values() if isinstance(label, Mapping) else (label,)
+        if any(not text.strip() for text in labels):
+            return "SelectItem label is required"
     if component == "ModeItem":
         title = props["title"]
         titles = [title] if isinstance(title, str) else list(title.values())
@@ -838,6 +854,9 @@ def validate_event_data(component: str, event: str, data: Mapping[str, Any], pro
         return bool(data["changedValues"])
     if props.get("disabled") or props.get("loading", False) is not False:
         return False
+    if component == "SelectItem":
+        option = data["option"]
+        return data["value"] == option["value"] and validate_props(component, option) is None
     if component == "Button":
         return submits_form(props) or not data
     if component in ("Input", "Input.Password", "TextArea"):

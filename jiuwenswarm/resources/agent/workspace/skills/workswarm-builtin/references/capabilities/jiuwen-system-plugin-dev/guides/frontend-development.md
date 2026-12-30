@@ -20,6 +20,8 @@
 
 入口、内容和设置可以分开。先读[目标版本](source-reading.md#选择源码版本)的 `jiuwenswarm/resources/extensions_v2/webui/slots.json`，按显示位置、作用范围、容量和根组件限制选槽位。AgentServer 插件看带 `agentServer` 的条目，作用范围不明确时查 `jiuwenswarm/extensions_v2/webui/constants.py` 中的 `SLOT_SPECS`。
 
+在原生聊天输入框的模式菜单中新增选项时，使用应用级槽位 `conversation.input.mode.menu`，在 `ui.ready` 中提交 `SelectItem` 根节点。插件提供 `label`、`value`，可用 `order` 指定顺序。通过 `ui.change` 的 `data.value` 和 `data.option` 判断当前选择。原生执行模式保持独立，业务处理与请求参数由插件决定。示例见 `jiuwenswarm/extensions_v2/webui/README.md` 的“聊天输入框的模式菜单”。
+
 菜单和内容页分开声明时，用同一包和实例键关联。设置项见[接入设置页](#接入设置页)，应用外观见[Gateway 指南](gateway-development.md#应用外观)。
 
 **同一插件的不同位置可以采用不同的渲染方式。** 常用入口、表单等可用宿主组件。组件难以表达所需的布局、图形或联动时，检查槽位是否支持[嵌入网页](#嵌入网页)。`agentserver` 插件也可以在支持的槽位展示包内网页。

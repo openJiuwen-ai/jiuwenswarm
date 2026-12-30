@@ -509,9 +509,9 @@ def test_agent_server_accepts_auto_complete_on_password_but_not_plain_input() ->
 
 
 def test_component_event_catalog_excludes_deferred_features():
-    assert len(COMPONENT_RULES) == 31
+    assert len(COMPONENT_RULES) == 32
     assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea", "ModeItem", "MenuItem"} <= COMPONENT_RULES.keys()
-    assert {"Title", "Input.Password"} <= COMPONENT_RULES.keys()
+    assert {"Title", "Input.Password", "SelectItem"} <= COMPONENT_RULES.keys()
     assert {"Form", "Form.Item"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 

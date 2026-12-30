@@ -10,6 +10,7 @@ import { webUISlots } from './slots.ts';
 import { inputRule, passwordRule, textAreaRule } from './components/input.ts';
 import { switchRule } from './components/switch.ts';
 import { selectRule } from './components/select.ts';
+import { selectItemRule } from './components/selectItem.ts';
 import { treeSelectRule } from './components/treeSelect.ts';
 import { sliderRule } from './components/slider.ts';
 import { tabsRule } from './components/tabs.ts';
@@ -44,6 +45,7 @@ const components: WebUIComponentRule[] = [
   popoverRule as WebUIComponentRule,
   switchRule,
   selectRule,
+  selectItemRule,
   treeSelectRule,
   sliderRule,
   tabsRule,
