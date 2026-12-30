@@ -1001,12 +1001,21 @@ class SendFileToolkit:
                     "type": "object",
                     "properties": {
                         "abs_file_path_list": {
-                            "type": "string",
                             "description": (
-                                "Absolute path string or a JSON-encoded array of absolute paths."
+                                "One absolute path, an array of absolute paths, or a"
+                                " JSON-encoded array of absolute paths."
                                 if language == "en"
-                                else "一个绝对路径，或由多个绝对路径组成的 JSON 数组字符串。"
+                                else "一个绝对路径、绝对路径数组，或 JSON 数组字符串。"
                             ),
+                            # Moonshot/Kimi 的 flavored JSON Schema 校验器拒绝在
+                            # parent schema 同时声明 type 与 anyOf；Google Gemini
+                            # 要求每个 array 分支自带 items（先例见 ask_user_rail）。
+                            # type 数组联合在此处按仓内约定写成 anyOf 两分支，
+                            # 语义不变：单个路径字符串，或路径字符串数组。
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "array", "items": {"type": "string"}},
+                            ],
                         },
                         "target_channels": {
                             "type": "array",

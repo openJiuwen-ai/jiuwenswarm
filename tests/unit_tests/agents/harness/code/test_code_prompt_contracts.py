@@ -35,7 +35,16 @@ def test_file_delivery_metadata_is_localized_at_tool_construction():
     assert english.description.startswith("Deliver files using server-accessible absolute paths")
     assert "member_name" in english.input_params["properties"]["target_channels"]["description"]
     assert english.input_params["required"] == chinese.input_params["required"] == ["abs_file_path_list"]
-    assert english.input_params["properties"]["abs_file_path_list"]["type"] == "string"
+    assert english.input_params["properties"]["abs_file_path_list"] == {
+        "description": (
+            "One absolute path, an array of absolute paths, or a"
+            " JSON-encoded array of absolute paths."
+        ),
+        "anyOf": [
+            {"type": "string"},
+            {"type": "array", "items": {"type": "string"}},
+        ],
+    }
     assert "target_channels" in chinese.description
 
 
