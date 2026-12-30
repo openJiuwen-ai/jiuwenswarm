@@ -36,6 +36,18 @@ test('history picker keeps the last Agent reachable and filters without reloadin
   const search = page.getByTestId('enterprise-entry-search');
   await list.waitFor();
   assert.equal(await agents.count(), 40);
+  const login = page.getByTestId('enterprise-entry-login');
+  const retry = page.getByTestId('enterprise-entry-retry');
+  const buttonColors = (button) => button.evaluate((el) => {
+    const { color, backgroundColor } = getComputedStyle(el);
+    return { color, backgroundColor };
+  });
+  const idle = await buttonColors(login);
+  await login.hover();
+  const hovered = await buttonColors(login);
+  await retry.hover();
+  assert.deepEqual(hovered, await buttonColors(retry), 'both picker actions must share the same hover colors');
+  assert.equal(hovered.backgroundColor, idle.backgroundColor);
   assert.equal(await search.getAttribute('placeholder'), 'Search by Agent name');
   const searchTop = (await search.boundingBox()).y;
   assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight));
@@ -86,8 +98,18 @@ test('history picker keeps the last Agent reachable and filters without reloadin
       && bounds.bottom <= Math.min(innerHeight, listBounds.bottom) + 1;
   }), 'Tab must bring the last Agent into view');
   await page.keyboard.press('Tab');
-  assert.ok(await page.getByTestId('enterprise-entry-login').evaluate((el) => el === document.activeElement));
+  assert.ok(await login.evaluate((el) => el === document.activeElement));
   await page.keyboard.press('Tab');
-  const retry = page.getByTestId('enterprise-entry-retry');
   assert.ok(await retry.evaluate((el) => el === document.activeElement && el.getBoundingClientRect().bottom <= innerHeight));
+
+  contexts.length = 0;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(url);
+  await page.getByTestId('enterprise-entry-status').waitFor();
+  const primary = await buttonColors(login);
+  await login.hover();
+  const primaryHover = await buttonColors(login);
+  assert.equal(primaryHover.color, primary.color);
+  assert.notEqual(primaryHover.backgroundColor, primary.backgroundColor);
+  assert.notEqual(primaryHover.backgroundColor, idle.backgroundColor);
 });

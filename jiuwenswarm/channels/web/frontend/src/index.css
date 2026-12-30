@@ -2957,6 +2957,7 @@ html:has(> body > #root > .enterprise-entry-empty) {
 }
 
 .enterprise-entry-empty__actions button:hover {
+  background: transparent;
   color: var(--color-action-primary);
   text-decoration: underline;
 }
