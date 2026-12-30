@@ -58,6 +58,7 @@ _LIMIT_MAX = 200
 _session_switch_locks: WeakValueDictionary[str, asyncio.Lock] = (
     WeakValueDictionary()
 )
+_HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS = 2.0
 
 
 def _coerce_int(value: object, default: int) -> int:
@@ -980,12 +981,15 @@ async def handle_history_get(ctx: RequestContext) -> None:
         # unary 历史首屏与 /history/stream 同口径补齐 todo 快照，前端恢复任务 Tab 不依赖 SSE。
         if page_idx == 1 and isinstance(session_id, str) and session_id.strip():
             try:
-                todos = await _todo_snapshot_for_history(ctx, session_id.strip())
-            except Exception:  # noqa: BLE001 - todo 快照失败不得影响历史消息返回
+                todos = await asyncio.wait_for(
+                    _todo_snapshot_for_history(ctx, session_id.strip()),
+                    timeout=_HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
                 logger.warning(
-                    "[history.get] todo snapshot failed: session_id=%s",
+                    "[history.get] todo snapshot timed out after %.1fs: session_id=%s",
+                    _HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS,
                     session_id,
-                    exc_info=True,
                 )
                 todos = None
             if isinstance(todos, dict):

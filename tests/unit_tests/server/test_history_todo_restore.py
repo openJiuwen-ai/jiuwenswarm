@@ -665,11 +665,48 @@ async def test_unary_history_later_page_does_not_load_todo(monkeypatch, _history
 
 
 @pytest.mark.asyncio
-async def test_unary_history_todo_failure_does_not_break_history(monkeypatch, _history):
+async def test_unary_history_without_todo_snapshot_omits_fields(monkeypatch, _history):
     async def _load(_ctx, _session_id):
-        raise RuntimeError("todo backend unavailable")
+        return None
 
     monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", _load)
+    _unary_wire(monkeypatch)
+    ctx, sink = _context(1)
+
+    await session_handlers.handle_history_get(ctx)
+
+    payload = sink.sent[-1]["payload"]
+    assert payload["messages"] == [{"role": "user", "content": "hello"}]
+    assert "todos" not in payload
+    assert "todo_meta" not in payload
+
+
+@pytest.mark.asyncio
+async def test_unary_history_real_todo_failure_does_not_break_history(monkeypatch, _history):
+    async def _reader(_session_id, *, request=None):
+        raise RuntimeError("todo backend unavailable")
+
+    _unary_wire(monkeypatch)
+    ctx, sink = _context(1)
+    ctx = _with_reader(ctx, sink, _reader)
+
+    await session_handlers.handle_history_get(ctx)
+
+    payload = sink.sent[-1]["payload"]
+    assert payload["messages"] == [{"role": "user", "content": "hello"}]
+    assert "todos" not in payload
+
+
+@pytest.mark.asyncio
+async def test_unary_history_todo_snapshot_timeout_does_not_break_history(monkeypatch, _history):
+    import asyncio
+
+    async def _slow(_ctx, _session_id):
+        await asyncio.sleep(10)
+        return []
+
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", _slow)
+    monkeypatch.setattr(session_handlers, "_HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS", 0.01)
     _unary_wire(monkeypatch)
     ctx, sink = _context(1)
 
