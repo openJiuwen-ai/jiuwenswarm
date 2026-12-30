@@ -1085,6 +1085,7 @@ export class WebHttpClient {
               ...payload.runtime, session_id: snapshotSessionId,
               runtime_recovery_revision: snapshotRevision,
               runtime_recovery_settlement: snapshotSettlement,
+              preserve_committed_revision: options.preserveCommittedRevision === true,
             },
           });
         }
@@ -1264,6 +1265,13 @@ export class WebHttpClient {
         const streamId = pickHeaderString(frame.id);
         if (owner && streamId && owner !== streamId) return false;
       }
+      // 溢出帧若带了 request_id，只允许本流自己的溢出结束泵流。
+      // Gateway 当前溢出帧不带 request_id，缺省仍按本流出站错误处理。
+      if (kind === 'sse' && isEnterprise() && isSseOutboundOverflow(event)) {
+        const owner = pickHeaderString(event.payload.request_id);
+        const streamId = pickHeaderString(frame.id) || requestId;
+        if (owner && streamId && owner !== streamId) return false;
+      }
       // Keep overlapping streams until their matching continuation actually executes.
       if (resumedPermissionId && (event.event === 'chat.tool_call' || event.event === 'chat.tool_result'
         || event.event === 'chat.ask_user_question' || event.event === 'chat.final')) {
@@ -1418,7 +1426,11 @@ export class WebHttpClient {
     if (!sessionId || this.state !== 'ready') {
       return;
     }
-    void this.request('session.get_metadata', { session_id: sessionId }).catch((error) => {
+    void this.request(
+      'session.get_metadata',
+      { session_id: sessionId },
+      { preserveCommittedRevision: true },
+    ).catch((error) => {
       console.warn('[WebHttpClient] overflow metadata refresh failed', sessionId, error);
     });
   }

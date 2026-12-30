@@ -53,6 +53,8 @@ export interface WebRequestOptions {
   awaitUserAnswerResult?: boolean;
   /** Read metadata without subscribing to execution recovery. */
   skipExecutionRecovery?: boolean;
+  /** Apply a metadata snapshot without resetting the committed revision baseline. */
+  preserveCommittedRevision?: boolean;
   /** Called before sending, so supplemental receipts can be associated with this request. */
   onRequestId?: (requestId: string) => void;
 }
