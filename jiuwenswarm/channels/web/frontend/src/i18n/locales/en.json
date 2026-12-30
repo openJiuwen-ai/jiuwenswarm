@@ -163,7 +163,6 @@
   },
   "a2ui": {
     "generating": "Generating A2UI interface...",
-    "unavailable": "The interface cannot be displayed right now. Please try again or regenerate the result.",
     "unavailableTitle": "The interface cannot be displayed right now",
     "retry": "Please try again later or regenerate the result",
     "unsupportedProtocol": "Unsupported A2UI protocol version: {{version}}",
@@ -2858,6 +2857,12 @@
       "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
       "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
+      "uploadDisabled": "Expert package upload is not enabled for this Agent template",
+      "uploadUnauthorized": "Your session has expired. Sign in again before uploading",
+      "uploadForbidden": "You cannot access this Agent context",
+      "uploadPolicyUnavailable": "The upload policy could not be verified. Try again later",
+      "kindRequired": "Enterprise import requires an asset kind",
+      "kindNotAllowed": "Enterprise import only allows Experts or Expert Teams, and the kind must match the package",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
       "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
@@ -5454,6 +5459,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",
@@ -5887,6 +5893,8 @@
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
     "skillApproval": {
+      "leader": "Leader · {{name}}",
+      "teammate": "Teammate · {{name}}",
       "title": "Skill load approval",
       "trustBuiltin": "builtin",
       "trustPrebuilt": "enterprise prebuilt",
@@ -6923,7 +6931,13 @@
       "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
-      "connectFailed": "Connection failed. Check the configuration and retry"
+      "connectFailed": "Connection failed. Check the configuration and retry",
+      "nameConflict": "This name is already in use. Choose a different name and retry",
+      "nameConflictNamed": "Connector \"{{name}}\" conflicts with an existing preset or local connector. Choose a different name and retry"
+    },
+    "presetConflict": {
+      "tag": "Disabled",
+      "notice": "An administrator has delivered a preset connector with the same name. The preset is in use. Uninstall or delete the local item before using another source."
     },
     "card": {
       "connect": "Connect",
@@ -7019,6 +7033,7 @@
       "mcp": "No connectors available",
       "plugin": "No plugins available",
       "searchNoResult": "No matches found",
+      "sourceUnavailable": "This source is temporarily unavailable",
       "loadingPlugin": "Loading plugins...",
       "loadingMcp": "Loading connectors...",
       "loadingMyPlugin": "Loading my plugins...",
@@ -8041,6 +8056,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8051,6 +8067,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"
@@ -9345,8 +9363,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

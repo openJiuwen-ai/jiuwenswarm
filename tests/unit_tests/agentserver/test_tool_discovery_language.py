@@ -80,7 +80,10 @@ def test_work_user_messages_follow_ui_while_model_language_is_independent(
     config = {
         "preferred_language": ui,
         "work_runtime_language": runtime,
-        "execution_guard": {"circuit_breaker": {"enabled": True}},
+        "execution_guard": {
+            "circuit_breaker": {"enabled": True},
+            "model_anomaly_detection_rail": {"enabled": True},
+        },
     }
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config", lambda: config,
@@ -94,6 +97,9 @@ def test_work_user_messages_follow_ui_while_model_language_is_independent(
     assert adapter._resolve_user_facing_runtime_language() == normalized
     assert adapter._build_structured_ask_user_rail()._language == normalized
     assert adapter._build_circuit_breaker_rail()._language == normalized
+    anomaly_rail = adapter._build_model_anomaly_detection_rail(config)
+    assert anomaly_rail is not None
+    assert anomaly_rail._ui_language == normalized
 
 
 def test_permission_group_receives_user_facing_language(monkeypatch):

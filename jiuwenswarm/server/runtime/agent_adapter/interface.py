@@ -57,6 +57,7 @@ from jiuwenswarm.dotenv_early import load_dotenv_runtime
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
     AgentAdapter,
     create_adapter,
+    make_a2ui_repair_call,
     resolve_sdk_choice,
 )
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
@@ -2970,6 +2971,17 @@ class JiuWenSwarm:
         params = dict(request.params) if isinstance(request.params, dict) else {}
         metadata = request.metadata if isinstance(request.metadata, dict) else None
         manager = self._ensure_connector_source_manager()
+        ensure = getattr(manager, "ensure_enterprise_connector_sources", None)
+        if callable(ensure):
+            try:
+                pending = ensure(request)
+                if inspect.isawaitable(pending):
+                    await pending
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[mcp] enterprise connector source hydrate failed",
+                    exc_info=True,
+                )
         # Catalog reads use the facade ConnectorSourceManager. Live-agent
         # side effects (credential sync, unregister, skill-rail refresh) must
         # fan out through the request-bound AgentManager. The stateless
@@ -3093,6 +3105,7 @@ class JiuWenSwarm:
             ReqMethod.ASSETS_EXPORT,
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
+            ReqMethod.ASSETS_STAGE_URL,
         ):
             return None
         return await self._get_management_requests().handle_assets_package_request(request)
@@ -3926,7 +3939,7 @@ class JiuWenSwarm:
             if result.ok and result.payload.get("content"):
                 content = result.payload["content"]
                 content_str = content if isinstance(content, str) else str(content)
-                repair_call = getattr(adapter, "repair_model_response", None)
+                repair_call = make_a2ui_repair_call(adapter, request.session_id)
                 retry_without_a2ui_call = self._make_retry_without_a2ui_call(
                     adapter=adapter,
                     request=request,

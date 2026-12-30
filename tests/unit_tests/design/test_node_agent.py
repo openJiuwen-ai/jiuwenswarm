@@ -250,13 +250,8 @@ async def test_call_image_model_uses_designer_helper_not_localfunction(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image
     from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
     from jiuwenswarm.server.runtime.designer.node_agent import DesignerGraphToolkit
-    from openjiuwen.core.foundation.tool import LocalFunction
-
-    # @tool wraps generate_image as LocalFunction — awaiting it raises TypeError.
-    assert isinstance(generate_image, LocalFunction)
 
     saved = tmp_path / "sheet.png"
     saved.write_bytes(b"png")

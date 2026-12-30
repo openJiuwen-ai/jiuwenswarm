@@ -1231,6 +1231,44 @@ class TestAgentGroupLifecycle:
         assert catalog.is_agent_group_installed("imported-review") is True
         assert catalog.resolve_agent_group_dir("imported-review") == imported.resolve()
 
+    def test_import_builtin_shelf_group_id_reports_read_only_not_display_name(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        extension_workspace: Path,
+        tmp_path: Path,
+    ) -> None:
+        # An export of a built-in group keeps its id and display name. Re-importing
+        # it must hit the id check against the shelf (built-in read-only), not the
+        # display-name check, which would otherwise shadow it as ALREADY_EXISTS.
+        shelf_source = _seed_valid_agent_group(
+            tmp_path / "shelf" / "agent" / "workspace",
+            "designer",
+            under="resources",
+        )
+        monkeypatch.setattr(
+            catalog,
+            "get_equipment_resources_agent_groups_dir",
+            lambda: shelf_source.parent,
+        )
+        source = _seed_valid_agent_group(
+            tmp_path / "source-home" / "agent" / "workspace",
+            "designer",
+            under="local",
+        )
+
+        with pytest.raises(catalog.AgentGroupPackageError) as exc_info:
+            catalog.import_agent_group({"path": str(source)})
+
+        assert "already exists in resources" in str(exc_info.value)
+        assert "display name already exists" not in str(exc_info.value)
+        assert not (
+            extension_workspace.parent.parent
+            / ".agent_teams"
+            / AGENT_GROUPS
+            / "local"
+            / "designer"
+        ).exists()
+
     def test_import_rejects_duplicate_display_name(
         self, extension_workspace: Path, tmp_path: Path
     ) -> None:

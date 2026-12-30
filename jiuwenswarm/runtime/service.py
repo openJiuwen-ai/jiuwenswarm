@@ -3056,9 +3056,13 @@ class AgentRuntime:
 
                     team_manager = get_team_manager(request.channel_id)
 
+                    def team_round_active(session_id: str, generation: int) -> bool:
+                        del generation
+                        return bool(team_manager.is_round_active(session_id))
+
                     def team_work_active(session_id: str, generation: int) -> bool:
                         return (
-                            team_manager.is_round_active(session_id)
+                            team_round_active(session_id, generation)
                             or team_manager.has_stream_task(
                                 session_id, generation=generation,
                             )
@@ -3112,6 +3116,7 @@ class AgentRuntime:
                         channel_id=request.channel_id or "default",
                         permission_delivery=team_permission_delivery(request),
                         team_work_active=team_work_active,
+                        team_round_active=team_round_active,
                     )
                 else:
                     def operation() -> AsyncIterator[RuntimeEvent]:
@@ -5471,6 +5476,20 @@ class AgentRuntime:
 
         manager = get_team_manager(request.channel_id)
         session_id = request.session_id or "default"
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            # Enterprise session-live forwards the round output without owning an
+            # execution. Probing interactive waiters would demote every chat to
+            # NONE, so the round loses its persistent busy owner and a short
+            # interaction handoff pushes is_processing=false early (#9035).
+            # Key on the persistent execution instead: the first real user chat
+            # becomes the persistent owner, and later chats act as follow-ups.
+            return (
+                TeamWaiterKind.NONE
+                if self._session_coordinator.has_active_persistent_team_owner(session_id)
+                else TeamWaiterKind.PERSISTENT
+            )
         return (
             TeamWaiterKind.NONE
             if manager.has_interactive_waiter(session_id)

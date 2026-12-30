@@ -66,8 +66,10 @@ async def run_stream_parser(
     through the accepted-write cancellation barrier.
     """
     parsed = parser(chunk, **kwargs)
+    from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
     from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import project_stream_event
 
+    parsed = localize_parsed_guard_payload(parsed)
     return await project_stream_event(
         parsed, owner=projection_owner, parent_session_id=projection_parent_session_id,
     )

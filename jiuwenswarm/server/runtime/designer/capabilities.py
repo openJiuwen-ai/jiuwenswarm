@@ -7,7 +7,7 @@ import logging
 import os
 from typing import Any
 
-from jiuwenswarm.common.config import get_config, resolve_env_vars
+from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     DesignerGraphNode,
@@ -68,7 +68,6 @@ def _name_looks_video_capable(name: str) -> bool:
     return any(h in n for h in _VIDEO_NAME_HINTS)
 
 
-_VISION_TRUE = {"1", "true", "yes", "on"}
 _VISION_KEY_PLACEHOLDERS = {"", "sk-xxxxxxxxx", "your-api-key"}
 _VISION_MODEL_PLACEHOLDERS = {"", "your-vision-model-name", "your-model-name"}
 
@@ -76,30 +75,22 @@ _VISION_MODEL_PLACEHOLDERS = {"", "your-vision-model-name", "your-model-name"}
 def _vision_backend_configured() -> dict[str, Any]:
     """Fast check: dedicated vision slot switched on and configured (no network).
 
-    Environment-only check; HyperAgent uses the unified catalogue through
-    jiuwenmate.media.vision_runtime.resolve_vision_config.
-    VISION_ENABLED must be explicitly true, a chat API key is never reused,
-    and .env-template placeholders count as unconfigured.
+    Credentials come from resolved config. HyperAgent uses the unified catalogue
+    through jiuwenmate.media.vision_runtime.resolve_vision_config.
+    A chat API key is never reused, and .env-template placeholders count as
+    unconfigured.
     """
-    enabled = (os.environ.get("VISION_ENABLED") or "").strip().lower()
-    if enabled not in _VISION_TRUE:
-        return {"available": False, "model": None, "tool": None}
-    key = (os.environ.get("VISION_API_KEY") or "").strip()
-    model = (os.environ.get("VISION_MODEL_NAME") or "").strip()
+    from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
+        multimodal_model_enabled,
+        resolve_multimodal_connection,
+    )
+
     cfg = get_config() or {}
-    models = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
-    vision_block = models.get("vision") if isinstance(models, dict) else None
-    if isinstance(vision_block, dict):
-        vision_mc = (
-            vision_block.get("model_config")
-            or vision_block.get("model_client_config")
-            or {}
-        )
-        if isinstance(vision_mc, dict):
-            if not key:
-                key = resolve_env_vars(str(vision_mc.get("api_key") or "")).strip()
-            if not model:
-                model = resolve_env_vars(str(vision_mc.get("model_name") or "")).strip()
+    if not multimodal_model_enabled(cfg, "vision"):
+        return {"available": False, "model": None, "tool": None}
+    resolved = resolve_multimodal_connection(cfg, "vision")
+    key = resolved["api_key"]
+    model = resolved["model_name"]
     ok = (
         key.lower() not in _VISION_KEY_PLACEHOLDERS
         and model.lower() not in _VISION_MODEL_PLACEHOLDERS

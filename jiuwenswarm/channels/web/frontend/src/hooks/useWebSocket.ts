@@ -142,7 +142,7 @@ import {
   findOverlappingFileExecutionEvent,
   mergeFileDownloadItems,
 } from '../utils/fileDownloadDedup';
-import { buildExtensionSendPayload, disableUnavailableEnterprisePresets } from '../utils/enabledExtensions';
+import { buildExtensionSendPayload, disableUnavailableEnterprisePresets, prepareEnterpriseNewSessionExtensions } from '../utils/enabledExtensions';
 import {
   clearMemberCompressionEntriesForSession,
   memberCompressionKey,
@@ -2465,6 +2465,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // MCP 断连/插件被卸载不会自动摘除，发送前用 buildExtensionSendPayload（内部调
       // pruneEnabledExtensions）兜底重新核对一遍"我的插件/我的MCP里已连接的"，避免把早就失效的
       // 名字发给后端；被摘掉的项同步从 sessionStore 里移除，让"+"扩展面板的开关同步变回关闭。
+      await prepareEnterpriseNewSessionExtensions(sessionId);
       const extensionPayload = buildExtensionSendPayload(sessionId);
       const userMessageId = prefixedMessageId('user-');
       const displayedContent =
@@ -3309,7 +3310,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             },
             effectiveSource === 'permission_interrupt' && permissionAnswers[0]?.card_id
               ? { awaitRuntimeAccepted: true }
-              : undefined,
+              : pendingMatches && pendingQuestion?.teamApprovalOwner
+                ? { teamApprovalOwner: pendingQuestion.teamApprovalOwner }
+                : undefined,
           );
           if (agentGroupSelectionPayload.agent_group_name) {
             await reconcileAgentGroupBinding(sessionId);
@@ -3377,7 +3380,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().markQuestionsAnswered(sessionId, [requestId]);
         }
         if (pendingMatches && pendingQuestion) {
-          useChatStore.getState().consumePendingQuestion(sessionId, pendingQuestion);
+          useChatStore.getState().consumePendingQuestion(sessionId, pendingQuestion, true);
         }
         return true;
       } catch (error) {
@@ -3401,7 +3404,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             (question) => pendingQuestionIdentity(question) === identity,
           );
           if (current && current.interruptId === submittedPermission.interruptId) {
-            store.consumePendingQuestion(sessionId, current);
+            store.consumePendingQuestion(sessionId, current, true);
             if (!submittedInTeam && submittedTurn !== undefined) {
               void reconcileExpiredPermission(sessionId, submittedTurn);
             }
@@ -3546,6 +3549,37 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     useWorkspaceStore.getState().patchSession(sessionId, { is_processing: isProcessing });
     return true;
   }, [flushPendingStreamDelta, updateSession]);
+
+  const deferredCronIdle = useRef(new Map<string, number>());
+  const confirmCronIdle = useCallback(async (sessionId: string, turn: number) => {
+    // The only idle hint can arrive during restore, or restore may start during the lookup.
+    const canConfirm = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      if (!current?.isProcessing || current.turnRevision !== turn || current.pendingQuestions.length) return false;
+      if (current.isLoadingHistory) deferredCronIdle.current.set(sessionId, turn);
+      return !current.isLoadingHistory;
+    };
+    if (!canConfirm()) return;
+    try {
+      const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+        'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+      );
+      if (canConfirm() && runtime?.is_processing === false &&
+          runtime.recovery_pending !== true && typeof runtime.revision === 'number') {
+        applyCommittedProcessingState(sessionId, runtime.revision, false);
+      }
+    } catch {
+      // Leave the current turn untouched until the next authoritative state.
+    }
+  }, [applyCommittedProcessingState, request]);
+
+  useEffect(() => useChatStore.subscribe((state) => {
+    for (const [sessionId, turn] of deferredCronIdle.current) {
+      if (state.runtimes[sessionId]?.isLoadingHistory) continue;
+      deferredCronIdle.current.delete(sessionId);
+      void confirmCronIdle(sessionId, turn);
+    }
+  }), [confirmCronIdle]);
 
   const showHeartbeatStart = useCallback((
     sessionId: string, automation: HeartbeatAutomationMetadata, prompt: string, restore = false,
@@ -5329,6 +5363,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const duplicate = shouldDropDuplicatedEvent('chat.tool_result', payload);
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const toolResult = normalizeToolResultPayload(payload);
+        // Another tab can finish this call while we still display its approval.
+        if (currentMode === 'team' && isEnterprise() && toolResult.toolCallId) {
+          const store = useChatStore.getState();
+          const owner = payload.member_name || payload.role;
+          const matches = store.getRuntime(sessionId)?.pendingQuestions.filter((question) =>
+            question.teamApprovalOwner && question.teamApprovalOwner === owner
+            && question.request_id === toolResult.toolCallId
+            && (!payload.interrupt_id || question.interruptId === payload.interrupt_id));
+          if (matches?.length === 1) store.consumePendingQuestion(sessionId, matches[0], true);
+        }
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
         // The member lifecycle must receive later pending/final frames even
         // when the general WebSocket deduplicator treats the call ID as repeated.
@@ -5756,6 +5800,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // finish). Goal stream terminals carry is_complete=true, so
         // completedLiveRound already covers them — no goal branch here.
         const statusRuntimeEarly = useChatStore.getState().getRuntime(sessionId);
+        if (!committedState && payload.cron_session_stream === true && payload.is_processing === false &&
+            statusRuntimeEarly?.isProcessing && isEnterprise()) {
+          void confirmCronIdle(sessionId, statusRuntimeEarly.turnRevision);
+        }
         // Goal 面板簿记仍需识别终帧（settleGoalStreamTerminal）；它不参与加载守卫。
         const isGoalStreamTerminal = payload.goal_stream_terminal === true && payload.is_processing === false;
         const replayed = isReplayedFrame(payload);
@@ -6671,7 +6719,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           questionPayload.plan_language === 'cn' || questionPayload.plan_language === 'en'
             ? questionPayload.plan_language
             : undefined;
+        const teamApproval = questionPayload.source === 'permission_interrupt' && isEnterprise()
+          && (questionPayload.role === 'leader' || questionPayload.role === 'teammate')
+          && permissionQuestionKind(questions) === 'legacy';
         const normalizedPayload: AskUserQuestionPayload = {
+          ...(teamApproval ? { teamApprovalOwner: String(questionPayload.member_name || questionPayload.role) } : {}),
           skill_approval_card: (questionPayload.skill_approval_card ?? questionPayload['x-skill-approval-card']) as AskUserQuestionPayload['skill_approval_card'],
           request_id: typeof questionPayload.request_id === 'string' ? questionPayload.request_id : '',
           source: typeof questionPayload.source === 'string' ? questionPayload.source : undefined,
@@ -7244,6 +7296,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     resolveEventSessionId,
     restoreForegroundProcessing,
     restoreForegroundFromSnapshot,
+    confirmCronIdle,
     showHeartbeatStart,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,

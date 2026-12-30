@@ -55,10 +55,10 @@ async function fixture(run, metadata = {}) {
   const stop = watchCronExecutionSessions([sid], sid, true);
   await settle();
   const control = {
-    showHistory(contents) {
+    showHistory(contents, output = {}) {
       useChatStore.getState().replaceHistoryMessages(sid, contents.map((content, index) => ({
         id: `history-${index}`, role: index === 0 ? 'user' : 'assistant', content,
-        timestamp: new Date().toISOString(),
+        timestamp: new Date().toISOString(), ...(index === 0 ? {} : output),
       })));
       useChatStore.getState().setHistoryPagerMeta(sid, {
         nextCursor: null, hasMore: false, snapshotId: 'snapshot', snapshotEnd: 99999,
@@ -120,3 +120,22 @@ test('a completed runtime still renders the final not yet present in history exa
   assert.deepEqual(control.runtime().messages.map(message => message.content), ['question', 'earlier segment', 'tail answer']);
   assert.equal(control.runtime().isProcessing, false);
 }, { runtime: { revision: 4, execution_state: 'succeeded', is_processing: false, history_required: true } }));
+
+for (const live_replay of [true, false]) {
+  test(`cron frames buffered during history restore respect the saved completion time (replay=${live_replay})`, () => fixture(async control => {
+    const completed = Date.now();
+    control.showHistory(['question', 'done'], {
+      outputOrder: { requestId: 'run', sequence: 1 }, outputPhaseId: 'answer', outputReplayUntil: completed,
+    });
+    const send = (event, content, sequence, timestamp) => control.send(event, {
+      live_replay, content, timestamp, live_seq: sequence, output_phase_id: 'answer',
+      output_order: { request_id: 'run', sequence },
+    });
+    await send('chat.delta', 'one', 2, completed - 1);
+    await send('chat.final', 'done', 3, completed);
+    assert.deepEqual(control.runtime().messages.map(message => message.content), ['question', 'done']);
+    assert.equal(control.runtime().isProcessing, false);
+    await send('chat.final', 'new output', 4, completed + 1);
+    assert.deepEqual(control.runtime().messages.map(message => message.content), ['question', 'done', 'new output']);
+  }));
+}

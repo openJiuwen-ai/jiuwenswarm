@@ -1,4 +1,5 @@
 import { maintainBrowserSession } from './auth/manager/federation';
+import { startUserPlaneKeepAlive } from './services/userPlaneAccess';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Search } from 'lucide-react';
@@ -43,6 +44,7 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
     allow_local_skill_upload: raw?.allow_local_skill_upload === true,
     allow_skill_publish: raw?.allow_skill_publish === true,
     allow_custom_connector: raw?.allow_custom_connector === true,
+    allow_local_expert_upload: raw?.allow_local_expert_upload === true,
     group_name: String(raw?.group_name || '').trim(),
   };
 }
@@ -234,6 +236,13 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enterprise || simulateLogin) return;
     return maintainBrowserSession();
+  }, [enterprise, simulateLogin]);
+
+  // Native user-plane links (downloads, media) only carry the login cookie:
+  // keep that cookie renewed for the lifetime of the page.
+  useEffect(() => {
+    if (!enterprise || simulateLogin) return;
+    return startUserPlaneKeepAlive();
   }, [enterprise, simulateLogin]);
 
   const refreshContexts = useCallback(async (signal: AbortSignal) => {

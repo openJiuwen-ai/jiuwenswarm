@@ -22,7 +22,7 @@ MANIFEST_TEMPLATE = """{
   "version": "1.0.0",
   "package_type": "agent_template",
   "name": "%(name)s",
-  "description": "[TODO: 一句话描述]",
+  "description": "[TODO: One-sentence description]",
   "persona": {
     "dir": "./persona"
   },
@@ -74,17 +74,17 @@ MANIFEST_TEMPLATE = """{
 
 README_TEMPLATE = """# %(title)s
 
-[TODO: 一句话描述这个 agent 是谁、擅长什么]
+[TODO: Introduce the expert and its area of expertise in one sentence.]
 
-## 核心能力
+## Core capabilities
 
-- [TODO: 能力1]
-- [TODO: 能力2]
-- [TODO: 能力3]
+- [TODO: Capability 1]
+- [TODO: Capability 2]
+- [TODO: Capability 3]
 
-## 使用方式
+## How to use this expert
 
-[TODO: 在 JiuwenSwarm 扩展打开该专家，按引导对话。]
+[TODO: Explain how to open this expert in JiuwenSwarm and start a conversation.]
 """
 
 PERSONA_TEMPLATE_ZH = """# [TODO: 角色名称] - [TODO: 人设名]

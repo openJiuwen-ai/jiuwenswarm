@@ -545,6 +545,16 @@ def _runtime_web_transport() -> str:
     return "http" if is_enterprise() else "websocket"
 
 
+def _runtime_web_request_timeout_seconds() -> str:
+    """Only inject decimal seconds that fit in a browser timer."""
+    raw = os.getenv("WEB_REQUEST_TIMEOUT_SECONDS", "").strip()
+    if raw:
+        if re.fullmatch(r"[0-9]{1,7}", raw) and 0 < int(raw) <= 2_147_483:
+            return raw
+        logging.getLogger(__name__).warning("Invalid WEB_REQUEST_TIMEOUT_SECONDS, using 60 seconds")
+    return "60"
+
+
 def _inject_user_web_runtime_config(document: str) -> str:
     from jiuwenswarm.enterprise import is_enterprise
     from jiuwenswarm.enterprise.capabilities.workspace.quota import (
@@ -558,6 +568,7 @@ def _inject_user_web_runtime_config(document: str) -> str:
     return (
         document.replace("__JIUWENSWARM_EDITION_VALUE__", edition)
         .replace("__JIUWEN_WEB_TRANSPORT_VALUE__", _runtime_web_transport())
+        .replace("__JIUWEN_WEB_REQUEST_TIMEOUT_SECONDS_VALUE__", _runtime_web_request_timeout_seconds())
         .replace("__JIUWEN_LOGIN_AUTH_SIMULATE_VALUE__", login_auth_simulate)
         .replace("__JIUWEN_IFRAME_HOST_ISOLATION_VALUE__", str(edition == "personal").lower())
         .replace(
@@ -684,6 +695,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     _WS_ALLOWED_ORIGIN_HOSTS_ENV = "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS"
     _WS_LOG_MAX_CHARS = 2000
     _HTTP_PROXY_TIMEOUT = 30
+    # The gateway may send its first SSE heartbeat after 30 s of silence.
+    # A2UI repair can take 45 s. Keep the ordinary connect/header timeout.
+    _CHAT_SSE_READ_TIMEOUT = 60
     _SHARE_IMAGE_UPLOAD_IDLE_TIMEOUT = 60 * 60
     # Idle timeout while draining a request body we are about to reject. A
     # client that announces a large Content-Length and then stalls must not
@@ -1026,12 +1040,19 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     remaining -= len(chunk)
             else:
                 conn.request(self.command, path or self.path, body=body, headers=forward_headers)
+            # getresponse() can detach the socket while the response still reads from it.
+            is_chat_post = (
+                self.command == "POST" and self.path.partition("?")[0] == "/gateway-api/v1/chat/completions"
+            )
+            chat_socket = conn.sock if is_chat_post else None
             resp = conn.getresponse()
             streaming = (
                 stream_sse
                 and self.command != "HEAD"
                 and resp.getheader("Content-Type", "").startswith("text/event-stream")
             )
+            if streaming and chat_socket is not None:
+                chat_socket.settimeout(self._CHAT_SSE_READ_TIMEOUT)
             # ``stream_response`` forces chunked forwarding for callers whose
             # upstream body may be large (e.g. file downloads) — ``resp.read()``
             # buffers the whole response in memory with no size cap.

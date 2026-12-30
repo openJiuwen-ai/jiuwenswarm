@@ -56,19 +56,22 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from importlib.util import find_spec
 from inspect import signature
 from pathlib import Path
 from typing import Any, Dict, Optional
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     get_enabled_multimodal_model_config,
+    multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.common import memory_config
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
@@ -297,6 +300,41 @@ def get_collective_memory_owner(config: dict[str, Any]) -> tuple[str, str, str]:
     return options["identity_org"], scope["space"], options["identity_user"]
 
 
+def _runtime_model_block(runtime_config: dict[str, Any], model_type: str) -> dict[str, Any]:
+    models = runtime_config.get("models") if isinstance(runtime_config, dict) else None
+    if isinstance(models, dict):
+        block = models.get(model_type)
+        return block if isinstance(block, dict) else {}
+    if not isinstance(models, list):
+        return {}
+    for item in models:
+        if isinstance(item, dict) and isinstance(item.get(model_type), dict):
+            return item[model_type]
+    return {}
+
+
+def _resolved_memory_model_deployed(runtime_config: dict[str, Any], model_type: str) -> bool:
+    """Return whether resolved yaml still marks memory media as deployed.
+
+    Web tools need a complete enabled model. Memory import roots only need a
+    resolved model name after ``config.yaml`` interpolation. Explicit
+    ``enabled: false`` still turns the capability off. Process env is not a
+    runtime source.
+    """
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not isinstance(runtime_config, dict):
+        return False
+    name = str(resolve_multimodal_connection(runtime_config, model_type).get("model_name") or "").strip()
+    if not name or name.startswith("${"):
+        return False
+    if is_enterprise():
+        return False
+    if multimodal_model_enabled(runtime_config, model_type):
+        return True
+    return "enabled" not in _runtime_model_block(runtime_config, model_type)
+
+
 def get_jiuwen_sdk_media_globals(
     config: dict[str, Any],
     runtime_config: dict[str, Any],
@@ -323,7 +361,8 @@ def get_jiuwen_sdk_media_globals(
     deployed_roots = configured_roots or env_roots
     deployed_video = any((
         settings.get("video_model"), settings.get("asr_model"),
-        os.getenv("VIDEO_MODEL_NAME"), os.getenv("ASR_MODEL_NAME"),
+        _resolved_memory_model_deployed(runtime_config, "video"),
+        _resolved_memory_model_deployed(runtime_config, "audio"),
     ))
     if not has_web_models and not deployed_video:
         return {}
@@ -682,6 +721,106 @@ def _coding_memory_spec(_settings: Mapping[str, Any], project: str) -> MemoryRai
     )
 
 
+@dataclass
+class _PersonalDailyTurn:
+    text: str
+    token: str
+    requested: bool = False
+
+
+def _with_personal_daily(base: type) -> tuple[type, Callable[[], str]]:
+    """Bind the user's own words to this Rail and invocation, including concurrent calls."""
+    from openjiuwen.harness.rails import JiuwenMemoryRail
+    from jiuwenswarm.common.team_memory_binding import TEAM_MEMORY_TURN_ID
+    from .forbidden import contains_forbidden_memory_content
+
+    current = ContextVar[_PersonalDailyTurn | None]("personal_daily_turn", default=None)
+    key = f"personal_daily_{uuid4().hex}"
+    active: dict[str, _PersonalDailyTurn] = {}
+    # Core reuses the same turn across interrupts. Track its identity without
+    # extending the lifetime of cancelled, expired or superseded turns.
+    private_turns: WeakValueDictionary[int, Any] = WeakValueDictionary()
+
+    @dataclass
+    class PrivateTurnBuffer:
+        turns: Any
+
+        def finish_sources(self, ctx: Any, *, on_output: Callable[[str], None] | None = None) -> list:
+            # Keep Core's pause/finish lifecycle, but never attach the private
+            # answer to a separate accepted task delivery via on_output.
+            self.turns.finish(ctx)
+            return []
+
+    def run_extra(ctx: Any) -> Mapping[str, Any]:
+        run = getattr(ctx.inputs, "run_context", None) or ctx.extra.get("run_context")
+        extra = run.get("extra") if isinstance(run, Mapping) else getattr(run, "extra", None)
+        return extra if isinstance(extra, Mapping) else {}
+
+    def source() -> str:
+        turn = current.get()
+        if turn is None or not memory_access_allowed(write=True):
+            return ""
+        turn.requested = True
+        return turn.text
+
+    class WorkTeamRail(base):
+        async def before_invoke(self, ctx: Any) -> None:
+            current.set(None)
+            await super().before_invoke(ctx)
+            if JiuwenMemoryRail.is_background_run(ctx) or not memory_access_allowed(write=True):
+                return
+            extra = run_extra(ctx)
+            token = extra.get(TEAM_MEMORY_TURN_ID)
+            if extra.get("raw_query_origin") != "human" or not isinstance(token, str) or not token or token in active:
+                return
+            text = extra.get("raw_query")
+            if isinstance(text, str) and text.strip() and not contains_forbidden_memory_content(text):
+                turn = _PersonalDailyTurn(text, token)
+                ctx.extra[key] = turn
+                active[token] = turn
+                current.set(turn)
+
+        async def before_task_iteration(self, ctx: Any) -> None:
+            # NativeHarness runs the tool loop in a separate task. Use the token
+            # in run_context to rebind the outer turn, including its requested flag.
+            current.set(None)
+            await super().before_task_iteration(ctx)
+            extra = run_extra(ctx)
+            token = extra.get(TEAM_MEMORY_TURN_ID)
+            turn = active.get(token) if isinstance(token, str) else None
+            if (turn and not JiuwenMemoryRail.is_background_run(ctx)
+                    and extra.get("raw_query_origin") == "human" and extra.get("raw_query") == turn.text):
+                current.set(turn)
+
+        async def after_task_iteration(self, ctx: Any) -> None:
+            current.set(None)
+            await super().after_task_iteration(ctx)
+
+        def _submit_finished_turn(self, owner: Any, ctx: Any) -> None:
+            logical = ctx.extra.get(owner.turns._context_key)
+            invocation = ctx.extra.get(key)
+            private = invocation is not None and invocation.requested
+            if private and logical is not None:
+                private_turns[id(logical)] = logical
+            if private or id(logical) in private_turns:
+                # Only this callback sees the private view. Core still handles
+                # independent deliveries and other concurrent invocations.
+                owner = replace(owner, turns=PrivateTurnBuffer(owner.turns))
+            super()._submit_finished_turn(owner, ctx)
+
+        async def after_invoke(self, ctx: Any) -> None:
+            current.set(None)
+            try:
+                await super().after_invoke(ctx)
+            finally:
+                turn = ctx.extra.pop(key, None)
+                if turn:
+                    active.pop(turn.token, None)
+                    turn.text = ""  # Revoke the source in inherited task contexts, too.
+
+    return WorkTeamRail, source
+
+
 def _team_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSpec:
     from openjiuwen.harness.rails import JiuwenTeamMemoryRail
     from .forbidden import contains_forbidden_memory_content
@@ -694,12 +833,17 @@ def _team_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
         coordinates["project"] = project
     if binding.get("group"):
         coordinates["group"] = binding["group"]
+    rail = JiuwenTeamMemoryRail
+    options: dict[str, Any] = {
+        "scene": "team", "project": project, "collective_coordinates": coordinates,
+        "member": binding.get("member", ""), "sidebar": binding.get("sidebar", ""),
+    }
+    if binding.get("ordinary_project"):
+        rail, source = _with_personal_daily(rail)
+        options.update(ordinary_project=binding["ordinary_project"], personal_daily_source=source)
     return MemoryRailSpec(
-        guard_document_memory_rail(JiuwenTeamMemoryRail),
-        provider_options={
-            "scene": "team", "project": project, "collective_coordinates": coordinates,
-            "member": binding.get("member", ""), "sidebar": binding.get("sidebar", ""),
-        },
+        guard_document_memory_rail(rail),
+        provider_options=options,
         rail_options={"content_allowed": lambda text: not contains_forbidden_memory_content(text)},
     )
 
@@ -802,13 +946,33 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
-def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
+def trusted_http_client(options: dict[str, Any], binding: dict[str, str]) -> Any:
     """Bind the authenticated host identity to data and roster calls alike."""
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
 
+    from jiuwenswarm.common.team_memory_binding import user_collective_key
+
     headers = options["trusted_headers"]
+    host_project = binding.get("project") if not binding.get("team") else None
 
     class TrustedHttpClient(_HttpClient):
+        def collective_request(self, coordinates: dict[str, str]) -> AbstractContextManager[None]:
+            # Match ordinary project names in the adapter. Only the collective request
+            # uses the same user-qualified key as Cluster enrollment.
+            if host_project:
+                if coordinates != {"project": host_project}:
+                    raise ValueError("Collective request outside the host project")
+                coordinates = {"project": user_collective_key(options["identity_user"], host_project)}
+            return super().collective_request(coordinates)
+
+        async def prefetch_long_term_summary(
+            self, scope: Any, target: str, project: str, coordinates: Mapping[str, str],
+        ) -> str:
+            # A project supplement must not replace the user's own Markdown summary.
+            if host_project and target == "project":
+                return await super().prefetch_long_term_summary(scope, "", host_project, {})
+            return await super().prefetch_long_term_summary(scope, target, project, coordinates)
+
         async def _post(self, path: str, **kwargs: Any) -> Any:
             # The adapter normally sends a manager ID for roster calls. Only the
             # server may assume that role after checking the user's membership scope.
@@ -820,8 +984,8 @@ def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) ->
         identity_org=options["identity_org"], identity_user=options["identity_user"],
         managed_http=True,  # Preserve the host session instead of substituting the user ID.
     )
-    if coordinates.get("team"):
-        client.bind_collective_coordinates(coordinates)
+    if binding.get("team"):
+        client.bind_collective_coordinates(binding)
     return client
 
 
@@ -863,6 +1027,7 @@ def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -
 def _instantiate_memory_provider(
     config: dict[str, Any] | None, *, options: dict[str, Any], markdown_root: str | None,
     scene: str, provider_options: dict[str, Any], agent_id: str, space: str | None = None,
+    host_session_id: str = "",
 ) -> Any:
     """Share the existing Swarm provider behavior between Rails and Portal."""
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
@@ -873,10 +1038,11 @@ def _instantiate_memory_provider(
     portal = memory_portal_options(config)
     configuration = memory_portal_configuration(config)
     scope = get_jiuwen_memory_scope(config)
-    default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
-
-    if options.get("trusted_headers") and scene != "team":
-        # Only the Team rail has an enrolled collective on this connection.
+    default_project = _DEFAULT_PROJECT
+    if scene == "code" or options.get("trusted_headers"):
+        default_project = provider_options.get("project") or _DEFAULT_PROJECT
+    if options.get("trusted_headers") and scene != "team" and scope["session"]:
+        # Session-bound readers cannot access a sessionless collective.
         provider_options = {k: v for k, v in provider_options.items() if k != "collective_coordinates"}
 
     local_turn: ContextVar[tuple[str, str] | None] = ContextVar("swarm_memory_turn", default=None)
@@ -1076,6 +1242,8 @@ def _instantiate_memory_provider(
                     self._local_turn_kwargs(kwargs)
                 if scene == "team":
                     from .forbidden import contains_forbidden_memory_content
+                    if host_session_id:
+                        kwargs["host_session_id"] = host_session_id
                     sources = kwargs.get("sources") or [
                         {"id": role, "role": role, "text": text}
                         for role, text in (("user", user_msg), ("assistant", assistant_msg)) if text.strip()
@@ -1267,6 +1435,7 @@ def build_jiuwen_memory_rail(
         provider = _instantiate_memory_provider(
             config, options=options, markdown_root=markdown_root, scene=scene,
             provider_options=spec.provider_options, agent_id=agent_id, space=space,
+            host_session_id=(team_binding or {}).get("host_session_id", ""),
         )
         if not provider.is_available():
             logger.warning(

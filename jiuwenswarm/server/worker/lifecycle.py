@@ -73,6 +73,28 @@ async def _cold_load_logging_levels() -> None:
         logger.warning("[Worker] logging_config cold load skipped", exc_info=True)
 
 
+def _start_workspace_usage_reconciler() -> None:
+    """企业版：在持有真实工作区盘的 Worker 上启动用量校准。"""
+    try:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            is_workspace_quota_enabled,
+        )
+
+        if not is_workspace_quota_enabled():
+            return
+        from jiuwenswarm.enterprise.capabilities.workspace.usage_reconciler import (
+            start_usage_reconciler,
+        )
+
+        start_usage_reconciler()
+    except Exception:  # noqa: BLE001
+        logger.warning("[Worker] workspace usage reconciler start skipped", exc_info=True)
+
+
 async def _cold_load_audit_log_config() -> None:
     """企业版：worker 进程冷加载 Manager 下发的审计配置。
 
@@ -316,6 +338,7 @@ async def _start_worker_runtime(
     from jiuwenswarm.agents.swarm.group_org_recovery import recovery_loop
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
+    _start_workspace_usage_reconciler()
     log_startup_stage("ready")
     return runtime
 

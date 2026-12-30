@@ -307,6 +307,7 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
                 "cluster_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
                 "match_expr": "group_id in('A',)", "enabled": True,
                 "upload_local_skill": not expected_flag, "allow_skill_publish": stored_flag,
+                "upload_local_expert": True,
             }])
 
         async with engine.connect() as db:
@@ -315,6 +316,8 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
         assert matched == 1
         assert contexts[0]["allow_local_skill_upload"] is (not expected_flag)
         assert contexts[0]["allow_skill_publish"] is expected_flag
+        # v0.1.0 keeps expert upload off even when the view column is set.
+        assert contexts[0]["allow_local_expert_upload"] is False
     finally:
         await engine.dispose()
 
@@ -420,6 +423,7 @@ async def test_ready_probe_requires_upgraded_agent_view(tmp_path, monkeypatch):
 
             async with engine.begin() as db:
                 await db.execute(text("ALTER TABLE user_access_agent_resource ADD COLUMN allow_skill_publish BOOLEAN"))
+                await db.execute(text("ALTER TABLE user_access_agent_resource ADD COLUMN upload_local_expert BOOLEAN"))
             response = await client.get("/ready")
     await engine.dispose()
 
@@ -468,6 +472,7 @@ async def test_agent_catalog_names_context_from_resource():
                 "allow_local_skill_upload": False,
                 "allow_skill_publish": False,
                 "allow_custom_connector": False,
+                "allow_local_expert_upload": False,
                 "group_name": "Organization A", "cluster_name": "Cluster X",
             }]
 

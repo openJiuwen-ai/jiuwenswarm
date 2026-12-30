@@ -291,3 +291,81 @@ def test_agent_manager_managed_session_ids():
     # 无该方法的 facade 安全跳过
     manager.agents["web"] = {"k": SimpleNamespace()}
     assert manager.managed_session_ids() == set()
+
+
+class _HeartbeatManager:
+    def __init__(self) -> None:
+        self.heartbeat_bindings: list[object | None] = []
+        self.cleanup = AsyncMock()
+
+    def set_heartbeat_service(self, service: object | None) -> None:
+        self.heartbeat_bindings.append(service)
+
+
+@pytest.mark.asyncio
+async def test_pool_binds_heartbeat_to_lazy_and_rebuilt_managers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from jiuwenswarm.enterprise.tenant import tenant_agent_pool
+
+    monkeypatch.setattr(tenant_agent_pool, "is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        tenant_agent_pool,
+        "get_multi_tenant_user_workspace_dir",
+        lambda tenant_key: tmp_path / tenant_key,
+    )
+    monkeypatch.setattr(
+        tenant_agent_pool, "seed_tenant_agent_workspace", lambda _root: None
+    )
+    monkeypatch.setattr(
+        tenant_agent_pool, "seed_tenant_memory_plugin", AsyncMock()
+    )
+    monkeypatch.setattr(tenant_agent_pool, "AgentManager", _HeartbeatManager)
+    pool = TenantAgentPool(cache_max_size=1, cache_ttl=None)
+    service = object()
+    pool.set_heartbeat_service(service)
+
+    first_a = await pool.get_agent_manager("tenant-a")
+    second_a = await pool.get_agent_manager("tenant-b")
+    rebuilt_a = await pool.get_agent_manager("tenant-a")
+
+    assert first_a is not rebuilt_a
+    assert first_a.heartbeat_bindings == [service]
+    assert second_a.heartbeat_bindings == [service]
+    assert rebuilt_a.heartbeat_bindings == [service]
+    await pool.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_pool_heartbeat_binding_covers_adopted_and_retained_managers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_agent_pool.is_enterprise",
+        lambda: True,
+    )
+    service = object()
+    pool = TenantAgentPool(cache_max_size=10, cache_ttl=None)
+    pool.set_heartbeat_service(service)
+
+    put_manager = _HeartbeatManager()
+    pool.put_nowait("tenant-put", put_manager)
+    adopted_manager = _HeartbeatManager()
+    await pool.adopt_manager("tenant-adopt", adopted_manager)
+
+    assert put_manager.heartbeat_bindings == [service]
+    assert adopted_manager.heartbeat_bindings == [service]
+
+    # Binding configured after insertion must reach existing managers, and
+    # cleanup must not clear the process-level service binding.
+    late_pool = TenantAgentPool(cache_max_size=10, cache_ttl=None)
+    existing = _HeartbeatManager()
+    late_pool.put_nowait("tenant-existing", existing)
+    assert existing.heartbeat_bindings == []
+    late_pool.set_heartbeat_service(service)
+    assert existing.heartbeat_bindings == [service]
+
+    await late_pool.cleanup()
+    assert existing.heartbeat_bindings == [service]
+    assert existing.cleanup.await_count == 1

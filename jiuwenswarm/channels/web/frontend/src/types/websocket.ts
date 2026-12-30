@@ -47,6 +47,8 @@ export interface WebRequestOptions {
   isStream?: boolean;
   /** Keep the existing request pending until the runtime confirms acceptance. */
   awaitRuntimeAccepted?: boolean;
+  /** Local correlation only; never added to the chat request body. */
+  teamApprovalOwner?: string;
   /** Ignore the admission ACK for chat.user_answer and wait for its resolved result. */
   awaitUserAnswerResult?: boolean;
   /** Read metadata without subscribing to execution recovery. */
@@ -192,6 +194,7 @@ export interface Question {
  * 用户问题请求 Payload（服务端 -> 客户端）
  */
 export interface AskUserQuestionPayload {
+  teamApprovalOwner?: string;
   skill_approval_card?: SkillApprovalCardPayload;
   duplexJobId?: string;
   interruptId?: string;

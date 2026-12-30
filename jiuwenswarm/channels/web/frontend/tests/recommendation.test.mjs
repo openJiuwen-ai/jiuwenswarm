@@ -1423,6 +1423,25 @@ test('returning to a conversation recovers a missed suggestion in the composer',
   }
 });
 
+test('typing or sending in another conversation keeps the previous suggestion', async () => {
+  const panel = await mountConversation();
+  try {
+    const id = await pushSuggestion();
+    assert.ok(editor().getAttribute('data-placeholder').includes(SUGGESTION));
+    await panel.navigate(OTHER_SESSION);
+    await setComposer(OTHER_SESSION, '你好啊');
+    assert.equal(outcomes().some(([eventType, suggestionId]) => eventType === 'ignored' && suggestionId === id), false);
+    await send();
+    assert.equal(outcomes().some(([eventType, suggestionId]) => eventType === 'ignored' && suggestionId === id), false);
+    await panel.navigate(SESSION);
+    assert.ok(editor().getAttribute('data-placeholder').includes(SUGGESTION));
+    assert.equal(await pressInComposer('Tab'), true);
+    assert.equal(useChatStore.getState().runtimes[SESSION].inputValue, SUGGESTION);
+  } finally {
+    await panel.unmount();
+  }
+});
+
 test('a pushed suggestion refreshes a stale disabled switch before displaying', async () => {
   const panel = await mountConversation();
   try {

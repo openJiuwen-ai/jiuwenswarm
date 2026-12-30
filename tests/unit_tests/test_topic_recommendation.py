@@ -146,6 +146,7 @@ def settings(monkeypatch):
     value = {}
     monkeypatch.setattr(controls, "get_config", lambda: value)
     monkeypatch.setattr(controls, "update_config", lambda mutate: mutate(value))
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: value)
     return value
 
 def _records():
@@ -572,10 +573,12 @@ async def test_packaged_template_requires_fresh_consent(tmp_path, monkeypatch):
     assert await service.schedule_seed("fresh-install") == "disabled"
     assert calls == []
     await service.set_enabled(True)
-    assert controls.load_recommendation_controls()["history_after"] == 2.0
-    assert controls.permitted_recommendation_history(_records())[0]["role"] == "recommendation_history_excluded"
+    assert controls.load_recommendation_controls(service.store)["history_after"] == 2.0
+    assert controls.permitted_recommendation_history(
+        _records(), controls.load_recommendation_controls(service.store),
+    )[0]["role"] == "recommendation_history_excluded"
     await service.set_enabled(True, include_history=True)
-    assert controls.load_recommendation_controls()["history_after"] == 0.0
+    assert controls.load_recommendation_controls(service.store)["history_after"] == 0.0
     await service.shutdown()
 
 def test_profile_and_click_sources_hide_rewritten_or_unconsented_history(tmp_path, settings, monkeypatch):

@@ -740,8 +740,9 @@ _BUILTIN_SKILL_UI_WHITELIST = frozenset(
         "workswarm-builtin",
     }
 )
-# 企业场景内置自动安装范围（个人版 UI 白名单不变）：
-# 对应 builtin_skills_catalog 第 1/2/3 类。
+# 企业场景内置技能范围（个人版 UI 白名单不变）：对应 builtin_skills_catalog 第 1/2/3 类。
+# 企业版启动时按这份名单自动安装内置技能；设置了下方的跳过开关后不再安装，
+# 名单只用于启动清理时保留对应的 builtin 记录。
 _ENTERPRISE_CREATOR_BUILTIN_SKILLS = frozenset(
     {
         "skill-creator",
@@ -779,6 +780,8 @@ _ENTERPRISE_BUILTIN_AUTO_INSTALL = (
     | _ENTERPRISE_OFFICE_BUILTIN_SKILLS
     | _ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS
 )
+# 企业版启动时是否跳过自动安装内置技能：不设置（默认）照旧安装，取肯定值才跳过。
+_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV = "JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL"
 _SKILL_DISPLAY_KEYS = (
     "display_name_zh",
     "description_zh",
@@ -1797,8 +1800,15 @@ class SkillManager:
         except Exception:  # noqa: BLE001
             logger.debug("[SkillManager] builtin skill source registration skipped", exc_info=True)
         if is_enterprise():
-            # 白名单内置自动装进租户工作区；非白名单旧 builtin 账本仍清理。
-            self._sync_enterprise_builtin_skills()
+            if _env_bool(_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV, default=False):
+                # 企业版不自动安装内置技能：逐个拷进共享卷上的租户工作区会让新用户的
+                # 首条请求多等数秒。已装的不动，非白名单旧 builtin 账本仍清理。
+                self._remove_enterprise_builtin_skills(
+                    keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
+                )
+            else:
+                # 白名单内置自动装进租户工作区；非白名单旧 builtin 账本仍清理。
+                self._sync_enterprise_builtin_skills()
             self._register_unmanaged_local_skills()
         # SkillNet 异步安装：install 立即返回 install_id，后台下载；完成后调用 hook 重载 Agent
         self._skillnet_install_complete_hook: Callable[[], Awaitable[None]] | None = None
@@ -1882,8 +1892,8 @@ class SkillManager:
         await asyncio.to_thread(self._register_unmanaged_local_skills)
         language = _knowledge_skill_language()
         local = self._scan_local_skills(language=language)
-        # 企业版：白名单内置已在启动时装进租户工作区，由 local 扫描带出；
-        # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
+        # 企业版：工作区里已有的内置技能由 local 扫描带出；未安装的包内目录技能
+        # 不直接挂到列表（与可执行集一致）。
         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
         return local + builtin + marketplace
@@ -7163,10 +7173,42 @@ class SkillManager:
         return parse_skill_frontmatter(text)
 
     @staticmethod
-    def _validate_skill_metadata(path: Path) -> dict[str, Any]:
+    def validate_skill_archive_metadata(path: Path) -> None:
+        """Check the packaged manifest before delivery without extracting other files.
+
+        Raises:
+            SkillRpcError: The manifest fails the importer's metadata checks.
+            ValueError: The manifest is missing or exceeds the import size limit.
+        """
+        with zipfile.ZipFile(path) as archive:
+            manifests = []
+            for entry in archive.infolist():
+                member = PurePosixPath(entry.filename.replace("\\", "/"))
+                if not entry.is_dir() and member.name.lower() == "skill.md":
+                    manifests.append((member, entry.filename))
+            if not manifests:
+                raise ValueError("missing SKILL.md")
+            # Match import's preference for a root SKILL.md over bundled references.
+            _, name = min(manifests, key=lambda item: (item[0].name != "SKILL.md", len(item[0].parts)))
+            limit = _SKILL_ZIP_MAX_SINGLE_FILE_BYTES
+            if archive.getinfo(name).file_size > limit:
+                raise ValueError("SKILL.md exceeds the import size limit")
+            with archive.open(name) as src:
+                data = src.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("SKILL.md exceeds the import size limit")
+            SkillManager._validate_skill_metadata(data)
+
+    @staticmethod
+    def _validate_skill_metadata(source: Path | bytes) -> dict[str, Any]:
         """在展示兜底前校验所有导入来源的元数据。"""
         try:
-            metadata, _ = SkillManager._parse_skill_frontmatter(_read_text_long(path))
+            if isinstance(source, bytes):
+                # Match the universal newlines used by the file-based importer.
+                text = source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            else:
+                text = _read_text_long(source)
+            metadata, _ = SkillManager._parse_skill_frontmatter(text)
         except (OSError, ValueError) as exc:
             # 已知的 frontmatter 解析失败走独立本地化 key，不透传中文原文（#8130）。
             frontmatter_key = _FRONTMATTER_ERROR_DETAIL_KEYS.get(getattr(exc, "reason", ""))
@@ -14072,7 +14114,7 @@ class SkillManager:
         """定位包内置技能源目录：顶层扁平布局，或 workswarm-builtin/capabilities。
 
         仓库资源已收敛为单一目录 Skill（``workswarm-builtin/references/capabilities/<name>``），
-        企业版自动安装仍按扁平名复制进租户工作区；二者都要能解析到源。
+        显式安装仍按扁平名复制进工作区；二者都要能解析到源。
         """
         builtin_dir = get_builtin_skills_dir()
         if not _exists_long(builtin_dir):

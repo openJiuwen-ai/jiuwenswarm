@@ -3784,6 +3784,86 @@ def test_reset_removes_only_workswarm_rea_configuration(tmp_path: Path) -> None:
     assert not list((workspace / "mcp").glob("state.json.rea-setup-*.bak"))
 
 
+def _write_rea_state(state_path: Path) -> None:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mcp": {
+                    "rea": {"transport": "stdio", "command": "node", "state": "connected"},
+                    "harmonyos-mcp": {"transport": "stdio", "command": "npx"},
+                },
+                "mounts": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_personal_reset_without_workspace_still_removes_managed_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.common.paths import get_workspace_dir
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    workspace = get_workspace_dir()
+    state_path = workspace / "mcp" / "state.json"
+    _write_rea_state(state_path)
+    managed_tool = workspace / "rea" / "tools" / "jadx" / "bridge.jar"
+    managed_tool.parent.mkdir(parents=True)
+    managed_tool.write_bytes(b"jar")
+
+    result = rea_setup.reset_rea_setup()
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert result["removed_record"] is True
+    assert result["removed_managed_tools"] is True
+    assert "rea" not in state["mcp"]
+    assert not (workspace / "rea").exists()
+
+
+def test_enterprise_reset_clears_tenant_state_without_deleting_shared_rea(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.common.paths import get_agent_workspace_dir, get_workspace_dir
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    TenantContext.clear()
+    process_workspace = get_workspace_dir()
+    shared_tool = process_workspace / "rea" / "tools" / "jadx" / "bridge.jar"
+    shared_tool.parent.mkdir(parents=True)
+    shared_tool.write_bytes(b"jar")
+
+    try:
+        with TenantContext.scoped(
+            "tenant-a", group_id="org-a", bot_id="agent-1", user_id="user-a"
+        ):
+            tenant_state = get_agent_workspace_dir() / "mcp" / "state.json"
+            _write_rea_state(tenant_state)
+            (tenant_state.parent / "state.json.rea-setup-1.bak").write_text("{}", encoding="utf-8")
+            result = rea_setup.reset_rea_setup()
+            state = json.loads(tenant_state.read_text(encoding="utf-8"))
+            assert result["removed_record"] is True
+            assert result["removed_managed_tools"] is False
+            assert "rea" not in state["mcp"]
+            assert "harmonyos-mcp" in state["mcp"]
+            assert not list(tenant_state.parent.glob("state.json.rea-setup-*.bak"))
+
+        with TenantContext.scoped(
+            "tenant-b", group_id="org-b", bot_id="agent-1", user_id="user-b"
+        ):
+            tenant_b_state = get_agent_workspace_dir() / "mcp" / "state.json"
+            _write_rea_state(tenant_b_state)
+            assert json.loads(tenant_b_state.read_text(encoding="utf-8"))["mcp"]["rea"]["state"] == "connected"
+
+        assert shared_tool.is_file()
+        assert (process_workspace / "rea").is_dir()
+    finally:
+        TenantContext.clear()
+
+
 def test_configure_component_writes_validated_json_and_env(tmp_path: Path, monkeypatch) -> None:
     workspace = tmp_path / "workspace"
     state_path = workspace / "mcp" / "state.json"

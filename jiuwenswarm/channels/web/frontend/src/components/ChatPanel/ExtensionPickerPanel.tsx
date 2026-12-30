@@ -89,6 +89,8 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const connectingPluginIdRef = useRef<string | null>(null);
 
   const myConnectors = useConnectorStore((s) => s.myConnectors);
+  const mineConnectorsFull = useConnectorStore((s) => s.mineConnectorsFull);
+  const mineListLoaded = useConnectorStore((s) => s.mineListLoaded);
   const connectorLoading = useConnectorStore((s) => s.isLoading);
   const busyMap = useConnectorStore((s) => s.busyMap);
   const loadConnectorList = useConnectorStore((s) => s.loadList);
@@ -186,7 +188,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   useEffect(() => {
     if (!activeSessionId) return;
     pruneEnabledExtensions(activeSessionId);
-  }, [activeSessionId, installedMap, pluginConnectionStateMap, myConnectors, workMode, enabledPlugins]);
+  }, [activeSessionId, installedMap, pluginConnectionStateMap, myConnectors, mineConnectorsFull, mineListLoaded, workMode, enabledPlugins]);
 
   useEffect(() => {
     // 授权/连接弹窗（ConnectTokenModal/CliAuthModal，含 pluginInstallFlow/pluginReconnectFlow
@@ -212,9 +214,12 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
 
   const filteredMcps = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return myConnectors;
-    return myConnectors.filter((c) => c.displayName.toLowerCase().includes(q));
-  }, [myConnectors, searchQuery]);
+    const selectable = enterprise
+      ? myConnectors.filter((c) => c.conflictWithPreset !== true)
+      : myConnectors;
+    if (!q) return selectable;
+    return selectable.filter((c) => c.displayName.toLowerCase().includes(q));
+  }, [enterprise, myConnectors, searchQuery]);
 
   const { tooltip, handlers: tooltipHandlers } = useAdaptiveTooltip({ offsetX: -50 });
 
@@ -258,7 +263,9 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
     if (!sid) return;
     const store = useSessionStore.getState();
     const preset = isEnterprise() && isPresetConnectorSource(
-      myConnectors.find((connector) => connector.name === name)?.source,
+      myConnectors.find((connector) =>
+        connector.name === name && (!isEnterprise() || connector.conflictWithPreset !== true),
+      )?.source,
     );
     if (preset) store.markPresetMcpApplied(sid, name);
     if (enabledMcps.includes(name)) store.removeEnabledMcp(sid, name);
@@ -451,7 +458,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
             const busy = Boolean(busyMap[connector.name]);
             return (
               <div
-                key={connector.name}
+                key={enterprise ? connector.id : connector.name}
                 className="chat-skill-select__item chat-extension-picker__item"
                 data-testid="chat-panel-extension-picker-item"
                 data-variant={connector.name}

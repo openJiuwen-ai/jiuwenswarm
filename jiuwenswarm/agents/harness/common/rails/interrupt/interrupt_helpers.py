@@ -31,6 +31,7 @@ from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail imp
     is_plan_approval_message,
     strip_inline_plan_approval_choices,
 )
+from jiuwenswarm.agents.harness.common.a4p.action_scope import ACTION_SCOPE_POLICY
 from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
     CUA_SUBAGENT_TYPE,
     is_cua_delegation_approval_message,
@@ -200,6 +201,48 @@ def is_subagent_approval_answer(params: Any, channel_id: str = "") -> bool:
     ).startswith(source + "_")
 
 
+_MEMBER_PERMISSION_LEVELS = frozenset({"allow", "ask", "deny"})
+
+
+def _normalize_member_permissions_override(
+    raw: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    """Canonicalize per-member tool levels, failing closed on invalid input."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise TypeError("member_permissions_override_must_be_mapping")
+    from jiuwenswarm.common.permission_tools import (
+        normalize_permission_tool_name,
+        stricter_permission_level,
+    )
+
+    levels: dict[str, str] = {}
+    for raw_name, raw_level in raw.items():
+        name = normalize_permission_tool_name(raw_name)
+        if not name:
+            logger.warning(
+                "[InterruptHelpers] member permission override invalid "
+                "tool=%r; failing closed",
+                raw_name,
+            )
+            raise ValueError("invalid_member_permission_tool_name")
+        level = str(raw_level).strip().lower() if isinstance(raw_level, str) else ""
+        if level not in _MEMBER_PERMISSION_LEVELS:
+            logger.warning(
+                "[InterruptHelpers] member permission override tool=%s "
+                "level=%r invalid; failing closed as deny",
+                name,
+                raw_level,
+            )
+            level = "deny"
+        existing = levels.get(name)
+        levels[name] = (
+            stricter_permission_level(existing, level) if existing is not None else level
+        )
+    return levels
+
+
 def build_permission_rail(
     config: dict[str, Any],
     llm: Any = None,
@@ -217,8 +260,12 @@ def build_permission_rail(
     trusted_search_urls: Any = None,
     channel_id: str = "",
     session_artifact_paths: Any = None,
+    permission_key: str | None = None,
+    is_team_teammate: bool = False,
     base_rail_factory: Callable[..., Any] | None = None,
     policy_evaluator_factory: Callable[..., Any] | None = None,
+    member_permissions_override: Mapping[str, str] | None = None,
+    member_id: str | None = None,
 ) -> Any | None:
     """Build openjiuwen PermissionInterruptRail for tool permission checks.
 
@@ -228,6 +275,12 @@ def build_permission_rail(
         model_name: Model name for risk assessment
         session_id: Host identity for User/Session compose and persist
         installed_permissions: Composed initial snapshot for explicit auto mode
+        permission_key: Optional per-instance manager registration for a team member.
+        is_team_teammate: Keep the session-level preflight rail owned by the leader.
+        member_permissions_override: Optional teammate-level tool restrictions.
+            Applied as a tightening overlay to the published policy and every
+            refreshed host snapshot.
+        member_id: Stable teammate identity used to isolate its manager key.
 
     Returns:
         The permission rail, or None when neither full nor always-on checks are configured.
@@ -265,11 +318,7 @@ def build_permission_rail(
     from e2a.acp.acp_tool_updates import build_acp_tool_descriptor
     from jiuwenswarm.common.paths import get_config_file
 
-    from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
-
     bound_channel_id = str(channel_id or "").strip()
-    if session_id:
-        unregister_preflight_rail(str(session_id).strip())
     inline_permissions = config.get("permissions", {})
     if not isinstance(inline_permissions, dict):
         inline_permissions = {}
@@ -282,6 +331,19 @@ def build_permission_rail(
             raise ValueError("installed_permissions_requires_enabled_auto_mode")
     if enable_auto_permission and not is_auto_permission_enabled(inline_permissions):
         raise ValueError("auto_permission_activation_requires_enabled_auto_mode")
+    normalized_member_override = _normalize_member_permissions_override(
+        member_permissions_override,
+    )
+    normalized_member_id = str(member_id or "").strip()
+    if normalized_member_override and not normalized_member_id:
+        raise ValueError("member_id_required_for_member_permissions_override")
+    member_scoped_permissions = is_team_teammate or bool(normalized_member_override)
+    from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
+
+    # Member rails carry their own permission_key; never let them replace or
+    # clear the session-level preflight rail used by the main agent.
+    if session_id and not member_scoped_permissions:
+        unregister_preflight_rail(str(session_id).strip())
     logger.info(
         "[InterruptHelpers] build_permission_rail called: enabled=%s session_id=%s",
         inline_permissions.get("enabled", False),
@@ -307,7 +369,7 @@ def build_permission_rail(
         )
 
     full_permissions = bool(inline_permissions.get("enabled"))
-    if not permission_rail_required(inline_permissions):
+    if not permission_rail_required(inline_permissions) and not normalized_member_override:
         logger.info("[InterruptHelpers] Permission system is disabled, returning None")
         return None
 
@@ -322,6 +384,17 @@ def build_permission_rail(
             auto_mode=enable_auto_permission,
         )
     )
+    if normalized_member_override:
+        from openjiuwen.agent_teams.security.narrowing import narrow_permissions
+
+        def _narrow_member_permissions(cfg: dict[str, Any]) -> dict[str, Any]:
+            return narrow_permissions(cfg, normalized_member_override)
+    else:
+
+        def _narrow_member_permissions(cfg: dict[str, Any]) -> dict[str, Any]:
+            return cfg
+
+    permission_config = _narrow_member_permissions(permission_config)
 
     def _collect_optional_tool_tags(cfg: dict[str, Any]) -> list[str]:
         # openjiuwen PermissionInterruptRail 会拦截所有工具；
@@ -536,6 +609,7 @@ def build_permission_rail(
             is_cron = (
                 channel == "__cron__"
                 or bool(metadata.get("cron"))
+                or bool(metadata.get("cron_id"))
                 or str(host_request_id or "").startswith("cron-")
             )
             is_interactive_web = bool(
@@ -561,7 +635,11 @@ def build_permission_rail(
                     ),
                 )
 
-            if is_cron or is_interactive_web:
+            # Session approval outcomes only govern actions A4P can authorize.
+            # Unlisted tools continue through the host's normal approval checks.
+            if is_cron:
+                cron_job_id = _resolve_cron_job_id(metadata, request_id=host_request_id)
+            if (is_cron or is_interactive_web) and tool_name in ACTION_SCOPE_POLICY:
                 try:
                     from jiuwenswarm.agents.harness.common.a4p.runtime import (
                         get_a4p_runtime,
@@ -596,10 +674,6 @@ def build_permission_rail(
                             agent_name=agent_name,
                         )
                         runtime = get_a4p_runtime()
-                        cron_job_id = _resolve_cron_job_id(
-                            metadata,
-                            request_id=host_request_id,
-                        )
                         if cron_job_id:
                             token = await runtime.find_valid_cron_intent_token(
                                 cron_job_id=cron_job_id,
@@ -653,6 +727,9 @@ def build_permission_rail(
                             )
                         attempt = _matching_a4p_attempt()
                         if attempt is not None:
+                            # An approved preflight may have needed no token. Ask for the actual call.
+                            if is_enterprise() and attempt.status == "approved":
+                                return "interrupt"
                             return _deny_a4p_attempt(attempt)
                         return "interrupt"
                 except Exception as exc:
@@ -669,15 +746,12 @@ def build_permission_rail(
                             verification_error=f"A4P token verification failed: {exc}",
                         )
 
-                # Cron is unattended: never fall through to interactive "interrupt".
-                # Without an A4P token path above, ask must fail closed regardless of
-                # permissions.mode — cron sessions do not install a Smart Approval
-                # LLM rail, so "auto" cannot decide; waiting for HITL would hang.
-                if is_cron:
-                    return _deny_cron_scope(
-                        "定时任务无法使用交互式审批；"
-                        "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
-                    )
+            # Unattended calls never fall through to an interactive prompt.
+            if is_cron:
+                return _deny_cron_scope(
+                    "定时任务无法使用交互式审批；"
+                    "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
+                )
 
             from jiuwenswarm.runtime.client_tools import supports_host_approval
             if channel == "ag-ui" or not supports_host_approval(req.ctx):
@@ -878,6 +952,84 @@ def build_permission_rail(
                 f"[PERMISSION_DENIED] 该工具未被授权 (owner_scopes: {owner_level})",
             )
 
+        base_permission_scene_hook = _permission_scene_hook
+        if normalized_member_override:
+
+            async def _member_override_scene_hook(
+                inp: PermissionSceneHookInput,
+            ) -> tuple[str, ...] | None:
+                from jiuwenswarm.common.permission_tools import normalize_permission_tool_name
+
+                tool_name = normalize_permission_tool_name(inp.normalized_tool_name)
+                level = normalized_member_override.get(tool_name)
+                scene_permission_key = str(getattr(inp, "permission_key", "") or "")
+                if level == "deny":
+                    logger.warning(
+                        "[PermissionEngine] permission.member_override.result "
+                        "tool=%s decision=deny matched_rule=member_override key=%s",
+                        tool_name,
+                        scene_permission_key,
+                    )
+                    return (
+                        "reject",
+                        f"[PERMISSION_DENIED] Member permissions_override denies tool "
+                        f"'{tool_name}'.",
+                    )
+                if level == "ask":
+                    try:
+                        permissions_enabled = bool(
+                            _get_installed_permissions().get("enabled", True)
+                        )
+                    except Exception:
+                        logger.warning(
+                            "[PermissionEngine] permission.member_override.result "
+                            "tool=%s decision=deny "
+                            "matched_rule=member_override.snapshot_unavailable key=%s",
+                            tool_name,
+                            scene_permission_key,
+                            exc_info=True,
+                        )
+                        return (
+                            "reject",
+                            f"[PERMISSION_DENIED] Member permissions_override requires "
+                            f"approval for tool '{tool_name}', but the current permission "
+                            "snapshot is unavailable.",
+                        )
+                    if not permissions_enabled:
+                        logger.warning(
+                            "[PermissionEngine] permission.member_override.result "
+                            "tool=%s decision=deny "
+                            "matched_rule=member_override.ask_unavailable key=%s",
+                            tool_name,
+                            scene_permission_key,
+                        )
+                        return (
+                            "reject",
+                            f"[PERMISSION_DENIED] Member permissions_override requires "
+                            f"approval for tool '{tool_name}', but the permission system "
+                            "is disabled.",
+                        )
+                    base_decision = await base_permission_scene_hook(inp)
+                    if (
+                        isinstance(base_decision, tuple)
+                        and base_decision
+                        and base_decision[0] == "approve"
+                    ):
+                        logger.info(
+                            "[PermissionEngine] permission.member_override.result "
+                            "tool=%s decision=ask matched_rule=member_override key=%s",
+                            tool_name,
+                            scene_permission_key,
+                        )
+                        # A member ask must not be short-circuited by a scene
+                        # approve; returning None lets the narrowed policy
+                        # produce the required approval interrupt.
+                        return None
+                    return base_decision
+                return await base_permission_scene_hook(inp)
+
+            _permission_scene_hook = _member_override_scene_hook
+
         installed_permission_rail: Any | None = None
         installed_global_permissions = [deepcopy(inline_permissions)]
         # Enterprise puts a4p on the per-agent config_base; process get_config()
@@ -902,11 +1054,13 @@ def build_permission_rail(
             # approval surface. Preserve develop's full-access override while
             # keeping ordinary calls pinned to the adapter-installed policy epoch.
             if SKILLS_REBUILD_SILENT.get():
-                return {
-                    "enabled": True,
-                    "defaults": {"*": "allow"},
-                    "file_guard": {"enabled": False},
-                }
+                return _narrow_member_permissions(
+                    {
+                        "enabled": True,
+                        "defaults": {"*": "allow"},
+                        "file_guard": {"enabled": False},
+                    }
+                )
             from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
                 TOOL_PERMISSION_CONTEXT,
             )
@@ -915,7 +1069,9 @@ def build_permission_rail(
                 # Non-interactive avatars retain their installed-policy contract.
                 getter = getattr(installed_permission_rail, "installed_permission_config", None)
                 installed = getter() if callable(getter) else permission_config
-                return normalize_permissions_for_runtime(deepcopy(installed))
+                return _narrow_member_permissions(
+                    normalize_permissions_for_runtime(deepcopy(installed)),
+                )
             sid = _effective_session_id(session_id)
             if enable_auto_permission:
                 from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
@@ -927,12 +1083,14 @@ def build_permission_rail(
                     )
             else:
                 user, session = load_user_permissions(), load_session_permissions(sid)
-            return compose_host_effective_permissions(
-                global_permissions=installed_global_permissions[0],
-                user_permissions=user,
-                session_permissions=session,
-                session_id=sid,
-                auto_mode=enable_auto_permission,
+            return _narrow_member_permissions(
+                compose_host_effective_permissions(
+                    global_permissions=installed_global_permissions[0],
+                    user_permissions=user,
+                    session_permissions=session,
+                    session_id=sid,
+                    auto_mode=enable_auto_permission,
+                ),
             )
 
         def _get_written_permissions() -> dict[str, Any]:
@@ -945,11 +1103,13 @@ def build_permission_rail(
                 _, user, session = read_permission_layers_locked(
                     sid, global_permissions=installed_global_permissions[0],
                 )
-            return compose_host_effective_permissions(
-                global_permissions=installed_global_permissions[0],
-                user_permissions=user,
-                session_permissions=session,
-                session_id=sid,
+            return _narrow_member_permissions(
+                compose_host_effective_permissions(
+                    global_permissions=installed_global_permissions[0],
+                    user_permissions=user,
+                    session_permissions=session,
+                    session_id=sid,
+                ),
             )
 
         def _permission_scene_config() -> dict[str, Any]:
@@ -1039,17 +1199,22 @@ def build_permission_rail(
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import (
             session_permission_key,
         )
+        resolved_key = permission_key or session_permission_key(bound_session_id)
+        if normalized_member_override and not permission_key:
+            resolved_key = f"{resolved_key}/member:{normalized_member_id}"
         permission_rail = (base_rail_factory or permission_rail_class)(
             config=permission_config,
             tool_names=tool_names,
             llm=llm,
             model_name=model_name,
             host=host,
-            permission_key=session_permission_key(bound_session_id),
+            permission_key=resolved_key,
             exact_persist_callback=(
                 _persist_exact_allow_rule if enable_auto_permission else None
             ),
         )
+        if normalized_member_override and hasattr(permission_rail, "member_permission_limit"):
+            permission_rail.member_permission_limit = _narrow_member_permissions
         if bound_session_id and isinstance(permission_rail, JiuwenSwarmPermissionInterruptRail):
             permission_rail.subagent_approvals.session_id = bound_session_id
             permission_rail.subagent_approvals.bound_channel_id = bound_channel_id
@@ -1112,7 +1277,11 @@ def build_permission_rail(
             permission_rail.set_trusted_dirs(None)
 
         installed_permission_rail = permission_rail
-        if not enable_auto_permission and bound_session_id:
+        if (
+            not enable_auto_permission
+            and bound_session_id
+            and not member_scoped_permissions
+        ):
             from jiuwenswarm.agents.harness.common.a4p.preflight import register_preflight_rail
 
             register_preflight_rail(bound_session_id, permission_rail)
@@ -1122,7 +1291,12 @@ def build_permission_rail(
             tool_names,
         )
     except Exception as exc:
-        if not enable_auto_permission and full_permissions:
+        if (
+            not enable_auto_permission
+            and full_permissions
+            and not normalized_member_override
+            and not permission_key
+        ):
             logger.warning("[InterruptHelpers] PermissionInterruptRail create failed: %s", exc)
             return None
         logger.exception(

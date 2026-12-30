@@ -10,9 +10,9 @@ Memory gives JiuwenSwarm **persistent, cross-session recall**: important facts a
 
 ## Enterprise configuration updates
 
-With the enterprise configuration source, Gateway persists Manager memory/task memory updates and uses the existing Runtime refresh notification after a successful write. AgentServer reads and applies persisted settings on its next enterprise configuration resolution or explicit reload. A new execution process does not need to share Python caches with Gateway. A successful API response means saved, not applied by every execution instance.
+With the enterprise configuration source, Gateway persists Manager memory/task memory updates and uses the existing Runtime refresh notification after a successful write. AgentServer reads and applies persisted settings on the first enterprise configuration resolution of a process, on explicit reload, and again once that read is 30 seconds old. A new execution process does not need to share Python caches with Gateway. A successful API response means saved, not applied by every execution instance.
 
-Memory retains its DB overlay deep merge over YAML; Task Memory retains DB precedence. Deleting configuration restores YAML settings. Database read failures keep the last applied values and log a warning. The next configuration resolution reads the database even without a configured Runtime endpoint or after a failed notification. Running objects that do not resolve configuration again are not forcibly rebuilt. Community and YAML-only behavior remains unchanged.
+Memory retains its DB overlay deep merge over YAML; Task Memory retains DB precedence. Deleting configuration restores YAML settings. Database read failures keep the last applied values and log a warning. Without a configured Runtime endpoint or after a failed notification, the first configuration resolution after 30 seconds reads the database. Running objects that do not resolve configuration again are not forcibly rebuilt. Community and YAML-only behavior remains unchanged.
 
 ## External Agent Memory
 
@@ -26,8 +26,10 @@ Use the same endpoint on all AgentServer Pods in the cluster. The deployment too
 
 AgentServer maps the authenticated organization, bot and user to Scope fields `org`, `space` and `user`. The workspace hash no longer identifies the memory user. Data stored under the old hash is not migrated automatically. Missing identity or an invalid endpoint disables memory for the turn without switching providers.
 
-- Single-agent Work and Code send the actual session ID. Once a write completes, the same user scope can retrieve it in another session.
+- Single-agent Work retrieves memories across sessions for the same user and project. Code retains the actual session ID.
 - Work Cluster uses Team collective memory over the same endpoint. Team and project IDs carry a user prefix. Leaders and experts share records according to membership. Explicit journal writes and searches work with the default backend. Automatic extraction requires structured model output that the default `echo` backend cannot produce.
+- Both document and index storage support collective memory. In Work, Agent mode includes authorized Cluster project outcomes in automatic recall and explicit searches. Project searches exclude team-only records and team journals.
+- Within the same organization, Bot, user and project, the Cluster leader can use preferences saved in Agent mode, such as the title and section order of a weekly report. When you explicitly ask Cluster to remember your own appointment, you can retrieve it in either mode. Team journals retain their membership rules. Existing team entries stay in the team journal.
 
 The shared `profile/` volume must support cross-Pod file locks for one-time plugin installation per tenant. New sessions respect `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved.
 

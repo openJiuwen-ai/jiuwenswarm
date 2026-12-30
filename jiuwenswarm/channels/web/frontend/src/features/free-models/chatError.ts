@@ -26,8 +26,9 @@ const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
 const AMBIGUOUS_MODEL_SELECTION_MARKER = 'ambiguous legacy model name';
 
 // Core uses length for OpenAI and max_tokens for Anthropic output truncation.
+// Host localization may rewrite the wrapper to Chinese while leaving the diagnostic reason.
 const MODEL_OUTPUT_LIMIT_PATTERN =
-  /\[181001\] model call failed, reason: model hit its output limit \(finish_reason=(?:length|max_tokens),/i;
+  /\[181001\] (?:model call failed, reason|模型调用失败，原因): model hit its output limit \(finish_reason=(?:length|max_tokens),/i;
 
 // Only the generic free-model failure can safely fall back to the credits-used-up hint.
 // `_annotate_model_error` classifies only login (free) model sessions: `classify_model_error`

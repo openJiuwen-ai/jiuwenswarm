@@ -886,6 +886,7 @@ class McpManagement:
             item = await show_mcp_with_hub(
                 name,
                 source_id=str(params.get("source_id") or "").strip() or None,
+                source=str(params.get("source") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
                 manager=self._enterprise_connector_manager(),
                 request=request,
@@ -946,7 +947,7 @@ class McpManagement:
         host = self.host
         try:
             from jiuwenswarm.server.runtime.mcp.marketplace import install_hub_mcp
-            from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+            from jiuwenswarm.server.runtime.mcp.registry import CliConnectError, McpRegistryError
 
             params = request.params or {}
             asset_id = str(params.get("id") or "").strip()
@@ -956,6 +957,7 @@ class McpManagement:
                 version_id=str(params.get("version_id") or "").strip() or None,
                 package_name=str(params.get("package_name") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                request=request,
             )
             name = str(item.get("name") or "").strip()
             try:
@@ -988,6 +990,17 @@ class McpManagement:
                 channel_id=request.channel_id,
                 ok=True,
                 payload={"type": "installed", "item": item, "connect": connect},
+            )
+        except McpRegistryError as exc:
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "type": "install_failed",
+                    "error": str(exc),
+                    "code": exc.code,
+                },
             )
         except (KeyError, ValueError) as exc:
             resp = AgentResponse(
@@ -1591,6 +1604,11 @@ class McpManagement:
             name = str(params.get("name", "")).strip()
             if not name:
                 raise ValueError("mcp name is required")
+            from jiuwenswarm.server.runtime.mcp.marketplace import (
+                reject_enterprise_preset_name_conflict,
+            )
+
+            await reject_enterprise_preset_name_conflict(name, request)
             config = {k: v for k, v in params.items() if k != "name"}
             entry = await asyncio.to_thread(register_custom_mcp, name, config)
             was_connected = bool(entry.pop("was_connected", False))

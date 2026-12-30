@@ -28,6 +28,25 @@ def existing_session_store(session_id, *, sessions_root=None):
     return store
 
 
+def publish_team_skill_card(session_id: str, event: dict) -> None:
+    """Only publish SDK interrupts backed by a challenge in this tenant's session."""
+    card = event.get("skill_approval_card") or {}
+    scope = card.get("agent_scope_id") if isinstance(card, dict) else None
+    if not isinstance(scope, str) or not scope.startswith("team:") or not event.get("interrupt_id"):
+        return
+    store = existing_session_store(session_id)
+    if store is not None:
+        fields = ("request_id", "interrupt_id", "source", "questions", "kind", "skill_approval_card",
+                  "role", "member_name")
+        payload = {key: event[key] for key in fields if key in event}
+        store.publish_team_card(session_id, scope, event["request_id"], payload)
+
+
+def pending_team_skill_cards(session_id: str) -> list[dict]:
+    store = existing_session_store(session_id) if is_enterprise() else None
+    return store.pending_team_cards(session_id) if store is not None else []
+
+
 async def revoke_skill_authorization(session_id, *, reason, sessions_root=None):
     """Task cancellation retires only this tenant/session's temporary grants."""
     if not is_enterprise() or not is_valid_session_id(session_id) or session_id == "default":
@@ -42,6 +61,16 @@ async def revoke_skill_authorization(session_id, *, reason, sessions_root=None):
     try:
         root = sessions_root or get_agent_sessions_dir()
         store = FileSkillGrantStore(sessions_root=lambda: root)
+        if reason == "gateway_disconnect":
+            try:
+                if await asyncio.wait_for(
+                    asyncio.to_thread(store.disconnect_pending_team, session_id),
+                    timeout=_REVOCATION_TIMEOUT_SECONDS,
+                ):
+                    return
+            except Exception:
+                # On failure use the existing revocation fence, even if the card is lost.
+                logger.warning("Cannot retain unanswered team approvals on disconnect", exc_info=True)
         store.stage_revocation(session_id)
         await asyncio.wait_for(
             asyncio.to_thread(store.publish_revocation, session_id),

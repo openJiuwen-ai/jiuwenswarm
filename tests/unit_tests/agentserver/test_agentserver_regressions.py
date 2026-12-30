@@ -540,7 +540,7 @@ async def test_agent_mode_web_tools_use_english_schema_for_zh_ui(monkeypatch):
             ],
         ),
         (
-            "from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image; assert generate_image.card.name == 'generate_image'",
+            "from jiuwenswarm.agents.harness.common.tools.image_tools import GenerateImageTool; assert GenerateImageTool().card.name == 'generate_image'",
             ["fastmcp", "google.genai"],
         ),
     ],

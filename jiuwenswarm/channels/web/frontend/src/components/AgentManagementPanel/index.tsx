@@ -1,4 +1,6 @@
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
+import { canUploadLocalExpert } from '../SkillPanel/skillPanelUtils';
 import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
 import { catalogAwaitingItems, scheduleCatalogRefresh, catalogScope, withCatalogCache, catalogCacheOf } from '../../features/catalogCache';
@@ -50,6 +52,7 @@ import {
   agentManagementReducer,
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
+  canCreateExpert,
   collectCategories,
   initialAgentManagementState,
   isPreviewableFile,
@@ -262,6 +265,9 @@ export function AgentManagementPanel({
   onViewChange,
 }: AgentManagementPanelProps) {
   const { t } = useTranslation();
+  const enterpriseContext = useEnterpriseContext();
+  const showUploadCreate = !isEnterprise()
+    || canUploadLocalExpert(true, enterpriseContext?.selected?.allow_local_expert_upload);
   const client = useMemo<AgentManagementClient>(() => createAgentManagementClient(), []);
   const groupClient = useMemo<AgentGroupManagementClient>(() => createAgentGroupManagementClient(), []);
   const [state, dispatch] = useReducer(agentManagementReducer, initialAgentManagementState);
@@ -1716,7 +1722,7 @@ export function AgentManagementPanel({
                 }}
                 placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
               />
-              {isMine && !isEnterprise() ? (
+              {isMine && canCreateExpert() ? (
                 <div className="agent-management-create-menu" data-testid="agent-management-create-menu">
                   <button
                     type="button"
@@ -1754,9 +1760,11 @@ export function AgentManagementPanel({
                       >
                         {t(isGroupView ? 'agentManagement.group.actions.createByChat' : 'agentManagement.actions.createByChat')}
                       </button>
-                      <button type="button" role="menuitem" className="dropdown-menu-item" data-testid="agent-management-create-menu-item" data-variant="create-by-upload" onClick={isGroupView ? openGroupUpload : openUpload}>
-                        {t(isGroupView ? 'agentManagement.group.actions.createByUpload' : 'agentManagement.actions.createByUpload')}
-                      </button>
+                      {showUploadCreate ? (
+                        <button type="button" role="menuitem" className="dropdown-menu-item" data-testid="agent-management-create-menu-item" data-variant="create-by-upload" onClick={isGroupView ? openGroupUpload : openUpload}>
+                          {t(isGroupView ? 'agentManagement.group.actions.createByUpload' : 'agentManagement.actions.createByUpload')}
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

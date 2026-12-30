@@ -47,13 +47,12 @@ def _coerce_model_message_content(message: Any) -> str:
     return str(message) if message is not None else ""
 
 
-def _a2ui_failure_text(content: str, validation_error: str) -> str:
-    spec = get_protocol_spec()
-    readable = spec.format_for_text_channel(content)
-    if readable:
-        return readable
-    _ = validation_error
-    return "界面内容生成失败，请重试或换一种方式描述你的需求。"
+def _a2ui_failure_text(content: str, *, include_notice: bool = False) -> str:
+    readable = get_protocol_spec().format_for_text_channel(content)
+    notice = "界面内容生成失败，请重试或换一种方式描述你的需求。"
+    if not readable:
+        return notice
+    return f"{readable.rstrip()}\n\n{notice}" if include_notice else readable
 
 
 def has_a2ui_protocol_marker(content: str) -> bool:
@@ -139,9 +138,20 @@ class A2UIResponseFinalizer:
                 validation_error=last_error,
                 user_query=str(user_query or ""),
             )
-            response = repair_call(prompt)
-            if inspect.isawaitable(response):
-                response = await response
+            try:
+                response = repair_call(prompt)
+                if inspect.isawaitable(response):
+                    response = await response
+            except Exception as exc:  # A failed model call must not replay the user's turn.
+                logger.warning(
+                    "A2UI repair call failed: request_id=%s attempt=%d error_type=%s",
+                    request_id, _attempt, type(exc).__name__,
+                )
+                return A2UIFinalizationResult(
+                    content=_a2ui_failure_text(content, include_notice=True),
+                    status="repair_error",
+                    validation_error=last_error,
+                )
             candidate = _coerce_model_message_content(response)
             if not candidate.strip():
                 last_error = "A2UI repair returned empty content."
@@ -175,7 +185,7 @@ class A2UIResponseFinalizer:
             )
 
         return A2UIFinalizationResult(
-            content=_a2ui_failure_text(repaired_content, last_error),
+            content=_a2ui_failure_text(repaired_content),
             status="repair_failed",
             validation_error=last_error,
         )

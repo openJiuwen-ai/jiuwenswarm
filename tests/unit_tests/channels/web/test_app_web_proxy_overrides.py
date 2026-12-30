@@ -7,12 +7,16 @@ streaming; each option must take effect rather than be accepted and dropped.
 from __future__ import annotations
 
 import http.client
+import socket
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+
+import pytest
 
 from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
 
@@ -100,6 +104,40 @@ def test_proxy_keeps_public_host_for_registered_callback_selection(tmp_path):
             assert connection.getresponse().status == 200
             connection.close()
     assert seen[0]["host"] == f"127.0.0.1:{port}"
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type", "connection", "expected_timeout"),
+    [
+        ("/gateway-api/v1/chat/completions", "text/event-stream", "keep-alive", 60),
+        ("/gateway-api/v1/chat/completions?stream=true", "text/event-stream", "close", 60),
+        ("/gateway-api/v1/chat/completions", "application/json", "close", 30),
+        ("/gateway-api/v1/events", "text/event-stream", "close", 30),
+    ],
+)
+def test_only_chat_sse_extends_the_body_timeout(monkeypatch, path, content_type, connection, expected_timeout):
+    """Exercise HTTPConnection.getresponse() with and without socket detachment."""
+    handler = object.__new__(_SpaStaticHandler)
+    handler.raw_requestline = f"POST {path} HTTP/1.1\r\n".encode()
+    handler.rfile = BytesIO(b"Host: localhost\r\n\r\n")
+    handler.client_address = ("127.0.0.1", 0)
+    handler.wfile = BytesIO()
+    assert handler.parse_request()
+
+    upstream, gateway = socket.socketpair()
+    with upstream, gateway:
+        def connect(conn):
+            upstream.settimeout(conn.timeout)
+            conn.sock = upstream
+
+        monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+        gateway.sendall(
+            f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: {connection}\r\n"
+            f"Content-Length: {len(FIRST_EVENT)}\r\n\r\n".encode() + FIRST_EVENT
+        )
+        handler._proxy_http(target="http://gateway", stream_sse=True)
+        assert handler.wfile.getvalue().endswith(FIRST_EVENT)
+        assert upstream.gettimeout() == expected_timeout
 
 
 def test_an_event_stream_is_forwarded_as_it_arrives_and_then_closed(tmp_path):

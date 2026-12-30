@@ -1012,6 +1012,7 @@ class ManagementRequests:
             ReqMethod.ASSETS_EXPORT,
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
+            ReqMethod.ASSETS_STAGE_URL,
         ):
             return None
         from jiuwenswarm.server.runtime.assets import service
@@ -1032,6 +1033,8 @@ class ManagementRequests:
                 )
             elif request.req_method == ReqMethod.ASSETS_IMPORT:
                 payload = await asyncio.to_thread(service.import_asset, params)
+            elif request.req_method == ReqMethod.ASSETS_STAGE_URL:
+                payload = await asyncio.to_thread(service.stage_url_asset, params, request)
             else:
                 payload = await asyncio.to_thread(service.stage_local_asset, params)
         except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈

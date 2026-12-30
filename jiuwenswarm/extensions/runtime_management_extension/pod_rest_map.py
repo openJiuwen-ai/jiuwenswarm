@@ -221,6 +221,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     # 传输直接按 ASSET_UPLOAD_FAILED 契约码拒绝（见 features/assetTransfer）。
     ("assets.export", "POST", "/assets/export"),
     ("assets.import", "POST", "/assets/import"),
+    ("assets.stage_url", "POST", "/assets/actions/stage-url"),
     ("schedule.check_config", "GET", "/schedule/config"),
     ("schedule.update_config", "PATCH", "/schedule/config"),
     ("schedule.list", "GET", "/schedule/tasks"),
@@ -316,6 +317,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("workspace.entries.delete", "DELETE", "/workspace/entries"),
     ("workspace.preview", "GET", "/workspace/preview"),
     ("workspace.download", "GET", "/workspace/download"),
+    ("workspace.quota_policy.refresh", "POST", "/workspace/quota-policies/refresh"),
     # 项目数据在 AgentServer 的 ProjectAdapter 里。路径与北向 Gateway 路由一致。
     # 固定路径要排在 {project_id} 前面，避免被路径参数抢走。
     ("project.list", "GET", "/projects"),

@@ -5802,11 +5802,18 @@ def reset_rea_setup(workspace: str | Path | None = None) -> dict[str, Any]:
     for backup in _state_file(workspace).parent.glob("state.json.rea-setup-*.bak"):
         backup.unlink(missing_ok=True)
 
-    managed_root = workspace_path / "rea"
     removed_managed_tools = False
-    if managed_root.is_dir():
-        shutil.rmtree(managed_root)
-        removed_managed_tools = True
+    # Enterprise default reset only clears the bound tenant state. Managed REA
+    # tools still live in the process workspace and must stay available to
+    # other tenants. Explicit workspaces and personal edition keep deleting rea/.
+    from jiuwenswarm.common.edition import is_enterprise
+
+    shared_enterprise_reset = workspace is None and is_enterprise()
+    if not shared_enterprise_reset:
+        managed_root = workspace_path / "rea"
+        if managed_root.is_dir():
+            shutil.rmtree(managed_root)
+            removed_managed_tools = True
     return {
         "removed_record": isinstance(removed_record, dict),
         "removed_managed_tools": removed_managed_tools,

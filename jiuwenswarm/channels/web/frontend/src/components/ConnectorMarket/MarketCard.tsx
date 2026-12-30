@@ -17,7 +17,8 @@ interface MarketCardProps {
   busyKind?: McpBusyKind;
   canOpenDetail: boolean;
   onOpenDetail: () => void;
-  onQuickAdd: () => void;
+  /** Omit to hide the idle/error/update action instead of rendering a no-op button. */
+  onQuickAdd?: () => void;
   quickAction?: 'install' | 'connect' | 'update';
   actionMode?: 'auto' | 'use';
   actionDisabled?: boolean;
@@ -141,7 +142,7 @@ export function MarketCard({
         {connectedLabel ?? t('connectorMarket.card.use')}
       </button>
     );
-    const updateButton = showUpdate ? (
+    const updateButton = showUpdate && onQuickAdd ? (
       <button
         type="button"
         className="connector-market-card-install"
@@ -162,7 +163,7 @@ export function MarketCard({
           {updateButton}
         </span>
       ) : null;
-  } else if (quickAction === 'update' && (state === 'idle' || state === 'error')) {
+  } else if (quickAction === 'update' && (state === 'idle' || state === 'error') && onQuickAdd) {
     // Installed but not in a use/session slot — Update only (mcp.update still placeholder).
     actionSlot = (
       <button
@@ -178,7 +179,7 @@ export function MarketCard({
         {t('connectorMarket.card.update')}
       </button>
     );
-  } else if (state === 'idle' || state === 'error') {
+  } else if ((state === 'idle' || state === 'error') && onQuickAdd) {
     actionSlot = (
       <button
         type="button"
