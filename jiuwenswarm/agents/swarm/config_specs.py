@@ -841,6 +841,8 @@ def build_member_capability_specs(
     if uses_jiuwen_team_memory(config, mode):
         rails = [rail for rail in rails if rail.type != registry.CODE_CODING_MEMORY]
         rails.append(RailSpec(type=registry.TEAM_MEMORY))
+    else:
+        rails.append(RailSpec(type=registry.TEAM_TURN))
     # OpenCode Go models need a member-scoped session header; the rail is a
     # no-op for every other vendor, so mounting it needs no config gate.
     rails.append(RailSpec(type=registry.OPENCODE_SESSION))

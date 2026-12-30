@@ -157,6 +157,9 @@ def _package_cleanup_callbacks(
         assembly.authorization.revoke_package(package_id, generation)
         from jiuwenswarm.agents.harness.common.memory.system_plugin import cleanup_memory_package
 
+        from jiuwenswarm.extensions_v2.team_runtime import revoke_package
+
+        await revoke_package(package_id, generation)
         await cleanup_memory_package(package_id, generation)
 
     return cleanup_package_views, cleanup_package_authorization
@@ -410,6 +413,13 @@ def _wire_team_extension_bus(bus: ExtensionEventBus) -> None:
         logger.warning("[ExtensionsV2] team bus wiring unavailable (agent-core too old): %s", exc)
         return
     Runner.set_team_extension_bus(bus)
+    try:
+        from openjiuwen.agent_teams.extensions.completion import bind_trajectory_provider
+    except ImportError:
+        return
+    from jiuwenswarm.extensions_v2.team_runtime import open_capture
+
+    bind_trajectory_provider(bus, open_capture)
 
 
 def _publish_extension_bus(bus: ExtensionEventBus | None) -> None:

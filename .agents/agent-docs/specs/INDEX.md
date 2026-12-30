@@ -170,6 +170,7 @@ generated: true
 | [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
 | [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 | [S_29_server-start](jiuwenswarm/extensions_v2/S_29_server-start.md) | S | Worker 启动事件 server.start | 刘瑜 | — |
+| [S_30_team-ttse](jiuwenswarm/extensions_v2/S_30_team-ttse.md) | S | Team TTSE 的宿主回合桥接与授权 | xinyang_bali | — |
 
 <a id="module-extension-webui"></a>
 
@@ -799,6 +800,7 @@ generated: true
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
+| [S_30_team-ttse](jiuwenswarm/extensions_v2/S_30_team-ttse.md) | S | Team TTSE 的宿主回合桥接与授权 | xinyang_bali | — |
 
 <a id="module-web-channel"></a>
 
