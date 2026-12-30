@@ -7,6 +7,11 @@
 内部码查表 → 参数非法 → INTERNAL_ERROR 兜底），WS 适配器入口
 （agent_adapter/interface.py）复用同一函数，保证同错同码。
 
+同族入口还有 ``agent_templates.export_local`` / ``agent_groups.export_local``
+两个薄别名（v0.2.11 发布说明公示的方法名）：``handle_agent_templates_export_local``
+/ ``handle_agent_groups_export_local`` 只把 kind 固定为 ``agent_template`` /
+``agent_group``，其余复用 ``assets.export`` 编排与同一错误收敛。
+
 ``assets.stage_local`` 有意不设 HTTP 北向 handler：桌面本机路径暂存
 仅走 WS 入口（pod_rest_map 未声明 REST 路由，HTTP 北向不可达），
 避免 HTTP 面获得「按服务端任意路径复制 .zip」的能力；信任模型
@@ -93,3 +98,29 @@ async def handle_assets_stage_url(ctx: RequestContext) -> None:
         await _finish(ctx, "assets.stage_url", False, converge_error_payload(exc))
         return
     await _finish(ctx, "assets.stage_url", True, payload)
+
+
+async def _handle_export_alias(ctx: RequestContext, method: str) -> None:
+    request = ctx.request
+    try:
+        payload = await asyncio.to_thread(
+            service.export_asset_alias,
+            method,
+            request.params or {},
+            session_id=str(request.session_id or ""),
+            user_id=str(request.user_id or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+        await _finish(ctx, method, False, converge_error_payload(exc))
+        return
+    await _finish(ctx, method, True, payload)
+
+
+async def handle_agent_templates_export_local(ctx: RequestContext) -> None:
+    """agent_templates.export_local：v0.2.11 发布说明别名，等价 assets.export(kind=agent_template)。"""
+    await _handle_export_alias(ctx, "agent_templates.export_local")
+
+
+async def handle_agent_groups_export_local(ctx: RequestContext) -> None:
+    """agent_groups.export_local：v0.2.11 发布说明别名，等价 assets.export(kind=agent_group)。"""
+    await _handle_export_alias(ctx, "agent_groups.export_local")

@@ -397,6 +397,18 @@ const ROUTES: Record<string, RouteRow> = {
   'assets.export': { verb: 'POST', path: '/assets/export', kind: 'unary' },
   'assets.import': { verb: 'POST', path: '/assets/import', kind: 'unary' },
   'assets.stage_url': { verb: 'POST', path: '/assets/actions/stage-url', kind: 'unary' },
+  // v0.2.11 发布说明公示的专家/专家团导出别名，服务端与 assets.export 共用编排层；
+  // 这里按方法名单独登记，路由保留别名而不是折回 assets.export。
+  'agent_templates.export_local': {
+    verb: 'POST',
+    path: '/agent-templates/export-local',
+    kind: 'unary',
+  },
+  'agent_groups.export_local': {
+    verb: 'POST',
+    path: '/agent-groups/export-local',
+    kind: 'unary',
+  },
 };
 
 const PATH_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
