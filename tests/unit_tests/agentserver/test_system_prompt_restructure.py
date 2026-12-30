@@ -33,7 +33,10 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
     AuthorizationExecutionContext,
     AuthorizerRoute,
 )
-from jiuwenswarm.agents.harness.common.a4p.runtime import unbind_session_a4p_config
+from jiuwenswarm.agents.harness.common.a4p.runtime import (
+    bind_session_a4p_config,
+    unbind_session_a4p_config,
+)
 from jiuwenswarm.agents.harness.common.rails.browser_task_prompt_rail import (
     BrowserTaskPromptRail,
 )
@@ -1651,6 +1654,61 @@ async def test_a4p_guidance_is_cleared_without_interactive_authorizer(monkeypatc
             await agent.prompt_attachment_manager.collect_for_session("sess1")
         )
         assert "A4P Intent Authorization" in restored
+
+
+@pytest.mark.asyncio
+async def test_team_member_rail_injects_a4p_from_session_bind(monkeypatch):
+    """Team member rails never receive adapter-published A4P flags."""
+    session_id = "sess1"
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"a4p": {"enabled": False}},
+    )
+    builder = SystemPromptBuilder(language="en")
+    agent = _FakeAgent(builder)
+    rail = RuntimePromptRail(language="en", channel="web")
+    rail.init(agent)
+    rail.set_session_id(session_id)
+    ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
+
+    AUTHORIZATION_EXECUTION_CONTEXTS.clear()
+    unbind_session_a4p_config(session_id)
+    AUTHORIZATION_EXECUTION_CONTEXTS.activate(
+        AuthorizationExecutionContext(
+            request_id="request-team",
+            session_id=session_id,
+            channel_id="web",
+            agent_id="main_agent",
+            metadata={},
+            authorizer_route=AuthorizerRoute(
+                session_id=session_id,
+                app_id="default",
+                agent_ref_mode="team",
+                agent_ref_id="default",
+            ),
+        )
+    )
+    try:
+        bind_session_a4p_config(
+            session_id,
+            {"enabled": True},
+            permissions={"enabled": True, "mode": "manual"},
+        )
+        await rail._sync_a4p_intent_authorization_attachment(ctx)
+        rendered = agent.prompt_attachment_manager.render(
+            await agent.prompt_attachment_manager.collect_for_session(session_id)
+        )
+        assert "A4P Intent Authorization" in rendered
+
+        rail.set_a4p_authorizer_available(False)
+        await rail._sync_a4p_intent_authorization_attachment(ctx)
+        cleared = agent.prompt_attachment_manager.render(
+            await agent.prompt_attachment_manager.collect_for_session(session_id)
+        )
+        assert "A4P Intent Authorization" not in cleared
+    finally:
+        unbind_session_a4p_config(session_id)
+        AUTHORIZATION_EXECUTION_CONTEXTS.clear()
 
 
 @pytest.mark.asyncio
