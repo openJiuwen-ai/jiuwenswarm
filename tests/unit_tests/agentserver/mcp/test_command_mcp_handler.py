@@ -489,6 +489,7 @@ class TestHandleMcpInstall:
             params={"id": "mcp-asset-uuid"},
         )
         rollback = Mock()
+        settle = Mock()
         with (
             patch(
                 "jiuwenswarm.server.runtime.mcp.marketplace.install_hub_mcp",
@@ -506,6 +507,10 @@ class TestHandleMcpInstall:
                 "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
                 new=rollback,
             ),
+            patch(
+                "jiuwenswarm.server.runtime.mcp.registry.settle_connecting_mcp",
+                new=settle,
+            ),
         ):
             await _call(server, "handle_mcp_install", ws, request, asyncio.Lock())
 
@@ -514,6 +519,7 @@ class TestHandleMcpInstall:
         assert payload["connect"]["type"] == "connect_failed"
         assert payload["connect"]["code"] == "MCP_UNREACHABLE"
         rollback.assert_not_called()
+        settle.assert_called_once_with("hub-mcp", probe_ok=False)
 
     @pytest.mark.anyio
     async def test_install_requires_asset_id(self) -> None:

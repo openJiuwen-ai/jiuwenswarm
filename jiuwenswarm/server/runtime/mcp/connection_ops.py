@@ -74,6 +74,17 @@ async def run_mcp_connect_flow(
                     "[mcp] rollback failed-probe entry '%s' failed: %s",
                     name, rollback_exc,
                 )
+        else:
+            try:
+                from jiuwenswarm.server.runtime.mcp.registry import (
+                    settle_connecting_mcp,
+                )
+                settle_connecting_mcp(name, probe_ok=False)
+            except Exception as settle_exc:  # noqa: BLE001
+                logger.warning(
+                    "[mcp] settle failed-probe entry '%s' failed: %s",
+                    name, settle_exc,
+                )
         return {"type": "connect_failed", **failure, "name": name}
     # Promote connecting state and sync skill-only credentials.
     try:
