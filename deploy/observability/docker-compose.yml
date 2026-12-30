@@ -3,7 +3,7 @@
 # 访问: http://localhost:3000
 #
 # 必填环境变量（无默认值；缺失或为空时 docker compose 直接报错，不回落弱口令）：
-#   POSTGRES_PASSWORD                  内置 Postgres 口令（并拼入 DATABASE_URL，特殊字符需 URL 编码）
+#   POSTGRES_PASSWORD                  内置 Postgres 口令（仅字母/数字/-/_/.；原样拼入 DATABASE_URL，勿含 URL 保留字符）
 #   CLICKHOUSE_PASSWORD                内置 ClickHouse 口令
 #   REDIS_PASSWORD                     内置 Redis 口令（--requirepass 与 healthcheck 同源）
 #   MINIO_ROOT_PASSWORD                内置 MinIO root 口令
@@ -13,6 +13,7 @@
 #   LANGFUSE_INIT_PROJECT_PUBLIC_KEY   初始化项目 public key
 #   LANGFUSE_INIT_PROJECT_SECRET_KEY   初始化项目 secret key
 #   LANGFUSE_INIT_USER_PASSWORD        初始化用户口令
+#   LANGFUSE_OTLP_BASIC_AUTH           otel-collector 访问 Langfuse 的 Basic 认证值（base64(<public_key>:<secret_key>)）
 # 非密钥标识保持固定：POSTGRES_USER=postgres、CLICKHOUSE_USER=clickhouse、
 # MINIO_ROOT_USER=minio、组织/项目 ID 与初始化邮箱。
 
@@ -21,6 +22,8 @@ services:
     image: otel/opentelemetry-collector-contrib:0.154.0
     container_name: langfuse-otel-collector
     command: ["--config=/etc/otel-collector-config.yaml"]
+    environment:
+      LANGFUSE_OTLP_BASIC_AUTH: "${LANGFUSE_OTLP_BASIC_AUTH:?set LANGFUSE_OTLP_BASIC_AUTH in deployment environment (base64 of <public_key>:<secret_key>)}"
     volumes:
       - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
       - type: bind
@@ -166,7 +169,7 @@ services:
   redis:
     image: redis:7
     container_name: langfuse-redis
-    command: "--requirepass ${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment} --maxmemory-policy noeviction"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment}", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment}", "ping"]
       interval: 3s
