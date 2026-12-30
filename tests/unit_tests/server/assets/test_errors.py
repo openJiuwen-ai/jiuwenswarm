@@ -131,3 +131,48 @@ def test_map_internal_error_maps_real_package_build_error() -> None:
 )
 def test_asset_http_error_status(code, expected) -> None:
     assert asset_http_error_status(code) == expected
+
+
+def test_asset_error_payload_includes_detail_key_and_params() -> None:
+    """超限细化文案契约：detail_key/detail_params 进 payload，空值不占键。"""
+    err = AssetError(
+        AssetErrorCode.LIMIT_EXCEEDED,
+        "压缩包体积超限",
+        detail_key="assetTransfer.errors.zipTooLarge",
+        detail_params={"sizeMB": "62.2", "limitMB": "50.0"},
+    )
+    payload = err.to_payload()
+    assert payload["detail_key"] == "assetTransfer.errors.zipTooLarge"
+    assert payload["detail_params"] == {"sizeMB": "62.2", "limitMB": "50.0"}
+    assert "detail_key" not in AssetError(AssetErrorCode.LIMIT_EXCEEDED).to_payload()
+
+
+def test_map_internal_error_carries_limit_detail_from_safe_archive() -> None:
+    """safe_archive 的 LIMIT_EXCEEDED 具体项换算成前端 detail_key，不只剩通用文案。"""
+    from jiuwenswarm.common.safe_archive import SafeArchiveError
+
+    zip_exc = SafeArchiveError("LIMIT_EXCEEDED", limit_kind="zip_size", limit=50 * 1024 * 1024, actual=62 * 1024 * 1024)
+    mapped = map_internal_error(zip_exc)
+    assert mapped is not None and mapped.code == AssetErrorCode.LIMIT_EXCEEDED
+    assert mapped.detail_key == "assetTransfer.errors.zipTooLarge"
+    assert mapped.detail_params == {"sizeMB": "62.0", "limitMB": "50.0"}
+
+    file_exc = SafeArchiveError(
+        "LIMIT_EXCEEDED", limit_kind="single_file", limit=64 * 1024 * 1024,
+        actual=80 * 1024 * 1024, file_name="root/big.bin",
+    )
+    mapped = map_internal_error(file_exc)
+    assert mapped is not None
+    assert mapped.detail_key == "assetTransfer.errors.singleFileTooLarge"
+    assert mapped.detail_params["fileName"] == "root/big.bin"
+
+    count_exc = SafeArchiveError("LIMIT_EXCEEDED", limit_kind="file_count", limit=10000, actual=10001)
+    mapped = map_internal_error(count_exc)
+    assert mapped is not None
+    assert mapped.detail_key == "assetTransfer.errors.tooManyFiles"
+    assert mapped.detail_params == {"limit": 10000, "actual": 10001}
+
+    # 未携带具体项的内部超限：保持通用（无 detail_key）
+    generic = map_internal_error(SafeArchiveError("LIMIT_EXCEEDED"))
+    assert generic is not None
+    assert generic.detail_key == ""

@@ -157,6 +157,9 @@ def test_upload_rejects_oversized_content(workspace):
     )
     assert status == 413
     assert payload["code"] == "ASSET_LIMIT_EXCEEDED"
+    # 超限响应必须说明具体规格：压缩包多大、上限多少（前端按 detail_key 渲染）
+    assert payload["detail_key"] == "assetTransfer.errors.zipTooLarge"
+    assert payload["detail_params"] == {"sizeMB": "0.0", "limitMB": "0.0"}
 
 
 # -------------------------------------------------------------- 暂存与 TTL

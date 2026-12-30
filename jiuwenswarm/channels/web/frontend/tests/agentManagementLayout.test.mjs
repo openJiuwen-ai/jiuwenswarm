@@ -1304,10 +1304,10 @@ test('Expert Team upload dialog wires both channels through unified staging', ()
   // 暂存 catch 以 return 收口 → onConfirm 在其 try 之外，导入错误不落 pickerError。
   assert.match(
     groupUploadSource,
-    /setPickerError\(t\(assetIssueKey\(error\)\)\);\s*\n\s*setSubmitting\(false\);\s*\n\s*return;/,
+    /setPickerError\(assetIssueMessage\(error, t\)\);\s*\n\s*setSubmitting\(false\);\s*\n\s*return;/,
   );
   assert.match(groupUploadSource, /if \(desktopReady\) \{[\s\S]*?acceptPick\(pickFromDroppedFile\(file\)\);[\s\S]*?acceptBrowserFile\(file\);/);
-  assert.match(groupUploadSource, /setPickerError\(t\(assetIssueKey\(error\)\)\);/);
+  assert.match(groupUploadSource, /setPickerError\(assetIssueMessage\(error, t\)\);/);
   // 新文案中英文齐备
   assert.ok(zhLocale.agentManagement.form.webUploadInvalidType);
   assert.ok(enLocale.agentManagement.form.webUploadInvalidType);

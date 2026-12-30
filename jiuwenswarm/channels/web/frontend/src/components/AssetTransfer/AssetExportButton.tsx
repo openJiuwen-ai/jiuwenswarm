@@ -6,7 +6,7 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download } from 'lucide-react';
 import {
-  assetIssueKey,
+  assetIssueMessage,
   exportAssetToLocalFile,
   type AssetKind,
   type AssetTransferDeps,
@@ -71,7 +71,7 @@ export function AssetExportButton({
       });
       onResult?.(result);
     } catch (error) {
-      toast.open({ id: TOAST_ID, content: t(assetIssueKey(error)), variant: 'error' });
+      toast.open({ id: TOAST_ID, content: assetIssueMessage(error, t), variant: 'error' });
     } finally {
       exportingRef.current = false;
       setExporting(false);

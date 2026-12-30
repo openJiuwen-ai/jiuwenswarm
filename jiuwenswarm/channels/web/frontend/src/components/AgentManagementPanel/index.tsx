@@ -58,7 +58,12 @@ import {
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
-import { assetIssueKeyForKind, discardAssetPackage, importAssetFromPath } from '../../features/assetTransfer';
+import {
+  assetIssueDetailMessage,
+  assetIssueKeyForKind,
+  discardAssetPackage,
+  importAssetFromPath,
+} from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
@@ -1578,10 +1583,13 @@ export function AgentManagementPanel({
       // 已终态。判定口径与 SkillPanel rpcSettled / commitSessionMode
       // UNCERTAIN_CODES 对齐。
       if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) importSettled = true;
+      const detailMessage = assetIssueDetailMessage(error, t);
       const issueKey = assetIssueKeyForKind(error, kind);
-      const message = issueKey === 'assetTransfer.errors.requestFailed'
-        ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
-        : t(issueKey);
+      const message = detailMessage ?? (
+        issueKey === 'assetTransfer.errors.requestFailed'
+          ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
+          : t(issueKey)
+      );
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
     } finally {
