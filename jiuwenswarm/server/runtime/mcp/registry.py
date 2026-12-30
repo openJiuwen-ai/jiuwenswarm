@@ -433,6 +433,7 @@ def _build_summary(
     connecting_names: set[str] | None = None,
     *,
     include_scan_risks: bool = False,
+    cfg: Any = None,
 ) -> dict[str, Any]:
     integration_type = package.integration_type
     bundled = _bundled_skill_names(package)
@@ -503,9 +504,18 @@ def _build_summary(
         # ``mcp`` 字段（非持久 flag），不在此返回 enabled/connected 冗余字段。
     }
     _attach_mcp_scan_fields(
-        data, name, root_ids=(root_id,), include_risks=include_scan_risks
+        data, name, root_ids=(root_id,), include_risks=include_scan_risks, cfg=cfg
     )
     return data
+
+
+def _resolve_mcp_scan_cfg() -> Any:
+    try:
+        from jiuwenswarm.common.asset_scan import resolve_scan_config
+
+        return resolve_scan_config()
+    except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
+        return None
 
 
 def _attach_mcp_scan_fields(
@@ -514,6 +524,7 @@ def _attach_mcp_scan_fields(
     *,
     root_ids: tuple[str, ...] | None = None,
     include_risks: bool = True,
+    cfg: Any = None,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict) or "scan" in payload:
         return payload
@@ -528,6 +539,7 @@ def _attach_mcp_scan_fields(
             ASSET_KIND_AGENT_MCP,
             asset_id,
             root_ids=root_ids or ("mcp.local", "mcp.hub", "mcp.builtin"),
+            cfg=cfg,
             include_risks=include_risks,
         )
     except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
@@ -550,9 +562,13 @@ def _build_detail(
     meta: dict[str, Any],
     connected_names: set[str],
     connecting_names: set[str] | None = None,
+    *,
+    cfg: Any = None,
 ) -> dict[str, Any] | None:
+    if cfg is None:
+        cfg = _resolve_mcp_scan_cfg()
     summary = _build_summary(
-        name, package, meta, connected_names, connecting_names, include_scan_risks=True
+        name, package, meta, connected_names, connecting_names, include_scan_risks=True, cfg=cfg
     )
     mcp_spec = _mask_mcp_spec(package.server_config or {})
     cli_present = package.integration_type == "cli"
@@ -644,6 +660,7 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
         logger.debug("[mcp.registry] unknown mcp.list filter %r, fallback builtin", mcp_filter)
         f = "builtin"
 
+    scan_cfg = _resolve_mcp_scan_cfg()
     package_roots = _package_roots()
     connected = _connected_server_names()
     connecting = _connecting_server_names()
@@ -665,7 +682,7 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
             if f == "local" and not is_local_package and name not in connected:
                 continue
             meta = _index_entry_from_package(package)
-            out.append(_build_summary(name, package, meta, connected, connecting))
+            out.append(_build_summary(name, package, meta, connected, connecting, cfg=scan_cfg))
             seen_names.add(name)
     else:
         logger.debug("[mcp.registry] marketplace package roots not found: %s", package_roots)
@@ -714,6 +731,7 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                     name,
                     root_ids=("mcp.local", "mcp.hub", "mcp.builtin"),
                     include_risks=False,
+                    cfg=scan_cfg,
                 )
                 seen_names.add(name)
         except Exception as exc:  # noqa: BLE001
@@ -757,12 +775,13 @@ def get_mcp(name: str) -> dict[str, Any] | None:
     target = str(name or "").strip()
     if not target:
         return None
+    scan_cfg = _resolve_mcp_scan_cfg()
     package = _resolve_package(target)
     if package is not None:
         meta = _index_entry_from_package(package)
         connected = _connected_server_names()
         connecting = _connecting_server_names()
-        return _build_detail(target, package, meta, connected, connecting)
+        return _build_detail(target, package, meta, connected, connecting, cfg=scan_cfg)
     # Custom MCP: no marketplace package — synthesize a detail from state.json
     # so the frontend can show it and render its tools panel.
     try:
@@ -835,7 +854,9 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         "ssl_verify": rec.get("ssl_verify"),
         "server_tls_verify": rec.get("server_tls_verify"),
     }
-    _attach_mcp_scan_fields(custom_detail, target, root_ids=("mcp.local", "mcp.hub", "mcp.builtin"))
+    _attach_mcp_scan_fields(
+        custom_detail, target, root_ids=("mcp.local", "mcp.hub", "mcp.builtin"), cfg=scan_cfg
+    )
     return custom_detail
 
 

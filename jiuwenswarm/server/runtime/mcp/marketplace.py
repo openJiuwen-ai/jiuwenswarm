@@ -1588,7 +1588,7 @@ async def install_hub_mcp(
             await _precheck_enterprise_preset_package_conflict(
                 hinted_package, request
             )
-        return await _install_via_provider(
+        result = await _install_via_provider(
             provider,
             asset_id=asset,
             source_id=resolved_source_id,
@@ -1598,6 +1598,8 @@ async def install_hub_mcp(
             metadata=metadata,
             request=request,
         )
+        _notify_asset_scan_operation()
+        return result
 
     def reject_builtin_conflict(package_id: str) -> None:
         if (_builtin_root() / package_id).exists():
