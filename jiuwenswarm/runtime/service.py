@@ -2885,15 +2885,15 @@ class AgentRuntime:
                 raise ValueError("session input requires a supported single-agent Session")
             snapshot = self._session_coordinator.snapshot_session(request.session_id)
             if snapshot is None:
-                # A replacement Worker has no local registration. Reclaim only
-                # the persisted Session for this channel, keeping the input
-                # intent so the Coordinator still checks the target and idle fallback.
+                # A replacement Worker can reclaim a persisted Session only
+                # for its own channel and an input that can start a new turn.
                 if (
                     not request.channel_id
                     or metadata.get("channel_id") != request.channel_id
                     or metadata.get("session_id") != request.session_id
                 ):
                     raise RuntimeStateError("session is not owned by this Runtime")
+                self._validate_idle_session_input(request)
                 await self._ensure_session_registered(request)
             elif snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
                 raise RuntimeStateError("session is closing or closed")
@@ -2959,16 +2959,7 @@ class AgentRuntime:
                 async def idle_input():
                     from jiuwenswarm.runtime.events import RuntimeEvent
 
-                    # Image supplements are validated against the active
-                    # owner's tools and uploads. They must never bypass that
-                    # path by becoming a new turn or receiving an early ACK.
-                    if (
-                        resolve_session_input_mode(request.params) is SessionInputMode.STEER
-                        and request.params.get("media_items")
-                    ):
-                        raise SessionInputTargetError(
-                            "image supplemental input requires an active execution; supplemental input was not sent"
-                        )
+                    self._validate_idle_session_input(request)
                     self._require_cross_session_input_admission(request)
                     # Web stream clients need the idle disposition before ordinary output.
                     # Unary clients must retain their single final response.
@@ -5305,6 +5296,19 @@ class AgentRuntime:
     ) -> bool:
         """Return whether the Session Runtime owns this execution."""
         return cls.session_work_kind(request, background=background) is not None
+
+    @staticmethod
+    def _validate_idle_session_input(request: AgentRequest) -> None:
+        """Reject inputs that need a live execution before claiming a Session or acknowledging a turn."""
+        if request.params.get("expected_execution_id") is not None:
+            raise SessionInputTargetError(
+                "the targeted execution has ended or changed; supplemental input was not sent"
+            )
+        # Image references must be checked against the active owner's tools and uploads.
+        if resolve_session_input_mode(request.params) is SessionInputMode.STEER and request.params.get("media_items"):
+            raise SessionInputTargetError(
+                "image supplemental input requires an active execution; supplemental input was not sent"
+            )
 
     @classmethod
     def _is_session_input_request(cls, request: AgentRequest) -> bool:
