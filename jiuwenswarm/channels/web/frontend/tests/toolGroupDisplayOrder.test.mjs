@@ -150,6 +150,34 @@ async function renderExpandedResult({ name = 'ask_user', args, result, success =
   return html;
 }
 
+for (const scenario of [
+  { name: 'run_code', args: { code: '', description: 'test' }, result: '[PTC Error: INVALID_ARGUMENTS] code is empty' },
+  { name: 'wait_code', args: { run_id: 'ptc_not_exist' }, result: '[PTC Error: RUN_NOT_FOUND] No active script run' },
+]) {
+  test(`${scenario.name} displays its own arguments and error in the standard tool details`, async () => {
+    const html = await renderExpandedResult(scenario);
+    assert.match(html, /chat-panel-tool-execution-details-name/);
+    assert.match(html, /chat-panel-tool-execution-details-arguments/);
+    assert.match(html, /chat-panel-tool-execution-details-badge" data-variant="failed"/);
+    assert.ok(html.includes(scenario.name));
+    assert.ok(html.includes(scenario.result));
+  });
+}
+
+test('repeated wait_code calls for the same missing run each remain visible', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: {}, initImmediate: false });
+  const executions = ['wait-1', 'wait-2'].map((id) => ({
+    toolCallId: id,
+    toolCall: { id, name: 'wait_code', arguments: { run_id: 'ptc_not_exist' } },
+    result: { toolName: 'wait_code', result: '[PTC Error: RUN_NOT_FOUND] No active script run', success: true },
+    status: 'completed',
+  }));
+  const html = renderToStaticMarkup(createElement(I18nextProvider, { i18n },
+    createElement(ToolGroupDisplay, { executions, showAvatar: false })));
+  assert.equal((html.match(/data-testid="chat-panel-tool-execution-details-result"/g) || []).length, 2);
+});
+
 for (const explicitFailure of [false, true]) {
   test(`a ${explicitFailure ? 'current' : 'legacy'} progressive rejection renders a failed card`, async () => {
     const error = "Deferred tool 'agent_memory_conclude' must be found with tool_search before it can be called.";
