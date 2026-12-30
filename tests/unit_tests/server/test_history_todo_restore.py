@@ -585,3 +585,97 @@ async def test_failed_flash_history_send_logs_task_count(monkeypatch, _history, 
     monkeypatch.setattr(sink, "send_wire", AsyncMock(side_effect=[True, False, True]))
     await session_handlers.handle_history_get_stream(ctx)
     assert f"todo_count={count}" in caplog.text
+
+
+def _unary_wire(monkeypatch):
+    monkeypatch.setattr(
+        session_handlers,
+        "encode_agent_response_for_wire",
+        lambda resp, response_id: {"response_id": response_id, "payload": resp.payload, "ok": resp.ok},
+    )
+
+
+@pytest.mark.asyncio
+async def test_unary_history_first_page_includes_todo_snapshot(monkeypatch, _history):
+    from jiuwenswarm.common.todo_snapshot import FrontendTodos
+
+    captured = {}
+
+    async def _load(_ctx, session_id):
+        captured["session_id"] = session_id
+        return FrontendTodos([{"id": "t1", "status": "pending"}], {"plan_id": "P", "revision": 1})
+
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", _load)
+    _unary_wire(monkeypatch)
+    ctx, sink = _context(1)
+
+    await session_handlers.handle_history_get(ctx)
+
+    payload = sink.sent[-1]["payload"]
+    assert captured == {"session_id": "web_todo_1"}
+    assert payload["todos"] == [{"id": "t1", "status": "pending"}]
+    assert payload["todo_meta"] == {"plan_id": "P", "revision": 1}
+    assert payload["messages"] == [{"role": "user", "content": "hello"}]
+
+
+@pytest.mark.asyncio
+async def test_unary_history_merges_dict_task_update_snapshot(monkeypatch, _history):
+    snapshot = {
+        "event_type": "task.update",
+        "source": "todo",
+        "tasks": [{"task_id": "todo:A", "status": "pending"}],
+        "todo_meta": {"plan_id": "P", "revision": 2},
+    }
+
+    async def _load(_ctx, _session_id):
+        return snapshot
+
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", _load)
+    _unary_wire(monkeypatch)
+    ctx, sink = _context(1)
+
+    await session_handlers.handle_history_get(ctx)
+
+    payload = sink.sent[-1]["payload"]
+    assert payload["event_type"] == "task.update"
+    assert payload["tasks"] == [{"task_id": "todo:A", "status": "pending"}]
+    assert payload["todo_meta"] == {"plan_id": "P", "revision": 2}
+    assert payload["messages"] == [{"role": "user", "content": "hello"}]
+
+
+@pytest.mark.asyncio
+async def test_unary_history_later_page_does_not_load_todo(monkeypatch, _history):
+    called = False
+
+    async def _load(_ctx, _session_id):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", _load)
+    _unary_wire(monkeypatch)
+    ctx, sink = _context(2)
+
+    await session_handlers.handle_history_get(ctx)
+
+    payload = sink.sent[-1]["payload"]
+    assert called is False
+    assert "todos" not in payload
+    assert payload["page_idx"] == 2
+
+
+@pytest.mark.asyncio
+async def test_unary_history_todo_failure_does_not_break_history(monkeypatch, _history):
+    async def _load(_ctx, _session_id):
+        raise RuntimeError("todo backend unavailable")
+
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", _load)
+    _unary_wire(monkeypatch)
+    ctx, sink = _context(1)
+
+    await session_handlers.handle_history_get(ctx)
+
+    payload = sink.sent[-1]["payload"]
+    assert payload["messages"] == [{"role": "user", "content": "hello"}]
+    assert "todos" not in payload
+

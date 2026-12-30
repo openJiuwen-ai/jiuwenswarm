@@ -378,6 +378,41 @@ test('empty history JSON page still emits done', () => {
   assert.equal(events[0].payload.status, 'done');
 });
 
+test('history JSON page with todo snapshot emits todo.updated before done', () => {
+  const todos = [{ id: 'A', content: 'x', status: 'pending' }];
+  const events = historyPageToEvents(
+    { messages: [], page_idx: 1, total_pages: 1, todos, todo_meta: { plan_id: 'P', revision: 2 } },
+    'sid'
+  );
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event, 'todo.updated');
+  assert.equal(events[0].payload.session_id, 'sid');
+  assert.deepEqual(events[0].payload.todos, todos);
+  assert.deepEqual(events[0].payload.todo_meta, { plan_id: 'P', revision: 2 });
+  assert.equal(events[1].payload.status, 'done');
+});
+
+test('history JSON page with flash task.update payload emits task.update', () => {
+  const tasks = [{ task_id: 'todo:A', status: 'pending' }];
+  const events = historyPageToEvents(
+    {
+      messages: [],
+      page_idx: 1,
+      total_pages: 1,
+      event_type: 'task.update',
+      source: 'todo',
+      tasks,
+      todo_meta: { plan_id: 'P', revision: 1 },
+    },
+    'sid'
+  );
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event, 'task.update');
+  assert.equal(events[0].payload.session_id, 'sid');
+  assert.deepEqual(events[0].payload.tasks, tasks);
+  assert.equal(events[1].payload.status, 'done');
+});
+
 test('interrupt unary maps only real interrupt_result, never forges success', () => {
   assert.equal(interruptUnaryToEvents({ accepted: true, session_id: 's1' }), null);
   assert.equal(interruptUnaryToEvents({ accepted: true, intent: 'cancel' }), null);

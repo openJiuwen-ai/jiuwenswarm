@@ -479,6 +479,30 @@ export function historyPageToEvents(page: unknown, sessionId?: string): WsEvent[
     (typeof page.session_id === 'string' && page.session_id) || sessionId || '';
   const events: WsEvent[] = [];
   const messages = Array.isArray(page.messages) ? page.messages : [];
+  if (Array.isArray(page.todos)) {
+    // unary 历史首屏与 /history/stream 同口径带 todos：转成 todo.updated 帧，
+    // 交给既有 todo handler 恢复任务 Tab（不依赖 sandbox 存活）。
+    events.push({
+      type: 'event',
+      event: 'todo.updated',
+      payload: {
+        session_id: sid,
+        todos: page.todos,
+        ...(isRecord(page.todo_meta) ? { todo_meta: page.todo_meta } : {}),
+      },
+    });
+  } else if (page.event_type === 'task.update' && Array.isArray(page.tasks)) {
+    // flash adapter 的 project_task_history 返回 task.update 形态：与流式同口径转发。
+    const taskPayload: Record<string, unknown> = { ...page };
+    delete taskPayload.messages;
+    delete taskPayload.page_idx;
+    delete taskPayload.total_pages;
+    events.push({
+      type: 'event',
+      event: 'task.update',
+      payload: { session_id: sid, ...taskPayload },
+    });
+  }
   for (const message of messages) {
     events.push({
       type: 'event',

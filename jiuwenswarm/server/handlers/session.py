@@ -977,6 +977,25 @@ async def handle_history_get(ctx: RequestContext) -> None:
             payload={"error": "invalid page_idx or session history not found"},
         )
     else:
+        # unary 历史首屏与 /history/stream 同口径补齐 todo 快照，前端恢复任务 Tab 不依赖 SSE。
+        if page_idx == 1 and isinstance(session_id, str) and session_id.strip():
+            try:
+                todos = await _todo_snapshot_for_history(ctx, session_id.strip())
+            except Exception:  # noqa: BLE001 - todo 快照失败不得影响历史消息返回
+                logger.warning(
+                    "[history.get] todo snapshot failed: session_id=%s",
+                    session_id,
+                    exc_info=True,
+                )
+                todos = None
+            if isinstance(todos, dict):
+                # 部分 adapter（如 flash）返回 task.update 形态的 dict（tasks/todo_meta），原样并入 data。
+                data = {**data, **todos}
+            elif todos is not None:
+                data = {**data, "todos": list(todos)}
+                todo_meta = getattr(todos, "todo_meta", None)
+                if todo_meta is not None:
+                    data["todo_meta"] = todo_meta
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
