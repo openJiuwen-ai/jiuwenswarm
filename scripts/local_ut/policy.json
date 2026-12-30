@@ -2,7 +2,7 @@
   "framework": {
     "Dockerfile": "b39e0c27008732c90a278ae5c84290554e7947277f44e94717e24785caa31256",
     "collection_record.py": "b1527940eb211186fc9e917297e2a85928cf336218ba51d4eda7a4c3b909a46d",
-    "proof.py": "b1ef1daae4dcb3491695a3d144c6920ebdc74c40faa867f6966cc5a1bbf3cb6d",
+    "proof.py": "4e23e64d97dafa2b925d2e5cc50a1137805c79f1b541868fb8fa2454add59abe",
     "run_tests.sh": "2af6aecf2291e4cc153d070ff2925db0341e115cd28950649146f2fca993b33d"
   },
   "max_age_days": 90,

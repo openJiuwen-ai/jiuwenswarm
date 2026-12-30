@@ -277,6 +277,7 @@ curl -H "Authorization: Bearer $JIUWENBOX_API_TOKEN" http://127.0.0.1:8321/healt
 | 变量 / 参数 | 说明 |
 | --- | --- |
 | `JIUWENBOX_API_TOKEN` | 服务端与 CLI **共用**；未设置 = 不启用认证 |
+| `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK` | 显式危险开关：设为 `1` 时，即使无法安装 iptables 管理端口保护规则且未配置 API Token，也允许继续创建 host 模式沙箱。 |
 | `jiuwenbox-server --api-token` | 启动参数，优先级高于 env |
 | `jiuwenbox --api-token` | CLI 参数，优先级高于 env |
 
@@ -459,7 +460,7 @@ UID 权限与 bwrap 仍待现场验证。
 | 模式 | 行为 |
 | --- | --- |
 | `isolated`（默认） | 为每个沙箱创建独立网络命名空间（`jbx-{sandbox_id}`），通过 veth uplink 连接宿主机默认路由，并在沙箱 netns 内安装 `egress` / `ingress` iptables 规则。 |
-| `host` | 沙箱进程共享宿主机网络命名空间。**不会**在沙箱内安装 egress/ingress 防火墙规则，`blocked_ips`、`blocked_domains` 等字段不生效。host 模式仅通过 `uid-owner` iptables 保护 jiuwenbox 管理端口（默认 8321），防止沙箱进程访问管理 API。 |
+| `host` | 沙箱进程共享宿主机网络命名空间。**不会**在沙箱内安装 egress/ingress 防火墙规则，`blocked_ips`、`blocked_domains` 等字段不生效。host 模式仅通过 `uid-owner` iptables 保护 jiuwenbox 管理端口（默认 8321），防止沙箱进程访问管理 API；若规则无法安装，则默认拒绝创建 host 模式沙箱，除非已配置 `JIUWENBOX_API_TOKEN`，或运维显式设置 `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK=1` 接受风险。 |
 
 内网部署若需要 egress 封禁（例如 `blocked_ips` 封禁 RFC1918 地址），应使用 `isolated` 模式并配置 `uplink`，不要依赖 `host` 模式。
 
