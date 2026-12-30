@@ -40,6 +40,7 @@ import {
 } from "./core/plan-entry-source.js";
 import {
   StreamingState,
+  type ActiveContextCompression,
   type ContextCompressionStats,
   type HistoryItem,
   type SubtaskState,
@@ -163,6 +164,7 @@ export interface AppSnapshot {
   /** 后端 config.get 成功读取到的技能自演进展示开关。 */
   skillEvolutionEnabled: boolean;
   contextCompression: ContextCompressionStats | null;
+  activeContextCompression?: ActiveContextCompression | null;
   contextWindowLimit: number | null;
   contextUsedPercentage: number | null;
   modelInfo: { provider: string; model: string; version: string };
@@ -364,6 +366,7 @@ export class CliPiAppState {
   /** 配置读取失败时保持 false，避免前端暴露不可用的演进命令。 */
   private skillEvolutionEnabled = false;
   private contextCompression: ContextCompressionStats | null = null;
+  private activeContextCompression: ActiveContextCompression | null = null;
   private contextWindowLimit: number | null = null;
   private contextUsedPercentage: number | null = null;
   private toolExecutions = new Map<string, ToolExecution>();
@@ -559,6 +562,27 @@ export class CliPiAppState {
     },
     setContextCompression: (stats) => {
       this.contextCompression = stats;
+    },
+    setActiveContextCompression: (active) => {
+      if (!active) {
+        this.activeContextCompression = null;
+        return;
+      }
+      const prev = this.activeContextCompression;
+      const sameRun =
+        prev !== null &&
+        ((Boolean(active.operationId) && prev.operationId === active.operationId) ||
+          (!prev.operationId && this.runningCommand === "compact"));
+      this.activeContextCompression = sameRun
+        ? {
+            ...prev,
+            ...active,
+            operationId: active.operationId || prev.operationId,
+            percent: Math.max(prev.percent, active.percent),
+            generatedChars: Math.max(prev.generatedChars ?? 0, active.generatedChars ?? 0),
+            startedAt: prev.startedAt,
+          }
+        : active;
     },
     setContextWindowLimit: (n) => {
       this.contextWindowLimit = n;
@@ -1150,6 +1174,9 @@ export class CliPiAppState {
       evolutionStatus: this.evolutionStatus,
       skillEvolutionEnabled: this.skillEvolutionEnabled,
       contextCompression: this.contextCompression ? { ...this.contextCompression } : null,
+      activeContextCompression: this.activeContextCompression
+        ? { ...this.activeContextCompression }
+        : null,
       contextWindowLimit: this.contextWindowLimit,
       contextUsedPercentage: this.contextUsedPercentage,
       modelInfo: this.modelInfo,
@@ -1206,6 +1233,20 @@ export class CliPiAppState {
   /** Set the currently running command name (for tracking uninterruptible commands) */
   setRunningCommand(name: string | null): void {
     this.runningCommand = name;
+    if (name === "compact") {
+      if (!this.activeContextCompression) {
+        this.activeContextCompression = {
+          operationId: "",
+          stage: "preparing",
+          percent: 5,
+          startedAt: Date.now(),
+        };
+      }
+    } else if (name === null && this.activeContextCompression && !this.activeContextCompression.operationId) {
+      this.activeContextCompression = null;
+    } else if (name === null) {
+      this.activeContextCompression = null;
+    }
     this.emitChange();
   }
 
@@ -2093,6 +2134,7 @@ export class CliPiAppState {
     this.teamMessageEvents = [];
     this.evolutionStatus = "idle";
     this.contextCompression = null;
+    this.activeContextCompression = null;
     this.contextWindowLimit = null;
     this.contextUsedPercentage = null;
     this.clearToolExecutionState();
