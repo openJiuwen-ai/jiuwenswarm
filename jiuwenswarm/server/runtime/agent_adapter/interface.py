@@ -1994,8 +1994,8 @@ class JiuWenSwarm:
         self._heartbeat_service: Any | None = None
         self._permissions_changed_notifier: Callable[[], None] | None = None
         self._permissions_external_input_context_builder: Callable[..., Any] | None = None
-        # Preserve an SDK-declared root Agent across the SkillNet rebuild hook.
-        # Default Agent builds retain their historical no-argument reload path.
+        # Full snapshots belong to SkillNet. Personal Web Code roots retain
+        # only the routing fields shared by skill and plugin rebuilds.
         self._runtime_agent_create_snapshot: tuple[
             dict[str, Any] | None,
             str,
@@ -2191,17 +2191,14 @@ class JiuWenSwarm:
             mode: 实例化模式，"claw"（默认）或 "code"，透传给底层 adapter.
             sub_mode: 子模式
         """
-        runtime_agent_snapshot = (
-            (
-                deepcopy(config) if config is not None else None,
-                mode,
-                sub_mode,
-                deepcopy(agent_definition),
-            )
-            if agent_definition is not None or is_normal_mode(mode)
-            else None
-        )
         adapter = self._ensure_adapter(mode=mode)
+        runtime_agent_snapshot = None
+        if agent_definition is not None or is_normal_mode(mode):
+            runtime_agent_snapshot = (deepcopy(config), mode, sub_mode, deepcopy(agent_definition))
+        elif mode == "code" and sub_mode in (None, "", "normal", "plan"):
+            routing = self._web_code_rebuild_config(config)
+            if routing is not None:
+                runtime_agent_snapshot = (routing, mode, sub_mode, None)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)
@@ -2217,19 +2214,45 @@ class JiuWenSwarm:
             asyncio.create_task(adapter.try_start_dreaming(
                 busy_checker=lambda: sm.has_active_tasks(),))
 
+    def _web_code_rebuild_config(self, config: dict[str, Any] | None) -> dict[str, str] | None:
+        """Keep only the routing fields needed to rebuild a personal Web Code root."""
+        if self._sdk_name != "harness" or is_enterprise():
+            return None
+
+        config = config or {}
+        channel = config.get("channel_id")
+        channel = str(channel).strip() if channel is not None else ""
+        if not channel:
+            # A partial creation may inherit the channel, never the project.
+            previous = getattr(self, "_runtime_agent_create_snapshot", None)
+            if not previous or previous[1] != "code" or previous[3] is not None:
+                return None
+            channel = (previous[0] or {}).get("channel_id")
+        if channel != "web":
+            return None
+
+        # AgentManager's cache key folds case and cannot recover the original path.
+        routing = {"channel_id": channel}
+        project_dir = config.get("project_dir")
+        if isinstance(project_dir, str) and Path(project_dir).is_absolute():
+            routing["project_dir"] = project_dir
+        return routing
+
+    async def _rebuild_root_after_change(self, *, skillnet_complete: bool = False) -> None:
+        """Rebuild this root without replaying session settings or refreshing other roots."""
+        snapshot = getattr(self, "_runtime_agent_create_snapshot", None)
+        if snapshot is not None:
+            config, mode, sub_mode, definition = snapshot
+            if skillnet_complete or (mode == "code" and definition is None):
+                await self.create_instance(
+                    deepcopy(config), mode=mode, sub_mode=sub_mode, agent_definition=deepcopy(definition),
+                )
+                return
+        await self.create_instance()
+
     async def _on_skillnet_install_complete(self) -> None:
         """Reload the agent and refresh live team skill rails after async install."""
-        snapshot = self._runtime_agent_create_snapshot
-        if snapshot is None:
-            await self.create_instance()
-        else:
-            config, mode, sub_mode, definition = deepcopy(snapshot)
-            await self.create_instance(
-                config,
-                mode=mode,
-                sub_mode=sub_mode,
-                agent_definition=definition,
-            )
+        await self._rebuild_root_after_change(skillnet_complete=True)
         await self._reload_team_skill_rails()
 
     @staticmethod
@@ -3125,7 +3148,7 @@ class JiuWenSwarm:
             if payload.get("confirmation_required"):
                 _reload_after_skills = False
             if _reload_after_skills:
-                await self.create_instance()
+                await self._rebuild_root_after_change()
                 await self._reload_team_skill_rails(request.session_id)
             elif handler_name == "handle_skills_uninstall" and payload.get("success"):
                 # 卸载只需轻量刷新 skill rail，不需要全量重建 agent 实例。
@@ -3159,7 +3182,7 @@ class JiuWenSwarm:
                         request, payload
                     )
                     if payload.get("success"):
-                        await self.create_instance()
+                        await self._rebuild_root_after_change()
                         await self._reload_team_skill_rails(request.session_id)
         except Exception as exc:
             logger.error("[JiuWenSwarm] skills 请求处理失败: %s", exc)
@@ -3653,7 +3676,7 @@ class JiuWenSwarm:
                 "handle_plugins_reload",
             ]
             if _reload_after:
-                await self.create_instance()
+                await self._rebuild_root_after_change()
         except Exception as exc:
             logger.error("[JiuWenSwarm] plugins 请求处理失败: %s", exc)
             return AgentResponse(
