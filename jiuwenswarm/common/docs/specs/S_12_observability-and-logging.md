@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_12 / observability-and-logging |
 | 关联模块 | jiuwenswarm/common/{audit_emit, audit_gate, audit_net, log_context, log_preview, openjiuwen_logging, debug_dump, openjiuwen_rail_compat, stage_timer}.py |
-| 最近一次修订日期 | 2026-12-17 |
-| 关联 feature | [F_04_agent-timing-logs](../../server/docs/features/F_04_agent-timing-logs.md) |
+| 最近一次修订日期 | 2026-12-29 |
+| 关联 feature | [F_04_agent-timing-logs](../../server/docs/features/F_04_agent-timing-logs.md)、[F_04_log-mask-regex-bounded-latency](../features/F_04_log-mask-regex-bounded-latency.md) |
 
 ## 范围 / 边界
 
@@ -65,6 +65,14 @@
 - **N10 计时器单次使用**：`StageTimer` 每次 pass 新建、非线程安全；`monotonic` 绑定
   模块属性便于测试注入；`render(slowest_first=True)` 单行 `name=ms` 格式是日志解析
   契约。
+- **N11 内置脱敏正则量词必须有界**：内置规则的贪婪量词必须带上界（`builtin_email`
+  local-part `{1,64}` / domain `{1,255}`，RFC 5321/1035 合法上限）。无界量词在点分
+  长跑（base64 / 版本串 / 长路径列表形态）上每个 `\b` 起点贪婪扫满剩余全文后回溯
+  失败，O(n²)——32K 实测 ~3.7s、256K ~240s，脱敏在调用线程（事件循环）同步执行，
+  单条消息即可钉死循环触发 watchdog 判死（BUG20261228452064）。回归探针
+  `tests/unit_tests/gateway/test_log_masking.py`（计时断言超时即红）。详见
+  [B_19](../bugfix/B_19_log-mask-email-regex-bounded.md) 与
+  [F_04](../features/F_04_log-mask-regex-bounded-latency.md)。
 
 ## 接口契约
 
@@ -120,6 +128,8 @@ Swarm 优先保留显式请求号。没有请求号时先使用现有性能上�
 - 改 SDK 引导时序 → 导入顺序矩阵（bootstrap 先于 openjiuwen logger 触发模块）回归。
 - 升级 openjiuwen SDK → N9 签名过滤回归 + 4 个 Skill*Rail 包装点确认。
 - 改 dump 输出路径 / 格式 → 采集侧（日志平台）解析同步。
+- 改内置脱敏正则 pattern → 量词有界复核（N11）+ 计时探针回归（32K 病态形态
+  计时断言）+ 正常文本逐字节基线（V-03 类用例）三件套，缺一不可。
 
 ## 与其它 spec 的关系
 

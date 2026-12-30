@@ -158,9 +158,16 @@ _BUILTIN_RULES: list[CompiledMaskingRule] = [
         priority=10,
     ),
     # --- PII（邮箱 / 手机 / 身份证）：纯掩码，不附指纹 ---
+    # BUG20261228452064：量词必须带上界（local ≤64 / domain ≤255，RFC 5321/1035
+    # 合法上限）。无界 '+' 在点分长跑（base64/版本串/长路径列表形态）上因 \b 起点
+    # 密集 + local-part 字符类含 '.'，从每个起点贪婪扫满剩余全文后回溯失败，O(n²)
+    # ——32K 实测 ~3.7s、256K ~240s，脱敏在调用线程（事件循环）同步执行，单条
+    # 消息即可钉死循环触发 watchdog 判死。上界把扫描与回溯深度钉死，整条 sub 线性
+    # （三形态 32K ~19ms / 256K ~150ms）。防回退探针：test_log_masking.py 计时
+    # 断言。详见 common/docs/bugfix/B_19、specs/S_12 N11。
     CompiledMaskingRule(
         "builtin_email",
-        re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[A-Za-z]{2,}\b"),
+        re.compile(r"\b[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,255}\.[A-Za-z]{2,}\b"),
         DEFAULT_REPLACEMENT,
         name="邮箱",
         priority=20,
