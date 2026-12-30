@@ -17,7 +17,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Awaitable
@@ -686,7 +686,7 @@ def build_ark_stage_invoker(
         if prompt_version is not None:
             receipt["prompt_version"] = prompt_version
 
-        def save() -> None:
+        async def save() -> None:
             receipt["latency_ms"] = round(
                 (time.perf_counter() - started_at) * 1_000, 3
             )
@@ -698,10 +698,12 @@ def build_ark_stage_invoker(
                 **call_context,
             }
             if receipt_sink is not None:
-                receipt_sink(record)
+                # Provider receipts are durable facts; write them off the
+                # business loop so a SQLite insert cannot stall chat send.
+                await asyncio.to_thread(receipt_sink, record)
 
         invocation_receipts.append(receipt)
-        save()
+        await save()
         effective_temperature = config.effective_temperature
 
         async def send(perform: Callable[[], Awaitable[Any]]) -> Any:
@@ -796,7 +798,7 @@ def build_ark_stage_invoker(
             if effective_temperature != config.effective_temperature:
                 receipt["temperature_repaired"] = effective_temperature
             status = "received"
-            save()
+            await save()
             status = (
                 "refused" if refusal
                 else "truncated" if receipt["finish_reason"] == "length"
@@ -884,7 +886,7 @@ def build_ark_stage_invoker(
                 receipt["failure_reason"] = provider_failure_reason(exc)
             raise
         finally:
-            save()
+            await save()
 
     def record_validation(response: Any, outcome: str) -> None:
         entry = validation_receipts.pop(id(response), None)
@@ -949,16 +951,26 @@ def record_provider_validation(invoke_stage: Any, response: Any, outcome: str) -
         recorder(response, outcome)
 
 
-@contextmanager
-def provider_validation(invoke_stage: Any, response: Any):
+@asynccontextmanager
+async def provider_validation(invoke_stage: Any, response: Any):
     """Record the existing consumer's decision without changing validation."""
     try:
         yield
     except Exception:
-        record_provider_validation(invoke_stage, response, "business_validation_failed")
+        await asyncio.to_thread(
+            record_provider_validation,
+            invoke_stage,
+            response,
+            "business_validation_failed",
+        )
         raise
     else:
-        record_provider_validation(invoke_stage, response, "business_validated")
+        await asyncio.to_thread(
+            record_provider_validation,
+            invoke_stage,
+            response,
+            "business_validated",
+        )
 
 
 async def invoke_stage_with_shape_repair(
@@ -1018,7 +1030,7 @@ async def invoke_stage_with_shape_repair(
         if coerce is not None:
             repaired = coerce(repaired)
         try:
-            with provider_validation(invoke_stage, repaired):
+            async with provider_validation(invoke_stage, repaired):
                 validate(repaired)
         except ValueError:
             logger.warning(
@@ -1049,7 +1061,7 @@ async def invoke_stage_with_shape_repair(
     if coerce is not None:
         raw = coerce(raw)
     try:
-        with provider_validation(invoke_stage, raw):
+        async with provider_validation(invoke_stage, raw):
             validate(raw)
         return raw
     except ValueError as exc:
