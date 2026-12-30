@@ -1,5 +1,8 @@
 # Desktop automation (cua_agent)
 
+For continuous voice control from the desktop chat window, see [jiuwendive](jiuwendive.md).
+This page covers the separate `cua_agent` subagent.
+
 `cua_agent` is JiuwenSwarm's desktop automation (computer-use) subagent. It observes the
 host through **window screenshots** and operates native application windows with **real
 mouse and keyboard input**: Notepad, Office, IDEs, chat clients, system dialogs, settings

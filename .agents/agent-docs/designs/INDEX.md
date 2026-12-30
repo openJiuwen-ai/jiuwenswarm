@@ -27,6 +27,7 @@ generated: true
 | [channel-access](#module-channel-access) |
 | [channels/web/frontend](#module-channels-web-frontend) |
 | [connectors](#module-connectors) |
+| [desktop](#module-desktop) |
 | [docs](#module-docs) |
 | [extension-runtime](#module-extension-runtime) |
 | [gateway](#module-gateway) |
@@ -227,6 +228,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
+
+<a id="module-desktop"></a>
+
+## desktop
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-0812-jiuwendive](proposals/D-20261229-0812-jiuwendive/design.md) | jiuwendive 桌面语音控制 | draft | chuangw494-boop | tooling | 2026-12-29 |
 
 <a id="module-docs"></a>
 
@@ -778,6 +789,12 @@ generated: true
 <a id="module-web-ui"></a>
 
 ## web-ui
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-0812-jiuwendive](proposals/D-20261229-0812-jiuwendive/design.md) | jiuwendive 桌面语音控制 | draft | chuangw494-boop | tooling | 2026-12-29 |
 
 ### 开发后 (archive)
 
