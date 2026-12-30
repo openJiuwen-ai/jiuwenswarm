@@ -1086,7 +1086,7 @@ async def install_hub_mcp(
                 raise ValueError(
                     f"connector source is not registered: {resolved_source_id}"
                 )
-            return await _install_via_provider(
+            result = await _install_via_provider(
                 provider,
                 asset_id=asset,
                 source_id=resolved_source_id,
@@ -1094,6 +1094,8 @@ async def install_hub_mcp(
                 package_name=package_name,
                 metadata=metadata,
             )
+        _notify_asset_scan_operation()
+        return result
 
     def reject_builtin_conflict(package_id: str) -> None:
         if (_builtin_root() / package_id).exists():

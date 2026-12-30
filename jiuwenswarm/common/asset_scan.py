@@ -358,27 +358,33 @@ class ScanLedger:
         try:
             with self.path.open("r", encoding="utf-8") as handle:
                 data = json.load(handle)
-            if isinstance(data, dict):
-                data.setdefault("roots", {})
-                data.setdefault("records", {})
-                data.setdefault("events", [])
-                return data
         except FileNotFoundError:
-            pass
-        except (OSError, ValueError):
-            logger.warning("[asset-scan] ledger unreadable; starting from empty view", exc_info=True)
-        return self._empty()
+            return self._empty()
+        if not isinstance(data, dict):
+            raise ValueError("ledger root must be a JSON object")
+        data.setdefault("roots", {})
+        data.setdefault("records", {})
+        data.setdefault("events", [])
+        return data
 
     def _drop_cache(self) -> None:
         with self._cache_lock:
             self._cache_data, self._cache_sig, self._cache_exists = None, None, False
 
-    def _load_raw(self) -> dict[str, Any]:
+    def _load_raw(self, *, strict: bool = False) -> dict[str, Any]:
         with self._cache_lock:
             exists, sig = self._file_signature()
-            if self._cache_data is not None and self._cache_exists == exists and self._cache_sig == sig:
+            if not strict and self._cache_data is not None and self._cache_exists == exists and self._cache_sig == sig:
                 return self._cache_data
-        data = self._read_disk()
+        try:
+            data = self._read_disk()
+        except (OSError, ValueError):
+            if strict:
+                raise
+            logger.warning("[asset-scan] ledger unreadable; starting from empty view", exc_info=True)
+            data = self._empty()
+        if strict:
+            return data
         with self._cache_lock:
             self._cache_data, self._cache_sig, self._cache_exists = data, sig, exists
         return data
@@ -389,11 +395,15 @@ class ScanLedger:
     def _write_locked(self, data: dict[str, Any]) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
         tmp_fd, tmp_name = tempfile.mkstemp(prefix=".ledger-", suffix=".json", dir=self.directory)
+        has_fchmod = hasattr(os, "fchmod")
         try:
-            os.fchmod(tmp_fd, 0o600)
+            if has_fchmod:
+                os.fchmod(tmp_fd, 0o600)
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
                 tmp_fd = -1
                 json.dump(data, handle, ensure_ascii=False, sort_keys=True, indent=2)
+            if not has_fchmod:
+                os.chmod(tmp_name, 0o600)
             os.replace(tmp_name, self.path)
         finally:
             if tmp_fd >= 0:
@@ -406,7 +416,7 @@ class ScanLedger:
     def _mutate(self, mutator: Callable[[dict[str, Any]], Any], *, timeout: float = 30.0) -> Any:
         with _FileLock(self.lock_path, self._write_lock, timeout=timeout):
             self._drop_cache()
-            data = copy.deepcopy(self._load_raw())
+            data = copy.deepcopy(self._load_raw(strict=True))
             result = mutator(data)
             self._write_locked(data)
             # Invalidate instead of re-stat: another writer may reuse the signature.
@@ -1096,8 +1106,6 @@ def classify_scan_outcome(asset: DiscoveredAsset, outcome: ScannerOutcome, cfg: 
     if raw_status in {"failed", "error", "cancelled", "canceled"} or raw_error:
         reason = str(raw_error or payload.get("reason") or f"scanner_status_{raw_status or 'error'}")
         return {**out, "status": "failed", "scan_reason": reason[:400]}
-    if raw_status != "completed":
-        return {**out, "status": "degraded", "scan_reason": f"scanner_status_unrecognized:{raw_status or 'missing'}"}
     risks_raw = payload.get("risks")
     risks = [item for item in risks_raw if isinstance(item, Mapping)] if isinstance(risks_raw, list) else []
     overall = _normalize_overall_risk(payload.get("overall_risk_level"))
@@ -1105,11 +1113,20 @@ def classify_scan_outcome(asset: DiscoveredAsset, outcome: ScannerOutcome, cfg: 
         max_risk = _max_risk(risks)
         if _RISK_SEVERITY.get(overall, -1) < _RISK_SEVERITY.get(max_risk, 0):
             overall = max_risk
+    summary = _summary_of_risks(risks)
+    has_findings = bool(risks) or overall in _FINDING_SEVERITIES
+    in_progress = raw_status in {"running", "pending", "queued", "in_progress", "submitted"}
+    if raw_status != "completed" and not (has_findings and not in_progress):
+        return {
+            **out,
+            "status": "degraded",
+            "scan_reason": f"scanner_status_unrecognized:{raw_status or 'missing'}",
+            "findings_summary": summary,
+        }
     no_llm = has_no_llm_warning(payload)
     any_warning = has_stage_warning(payload)
     degraded_reason = "llm_degraded_no_llm_warning" if no_llm else "scanner_stage_warning"
-    summary = _summary_of_risks(risks)
-    if risks or overall in _FINDING_SEVERITIES:
+    if has_findings:
         return {
             **out,
             "status": "finding_present",
@@ -1473,6 +1490,9 @@ class AssetScanService:
         self._tasks.add(task)
         task.add_done_callback(lambda t, k=key: self._on_scan_done(k, t))
 
+    def _active_inflight_count(self) -> int:
+        return sum(1 for task in self._inflight.values() if not task.done())
+
     def _on_scan_done(self, key: str, task: asyncio.Task) -> None:
         if self._inflight.get(key) is task:
             self._inflight.pop(key, None)
@@ -1501,7 +1521,7 @@ class AssetScanService:
                     kept.append(queued)
             self._scan_queue = kept
             self._queued_scan_keys.discard(key)
-        if len(self._inflight) >= max(1, int(cfg.max_inflight_scans)):
+        if self._active_inflight_count() >= max(1, int(cfg.max_inflight_scans)):
             self._scan_queue.append((snapshot, asset, content_hash, cfg, retry_count_before))
             self._queued_scan_keys.add(key)
             return False
@@ -1520,11 +1540,12 @@ class AssetScanService:
         except Exception:  # noqa: BLE001
             cfg = None
         max_inflight = max(1, int(cfg.max_inflight_scans)) if cfg else DEFAULT_MAX_INFLIGHT_SCANS
-        while self._scan_queue and len(self._inflight) < max_inflight:
+        while self._scan_queue and self._active_inflight_count() < max_inflight:
             snapshot, asset, content_hash, qcfg, retry_before = self._scan_queue.pop(0)
             key = self._asset_key(asset)
             self._queued_scan_keys.discard(key)
-            if key in self._inflight:
+            inflight = self._inflight.get(key)
+            if inflight is not None and not inflight.done():
                 shutil.rmtree(snapshot, ignore_errors=True)
                 continue
             self._start_scan_task(snapshot, asset, content_hash, qcfg, retry_before)
@@ -1755,7 +1776,7 @@ class AssetScanService:
                     else:
                         counts["unchanged"] += 1
                         continue
-                elif existing is None and not initialized:
+                elif existing is None and not initialized and trigger != "operation":
                     counts["baseline"] += 1
                     items.append(_PreparedItem(asset=asset, action="baseline", content_hash=active_hash))
                     continue
@@ -1873,6 +1894,9 @@ class AssetScanService:
                         "scan_reason": item.scan_reason,
                         "failure_kind": item.failure_kind,
                         "hash_failed": is_hash_failure,
+                        "findings_summary": {"count": 0, "by_severity": {}, "risks": []},
+                        "audit_ref": "",
+                        "flow_used": "",
                         "scanner_config_key": cfg_key,
                         "retry_boot_id": self._boot_id,
                         **retry_fields,
@@ -1902,6 +1926,7 @@ class AssetScanService:
                     fields = {
                         **common, "status": "pending", "scan_reason": item.scan_reason or "pending_resume",
                         "findings_summary": {"count": 0, "by_severity": {}, "risks": []}, "audit_ref": "",
+                        "flow_used": "",
                         "parent_asset_id": asset.parent_asset_id, "parent_asset_kind": asset.parent_asset_kind,
                         "failure_kind": "", "hash_failed": False, "scanner_config_key": cfg_key,
                         "retry_boot_id": self._boot_id, "retry_count": int(item.retry_count_before),
@@ -1933,6 +1958,7 @@ class AssetScanService:
             if self._pending_updates:
                 continue
             if self._scan_queue:
+                await asyncio.sleep(0)
                 self._drain_queues()
                 continue
             return
