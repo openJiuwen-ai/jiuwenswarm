@@ -159,7 +159,7 @@ def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="单 AgentServer Pod N 并发 chat.send（不同 user_id + session_id）",
     )
-    p.add_argument("--host", default="192.168.1.90", help="Gateway / Web Node 地址")
+    p.add_argument("--host", default="localhost", help="Gateway / Web Node 地址，默认 localhost，按部署环境显式传入")
     p.add_argument("--web-port", type=int, default=30086, help="Web NodePort，默认 30086")
     p.add_argument("--ws-path", default="/ws", help="WebSocket 路径，默认 /ws")
     p.add_argument("--ws-url", help="完整 WebSocket URL，设置后忽略 --host/--web-port")
