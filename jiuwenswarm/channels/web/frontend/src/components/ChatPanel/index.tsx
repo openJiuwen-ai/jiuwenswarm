@@ -2679,6 +2679,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                 <InputArea
                   ref={inputAreaRef}
                   workContextActions={workContextActions}
+                  hasConversation={hasConversation}
                   onSubmit={handleSendMessage}
                   onEnsureSession={onEnsureSession}
                   onForkSession={onForkSession}
@@ -2776,6 +2777,7 @@ export const ChatPanel = React.memo(function ChatPanel({
           <InputArea
             ref={inputAreaRef}
             workContextActions={workContextActions}
+            hasConversation={hasConversation}
             onSubmit={handleSendMessage}
             onEnsureSession={onEnsureSession}
             onForkSession={onForkSession}

@@ -481,6 +481,8 @@ interface InputAreaProps {
    */
   onDrainTaskQueueIfIdle?: (sessionId: string) => void;
   workContextActions?: ReactNode;
+  /** True once the welcome page has switched to the bottom-docked conversation layout. */
+  hasConversation?: boolean;
 }
 
 export type InputAreaHandle = {
@@ -938,6 +940,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onClearGoal,
     onDrainTaskQueueIfIdle,
     workContextActions,
+    hasConversation = false,
   },
   ref,
 ) {
@@ -4497,6 +4500,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
   const showSlashSuggestionBelow =
     showWorkContextRow &&
+    !hasConversation &&
     (composerSuggestion?.kind === 'slash' ||
       composerSuggestion?.kind === 'skill' ||
       composerSuggestion?.kind === 'slashArg');

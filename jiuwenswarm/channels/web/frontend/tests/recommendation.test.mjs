@@ -565,6 +565,52 @@ test('downward slash suggestions raise the input container above welcome topics'
   }
 });
 
+test('slash suggestions stay above the composer after draft commands add timeline content', async () => {
+  const panel = await mountWelcome('new', { holdResponses: true });
+  try {
+    // Local commands such as /extension can add a result message to the draft
+    // session and switch the panel to the bottom-docked layout without creating
+    // a real session. The composer must then open slash suggestions upward
+    // instead of extending below the clipped bottom edge.
+    await react.act(async () => {
+      useChatStore.getState().addMessage('new', {
+        id: 'local-extension-result',
+        role: 'system',
+        content: 'Extension command help',
+        timestamp: new Date().toISOString(),
+      });
+      await settle();
+    });
+    assert.equal(document.querySelector('[data-testid="chat-panel-welcome"]'), null);
+    assert.ok(document.querySelector('[data-testid="chat-panel-compose"]'));
+
+    await react.act(async () => {
+      const input = editor();
+      input.focus();
+      input.textContent = '/';
+      const range = document.createRange();
+      range.selectNodeContents(input);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await react.act(settle);
+
+    const menu = document.querySelector('[data-testid="chat-panel-composer-suggestion"]');
+    assert.ok(menu);
+    assert.equal(menu.classList.contains('chat-composer-suggestion--below'), false);
+    assert.ok(menu.closest('[data-testid="chat-panel-input-container"]'));
+    assert.equal(menu.closest('[data-testid="chat-panel-work-context-wrapper"]'), null);
+    const container = document.querySelector('[data-testid="chat-panel-input-container"]');
+    assert.ok(container.classList.contains('chat-input-container--suggestion-open'));
+  } finally {
+    await panel.unmount();
+    useChatStore.getState().removeRuntime('new');
+  }
+});
+
 test('a pool that answers at once is shown without a static entrance first', async () => {
   const panel = await mountWelcome('sess-no-flash', { holdResponses: true });
   try {
