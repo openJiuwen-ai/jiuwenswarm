@@ -2129,13 +2129,20 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 # The todo tool itself is loaded from the main workspace below, so
                 # this stays authoritative even when a resumed/supplement turn uses
                 # a different stream session object.
-                await self._emit_todo_updated(
-                    session,
-                    todo_sid,
-                    tool_name=tool_name,
-                    arguments=getattr(tc, "arguments", None),
-                    snapshot=getattr(ctx.inputs.tool_result, "todo_snapshot", None),
-                )
+                snapshot = getattr(ctx.inputs.tool_result, "todo_snapshot", None)
+                # A failed call (validation/execution error) commits nothing and
+                # carries no snapshot. Rereading disk here would filter the
+                # previous generation under a new token and broadcast an empty
+                # todo.updated, wiping the frontend list. Emit only when the call
+                # succeeded or produced a committed snapshot.
+                if ctx.exception is None or snapshot is not None:
+                    await self._emit_todo_updated(
+                        session,
+                        todo_sid,
+                        tool_name=tool_name,
+                        arguments=getattr(tc, "arguments", None),
+                        snapshot=snapshot,
+                    )
 
     # ------------------------------------------------------------------
     # on_model_exception: attempt context repair
