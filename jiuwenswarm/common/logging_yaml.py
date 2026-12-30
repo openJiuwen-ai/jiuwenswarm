@@ -34,7 +34,8 @@ def _log_dir_nodes(root: yaml.Node) -> Iterator[yaml.Node]:
 
 
 def _escape_path(path: str) -> str:
-    # Leave YAML-escaped backslashes in pairs and complete any odd run.
+    # A bare backslash in this spelling is a path separator, even before uXXXX.
+    # Keep already paired separators and complete any odd run.
     escaped = _BACKSLASHES.sub(lambda run: run[0] + "\\" * (len(run[0]) % 2), path)
     # A raw UNC path starts with two backslashes before the server name.
     if path.startswith('"' + "\\" * 2):
@@ -45,8 +46,8 @@ def _escape_path(path: str) -> str:
 def normalize_logging_paths_yaml(content: str) -> str:
     """Escape Windows prefixes written with bare separators in logging paths.
 
-    A doubled drive or UNC separator denotes standard YAML and keeps its
-    existing escape sequences, including Unicode escapes.
+    A doubled first separator denotes standard YAML and keeps its escapes.
+    Use that spelling for paths that contain YAML escapes such as Unicode.
     """
     if "logging" not in content:
         return content

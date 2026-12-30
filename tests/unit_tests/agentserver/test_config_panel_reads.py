@@ -38,6 +38,28 @@ def panel_files(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_control_config_reads_keep_settings_with_a_windows_log_directory(panel_files):
+    config, _ = panel_files
+    config.write_text(
+        "preferred_language: zh\n"
+        "setup_guide:\n"
+        "  enabled: false\n"
+        "logging:\n"
+        "  gateway:\n"
+        '    dir: "D:\\logtest"\n',
+        encoding="utf-8",
+    )
+
+    panel = await service.handle_config_request(_request())
+    locale = await service.handle_config_request(
+        AgentRequest(request_id="locale", channel_id="web", req_method=ReqMethod.LOCALE_GET_CONF, params={})
+    )
+
+    assert panel.ok and panel.payload["setup_guide_enabled"] == "false"
+    assert locale.ok and locale.payload["preferred_language"] == "zh"
+
+
+@pytest.mark.asyncio
 async def test_first_config_request_shares_background_read_without_blocking_front(panel_files, monkeypatch):
     loop_thread = threading.get_ident()
     entered, release, joined = threading.Event(), threading.Event(), threading.Event()
