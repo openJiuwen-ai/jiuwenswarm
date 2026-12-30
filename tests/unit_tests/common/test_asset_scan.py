@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import json
 import os
@@ -41,6 +42,23 @@ from jiuwenswarm.common.asset_scan import (
     set_scan_service,
     has_no_llm_warning,
 )
+
+
+def _ensure_e2a_stub(monkeypatch) -> None:
+    if importlib.util.find_spec("e2a") is not None:
+        return
+    e2a_pkg = types.ModuleType("e2a")
+    e2a_pkg.__path__ = []
+    provider_domains = types.ModuleType("e2a.provider_domains")
+    provider_domains.PROVIDER_DOMAIN_MCP_REGISTRY = "mcp_registry_test"
+    e2a_pkg.provider_domains = provider_domains
+    monkeypatch.setitem(sys.modules, "e2a", e2a_pkg)
+    monkeypatch.setitem(sys.modules, "e2a.provider_domains", provider_domains)
+
+
+@pytest.fixture
+def ensure_e2a(monkeypatch):
+    _ensure_e2a_stub(monkeypatch)
 
 
 def _cfg(**overrides) -> ScanConfig:
@@ -707,17 +725,7 @@ def test_rest_real_contract_clean_skill_is_passed(tmp_path: Path):
     assert classify_scan_outcome(package, pkg_outcome, _cfg())["status"] == "generic_observed"
 
 
-def test_mcp_registry_scan_guard_exception_does_not_break_api(monkeypatch):
-    import types
-
-    # Unit env lacks the optional e2a dependency; provide the provider domain
-    # constant needed only for registry's common-provider self-registration.
-    if "e2a" not in sys.modules:
-        e2a_pkg = types.ModuleType("e2a")
-        provider_domains = types.ModuleType("e2a.provider_domains")
-        provider_domains.PROVIDER_DOMAIN_MCP_REGISTRY = "mcp_registry_test"
-        sys.modules["e2a"] = e2a_pkg
-        sys.modules["e2a.provider_domains"] = provider_domains
+def test_mcp_registry_scan_guard_exception_does_not_break_api(monkeypatch, ensure_e2a):
     from jiuwenswarm.server.runtime.mcp import registry
 
     def boom(*args, **kwargs):
@@ -1133,14 +1141,7 @@ def test_import_local_mcp_triggers_scan_from_main_loop(monkeypatch):
     assert triggers == [True]
 
 
-def test_mcp_bundled_skill_install_triggers_reconcile(monkeypatch):
-    if "e2a" not in sys.modules:
-        import types
-
-        sys.modules["e2a"] = types.ModuleType("e2a")
-        pd = types.ModuleType("e2a.provider_domains")
-        pd.PROVIDER_DOMAIN_MCP_REGISTRY = "mcp_registry_test"
-        sys.modules["e2a.provider_domains"] = pd
+def test_mcp_bundled_skill_install_triggers_reconcile(monkeypatch, ensure_e2a):
     from jiuwenswarm.server.runtime.mcp import registry
 
     imports = []
@@ -1542,7 +1543,7 @@ def test_flush_failure_keeps_batch_and_persists_later(tmp_path: Path):
 
 
 
-def test_mcp_attach_scan_fields_slim_list_keeps_detail_risks(tmp_path: Path, monkeypatch):
+def test_mcp_attach_scan_fields_slim_list_keeps_detail_risks(tmp_path: Path, monkeypatch, ensure_e2a):
     from jiuwenswarm.server.runtime.mcp import registry
 
     svc = _service(tmp_path, [], lambda *_: _clean_payload(), cfg=_cfg())
@@ -2240,5 +2241,319 @@ def test_skills_rescan_routes_and_handler(tmp_path: Path, monkeypatch):
         monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg(requested=True, enabled=False, effective="off"))
         disabled = await SkillManager.handle_skills_rescan(fake, {"name": "demo-skill"})
         assert disabled["success"] is False and disabled["error_code"] == "scan_disabled"
+
+    asyncio.run(scenario())
+
+
+def test_classify_findings_win_over_missing_status_and_keep_summary_when_in_progress(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    risks = [{"rule_id": "R1", "severity": "high", "risk_point": "bad"}]
+    missing = classify_scan_outcome(
+        asset,
+        ScannerOutcome(
+            source="rest",
+            payload={"risks": risks, "overall_risk_level": "high", "scan_id": "s-missing"},
+        ),
+        _cfg(),
+    )
+    assert missing["status"] == "finding_present"
+    assert missing["risk_level"] == "high"
+    assert missing["audit_ref"] == "s-missing"
+    assert missing["findings_summary"]["count"] == 1
+
+    missing_overall = classify_scan_outcome(
+        asset,
+        ScannerOutcome(source="rest", payload={"overall_risk_level": "high", "risks": []}),
+        _cfg(),
+    )
+    assert missing_overall["status"] == "finding_present"
+    assert missing_overall["risk_level"] == "high"
+
+    running = classify_scan_outcome(
+        asset,
+        ScannerOutcome(
+            source="rest",
+            payload={"status": "running", "risks": risks, "overall_risk_level": "high"},
+        ),
+        _cfg(),
+    )
+    assert running["status"] == "degraded"
+    assert running["findings_summary"]["count"] == 1
+    assert running["findings_summary"]["risks"][0]["rule_id"] == "R1"
+
+
+def test_enterprise_install_hub_mcp_notifies_asset_scan(tmp_path: Path, monkeypatch, ensure_e2a):
+    import contextlib
+
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    notifications: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_scope(**kwargs):
+        yield
+
+    async def fake_provider(*args, **kwargs):
+        return object()
+
+    async def fake_install(provider, **kwargs):
+        return {
+            "id": kwargs.get("asset_id"),
+            "name": "demo-mcp",
+            "installed": True,
+            "source": "hub",
+            "source_id": kwargs.get("source_id"),
+        }
+
+    monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
+    monkeypatch.setattr(marketplace, "_state", lambda: SimpleNamespace(get=lambda *a, **k: None))
+    monkeypatch.setattr(marketplace, "_get_connector_provider", fake_provider)
+    monkeypatch.setattr(marketplace, "_install_via_provider", fake_install)
+    monkeypatch.setattr(marketplace, "_notify_asset_scan_operation", lambda: notifications.append("operation"))
+    monkeypatch.setattr(marketplace, "enterprise_connector_source_scope", fake_scope, raising=False)
+
+    result = asyncio.run(
+        marketplace.install_hub_mcp("asset-1", source_id="src", version_id="v1")
+    )
+    assert result["id"] == "asset-1"
+    assert notifications == ["operation"]
+
+
+def test_operation_reconcile_scans_late_created_root_asset(tmp_path: Path):
+    root_dir = tmp_path / "late-skills"
+    root = RootSpec("agent_skills", root_dir, "skill_dirs")
+    calls: list[str] = []
+    svc = _service(tmp_path, [root], lambda discovered, *_: calls.append(discovered.asset_id) or _clean_payload())
+
+    first = asyncio.run(svc.reconcile("startup", wait=True))
+    assert first["baseline"] == 0 and first["scheduled"] == 0
+    assert svc.ledger.root_initialized("agent_skills") is False
+
+    skill = root_dir / "installed-skill"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: installed\ndescription: test\n---\n# installed\n", encoding="utf-8")
+    (skill / "scripts" / "run.py").write_text("print('ok')\n", encoding="utf-8")
+
+    second = asyncio.run(svc.reconcile("operation", wait=True))
+    assert second["baseline"] == 0 and second["scheduled"] == 1
+    assert calls == ["installed-skill"]
+    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "installed-skill")
+    assert rec is not None and rec["status"] == "passed"
+
+
+def test_failed_scan_clears_stale_findings_summary_audit_and_flow(tmp_path: Path, monkeypatch):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+
+    async def scanner(discovered, archive_bytes, cfg):
+        return {
+            "status": "completed",
+            "overall_risk_level": "high",
+            "risks": [{"rule_id": "R1", "severity": "high", "risk_point": "bad"}],
+            "scan_id": "scan-old",
+            "flow_used": "old-flow",
+        }
+
+    svc = _service(tmp_path, [root], scanner)
+    asyncio.run(svc.reconcile("startup", wait=True))
+    new_asset = _skill_asset(tmp_path, name="new-skill")
+    asyncio.run(svc.reconcile("operation", wait=True))
+    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "new-skill")
+    assert rec is not None and rec["status"] == "finding_present"
+    assert rec["findings_summary"]["count"] == 1
+    assert rec["audit_ref"] == "scan-old" and rec["flow_used"] == "old-flow"
+
+    original_hash = mod.compute_normalized_hash
+
+    def deny_new_asset(path):
+        if Path(path) == new_asset.path:
+            raise PermissionError("read denied")
+        return original_hash(path)
+
+    monkeypatch.setattr(mod, "compute_normalized_hash", deny_new_asset)
+    asyncio.run(svc.reconcile("operation", wait=True))
+    failed = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "new-skill")
+    assert failed is not None and failed["status"] == "failed"
+    assert failed["findings_summary"] == {"count": 0, "by_severity": {}, "risks": []}
+    assert failed["audit_ref"] == ""
+    assert failed["flow_used"] == ""
+
+
+def test_pending_scan_clears_stale_flow_used(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    release = asyncio.Event()
+    started = asyncio.Event()
+    phase = {"n": 0}
+
+    async def scanner(discovered, archive_bytes, cfg):
+        phase["n"] += 1
+        if phase["n"] == 1:
+            return {
+                "status": "completed",
+                "overall_risk_level": "high",
+                "risks": [{"rule_id": "R1", "severity": "high", "risk_point": "bad"}],
+                "scan_id": "scan-flow",
+                "flow_used": "flow-1",
+            }
+        started.set()
+        await release.wait()
+        return _clean_payload("scan-new")
+
+    svc = _service(tmp_path, [root], scanner)
+
+    async def scenario():
+        await svc.reconcile("startup", wait=True)
+        new_asset = _skill_asset(tmp_path, name="new-skill")
+        await svc.reconcile("operation", wait=True)
+        rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "new-skill")
+        assert rec is not None and rec["flow_used"] == "flow-1"
+
+        (new_asset.path / "SKILL.md").write_text("changed\n", encoding="utf-8")
+        counts = await svc.reconcile("operation")
+        assert counts["scheduled"] == 1
+        pending = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "new-skill")
+        assert pending is not None and pending["status"] == "pending"
+        assert pending["flow_used"] == ""
+        release.set()
+        await svc.wait_idle(timeout=2.0)
+
+    asyncio.run(scenario())
+
+
+def test_ledger_corrupt_read_refuses_mutation_and_preserves_file(tmp_path: Path):
+    ledger = ScanLedger(tmp_path / "ledger")
+    ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "keep", {"status": "passed"})
+    corrupt = '{"schema_version": 1, "records": {'
+    ledger.path.write_text(corrupt, encoding="utf-8")
+
+    with pytest.raises((OSError, ValueError)):
+        ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "new", {"status": "passed"})
+    assert ledger.path.read_text(encoding="utf-8") == corrupt
+
+    assert ledger.snapshot()["records"] == {}
+    assert ledger.path.read_text(encoding="utf-8") == corrupt
+
+    ledger.path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "new", {"status": "passed"})
+    assert ledger.path.read_text(encoding="utf-8") == "[]"
+
+
+def test_ledger_write_without_fchmod_uses_chmod_before_replace(tmp_path: Path, monkeypatch):
+    ledger = ScanLedger(tmp_path / "ledger")
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    chmod_calls: list[tuple[str, int]] = []
+    original_chmod = os.chmod
+
+    def recording_chmod(path, mode, *args, **kwargs):
+        chmod_calls.append((Path(path).name, mode))
+        return original_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", recording_chmod)
+    ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "fresh", {"status": "pending"})
+    assert ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")["status"] == "pending"
+    assert any(name.startswith(".ledger-") and mode == 0o600 for name, mode in chmod_calls)
+    assert (ledger.path.stat().st_mode & 0o777) == 0o600
+
+
+def test_mcp_scan_cfg_resolved_once_per_request(tmp_path: Path, monkeypatch, ensure_e2a):
+    from jiuwenswarm.server.runtime.mcp import registry
+
+    calls: list[int] = []
+
+    def fake_resolve():
+        calls.append(1)
+        return _cfg()
+
+    monkeypatch.setattr(mod, "resolve_scan_config", fake_resolve)
+    svc = AssetScanService(
+        ledger=ScanLedger(tmp_path / "ledger"),
+        roots_provider=lambda: [],
+        config_resolver=fake_resolve,
+        scanner=lambda *_: _clean_payload(),
+    )
+    root_dir = tmp_path / "mcp_builtins"
+    root_dir.mkdir()
+    packages = [
+        SimpleNamespace(
+            package_id=f"pkg-{i}",
+            root=root_dir / f"pkg-{i}",
+            integration_type="remote-mcp",
+            raw={},
+            server_config={},
+        )
+        for i in range(3)
+    ]
+    monkeypatch.setattr(registry, "_package_roots", lambda: (root_dir,))
+    monkeypatch.setattr(registry, "iter_mcp_packages", lambda *roots: iter(packages))
+    monkeypatch.setattr(registry, "_index_entry_from_package", lambda package: {"name": package.package_id})
+    monkeypatch.setattr(registry, "_connected_server_names", lambda: set())
+    monkeypatch.setattr(registry, "_connecting_server_names", lambda: set())
+    monkeypatch.setattr(registry, "_bundled_skill_names", lambda package: [])
+    monkeypatch.setattr(registry, "_package_icon_url", lambda package: "")
+    monkeypatch.setattr(registry, "_manifest_update_time", lambda package: 0, raising=False)
+    monkeypatch.setattr(registry, "_manifest_tags", lambda meta: ([], []), raising=False)
+    monkeypatch.setattr(registry, "get_mcp_skills", lambda name: [])
+    monkeypatch.setattr(registry, "get_mcp_tools", lambda name: [])
+    monkeypatch.setattr(
+        registry,
+        "_resolve_package",
+        lambda name: packages[0] if name == packages[0].package_id else None,
+    )
+    set_scan_service(svc)
+    try:
+        items = registry.list_marketplace_mcps("builtin")
+        assert [item["name"] for item in items] == [package.package_id for package in packages]
+        assert all("scan" in item for item in items)
+        assert len(calls) == 1
+
+        calls.clear()
+        detail = registry.get_mcp(packages[0].package_id)
+        assert detail is not None and "scan" in detail
+        assert len(calls) == 1
+
+        calls.clear()
+        direct = registry._build_detail(
+            packages[0].package_id, packages[0], {"name": packages[0].package_id}, set()
+        )
+        assert direct is not None and "scan" in direct
+        assert len(calls) == 1
+    finally:
+        set_scan_service(None)
+
+
+def test_wait_for_background_ignores_done_inflight_and_yields(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    calls: list[str] = []
+    svc = _service(
+        tmp_path,
+        [root],
+        lambda discovered, *_: calls.append(discovered.asset_id) or _clean_payload(),
+        cfg=_cfg(max_inflight_scans=1),
+    )
+
+    async def scenario():
+        await svc.reconcile("startup", wait=True)
+        _skill_asset(tmp_path, name="queued-skill")
+        queued = next(a for a in discover_assets(root) if a.asset_id == "queued-skill")
+        queued_hash = compute_normalized_hash(queued.path)
+        svc.ledger.upsert_record(
+            ASSET_KIND_SKILL,
+            "agent_skills",
+            "queued-skill",
+            {"status": "pending", "content_hash": queued_hash},
+        )
+        snapshot = create_snapshot(queued.path, svc.ledger.snapshot_root)
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        svc._inflight["skill|agent_skills|stale-done"] = done
+        svc._scan_queue.append((snapshot, queued, queued_hash, svc.config(), 0))
+        svc._queued_scan_keys.add(svc._asset_key(queued))
+        await asyncio.wait_for(svc._wait_for_background(include_scheduled=False), timeout=2.0)
+        assert calls == ["queued-skill"]
+        rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "queued-skill")
+        assert rec is not None and rec["status"] == "passed"
 
     asyncio.run(scenario())
