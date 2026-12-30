@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { ContextCompressionRuntime } from '../types';
+import {
+  computeCompressionDisplayPercent,
+  type ContextCompressionProgress,
+} from '../utils/contextCompression';
 
 const ELAPSED_TICK_MS = 1000;
 
@@ -47,4 +51,48 @@ export function useContextCompressionElapsed(
   runtime?: ContextCompressionRuntime,
 ): number | undefined {
   return useElapsedSeconds(runtime?.startedAt, runtime?.status === 'running');
+}
+
+/**
+ * Compute a monotonically increasing display percent for one compression run.
+ *
+ * Tracks the highest rendered percent per ``runKey`` (operation id or start
+ * timestamp) so brief stage transitions, TTFT creep -> real stream handoffs,
+ * or retry restarts never cause the progress bar to jump backwards.
+ */
+export function useMonotonicCompressionPercent(params: {
+  runKey?: string | number;
+  status?: string;
+  progress?: ContextCompressionProgress;
+  processor?: string;
+  elapsedSeconds?: number;
+  beforeTokens?: number;
+}): number {
+  const highWaterRef = useRef<{ key: string | number | undefined; percent: number }>({
+    key: undefined,
+    percent: 0,
+  });
+
+  if (params.status === 'completed') {
+    highWaterRef.current = { key: params.runKey, percent: 100 };
+    return 100;
+  }
+
+  if (params.status !== 'running') {
+    const frozen = params.progress?.percent ?? highWaterRef.current.percent;
+    return Math.max(0, Math.min(100, Math.round(frozen)));
+  }
+
+  const prevPercent =
+    highWaterRef.current.key === params.runKey ? highWaterRef.current.percent : 0;
+  const nextPercent = computeCompressionDisplayPercent({
+    status: params.status,
+    progress: params.progress,
+    processor: params.processor,
+    elapsedSeconds: params.elapsedSeconds,
+    beforeTokens: params.beforeTokens,
+    previousPercent: prevPercent,
+  });
+  highWaterRef.current = { key: params.runKey, percent: nextPercent };
+  return nextPercent;
 }
