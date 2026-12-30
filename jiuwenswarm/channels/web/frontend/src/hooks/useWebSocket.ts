@@ -4881,15 +4881,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
       webClient.on('chat.usage_summary', ({ payload }) => {
-        console.log('[usage_summary] received:', payload);
+        if (import.meta.env.DEV) {
+          console.debug('[usage_summary] received', {
+            keys: payload && typeof payload === 'object' ? Object.keys(payload) : typeof payload,
+          });
+        }
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) {
-          console.log('[usage_summary] filtered by session check');
+          if (import.meta.env.DEV) console.debug('[usage_summary] filtered by session check');
           return;
         }
         const usage = payload.usage as UsageSummary | undefined;
         if (!usage) {
-          console.log('[usage_summary] no usage field in payload');
+          if (import.meta.env.DEV) console.debug('[usage_summary] no usage field in payload');
           return;
         }
         const runtime = useChatStore.getState().getRuntime(sessionId);
@@ -4904,7 +4908,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           }
         }
-        console.log('[usage_summary] targetId:', targetId, 'usage:', usage);
+        if (import.meta.env.DEV) {
+          console.debug('[usage_summary] applied', {
+            hasTarget: Boolean(targetId),
+            usageKeys: Object.keys(usage),
+          });
+        }
         if (targetId) {
           useChatStore.getState().setUsageSummary(sessionId, targetId, usage);
         }

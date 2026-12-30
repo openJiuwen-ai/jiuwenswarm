@@ -18,11 +18,13 @@ function parseLiteralFragment(value: string): unknown {
   if (!trimmed || trimmed === "None") return null;
   try {
     return JSON.parse(trimmed);
-  } catch {}
-  try {
-    return JSON.parse(normalizePythonLiteralToJson(trimmed));
   } catch {
-    return trimmed;
+    // 严格 JSON 不接受 Python 字面量（None/True/False/单引号），显式降级到归一化解析。
+    try {
+      return JSON.parse(normalizePythonLiteralToJson(trimmed));
+    } catch {
+      return trimmed;
+    }
   }
 }
 

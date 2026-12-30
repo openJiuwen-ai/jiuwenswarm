@@ -940,7 +940,7 @@ export class WebHttpClient {
     } catch (error) {
       readAborted = error instanceof Error && error.name === 'AbortError';
       if (!readAborted && !controller.signal.aborted && !this.sseSuperseded.has(requestId)) {
-        console.warn('[WebHttpClient] SSE read/dispatch failed', requestId, error);
+        console.warn('[WebHttpClient] SSE read/dispatch failed', requestId, error instanceof Error ? error.name : typeof error);
       }
     } finally {
       try {
@@ -968,7 +968,7 @@ export class WebHttpClient {
           });
         }
       } catch (error) {
-        console.warn('[WebHttpClient] Failed to settle errored SSE', requestId, error);
+        console.warn('[WebHttpClient] Failed to settle errored SSE', requestId, error instanceof Error ? error.name : typeof error);
       } finally {
         this.inflight.delete(requestId);
         this.sseInflight.delete(requestId);

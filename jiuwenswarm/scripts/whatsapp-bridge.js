@@ -48,8 +48,14 @@ function safeSend(ws, payload) {
   try {
     if (ws.readyState === ws.OPEN) {
       ws.send(JSON.stringify(payload));
+      return true;
     }
-  } catch (_) {}
+    return false;
+  } catch (err) {
+    // 发送失败只记录错误类型，不打印 payload；返回 false 供调用方感知。
+    console.warn(`[whatsapp-bridge] ws send failed: ${err instanceof Error ? err.name : typeof err}`);
+    return false;
+  }
 }
 
 function broadcast(payload) {
