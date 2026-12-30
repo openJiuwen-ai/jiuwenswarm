@@ -164,6 +164,13 @@ def _frozen_text(state: dict[str, Any] | None) -> str | None:
     return text or None
 
 
+def has_reusable_output(node: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Whether a no-argument run will inline this node's existing output."""
+    if not node_uses_agent_runtime(node) and GraphScriptCompiler._handler_literal(node) is not None:
+        return True
+    return _frozen_text(state) is not None
+
+
 def _descendants(graph: DesignerExecutionGraph, node_id: str) -> set[str]:
     """Transitive downstream node ids (data/sync edges)."""
     children: dict[str, set[str]] = {}
@@ -745,4 +752,4 @@ def _safe_ident(node_id: str) -> str:
     return safe
 
 
-__all__ = ["GraphScriptCompiler", "unready_upstream_nodes"]
+__all__ = ["GraphScriptCompiler", "has_reusable_output", "unready_upstream_nodes"]

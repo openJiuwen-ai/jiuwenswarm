@@ -22,10 +22,12 @@ from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     node_pipeline,
 )
+from jiuwenswarm.server.runtime.design.graph_compiler import has_reusable_output
 from jiuwenswarm.server.runtime.design.readiness import (
     BAD_REQUEST,
     UpstreamNotReadyError,
     assert_partial_run_ready,
+    run_node_states,
     refusal_payload,
 )
 
@@ -304,13 +306,40 @@ class StoreNodeSpawner:
                 )
         return saved
 
+    def resume_progress(self) -> dict[str, dict[str, int]]:
+        """Summarize reusable products without putting the full graph in chat."""
+        graph = self._store.get_graph(self._graph_id)
+        if not graph:
+            return {}
+        states = run_node_states(graph, self._store)
+        progress: dict[str, dict[str, int]] = {}
+        for node in graph.get("nodes") or []:
+            stage = node_pipeline(node) or "other"
+            counts = progress.setdefault(stage, {"reusable": 0, "remaining": 0})
+            reusable = has_reusable_output(node, states.get(node["id"]) or {})
+            counts["reusable" if reusable else "remaining"] += 1
+        return progress
+
     def load_graph_snapshot(
         self, graph_id: str, run_id: str
     ) -> dict[str, Any]:
         graph = self._store.get_graph(graph_id)
         if graph is None:
             raise ValueError(f"designer graph not found: {graph_id!r}")
-        return dict(graph)
+        # The leader has no run_id. Resolve the graph's own run just as
+        # partial-run preflight does. Interrupted runs persist each product
+        # before the success-only copy of output refs onto the canvas.
+        states = run_node_states(graph, self._store)
+        nodes = []
+        for node in graph.get("nodes") or []:
+            item = dict(node)
+            state = states.get(node["id"]) or {}
+            item["run_status"] = state.get("status") or "pending"
+            item["reusable"] = has_reusable_output(node, state)
+            if state.get("output_ref"):
+                item["output_ref"] = state["output_ref"]
+            nodes.append(item)
+        return {**graph, "nodes": nodes}
 
 
 class _DesignContext:

@@ -62,6 +62,11 @@ REPORT_ONLY_REFUSAL = (
 
 _PROMPT_CN = """# 画布执行（swarmflow）
 
+用户要求继续已有项目时，依据本节末尾的最新进度判断已完成的工作和下一步。
+reusable 表示可复用的数量，remaining 表示待执行的数量。无需读取完整图或查找文件。如果所有节点均可复用，报告已完成。
+否则，用户已同意继续执行已有图时，只调用一次无参数 swarmflow，保留可复用的产出。
+除非用户明确要求修改或重跑，否则不要重建图或指定已完成的节点。
+
 征得用户同意后，你可以直接触发设计画布的执行（与画布上的运行按钮完全等价）：
 
 - 不带参数：运行所有还没有产出的节点（首次全量运行或补跑新加的节点）。
@@ -100,6 +105,14 @@ semantics as the canvas run button):
 - `node_id` + `cascade=true`: rerun that node plus its whole downstream
   closure (outputs overwrite directly); upstream nodes keep their current
   outputs as-is.
+
+When asked to continue an existing project, use the current stage counts
+at the end of this section. They show reusable and remaining outputs.
+No graph or file lookup is needed to resume. If all nodes
+are reusable, report completion. Otherwise, for an approved continuation
+of an existing graph, call swarmflow without arguments once. It preserves
+reusable outputs. Do not rebuild the graph or target a completed node
+unless the user explicitly requests a change or rerun.
 
 Conventions:
 - The tool call returns IMMEDIATELY (the run executes in the background);
@@ -350,10 +363,17 @@ class DesignerExecutionRail(DeepAgentRail):
         _ = ctx
         if self.system_prompt_builder is None or self._spawner is None:
             return
+        # Large graph tool results can be offloaded before the leader sees
+        # any node. Only include bounded stage counts, never user prompts.
+        progress = self._spawner.resume_progress()
+        counts = json.dumps(progress) if progress else ""
         self.system_prompt_builder.add_section(
             PromptSection(
                 name=SECTION_NAME,
-                content={"cn": _PROMPT_CN, "en": _PROMPT_EN},
+                content={
+                    "cn": _PROMPT_CN + ("\n当前进度 " + counts if counts else ""),
+                    "en": _PROMPT_EN + ("\nCurrent progress " + counts if counts else ""),
+                },
                 priority=60,
             )
         )

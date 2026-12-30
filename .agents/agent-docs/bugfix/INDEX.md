@@ -1400,6 +1400,7 @@ generated: true
 | [B_20261202_1755_canvas-runtime-push](jiuwenswarm/server/runtime/design/B_20261202_1755_canvas-runtime-push.md) | B | 建图成功后画布没有收到图和执行进度 | Huang, Zeyu | 无独立 D：沿用 Worker 已安装的运行时推送接口和既有画布事件协议。 |
 | [B_20261215_1630_user-audio-reference-removal](jiuwenswarm/server/runtime/designer/B_20261215_1630_user-audio-reference-removal.md) | B | 设计模式上传参考音频后无法删除且 BGM 节点无法生成新音乐 | BarakeelFanseuKamhoua | 无独立 D：让用户参考音频与普通画布节点一样可删除，并在 BGM 节点有提示词时忽略全局上传音频捷径，沿用现有 user_references 元数据与参考节点重建契约，无独立设计文档。 |
 | [B_20261214_1545_bgm-fallback-warning](jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
+| [B_20261230_1758_designer-chat-resume](jiuwenswarm/server/runtime/design/B_20261230_1758_designer-chat-resume.md) | B | Designer chat loses progress after an interrupted run | BarakeelFanseuKamhoua | 无独立 D：Restores the existing graph inspection and no-argument execution contracts. |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 
