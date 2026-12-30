@@ -3857,10 +3857,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
           if (isImeCompositionKey(e.nativeEvent, isComposingRef.current)) return;
           const item = composerSuggestionItems[composerSuggestionIndex];
-          if (
-            (composerSuggestion.kind === 'skill' || composerSuggestion.kind === 'slashArg') &&
-            !item
-          ) {
+          if (!item && composerSuggestion.kind !== 'slash') {
+            // 无匹配候选（未匹配的 @/$、无参数候选的技能命令等）时不再吞掉 Enter：
+            // 关闭浮层并回退到普通提交；slash 保留下方自身的提交守卫逻辑。
             setComposerSuggestion(null);
             if (e.key === 'Enter') {
               e.preventDefault();
