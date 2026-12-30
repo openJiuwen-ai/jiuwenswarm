@@ -43,6 +43,7 @@ import {
   MediaItem,
   type ChatInputProvenance,
   type ChatSendOptions,
+  type SubmittedComposerDraft,
   Message,
   UserAnswer,
   type MessageForkPoint,
@@ -161,6 +162,7 @@ interface ChatPanelProps {
     content: string,
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
+    submittedDraft?: SubmittedComposerDraft,
   ) => void | Promise<string | void>;
   onEnsureSession: (initialTitle?: string) => Promise<string | null>;
   onForkSession: (
@@ -2095,6 +2097,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const handleSendMessage = useCallback(
     async (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions | ChatInputProvenance) => {
       const queued = options && 'queuedTaskId' in options;
+      const submittedDraft = options && 'submittedDraft' in options ? options.submittedDraft : undefined;
       // Capture submission provenance before awaiting the history flush.
       const nextInput = queued ? null : takeNextInputSubmission(content);
       // From here the prompt counts as sent: a mode switch must not overtake it
@@ -2113,7 +2116,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       if (queued || !nextInput) {
         setIsSending(true);
         try {
-          return Boolean(await onSendMessage(content, mediaItems, options));
+          return Boolean(await onSendMessage(content, mediaItems, submittedDraft ? undefined : options, submittedDraft));
         } finally {
           endPromptSubmit(submittingSessionId);
         }
@@ -2127,7 +2130,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       setIsSending(true);
       let sending: ReturnType<typeof onSendMessage>;
       try {
-        sending = onSendMessage(content, mediaItems, nextInput.provenance);
+        sending = onSendMessage(content, mediaItems, nextInput.provenance, submittedDraft);
       } catch (error) {
         endPromptSubmit(submittingSessionId);
         nextInput.settle(false);
