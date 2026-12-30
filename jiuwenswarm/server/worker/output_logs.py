@@ -132,12 +132,25 @@ def _windows_log_is_closed(path: Path) -> bool:
 def open_worker_stderr(path: Path) -> BinaryIO:
     """Open an append-only stderr handle that remains append-only in a child.
 
-    Windows does not inherit the CRT's O_APPEND flag through Popen. Request
+    POSIX handles hold a non-blocking exclusive flock on the inherited open file
+    description so retention can prove closure when process handles are denied.
+    Opening still succeeds when locking is unavailable; retention then keeps the
+    file. Windows does not inherit the CRT's O_APPEND flag through Popen. Request
     FILE_APPEND_DATA without FILE_WRITE_DATA so native and inherited writes
     still append after copy/truncate rotation instead of leaving sparse holes.
     """
     if os.name != "nt":
-        return path.open("ab", buffering=0)
+        stream = path.open("ab", buffering=0)
+        try:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (ImportError, OSError) as error:
+            logger.warning(
+                "[Worker] stderr log handle lock unavailable (%s); continuing without lock",
+                type(error).__name__,
+            )
+        return stream
 
     import ctypes
     import msvcrt
@@ -166,6 +179,29 @@ def open_worker_stderr(path: Path) -> BinaryIO:
         raise
 
 
+def _log_handle_locked(path: Path) -> bool:
+    """Return True unless an exclusive flock proves no live writer holds path."""
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    try:
+        stream = path.open("rb")
+    except OSError:
+        return True
+    with stream:
+        fd = stream.fileno()
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            return True
+    return False
+
+
 class _ActiveLogPaths(set[str]):
     """Active paths collected by a process scan; ``denied`` marks unreadable handles."""
 
@@ -178,12 +214,14 @@ def _active_log_paths(directory: Path) -> _ActiveLogPaths | None:
     """Protect open files, including stderr inherited by SDK/tool children.
 
     Numeric UIDs avoid username lookups for unrelated processes. A process whose
-    handles are denied is skipped so other processes are still scanned, but
-    files it may hold cannot be proven closed.
+    handles are denied is skipped so other processes are still scanned; the
+    result is marked denied so retention also checks inherited flock holders.
     """
     import psutil
 
     active = _ActiveLogPaths()
+    denied_count = 0
+    denied_sample_pid = None
     root = os.path.normcase(str(directory.resolve()))
     try:
         uid = os.geteuid()
@@ -207,14 +245,18 @@ def _active_log_paths(directory: Path) -> _ActiveLogPaths | None:
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 continue
             except psutil.AccessDenied:
-                active.denied = True
-                logger.warning(
-                    "[Worker] output log cleanup: skipped process access denied (pid=%s); base logs retained",
-                    process.pid,
-                )
+                denied_count += 1
+                if denied_sample_pid is None:
+                    denied_sample_pid = process.pid
     except (psutil.AccessDenied, OSError, NotImplementedError) as error:
         logger.warning("[Worker] output log cleanup deferred: process scan unavailable (%s)", type(error).__name__)
         return None
+    if denied_count:
+        active.denied = True
+        logger.warning(
+            "[Worker] output log cleanup: skipped %d process(es) without handle access (pid=%s)",
+            denied_count, denied_sample_pid,
+        )
     return active
 
 
@@ -268,7 +310,7 @@ def prune_worker_logs(
     if prune_outputs or temporary_outputs:
         active = _active_log_paths(directory) if os.name != "nt" else None
         owner = _local_log_owner() if os.name != "nt" else None
-        scan_complete = active is not None and not getattr(active, "denied", False)
+        denied = getattr(active, "denied", False)
         closed = []
         abandoned = []
         for item in outputs + temporary_outputs:
@@ -281,9 +323,16 @@ def prune_worker_logs(
             elif os.name == "nt":
                 if _windows_log_is_closed(path):
                     eligible.append(item)
-            elif scan_complete and owner is not None:
+            elif active is not None and owner is not None:
                 match = (_TEMP_NAME if path.suffix == ".tmp" else _LOG_NAME).fullmatch(path.name)
                 if match.group("owner") == owner and os.path.normcase(str(path.resolve())) not in active:
+                    if denied:
+                        try:
+                            locked = _log_handle_locked(path)
+                        except OSError:
+                            locked = True
+                        if locked:
+                            continue
                     eligible.append(item)
         if prune_outputs:
             _prune(closed, max_bytes=max_bytes, backup_count=backup_count)
