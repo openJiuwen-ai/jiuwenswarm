@@ -452,7 +452,7 @@ def load_cli_manifest(name: str) -> CliManifest | None:
         return None
     path = package.integration_file
     try:
-        with path.open("r", encoding="utf-8") as fh:
+        with path.open("r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("[cli_driver] failed to read %s: %s", path, exc)

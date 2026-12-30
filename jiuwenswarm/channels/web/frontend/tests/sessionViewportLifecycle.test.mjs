@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { createServer } from 'vite';
 import svgr from 'vite-plugin-svgr';
@@ -110,7 +111,10 @@ const vite = await createServer({
       );
     },
   }],
-  resolve: { dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'] },
+  resolve: {
+    dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'],
+    alias: { '@webui-resources': fileURLToPath(new URL('../../../../resources/extensions_v2/webui', import.meta.url)) },
+  },
   cacheDir: 'node_modules/.cache/session-viewport-lifecycle/vite',
   server: { middlewareMode: true, hmr: false, watch: null },
   define: { 'import.meta.env.DEV': false },

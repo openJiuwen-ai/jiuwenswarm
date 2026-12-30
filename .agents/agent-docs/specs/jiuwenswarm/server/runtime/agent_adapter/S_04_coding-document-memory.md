@@ -18,13 +18,13 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 ## 单人 Work / Code 系统插件
 
-- 内置系统插件随应用自动安装并固定加载，普通插件管理页不显示该包。自动记忆默认开启，`memory.plugin.default_enabled` 设置会话默认值，TUI 可通过 `/memory toggle memory_enabled` 单独切换当前会话。
+- 内置系统插件随应用注册。`memory.plugin.enabled` 是应用级开关。单包及批量启用均须先确认活动记录来自预置包目录，再启动 Swarm 托管服务。加载失败仍允许关闭服务。保存开关时补齐缺失或为空的配置节点，拒绝覆盖类型错误的配置。Worker 注册插件后异步预热已开启的服务，不等待预热完成再进入 ready；首次符合条件的回合或打开托管 Portal 会复用同一准备过程。`memory.plugin.default_enabled` 设置会话默认值，TUI 的 `/memory toggle memory_enabled` 只改变当前会话。
 - 宿主在实际请求范围绑定会话及 Agent；系统插件核对原生 SessionContext 与运行时 Agent 身份，处理 Work/Code 主 Agent 及由可信 SwarmBuildContext 绑定的 Team 原生成员，并过滤不适用的后台回合。范围结束后继承的请求绑定失效。
 - `turn.start` 以稳定 turn ID 缓存用户文本，有界预取一次；`prompt.compose` 注入静态记忆说明及本轮缓存。成功的 `turn.complete` 排队 capture；失败、取消和重复完成不提交第二次，未完成缓存按期限清理。
 - schema 转为自有 ToolCard / LocalFunction，注入宿主身份、项目及 turn ID 后调用 Provider。延续 Provider 的显式工具与自动写回去重规则。
 - 会话结束、禁用、卸载和 Worker 退出时停止新调用，等待已接受的写回，再清理自有工具和 Provider。每个 Agent 的工具归属独立，不删除其他插件的工具。
 - `modes.code.memory.enabled` 单独控制项目说明书；Team 成员场景由同一系统插件处理，用户显式 MCP 连接器保持独立。Portal 只控制管理页和链接签发。
-- `server.end` 的通知及总预算见 [S_28](../../../extensions_v2/S_28_server-end.md)。只有 Worker 自己启动的 LocalService 才释放所有权并等待退出；Provider.shutdown 仅关闭客户端。
+- 全局关闭或 Worker 退出时，先拒绝新的记忆服务使用，排空已接收写入并释放 Provider，再撤销托管 Portal 登记、关闭内置 HTTP 及回收 Worker 持有的 Local 子进程。重新开启生成新的服务实例，既有数据保留。外部连接只释放客户端。`server.end` 的通知及总预算见 [S_28](../../../extensions_v2/S_28_server-end.md)。
 
 ## Work 视频记忆
 
@@ -44,7 +44,7 @@ Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `a
 Work 开启 `session_end_extract` 后，在会话结束时等待已有写回。有获准写回的会话才调用 Provider 的会话结束回调。
 
 个人版 `mode: local` 或 `connection: local` 启用 Local。常驻 Worker 使用
-`LocalMemoryServiceOwner` 在 Worker 启动期间由受管后台任务预热；预热不阻塞 Worker 就绪，系统插件在首次会话接入时复用同一所有者。
+`LocalMemoryServiceOwner` 在 Worker 的后台预热或插件首次使用时准备连接。后台预热不阻塞 Worker ready，Team 装配可以先绑定成员坐标，实际回合接入前再完成尚未就绪的成员登记。
 `home` 绑定服务目录，`managed: true` 仅启动 Swarm 专属服务，不接管运行中的外部实例；
 关闭所有权后同时核对原始子进程退出、generation、nonce、closed 状态和 pending 清理项。
 外部实例只释放 Provider 连接与租约。首次连接继续遵循以下授权和配置保护规则。
@@ -60,7 +60,8 @@ Work 开启 `session_end_extract` 后，在会话结束时等待已有写回。�
   令牌及服务认证结果判定；服务不可达、权限错误等异常保留失败语义，不触发令牌替换。
   修复通过 `connect(..., repair_token=True, write_host_config=False)` 执行，并再次校验凭据。
 - LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id`、
-  `project` 和 `home`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
+  `project`，缺失项目取安装记录的项目。仅在宿主显式配置 `home` 时写回该字段，工作区默认目录和
+  `JIUWEN_MEMORY_HOME` 的解析结果仅用于运行时连接。保留其他字段及注释，连接失败不写入这些字段。
   重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
 - LOCAL-05：自动初始化使用目录内 `memory/`（独立实例）或 `documents/`（Worker 托管实例）文档根和 hashing 嵌入配置，默认启用词法检索，
   关闭向量索引并移除 SQLite 索引的嵌入器注入；已有服务的向量配置保持原值。首次启动连接准备后及
@@ -123,7 +124,7 @@ team.work、team.code 在 memory.builtin.provider=jiuwen 时进入 Jiuwen 路线
 
 团队入口通过 SwarmBuildContext 绑定账号、项目与团队，在 Swarm 内部保留专家团标识用于派生稳定团队键与解析成员模板身份（包括 role="leader" 对应的 {专家团}:leader），但向 Memory 仅绑定和登记项目与团队维度，不向 Memory 传递或登记 group 维度。常规集群使用主 Agent 身份，专家团的稳定专家（含配置了 leader 模板的团长）使用模板身份，临时成员使用 main_agent。每位回答者由系统插件持有独立 Provider、工具和缓存；Team 场景复用系统插件选定的 Local 或 HTTP 连接。恢复时按当前配置解析记忆身份。
 
-团队键按归属账号和专家团派生。项目使用宿主确定的项目键，无项目时为 default。Swarm 经专用管理身份管理成员登记；成员自身通过系统插件选定的 Local 或 HTTP Provider 访问已授权内容。服务离线时跳过登记和新增成员；专家团从未安装切换为已安装时，恢复当前包模板成员及 main_agent 在同一团队的既有离队资格。重复安装已启用的包与普通会话重建均保留显式移出结果。撤权和重装恢复记录按同一账号的操作顺序持久化，在服务下次开放监听前重放，成功后清除。登记失败同步到成员恢复使用的 seed，恢复成员与 Leader 一样跳过 Team 记忆接入。
+团队键按归属账号和专家团派生。项目使用宿主确定的项目键，无项目时为 default。Swarm 经专用管理身份管理成员登记；成员自身通过系统插件选定的 Local 或 HTTP Provider 访问已授权内容。服务离线时跳过登记和新增成员；专家团从未安装切换为已安装时，恢复当前包模板成员及 main_agent 在同一团队的既有离队资格。重复安装已启用的包与普通会话重建均保留显式移出结果。Local 的成员增删、专家模板删除及团队卸载均按 Worker 的目录规则解析安装位置。未显式指定目录时，托管 Local 使用工作区下的 `memory/agent-memory`，仅在运行时传给 Provider。Local 直接执行撤权，不重放内置 HTTP 的日志。内置 HTTP 的撤权和重装恢复记录按同一账号的操作顺序持久化，在服务下次开放监听前重放，成功后清除。登记结果同步到成员恢复使用的 seed。首次回合会在服务准备完成后重试尚未完成的登记，失败时跳过本轮 Team 记忆接入。
 
 Team 的五个工具为 team_memory_search/read/write/edit/delete。Leader 和成员都可在成员授权范围内读写共享记忆。每次搜索使用请求的总条数预算及前置成员和分享校验。系统插件在每位回答者回合完成后自动提交对话来源供提取。敏感内容过滤沿用原开关，覆盖显式写改及自动回写。
 
@@ -165,7 +166,7 @@ flowchart LR
 
 ### TUI Local 文档管理边界
 
-当前 HTTP 0.2.2 回退版本的 TUI 五个 `memory.*` RPC 使用原托管服务；下列 Local 文档路径保留但停用。Local 从当前 `JIUWEN_MEMORY_HOME` 对应的 `service.yaml` 读取 `memory_api.markdown_store.default` 的绝对文档根，使用记忆插件的有效安装绑定认证服务并解析 Agent 身份；项目与团队键继续按已保存会话和现有业务装配规则生成。配置缺失、绑定失效、非本地文档存储或相对目录均不回退到旧托管目录。修改服务配置中的目录后须先 reload 服务，再管理文档；不新增服务端目录查询接口。
+启用 Local 且依赖支持时，文档管理按 Worker 的目录规则定位 `service.yaml`，从 `memory_api.markdown_store.default` 读取绝对文档根。只接受属于 `jiuwenswarm` 且处于 `connected` 状态的安装。服务返回的 `connector_id` 和 `instance_nonce` 分别与安装记录和发现的实例一致时，才使用该响应解析 Agent 身份。非托管连接只查询在线实例，不启动或修复服务。项目与团队键按已保存会话和现有业务装配规则生成。配置缺失、绑定失效、非本地文档存储或相对目录均不回退到旧托管目录。修改目录后须先重新加载服务，再管理文档。
 
 插件与内容过滤开关不依赖文档服务可用性。`memory.status(selection_only=true)` 仅返回开关状态；完整状态在文档不可用时返回 `document_error` 并保留开关状态，TUI 明确展示原因，不将失败伪装为空目录。列表、编辑和打开仍在范围解析失败时拒绝。当前适配不改变 Local 初始化、连接、模型配置、生命周期或 IM 行为。
 

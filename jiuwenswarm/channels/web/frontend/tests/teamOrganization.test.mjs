@@ -61,6 +61,7 @@ const {
   setTeamOrganizationUiEnabled,
   isTeamOrganizationUiEnabled,
   selectedExpertTeamId,
+  directExpertRequest, maySnapshotRelightProcessing, shouldKeepLocalCronProcessing, isTeamAgentMode,
   expertTeamId,
   sendExpertMessage,
   organizationOwnerStopTarget,
@@ -232,6 +233,8 @@ test('ordinary Team result callback merges review transitions that share the gen
   const bindings = {
     useSessionStore,
     normalizeToolResultPayload,
+    isEnterprise: () => false,
+    shouldIgnoreBackgroundTurn: () => false,
     memberToolResultFields,
     resolveMemberToolOwner,
     resolveEventSessionId: (payload) => payload.session_id,
@@ -329,7 +332,7 @@ test('stopping Owner makes it idle while child execution and reconnect snapshots
   const chat = useChatStore.getState();
   startExpertRequest('session::expert', 'child-round', 'org_expert_background');
   assert.equal(chat.getRuntime('session').isProcessing, true);
-  const oldRevision = organizationProcessingRevision();
+  const oldRevision = organizationProcessingRevision('session');
   setOrganizationOwnerStopped('session', true);
   assert.equal(chat.getRuntime('session').isProcessing, false);
   assert.equal(chat.getRuntime('session::expert').isProcessing, true);
@@ -341,7 +344,7 @@ test('stopping Owner makes it idle while child execution and reconnect snapshots
   assert.equal(isOrganizationOwnerStopped('session'), true);
   reconcileOrganizationRequests('session', 'owner', [
     { team_id: 'expert', request_id: 'child-round', source: 'org_expert_background' },
-  ], organizationProcessingRevision(), [], true);
+  ], organizationProcessingRevision('session'), [], true);
   assert.equal(chat.getRuntime('session').isProcessing, false);
   assert.equal(chat.getRuntime('session::expert').isProcessing, true);
   setOrganizationOwnerStopped('session', false);
@@ -441,6 +444,7 @@ for (const scenario of [
       runtimes: { session: { ...state.runtimes.session, selectedTeamId: scenario.teamId,
         teams: state.runtimes.session.teams.map((team) => ({ ...team, organization_id: 'org' })) } },
     }));
+    if (scenario.name === 'expert team') startExpertRequest('session::expert', 'expert-turn');
     if (scenario.name === 'owner team') startExpertRequest('session', 'background', 'org_root_background');
     if (scenario.name === 'owner foreground') useChatStore.getState().setProcessing('session', true);
     const calls = [];
@@ -460,7 +464,8 @@ for (const scenario of [
     };
     const fail = (error) => assert.fail(error);
     const interrupt = loadCallback('hooks/useWebSocket.ts', 'interrupt', {
-      selectedExpertTeamId,
+      pauseSettleGuardRef: { current: new Set() },
+      selectedExpertTeamId, directExpertRequest,
       organizationOwnerStopTarget,
       setOrganizationOwnerStopped,
       isOrganizationOwnerStopped,
@@ -476,7 +481,7 @@ for (const scenario of [
     });
     const controls = Object.fromEntries(['pause', 'cancel'].map((intent) => {
       const callback = loadCallback('hooks/useWebSocket.ts', intent, {
-        interrupt,
+        interrupt, useChatStore,
         organizationOwnerStopTarget,
         useSubagentStore: { getState: () => ({ markRunningSubagentsCancelled() {} }) },
         onErrorRef: { current: fail },
@@ -495,6 +500,9 @@ for (const scenario of [
       useChatStore,
       mode: scenario.mode,
       organizationOwnerStopTarget,
+      cancelAgentConversation: loadCallback('App.tsx', 'cancelAgentConversation', {
+        useChatStore, useSessionStore, cancel: controls.cancel, useGoalStore: { getState: () => ({ runtimes: {} }) },
+      }),
       ...controls,
     });
     const onClick = loadCallback('components/ChatPanel/InputArea.tsx', 'handleSendButtonClick', {
@@ -514,6 +522,7 @@ for (const scenario of [
       assert.equal(calls[0].method, 'chat.interrupt');
       assert.equal(calls[0].params.session_id, 'session');
       assert.equal(calls[0].params.intent, scenario.intent);
+      if (scenario.name === 'expert team') assert.equal(calls[0].params.turn_request_id, 'expert-turn');
       assert.equal(calls[0].params.mode, scenario.mode);
       assert.equal(
         calls[0].params.target_team_id,
@@ -1719,7 +1728,7 @@ test('uninstalled Team labels recover from server facts with empty conversation 
   );
 });
 
-test('organization panel resolves Owner and team names from installed groups and removes statistics', async () => {
+test('organization panel requests the session directory for Owner and remote team avatars', async () => {
   await withOrganizationPanel(
     (method) => method === 'team.list' ? organizationTeams : method === 'agent_groups.list'
       ? { agentGroups: groupIdentities.map((group) => ({
@@ -1731,7 +1740,10 @@ test('organization panel resolves Owner and team names from installed groups and
             parent_task_id: index === 0 ? null : 'root',
             status: 'COMPLETED', assignment: { team_id: team.team_id },
           })), stats: { total: 4, open: 0, unclaimed: 1 } },
-    async () => {
+    async ({ calls }) => {
+      const directory = calls.find(({ method }) => method === 'agent_groups.list');
+      assert.equal(directory.params.purpose, 'organization');
+      assert.equal(directory.params.session_id, 'session');
       assert.equal(document.querySelector('[data-testid="team-area-org-info-owner-team"]'), null);
       for (const [index, team] of organizationTeams.teams.entries()) {
         assert.equal(document.querySelector(`[data-testid="team-area-org-info-team-name"][data-variant="${team.team_id}"]`).textContent, groupIdentities[index].displayName);
@@ -2462,21 +2474,24 @@ function loadActivityHandler(eventName) {
     if (ts.isCallExpression(node) && node.expression.getText(source) === 'webClient.on' &&
       node.arguments[0]?.text === eventName) {
       const statements = node.arguments[1].body.statements;
-      const boundary = statements.findIndex((statement) => ts.isVariableStatement(statement) &&
-        statement.declarationList.declarations.some((declaration) =>
-          ['currentMode', 'agentTemplateName'].includes(declaration.name.getText(source))));
+      const boundary = statements.findIndex(statement =>
+        statement.getText(source).startsWith('restoreForegroundProcessing('));
       assert.ok(boundary > 0, `${eventName}: activity recovery precedes rendering`);
-      body = statements.slice(0, boundary).map((statement) => statement.getText(source)).join('\n');
+      body = statements.slice(0, boundary + 1).map(statement => statement.getText(source)).join('\n');
     }
     ts.forEachChild(node, visit);
   }
   visit(source);
   assert.ok(body, `${eventName}: production handler exists`);
   const bindings = {
+    teamCancelLiveSuppressRef: { current: new Set() },
     useChatStore,
     isTeamOrganizationUiEnabled,
     isProactiveRecommendationPayload: (payload) => payload.source === 'proactive_recommendation',
-    shouldIgnoreSessionOutput: () => false,
+    shouldIgnoreTurnOutput: () => false,
+    useSessionStore,
+    isHiddenTeamTeammateMessagePayload: () => false,
+    normalizeToolCallPayload: () => ({}),
     handleTaskInputReceipt: () => false,
     resolveEventSessionId: (payload) => payload.session_id,
     shouldDropDuplicatedEvent: () => false,
@@ -2547,7 +2562,7 @@ for (const direct of [undefined, [], [{ team_id: 'expert', request_id: 'direct' 
     seed();
     startExpertRequest('session::expert', 'direct');
     startExpertRequest('session::expert', 'background', 'org_expert_background');
-    reconcileOrganizationRequests('session', 'owner', [], organizationProcessingRevision(), direct);
+    reconcileOrganizationRequests('session', 'owner', [], organizationProcessingRevision('session'), direct);
     const expectedBusy = direct === undefined || direct.length > 0;
     assert.equal(useChatStore.getState().getRuntime('session::expert').isProcessing, expectedBusy);
     assert.equal(useChatStore.getState().getRuntime('session').isProcessing, false);
@@ -2596,6 +2611,7 @@ test('explicit Owner pause remains pause while organization requests are running
   startExpertRequest('session', 'background', 'org_root_background');
   const calls = [];
   const interrupt = loadCallback('hooks/useWebSocket.ts', 'interrupt', {
+    pauseSettleGuardRef: { current: new Set() },
     selectedExpertTeamId, organizationOwnerStopTarget, sendExpertMessage, useSessionStore,
     getSessionWorkContext: () => ({}), resolveOutgoingMode: (_sid, mode) => mode,
     request: async (method, params) => { calls.push({ method, params }); return { success: true }; },
@@ -2748,7 +2764,7 @@ test('stopped Owner still receives terminal and board events while late deltas a
     assert.equal(resolve(payload, event), 'session');
   }
   assert.ok(expertProcessingSnapshot().keys.includes('session'));
-  reconcileOrganizationRequests('session', 'owner', [], organizationProcessingRevision(), [], false);
+  reconcileOrganizationRequests('session', 'owner', [], organizationProcessingRevision('session'), [], false);
   assert.equal(isOrganizationOwnerStopped('session'), false);
   assert.equal(resolve(payload, 'chat.delta'), 'session');
   assert.equal(expertProcessingSnapshot().keys.includes('session'), false);
@@ -2902,6 +2918,7 @@ for (const ownerOnly of [true, false]) {
   test(`cancel preserves running subagents only for an Owner-only stop: ${ownerOnly}`, async () => {
     const cancelled = [];
     const cancel = loadCallback('hooks/useWebSocket.ts', 'cancel', {
+      useChatStore,
       organizationOwnerStopTarget: () => ownerOnly ? 'owner' : null,
       interrupt: async () => true,
       useSubagentStore: { getState: () => ({ markRunningSubagentsCancelled: id => cancelled.push(id) }) },
@@ -2913,6 +2930,19 @@ for (const ownerOnly of [true, false]) {
   });
 }
 
+
+function metadataBindings() {
+  return {
+    dedupeSessionMetadataRequest, metadataRequestKey,
+    webClient, useSessionStore, maySnapshotRelightProcessing, shouldKeepLocalCronProcessing, isTeamAgentMode,
+    metadataDowngradeAllowedRef: { current: new Set() },
+    sessionAuthRequiredRef: { current: new Set() },
+    useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
+    browserClientCapabilities: { getEpoch: () => 1 },
+    requestWithClientContextRetry: (request, ...args) => request(...args),
+    isAuthRequiredError: error => { throw error; },
+  };
+}
 
 test('pending Owner stop retains live background rounds for failure rollback', () => {
   seed();
@@ -2940,6 +2970,7 @@ for (const stoppedBy of ['local', 'persisted', 'neither']) {
     if (stoppedBy === 'local') setOrganizationOwnerStopped('session', true, true);
     let projected;
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
+      ...metadataBindings(),
       useChatStore,
       request: async () => ({ session_id: 'session', is_processing: true, status: 'processing',
         organization_owner_stopped: stoppedBy === 'persisted' }),
@@ -2972,7 +3003,7 @@ test('a snapshot received while Owner stop is pending cannot clear its local sto
   setOrganizationOwnerStopped('session', true, true);
   reconcileOrganizationRequests('session', 'owner', [
     { team_id: 'expert', request_id: 'child-running', source: 'org_expert_background' },
-  ], organizationProcessingRevision(), [], false);
+  ], organizationProcessingRevision('session'), [], false);
   assert.equal(isOrganizationOwnerStopped('session'), true);
   assert.equal(useChatStore.getState().getRuntime('session').isProcessing, false);
   setOrganizationOwnerStopped('session', false);
@@ -3011,6 +3042,7 @@ for (const newerAction of ['child-progress', 'owner-input']) {
     let complete;
     const response = new Promise(resolve => { complete = resolve; });
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
+      ...metadataBindings(),
       useChatStore, request: async () => response, sessionIdRef: { current: 'other-session' },
       browserClientCapabilities: { getEpoch: () => 0 },
       dedupeSessionMetadataRequest, metadataRequestKey,
@@ -3554,4 +3586,82 @@ test('batch restoration preserves live merge semantics for tools, finals and str
     expected = upsertTeamMemberExecutionEvent(expected, event, Number.MAX_SAFE_INTEGER);
   }
   assert.deepEqual(mergeRestoredExecutionEvents(history, live), expected);
+});
+
+test('team list rejects stale questions only in the session whose state changed', async () => {
+  seed();
+  setTeamOrganizationUiEnabled(true);
+  const original = webClient.request;
+  const chat = useChatStore.getState();
+  const responses = new Map();
+  const sessions = ['first', 'second', 'stale'];
+  try {
+    webClient.request = (_, { session_id }) => new Promise(resolve => responses.set(session_id, resolve));
+    const requests = sessions.map(id => useTeamSelectorStore.getState().fetchTeams(id));
+    startExpertRequest('stale::expert', 'new-turn');
+    for (const [index, id] of sessions.entries()) {
+      responses.get(id)({
+        teams: [{ team_id: 'expert', pending_question: { request_id: id, questions: [], source: 'ask_user_interrupt' } }],
+        organization_requests: [{ team_id: 'expert', request_id: id, source: 'org_expert_background' }],
+      });
+      await requests[index];
+    }
+    for (const id of ['first', 'second']) {
+      assert.equal(chat.getTeamRuntime(id, 'expert').pendingQuestions[0].request_id, id);
+      assert.equal(isOrganizationProcessing(id), true);
+    }
+    assert.deepEqual(chat.getTeamRuntime('stale', 'expert').pendingQuestions, []);
+    assert.equal(isOrganizationProcessing('stale'), false);
+  } finally {
+    webClient.request = original;
+    for (const id of sessions) {
+      clearOrganizationRequests(id);
+      useTeamSelectorStore.getState().removeRuntime(id);
+      chat.removeRuntime(id);
+    }
+    setTeamOrganizationUiEnabled(false);
+  }
+});
+
+test('team list restores a remote permission prompt once with the original interrupt id', async () => {
+  seed();
+  setTeamOrganizationUiEnabled(true);
+  const original = webClient.request;
+  const chat = useChatStore.getState();
+  const priorWindow = globalThis.window;
+  globalThis.window = bootstrapDom.window;
+  const edition = window.__JIUWENSWARM_EDITION__;
+  try {
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    const pending_question = { request_id: 'remote-call', source: 'permission_interrupt', interrupt_id: 'pending',
+      role: 'teammate', member_name: 'reviewer',
+      approval_schema: 'skill', _evolution_meta: { id: 'change' }, 'x-skill-approval-card': { name: 'search' },
+      duplex_job_id: 'job', swarmflow_meta: { run_id: 'run' },
+      questions: [{ question: 'Allow?', options: [] }] };
+    webClient.request = async () => ({ teams: [
+      { team_id: 'owner', is_owner: true },
+      { team_id: 'expert', pending_question },
+      { team_id: 'other', pending_question: { ...pending_question, interrupt_id: 'other' } },
+    ] });
+    await useTeamSelectorStore.getState().fetchTeams('session');
+    await useTeamSelectorStore.getState().fetchTeams('session');
+    const prompts = chat.getTeamRuntime('session', 'expert').pendingQuestions.filter(q => q.request_id === 'remote-call');
+    assert.deepEqual(prompts.map(q => q.interruptId), ['pending']);
+    assert.equal(prompts[0].teamApprovalOwner, 'reviewer');
+    assert.equal(prompts[0].approvalSchema, 'skill');
+    assert.deepEqual(prompts[0].evolutionMeta, pending_question._evolution_meta);
+    assert.deepEqual(prompts[0].skill_approval_card, pending_question['x-skill-approval-card']);
+    assert.equal(prompts[0].duplexJobId, 'job');
+    assert.deepEqual(prompts[0].swarmflowMeta, pending_question.swarmflow_meta);
+    assert.equal(chat.getRuntime('session').pendingQuestions.some(q => q.request_id === 'remote-call'), false);
+    chat.consumePendingQuestion('session::expert', prompts[0]);
+    assert.equal(chat.getTeamRuntime('session', 'other').pendingQuestions[0].interruptId, 'other');
+  } finally {
+    window.__JIUWENSWARM_EDITION__ = edition;
+    globalThis.window = priorWindow;
+    chat.clearPendingQuestions('session::expert');
+    chat.clearPendingQuestions('session::other');
+    webClient.request = original;
+    setTeamOrganizationUiEnabled(false);
+  }
 });

@@ -17,6 +17,19 @@ async def on_create(self, event, ops, next_handler):
 
 The host stages the fields during `session.create` and includes them in the first save only after the full chain allows creation. The log records an attempt. Check the host receipt for success.
 
+## Add a session tag at creation
+
+To label each new session, replace the example's `on_create` handler with this version.
+
+```python
+async def on_create(self, event, ops, next_handler):
+    await ops.session.update_metadata({"review_stage": "pending"})
+    await ops.session.tag("pending review")
+    return await next_handler(event)
+```
+
+Use `await ops.session.tags()` to read staged labels during creation. Once the full chain allows creation, the first save includes both the top-level `tags` array and `extension_data.review_stage`. A denied creation discards both. Passing a key named `tags` to `update_metadata` only updates `extension_data.tags`.
+
 ## Choose modes in your plugin
 
 The default `{}` matches every mode created through `session.create`. Each Team session triggers the event once for the main session. Group chats use the separate `group.create` lifecycle.

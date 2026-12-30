@@ -228,7 +228,7 @@ import { resolveOrganizationTeamIdentity } from '../../features/teamOrganization
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
-import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+import { useOrganizationConversationKey, useQuestionConversation } from '../../features/teamOrganization/conversation';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import {
   resolveTeamBootstrapMode,
@@ -1084,7 +1084,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const agentGroupUnavailable = useChatStore(
     (s) => s.runtimes[activeSessionId ?? '']?.agentGroupUnavailable ?? false,
   );
-  const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]));
+  const conversationId = useOrganizationConversationKey(activeSessionId);
+  const hasPendingQuestion = Boolean(useQuestionConversation(activeSessionId, conversationId).pending);
   const compactStartedAt = useCompactStarts((starts) => resolveCompactStartedAt(starts, activeSessionId));
   const isCompactRunning = compactStartedAt !== undefined;
   const compactElapsedSeconds = useElapsedSeconds(compactStartedAt, isCompactRunning);
@@ -1161,7 +1162,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const agentGroupLocked = Boolean(agentGroupBinding || agentGroupBindingPending);
   const selectedGroup = groupOptions.find((item) => item.name === selectedGroupId || item.id === selectedGroupId) ?? null;
   const displayedGroupId = organizationTeam ? organizationTeam.agent_group_name?.trim() || null : selectedGroupId;
-  const conversationId = useOrganizationConversationKey(activeSessionId);
   const groupSnapshot = useSessionStore((s) => s.runtimes[conversationId]?.teamGroupIdentity ?? null);
   const catalogGroup = useMemo(
     () => (organizationTeam ? resolveOrganizationTeamIdentity(organizationTeam, groupOptions) : selectedGroup),
@@ -1251,7 +1251,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     let cancelled = false;
     setGroupOptionsStatus('loading');
     void groupManagementClient
-      .listGroups({ filter: 'local' })
+      .listGroups(organizationUiEnabled && mode === 'team'
+        ? { filter: 'local', purpose: 'organization', session_id: activeSessionId }
+        : { filter: 'local' })
       .then((items) => {
         if (cancelled) return;
         setGroupOptions(items);
@@ -1263,7 +1265,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, agentPickerOpen, groupManagementClient, pickerTab, selectedGroupId, organizationGroupCatalogNeeded]);
+  }, [activeSessionId, agentPickerOpen, groupManagementClient, pickerTab, selectedGroupId,
+    organizationGroupCatalogNeeded, organizationUiEnabled, mode]);
 
   useEffect(() => {
     if (attachMenuOpen) return;

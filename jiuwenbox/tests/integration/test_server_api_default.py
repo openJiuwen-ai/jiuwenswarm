@@ -950,10 +950,10 @@ class TestPolicyAPI:
         assert data["network"]["egress"]["allowed_ips"] == [_TEST_ALLOWED_LOOPBACK_IP, _TEST_LOOPBACK_IPV6]
         assert data["network"]["egress"]["blocked_ips"] == [_TEST_METADATA_BLOCKED_IP]
         assert data["network"]["egress"]["blocked_ports"] == [22]
-        assert data["network"]["egress"]["default"] == "allow"
+        assert data["network"]["egress"]["default"] == "deny"
         assert data["network"]["egress"]["blocked_domains"] == ["ip.me"]
         assert data["network"]["egress"]["allowed_ports"] == [443, 80]
-        assert data["network"]["ingress"]["default"] == "allow"
+        assert data["network"]["ingress"]["default"] == "deny"
         assert data["network"]["ingress"]["allowed_domains"] == ["localhost"]
         assert data["network"]["ingress"]["allowed_ips"] == [_TEST_ALLOWED_LOOPBACK_IP, _TEST_LOOPBACK_IPV6]
         assert data["network"]["ingress"]["blocked_ips"] == []
@@ -3008,7 +3008,7 @@ class TestPolicyEnforcement:
             time.sleep(0.5)
 
     @staticmethod
-    def test_default_policy_allows_network_https(client):
+    def test_default_policy_allows_allowlisted_network_https(client):
         response = client.post("/api/v1/sandboxes", json={})
         assert response.status_code == 201, response.text
         sandbox = response.json()
@@ -3029,13 +3029,13 @@ class TestPolicyEnforcement:
             """
         ).strip()
         response = client.post(f"/api/v1/sandboxes/{sandbox['id']}/exec", json={
-            "command": ["python3", "-c", script, "https://www.huawei.com/"],
+            "command": ["python3", "-c", script, "https://www.baidu.com/"],
             "timeout_seconds": 15,
         })
         assert response.status_code == 200
         data = response.json()
         assert data["exit_code"] == 0, data
-        assert "huawei.com" in data["stdout"].lower()
+        assert "baidu.com" in data["stdout"].lower()
 
     @staticmethod
     def test_default_policy_blocks_access_to_box_server_health(client, server_endpoint):

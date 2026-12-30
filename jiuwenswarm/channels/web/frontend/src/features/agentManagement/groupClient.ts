@@ -58,6 +58,8 @@ export function createLiveAgentGroupManagementClient(): AgentGroupManagementClie
           ...filter,
           ...(options.cache_mode ? { cache_mode: options.cache_mode } : {}),
           ...(options.query ? { query: options.query } : {}),
+          ...(options.purpose ? { purpose: options.purpose } : {}),
+          ...(options.session_id ? { session_id: options.session_id } : {}),
         });
         return withCatalogCache(
           (payload.agentGroups || []).map((item) => normalizeAgentGroupListItem(item, getAgentManagementLocale())),

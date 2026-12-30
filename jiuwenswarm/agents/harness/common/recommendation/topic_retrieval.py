@@ -1555,7 +1555,7 @@ async def retrieve_fixed_starters(
         response = await invoke_retriever(request_payload)
     except Exception as exc:  # noqa: BLE001 - provider failures fail closed
         raise invoked_failure("provider_invocation_failed") from exc
-    with provider_validation(invoke_retriever, response):
+    async with provider_validation(invoke_retriever, response):
         if not isinstance(response, dict) or set(response) != {"hits"} or not isinstance(
             response.get("hits"), list
         ):

@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -209,3 +210,103 @@ async def test_failed_declared_rebuild_keeps_last_valid_skillnet_snapshot() -> N
         )
 
     assert facade._runtime_agent_create_snapshot == saved
+
+
+@pytest.mark.asyncio
+async def test_web_code_rebuild_keeps_manager_project_and_collapsed_plan_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    monkeypatch.setattr(interface, "is_enterprise", lambda: False)
+    monkeypatch.setattr(interface, "resolve_sdk_choice", lambda: "harness")
+    monkeypatch.setattr(interface, "SkillManager", MagicMock())
+    monkeypatch.setattr(interface, "create_adapter", lambda sdk, mode: SimpleNamespace(create_instance=AsyncMock()))
+    manager = AgentManager()
+    try:
+        first, second = str(tmp_path / "MixedCase"), str(tmp_path / "OtherProject")
+        plan = await manager.get_agent("web", "code", first, "plan")
+        normal = await manager.get_agent("web", "code", first, "normal")
+        other = await manager.get_agent("web", "code", second, "normal")
+        assert plan is normal and normal is not other
+
+        for root, project in ((normal, first), (other, second)):
+            root._adapter.create_instance.reset_mock()
+            root._reload_team_skill_rails = AsyncMock()
+            await root._on_skillnet_install_complete()
+            root._adapter.create_instance.assert_awaited_once_with(
+                {"channel_id": "web", "project_dir": project}, mode="code", sub_mode="normal",
+            )
+    finally:
+        await manager.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_web_code_rebuild_uses_last_successful_route_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    monkeypatch.setattr(interface, "is_enterprise", lambda: False)
+    root = object.__new__(interface.JiuWenSwarm)
+    root._adapter = SimpleNamespace(create_instance=AsyncMock())
+    root._sdk_name = "harness"
+    root._session_manager = SimpleNamespace()
+    first, second = str(tmp_path / "A"), str(tmp_path / "B")
+    create = root._adapter.create_instance
+
+    async def check_refresh(expected: str | None) -> None:
+        route = {"channel_id": "web"}
+        if expected:
+            route["project_dir"] = expected
+        assert root._runtime_agent_create_snapshot == (route, "code", "normal", None)
+        create.reset_mock()
+        await root._rebuild_root_after_change()
+        create.assert_awaited_once_with(route, mode="code", sub_mode="normal")
+
+    config = {
+        "channel_id": "web", "project_dir": first, "request": object(),
+        "permissions": {"enabled": False}, "run_permissions_enabled": True, "other": "stale",
+    }
+    await root.create_instance(config, mode="code", sub_mode="normal")
+    config["project_dir"] = second
+    await check_refresh(first)
+    create.side_effect = RuntimeError("build failed")
+    with pytest.raises(RuntimeError, match="build failed"):
+        await root.create_instance(config, mode="code", sub_mode="normal")
+    create.side_effect = None
+    await check_refresh(first)
+    await root.create_instance(config, mode="code", sub_mode="normal")
+    await check_refresh(second)
+    for partial in ({}, {"channel_id": None}, {"channel_id": "  "}, {"channel_id": " web "}):
+        await root.create_instance({**partial, "project_dir": first}, mode="code", sub_mode="normal")
+        await check_refresh(first)
+    await root.create_instance({}, mode="code", sub_mode="normal")
+    await check_refresh(None)
+    await root.create_instance({"channel_id": "tui"}, mode="code", sub_mode="normal")
+    await root.create_instance({"project_dir": second}, mode="code", sub_mode="normal")
+    assert root._runtime_agent_create_snapshot is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("channel", "sub_mode", "enterprise"), [
+    ("web", "team", False),
+    ("web", "normal", True),
+    ("tui", "normal", False),
+    (None, "normal", False),
+])
+async def test_non_personal_web_code_rebuild_keeps_no_argument_contract(
+    monkeypatch: pytest.MonkeyPatch, channel: str | None, sub_mode: str, enterprise: bool,
+) -> None:
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    monkeypatch.setattr(interface, "is_enterprise", lambda: enterprise)
+    root = object.__new__(interface.JiuWenSwarm)
+    root._adapter = SimpleNamespace(create_instance=AsyncMock())
+    root._sdk_name = "harness"
+    root._session_manager = SimpleNamespace()
+    root._reload_team_skill_rails = AsyncMock()
+    await root.create_instance({"channel_id": channel}, mode="code", sub_mode=sub_mode)
+    root.create_instance = AsyncMock()
+    await root._on_skillnet_install_complete()
+    root.create_instance.assert_awaited_once_with()

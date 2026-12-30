@@ -1487,7 +1487,7 @@ async def _install_via_provider(
             package_id = package_id_hint
         else:
             raw_manifest = json.loads(
-                (package_root / "manifest.json").read_text(encoding="utf-8")
+                (package_root / "manifest.json").read_text(encoding="utf-8-sig")
             )
             package_id = _validate_hub_package_name(
                 str(raw_manifest.get("id") or "").strip()

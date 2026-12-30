@@ -288,7 +288,7 @@ PR 后端已通用的部分不动：host OAuth sentinel（`connect_mcp` → `aut
 ## 11. 参考与交接
 
 - **PR #12278 检视产出**：`pr-12278-review.md`（本目录；冲突解决考证 + V-1~V-4 检视意见 + 验证证据与交接，R-6/R-7/R-8 的检视意见完整版；检视附件，type: reference，仅本地记录不发布到 PR）。
-- PR #12278 及其契约：`specs/mcpApps/host-oauth-lifecycle.md`、`features/F_20261211_1650_generic-host-oauth.md`（随 PR 合入 develop 后生效；本地核查见分支 `pr-12278-generic-oauth` 与 worktree `../pr12278`）。
+- PR #12278 及其契约：`specs/mcpApps/host-oauth-lifecycle.md`、[F_20261211_1650_generic-host-oauth](../../../feature-impl/F_20261211_1650_generic-host-oauth.md)（随 PR 合入 develop 后生效；本地核查见分支 `pr-12278-generic-oauth` 与 worktree `../pr12278`）。
 - 关联设计与契约：`F_20261209_1122_mcp-api-v2.md`（mcp 命令层 v2 契约，`mcp.oauth.start`/`wait_auth`）。
 - 外部参考：需求方 `duhu2000/dsh-mcp-connector` 与 `dsh-mcp-connector-registry`（能力形态与 descriptor 生态参考）；企查查《MCP OAuth 接入文档》V1.4（联调对端）。
 - 开发交接：已确认范围（§2.4）、决策（§4.2 含拍板演进）、验收场景（§8）、评审配合项（§3.3）。

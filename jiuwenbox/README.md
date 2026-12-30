@@ -289,6 +289,7 @@ curl -H "Authorization: Bearer $JIUWENBOX_API_TOKEN" http://<HTTP_IP_ADDRESS>:<P
 | Variable / flag | Notes |
 | --- | --- |
 | `JIUWENBOX_API_TOKEN` | Shared by server and CLI; unset = auth disabled |
+| `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK` | Unsafe opt-out: when set to `1`, host-mode sandbox creation continues even if iptables management-port protection cannot be installed and no API token is configured. |
 | `jiuwenbox-server --api-token` | Launch flag; overrides env |
 | `jiuwenbox --api-token` | CLI flag; overrides env |
 
@@ -415,11 +416,15 @@ not enabled.
 
 `lite-policy.yaml` is the bundled policy for the OCP Lite validation channel.
 It is based on `enterprise-policy.yaml` and sets `name: server-lite`,
-`runtime: lite`, and `network.mode: isolated`. With `egress.default: allow`
-and empty block lists, the Lite proxy permits outbound TCP connections to
-destinations that pass its public-address checks. Deployments that require
-direct access to the pod network can set `network.mode: host`. Keep `cgroup`
-empty. Deployment packages select this file with
+`runtime: lite`, and `network.mode: isolated`. With `egress.default: deny`
+and an empty allow-list, the Lite proxy blocks all outbound TCP connections
+(UDP traffic does not go through the Lite TCP proxy). The TCP 53 (DNS)
+exception is enabled only when `allowed_domains` is configured, matching the
+Process iptables `allow_dns` gate. Configure explicit `allowed_domains`,
+`allowed_ips` and `allowed_ports` to allow required destinations. The bundled
+egress policy also blocks `169.254.169.254/32`
+(cloud metadata). Deployments that require direct access to the pod network
+can set `network.mode: host`. Keep `cgroup` empty. Deployment packages select this file with
 `SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
 bwrap still require on-site validation.
 
@@ -485,7 +490,7 @@ Outbound (`egress`) and inbound (`ingress`) traffic rules. **Only enforced when 
 | Mode | Behavior |
 | --- | --- |
 | `isolated` (default) | Creates a dedicated network namespace per sandbox (`jbx-{sandbox_id}`), connects it to the host default route via a veth uplink, and installs `egress` / `ingress` iptables rules inside the sandbox netns. |
-| `host` | Sandbox processes share the host network namespace. **No** egress/ingress firewall rules are installed inside the sandbox, so `blocked_ips`, `blocked_domains`, and similar fields have no effect. In host mode, only the jiuwenbox management port (default 8321) is protected via `uid-owner` iptables rules. |
+| `host` | Sandbox processes share the host network namespace. **No** egress/ingress firewall rules are installed inside the sandbox, so `blocked_ips`, `blocked_domains`, and similar fields have no effect. In host mode, only the jiuwenbox management port (default 8321) is protected via `uid-owner` iptables rules. If those rules cannot be installed, host-mode sandbox creation fails closed unless `JIUWENBOX_API_TOKEN` is configured or the operator explicitly sets `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK=1`. |
 
 For intranet deployments that need egress restrictions (for example `blocked_ips` to block RFC1918 addresses), use `isolated` mode with `uplink` configured. Do not rely on `host` mode for egress enforcement.
 
@@ -753,7 +758,19 @@ create request takes precedence over the policy field. Accepted values are
 | --- | --- | --- |
 | `JIUWENBOX_LITE_BWRAP` | `bwrap` on `PATH`, else `/usr/bin/bwrap` | Path to the `bubblewrap` binary. |
 | `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | Python interpreter made available inside the sandbox. |
-| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>` | Host directory holding per-run backing data, including per-sandbox workspaces; must be writable by the server. |
+| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>-<instance_hash>` (scoped by the server instance) | Host directory holding per-run backing data, including per-sandbox workspaces; must be writable by the server. |
+
+Default backing roots are now scoped by the server instance so two server
+instances sharing a uid cannot collide on the same sandbox ID. In a
+multi-worker deployment all workers launched from the same `JIUWENBOX_HOME`
+share one group-level backing root. Sandboxes created before the upgrade keep
+their data in the legacy default `/tmp/jiuwenbox-lite-runs-<uid>`: the server
+leaves that directory in place instead of moving it, and resolves an existing
+sandbox entry from the legacy root when the new instance-scoped root has no
+entry for it yet. This keeps existing workspaces visible for every worker and
+instance without guessing ownership of the shared legacy tree. New sandboxes
+use the instance-scoped root; move legacy entries manually or set
+`JIUWENBOX_LITE_BACKING_ROOT` to keep using the legacy root.
 
 ### Verifying the setup
 

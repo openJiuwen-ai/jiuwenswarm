@@ -595,6 +595,53 @@ def test_session_delete_is_registered_for_rpc() -> None:
     assert "ReqMethod.SESSION_DELETE: handle_session_delete" in text
 
 
+def test_asset_export_aliases_have_dedicated_routes() -> None:
+    """发布说明的 export_local 别名必须有独立 REST 行，且路由保留别名方法名。
+
+    只登记 dispatch.HANDLERS 而不登记 REST_ROUTES 时，WEB_TRANSPORT=http 的 REST
+    客户端按别名调用会在路由装配层直接失败（HttpMethodNotHandled），HTTP handler
+    永远到不了；也不得折回 ``assets.export`` 的路径，否则别名在路由层被改名。
+    """
+    from jiuwenswarm.extensions.runtime_management_extension.pod_rest_map import (
+        declared_http_routes,
+        method_has_http_handler,
+    )
+
+    expected = {
+        "agent_templates.export_local": ("POST", "/agent-templates/export-local"),
+        "agent_groups.export_local": ("POST", "/agent-groups/export-local"),
+    }
+    declared = {method: (verb, path) for method, verb, path in declared_http_routes()}
+    for method, (verb, path) in expected.items():
+        assert REST_ROUTES[method] == (verb, path)
+        # 有 HTTP 处理函数才会出现在 declared_http_routes()，即路由真的注册得出来。
+        assert method_has_http_handler(method) is True
+        assert declared[method] == (verb, path)
+
+        request = assemble_rest_request(
+            E2AEnvelope(
+                request_id="req-1",
+                channel="web",
+                method=method,
+                session_id="sess-1",
+                params={"local_id": "my-expert"},
+            ),
+            base_url="http://10.0.0.8:8766",
+        )
+        assert request.verb == verb
+        assert request.url == f"http://10.0.0.8:8766/api/v1{path}"
+        assert request.json_body == {"local_id": "my-expert"}
+
+    # 别名不能借用 assets.export 的网址：同一路径只能留一条方法名。
+    assert REST_ROUTES["assets.export"] == ("POST", "/assets/export")
+    assert {path for method, (_, path) in expected.items()} != {REST_ROUTES["assets.export"][1]}
+
+    dispatch = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server" / "dispatch.py"
+    text = dispatch.read_text(encoding="utf-8")
+    for member in ("AGENT_TEMPLATES_EXPORT_LOCAL", "AGENT_GROUPS_EXPORT_LOCAL"):
+        assert f"ReqMethod.{member}: handle_" in text
+
+
 def test_cron_sessions_delete_uses_dedicated_url() -> None:
     envelope = _envelope("cron.sessions.delete")
     envelope.params = {"cron_id": "job-1"}

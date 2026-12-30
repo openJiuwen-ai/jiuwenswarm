@@ -25,7 +25,7 @@ from jiuwenswarm.agents.harness.common.memory.portal_registry import (
     provider_registry,
 )
 
-from jiuwenswarm.common.memory_config import external_memory_enabled, is_memory_portal_enabled
+from jiuwenswarm.common.memory_config import bundled_memory_enabled, external_memory_enabled, is_memory_portal_enabled
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -143,14 +143,19 @@ class MemoryPortalService:
                         get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
                         and not external_memory_enabled()
                     )
+                    if self._managed_open is not None and (local_operator or managed_open is not None):
+                        if not await asyncio.to_thread(bundled_memory_enabled):
+                            return {**result, "status": "disabled", "code": "not_enabled"}
                     if local_operator:
                         from jiuwen_memory_entry.local.portal_agents import operator_url
-                        from .memory_local_service import local_memory_service, resolve_local_memory_home
+                        from .memory_local_service import resolve_local_memory_home
 
                         agent_id = memory_provider_identity(config)["agent_id"]
                         settings = get_jiuwen_builtin_config(config)
                         if self._managed_open is not None and settings.get("managed") is True:
-                            settings = await local_memory_service.prepare(config, settings)
+                            from .memory_service import bundled_memory_service
+
+                            settings = await bundled_memory_service.prepare(config) or settings
                         install_id = local_memory_install_id(settings)
                         if not install_id:
                             return {**result, "status": "unavailable", "code": "portal_unavailable"}

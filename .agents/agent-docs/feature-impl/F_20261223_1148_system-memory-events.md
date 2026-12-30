@@ -47,3 +47,9 @@ Provider schema 映射为自有 ToolCard / LocalFunction，注入可信身份、
 转发 `turn.start` 和 `turn.complete`，并以成员和当前回合实例校验模型调度任务的记忆绑定。
 17 项系统插件回归通过。另用原生 Team 回合、独立 LocalServer 和当前配置的提取模型复测，
 从隔离库的 `USER.md` 读回草莓偏好。对话回复由测试提供，验证覆盖实际抽取和落盘。
+
+2026-12-25 将服务生命周期与全局插件开关绑定。Worker 注册事件处理器后，在后台异步预热已开启的服务，不等待预热完成再进入 ready；首次使用和 Portal 复用同一准备过程，显式开启立即准备。关闭插件或 Worker 时先排空已接受的写入并移除 Provider，再撤销 Portal 登记，停止内置 HTTP 并确认 Swarm 托管的 Local 子进程退出。Team 的 Local 成员登记推迟到首轮，默认模型更新只连接已运行实例。外部部署服务由原所有者管理。此前 Windows 本地回归覆盖 HTTP 开关、Worker 冷启动、Work、Code、Team 的真实 Local 回写和进程退出，以及重新开启和再次关闭。
+
+2026-12-28 合并 Worker 退出清理与全局开关。插件关闭可再次开启，Worker 退出后不再接受新请求。沿用 Local 默认配置、首次迁移和外接 HTTP 路由。应用只为声明可切换的内置插件显示开关。Windows 上使用临时目录和本地 agent-memory 验证了后台预热条件、Work、Code、Team 写回、关闭后重启和 Worker 退出，前端验证了内置插件列表的开关可见性。
+
+2026-12-29 修复全局开关与 Local 绑定的四项回归。成员增删和撤权复用 Worker 的目录解析，文档访问核对安装与在线实例，开关写入补齐空节点，启用前验证预置包已从对应目录加载。Windows 上使用 Python 3.13.9 和相邻 agent-memory 源码，对记忆、扩展管理、Worker、Office、重试及团队装配执行定向回归，596 项通过、17 项跳过。Team 真实子进程测试覆盖未指定目录时的文档绑定、写回和退出，成员增删及撤权通过 Provider 替身核对目录和操作。未在锁定的 JiuwenMemory 0.2.2 下复测。

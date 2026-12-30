@@ -13,6 +13,9 @@ import { createPresentationRequests, parsePresentationRequest, conversationActiv
   readStoredLauncherPosition, reconcileDismissedKeys, writeStoredLauncherPosition, getLauncherAvoidBottom,
   launcherRectsOverlap, PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
   usePresentationLauncherObstacle,
+  ToastStack,
+  toastStore,
+  TOAST_EXIT_ANIMATION_MS,
 } from '../node_modules/.cache/application-presentation/protocol.mjs';
 
 const request = (id, action = 'send', params = { conversationKey: 'session::team', text: 'hello' }) => ({
@@ -398,6 +401,7 @@ async function mountHost(onSend = async () => ({ accepted: true, conversationKey
   runtime.start();
   const root = createRoot(document.getElementById('root'));
   await act(async () => root.render(React.createElement(WebUIProvider, { runtime, registry },
+    React.createElement(ToastStack),
     React.createElement(ApplicationPresentationHost, { sessionId: 'a', connected: true, onSend,
       onSelect: async () => {}, onStop: async () => true, onWorkspace,
       ...callbacks }))));
@@ -424,6 +428,10 @@ async function mountHost(onSend = async () => ({ accepted: true, conversationKey
     unmount: () => root.unmount(),
     async dispose() {
       await act(async () => root.unmount());
+      if (toastStore.getSnapshot().length) {
+        toastStore.closeAll();
+        await new Promise((resolve) => setTimeout(resolve, TOAST_EXIT_ANIMATION_MS));
+      }
       runtime.dispose(); dom.window.close();
       for (const [key, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
@@ -638,6 +646,40 @@ test('an overlay that fails before ready is destroyed and reports one lifecycle 
     assert.equal(closes[0].payload.reason, 'open_failed');
     assert.equal(closes[0].payload.revision, 2);
   } finally { await host.dispose(); }
+});
+
+test('an automatic overlay timeout shows a transient error even when the plugin is disabled afterwards', async (t) => {
+  const host = await mountHost(undefined, undefined, {}, false, true, false);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await act(async () => {
+      host.transport.injectRenderFrame({
+        target: host.target,
+        revision: 2,
+        mode: 'replace',
+        schema_version: 1,
+        root: {
+          component: 'ApplicationSurface',
+          props: { title: 'Bee', src: host.declaration.src, mode: 'overlay', autoStart: true },
+        },
+      });
+    });
+    assert.ok(document.querySelector('iframe'));
+    await act(async () => t.mock.timers.tick(15_000));
+    assert.equal(document.querySelectorAll('iframe').length, 0);
+    const notice = document.querySelector('[data-testid="webui-presentation-notice"]');
+    assert.match(notice.textContent, /应用形态未能打开|Unable to open/);
+    assert.ok(notice.closest('[data-testid="ui-toast-stack"]'));
+    assert.ok(notice.querySelector('[data-testid="ui-toast-close"]'));
+
+    await act(async () => host.transport.injectClearFrame({ target: host.target, revision: 3 }));
+    await act(async () => t.mock.timers.tick(3_000));
+    await act(async () => t.mock.timers.tick(TOAST_EXIT_ANIMATION_MS));
+    assert.equal(document.querySelectorAll('[data-testid="webui-presentation-notice"]').length, 0);
+  } finally {
+    t.mock.timers.reset();
+    await host.dispose();
+  }
 });
 
 test('desktop autoStart in a browser reports failure instead of leaving a requested form without a container', async () => {

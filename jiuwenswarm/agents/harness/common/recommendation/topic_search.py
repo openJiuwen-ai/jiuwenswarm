@@ -177,9 +177,11 @@ class OpenJiuwenNativeSearch:
         *,
         search_runner: SearchRunner = _default_search_runner,
         request_id_factory: Callable[[], str] = _request_id,
+        environ: Mapping[str, str] | None = None,
     ) -> None:
         self._search_runner = search_runner
         self._request_id_factory = request_id_factory
+        self._environ = environ
         self._search_semaphore = asyncio.Semaphore(
             OPENJIUWEN_NATIVE_SEARCH_MAX_CONCURRENCY
         )
@@ -204,6 +206,11 @@ class OpenJiuwenNativeSearch:
         ):
             raise OpenJiuwenNativeSearchContractError(
                 "search_request_contract_failed",
+                host_request_id=host_request_id,
+            )
+        if not topic_web_search_engines_enabled(environ=self._environ):
+            raise OpenJiuwenNativeSearchContractError(
+                "search_engines_disabled",
                 host_request_id=host_request_id,
             )
         try:
@@ -273,13 +280,13 @@ def build_openjiuwen_native_search(
     search_runner: SearchRunner = _default_search_runner,
     request_id_factory: Callable[[], str] = _request_id,
 ) -> OpenJiuwenNativeSearch:
-    # Free-search engine toggles no longer gate construction: topic recommendation
-    # (hot-list pull, presets, model work) must start without them. A call still
-    # fails at search time when both engines are off.
-    del environ
+    # Construction stays possible so tests can inject a runner. A live call
+    # still refuses when both engines are off, and topic generation does not
+    # build this lane unless an engine is on or a test override is present.
     return OpenJiuwenNativeSearch(
         search_runner=search_runner,
         request_id_factory=request_id_factory,
+        environ=environ,
     )
 
 
@@ -316,9 +323,10 @@ def selected_topic_search_provider_id(
     """Return the exact serving-compatibility identity of the selected lane.
 
     The native free-search lane is the only one implemented, so an unset variable
-    selects it. Free-search engine toggles do not choose the lane: topic
-    recommendation stays available when they are off. An unknown explicit name
-    still fails loudly.
+    selects it. Engine toggles do not change this identity: enabling a search
+    engine later must not rebuild the product lane. Generate-time checks decide
+    whether that lane is constructed or called. An unknown explicit name still
+    fails loudly.
     """
 
     values = os.environ if environ is None else environ
@@ -338,11 +346,13 @@ def build_topic_search_provider(
     environ: Mapping[str, str] | None = None,
     native_factory: NativeFactory = _native_factory,
 ) -> Any:
-    """Construct exactly the search lane selected at process startup."""
+    """Construct the search lane only when a free-search engine is enabled."""
 
     del config
     values = os.environ if environ is None else environ
     selected_topic_search_provider_id(environ=values)
+    if not topic_web_search_engines_enabled(environ=values):
+        raise OpenJiuwenNativeSearchContractError("search_engines_disabled")
     return native_factory(values)
 
 

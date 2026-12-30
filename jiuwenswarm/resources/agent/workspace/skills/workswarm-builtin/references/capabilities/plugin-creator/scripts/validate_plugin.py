@@ -175,7 +175,7 @@ def resolve_pkg(arg: str) -> Path:
 
 def _read_json(path: Path, layer: Layer, *, label: str) -> dict[str, Any] | None:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         layer.error(f"{label}: JSON 解析失败: {exc}")
         return None
