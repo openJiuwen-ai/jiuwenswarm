@@ -960,8 +960,8 @@ async def handle_history_get(ctx: RequestContext) -> None:
     request = ctx.request
     params = request.params if isinstance(request.params, dict) else {}
     session_id = params.get("session_id")
-    # 归一化数字型参数
-    page_idx = _coerce_int(params.get("page_idx"), 0)
+    # 归一化数字型参数；缺省取第 1 页（与 Gateway HTTP _history_params 对齐）
+    page_idx = _coerce_int(params.get("page_idx"), 1)
     sessions_root = str(_sessions_dir_for_request(request))
     data = await asyncio.to_thread(
         get_conversation_history,
@@ -991,8 +991,8 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
     request = ctx.request
     params = request.params if isinstance(request.params, dict) else {}
     session_id = params.get("session_id")
-    # 归一化数字型参数
-    page_idx = _coerce_int(params.get("page_idx"), 0)
+    # 归一化数字型参数；缺省取第 1 页（与 Gateway HTTP _history_params 对齐）
+    page_idx = _coerce_int(params.get("page_idx"), 1)
     sessions_root = str(_sessions_dir_for_request(request))
     data = await asyncio.to_thread(
         get_conversation_history,
