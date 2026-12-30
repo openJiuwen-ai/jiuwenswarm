@@ -164,6 +164,44 @@ async def test_only_presented_scopes_can_be_approved(rail, monkeypatch, edition,
     assert ctx.extra["_skip_tool"] and "[PERMISSION_REJECTED]" in ctx.inputs.tool_result
 
 
+async def test_remember_unavailable_hides_remember_options_on_subagent_web_card(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(interrupts, "is_enterprise", lambda: False)
+    token = TOOL_PERMISSION_CHANNEL_ID.set("web")
+    try:
+        subagent_rail = interrupts.build_permission_rail(
+            {
+                "permissions": {
+                    "enabled": True,
+                    "tools": {"bash": "ask"},
+                    "defaults": {"*": "allow"},
+                    "rules": [],
+                }
+            },
+            session_id=PARENT,
+            workspace_root=tmp_path,
+        )
+        turn, cards = parent_turn()
+        await subagent_rail.before_invoke(turn)
+        ctx = context(
+            CHILD,
+            "bash",
+            {"command": "echo USR_A; echo USR_B"},
+            call_id="compound-card",
+        )
+        task = asyncio.create_task(run_child(subagent_rail, ctx))
+        card = await next_card(cards)
+        assert [option["value"] for option in card["questions"][0]["options"]] == [
+            "allow_once",
+            "reject",
+        ]
+        answer(card, "allow_once")
+        await task
+    finally:
+        TOOL_PERMISSION_CHANNEL_ID.reset(token)
+
+
 async def test_root_keeps_native_interrupt_and_closed_turn_cannot_receive_child_cards(rail):
     turn, cards = parent_turn()
     await rail.before_invoke(turn)
