@@ -184,7 +184,11 @@ import { useSubagentStore } from '../stores/subagentStore';
 import { expertTeamId, organizationOwnerStopTarget, ownerTeamSnapshotId, selectedExpertTeamId, sendExpertMessage } from '../features/teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from '../features/teamOrganization/featureConfig';
 import { useOrganizationEvents } from '../features/teamOrganization/useOrganizationEvents';
-import { isOrganizationOwnerStopped, setOrganizationOwnerStopped } from '../features/teamOrganization/processing';
+import {
+  clearOrganizationRequests,
+  isOrganizationOwnerStopped,
+  setOrganizationOwnerStopped,
+} from '../features/teamOrganization/processing';
 import {
   normalizeSubagentActivityEvent,
   normalizeSubagentToolStatusUpdates,
@@ -3024,6 +3028,32 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // cancelled（暂停契约：pause 不改任务 status）。ack 成功后续跑期间保持；resume /
   // cancel ack、pause ack 失败、新 processing_status(true) 到达时清除。
   const pauseSettleGuardRef = useRef<Set<string>>(new Set());
+  // Worker 丢失是本轮的真实终态：拥有该轮的 Worker 已不存在，它的 committed
+  // 状态帧永远不会再来。这里按中断确认同一口径本地结算，并立 interruptSettled
+  // 屏障，避免死亡代的滞后快照把「处理中」重新点亮（issue #9284）。
+  const settleWorkerLostTurn = useCallback((sessionId: string) => {
+    const chat = useChatStore.getState();
+    flushPendingStreamDelta(sessionId);
+    chat.stopStreaming(sessionId);
+    chat.setThinking(sessionId, false);
+    chat.setProcessing(sessionId, false);
+    chat.markInterruptSettled(sessionId);
+    chat.settleHistoricalToolExecutions(sessionId);
+    closeActiveTeamLeaderMessages(sessionId);
+    // 组织/专家侧的流随同一个 Worker 一起失效，残留的活跃请求会让输入框
+    // 一直停在「集群模式处理中」，必须显式清空。
+    clearOrganizationRequests(sessionId);
+    processingRequestIdsRef.current.delete(sessionId);
+    localSendPendingRef.current.delete(sessionId);
+    const sessionPatch: Partial<Session> = {
+      is_processing: false,
+      updated_at: new Date().toISOString(),
+    };
+    updateSession(sessionId, sessionPatch);
+    useWorkspaceStore.getState().patchSession(sessionId, sessionPatch);
+    settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
+  }, [closeActiveTeamLeaderMessages, flushPendingStreamDelta, updateSession]);
+
   const closeHeartbeatSessionState = useCallback((sessionId: string, runId: string) => {
     if (heartbeatSessionCloseHandledRunIdsRef.current.has(runId)) return;
     heartbeatSessionCloseHandledRunIdsRef.current.add(runId);
@@ -6428,9 +6458,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         )) {
           return;
         }
-        if (workerUnavailable && currentRequestId === errorRequestId) {
+        // Worker 生命周期错误是本轮终态：没有 request_id 归属的会话（刷新后
+        // 由快照恢复出的处理中态、心跳轮等）同样归当前轮，否则界面会永久停在
+        // 「集群模式处理中」，任务既不停也不进入可续跑态（issue #9284）。
+        const workerLossOwnsTurn = workerUnavailable && !isReplayedFrame(payload)
+          && (currentRequestId === undefined || currentRequestId === errorRequestId);
+        if (workerLossOwnsTurn) {
           freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
-          localSendPendingRef.current.delete(sessionId);
+          settleWorkerLostTurn(sessionId);
         }
 
         // 选了免费模型但没登录 / 登录已过期（后端预检 interface_deep._model_config_error，
@@ -7539,6 +7574,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     findActiveTeamLeaderMessage,
     resolveTeamLeaderOutputMessage,
     closeActiveTeamLeaderMessages,
+    settleWorkerLostTurn,
     reconcileAgentGroupBinding,
     reconcileTeamMembersFromSnapshot,
     updateSession,

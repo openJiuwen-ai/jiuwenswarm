@@ -618,6 +618,29 @@ for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE']) {
   });
 }
 
+test('Worker loss settles a restored team turn that carries no request id', async (context) => {
+  const sid = 'team-crash-restored';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    useSessionStore.getState().setMode(sid, 'team');
+    useSessionStore.getState().addTeamMember(sid, { member_id: 'writer', status: 'busy', timestamp: 1 });
+    useSessionStore.getState().upsertTeamTask(sid, { task_id: 'write', status: 'in_progress', title: 'Write', timestamp: 1 });
+    // 刷新后由快照恢复出的处理中态：内存里没有本轮 request_id 归属。
+    useChatStore.getState().setProcessing(sid, true);
+    connection.delta(sid, 'Working');
+    connection.receive('chat.error', {
+      session_id: sid, request_id: 'req-dead', code: 'WORKER_CLOSED', error: 'runtime worker closed',
+    });
+    assert.equal(connection.runtime(sid).isProcessing, false);
+    assert.equal(connection.runtime(sid).isThinking, false);
+    assert.ok(connection.runtime(sid).messages.every(message => !message.isStreaming));
+    assert.ok(connection.runtime(sid).executionError);
+    const team = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(team.teamConnectionPresentation?.memberIds, ['writer']);
+    assert.equal(team.teamTasks.find(task => task.task_id === 'write').progress_frozen, true);
+  } finally { await connection.dispose(); }
+});
+
 for (const intent of ['pause', 'cancel', 'resume']) {
   test(`cold Team ${intent} acknowledgement settles the old execution`, async (context) => {
     const sid = `cold-team-${intent}`;
