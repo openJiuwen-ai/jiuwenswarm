@@ -1,4 +1,4 @@
-import { humanMemberDeliveries, withArtifactReferences } from '../../features/humanMemberDeliveries';
+import { humanMemberDeliveries } from '../../features/humanMemberDeliveries';
 /**
  * ChatPanel 组件
  *
@@ -113,7 +113,7 @@ import { useDesktopLocalFilePickerReady, useWelcomeBubblePosition } from '../../
 import { flushApplicationConversationHistory } from '../../applicationPlugins/ApplicationPluginOutlet';
 import { beginPromptSubmit, endPromptSubmit, queueDrainsInMode } from '../../features/sessionMode/modeSwitchGate';
 import { toast } from '../ui/Toast/toastStore';
-import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+import { useOrganizationConversationKey, useQuestionConversation } from '../../features/teamOrganization/conversation';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
 import { requestLogin, useAuthStore } from '../../stores/authStore';
 import type { PromptSuggestionBox } from '../../hooks/usePromptSuggestionBox';
@@ -342,14 +342,6 @@ function ActiveTeamGroupEntry({
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
   );
-  useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
-    const chat = useChatStore.getState();
-    for (const message of messages) {
-      const normalized = withArtifactReferences(message);
-      if (normalized !== message) chat.updateMessage(activeSessionId, message.id, normalized);
-    }
-  }, [activeSessionId, mode, messages]);
   const hasVisibleMembers = teamMembers.some(
     (m) => m.member_id && m.member_id !== 'user' && !isTeamLeaderMember(m.member_id),
   );
@@ -1235,9 +1227,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const stickToBottomUntilStableRef = useRef(false);
   const [isSending, setIsSending] = React.useState(false);
   const isDesktopAttachmentDropEnabled = useDesktopLocalFilePickerReady();
-  const hasPendingQuestion = useChatStore(
-    (s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]),
-  );
+  const hasPendingQuestion = Boolean(useQuestionConversation(activeSessionId, conversationId).pending);
   const hasTimelineContent = messages.length > 0 || toolExecutionOrder.length > 0;
   // 还在等你点选时，不能退回首页欢迎语。提问卡片要留在普通聊天页里。
   const hasConversation = Boolean(

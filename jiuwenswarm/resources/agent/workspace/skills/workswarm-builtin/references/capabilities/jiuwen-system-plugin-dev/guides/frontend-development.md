@@ -71,6 +71,8 @@ export function register(registrar) {
 
 点击事件通过 `{ actionId: 'details' }` 匹配组件声明的动作。使用 `registerWsEventHandler` 订阅会话消息时，`viewId` 必须指向 `session` 视图。`ops.localStorage` 保存当前浏览器中本插件的数据。
 
+原生请求需要附带业务值时，在已挂载的视图处理函数中使用 `await ops.requestParams.set('chat.send', ['extension_params', 'example.report'], { max_items: 3 })`。数组保留命名空间中的点，字符串路径 `'a.b'` 表示嵌套字段。对相同方法和路径调用 `delete` 清除。会话值应在 `session` 视图中设置，`application` 视图会影响本页所有会话。绑定随视图或连接上下文结束而清除。不要传凭据。其他 RPC 需单独确认服务端支持，详见 `jiuwenswarm/extensions_v2/webui/README.md` 的“为原生 RPC 提供动态参数”。
+
 接口见前端 `src/features/webuiExtensionsV2/extensionSdkTypes.ts`，注册逻辑见同目录的 `webuiRegistry.ts`。包校验入口为 `jiuwenswarm/extensions_v2/management/webui_package_manager.py` 的 `read_webui_package`。
 
 ## 后端渲染

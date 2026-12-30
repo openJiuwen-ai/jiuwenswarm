@@ -1,25 +1,25 @@
-# Team Organization 使用指南
+# Swarm Organization 使用指南
 
-Team Organization 在 Agent Team 之上组织多个独立 Team。每个 Team 继续管理自己的成员；各 Team Leader 通过共享任务池、可靠消息和组织工作空间共同完成一个根任务。
+Swarm Organization 在 Agent Team 之上组织多个独立 Team。每个 Team 继续管理自己的成员；各 Team Leader 通过共享任务池、可靠消息和组织工作空间共同完成一个根任务。
 
-> Team Organization 目前通过 Team Leader 自主调用 `org_*` 工具运行，没有单独的 `/organization` 命令。请先进入 Team 模式，再用明确的提示词要求 Leader 创建组织、专家 Team 和任务树。
+> Swarm Organization 目前通过 Team Leader 自主调用 `org_*` 工具运行，没有单独的 `/organization` 命令。请先进入 Team 模式，再用明确的提示词要求 Leader 创建组织、专家 Team 和任务树。
 
 ---
 
 ## 一、适用场景
 
-适合使用 Team Organization 的任务通常具备以下特点：
+适合使用 Swarm Organization 的任务通常具备以下特点：
 
 - 需要研发、测试、调研、审核等多个专业团队协作。
 - 各团队需要独立上下文和成员，但共享任务状态与交付物。
 - 子任务结果需要上游 Team 明确验收。
 - 希望任务、消息和汇总过程在中断后恢复。
 
-单个 Team 内可以完成的角色分工，仍建议使用普通 Agent Team。Team Organization 当前同一时间只处理一个非终态根任务。
+单个 Team 内可以完成的角色分工，仍建议使用普通 Agent Team。Swarm Organization 当前同一时间只处理一个非终态根任务。
 
 ## 二、运行前配置
 
-本文使用源码仓库中的 Web 界面复现两个协作场景：先从专家团广场进入 Owner Team 完成简短报告，再介绍从前端创建通用 Owner Team 的投资初筛用例。不需要获取开发者本机的专家团文件。准备 Git、uv、Python（版本范围以仓库 `pyproject.toml` 为准）和 Node.js/npm，参考[开发者指南](developer_guide.md)。克隆包含 Team Organization 功能的代码后，在仓库根目录执行：
+本文使用源码仓库中的 Web 界面复现两个协作场景：先从专家团广场进入 Owner Team 完成简短报告，再介绍从前端创建通用 Owner Team 的投资初筛用例。不需要获取开发者本机的专家团文件。准备 Git、uv、Python（版本范围以仓库 `pyproject.toml` 为准）和 Node.js/npm，参考[开发者指南](developer_guide.md)。克隆包含 Swarm Organization 功能的代码后，在仓库根目录执行：
 
 ```bash
 uv sync --locked
@@ -28,7 +28,7 @@ uv run --no-sync jiuwenswarm-init
 
 依赖来源以当前 `pyproject.toml` 和 `uv.lock` 为准，普通用户按仓库提供的锁文件同步即可。维护者联调时可以在本地把 `openjiuwen` source 改为 agent-core 源码路径并设置 `editable = true`，同步更新锁文件；这类本地依赖配置不应提交到远端。首次初始化后按[快速开始](Quickstart.md)配置模型与凭据；已有工作区不必重复初始化。需要指定官方 Python 包源时使用 `uv sync --locked --default-index https://pypi.org/simple`，不改变锁文件中的源地址。
 
-配置默认位于 `~/.jiuwenswarm/config/config.yaml`。以下片段应合并到初始化生成的配置中，不要覆盖整份文件、模型或其他已有设置。Team Organization 复用 `modes.team.jiuwen_team`，不需要新增顶层 `organization` 配置：
+配置默认位于 `~/.jiuwenswarm/config/config.yaml`。以下片段应合并到初始化生成的配置中，不要覆盖整份文件、模型或其他已有设置。单节点模式复用 `modes.team.jiuwen_team`，无需新增顶层 `organization` 配置。若专家团分布在多台服务器上，参见[跨节点 Swarm Organization 使用指南](跨节点SwarmOrganization.md)。
 
 ```yaml
 modes:
@@ -59,9 +59,9 @@ modes:
 
 其中 `$agent_leader`、普通成员及 Summary Team 使用的模型都必须能解析到有效配置；未单独指定模型的 Agent 继承 `models.default`。保留初始化生成的模型路由，填好服务地址、模型名称和凭据，启动后在模型配置界面确认连接测试通过。模型需要支持工具调用。用例一仅分析给定假设，不需要联网获取资料；用例二需要能访问指定的公开网页和代码文件，访问失败时不能用模型猜测的内容代替证据。
 
-Summary Team 会读取同一份 Team 默认模型配置；如果默认模型缺失，Summary Team 无法启动。当前 Team Organization 为同进程版本，参与组织的 Team Leader 由同一 AgentServer 进程管理，并共享同一 `TeamDatabase` 实例与本机工作空间。联调建议使用 SQLite 和 `inprocess`；仅改用 PostgreSQL 不会开启跨进程组织协作。
+Summary Team 会读取同一份 Team 默认模型配置；如果默认模型缺失，Summary Team 无法启动。在上述单节点配置中，各 Team Leader 在同一 AgentServer 进程中运行，共用一个 `TeamDatabase` 实例和本机工作空间。联调建议使用 SQLite 和 `inprocess`；仅改用 PostgreSQL 不会开启跨进程组织协作。
 
-Team Organization 是默认关闭的实验特性。在 Web 的「更多 → 配置 → 实验特性 → Team Organization」中打开「启用 Team Organization」，或在用户配置文件 `~/.jiuwenswarm/config/config.yaml` 中增加：
+Swarm Organization 是默认关闭的实验特性。在 Web 的「更多 → 配置 → 实验特性 → Swarm Organization」中打开「启用 Swarm Organization 界面」，或在用户配置文件 `~/.jiuwenswarm/config/config.yaml` 中增加：
 
 ```yaml
 experimental:
@@ -89,7 +89,7 @@ uv run --no-sync jiuwenswarm-start dev
 
 该命令同时启动后端和 Vite 前端，内部已执行 npm run dev，不需要在第二个终端再启动一次前端。首次运行或前端依赖变化后执行 npm ci；后续依赖未变时可以在仓库根目录直接启动。访问终端打印的 Web UI 地址，端口以实际输出为准。
 
-打开 Web 后，确认模型连接可用、Team Organization 实验开关已开启。不要把网页能打开等同于后端运行时就绪；目录和会话请求失败时先检查启动日志中的运行时加载错误。
+打开 Web 后，确认模型连接可用、Swarm Organization 实验开关已开启。不要把网页能打开等同于后端运行时就绪；目录和会话请求失败时先检查启动日志中的运行时加载错误。
 
 ### 3.2 在专家团广场准备和使用主团队
 
@@ -101,7 +101,7 @@ uv run --no-sync jiuwenswarm-start dev
 | 技术洞察专家团 | 自主认领技术路线与风险子任务 | technology-insight |
 | 代码架构设计专家团 | 自主认领模块划分子任务 | software-architecture |
 
-能力标识以已安装模板实际返回的标签或 capabilities 为准，不根据中文名称猜测；规则见[专家团与汇总配置：广场安装、标签与组织能力](TeamOrganization专家团与汇总配置.md#13-广场安装标签与组织能力)。Summary Team 由框架按需创建，无需手动安装。
+能力标识以已安装模板实际返回的标签或 capabilities 为准，不根据中文名称猜测；规则见[专家团与汇总配置：广场安装、标签与组织能力](SwarmOrganization专家团与汇总配置.md#13-广场安装标签与组织能力)。Summary Team 由框架按需创建，无需手动安装。
 
 在「商业策划专家团」卡片上点击「使用」。界面会进入新的 Team 会话并选中该模板，输入区显示其名称和头像。将下一节提示词作为首次消息发送，系统装配当前主 Team；其 Leader 创建 Organization 后成为 Owner。不要在已经构建的 Team 会话里更换专家团模板。
 
@@ -114,7 +114,7 @@ uv run --no-sync jiuwenswarm-start dev
 将下面的提示词作为一条完整消息发送。简短执行要求也应写入子任务描述，才能传递给被唤醒的专家团。篇幅要求用于控制工作范围，不保证模型在固定时间内结束。
 
 ```text
-请使用 Team Organization，完成一份“10 人团队内部知识问答助手”的简短可行性报告。
+请使用 Swarm Organization，完成一份“10 人团队内部知识问答助手”的简短可行性报告。
 
 场景：成员上传内部文本说明，通过提问查找答案；回答附带文档来源，文档没有答案时明确告知。第一版只考虑这些功能。
 
@@ -155,7 +155,7 @@ uv run --no-sync jiuwenswarm-start dev
 ### 4.1 准备专家团与主团队
 
 完成第二节配置，并按 3.1 节启动 Web。在专家团广场安装职责合适且具有对应领域能力的以下三个模板。
-如果广场没有所需模板，请按[手动配置专家团](TeamOrganization专家团与汇总配置.md#12-通过界面手动配置专家团)中的材料创建。
+如果广场没有所需模板，请按[手动配置专家团](SwarmOrganization专家团与汇总配置.md#12-通过界面手动配置专家团)中的材料创建。
 创建后系统会自动尝试安装。如果提示连接器未就绪，请补连后从详情页安装。无需运行模板生成脚本，也无需手写安装登记。
 
 | 参与团队 | 准备方式 | 领域标签示例 |
@@ -219,6 +219,20 @@ uv run --no-sync jiuwenswarm-start dev
 ```text
 请检查刚才的协作过程，不要创建新工作：告诉我有哪些专家团参与、四项工作是否都已完成并通过验收、最终汇总是否完成，以及最终建议保存在哪里。如有尚未处理的团队消息，也请说明。
 ```
+
+### 4.4 切换团队并回答问题
+
+跨节点使用时，请先部署支持远端专家团目录、会话恢复和按轮次停止对话的 AgentServer，并配置 Gateway 直连各节点。仅更新 Web 前端无法启用这些能力。主团委派的任务需要向用户提问时，执行节点还需支持后台任务提问。
+
+邀请成功后，在输入框附近的团队列表中选择子团，查看该团的对话和执行进度。切回主团即可继续查看整体任务。切换只改变当前查看和发消息的团队，不会新建会话。
+
+选中一个子团，发送以下提示词：
+
+```text
+请调用用户提问工具，让我在 Redis 和本地缓存之间单选。等我选择后，只回复我选中的名称。
+```
+
+看到选择卡片后，切回主团。确认卡片标注了提问团队，再选择一个选项。回到该子团，确认它收到了回答。也可以直接在子团回答，同一个问题只需提交一次。若多个团队同时提问，请先核对团队名称，或切到对应子团处理。
 
 ## 五、常见问题
 

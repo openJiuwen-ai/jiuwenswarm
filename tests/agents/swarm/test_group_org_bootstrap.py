@@ -3555,6 +3555,19 @@ async def test_grace_fallback_posts_a_binary_result_file(monkeypatch, tmp_path):
     assert files == [{"name": deck.name, "path": str(deck.resolve())}]
 
 
+def test_owner_skips_attachments_when_shared_workspace_is_unavailable(monkeypatch, tmp_path):
+    from openjiuwen.agent_teams import paths
+
+    def unavailable(session_id):
+        raise ValueError("saved distributed organization configuration is unavailable")
+
+    local = tmp_path / "final.md"
+    local.write_text("local", encoding="utf-8")
+    monkeypatch.setattr(paths, "get_agent_teams_home", lambda: tmp_path)
+    monkeypatch.setattr(paths, "organization_shared_workspace_root", unavailable)
+    assert bootstrap._owner_final_files([{"path": str(local)}], [], session_id=SESSION, organization_id=ORG) == []
+
+
 @pytest.mark.asyncio
 async def test_result_keeps_only_the_owner_final_files(monkeypatch, tmp_path):
     from openjiuwen.agent_teams.paths import (

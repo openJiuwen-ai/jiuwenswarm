@@ -200,8 +200,6 @@ class AgentMemoryExtension:
             config = team_context.config or {}
             if not uses_jiuwen_team_memory(config, team_context.mode):
                 return None
-            if team_context.extras.get("team.memory_members_ready") is False:
-                return None
             host = SimpleNamespace(config=config)
         else:
             bound = _request_binding(session.session_id, agent)
@@ -269,6 +267,11 @@ class AgentMemoryExtension:
             config.setdefault("memory", {}).setdefault("builtin", {})["jiuwen"] = options
             factory_settings = options
             if team_context is not None:
+                if team_context.extras.get("team.memory_members_ready") is not True:
+                    from .team_memory_members import prepare_team_memory
+
+                    if not await prepare_team_memory(team_context, active_config=config):
+                        raise ValueError("Team memory membership is unavailable")
                 factory_settings = {**options, "_team_binding": team_binding}
             spec = SCENE_FACTORIES[scene](factory_settings, project)
             connection, root = memory_connection_options(config)
@@ -323,9 +326,13 @@ class AgentMemoryExtension:
                 "tools.memory.system_unavailable", language=resolved_runtime_language(),
             )}
             bound = _team_turn(state.agent) if state.scene == "team" else _request_binding(key[0], state.agent)
-            if self._closing or state.closing:
-                return unavailable
+            from jiuwenswarm.common.memory_config import bundled_memory_enabled
+
             if bound is None or not bound.access[0]:
+                return unavailable
+            if not await asyncio.to_thread(bundled_memory_enabled):
+                return unavailable
+            if self._closing or state.closing:
                 return unavailable
             turn_id = state.current_turn
             if not turn_id:
@@ -435,6 +442,12 @@ class AgentMemoryExtension:
             state.current_turn = ""
         if cached is None or turn.reason != "completed" or not bound.access[1]:
             return output
+        from jiuwenswarm.common.memory_config import bundled_memory_enabled
+
+        if not await asyncio.to_thread(bundled_memory_enabled):
+            return output
+        if self._closing or state.closing:
+            return output
         if len(state.tasks) >= 16:
             logger.warning("System memory capture backlog full")
             return output
@@ -514,16 +527,10 @@ class AgentMemoryExtension:
         return output
 
     async def on_shutdown(self, event, ops, next_handler):
-        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
-
         try:
             await self.close()
         except Exception:
             logger.exception("System memory plugin shutdown failed")
-        try:
-            await local_memory_service.close()
-        except Exception:
-            logger.exception("Worker Local memory shutdown failed")
         return await next_handler(event)
 
     async def drain(self) -> None:
@@ -533,6 +540,10 @@ class AgentMemoryExtension:
 
     async def close(self) -> None:
         self._closing = True
+        await self.release_sessions()
+
+    async def release_sessions(self) -> None:
+        """Drain writes and detach tools while retaining the package's handlers."""
         await self.drain()
         async with self._lock:
             failures = []
@@ -557,3 +568,14 @@ async def drain_system_memory_writes() -> None:
     """Keep the built-in listener alive until its accepted plugin writes finish."""
     for extension in set(_EXTENSIONS.values()):
         await extension.drain()
+
+
+async def release_system_memory_sessions() -> None:
+    """Close all live providers before stopping the shared memory service."""
+    results = await asyncio.gather(
+        *(extension.release_sessions() for extension in set(_EXTENSIONS.values())),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result

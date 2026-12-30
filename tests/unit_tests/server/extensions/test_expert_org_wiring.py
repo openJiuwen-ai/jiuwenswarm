@@ -76,7 +76,9 @@ async def test_organization_invites_each_expert_group_once(monkeypatch: pytest.M
         if hasattr(event, "joined_team_id"):
             roster.append(SimpleNamespace(team_id=event.joined_team_id))
 
-    mock_org = SimpleNamespace(get_organization=AsyncMock(return_value=organization), publish_event=publish)
+    mock_org = SimpleNamespace(
+        placements=None, get_organization=AsyncMock(return_value=organization), publish_event=publish,
+    )
     monkeypatch.setattr(runtime, "get_process_org_manager", lambda **kwargs: mock_org)
     async def bind(*, backend, **kwargs):
         backend.org_task_manager = SimpleNamespace(organization_id="org")

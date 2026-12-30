@@ -288,15 +288,9 @@ class SessionAdapter(GatewayAdapter):
                 )
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
 
-        # 按通道分流（决策 Q3 核对结论）：
-        # - TUI 通道已走 E2A 且消费原始 metadata（channel_id 过滤、channel_metadata.git_branch 等），
-        #   保持原始格式，避免破坏 TUI session.list 行为；
-        # - 其余通道（web 等）输出投影 SessionInfo，与 Web fallback 迁移前 payload 完全一致。
+        # TUI also consumes channel_id and channel_metadata.git_branch.
         channel_id = str(request.channel_id or "").strip().lower()
-        if channel_id == "tui":
-            session_infos = sessions
-        else:
-            session_infos = [to_session_info(s) for s in sessions]
+        session_infos = [to_session_info(item, for_tui=channel_id == "tui") for item in sessions]
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

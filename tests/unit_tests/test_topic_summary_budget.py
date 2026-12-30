@@ -146,7 +146,10 @@ def test_fit_summary_session_succeeds_on_small_context_window() -> None:
         assert fitted is not None, window
         assert fitted["messages"]
         reserved = pipeline._output_budget_for_stage("v6_session_summarizer", window)
-        assert reserved == window // 2
+        assert reserved == min(
+            pipeline._v6_max_tokens("v6_session_summarizer"),
+            window // 2,
+        )
         assert reserved < window - 1
 
 
@@ -472,8 +475,10 @@ def test_fit_rid_inputs_drops_oldest_optional_summaries_first() -> None:
         pipeline._rid_request_estimate_payload(rid_inputs),
         0,
     )
-    # With reserved = limit // 2, full prompt overflows when limit < 2 * prompt_full.
-    limit = max(2 * prompt_full - 100, prompt_full + 2)
+    # Full prompt must overflow the prompt room left after the RID output reserve.
+    limit = prompt_full + 200
+    reserved = pipeline._output_budget_for_stage("rid_interest_distiller", limit)
+    assert prompt_full + reserved > limit
     ok = pipeline._fit_rid_inputs_to_budget(
         rid_inputs,
         counter=counter,

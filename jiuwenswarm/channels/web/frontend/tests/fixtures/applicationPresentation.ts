@@ -3,6 +3,8 @@ export { conversationActivity, presentationConversations } from '../../src/featu
 export { useChatStore } from '../../src/stores/chatStore.ts';
 export { useSessionStore } from '../../src/stores/sessionStore.ts';
 export { useWorkspaceStore } from '../../src/stores/workspaceStore.ts';
+export { ToastStack } from '../../src/components/ui/Toast/Toast.tsx';
+export { toastStore, TOAST_EXIT_ANIMATION_MS } from '../../src/components/ui/Toast/toastStore.ts';
 export { ApplicationPresentationHost } from '../../src/features/webui/presentation/ApplicationPresentationHost.tsx';
 export { usePresentationHost } from '../../src/features/webui/presentation/hostContext.ts';
 export { WebUIApplicationSurface } from '../../src/features/webui/renderer/adapters/webuiApplicationSurface/WebUIApplicationSurface.tsx';

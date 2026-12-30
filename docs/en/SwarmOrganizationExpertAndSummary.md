@@ -1,6 +1,6 @@
-# Team Organization Expert and Summary Team Configuration
+# Swarm Organization Expert and Summary Team Configuration
 
-This document describes AgentGroup integration with Team Organization and final delivery in `HIERARCHICAL` and `SUMMARY_TEAM` modes. Dependency installation, the experimental switch, and runtime configuration are documented in the [User Guide](TeamOrganization.md#2-setup).
+This document describes AgentGroup integration with Swarm Organization and final delivery in `HIERARCHICAL` and `SUMMARY_TEAM` modes. Dependency installation, the experimental switch, and runtime configuration are documented in the [User Guide](SwarmOrganization.md#2-setup).
 
 For a first test, use Example 1 in the User Guide: install the Business Planning, Technology Insight, and Software Architecture groups, then enter the Owner Team from Business Planning. No custom templates are needed. Sections 1.1 and 1.2 below provide manual setup materials when suitable templates are unavailable; section 1.3 explains Owner entry paths and capability matching. Startup commands, prompts, and acceptance checks remain in the User Guide.
 
@@ -14,7 +14,7 @@ Direct messages to a running expert Team use the same `interact` channel as ordi
 
 ### 1.1 Create experts manually in Web
 
-Initialize the workspace, configure models, and start Web as described in the [User Guide](TeamOrganization.md). Prefer suitable installed marketplace groups. When a template is missing, open Expert Management and choose **Manual Creation → Create Expert**. The next section lists Leaders and teammates for the investment-screening example. That example only requires legal, technical, and market groups; a financial group is optional.
+Initialize the workspace, configure models, and start Web as described in the [User Guide](SwarmOrganization.md). Prefer suitable installed marketplace groups. When a template is missing, open Expert Management and choose **Manual Creation → Create Expert**. The next section lists Leaders and teammates for the investment-screening example. That example only requires legal, technical, and market groups; a financial group is optional.
 
 For each expert, use the name and responsibility from the tables below for its name and capability description. Adapt this shared persona by replacing the placeholders:
 

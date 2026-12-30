@@ -74,9 +74,12 @@ def test_missing_managed_setting_cannot_create_installation(connection_env, monk
 
 
 @pytest.mark.parametrize("existing_empty_home", [False, True])
-def test_first_connection_initializes_empty_home_and_merges_config(connection_env, existing_empty_home):
+@pytest.mark.parametrize("explicit_home", [False, True])
+def test_first_connection_initializes_empty_home_and_merges_config(connection_env, existing_empty_home, explicit_home):
     env = connection_env
     env.settings["managed"] = True
+    if explicit_home:
+        env.settings["home"] = str(env.root)
     if existing_empty_home:
         env.root.mkdir()
     result = local.ensure_local_memory_connection(env.host, env.settings)
@@ -94,9 +97,13 @@ def test_first_connection_initializes_empty_home_and_merges_config(connection_en
     saved = yaml.safe_load(env.path.read_text(encoding="utf-8"))
     assert saved["other"] == "preserved"
     assert saved["memory"]["plugin"] == {"default_enabled": False}
-    assert saved["memory"]["builtin"]["jiuwen"] == {
-        "mode": "local", "user_id": "custom-user", "portal": {"enabled": True}, **result,
+    expected = {
+        "mode": "local", "user_id": "custom-user", "portal": {"enabled": True},
+        "connection": "local", "install_id": "swarm-test", "project": "registered-project",
     }
+    if explicit_home:
+        expected["home"] = str(env.root)
+    assert saved["memory"]["builtin"]["jiuwen"] == expected
     assert "# Keep user settings" in env.path.read_text(encoding="utf-8")
 
 
@@ -138,6 +145,22 @@ def test_missing_service_config_preserves_all_existing_data(connection_env, entr
     assert env.path.read_bytes() == before
     env.connect.assert_not_called()
     env.initialize.assert_not_called()
+
+
+def test_resolved_home_follows_environment_after_reconnect(connection_env, monkeypatch):
+    env = connection_env
+    env.settings["install_id"] = "swarm-existing"
+    monkeypatch.delenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
+    host = env.host
+    for root in (env.root, env.root.parent / "second-home"):
+        root.mkdir()
+        (root / "service.yaml").touch()
+        monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(root))
+        assert plugin.resolve_memory_plugin_options(host)["home"] == str(root)
+        host = yaml.safe_load(env.path.read_text(encoding="utf-8"))
+        assert "home" not in host["memory"]["builtin"]["jiuwen"]
 
 
 @pytest.mark.parametrize("configured_project", [None, "user-project"])
@@ -231,6 +254,33 @@ def test_legacy_listener_defers_local_startup_to_worker_owner(connection_env, mo
     sync.assert_not_called()
     legacy_start.assert_not_called()
     assert "install_id" not in yaml.safe_load(env.path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_live_model_sync_checks_swarm_connector(connection_env, monkeypatch, valid):
+    from jiuwen_memory_entry.local import client, discovery
+
+    env = connection_env
+    home = memory_home.resolve_home()
+    token = home.installs_dir / "swarm-test" / "token"
+    token.parent.mkdir(parents=True)
+    token.write_text("synthetic-token", encoding="utf-8")
+    env.selection.return_value = SimpleNamespace(state="connected", connector_id="expected")
+    instance = object()
+    monkeypatch.setattr(discovery, "live_discovery", lambda _: instance)
+    monkeypatch.setattr(discovery, "ensure_service", Mock(side_effect=AssertionError("Unexpected start")))
+    changes = {"llm.default.params.llm_model": "swarm-model"}
+    monkeypatch.setattr(managed, "_default_model_settings", lambda _: changes)
+    service = Mock()
+    service.authenticates_installation.return_value = valid
+    monkeypatch.setattr(client, "ServiceClient", Mock(return_value=service))
+    local.sync_local_memory_default_model(env.host, "swarm-test", home=home, live_only=True)
+    env.selection.assert_called_once_with(home, "jiuwenswarm", install_id="swarm-test")
+    service.authenticates_installation.assert_called_once_with("expected")
+    if valid:
+        service.update_model_defaults.assert_called_once_with(changes)
+    else:
+        service.update_model_defaults.assert_not_called()
 
 
 def test_model_defaults_use_installation_token_and_authenticated_api(connection_env, monkeypatch):

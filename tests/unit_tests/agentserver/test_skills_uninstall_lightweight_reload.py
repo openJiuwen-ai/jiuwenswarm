@@ -7,6 +7,7 @@
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from openjiuwen.harness.rails import SkillUseRail
@@ -89,6 +90,73 @@ def swarm_with_fake_adapter(monkeypatch):
     swarm._reload_team_skill_rails = _noop_reload
 
     return swarm
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["default", "code", "declared"])
+@pytest.mark.parametrize(("event", "rebuild", "live", "teams"), [
+    ("preview", True, 0, [call("current")]),
+    ("toggle", True, 1, [call("current")]),
+    ("confirmation", False, 0, []),
+    ("pending", False, 0, []),
+    ("plugin", True, 0, []),
+    ("complete", True, 0, [call()]),
+])
+async def test_root_reload_preserves_per_entry_refresh_scope(
+    swarm_with_fake_adapter, monkeypatch, tmp_path, root, event, rebuild, live, teams,
+):
+    """Only SkillNet completion can replay a full definition and refresh every Team."""
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_adapter.interface.is_enterprise", lambda: False)
+    swarm = swarm_with_fake_adapter
+    swarm._sdk_name = "harness"
+    swarm._session_manager = SimpleNamespace()
+    route = {"channel_id": "web", "project_dir": str(tmp_path / "MixedCase")}
+    config = {**route, "other": "old"}
+    definition = {"name": "declared"} if root == "declared" else None
+    if root == "default":
+        await swarm.create_instance()
+    else:
+        await swarm.create_instance(config, mode="code", sub_mode="normal", agent_definition=definition)
+
+    swarm.create_instance = AsyncMock(wraps=swarm.create_instance)
+    swarm._adapter.create_instance = AsyncMock()
+    swarm._adapter.refresh_skill_rails = AsyncMock()
+    swarm._reload_team_skill_rails = AsyncMock()
+    if event == "complete":
+        await swarm._on_skillnet_install_complete()
+    else:
+        method = ReqMethod.SKILLS_TOGGLE
+        handler = swarm._handle_skills_request
+        if event == "plugin":
+            method = ReqMethod.PLUGINS_RELOAD
+            handler = swarm._handle_plugins_request
+        elif event == "pending":
+            method = ReqMethod.SKILLS_SKILLNET_INSTALL
+        swarm._skill_manager = SimpleNamespace(
+            handle_skills_toggle=AsyncMock(return_value={
+                "success": True, "confirmation_required": event == "confirmation",
+            }),
+            handle_skills_skillnet_install=AsyncMock(return_value={"pending": True}),
+            handle_plugins_reload=AsyncMock(return_value={"success": True}),
+        )
+        response = await handler(AgentRequest(
+            request_id="change", channel_id="web", session_id="current", req_method=method,
+            params={"name": "sample", "enabled": False, "dry_run": event == "preview"},
+        ))
+        assert response.ok
+
+    assert swarm._adapter.refresh_skill_rails.await_count == live
+    assert swarm._reload_team_skill_rails.await_args_list == teams
+    if not rebuild:
+        swarm.create_instance.assert_not_awaited()
+    elif root == "code":
+        swarm._adapter.create_instance.assert_awaited_once_with(route, mode="code", sub_mode="normal")
+    elif event == "complete" and root == "declared":
+        swarm._adapter.create_instance.assert_awaited_once_with(
+            config, mode="code", sub_mode="normal", agent_definition=definition,
+        )
+    else:
+        swarm.create_instance.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

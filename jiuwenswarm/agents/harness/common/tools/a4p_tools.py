@@ -34,6 +34,12 @@ def _action_scope_schema_description() -> str:
             "Shell 运算符、重定向或其他参数时，才使用窄范围通配。"
             "read_file/write_file/edit_file 的 file_path 使用具体文件或固定目录下的文件名模式。"
             "例如同层批量写入用 /output/stories/*.md。list_files 的 path 默认只授权指定目录。"
+            "定时任务以目标任务的 mode 和 project_id 为准。已有任务即使在新会话也用 cron_get_job(job_id) 查询。"
+            "若只知道名称，先用 cron_list_jobs 确认任务 ID。"
+            "仅当单 Agent 任务无项目（project_id 为空串、default 或 default_code）且仅指定文件名时，"
+            "用 runtime.paths.projectless_tasks_root 拼出 write_file/edit_file 的完整范围。"
+            "例如根为 /projects 时为 1.txt 提交 /projects/**/1.txt，覆盖该根下其他会话的同名文件。"
+            "保留指定路径。固定项目用目标项目的具体路径。缺少绑定信息或所需目录时先确认，不从当前会话推测。"
             "仅当任务需要子目录时，以上四种工具可分别申请 /project/**，覆盖指定目录及全部子目录。"
             "文件操作还可用 /project/**/*.md 限定各层文件名。递归范围要求固定绝对目录，不能用文件系统根目录、"
             "相对路径或 ..。执行时使用具体路径。不要提交裸 * 或未解析的占位符。"
@@ -55,6 +61,13 @@ def _action_scope_schema_description() -> str:
         "Runtime values need not be known yet if their allowed scope can already be expressed."
         " For read_file, list_files, glob and grep, both authorization and execution must use explicit absolute paths "
         "without '..' segments (never omit path or use '.'). A filename glob such as *.md matches one level. "
+        "For cron, check the target job's mode and project_id. For existing jobs even in a new session, "
+        "find the ID via cron_list_jobs if needed, then call cron_get_job(job_id). "
+        "Only for a projectless single-agent job (project_id is an empty string, default or default_code) "
+        "with a bare filename, build the write_file/edit_file scope from runtime.paths.projectless_tasks_root. "
+        "With /projects as that root, submit /projects/**/1.txt for 1.txt. This covers that name across sessions. "
+        "Preserve explicit paths. Use the target project's exact path for fixed projects. Ask if the binding or "
+        "required directory is unknown. Never infer it from the current session. "
         "list_files normally authorizes one exact directory. Only when subdirectories are needed, request "
         "/project/** separately for list_files, read_file, write_file or edit_file to include the directory "
         "and all subdirectories. File actions may use /project/**/*.md to filter filenames at all levels. "
@@ -537,9 +550,11 @@ def get_tools(session_id: str | None = None) -> list[Any]:
                 "cronJobId": {
                     "type": "string",
                     "description": (
-                        "Optional cron job id returned by cron_create_job. When set, the token is "
-                        "stored for that cron job and used during future scheduled runs instead of "
-                        "the current interactive session. The existing job must be disabled."
+                        "可选的定时任务 ID，来自 cron_create_job 或 cron_get_job。任务必须已禁用。"
+                        "凭证仅用于该任务后续执行，当前交互会话不能使用。"
+                        if resolved_runtime_language() == "cn" else
+                        "Optional cron job id returned by cron_create_job or cron_get_job. The existing job must be "
+                        "disabled. The token applies only to future runs of that job."
                     ),
                 },
                 "reason": {

@@ -12,6 +12,7 @@
  */
 
 import { useChatStore, useSessionStore } from '../../stores';
+import { useOrganizationConversationKey, useQuestionConversation } from '../../features/teamOrganization/conversation';
 import { A4PAuthorizationCard } from '../../features/A4PAuthorizationModal';
 import type { UserAnswer } from '../../types';
 import { AuthorizationPrompt } from './AuthorizationPrompt';
@@ -25,9 +26,8 @@ interface InteractionSlotProps {
 
 export function InteractionSlot({ onSubmit }: InteractionSlotProps) {
   const activeSessionId = useChatStore((s) => s.activeSessionId);
-  const pending = useChatStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.pendingQuestions[0] ?? null,
-  );
+  const selected = useOrganizationConversationKey(activeSessionId);
+  const { key: conversationId, pending, origin } = useQuestionConversation(activeSessionId, selected);
   const pendingA4P = useChatStore(
     (s) => s.runtimes[activeSessionId ?? '']?.pendingA4PAuthorization ?? null,
   );
@@ -72,7 +72,9 @@ export function InteractionSlot({ onSubmit }: InteractionSlotProps) {
           <AuthorizationPrompt pending={pending} onSubmit={onSubmit} />
         ) : (
           <InteractionPrompt
-            key={pending.request_id}
+            key={`${conversationId}:${pending.request_id}`}
+            conversationId={conversationId}
+            teamLabel={origin?.display_name || origin?.team_name || origin?.team_id}
             pending={pending}
             onSubmit={onSubmit}
             legacyCardAnchors={isTeamMode}

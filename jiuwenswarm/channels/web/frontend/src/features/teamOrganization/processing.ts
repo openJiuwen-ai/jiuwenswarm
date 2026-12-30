@@ -10,7 +10,7 @@ const stoppedOwners = new Set<string>();
 const pendingOwnerStops = new Set<string>();
 const ownerStateRevisions = new Map<string, number>();
 const listeners = new Set<() => void>();
-let revision = 0;
+const processingRevisions = new Map<string, number>();
 
 function closeIdleOutput(key: string): void {
   const chat = useChatStore.getState();
@@ -24,9 +24,9 @@ function closeIdleOutput(key: string): void {
 }
 
 function publish(key: string): void {
-  revision += 1;
   const separator = key.indexOf('::');
   const sessionId = separator < 0 ? key : key.slice(0, separator);
+  processingRevisions.set(sessionId, organizationProcessingRevision(sessionId) + 1);
   const chat = useChatStore.getState();
   const busy = Boolean(activeRequests.get(key)?.size);
   if (separator >= 0) {
@@ -43,8 +43,8 @@ function publish(key: string): void {
   listeners.forEach((listener) => listener());
 }
 
-export function expertProcessingSnapshot(): { revision: number; keys: string[] } {
-  return { revision, keys: [...new Set([...activeRequests.keys(), ...stoppedOwners])] };
+export function expertProcessingSnapshot(): { keys: string[] } {
+  return { keys: [...new Set([...activeRequests.keys(), ...stoppedOwners])] };
 }
 
 export function replaceExpertRequests(key: string, requestIds: string[]): void {
@@ -55,8 +55,8 @@ export function replaceExpertRequests(key: string, requestIds: string[]): void {
   publish(key);
 }
 
-export function organizationProcessingRevision(): number {
-  return revision;
+export function organizationProcessingRevision(sessionId: string): number {
+  return processingRevisions.get(sessionId) ?? 0;
 }
 
 export function isOrganizationProcessing(sessionId: string): boolean {
@@ -113,6 +113,12 @@ export function useOrganizationOwnerStopped(sessionId: string | null): boolean {
   );
 }
 
+export function directExpertRequest(sessionId: string, teamId: string): string | undefined {
+  const requests = activeRequests.get(`${sessionId}::${teamId}`);
+  const direct = [...(requests ?? [])].filter(([, source]) => source === 'org_expert_direct');
+  return direct.length === 1 ? direct[0][0] : undefined;
+}
+
 export function startExpertRequest(key: string, requestId: string, source = 'org_expert_direct'): void {
   if (!requestId || stoppedOwners.has(key)) return;
   const requests = activeRequests.get(key) ?? new Map<string, string>();
@@ -123,7 +129,6 @@ export function startExpertRequest(key: string, requestId: string, source = 'org
 
 /** An old or unrelated terminal must leave all newer requests running. */
 export function finishExpertRequest(key: string, requestId: string): boolean {
-  revision += 1;
   const requests = activeRequests.get(key);
   requests?.delete(requestId);
   const idle = !requests?.size;
@@ -152,7 +157,7 @@ export function reconcileOrganizationRequests(
   expertRequests?: ExpertRequest[],
   ownerStopped?: boolean,
 ): void {
-  if (revision !== expectedRevision) return;
+  if (organizationProcessingRevision(sessionId) !== expectedRevision) return;
   if (ownerStopped !== undefined && !pendingOwnerStops.has(sessionId)) {
     if (stoppedOwners.has(sessionId) !== ownerStopped) {
       ownerStateRevisions.set(sessionId, organizationOwnerStateRevision(sessionId) + 1);
@@ -197,5 +202,5 @@ export function clearOrganizationRequests(sessionId: string): void {
   ownerStateRevisions.set(sessionId, organizationOwnerStateRevision(sessionId) + 1);
   pendingOwnerStops.delete(sessionId);
   stoppedOwners.delete(sessionId);
-  reconcileOrganizationRequests(sessionId, undefined, [], revision, [], false);
+  reconcileOrganizationRequests(sessionId, undefined, [], organizationProcessingRevision(sessionId), [], false);
 }

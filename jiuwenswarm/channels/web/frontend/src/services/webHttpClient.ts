@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { permissionQuestionKind } from '../stores/pendingQuestionQueue';
 import { getGatewayHttpBase } from '../utils/env';
+import { getDefaultRequestTimeoutMs } from '../utils/requestTimeout';
 import { isEnterprise } from '../edition';
 import i18n from '../i18n';
 import { buildRuntimeIdentityHeaders } from './runtimeScope';
@@ -19,6 +20,7 @@ import { createRequestIdGenerator } from './requestId';
 import { PauseBufferHook, PAUSABLE_STREAM_EVENTS } from './webClient';
 import { withExpertUiLanguage } from './expertUiLanguage';
 import { withSwarmChatSurface } from './swarmChatSurface';
+import { clearRequestParams, requestParamBinder } from '../features/webui/client/requestParams';
 import {
   isChatSseTerminal,
   isSteerReceiptSseTerminal,
@@ -66,7 +68,6 @@ function turnOffLiveLamp(sessionId: string): void {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 5;
-const DEFAULT_TIMEOUT_MS = 15000;
 /**
  * 后台会话可同时持有的回复连接数。HTTP/1.1 对同一域名只给 6 条连接：后台最多 2 条，
  * 前台会话的回复连接和 /live 各 1 条，剩下至少 2 条留给普通请求或别的标签页。
@@ -396,6 +397,18 @@ const ROUTES: Record<string, RouteRow> = {
   'assets.export': { verb: 'POST', path: '/assets/export', kind: 'unary' },
   'assets.import': { verb: 'POST', path: '/assets/import', kind: 'unary' },
   'assets.stage_url': { verb: 'POST', path: '/assets/actions/stage-url', kind: 'unary' },
+  // v0.2.11 发布说明公示的专家/专家团导出别名，服务端与 assets.export 共用编排层；
+  // 这里按方法名单独登记，路由保留别名而不是折回 assets.export。
+  'agent_templates.export_local': {
+    verb: 'POST',
+    path: '/agent-templates/export-local',
+    kind: 'unary',
+  },
+  'agent_groups.export_local': {
+    verb: 'POST',
+    path: '/agent-groups/export-local',
+    kind: 'unary',
+  },
 };
 
 const PATH_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -898,6 +911,7 @@ export class WebHttpClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {}
   ): Promise<T> {
+    const bindParams = requestParamBinder(method);
     await this.ensureReady();
     if (this.state !== 'ready') {
       throw this.createWebError(
@@ -917,7 +931,7 @@ export class WebHttpClient {
     const requestParams = withSwarmChatSurface(method, withExpertUiLanguage(method, params));
     let assembled;
     try {
-      assembled = assembleWebRest(method, requestParams, getGatewayHttpBase());
+      assembled = assembleWebRest(method, bindParams(requestParams), getGatewayHttpBase());
     } catch (error) {
       if (error instanceof RestAssemblyError) {
         throw this.createWebError(error.message, 'BAD_REQUEST', requestId, false);
@@ -941,7 +955,7 @@ export class WebHttpClient {
       && !isSteerSessionInputParams(params);
     const controller = new AbortController();
     this.inflight.set(requestId, controller);
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const awaitRuntimeAccepted =
       options.awaitRuntimeAccepted === true && assembled.kind === 'sse';
     const timeoutId = window.setTimeout(() => {
@@ -1914,6 +1928,7 @@ export class WebHttpClient {
   }
 
   private updateState(state: WebConnectionState): void {
+    if (state === 'closed' || state === 'reconnecting') clearRequestParams();
     this.state = state;
     this.stateHandlers.forEach((handler) => {
       handler(state);

@@ -11,6 +11,7 @@
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStore } from '../../stores';
+import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { UserAnswer, QuestionOption, Question } from '../../types';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -130,7 +131,8 @@ function PlanApprovalActions({
 export function InlineQuestionCard({ onSubmit }: InlineQuestionCardProps) {
   const { t } = useTranslation();
   const activeSessionId = useChatStore((s) => s.activeSessionId);
-  const pendingQuestion = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.pendingQuestions[0] ?? null);
+  const conversationId = useOrganizationConversationKey(activeSessionId);
+  const pendingQuestion = useChatStore((s) => s.runtimes[conversationId]?.pendingQuestions[0] ?? null);
   const [selections, setSelections] = useState<Map<number, string>>(new Map());
   const [customInputs, setCustomInputs] = useState<Map<number, string>>(new Map());
   const [submitted, setSubmitted] = useState(false);

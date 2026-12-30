@@ -378,11 +378,15 @@ def _snapshot_value(value: object, depth: int = 0) -> tuple[object, object]:
         return Endpoint(p_kind, p_addr, p_port), ["Endpoint", c_kind, c_addr, c_port]
     if isinstance(value, EgressRules):
         p_dd, c_dd = _snapshot_value(value.default_deny, depth + 1)
+        p_ad, c_ad = _snapshot_value(value.allow_dns, depth + 1)
         p_ai, c_ai = _snapshot_value(value.allowed_ips, depth + 1)
         p_bi, c_bi = _snapshot_value(value.blocked_ips, depth + 1)
         p_ap, c_ap = _snapshot_value(value.allowed_ports, depth + 1)
         p_bp, c_bp = _snapshot_value(value.blocked_ports, depth + 1)
-        return EgressRules(p_dd, p_ai, p_bi, p_ap, p_bp), ["EgressRules", c_dd, c_ai, c_bi, c_ap, c_bp]
+        return (
+            EgressRules(p_dd, p_ad, p_ai, p_bi, p_ap, p_bp),
+            ["EgressRules", c_dd, c_ad, c_ai, c_bi, c_ap, c_bp],
+        )
     if isinstance(value, Network):
         p_mode, c_mode = _snapshot_value(value.mode, depth + 1)
         p_eps, c_eps = _snapshot_value(value.endpoints, depth + 1)

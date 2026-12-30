@@ -13,6 +13,7 @@ import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/session
 import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
 import { isReplayedFrame, isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
 import { isEnterprise } from '../edition';
+import { enqueueQuestionEvent } from '../stores/questionEvent';
 import { persistEnterpriseAttachments } from '../services/obsUpload';
 import { handleTaskInputReceipt, sendQueuedTaskInput, handleSessionOutputBoundary, shouldIgnoreSessionOutput } from '../features/sessionInput';
 import { areSteerImagesReady } from '../features/sessionInputMedia';
@@ -67,6 +68,7 @@ import {
   isAskUserSkipOrCancelText,
 } from '../types/askUserDisposition';
 import {
+  conversationKey,
   ensureSessionRuntimes,
   useChatStore,
   useTodoStore,
@@ -181,10 +183,13 @@ import {
   withUploadDocumentBlock,
 } from '../utils/documentMessage';
 import { useSubagentStore } from '../stores/subagentStore';
-import { expertTeamId, organizationOwnerStopTarget, ownerTeamSnapshotId, selectedExpertTeamId, sendExpertMessage } from '../features/teamOrganization/conversation';
+import {
+  expertTeamId, organizationOwnerStopTarget, ownerTeamSnapshotId, questionExpertTeamId, selectedExpertTeamId,
+  sendExpertMessage,
+} from '../features/teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from '../features/teamOrganization/featureConfig';
 import { useOrganizationEvents } from '../features/teamOrganization/useOrganizationEvents';
-import { isOrganizationOwnerStopped, setOrganizationOwnerStopped } from '../features/teamOrganization/processing';
+import { directExpertRequest, isOrganizationOwnerStopped, setOrganizationOwnerStopped } from '../features/teamOrganization/processing';
 import {
   normalizeSubagentActivityEvent,
   normalizeSubagentToolStatusUpdates,
@@ -1216,9 +1221,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const pendingAgentGroupBindingRef = useRef<Map<string, { id: string; timer: number }>>(new Map());
   const groupBindingReconcileRef = useRef<Map<string, Promise<void>>>(new Map());
   const reconcileAgentGroupBindingRef = useRef<((sessionId: string) => Promise<void>) | null>(null);
-  // 已经为哪些计划审批落过正文气泡。同一个 request_id 可能被重复推送
-  // （重连补发 / 历史恢复），去重后才不会出现两条一样的计划。
-  const planBubbleRequestIdsRef = useRef<Set<string>>(new Set());
   // 点了「执行」、等待补发执行消息的会话。批准那一轮只负责退出计划模式，必须等它
   // 真正跑完（processing_status=false）才能发下一条，否则两条消息会同时打到后端。
   const pendingPlanExecuteRef = useRef<Set<string>>(new Set());
@@ -1356,7 +1358,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       const incrementalOutput = ['chat.delta', 'chat.reasoning', 'chat.tool_call', 'chat.tool_result']
         .includes(eventType ?? '');
       if (stoppedOwnerOutput && incrementalOutput) return null;
-      if (expertTeamId(payload, payloadSessionId)) return null;
+      const questionEvent = eventType === 'chat.ask_user_question' || eventType === 'chat.ask_user_question_expired';
+      if (!questionEvent && expertTeamId(payload, payloadSessionId)) return null;
       ensureSessionRuntimes(payloadSessionId);
       if (typeof payload.execution_id === 'string' && payload.execution_id) {
         useChatStore.getState().setActiveExecutionId(payloadSessionId, payload.execution_id);
@@ -3056,6 +3059,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const result = await request<{ success?: boolean }>('chat.interrupt', {
           session_id: sessionId,
           target_team_id: expertId,
+          turn_request_id: directExpertRequest(sessionId, expertId),
           mode: 'team',
           // The team composer stops via pause; direct expert streams only support cancel.
           intent: intent === 'pause' ? 'cancel' : intent,
@@ -3258,9 +3262,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       let submittedInTeam = false;
       const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       const skillPackageRequest = requestId.startsWith('symphony_experience_');
+      const expertId = questionExpertTeamId(sessionId);
+      const questionKey = conversationKey(sessionId, expertId);
       try {
-        const pendingQuestion = useChatStore.getState().getRuntime(sessionId)?.pendingQuestions[0];
+        const pendingQuestion = useChatStore.getState().getRuntime(questionKey)?.pendingQuestions[0];
         const pendingMatches = pendingQuestion?.request_id === requestId;
+        if (expertId && !pendingMatches) return false;
         if (pendingMatches) effectiveSource ??= pendingQuestion?.source;
         const approvalSchema =
           pendingMatches
@@ -3427,6 +3434,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               ...getSessionWorkContext(sessionId),
               request_id: requestId,
               answers: resumeAnswers,
+              ...(expertId ? { target_team_id: expertId } : {}),
               ...agentSelectionPayload,
               ...agentGroupSelectionPayload,
               ...sourcePayload,
@@ -3506,10 +3514,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         if (effectiveSource === 'ask_user_interrupt') {
           // 后端快照可能仍带着这道题，恢复执行时会重新派发；登记后不再入队。
-          useChatStore.getState().markQuestionsAnswered(sessionId, [requestId]);
+          useChatStore.getState().markQuestionsAnswered(questionKey, [requestId]);
         }
         if (pendingMatches && pendingQuestion) {
-          useChatStore.getState().consumePendingQuestion(sessionId, pendingQuestion, true);
+          useChatStore.getState().consumePendingQuestion(questionKey, pendingQuestion, true);
         }
         return true;
       } catch (error) {
@@ -3529,11 +3537,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         )) {
           const store = useChatStore.getState();
           const identity = pendingQuestionIdentity(submittedPermission);
-          const current = store.getRuntime(sessionId)?.pendingQuestions.find(
+          const current = store.getRuntime(questionKey)?.pendingQuestions.find(
             (question) => pendingQuestionIdentity(question) === identity,
           );
           if (current && current.interruptId === submittedPermission.interruptId) {
-            store.consumePendingQuestion(sessionId, current, true);
+            store.consumePendingQuestion(questionKey, current, true);
             if (!submittedInTeam && submittedTurn !== undefined) {
               void reconcileExpiredPermission(sessionId, submittedTurn);
             }
@@ -4178,6 +4186,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     };
     const shouldIgnoreTurnOutput = (payload: Record<string, unknown>): boolean =>
       shouldIgnoreBackgroundTurn(payload) || shouldIgnoreSessionOutput(payload);
+
+    const questionConversationKey = (
+      payload: Record<string, unknown>,
+      event: 'chat.ask_user_question' | 'chat.ask_user_question_expired',
+    ) => {
+      const sessionId = resolveEventSessionId(payload, event);
+      if (!sessionId) return null;
+      const teamId = isTeamOrganizationUiEnabled() ? expertTeamId(payload, sessionId) : null;
+      if (teamId && event === 'chat.ask_user_question') {
+        useChatStore.getState().ensureTeamRuntime(sessionId, teamId);
+      }
+      return conversationKey(sessionId, teamId);
+    };
 
     const unsubs = [
       webClient.on('runtime.snapshot', ({ payload }) => restoreForegroundFromSnapshot(payload)),
@@ -6921,92 +6942,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
       webClient.on('chat.ask_user_question_expired', ({ payload }) => {
-        const sessionId = resolveEventSessionId(payload);
-        if (!sessionId) return;
-        const data = payload as Record<string, unknown>;
+        const key = questionConversationKey(payload, 'chat.ask_user_question_expired');
+        if (!key) return;
         const store = useChatStore.getState();
-        for (const question of store.getRuntime(sessionId)?.pendingQuestions ?? []) {
-          if (question.request_id === data.request_id && question.source === data.source) {
-            store.consumePendingQuestion(sessionId, question);
-          }
+        for (const question of store.getRuntime(key)?.pendingQuestions ?? []) {
+          if (question.request_id !== payload.request_id || question.source !== payload.source) continue;
+          if (payload.interrupt_id && question.interruptId !== payload.interrupt_id) continue;
+          store.consumePendingQuestion(key, question);
         }
       }),
       webClient.on('chat.ask_user_question', ({ payload }) => {
-        const sessionId = resolveEventSessionId(payload);
-        if (!sessionId) return;
-        // Transport replay (runtime_resume after:0) re-delivers a question the
-        // queue already holds or the user already answered; the dedup key is
-        // request_id-based, so the same popup replayed within the window drops.
-        if (shouldDropDuplicatedEvent('chat.ask_user_question', payload)) {
-          return;
-        }
-        const questionPayload = payload as Record<string, unknown>;
-        const evolutionMeta =
-          questionPayload.evolution_meta && typeof questionPayload.evolution_meta === 'object'
-            ? (questionPayload.evolution_meta as Record<string, unknown>)
-            : questionPayload._evolution_meta && typeof questionPayload._evolution_meta === 'object'
-              ? (questionPayload._evolution_meta as Record<string, unknown>)
-              : undefined;
-        const questions = Array.isArray(questionPayload.questions) ? questionPayload.questions : [];
-        const approvalSchema =
-          typeof questionPayload.approval_schema === 'string'
-            ? questionPayload.approval_schema
-            : undefined;
-        const planApprovalKind =
-          typeof questionPayload.plan_approval_kind === 'string'
-            ? questionPayload.plan_approval_kind
-            : undefined;
-        const planContent =
-          typeof questionPayload.plan_content === 'string'
-            ? questionPayload.plan_content
-            : undefined;
-        const planLanguage =
-          questionPayload.plan_language === 'cn' || questionPayload.plan_language === 'en'
-            ? questionPayload.plan_language
-            : undefined;
-        const teamApproval = questionPayload.source === 'permission_interrupt' && isEnterprise()
-          && (questionPayload.role === 'leader' || questionPayload.role === 'teammate')
-          && permissionQuestionKind(questions) === 'legacy';
-        const normalizedPayload: AskUserQuestionPayload = {
-          ...(teamApproval ? { teamApprovalOwner: String(questionPayload.member_name || questionPayload.role) } : {}),
-          skill_approval_card: (questionPayload.skill_approval_card ?? questionPayload['x-skill-approval-card']) as AskUserQuestionPayload['skill_approval_card'],
-          request_id: typeof questionPayload.request_id === 'string' ? questionPayload.request_id : '',
-          source: typeof questionPayload.source === 'string' ? questionPayload.source : undefined,
-          questions,
-          ...(typeof questionPayload.duplex_job_id === 'string'
-            ? { duplexJobId: questionPayload.duplex_job_id } : {}),
-          ...(typeof questionPayload.interrupt_id === 'string' && questionPayload.interrupt_id
-            ? { interruptId: questionPayload.interrupt_id } : {}),
-          ...(approvalSchema ? { approvalSchema } : {}),
-          ...(evolutionMeta ? { evolutionMeta } : {}),
-          ...(planApprovalKind ? { planApprovalKind } : {}),
-          ...(planContent !== undefined ? { planContent } : {}),
-          ...(planLanguage ? { planLanguage } : {}),
-          ...(questionPayload.swarmflow_meta && typeof questionPayload.swarmflow_meta === 'object'
-            ? { swarmflowMeta: questionPayload.swarmflow_meta as AskUserQuestionPayload['swarmflowMeta'] }
-            : {}),
-        };
-        // 计划正文走对话气泡，不再塞进审批卡片：审批栏只保留「执行」和
-        // 「改进意见 + 下一步/跳过」。修订后再次提交会是新的 request_id，
-        // 所以每一版计划都会留下自己的气泡。
-        if (
-          planApprovalKind === 'plan_approval'
-          && planContent
-          && normalizedPayload.request_id
-          && !planBubbleRequestIdsRef.current.has(normalizedPayload.request_id)
-          && !useChatStore.getState().getRuntime(sessionId)?.messages.some(
-            (message) => message.id === 'plan-' + normalizedPayload.request_id
-          )
-        ) {
-          planBubbleRequestIdsRef.current.add(normalizedPayload.request_id);
-          useChatStore.getState().addMessage(sessionId, {
-            id: `plan-${normalizedPayload.request_id}`,
-            role: 'assistant',
-            content: planContent,
-            timestamp: new Date().toISOString(),
-          });
-        }
-        useChatStore.getState().enqueuePendingQuestion(sessionId, normalizedPayload);
+        const key = questionConversationKey(payload, 'chat.ask_user_question');
+        if (!key) return;
+        // Different teams can reuse a request ID. Drop replays only within the same conversation.
+        if (shouldDropDuplicatedEvent('chat.ask_user_question', { ...payload, session_id: key })) return;
+        enqueueQuestionEvent(key, payload);
       }),
       webClient.on('a4p.authorization_request', ({ payload }) => {
         const requestPayload = payload as Record<string, unknown>;

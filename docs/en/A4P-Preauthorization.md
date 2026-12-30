@@ -124,6 +124,12 @@ sequenceDiagram
 
 Suppose you schedule a job to write `11` to `1.txt` with all tools set to `ask`. First, approve `cron_create_job(enabled=false)` through ordinary tool approval. The Agent then uses `cronJobId` to request authorization for future `write_file` calls targeting `1.txt`. The system persists the credential for that job. After approval, the Agent requests ordinary tool approval for `cron_toggle_job` to enable the job. Neither creation nor activation goes through A4P. If you decline activation, the job stays disabled.
 
+**You can also authorize an existing job from a new session.** If you only know the name, the Agent uses `cron_list_jobs` to find the ID, then calls `cron_get_job` to check the target job’s mode and project binding. For new jobs, the Agent uses the job details returned at creation. Make sure the job is disabled before authorization.
+
+A single-agent job without a project can run in a different directory each time. If you specify only `1.txt`, the Agent can use `runtime.paths.projectless_tasks_root` to request a recursive scope for `write_file` or `edit_file`. This directory covers projectless tasks across sessions. It remains available even if you authorize the job from a different project. The separate `task_root` field describes a single session. For example, with a root of `/projects`, the Agent can submit `/projects/**/1.txt`. **Approval lets the job perform the selected operation on files named `1.txt` in other sessions under that root.** The backend never expands `1.txt` into a recursive grant automatically.
+
+To restrict access to one fixed file, provide its absolute path. For a job bound to a project, the Agent uses that project's directory. If the directory is unknown, the Agent should ask you to confirm the location before proceeding.
+
 ```mermaid
 sequenceDiagram
     participant Agent as LLM Agent
@@ -162,6 +168,8 @@ sequenceDiagram
 ```
 
 #### Stage 2: Verification at scheduled execution
+
+At execution time, the Agent resolves the target to a concrete absolute path in the current workspace, such as `/projects/2026-12-29/chat-30/work/1.txt`. The `**` wildcard is only for scope matching.
 
 The current request’s `metadata.cron` identifies unattended execution, regardless of the Web channel or whether a browser is connected. Cron runs do not create an A4P authorizer route, expose the authorization request tool, or inject ordinary session authorization guidance. They retain the cron scope guidance and token verification. A later ordinary user message in the same session can use interactive authorization again.
 
@@ -211,7 +219,7 @@ Authorization is bounded by the specific tool and security-critical parameters; 
 
 ### File and directory authorization
 
-Request recursive access only when the task explicitly includes subdirectories. The approval card identifies operations that include subdirectories. Browsing, reading, writing, and editing require separate grants. You can review them together on one card.
+In interactive sessions, request recursive access only when the task explicitly includes subdirectories. The approval card identifies operations that include subdirectories. Browsing, reading, writing, and editing require separate grants. You can review them together on one card.
 
 | Tool and parameter | Example scope | What it covers |
 |---|---|---|

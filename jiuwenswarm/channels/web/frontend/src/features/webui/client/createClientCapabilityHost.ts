@@ -2,10 +2,10 @@ import { isPluginResourceURL } from '../resources/urls.ts';
 import { isRecord } from '../protocol/utils.ts';
 import { encodeStorageValue, StorageValueError, validStorageKey } from '../host/browserStorage.ts';
 import { executeBrowserOperation } from '../host/browserOperations.ts';
+import { pathsOverlap, validBindingPath } from './bindingPath.ts';
 import type { ClientContextChange, ClientDeclarationSnapshot, ClientOperation, RequestBinding } from './types.ts';
 
 const PREFIX = 'workswarm.client.local_storage:';
-const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
 const HEADER_NAME = /^[!#$%&'*+.^_`|~\da-z-]+$/i;
 const CONTROL_VALUE = /[\x00-\x1f\x7f]/;
 const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
@@ -21,16 +21,12 @@ function requireValue(condition: unknown, code = 'SCHEMA_ERROR'): asserts condit
 function keys(value: Record<string, unknown>, allowed: string[]) {
   requireValue(Object.keys(value).every((key) => allowed.includes(key)));
 }
-function path(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= 8
-    && value.every((part) => nonEmpty(part) && !FORBIDDEN.has(part));
-}
 function validateBinding(raw: unknown): asserts raw is RequestBinding {
   requireValue(plain(raw)); keys(raw, ['type', 'source', 'target']);
   requireValue(plain(raw.source) && plain(raw.target));
   keys(raw.source, ['key', 'path']);
   requireValue(validStorageKey(raw.source.key));
-  requireValue(raw.source.path === undefined || path(raw.source.path));
+  requireValue(raw.source.path === undefined || validBindingPath(raw.source.path));
   requireValue(raw.target.prefix === undefined || typeof raw.target.prefix === 'string');
   if (raw.type === 'http') {
     keys(raw.target, ['location', 'name', 'prefix']);
@@ -41,8 +37,13 @@ function validateBinding(raw: unknown): asserts raw is RequestBinding {
     requireValue(!CONTROL_VALUE.test((raw.target.prefix as string | undefined) ?? ''));
   } else {
     keys(raw.target, ['location', 'path', 'prefix']);
-    requireValue(raw.type === 'websocket' && raw.target.location === 'message' && path(raw.target.path)
-      && raw.target.path.length >= 2 && raw.target.path[0] === 'request_context');
+    requireValue(
+      raw.type === 'websocket' &&
+        raw.target.location === 'message' &&
+        validBindingPath(raw.target.path) &&
+        raw.target.path.length >= 2 &&
+        raw.target.path[0] === 'request_context',
+    );
   }
 }
 
@@ -149,8 +150,10 @@ export function createClientCapabilityHost(options: ClientCapabilityHostOptions)
         for (const binding of pkg.requestBindings) {
           validateBinding(binding);
           const parts = binding.target.location === 'header' ? [binding.target.name.toLowerCase()] : binding.target.path;
-          requireValue(!targets.some((other) => other.type === binding.type
-            && other.parts.slice(0, Math.min(parts.length, other.parts.length)).every((part, index) => part === parts[index])), 'BINDING_CONFLICT');
+          requireValue(
+            !targets.some((other) => other.type === binding.type && pathsOverlap(other.parts, parts)),
+            'BINDING_CONFLICT',
+          );
           targets.push({ type: binding.type, parts });
         }
       }

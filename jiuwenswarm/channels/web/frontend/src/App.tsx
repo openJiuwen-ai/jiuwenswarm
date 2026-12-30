@@ -2499,6 +2499,7 @@ function AppContent({
         setOrganizationOwnerStopped(targetSessionId, true);
       }
       if (isOrganizationOwnerStopped(targetSessionId)) {
+        session.is_processing = false;
         session.status = 'interrupted';
       }
       // Enterprise HTTP refresh: rebuild pause UI from AgentServer pool state.

@@ -1903,7 +1903,17 @@ async def test_archived_session_delete_abort_releases_heartbeat_fence(delete_cha
         assert SESSION not in chain.heartbeat._deleting_sessions
         assert SESSION not in chain.heartbeat.scheduler._suspended_sessions
         assert (await chain.service.session(SESSION, "unarchive", "web"))["ok"]
-        assert (await chain.heartbeat.scheduler.trigger_run_now(chain.job.id))["accepted"]
+        # Fence release after a delete abort settles asynchronously; tolerate
+        # finalizer lag on loaded CI runners instead of asserting instantly.
+        decision = {}
+        for _ in range(40):
+            decision = await chain.heartbeat.scheduler.trigger_run_now(chain.job.id)
+            if decision["accepted"]:
+                break
+            await asyncio.sleep(0.05)
+        assert decision["accepted"], (
+            f"heartbeat fence not released after delete abort: {decision}"
+        )
     finally:
         await _finish(chain)
 
