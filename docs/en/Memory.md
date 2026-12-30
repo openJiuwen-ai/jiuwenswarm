@@ -18,7 +18,7 @@ Memory retains its DB overlay deep merge over YAML; Task Memory retains DB prece
 
 In either edition, set `JIUWEN_MEMORY_EXTERNAL_ENABLED=true` and `JIUWEN_MEMORY_BASE_URL` on AgentServer and restart it. The switch defaults to off even when an endpoint and credentials exist. With the switch off, personal installations keep Local or built-in HTTP and enterprise installations retain workspace memory without a shared single-user listener. With it on, the plugin skips memory for the turn if the external configuration is invalid. The legacy `memory.engine` setting is independent.
 
-For personal installations, also set `JIUWEN_MEMORY_API_KEY`. Bind the key on the server to `identity_org` and `identity_user` under `memory.builtin.jiuwen`, which default to `local` and `developer`. External connections serve single-agent sessions only and cannot provide local membership management for Team sessions.
+For personal installations, also set `JIUWEN_MEMORY_API_KEY`. Bind the key on the server to `identity_org` and `identity_user` under `memory.builtin.jiuwen`, which default to `local` and `developer`. In this edition, external connections serve single-agent sessions only and cannot provide local membership management for Team sessions.
 
 When the Portal is enabled on a personal installation, it uses the same external service even if the saved mode is Local. The browser must be able to reach the service. If the credentials are missing or the launch link points to a different origin, the Portal stays unavailable.
 
@@ -35,6 +35,11 @@ Deploy a separate Agent Memory HTTP service with persistent storage for each bus
 The authenticated request determines `org=group_id`, `space=bot_id` and `user=user_id`. Limit each principal to its own data. Use protected transport and production authentication.
 
 New single-agent Work and Code sessions follow `memory.plugin.default_enabled`. Existing opt-outs and uninstalls are preserved. Missing credentials or tenant identity disable the integration. If credentials become unavailable after the initial check, the turn continues without memory and the session keeps its plugin selection. Sessions for the same tenant and project can recall memories across Pods after writeback completes. Explicit project keys depend on the path, so use consistent mount paths across Pods. Team uses its system-plugin binding path rather than the single-agent session equipment selector.
+
+- Single-agent Work retrieves memories across sessions for the same user and project. Code retains the actual session ID.
+- Work Cluster uses Team collective memory over the same endpoint. Team and project IDs carry a user prefix. Leaders and experts share records according to membership. Explicit journal writes and searches work with the default backend. Automatic extraction requires structured model output that the default `echo` backend cannot produce.
+- Both document and index storage support collective memory. In Work, Agent mode includes authorized Cluster project outcomes in automatic recall and explicit searches. Project searches exclude team-only records and team journals.
+- Within the same organization, Bot, user and project, the Cluster leader can use preferences saved in Agent mode, such as the title and section order of a weekly report. When you explicitly ask Cluster to remember your own appointment, you can retrieve it in either mode. Team journals retain their membership rules. Existing team entries stay in the team journal.
 
 ## Engine Switch
 

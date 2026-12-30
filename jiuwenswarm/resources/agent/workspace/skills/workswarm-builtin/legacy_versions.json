@@ -105,6 +105,10 @@
     {
       "digest": "2ee549098bbfb7d311189c5bc73e4e58da92edd144e78e70f7140742e9586afd",
       "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
+    },
+    {
+      "digest": "347a9f9faecfd30593d7f67c7c936b8c7bbd20e58934280a17de409a94e6d858",
+      "revision": "d8f791df727ebce1c8803b7811f3571874585d1f"
     }
   ],
   "agent-creator": [

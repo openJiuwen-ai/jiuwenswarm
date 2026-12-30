@@ -53,14 +53,17 @@ class Resource:
 def test_team_memory_user_context_preserves_typed_runtime_fields():
     from openjiuwen.core.common.run_context import RunContext
 
-    from jiuwenswarm.common.team_memory_binding import team_memory_user_context
+    from jiuwenswarm.common.team_memory_binding import TEAM_MEMORY_TURN_ID, team_memory_user_context
 
     original = RunContext(session_id="session", context_mode="isolated", extra={"trace": "kept"})
     result = team_memory_user_context(original, "use the confirmed brief")
     assert result.session_id == original.session_id
     assert result.context_mode == original.context_mode
+    token = result.extra[TEAM_MEMORY_TURN_ID]
+    repeated = team_memory_user_context(result, "use the confirmed brief")
+    assert token and repeated.extra[TEAM_MEMORY_TURN_ID] != token
     assert result.extra == {
-        "trace": "kept", "raw_query": "use the confirmed brief", "raw_query_origin": "human",
+        "trace": "kept", "raw_query": "use the confirmed brief", "raw_query_origin": "human", TEAM_MEMORY_TURN_ID: token,
     }
     assert original.extra == {"trace": "kept"}
 

@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,6 +27,7 @@ _INVOCATIONS: dict[int, Any] = {}
 _TEAM_CONTEXTS: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 _TEAM_TURN: ContextVar[TeamMemoryInvocation | None] = ContextVar("system_team_memory_turn", default=None)
 _TEAM_TURN_BINDING = "system_team_memory_turn_binding"
+_TEAM_ITERATION_BINDING = "system_team_memory_iteration_binding"
 _NATIVE_TEAM_TURNS: weakref.WeakKeyDictionary[Any, TeamMemoryInvocation] = weakref.WeakKeyDictionary()
 
 
@@ -34,28 +36,42 @@ class TeamMemoryInvocation:
     agent: Any
     access: tuple[bool, bool]
     human_text: str
+    human_token: str
     active: bool = True
     native_round: Any = None
+    turn_id: str = ""
+
+
+def _team_user_input(ctx) -> tuple[str, str]:
+    from jiuwenswarm.common.team_memory_binding import TEAM_MEMORY_TURN_ID
+
+    run = getattr(ctx.inputs, "run_context", None) or ctx.extra.get("run_context")
+    extra = run.get("extra") if isinstance(run, Mapping) else getattr(run, "extra", None)
+    if not isinstance(extra, Mapping) or extra.get("raw_query_origin") != "human":
+        return "", ""
+    text = extra.get("raw_query")
+    if not isinstance(text, str):
+        return "", ""
+    token = extra.get(TEAM_MEMORY_TURN_ID)
+    return text.strip(), token if isinstance(token, str) else ""
+
+
+def _team_access(ctx) -> tuple[bool, bool]:
+    from openjiuwen.core.single_agent.rail.base import RunKind
+
+    kind = getattr(ctx.inputs, "run_kind", None)
+    if ctx.extra.get("background_system_turn") or kind in (RunKind.HEARTBEAT, RunKind.CRON):
+        return False, False
+    return _callback_access(ctx) or (memory_access_allowed(), memory_access_allowed(write=True))
 
 
 def begin_team_memory_turn(ctx, *, native_round=None) -> None:
     """Carry member invocation facts across Core events and tool tasks."""
-    from openjiuwen.core.single_agent.rail.base import RunKind
-
-    run = getattr(ctx.inputs, "run_context", None) or ctx.extra.get("run_context")
-    extra = run.get("extra") if isinstance(run, Mapping) else getattr(run, "extra", None)
-    human = ""
-    if isinstance(extra, Mapping) and extra.get("raw_query_origin") == "human":
-        raw_query = extra.get("raw_query")
-        if isinstance(raw_query, str):
-            human = raw_query.strip()
-    access = _callback_access(ctx) or (memory_access_allowed(), memory_access_allowed(write=True))
-    kind = getattr(ctx.inputs, "run_kind", None)
-    if ctx.extra.get("background_system_turn") or kind in (RunKind.HEARTBEAT, RunKind.CRON):
-        access = (False, False)
-    turn = TeamMemoryInvocation(ctx.agent, access, human, native_round=native_round)
+    human, token = _team_user_input(ctx)
+    turn = TeamMemoryInvocation(ctx.agent, _team_access(ctx), human, token, native_round=native_round)
     ctx.extra[_TEAM_TURN_BINDING] = turn, _TEAM_TURN.set(turn)
     if native_round is not None:
+        turn.turn_id = native_round.turn.turn_id
         _NATIVE_TEAM_TURNS[ctx.agent] = turn
 
 
@@ -64,6 +80,7 @@ def end_team_memory_turn(ctx) -> None:
     if binding is not None:
         turn, token = binding
         turn.active = False
+        turn.human_text = ""
         if turn.native_round is not None and _NATIVE_TEAM_TURNS.get(ctx.agent) is turn:
             _NATIVE_TEAM_TURNS.pop(ctx.agent, None)
         _TEAM_TURN.reset(token)
@@ -80,6 +97,22 @@ def _team_turn(agent) -> TeamMemoryInvocation | None:
     return None
 
 
+def begin_team_memory_iteration(ctx) -> None:
+    """Bind the scheduler to the same host input even if orchestration copied the context."""
+    turn = _team_turn(ctx.agent)
+    if turn is None or not turn.human_token:
+        return
+    if not _team_access(ctx)[1] or _team_user_input(ctx) != (turn.human_text, turn.human_token):
+        turn = None
+    ctx.extra[_TEAM_ITERATION_BINDING] = _TEAM_TURN.set(turn)
+
+
+def end_team_memory_iteration(ctx) -> None:
+    token = ctx.extra.pop(_TEAM_ITERATION_BINDING, None)
+    if token is not None:
+        _TEAM_TURN.reset(token)
+
+
 def bind_team_memory_agent(agent, context) -> None:
     """Bind trusted Team coordinates to a native member runtime."""
     _TEAM_CONTEXTS[agent] = context
@@ -91,6 +124,7 @@ def unbind_team_memory_agent(agent) -> None:
     turn = _NATIVE_TEAM_TURNS.pop(agent, None)
     if turn is not None:
         turn.active = False
+        turn.human_text = ""
 
 
 def _team_context(agent):
@@ -149,6 +183,14 @@ def _request_binding(session_id, agent):
 
 
 @dataclass
+class MemoryTurn:
+    started: float
+    prompt: str | None
+    prompt_role: str
+    context: str = ""
+
+
+@dataclass
 class MemorySession:
     agent: Any
     provider: Any
@@ -157,7 +199,7 @@ class MemorySession:
     scene: str = "agent"
     tools: dict = field(default_factory=dict)
     resources: dict = field(default_factory=dict)
-    turns: dict = field(default_factory=dict)
+    turns: dict[str, MemoryTurn] = field(default_factory=dict)
     tasks: set = field(default_factory=set)
     current_turn: str = ""
     project_locked: bool = False
@@ -165,6 +207,12 @@ class MemorySession:
     has_capture: bool = False
     configuration: str = ""
     closing: bool = False
+
+    def turn_id_for(self, bound: TeamMemoryInvocation | MemoryInvocation) -> str:
+        # A resumed direct invocation reuses the open turn without another turn.start.
+        if isinstance(bound, TeamMemoryInvocation) and bound.turn_id:
+            return bound.turn_id if bound.turn_id in self.turns else ""
+        return self.current_turn
 
 
 class AgentMemoryExtension:
@@ -241,6 +289,7 @@ class AgentMemoryExtension:
                 else resolve_coding_memory_project_name(host.project_dir)
             )
             team_subject = ""
+            team_binding = {}
             if team_context is not None:
                 from jiuwenswarm.agents.swarm.providers.team_memory import _team_identity
 
@@ -248,8 +297,7 @@ class AgentMemoryExtension:
             configuration = hashlib.sha256(json.dumps(
                 {
                     "settings": settings, "scene": scene, "project": project,
-                    "team": getattr(team_context, "memory_team", ""),
-                    "member": getattr(team_context, "member_name", ""),
+                    "team": team_binding,
                     "subject": team_subject,
                 },
                 sort_keys=True, default=str,
@@ -274,6 +322,11 @@ class AgentMemoryExtension:
                         raise ValueError("Team memory membership is unavailable")
                 factory_settings = {**options, "_team_binding": team_binding}
             spec = SCENE_FACTORIES[scene](factory_settings, project)
+            if team_binding.get("ordinary_project"):
+                spec.provider_options.update(
+                    ordinary_project=team_binding["ordinary_project"],
+                    personal_daily_source=partial(self._personal_daily_source, key),
+                )
             connection, root = memory_connection_options(config)
             identity = memory_provider_identity(config)
             if team_context is not None:
@@ -299,6 +352,31 @@ class AgentMemoryExtension:
                 else:
                     await provider.shutdown()
                 raise
+
+    def _personal_daily_source(self, key: tuple[str, int]) -> str:
+        """Authorize only the live human input, not cached prompts or assignments."""
+        from .forbidden import contains_forbidden_memory_content
+
+        state = self._sessions.get(key)
+        if state is None or state.closing:
+            return ""
+        # A member's active round alone cannot authorize a scheduler task.
+        bound = _TEAM_TURN.get()
+        if bound is None or not bound.active or bound.agent is not state.agent:
+            return ""
+        if not bound.access[1]:
+            return ""
+        if bound.native_round is not None and state.agent.active_round is not bound.native_round:
+            return ""
+        if not bound.human_token or not bound.human_text or contains_forbidden_memory_content(bound.human_text):
+            return ""
+        turn = state.turns.get(state.turn_id_for(bound))
+        if turn is None:
+            return ""
+        # Core resumes the same turn ID after ask_user. Revoke capture for the
+        # whole turn, leaving its recalled context available for later prompts.
+        turn.prompt = None
+        return bound.human_text
 
     def _register_tools(self, state, key) -> None:
         from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
@@ -334,7 +412,7 @@ class AgentMemoryExtension:
                 return unavailable
             if self._closing or state.closing:
                 return unavailable
-            turn_id = state.current_turn
+            turn_id = state.turn_id_for(bound)
             if not turn_id:
                 return unavailable
             task = asyncio.current_task()
@@ -381,22 +459,24 @@ class AgentMemoryExtension:
             state = await self._session(snapshot, key, team_context, agent)
             state.tasks.add(task)
             state.current_turn = turn.turn_id
+            if team_context is not None:
+                bound.turn_id = turn.turn_id
             now = time.monotonic()
-            state.turns = {k: v for k, v in state.turns.items() if now - v[0] < 1800}
+            state.turns = {k: v for k, v in state.turns.items() if now - v.started < 1800}
             if turn.turn_id not in state.turns:
                 human_text = bound.human_text if team_context is not None else ""
                 query = human_text or turn.text
                 while len(state.turns) >= 32:
                     state.turns.pop(next(iter(state.turns)))
                 prompt_role = "agent" if team_context is not None and not human_text else "user"
-                state.turns[turn.turn_id] = (now, query, "", prompt_role)
+                cached = MemoryTurn(now, query, prompt_role)
+                state.turns[turn.turn_id] = cached
                 with memory_access_scope(bound.access), state.provider.bind_system_memory_turn(key[0], turn.turn_id):
                     async with asyncio.timeout(6.0):
-                        text = await state.provider.prefetch(
+                        cached.context = await state.provider.prefetch(
                             query, **state.identity, host_session_id=key[0], event_id=turn.turn_id,
                             project=state.project,
                         )
-                state.turns[turn.turn_id] = (now, query, text, prompt_role)
         except Exception:
             logger.exception("System memory recall unavailable")
         finally:
@@ -415,11 +495,10 @@ class AgentMemoryExtension:
             return output
         from openjiuwen.core.events.builtins.event_types.prompt_compose import PromptSectionSpec
 
-        turn_id = state.current_turn
-        cached = state.turns.get(turn_id)
+        cached = state.turns.get(state.turn_id_for(host[2]))
         text = "\n\n".join(filter(None, (
             state.provider.system_prompt_block(),
-            f"<memory-context>\n{cached[2]}\n</memory-context>" if cached and cached[2] else "",
+            f"<memory-context>\n{cached.context}\n</memory-context>" if cached and cached.context else "",
         )))
         section = PromptSectionSpec("agent_memory", text, 80, "memory", "system_message", {})
         return replace(output, sections=(*output.sections, section))
@@ -440,7 +519,9 @@ class AgentMemoryExtension:
         cached = state.turns.pop(turn.turn_id, None)
         if state.current_turn == turn.turn_id:
             state.current_turn = ""
-        if cached is None or turn.reason != "completed" or not bound.access[1]:
+        if cached is None or cached.prompt is None:
+            return output
+        if turn.reason != "completed" or not bound.access[1]:
             return output
         from jiuwenswarm.common.memory_config import bundled_memory_enabled
 
@@ -452,8 +533,8 @@ class AgentMemoryExtension:
             logger.warning("System memory capture backlog full")
             return output
         task = asyncio.create_task(self._capture(
-            state, key[0], turn.turn_id, cached[1], output.text, bound.access,
-            prompt_role=cached[3],
+            state, key[0], turn.turn_id, cached.prompt, output.text, bound.access,
+            prompt_role=cached.prompt_role,
         ))
         self._in_flight.add(task)
         state.tasks.add(task)

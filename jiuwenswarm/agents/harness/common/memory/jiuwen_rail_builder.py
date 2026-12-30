@@ -56,7 +56,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -849,13 +849,16 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
-def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
+def trusted_http_client(options: dict[str, Any], binding: dict[str, str]) -> Any:
     """Bind the authenticated host identity to data and roster calls alike."""
     import httpx
 
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
 
+    from jiuwenswarm.common.team_memory_binding import user_collective_key
+
     headers = options["trusted_headers"]
+    host_project = binding.get("project") if not binding.get("team") else None
 
     async def bind_identity(request: httpx.Request) -> None:
         # Apply the host identity last, including when the adapter supplies a roster manager ID.
@@ -867,13 +870,30 @@ def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) ->
             # JiuwenMemory 0.2.2 posts directly through HTTPX, bypassing the newer _post hook.
             self._http.event_hooks["request"].append(bind_identity)
 
+        def collective_request(self, coordinates: dict[str, str]) -> AbstractContextManager[None]:
+            # Match ordinary project names in the adapter. Only the collective request
+            # uses the same user-qualified key as Cluster enrollment.
+            if host_project:
+                if coordinates != {"project": host_project}:
+                    raise ValueError("Collective request outside the host project")
+                coordinates = {"project": user_collective_key(options["identity_user"], host_project)}
+            return super().collective_request(coordinates)
+
+        async def prefetch_long_term_summary(
+            self, scope: Any, target: str, project: str, coordinates: Mapping[str, str],
+        ) -> str:
+            # A project supplement must not replace the user's own Markdown summary.
+            if host_project and target == "project":
+                return await super().prefetch_long_term_summary(scope, "", host_project, {})
+            return await super().prefetch_long_term_summary(scope, target, project, coordinates)
+
     client = TrustedHttpClient(
         options["base_url"], api_key=options["api_key"],
         identity_org=options["identity_org"], identity_user=options["identity_user"],
         managed_http=True,  # Preserve the host session instead of substituting the user ID.
     )
-    if coordinates.get("team"):
-        client.bind_collective_coordinates(coordinates)
+    if binding.get("team"):
+        client.bind_collective_coordinates(binding)
     return client
 
 
@@ -925,10 +945,11 @@ def _instantiate_memory_provider(
     portal = memory_portal_options(config)
     configuration = memory_portal_configuration(config)
     scope = get_jiuwen_memory_scope(config)
-    default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
-
-    if options.get("trusted_headers") and scene != "team":
-        # Only the Team rail has an enrolled collective on this connection.
+    default_project = _DEFAULT_PROJECT
+    if scene == "code" or options.get("trusted_headers"):
+        default_project = provider_options.get("project") or _DEFAULT_PROJECT
+    if options.get("trusted_headers") and scene != "team" and scope["session"]:
+        # Session-bound readers cannot access a sessionless collective.
         provider_options = {k: v for k, v in provider_options.items() if k != "collective_coordinates"}
 
     local_turn: ContextVar[tuple[str, str] | None] = ContextVar("swarm_memory_turn", default=None)
