@@ -34,7 +34,13 @@
     "back": "Back to sign in"
   },
   "enterpriseEntry": {
-    "chooseAgent": "Select the Agent for this conversation",
+    "workspace": "Enterprise workspace",
+    "chooseAgent": "Select an Agent",
+    "unavailable": "The Agent linked to this conversation is no longer available. Select another Agent.",
+    "ambiguous": "This link matches multiple Agents. Select the one used for this conversation.",
+    "search": "Search by Agent name",
+    "clearSearch": "Clear search",
+    "noResults": "No matching Agents. Try a different name.",
     "invalidIdentity": "Identity returned no user ID.",
     "emptyTitle": "No Agent Available",
     "backToLogin": "Back to Sign in",
