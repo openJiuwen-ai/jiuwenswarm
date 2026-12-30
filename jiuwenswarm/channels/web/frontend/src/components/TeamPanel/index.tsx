@@ -4,7 +4,6 @@ import { webRequest } from '../../services/webClient';
 import {
   getTeamQuota,
   listTeams,
-  stopTeam,
   type TeamEntity,
   type TeamQuotaSnapshot,
   type TeamStatus,
@@ -43,8 +42,6 @@ interface TeamDeleteResponse {
 interface TeamPanelProps {
   onSessionsDeleted?: (sessionIds: string[]) => void | Promise<void>;
 }
-
-const STOPPABLE_STATUSES: ReadonlySet<TeamStatus> = new Set(['creating', 'running', 'paused']);
 
 function isListedTeamMode(mode: string): boolean {
   return mode === 'team' || mode.startsWith('team.');
@@ -195,7 +192,6 @@ export function TeamPanel({ onSessionsDeleted }: TeamPanelProps) {
   const [quotaError, setQuotaError] = useState('');
   const [loadingTeams, setLoadingTeams] = useState(true);
   const [deletingTeamName, setDeletingTeamName] = useState('');
-  const [stoppingTeamId, setStoppingTeamId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const deletingTeam = Boolean(deletingTeamName);
@@ -248,20 +244,6 @@ export function TeamPanel({ onSessionsDeleted }: TeamPanelProps) {
   useEffect(() => {
     void loadTeams();
   }, [loadTeams]);
-
-  const stopTeamRuntime = async (team: TeamInfo) => {
-    if (!team.teamId || stoppingTeamId) return;
-    setStoppingTeamId(team.teamId);
-    try {
-      await stopTeam({ team_id: team.teamId });
-      await loadTeams();
-    } catch (stopError) {
-      console.error('Failed to stop team:', stopError);
-      setError(t('teams.errors.stopTeam'));
-    } finally {
-      setStoppingTeamId('');
-    }
-  };
 
   const suffixTeams = teamsNeedingSessionSuffix(teams);
 
@@ -434,19 +416,6 @@ export function TeamPanel({ onSessionsDeleted }: TeamPanelProps) {
                       ) : null}
                     </span>
                   </div>
-                  {team.teamId && team.status && STOPPABLE_STATUSES.has(team.status) ? (
-                    <button
-                      type="button"
-                      onClick={() => void stopTeamRuntime(team)}
-                      disabled={Boolean(stoppingTeamId)}
-                      className="shrink-0 rounded-md border border-border px-2 py-1 text-xs text-text-muted hover:bg-secondary/40 disabled:cursor-not-allowed disabled:opacity-50"
-                      title={t('teams.stopTeam')}
-                      data-testid="team-panel-stop-button"
-                      data-variant={team.teamId}
-                    >
-                      {stoppingTeamId === team.teamId ? t('teams.stopping') : t('teams.stopTeam')}
-                    </button>
-                  ) : null}
                   <button
                     type="button"
                     onClick={() => void deleteTeam(team)}
