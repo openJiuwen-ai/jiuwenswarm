@@ -16,7 +16,7 @@ from openjiuwen.core.events import (
 )
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
-from jiuwenswarm.extensions_v2 import bootstrap
+from jiuwenswarm.extensions_v2 import bootstrap, output_checkpoint
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.session_authorization.service import AuthorizationCaller, SessionAuthorizationService
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
@@ -48,6 +48,7 @@ class _AgentServerEventBus(SessionStartEventBus):
     """Track live subscriptions used to skip unnecessary work before dispatch."""
 
     def __init__(self) -> None:
+        self.output = output_checkpoint.OutputBindings()
         self._measure_handlers: set[HandlerId] = set()
         self._create_handlers: dict[HandlerId, MatchPattern] = {}
         super().__init__()
@@ -61,6 +62,12 @@ class _AgentServerEventBus(SessionStartEventBus):
         *,
         package_metadata: PackageMetadata | None = None,
     ) -> HandlerId:
+        if event_type == output_checkpoint.EVENT:
+            if package_metadata is None:
+                raise ValueError("output checks require package identity")
+            sub = output_checkpoint.subscription(match_pattern)
+            match_pattern = {"subscription_id": sub.key}
+            handler = self.output.wrap(handler, sub)
         if event_type == SESSION_CREATE_EVENT:
             if set(match_pattern) - {"mode", "work_mode"}:
                 raise ValueError("session.create supports mode and work_mode matchers")
@@ -72,15 +79,23 @@ class _AgentServerEventBus(SessionStartEventBus):
             self._measure_handlers.add(handler_id)
         elif event_type == SESSION_CREATE_EVENT:
             self._create_handlers[handler_id] = dict(match_pattern)
+        if event_type == output_checkpoint.EVENT:
+            self.output.entries[handler_id] = (package_metadata.package_id, sub)
         return handler_id
+
+    def output_subscriptions(self, session, ctx):
+        return self.output.snapshot(session)
 
     def unregister_event_handler(self, handler_id: HandlerId) -> None:
         super().unregister_event_handler(handler_id)
+        self.output.remove(handler_id)
         self._measure_handlers.discard(handler_id)
         self._create_handlers.pop(handler_id, None)
 
     def unregister_event_type(self, event_type: EventType) -> None:
         super().unregister_event_type(event_type)
+        if event_type == output_checkpoint.EVENT:
+            self.output.clear()
         if event_type == SESSION_MEASURE_EVENT:
             self._measure_handlers.clear()
         elif event_type == SESSION_CREATE_EVENT:
@@ -451,6 +466,7 @@ def _build_assembly(
         store_dir=store_dir,
         state_dir=state_dir,
     )
+    bus.output.manager = manager
     transport = RenderTransport(push=_push_from(server))
     catalog = WebUICatalogService(manager.active_packages)
     webui = WebUIRuntime(
