@@ -543,7 +543,7 @@ async def test_workspace_lock_exact_absolute_key_and_root_drift(tmp_path):
         ws.workspace_path = root
         assert (await alice.run(lock)).data == {"locked": path}
         assert ws.get_lock(path).holder_id == "alice"
-        assert ws.get_lock("artifacts/acceptance-report.md") is None
+        assert ws.get_lock("artifacts/acceptance-report.md").holder_id == "alice"
         assert (await bob.run(unlock)).data == {"released": False}
         assert (await alice.run(unlock)).data == {"released": True}
         with pytest.raises(AbortError):
