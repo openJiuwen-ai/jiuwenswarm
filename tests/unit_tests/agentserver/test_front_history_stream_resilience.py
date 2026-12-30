@@ -141,3 +141,14 @@ async def test_initial_batch_keeps_todo_snapshot_and_usage(monkeypatch: pytest.M
     assert payloads[-1]["status"] == "done"
     assert payloads[-1]["session_usage"] == {"revision": 1}
     assert frames[-1]["is_complete"] is True
+
+@pytest.mark.asyncio
+async def test_history_frames_identify_the_request_even_when_gateway_drops_envelope_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames = await _run_stream(monkeypatch, todo=lambda _sid: None, usage=lambda _sid: None)
+    payloads = _payloads(frames)
+    history = [p for p in payloads if p.get("event_type") == "history.message"]
+    assert len(history) == 3
+    assert all(p["history_request_id"] == "req-history" for p in history)
+    assert history[-1]["status"] == "done"

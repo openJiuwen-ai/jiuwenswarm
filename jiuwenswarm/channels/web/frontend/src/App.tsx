@@ -689,15 +689,16 @@ const HISTORY_AUTO_RETRY_LIMIT = 2;
  * 等完仍失败才把真实错误上抛，避免把一次性的时序问题渲染成“恢复会话失败”。
  */
 async function requestWithClientContextRetry<T = unknown>(
-  request: <R = unknown>(method: string, params?: Record<string, unknown>) => Promise<R>,
+  request: <R = unknown>(method: string, params?: Record<string, unknown>, options?: { onRequestId?: (id: string) => void }) => Promise<R>,
   method: string,
   params?: Record<string, unknown>,
   shouldAbort?: () => boolean,
+  options?: { onRequestId?: (id: string) => void },
 ): Promise<T> {
   let authRetried = false;
   for (;;) {
     try {
-      return await request<T>(method, params);
+      return await request<T>(method, params, options);
     } catch (error) {
       if (shouldAbort?.()) throw error;
       if (!isAuthRequiredError(error) && browserClientCapabilities.hasDeclarations()) throw error;
@@ -1924,7 +1925,7 @@ function AppContent({
         }
 
         let settled = false;
-        let batchHandle: HistoryRestoreHandle | null = null;
+        let batchHandle: ReturnType<typeof fetchHistoryCursorBatch> | null = null;
         const settle = (batch: LoadedHistoryBatch | null) => {
           if (settled) return;
           settled = true;
@@ -1958,7 +1959,7 @@ function AppContent({
           subagent_id: subagentId,
           cursor,
           limit: 50,
-        }).catch((error) => {
+        }, { onRequestId: batchHandle.setRequestId }).catch((error) => {
           batchHandle?.dispose();
           settle(null);
           console.warn('[subagent.history] request failed', error);
@@ -2287,7 +2288,7 @@ function AppContent({
         session_id: sid,
         cursor,
         limit: 50,
-      }).catch((error) => {
+      }, undefined, { onRequestId: batchHandle.setRequestId }).catch((error) => {
         batchHandle.dispose();
         if (historyBatchHandlesRef.current.get(batchKey) === batchHandle) {
           historyBatchHandlesRef.current.delete(batchKey);
@@ -3692,11 +3693,11 @@ function AppContent({
           && !hasPendingPlanApproval(runtime?.pendingQuestions);
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
-      requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
+      requestNextBatch: (cursor, onRequestId) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
         session_id: sessionId,
         cursor,
         limit: 50,
-      }, () => cancelled),
+      }, () => cancelled, { onRequestId }),
       onReady: (messages, cursorMeta) => {
         if (cancelled || contextEpoch !== browserClientCapabilities.getEpoch()) return;
         historyAutoRetryRef.current.delete(sessionId);
@@ -4003,7 +4004,7 @@ function AppContent({
           session_id: sessionId,
           cursor: null,
           limit: 50,
-        }, () => cancelled);
+        }, () => cancelled, { onRequestId: restoreHandle.setRequestId });
       } catch (error) {
         if (cancelled) return;
         if (recoveryRefresh && historyRestoreHandlesRef.current.get(sessionId) !== restoreHandle) return;

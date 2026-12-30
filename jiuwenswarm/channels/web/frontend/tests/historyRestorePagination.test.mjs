@@ -10,7 +10,7 @@ const outfile = join(frontendRoot, 'node_modules/.cache/history-restore-paginati
 await build({
   stdin: {
     contents: `
-      export { beginHistoryRestore } from './src/features/historyRestore.ts';
+      export { beginHistoryRestore, fetchHistoryCursorBatch } from './src/features/historyRestore.ts';
       export { filterPublishedHistoryBatch } from './src/features/historyPagination.ts';
       export { webClient } from './src/services/webClient.ts';
       export { useChatStore } from './src/stores/chatStore.ts';
@@ -74,7 +74,7 @@ class Socket {
 
 globalThis.WebSocket = Socket;
 const {
-  beginHistoryRestore, filterPublishedHistoryBatch, getSessionErrorMessage, getSessionIndicator,
+  beginHistoryRestore, fetchHistoryCursorBatch, filterPublishedHistoryBatch, getSessionErrorMessage, getSessionIndicator,
   makeEventDedupKey, useChatStore, webClient,
 } = await import(pathToFileURL(outfile).href);
 await webClient.connect();
@@ -422,5 +422,68 @@ test('each continuation retains the original per-batch restore timeout', async (
   } finally {
     state.handle.dispose();
     context.mock.timers.reset();
+  }
+});
+
+test('overlapping restores ignore records and completion from a superseded request', () => {
+  const sessionId = `overlap-${++sessionSequence}`;
+  const ready = [];
+  const failures = [];
+  const start = (id) => {
+    const handle = beginHistoryRestore({
+      sessionId,
+      requestNextBatch: () => assert.fail('unexpected next page'),
+      onReady: (messages) => ready.push(messages),
+      onFailure: (failure) => failures.push(failure),
+    });
+    handle.setRequestId(id);
+    return handle;
+  };
+  const send = (id, fields) => Socket.instance.receive({
+    type: 'event', event: 'history.message',
+    payload: { history_request_id: id, session_id: sessionId, cursor: null, subagent_id: '', ...fields },
+  });
+  const meta = { has_more: false, next_cursor: null, snapshot_id: 'new', snapshot_end: 20 };
+  const old = start('old');
+  const current = start('new');
+  try {
+    send('old', { ...meta, snapshot_id: 'old', message: visibleRecords[0] });
+    send('old', { ...meta, snapshot_id: 'old', status: 'done' });
+    assert.equal(ready.length, 0);
+    send('new', { ...meta, message: visibleRecords[1] });
+    send('new', { ...meta, message: visibleRecords[0] });
+    send('new', { ...meta, status: 'done' });
+    assert.deepEqual(ready[0].map((m) => m.content), ['Earlier user message', 'Earlier reply']);
+    assert.deepEqual(failures, []);
+  } finally {
+    old.dispose();
+    current.dispose();
+  }
+});
+
+test('cursor batches ignore completion from another request for the same cursor', () => {
+  const sessionId = `cursor-overlap-${++sessionSequence}`;
+  const ready = [];
+  const handle = fetchHistoryCursorBatch({
+    sessionId, cursor: 'older',
+    onReady: (result) => ready.push(result),
+    onFailure: (failure) => assert.fail(failure.message),
+  });
+  handle.setRequestId('current');
+  const send = (id, fields) => Socket.instance.receive({
+    type: 'event', event: 'history.message',
+    payload: {
+      history_request_id: id, session_id: sessionId, cursor: 'older', subagent_id: '',
+      has_more: false, next_cursor: null, snapshot_id: 'snapshot', snapshot_end: 20, ...fields,
+    },
+  });
+  try {
+    send('stale', { status: 'done' });
+    assert.equal(ready.length, 0);
+    send('current', { message: visibleRecords[1] });
+    send('current', { status: 'done' });
+    assert.equal(ready[0].messages[0].content, 'Earlier reply');
+  } finally {
+    handle.dispose();
   }
 });

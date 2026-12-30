@@ -1024,7 +1024,7 @@ export class WebHttpClient {
           const page = await this.readUnaryPayload(response, requestId);
           const sessionId = typeof params?.session_id === 'string' ? params.session_id : undefined;
           for (const event of historyPageToEvents(page, sessionId)) {
-            this.dispatchEvent(event);
+            this.dispatchEvent({ ...event, request_id: requestId });
           }
           this.inflight.delete(requestId);
           return page as T;
@@ -1210,8 +1210,10 @@ export class WebHttpClient {
     let sawTaskEnd = false;
     let readAborted = false;
     const dispatchFrame = (frame: SseFrame): boolean => {
-      const event = sseFrameToWsEvent(frame);
-      if (!event) return false;
+      const parsed = sseFrameToWsEvent(frame);
+      if (!parsed) return false;
+      // HTTP history responses belong to this fetch even if the gateway omits the SSE id.
+      const event = kind === 'history-stream' ? { ...parsed, request_id: requestId } : parsed;
       // 网关会在新 SSE 上重放旧请求的结束帧。和网关一致，只允许本流自己的
       // 非 idle 结束帧关闭当前回复，否则下一轮审批的执行回执会被丢弃。
       if (kind === 'sse' && isEnterprise() && event.event === 'chat.processing_status'
