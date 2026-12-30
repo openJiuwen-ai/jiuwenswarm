@@ -341,16 +341,23 @@ def list_builtin_packages(
     return packages
 
 
+def active_builtin_record(entry: MarketEntry, active_records: Sequence[Any]) -> Any | None:
+    """Only the runtime loaded from this built-in root represents the package."""
+    record = next((item for item in active_records if item.package_id == entry.package_id), None)
+    if record is None or Path(record.root).resolve() != entry.root.resolve():
+        return None
+    return record
+
+
 def _builtin_state_index(
     entry: MarketEntry,
     roots: Sequence[tuple[Path, Mapping[str, Any]]],
     active_records: Sequence[Any],
 ) -> StateIndex:
     root = next((root for root, _ in roots if root.resolve() == entry.root.resolve()), entry.root)
-    record = next((item for item in active_records if item.package_id == entry.package_id), None)
-    active = record is not None and Path(record.root).resolve() == root.resolve()
+    record = active_builtin_record(entry, active_records)
     return StateIndex(
-        active={entry.package_id: record} if active else {},
+        active={entry.package_id: record} if record is not None else {},
         installed={entry.package_id: root},
         roots={entry.package_id: (root,)},
     )

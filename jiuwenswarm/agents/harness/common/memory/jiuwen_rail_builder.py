@@ -767,9 +767,11 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
             raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
+        from jiuwenswarm.server.runtime.memory_local_service import resolve_local_memory_home
+
         return {
             "connection": "local", "install_id": install_id, "local_scene": True,
-            "local_home": settings.get("local_home") or settings.get("home"),
+            "local_home": str(resolve_local_memory_home(settings).root),
         }, None
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http

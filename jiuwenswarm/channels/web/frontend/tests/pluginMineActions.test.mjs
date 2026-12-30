@@ -413,6 +413,21 @@ for (const [surface, props] of [
   });
 }
 
+test('only built-in plugins with toggle support show a switch', async () => {
+  const calls = resetState();
+  globalThis.systemPluginActionState.mine = ['agent-memory', 'fixed-plugin'].map(id => ({
+    id, packageId: id, version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: id, en: id }, displayDescription: { zh: id, en: id },
+    tags: [], avatar: null, installed: true, active: true, enabled: true,
+    source: 'builtin', origin: 'preset', canToggle: id === 'agent-memory',
+  }));
+  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
+    assert.match(host.textContent, /fixed-plugin/);
+    assert.match(host.textContent, /agent-memory/);
+    assert.equal(host.querySelectorAll('[data-testid="connector-market-system-plugin-enabled"]').length, 1);
+  });
+});
+
 test('my extension plugin tabs keep agent and system lists separate', async () => {
   await i18next.changeLanguage('zh');
   const calls = resetState({ installed: true });

@@ -466,9 +466,14 @@ async def test_jev_native_http_status_retries_are_not_multiplied(events, status)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
         client = ProgressJevSystemOneClient(api_key="mock-key", http_client=http_client)
-        await client.system_one({"state": "private"}, {"execution_quality": build_jev_question()}, request_timeout=0.2)
+        # Leave room for response handling and logging on loaded CI workers.
+        await client.system_one({"state": "private"}, {"execution_quality": build_jev_question()}, request_timeout=30)
     assert len(requests) == 3 and len(set(requests)) == 1
-    assert len([event for event in events if event["event"] == "terminal"]) == 1
+    retry_waits = [event for event in events if event["event"] == "retry_wait"]
+    assert [(event["retry_reason"], event["delay_source"], event["planned_delay_seconds"])
+            for event in retry_waits] == [(f"http_{status}", "retry_after", 0.0)] * 2
+    [terminal] = [event for event in events if event["event"] == "terminal"]
+    assert terminal["outcome"] == "success" and terminal["attempt_count"] == 3
 
 
 @pytest.mark.asyncio
