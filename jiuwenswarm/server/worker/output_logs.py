@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from functools import cache
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
@@ -129,7 +129,22 @@ def _windows_log_is_closed(path: Path) -> bool:
     return True
 
 
-def open_worker_stderr(path: Path) -> BinaryIO:
+@contextmanager
+def _locked_stderr(path: Path) -> Iterator[BinaryIO]:
+    with path.open("ab", buffering=0) as stream:
+        try:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (ImportError, OSError) as error:
+            logger.warning(
+                "[Worker] stderr log handle lock unavailable (%s); continuing without lock",
+                type(error).__name__,
+            )
+        yield stream
+
+
+def open_worker_stderr(path: Path) -> AbstractContextManager[BinaryIO]:
     """Open an append-only stderr handle that remains append-only in a child.
 
     POSIX handles hold a non-blocking exclusive flock on the inherited open file
@@ -140,17 +155,7 @@ def open_worker_stderr(path: Path) -> BinaryIO:
     still append after copy/truncate rotation instead of leaving sparse holes.
     """
     if os.name != "nt":
-        stream = path.open("ab", buffering=0)
-        try:
-            import fcntl
-
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (ImportError, OSError) as error:
-            logger.warning(
-                "[Worker] stderr log handle lock unavailable (%s); continuing without lock",
-                type(error).__name__,
-            )
-        return stream
+        return _locked_stderr(path)
 
     import ctypes
     import msvcrt
@@ -186,19 +191,18 @@ def _log_handle_locked(path: Path) -> bool:
     except ImportError:
         return True
     try:
-        stream = path.open("rb")
+        with path.open("rb") as stream:
+            fd = stream.fileno()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                return True
     except OSError:
         return True
-    with stream:
-        fd = stream.fileno()
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            return True
     return False
 
 
