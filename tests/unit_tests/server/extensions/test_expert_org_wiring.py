@@ -76,7 +76,11 @@ async def test_organization_invites_each_expert_group_once(monkeypatch: pytest.M
         if hasattr(event, "joined_team_id"):
             roster.append(SimpleNamespace(team_id=event.joined_team_id))
 
-    mock_org = SimpleNamespace(get_organization=AsyncMock(return_value=organization), publish_event=publish)
+    mock_org = SimpleNamespace(
+        get_organization=AsyncMock(return_value=organization),
+        publish_event=publish,
+        placements=None,
+    )
     monkeypatch.setattr(runtime, "get_process_org_manager", lambda **kwargs: mock_org)
     async def bind(*, backend, **kwargs):
         backend.org_task_manager = SimpleNamespace(organization_id="org")
@@ -91,7 +95,7 @@ async def test_organization_invites_each_expert_group_once(monkeypatch: pytest.M
             team_id="tech", agent_group_name=kwargs["agent_group_name"], to_dict=lambda: {"team_id": "tech"},
         )
 
-    launcher = SimpleNamespace(launch=AsyncMock(side_effect=launch))
+    launcher = SimpleNamespace(launch=AsyncMock(side_effect=launch), stop=AsyncMock())
     org_runtime.set_expert_adapter_installer(None)
     org_runtime.set_expert_team_launcher(launcher)
     create = OrgCreateAndInviteExpertTeamTool(org_runtime, "owner", "session")
