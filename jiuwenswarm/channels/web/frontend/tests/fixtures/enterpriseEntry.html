@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" data-theme="default" data-color-mode="light">
+  <head><meta charset="utf-8"><title>Enterprise Agent selection</title></head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '../../src/i18n';
+      import '../../src/styles/foundation.css';
+      import '../../src/styles/themes/default/light.css';
+      import '../../src/index.css';
+      import { EnterpriseEntry } from '../../src/EnterpriseEntry';
+
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'false';
+      localStorage.setItem('openjiuwen_access_token', 'fixture');
+      history.replaceState(null, '', '/chat/history?bot_id=removed');
+      createRoot(document.getElementById('root')).render(React.createElement(EnterpriseEntry));
+    </script>
+  </body>
+</html>
