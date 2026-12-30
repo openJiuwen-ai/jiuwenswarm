@@ -2954,8 +2954,17 @@ class AgentRuntime:
                 raise ValueError("session input requires a supported single-agent Session")
             snapshot = self._session_coordinator.snapshot_session(request.session_id)
             if snapshot is None:
-                raise RuntimeStateError("session is not owned by this Runtime")
-            if snapshot and snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
+                # A replacement Worker has no local registration. Reclaim only
+                # the persisted Session for this channel, keeping the input
+                # intent so the Coordinator still checks the target and idle fallback.
+                if (
+                    not request.channel_id
+                    or metadata.get("channel_id") != request.channel_id
+                    or metadata.get("session_id") != request.session_id
+                ):
+                    raise RuntimeStateError("session is not owned by this Runtime")
+                await self._ensure_session_registered(request)
+            elif snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
                 raise RuntimeStateError("session is closing or closed")
         await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
