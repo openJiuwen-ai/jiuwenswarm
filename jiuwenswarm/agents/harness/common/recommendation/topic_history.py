@@ -37,10 +37,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
     compute_interest_drift,
     prune_profile_snapshots,
 )
-from jiuwenswarm.common.paths import (
-    get_agent_sessions_dir,
-    get_agent_sessions_index_dir,
-)
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import (
     lifecycle as _session_lifecycle,
     session_history as _session_history_module,
@@ -743,7 +740,7 @@ def _iter_jsonl_lines_reverse(path: Path):
                 newline = buffer.rfind(b"\n")
                 if newline < 0:
                     break
-                line = buffer[newline + 1 :]
+                line = buffer[newline + 1:]
                 buffer = buffer[:newline]
                 yield position + newline + 1, line.decode("utf-8")
         if buffer:
@@ -1205,46 +1202,24 @@ def _session_is_visible(session_id: str) -> bool:
         return False
 
 
-def _disk_session_index_snapshot(project_index: Any, root: Path) -> Any | None:
-    """Read the on-disk sessions index without waiting for the manifest lock."""
+class _SessionIndexView:
+    """Public view of sessions-index shards for newest-session ranking."""
 
-    try:
-        shards, meta = project_index._read(root)
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
-    return project_index._Snapshot(shards, meta)
+    def __init__(self, shards: list[dict[str, Any]]) -> None:
+        self.shards = shards
 
 
 def _session_index_snapshot() -> Any | None:
     """Return the sessions index, building it on this worker thread if needed."""
 
     try:
-        from jiuwenswarm.server.runtime.session import project_index
+        from jiuwenswarm.server.runtime.session.project_index import snapshot_shards
     except ImportError:
         return None
-    root = get_agent_sessions_index_dir()
-    try:
-        snapshot = project_index._snapshot(root, schedule=False)
-        if snapshot is not None:
-            return snapshot
-        snapshot = _disk_session_index_snapshot(project_index, root)
-        if snapshot is not None:
-            with project_index._guard:
-                project_index._checked.setdefault(root, (time.monotonic(), 0))
-            refreshed = project_index._snapshot(root, schedule=False)
-            return refreshed if refreshed is not None else snapshot
-        for _attempt in range(3):
-            project_index._schedule(root, inline=True)
-            snapshot = project_index._snapshot(root, schedule=False)
-            if snapshot is not None:
-                return snapshot
-            snapshot = _disk_session_index_snapshot(project_index, root)
-            if snapshot is not None:
-                return snapshot
-            time.sleep(0.01)
+    shards = snapshot_shards()
+    if shards is None:
         return None
-    except Exception:
-        return _disk_session_index_snapshot(project_index, root)
+    return _SessionIndexView(shards)
 
 
 def _history_recency(session_id: str) -> float:
@@ -1665,17 +1640,17 @@ def rescan_history(
                 divergence_ordinal = ordinal
         # Unread prefix rows stay omitted. A missing ordinal is a rewrite only
         # when the scan loaded that position or the file is shorter.
-        missing = [
-            ordinal
-            for ordinal in active_by_ordinal
-            if ordinal >= len(records)
-            or (
-                ordinal not in loaded_ordinals
-                and not (
-                    0 <= ordinal < len(records) and is_scan_omitted(records[ordinal])
-                )
-            )
-        ]
+        missing: list[int] = []
+        record_count = len(records)
+        for ordinal in active_by_ordinal:
+            if ordinal >= record_count:
+                missing.append(ordinal)
+                continue
+            if ordinal in loaded_ordinals:
+                continue
+            if 0 <= ordinal < record_count and is_scan_omitted(records[ordinal]):
+                continue
+            missing.append(ordinal)
         if missing:
             first_missing = min(missing)
             if divergence_ordinal is None or first_missing < divergence_ordinal:

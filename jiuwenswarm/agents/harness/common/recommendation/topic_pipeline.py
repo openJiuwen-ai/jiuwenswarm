@@ -5966,6 +5966,7 @@ class TopicPipeline:
         for session_id in selected_sessions:
             selected_grouped[session_id] = grouped[session_id]
         grouped = selected_grouped
+
         def collect_summary_work() -> tuple[
             dict[str, SessionSummaryArtifact],
             list[dict[str, Any]],
