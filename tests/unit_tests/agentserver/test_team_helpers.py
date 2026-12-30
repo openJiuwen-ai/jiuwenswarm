@@ -11970,21 +11970,55 @@ def test_group_input_restores_persisted_type_without_per_message_type(monkeypatc
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("attempt_limit", [False, True])
 async def test_leader_goal_blocked_ends_request_without_ending_resident_stream(
     monkeypatch: pytest.MonkeyPatch,
+    attempt_limit: bool,
 ) -> None:
     broadcasted: list[dict] = []
     terminal = asyncio.Event()
     keep_open = asyncio.Event()
+    goal = {
+        "goal_id": "leader-goal",
+        "status": "blocked",
+        "attempt_count": 2,
+        "effective_max_attempts": 2,
+        "last_stop_reason": "attempt_limit_exhausted",
+    }
+    reason = "team.goal.attempt_limit_exhausted" if attempt_limit else "team.goal.blocked"
+    active = {**goal, "status": "active", "attempt_count": 1, "last_stop_reason": None}
+    extended = {**active, "attempt_count": 2, "effective_max_attempts": 4}
+    completed = {**extended, "status": "completed", "attempt_count": 4}
 
     async def stream(
         *, agent_team: Any, inputs: dict, session: Any, envs: dict,
         stream_logger: Any, background_task_controller: Any,
     ):
-        yield SimpleNamespace(
-            type="message", role=TeamRole.LEADER,
-            payload={"event_type": "team.goal.blocked", "reason": "attempt limit reached"},
-        )
+        if attempt_limit:
+            yield SimpleNamespace(type="message", role=TeamRole.LEADER, payload={
+                "event_type": "goal.updated", "goal": active,
+            })
+            yield SimpleNamespace(type="message", role=TeamRole.LEADER, payload={"event_type": "team.idle"})
+            yield SimpleNamespace(type="message", role=TeamRole.LEADER, payload={
+                "event_type": "goal.updated", "goal": goal,
+            })
+        for _ in range(2 if attempt_limit else 1):
+            yield SimpleNamespace(
+                type="message", role=TeamRole.LEADER,
+                payload={
+                    "event_type": "team.goal.blocked",
+                    "reason": "attempt limit reached",
+                    **({"goal": goal} if attempt_limit else {}),
+                },
+            )
+        if attempt_limit:
+            for payload in (
+                {"event_type": "goal.updated", "goal": extended},
+                {"event_type": "team.idle"},
+                {"event_type": "goal.updated", "goal": completed},
+                {"event_type": "team.completed", "member_count": 1, "task_count": 0},
+            ):
+                yield SimpleNamespace(type="message", role=TeamRole.LEADER, payload=payload)
         await keep_open.wait()
 
     class FakeManager(_InactiveTeamRuntimeManagerMixin):
@@ -11997,24 +12031,47 @@ async def test_leader_goal_blocked_ends_request_without_ending_resident_stream(
             pass
 
     manager = FakeManager()
+    manager.get_team_agent = lambda session_id: None
+    reported: list[bool] = []
+    manager.report_round_state = lambda session_id, generation, *, running: reported.append(running)
     record = _broadcast_recorder(broadcasted, manager)
 
     async def broadcast(channel_id: str, session_id: str, payload: dict) -> None:
         await record(channel_id, session_id, payload)
-        if payload.get("reason") == "team.goal.blocked":
+        if payload.get("reason") == reason and not attempt_limit:
+            terminal.set()
+        elif payload.get("is_processing") is False and payload.get("member_count") == 1:
             terminal.set()
 
     monkeypatch.setattr(team_helpers.Runner, "run_agent_team_streaming", stream)
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel: manager)
     monkeypatch.setattr(team_helpers, "_broadcast_event", broadcast)
+    persist = AsyncMock()
+    monkeypatch.setattr(team_helpers, "_persist_goal_attempt_limit_notice", persist)
+    persist_completion = AsyncMock()
+    monkeypatch.setattr(team_helpers, "_persist_goal_completed_card", persist_completion)
+    monkeypatch.setattr(team_helpers, "_broadcast_member_execution_snapshot", AsyncMock())
     task = asyncio.create_task(_TeamHelpersTestApi.consume_stream_with_query(
         "web", "goal-blocked-session", SimpleNamespace(team_name="goal-team"), "ship it",
     ))
     try:
         await asyncio.wait_for(terminal.wait(), timeout=2)
         assert not task.done()
-        error = next(event for event in broadcasted if event.get("code") == "TEAM_GOAL_BLOCKED")
-        assert error["error"] == "attempt limit reached"
+        if attempt_limit:
+            notices = [event for event in broadcasted if event["event_type"] == "chat.notice"]
+            assert [event["message_id"] for event in notices] == ["goal-limit-leader-goal-2"]
+            persist.assert_awaited_once()
+            # The broadcast stub reports no attached waiter.
+            persist_completion.assert_awaited_once_with("web", "goal-blocked-session", completed)
+            assert any(event.get("event_type") == "goal.updated" and event.get("goal") == goal for event in broadcasted)
+            assert not any(event["event_type"] == "chat.error" for event in broadcasted)
+            statuses = [event for event in broadcasted if event.get("is_processing") is False]
+            assert [event.get("reason") for event in statuses] == [reason, None]
+            assert reported == [True, False]
+        else:
+            persist_completion.assert_not_awaited()
+            error = next(event for event in broadcasted if event.get("code") == "TEAM_GOAL_BLOCKED")
+            assert error["error"] == "attempt limit reached"
         assert any(event.get("is_processing") is False for event in broadcasted)
         assert not any(event["event_type"] == "team.completed" for event in broadcasted)
     finally:
@@ -13270,3 +13327,61 @@ async def test_consume_stream_with_query_silent_startup_waits_for_team_recovered
     ]
     assert not any(record.get("event_type") == "team.recovered"
                    for record in _record_unattended_team_history)
+
+
+@pytest.mark.asyncio
+async def test_cold_goal_reports_limit_and_only_current_mailbox_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    updates: list[bool] = []
+    broadcasts: list[dict] = []
+    settled = asyncio.Event()
+    keep_open = asyncio.Event()
+
+    async def stream(**_: Any):
+        goal = {
+            "goal_id": "recovered-goal", "status": "blocked", "attempt_count": 3,
+            "effective_max_attempts": 3, "last_stop_reason": "attempt_limit_exhausted",
+        }
+        for payload in (
+            {"event_type": "goal.updated", "goal": {**goal, "status": "active"}},
+            {"event_type": "team.goal.blocked", "goal": goal},
+            {"event_type": "chat.llm_call_start"},
+            {"event_type": "team.idle", "stream_id": "recovered", "activity_epoch": 1},
+            {"event_type": "chat.tool_call", "tool_name": "verify_files"},
+            {"event_type": "team.idle", "stream_id": "recovered", "activity_epoch": 2, "member_count": 4},
+        ):
+            yield SimpleNamespace(type="message", role=TeamRole.LEADER, payload=payload)
+        await keep_open.wait()
+
+    class FakeManager(_InactiveTeamRuntimeManagerMixin):
+        def is_stale_idle_epoch(self, session_id: str, stream_id: str, epoch: int) -> bool:
+            return epoch == 1
+
+    manager = FakeManager()
+    manager.get_team_agent = Mock(return_value=None)
+    manager.is_leader_goal_active = Mock(return_value=False)
+    manager.report_round_state = Mock()
+    recorder = _broadcast_recorder(broadcasts, manager)
+
+    async def broadcast(channel_id: str, session_id: str, payload: dict[str, Any]) -> None:
+        await recorder(channel_id, session_id, payload)
+        if payload.get("is_processing") is False and payload.get("member_count") == 4:
+            settled.set()
+
+    monkeypatch.setattr(team_helpers.Runner, "start_agent_team_streaming", stream)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel: manager)
+    monkeypatch.setattr(team_helpers, "_broadcast_event", broadcast)
+    monkeypatch.setattr(team_helpers, "_persist_goal_attempt_limit_notice", AsyncMock())
+    monkeypatch.setattr(team_helpers, "_broadcast_member_execution_snapshot", AsyncMock())
+    task = asyncio.create_task(team_helpers._consume_stream_with_query(
+        "web", "recovered-session", SimpleNamespace(team_name="original-team"), None,
+        round_id=2, generation=1, resume_only=True, report_recovery_activity=updates.append,
+    ))
+    try:
+        await asyncio.wait_for(settled.wait(), timeout=2)
+        assert updates == [True, False, True, True, False]
+        assert not task.done()
+        manager.report_round_state.assert_not_called()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

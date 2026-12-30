@@ -59,6 +59,7 @@ import {
   WsEvent,
   GoalRecord,
   GoalAction,
+  GoalExtension,
   Message,
   ChatInputProvenance,
 } from '../types';
@@ -403,6 +404,13 @@ function applyIncomingGoal(
   lastGoalEventAtMap?: Map<string, number>
 ): void {
   const goalStore = useGoalStore.getState();
+  const current = goalStore.runtimes[sessionId]?.goal;
+  if (goal && current?.goal_id === goal.goal_id && (
+    goal.revision < current.revision ||
+    (goal.revision === current.revision && goal.attempt_count < current.attempt_count)
+  )) {
+    return;
+  }
   // 任何一次成功落地（不管是 get 的响应，还是 goal.snapshot/goal.updated 事件）都说明查询链路
   // 是通的，把"多次 get 失败"攒出来的 unknown 态收敛回 ok——见 goalStore.ts queryStatus 注释。
   goalStore.setQueryStatus(sessionId, 'ok');
@@ -429,7 +437,7 @@ function applyIncomingGoal(
   // 见函数注释 4)：同一个 goal_id，新数据缺 time_used_seconds 但旧数据有时，沿用旧值，
   // 避免一元 RPC 的不完整快照把 GoalBar 计时打回旧口径。active_started_at 跟着 status 走——
   // 非 active 直接钉死 null（不管新数据有没有带），active 且新数据没带时才沿用旧值。
-  const prevGoalForTiming = goalStore.runtimes[sessionId]?.goal;
+  const prevGoalForTiming = current;
   if (
     goal.time_used_seconds === undefined &&
     prevGoalForTiming?.goal_id === goal.goal_id &&
@@ -495,16 +503,13 @@ function applyIncomingGoal(
     // 完成的这一刻，不需要额外兜底。
     const timestamp = new Date().toISOString();
     const content = buildGoalCompletedContent({ evidence: goal.last_assessment?.evidence?.trim() });
-    useChatStore.getState().addMessage(sessionId, {
-      id: messageId,
-      role: 'assistant',
-      content,
-      timestamp,
-    });
-    // 这条消息纯前端合成，从未写进后端 session 历史——刷新页面后 history.get 拉回来的历史里
-    // 没有它，会随 replaceHistoryMessages 整体覆盖消失。存一份到 localStorage，历史加载完成后
-    // （App.tsx）按时间戳把它插回去，见 mergePersistedGoalCompletionMessages。
-    goalStore.recordCompletedGoalMessage({ sessionId, id: messageId, content, timestamp });
+    const chatStore = useChatStore.getState();
+    const alreadyRestored = chatStore.runtimes[sessionId]?.messages.some((message) => message.id === messageId);
+    if (!alreadyRestored) {
+      chatStore.addMessage(sessionId, { id: messageId, role: 'assistant', content, timestamp });
+      // Keep a fallback for history written before the server persisted these cards.
+      goalStore.recordCompletedGoalMessage({ sessionId, id: messageId, content, timestamp });
+    }
 
     const existingTimer = hideTimerMap.get(goal.goal_id);
     if (existingTimer !== undefined) {
@@ -562,10 +567,8 @@ async function performGoalGet(
 }
 
 /**
- * 会话历史加载完成后调用：把 localStorage 里持久化的"目标完成"消息（见 applyIncomingGoal 的
- * 实时跳变分支）按时间戳合并回刚加载的历史消息数组里——这些消息从未写进后端 session 历史，
- * 单靠 history.get 的结果永远不会包含它们。已经在 messages 里的（极端情况下未来后端也开始
- * 持久化同 id 的消息）不重复插入。
+ * Merge cached completion cards that are missing from server history.
+ * When both sources contain the same card, keep the server record.
  */
 export function mergePersistedGoalCompletionMessages(sessionId: string, messages: Message[]): Message[] {
   const persisted = useGoalStore.getState().getCompletedGoalMessagesForSession(sessionId);
@@ -861,7 +864,7 @@ interface UseWebSocketReturn {
   ) => Promise<void>;
   setGoalObjective: (sessionId: string, objective: string) => Promise<void>;
   pauseGoal: (sessionId: string) => Promise<void>;
-  resumeGoal: (sessionId: string) => Promise<void>;
+  resumeGoal: (sessionId: string, extension?: GoalExtension) => Promise<void>;
   clearGoal: (sessionId: string) => Promise<void>;
   refreshGoal: (sessionId: string) => Promise<void>;
   drainTaskQueueIfIdle: (sessionId: string) => void;
@@ -2217,7 +2220,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // set/resume 走流式、正常路径上永远不会有 res（见 backend-requests.md #4），改用
   // sendGoalStreamCommand() 发出去就不等，真实状态全靠 goal.snapshot/goal.updated 事件驱动。
   const goalAction = useCallback(
-    async (sessionId: string, action: GoalAction | 'get', objective?: string) => {
+    async (sessionId: string, action: GoalAction | 'get', objective?: string, extension?: GoalExtension) => {
       ensureSessionRuntimes(sessionId);
       useGoalStore.getState().setPendingAction(sessionId, action === 'get' ? null : action);
       const mode = useSessionStore.getState().getRuntime(sessionId)?.mode ?? 'agent';
@@ -2345,16 +2348,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return;
       }
 
-      if (action === 'clear') {
+      if (action === 'extend' || action === 'clear') {
         try {
-          const goal = await requestGoalAction({ sessionId, action, mode });
+          if (action === 'extend' && !extension) {
+            throw new Error('Missing goal extension parameters');
+          }
+          const goal = extension && action === 'extend'
+            ? await requestGoalAction({ sessionId, action, mode, extension })
+            : await requestGoalAction({ sessionId, action: 'clear', mode });
           applyIncomingGoal(sessionId, goal, goalCompletedHideTimerRef.current, lastGoalEventAtRef.current);
           // active 目标被删除时的会话结束由 App.tsx handleClearGoal 显式补发 cancel/pause 负责
           // （真机联调确认只重置前端本地态不够，得发真信号），这里不用再管会话态。
         } catch (error) {
           // 一元 clear 失败时 webClient 目前不会把 payload.goal 透传进 WebError（见 webClient.ts
           // resolvePending），拿不到失败当时的目标快照，主动补一次 get 收敛。
-          reportFailure(error);
+          if (action === 'extend') {
+            const { code, payload } = error as WebError;
+            const fallback = t(`goal.extendError.${code ?? 'unknown'}`, { defaultValue: t('goal.extendError.unknown') });
+            reportFailure({ message: isRecord(payload) ? describeChatError(payload, fallback, t) : fallback });
+          } else {
+            reportFailure(error);
+          }
           await performGoalGet(sessionId, mode, goalCompletedHideTimerRef.current, lastGoalEventAtRef.current, lastGoalGetAttemptAtRef.current);
         }
         return;
@@ -2384,7 +2398,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     [goalAction]
   );
   const pauseGoal = useCallback((sessionId: string) => goalAction(sessionId, 'pause'), [goalAction]);
-  const resumeGoal = useCallback((sessionId: string) => goalAction(sessionId, 'resume'), [goalAction]);
+  const resumeGoal = useCallback(
+    (sessionId: string, extension?: GoalExtension) =>
+      extension ? goalAction(sessionId, 'extend', undefined, extension) : goalAction(sessionId, 'resume'),
+    [goalAction],
+  );
   const clearGoal = useCallback((sessionId: string) => goalAction(sessionId, 'clear'), [goalAction]);
   /**
    * 会话加载/切换时主动查一次当前 Goal 状态（协议文档 v2 §11 推荐流程第 3 步）——不这样做的话，
@@ -6309,6 +6327,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const content = pickString(payload.content, payload.message, payload.text);
         if (!content) return;
         const noticeType = pickString(payload.notice_type, payload.type) || 'notice';
+        // The current Goal snapshot owns the limit presentation.
+        if (noticeType === 'goal_attempt_limit') return;
         const requestId = getPayloadRequestId(payload) || generateUuidV4();
         const messageId =
           typeof payload.message_id === 'string' && payload.message_id

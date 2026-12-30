@@ -243,6 +243,7 @@ const ROUTES: Record<string, RouteRow> = {
     kind: 'unary',
   },
   'command.mcp': { verb: 'POST', path: '/sessions/{session_id}/commands/mcp', kind: 'unary' },
+  'command.goal': { verb: 'POST', path: '/sessions/{session_id}/commands/goal', kind: 'unary' },
   'swarmflow.pause': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/pause', kind: 'unary' },
   'swarmflow.resume': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/resume', kind: 'unary' },
   'swarmflow.stop': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/stop', kind: 'unary' },
@@ -485,6 +486,9 @@ export function assembleWebRest(
   const name = method.trim();
   if (!name) {
     throw new RestAssemblyError('method 为空，无法组装 REST');
+  }
+  if (name === 'command.goal' && params?.action !== 'get' && params?.action !== 'extend') {
+    return null;
   }
   const row = lookupWebRestRoute(name);
   if (!row) {

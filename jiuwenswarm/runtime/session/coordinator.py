@@ -1358,6 +1358,18 @@ class RuntimeSessionCoordinator:
             self._refresh_session_state(record)
         return True
 
+    def report_recovered_team_activity(self, context: TeamExecutionContext, *, running: bool) -> None:
+        """Commit activity for the one execution that owns the recovered stream."""
+        handle = self._registry.get(context.execution_id)
+        record = self._sessions.get(context.session.session_id)
+        if handle is None or record is None or record.generation != context.session.generation:
+            return
+        if running:
+            self._registry.resume_waiting_for_input(handle)
+        else:
+            self._registry.mark_waiting_for_input(handle)
+        self._refresh_session_state(record)
+
     def mark_session_waiting_for_input(
         self,
         session_id: str,

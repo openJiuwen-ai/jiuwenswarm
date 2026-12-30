@@ -991,8 +991,16 @@ async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
                     assert "heartbeat timed out" not in caplog.text
                     assert not any("runtime worker closed" in json.dumps(frame) for frame in frames)
                     fault_path = _assert_no_worker_fault_dump(pid)
-                    snapshot = json.loads(supervisor._last_dump_path.read_text(encoding="utf-8").splitlines()[0])
-                    business = snapshot["worker_stall_context"]
+                    # The last dump can capture the recovered loop before the next heartbeat.
+                    assert supervisor._last_dump_path is not None
+                    dumps = sorted(supervisor._last_dump_path.parent.glob("supervisor-*.txt"), reverse=True)
+                    for diagnostic_dump in dumps:
+                        snapshot = json.loads(diagnostic_dump.read_text(encoding="utf-8").splitlines()[0])
+                        business = snapshot["worker_stall_context"]
+                        if snapshot["pid"] == pid and business.get("request_id") == first.request_id:
+                            break
+                    else:
+                        pytest.fail("No diagnostic dump captured the stalled request")
                     assert business["session_id"] == first.session_id
                     assert any(frame["function"] == "dispatch_parsed_request" for frame in business["stack"])
                     (tmp_path / "acceptance.json").write_text(json.dumps({
@@ -1001,7 +1009,7 @@ async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
                         "stall_seconds": 60, "heartbeat_timeout": 30, "sessions": 4,
                         "later_requests_completed": 3, "restarts": 0,
                         "stderr": str(process.stderr_path), "native_stack_dump": False,
-                        "diagnostic_dump": str(supervisor._last_dump_path),
+                        "diagnostic_dump": str(diagnostic_dump),
                         "native_fault_file": str(fault_path),
                     }, indent=2), encoding="utf-8")
                 finally:

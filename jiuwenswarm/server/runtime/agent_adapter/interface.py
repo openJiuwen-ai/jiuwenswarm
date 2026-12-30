@@ -24,6 +24,7 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Tuple  # noqa: UP035 - legacy typing alias kept intentionally
+from weakref import WeakValueDictionary
 
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE
 from agent_gateway.common.mode_matrix import (
@@ -1950,6 +1951,136 @@ def _session_approval_feedback(message_id: str, **params: Any) -> str:
     return t(message_id, language=resolved_runtime_language(), **params)
 
 
+_team_goal_restore_locks: WeakValueDictionary[tuple[int, str], asyncio.Lock] = WeakValueDictionary()
+
+
+async def _process_team_goal_control(
+    request: AgentRequest,
+    session_id: str,
+    action: str,
+    params: dict[str, Any],
+) -> AgentResponse:
+    """Read the saved Team Goal or grant attempts on the original Leader."""
+    from openjiuwen.harness.goal.schema import GoalOperationError
+
+    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.runtime.context import get_current_runtime
+    from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _team_storage_context, recover_team_for_goal
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    team_manager = get_team_manager(request.channel_id)
+
+    def live_goal_manager() -> Any:
+        leader = team_manager.get_team_agent(session_id)
+        return getattr(getattr(leader, "harness", None), "goal_manager", None)
+
+    def running_goal_manager() -> Any:
+        manager = live_goal_manager()
+        stream = team_manager.get_stream_task(session_id)
+        if manager is None or stream is None or stream.done():
+            return None
+        return manager if team_manager.is_runtime_active(session_id) else None
+
+    async def read_checkpoint() -> tuple[str, dict[str, Any] | None]:
+        metadata = await asyncio.to_thread(get_session_metadata, session_id, cache_bust=True, enable_writeback=False)
+        team_name = str(metadata.get("team_name") or "").strip()
+        if not team_name:
+            return team_name, None
+        async with _team_storage_context():
+            return team_name, await read_persisted_leader_goal(session_id, team_name)
+
+    def runtime_unavailable() -> GoalOperationError:
+        return GoalOperationError(
+            operation=action, code="team_runtime_unavailable", message="The Team runtime could not be restored",
+        )
+
+    try:
+        try:
+            from openjiuwen.agent_teams import read_persisted_leader_goal
+        except ImportError as exc:
+            logger.warning("[Goal] Installed Core does not support Team Goal lookup and extension: %s", exc)
+            raise runtime_unavailable() from exc
+        if action == "get":
+            manager = live_goal_manager()
+            if manager is None:
+                _, goal = await read_checkpoint()
+            else:
+                record = await manager.get()
+                goal = manager.snapshot(record) if record is not None else None
+        else:
+            goal_id = params.get("goal_id")
+            revision = params.get("expected_revision")
+            attempts = params.get("additional_attempts")
+            if not isinstance(goal_id, str) or not goal_id or type(revision) is not int:
+                raise GoalOperationError(operation=action, code="stale_goal", message="Missing goal identity")
+            if type(attempts) is not int or attempts < 1:
+                raise GoalOperationError(
+                    operation=action, code="invalid_attempts", message="Invalid number of additional attempts",
+                )
+            manager = running_goal_manager()
+            if manager is None:
+                restore_lock = _team_goal_restore_locks.setdefault((id(team_manager), session_id), asyncio.Lock())
+                async with restore_lock:
+                    manager = running_goal_manager()
+                    if manager is None:
+                        team_name, saved = await read_checkpoint()
+                        if saved is None:
+                            raise runtime_unavailable()
+                        same_goal = saved.get("goal_id") == goal_id and saved.get("revision") == revision
+                        exhausted = (
+                            saved.get("last_stop_reason") == "attempt_limit_exhausted"
+                            and saved.get("status") == "blocked"
+                        )
+                        if not same_goal or not exhausted:
+                            raise GoalOperationError(
+                                operation=action, code="stale_goal", message="The saved Goal has changed",
+                            )
+                        runtime = get_current_runtime()
+                        if runtime is None:
+                            raise runtime_unavailable()
+                        try:
+                            await asyncio.wait_for(
+                                runtime.recover_team_execution(
+                                    session_id,
+                                    request.channel_id,
+                                    request.request_id,
+                                    lambda generation, report_activity: recover_team_for_goal(
+                                        session_id, team_name, request.channel_id,
+                                        generation=generation, report_activity=report_activity,
+                                    ),
+                                ),
+                                timeout=60,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "[Goal] Team recovery for grant failed: session_id=%s", session_id, exc_info=True,
+                            )
+                            raise runtime_unavailable() from exc
+                        manager = running_goal_manager()
+                        if manager is None:
+                            raise runtime_unavailable()
+            record = await manager.extend_attempts_and_resume(
+                goal_id=goal_id,
+                expected_revision=revision,
+                additional_attempts=attempts,
+            )
+            goal = manager.snapshot(record)
+        if goal is not None:
+            goal = {**goal, "scope": "team"}
+        payload = {"action": action, "goal": goal, "record": goal}
+        ok = True
+    except GoalOperationError as exc:
+        payload = {"action": action, "error": str(exc), "code": exc.code, "detail_key": f"goal.extendError.{exc.code}"}
+        ok = False
+    return AgentResponse(
+        request_id=request.request_id,
+        channel_id=request.channel_id,
+        ok=ok,
+        payload=payload,
+        metadata=request.metadata,
+    )
+
+
 class JiuWenSwarm:
     """JiuWenSwarm 统一门面.
 
@@ -3749,19 +3880,29 @@ class JiuWenSwarm:
                     )
             return response
 
-        # Non-stream goal command (GET, PAUSE, CLEAR)
+        # Unary Goal queries and controls.
         if request.req_method == ReqMethod.COMMAND_GOAL:
             try:
-                adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
                 params = request.params if isinstance(request.params, dict) else {}
-                action = params.get("action", "get")
+                action = str(params.get("action") or "get").strip().lower()
                 session_id = self._session_manager.get_session_id(request.session_id)
                 logger.info(
                     "[Goal] COMMAND_GOAL received: request_id=%s action=%s "
                     "resolved_session_id=%s",
                     request.request_id, action, session_id,
                 )
-                # Pass protocol fields straight to the Goal capability adapter.
+                if action in {"get", "extend"}:
+                    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+                    metadata = get_session_metadata(session_id, enable_writeback=False) or {}
+                    current_mode = metadata.get("mode")
+                    if current_mode:
+                        is_team_goal = is_team_runtime_mode(current_mode)
+                    else:
+                        is_team_goal = is_team_params(params) or bool(metadata.get("team_name"))
+                    if action == "extend" or is_team_goal:
+                        return await _process_team_goal_control(request, session_id, action, params)
+                adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
                 goal_result = await adapter.handle_goal_command_structured(params, session_id)
                 if goal_result is not None:
                     result_type = goal_result.get("result_type")

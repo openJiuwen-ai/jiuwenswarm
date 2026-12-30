@@ -113,6 +113,7 @@ class TeamRoundCompletion:
     open_leader_tool_calls: set[str] = field(default_factory=set)
     addressed_members: set[str] = field(default_factory=set)
     member_reply_seen: bool = False
+    leader_goal_owns_completion: bool = False
 
     def on_new_user_input(self) -> None:
         """Invalidate answers to the previous input without losing in-flight work."""
@@ -126,7 +127,7 @@ class TeamRoundCompletion:
 
     def can_complete(self) -> bool:
         """Return whether a result can close the round without a native terminal."""
-        if self.permission_pending or self.open_leader_tool_calls:
+        if self.leader_goal_owns_completion or self.permission_pending or self.open_leader_tool_calls:
             return False
         if self.workflow_completed and self.leader_final_after_workflow:
             return True
@@ -192,7 +193,13 @@ class TeamRoundCompletion:
         """Apply a normalized Team event without scheduling or publishing anything."""
         kind = event.get("event_type")
         nested = event.get("event")
-        if kind == "workflow.updated" and isinstance(event.get("workflow"), dict):
+        if kind == "goal.updated":
+            goal = event.get("goal")
+            # A blocked goal has its own terminal marker, after its notice is sent.
+            self.leader_goal_owns_completion = (
+                isinstance(goal, dict) and goal.get("status") in {"active", "blocked"}
+            )
+        elif kind == "workflow.updated" and isinstance(event.get("workflow"), dict):
             self.workflow_started = True
             if str(event["workflow"].get("status") or "").strip().lower() == "completed":
                 self.workflow_completed = True

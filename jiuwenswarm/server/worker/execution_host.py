@@ -682,7 +682,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                         session_id,
                         record["recipe"]["channel_id"],
                         f"recovery-{record['token']}",
-                        lambda generation: recover_interrupted_team(session_id, record, generation=generation),
+                        lambda generation, report_activity: recover_interrupted_team(
+                            session_id, record, generation=generation,
+                            report_recovery_activity=report_activity,
+                        ),
                     )
 
                 self._team_recovery_service = TeamRecoveryService(restore_team, publish_team_recovery)

@@ -25,6 +25,7 @@ export interface GoalAssessment {
 export interface GoalRecord {
   goal_id: string;
   session_id: string;
+  scope?: 'team';
   objective: string;
   status: GoalStatus;
   revision: number;
@@ -37,9 +38,16 @@ export interface GoalRecord {
   active_started_at?: string | null;
   token_usage?: GoalTokenUsage;
   max_attempts?: number | null;
+  effective_max_attempts?: number | null;
   token_budget?: number | null;
   last_assessment?: GoalAssessment | null;
   last_stop_reason?: string | null;
 }
 
-export type GoalAction = 'set' | 'pause' | 'resume' | 'clear';
+export type GoalAction = 'set' | 'pause' | 'resume' | 'clear' | 'extend';
+
+export interface GoalExtension {
+  goalId: string;
+  expectedRevision: number;
+  additionalAttempts: number;
+}

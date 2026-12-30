@@ -20,6 +20,27 @@ import {
 const sessionId = 'web_session';
 const subagentId = 'web_session_sub_general-purpose_1';
 
+test('Goal limit notices stay out of restored chat while quota notices and execution errors remain', () => {
+  const notice = {
+    role: 'assistant',
+    event_type: 'chat.notice',
+    notice_type: 'goal_attempt_limit',
+    message_id: 'goal-limit-leader-2',
+    content: 'Goal attempt limit reached (2/2)',
+  };
+  const messages = parseHistoryJsonFileToPreviewMessages([
+    { ...notice, id: 'goal-limit-leader-2:assistant', timestamp: 1 },
+    { ...notice, id: 'original-request:assistant', timestamp: 2, event_payload: { notice_type: notice.notice_type } },
+    { ...notice, id: 'quota', notice_type: 'team_quota', content: 'Team quota notice', timestamp: 3 },
+    { id: 'failure', role: 'assistant', event_type: 'chat.error', content: 'Provider timed out', timestamp: 4 },
+  ], sessionId);
+
+  assert.deepEqual(messages.map(({ id, content, turnError }) => [id, content, turnError]), [
+    ['quota', 'Team quota notice', undefined],
+    ['failure', 'Provider timed out', 'Provider timed out'],
+  ]);
+});
+
 test('history compact task replay preserves the failure error', () => {
   assert.deepEqual(
     parseHistoryCompactTaskReplay({

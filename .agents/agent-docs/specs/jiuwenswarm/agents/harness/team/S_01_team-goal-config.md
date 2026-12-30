@@ -44,13 +44,42 @@ files:
 
 ## 阻塞事件适配
 
-core resident stream 中 `team.goal.blocked` 由 Swarm 转换为带 `TEAM_GOAL_BLOCKED` 的 `chat.error`，并发送 `chat.processing_status`，其中 is_processing=false、is_complete=true、reason=team.goal.blocked。使用 core 的 reason；缺失时提供中英文兜底。该状态结束当前请求处理，不把未完成任务标记完成，不生成 team.completed，resident stream 保留以接受后续输入。
+普通阻塞沿用 `TEAM_GOAL_BLOCKED` 错误和 `chat.processing_status`。次数耗尽时，
+Swarm 将 Core 的目标快照投影为一条 `chat.notice`，记录已用轮数、剩余事项、建议下一步和当时进行中的看板任务。
+Web 目标栏默认显示轮数、一行下一步和追加轮数入口。用户可展开查看目标正文、已用时长、完整待办和建议。
+`command.goal get` 优先读取运行态。Worker 重启后仍可从原 Leader 的 checkpoint 恢复目标栏，查询不会启动 Team。
+已保存的生效模式决定 Goal 查询路由。原地切换为单 Agent 后，保留的 Team 绑定不参与该查询。
+外部 Leader 未提供 GoalManager 时可查询已保存快照，没有 Goal 的 Team 返回空目标。
+显式追加才恢复原 Team。服务端在冷恢复前校验保存的 Goal ID 和版本，恢复后由 Core 原子校验并追加。冷恢复不发送额外唤醒消息，并沿用原 Team 恢复记录中的私信隐藏设置。
+恢复流按自己的执行标识提交带版本的运行状态。Goal 到限时结束本次 Goal 执行状态，成员消息触发普通轮时可重新进入运行态，
+真正空闲后只停放恢复流自己的执行。过期的空闲帧不能覆盖新一轮。
+到限通知仍落历史，Web 实时接收和回放时跳过对应的聊天消息。
+执行失败继续通过 `chat.error` 展示。
+Team 流按目标 ID 和有效上限幂等写入历史，转发到 Web 时沿用同一个消息 ID。当前请求结束处理，Team 运行流继续等待输入。
 
-目标身份与轮数恢复沿用 core 和团队快照机制；本设置不新增暂停、恢复接口或目标详情前端。
+Leader Goal 自动续跑期间，普通轮的 `chat.final` 和轮间空闲事件不会结束前台运行态。
+到限或目标完成后沿用 Team 的终态收尾。明确追加额度后，Runtime 重新提交进行中状态。
+
+## 完成卡片
+
+Leader Goal 完成后，Team 流在原会话历史中提交一条 `goal.completed:` 卡片，按 Goal ID 幂等写入。
+浏览器断开时仍提交。Web 从普通会话历史恢复卡片，和实时卡片及旧浏览器缓存共用 `goal-completed-<goal_id>`。
+同一 ID 以服务端历史为准，缓存中独有的历史卡片仍可读。
+
+## 到限后续跑
+
+Web 通过 `goal.updated` 和 `command.goal` 的 `get` 读取 Leader 目标。用户在目标栏确认追加轮数后，
+提交一元 `command.goal`，参数为 `action=extend`、`goal_id`、`expected_revision`
+和正整数 `additional_attempts`。Swarm 将操作交给原会话仍在运行的 Leader，Core 负责校验和落盘。
+WebSocket 使用原 RPC，HTTP 使用 `POST /sessions/{session_id}/commands/goal`。
+运行流已结束时返回 `team_runtime_unavailable`。
+
 
 ## 回归入口
 
 - `tests/unit_tests/common/test_team_goal_config.py`：配置持久化、读取、校验、联动、原子写入与 reload scope。
 - `tests/unit_tests/agentserver/test_team_config_loader.py`、`test_team_dispatch_mode.py`：真实 schema 装配、模板快照和最终会话模式门控。
 - `tests/unit_tests/agentserver/test_team_helpers.py`：真实事件解析及 resident stream 的阻塞终态适配。
+- `tests/unit_tests/agentserver/test_goal_runtime_adapter.py`：读取 Leader 目标、显式追加轮数和运行态校验。
+- `tests/unit_tests/agentserver/test_team_round_completion.py`、`test_history_record_ack.py`：自动续跑期间的收尾条件和到限通知的唯一写入。
 - `jiuwenswarm/channels/web/frontend/tests/settingsRefactor.test.mjs`：声明式设置契约及父子联动。

@@ -149,6 +149,7 @@
     "test:workspace-store": "node --test tests/workspaceStore.test.mjs",
     "test:workspace-dir-load": "node --test tests/workspaceDirLoad.test.mjs",
     "test:front-query-responses": "node --test --test-concurrency=1 tests/workspaceStore.test.mjs tests/sessionsPanelQueries.test.mjs",
+    "test:goal-bar": "esbuild tests/fixtures/goalBarExports.ts --bundle --packages=external --platform=node --format=esm --loader:.css=empty --define:import.meta.env={} --outfile=node_modules/.cache/goal-bar/goalBarExports.mjs && node --test tests/goalBar.test.mjs",
     "test:chat-error": "node --test tests/chatError.test.mjs",
     "test:quota-reset": "node --test tests/quotaReset.test.mjs",
     "test:team-quota-label": "node --test tests/teamQuotaLabel.test.mjs",

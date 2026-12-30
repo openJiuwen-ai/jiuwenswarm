@@ -1303,3 +1303,70 @@ async def test_real_openjiuwen_sdk_deliver_result_and_emit_team_idle_contract(mo
         idle_1.payload["activity_epoch"],
     )
     assert manager.has_unsettled_accepted_activity("sess-sdk") is False
+
+@pytest.mark.asyncio
+async def test_recovered_team_parks_only_its_execution_and_preserves_new_work(isolated_sessions) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    request = team_request("cold-recovery")
+    await coordinator.register_session(request.session_id, "web")
+    projections = []
+
+    def commit(snapshot) -> None:
+        projections.append(commit_fact(
+            snapshot.session_id, snapshot.execution_id, snapshot.request_id, snapshot.state.value,
+        ))
+
+    coordinator._registry.set_before_change(commit)
+    keep_open = asyncio.Event()
+    owner = None
+    next_owner = None
+
+    async def recover(context):
+        nonlocal owner
+        owner = context
+        yield "recovered"
+        await keep_open.wait()
+
+    async def new_turn(context):
+        nonlocal next_owner
+        next_owner = context
+        yield "ordinary user input accepted"
+        await keep_open.wait()
+
+    try:
+        async with aclosing(coordinator.run_team_stream(
+            request.session_id, request.request_id, SessionWorkKind.TEAM_BACKGROUND, recover,
+            details=TeamExecutionDetails(background_trigger="worker_recovery"),
+            channel_id="web",
+        )) as stream:
+            assert await anext(stream) == "recovered"
+            first_revision = projections[-1].revision
+            assert projections[-1].is_processing
+            coordinator.report_recovered_team_activity(owner, running=False)
+            at_limit = projections[-1]
+            assert at_limit.execution_id == owner.execution_id
+            assert at_limit.revision > first_revision and not at_limit.is_processing
+
+            coordinator.report_recovered_team_activity(owner, running=True)
+            ordinary = projections[-1]
+            assert ordinary.revision > at_limit.revision and ordinary.is_processing
+            coordinator.report_recovered_team_activity(owner, running=False)
+            settled = projections[-1]
+            assert settled.revision > ordinary.revision and not settled.is_processing
+
+            coordinator.report_recovered_team_activity(owner, running=True)
+            async with aclosing(coordinator.run_team_stream(
+                request.session_id, "new-user-input", SessionWorkKind.TEAM_REQUEST, new_turn,
+                details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+                channel_id="web",
+            )) as replacement:
+                assert await asyncio.wait_for(anext(replacement), 2) == "ordinary user input accepted"
+                coordinator.report_recovered_team_activity(owner, running=False)
+                assert projections[-1].is_processing
+                states = {
+                    item.execution_id: item.state for item in coordinator.snapshot_session(request.session_id).executions
+                }
+                assert states[owner.execution_id] is SessionExecutionState.WAITING_FOR_INPUT
+                assert states[next_owner.execution_id] is SessionExecutionState.RUNNING
+    finally:
+        await coordinator.close()

@@ -51,7 +51,7 @@ class FakeWebSocket {
 
 globalThis.WebSocket = FakeWebSocket;
 
-const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
+const { webClient, requestGoalAction } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
 const { isRestoredOutputReplay } = await import('../node_modules/.cache/web-client-runtime-ack/sessionOutput.mjs');
 const { attachTeamSession, resetTeamAttachments } = await import(
@@ -201,6 +201,31 @@ test('request without a deadline accepts delayed receipts and remains abortable'
   await new Promise(resolve => setImmediate(resolve));
   controller.abort();
   await assert.rejects(aborted, error => error.code === 'REQUEST_ABORTED');
+});
+
+test('team goal grant sends the original goal identity without submitting chat input', async () => {
+  const pending = requestGoalAction({
+    sessionId: 'goal-team',
+    mode: 'team',
+    action: 'extend',
+    extension: { goalId: 'goal-1', expectedRevision: 3, additionalAttempts: 2 },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const socket = FakeWebSocket.instance;
+  const request = socket.lastRequest;
+  assert.equal(request.method, 'command.goal');
+  assert.notEqual(request.is_stream, true);
+  assert.deepEqual(request.params, {
+    session_id: 'goal-team',
+    mode: 'team',
+    action: 'extend',
+    goal_id: 'goal-1',
+    expected_revision: 3,
+    additional_attempts: 2,
+  });
+  const goal = { goal_id: 'goal-1', revision: 4, status: 'active' };
+  socket.receive({ type: 'res', id: request.id, ok: true, payload: { goal } });
+  assert.deepEqual(await pending, goal);
 });
 
 test('connection retainers keep a shared socket alive until its final owner releases it', async () => {

@@ -1,6 +1,9 @@
 # Tool / interrupt user-facing templates. Keys must match zh.yaml.
 
 team.smart_permission.mixed_fallback: "This Team's members or mixed capabilities do not support Smart Approval. Its configuration is preserved and ordinary approval applies; your global Smart Approval preference is unchanged."
+team.goal.attempt_limit: "The goal used its allotted attempts ({used}/{limit}) and remains open.\nRemaining work: {remaining}\nSuggested next step: {next_step}\nBoard tasks in progress: {in_flight}\nUse the goal bar to add attempts and continue."
+team.goal.unknown: "Unavailable"
+team.goal.no_in_flight: "None"
 
 tools.send_file.silent_forbidden: "send_file_to_user is disabled in silent mode. Write the Skill directory with the file tools and do not deliver files to the user."
 tools.send_file.submit_failed: "Failed to submit files: {error}"

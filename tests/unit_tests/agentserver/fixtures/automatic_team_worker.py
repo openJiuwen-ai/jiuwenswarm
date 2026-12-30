@@ -109,7 +109,9 @@ def configure() -> None:
                 async def restore(session_id, record):
                     await self.runtime.recover_team_execution(
                         session_id, "web", f"recovery-{record['token']}",
-                        lambda generation: helpers.recover_interrupted_team(session_id, record, generation=generation),
+                        lambda generation, _report_activity: helpers.recover_interrupted_team(
+                            session_id, record, generation=generation,
+                        ),
                     )
 
                 self.recovery = TeamRecoveryService(restore)
