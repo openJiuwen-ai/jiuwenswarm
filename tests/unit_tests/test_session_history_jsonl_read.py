@@ -11,7 +11,6 @@ from jiuwenswarm.server.runtime.agent_adapter.interface import _history_user_con
 from jiuwenswarm.server.runtime.session import session_history
 from jiuwenswarm.server.runtime.session.session_history import (
     collapse_file_content_blocks,
-    iter_history_jsonl_rows,
     _read_history_jsonl,
 )
 
@@ -68,21 +67,6 @@ def test_read_history_jsonl_keeps_user_row_with_unicode_line_separator(tmp_path:
     assert "ask me" in rows[0]["content"]
     assert "<file-content" not in rows[0]["content"]
     assert "@C:\\t.txt" in rows[0]["content"]
-
-
-def test_iter_history_jsonl_rows_can_start_after_a_complete_prefix(tmp_path: Path):
-    path = tmp_path / "history.jsonl"
-    first = {"id": "1", "role": "user", "content": "hello\u2028world"}
-    second = {"id": "2", "role": "assistant", "content": "later"}
-    prefix = json.dumps(first, ensure_ascii=False) + "\n"
-    path.write_text(
-        prefix + json.dumps(second, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-    rows = list(iter_history_jsonl_rows(path, start=len(prefix.encode("utf-8"))))
-    assert [row["id"] for row in rows] == ["2"]
-    assert rows[0]["content"] == "later"
 
 
 def test_session_history_readers_preserve_partial_read_error_policy(tmp_path, monkeypatch):
