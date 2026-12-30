@@ -960,8 +960,10 @@ async def handle_history_get(ctx: RequestContext) -> None:
     request = ctx.request
     params = request.params if isinstance(request.params, dict) else {}
     session_id = params.get("session_id")
-    # 归一化数字型参数；缺省取第 1 页（与 Gateway HTTP _history_params 对齐）
-    page_idx = _coerce_int(params.get("page_idx"), 1)
+    # 归一化数字型参数；仅当未传 page_idx 时缺省取第 1 页（与 Gateway HTTP _history_params 对齐），
+    # 显式传入但无法解析的值仍回落到 0，走既有非法分支
+    raw_page_idx = params.get("page_idx")
+    page_idx = _coerce_int(raw_page_idx, 1 if raw_page_idx is None else 0)
     sessions_root = str(_sessions_dir_for_request(request))
     data = await asyncio.to_thread(
         get_conversation_history,
@@ -991,8 +993,10 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
     request = ctx.request
     params = request.params if isinstance(request.params, dict) else {}
     session_id = params.get("session_id")
-    # 归一化数字型参数；缺省取第 1 页（与 Gateway HTTP _history_params 对齐）
-    page_idx = _coerce_int(params.get("page_idx"), 1)
+    # 归一化数字型参数；仅当未传 page_idx 时缺省取第 1 页（与 Gateway HTTP _history_params 对齐），
+    # 显式传入但无法解析的值仍回落到 0，走既有非法分支
+    raw_page_idx = params.get("page_idx")
+    page_idx = _coerce_int(raw_page_idx, 1 if raw_page_idx is None else 0)
     sessions_root = str(_sessions_dir_for_request(request))
     data = await asyncio.to_thread(
         get_conversation_history,

@@ -90,6 +90,31 @@ async def test_unary_history_explicit_zero_page_is_rejected(_history):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params,expected",
+    [
+        ({"page_idx": "abc"}, 0),
+        ({"page_idx": -1}, -1),
+        ({"page_idx": "-1"}, 0),
+        ({"page_idx": ""}, 0),
+    ],
+)
+async def test_unary_history_explicit_invalid_page_is_rejected(
+    _history, params, expected
+):
+    ctx, sink = _context(params)
+
+    await session_handlers.handle_history_get(ctx)
+
+    assert _history["page_idx"] == expected
+    assert sink.sent[0]["ok"] is False
+    assert (
+        sink.sent[0]["payload"]["error"]
+        == "invalid page_idx or session history not found"
+    )
+
+
+@pytest.mark.asyncio
 async def test_stream_history_defaults_to_first_page(_history, monkeypatch):
     async def _no_todos(_ctx, _session_id):
         return None
@@ -104,11 +129,31 @@ async def test_stream_history_defaults_to_first_page(_history, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stream_history_explicit_zero_page_is_rejected(_history):
-    ctx, sink = _context({"page_idx": 0}, is_stream=True)
+async def test_stream_history_explicit_page_is_kept(_history):
+    ctx, sink = _context({"page_idx": 2}, is_stream=True)
 
     await session_handlers.handle_history_get_stream(ctx)
 
-    assert _history["page_idx"] == 0
+    assert _history["page_idx"] == 2
+    assert sink.sent[0]["payload"]["page_idx"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params,expected",
+    [
+        ({"page_idx": 0}, 0),
+        ({"page_idx": "abc"}, 0),
+        ({"page_idx": -1}, -1),
+    ],
+)
+async def test_stream_history_explicit_invalid_page_is_rejected(
+    _history, params, expected
+):
+    ctx, sink = _context(params, is_stream=True)
+
+    await session_handlers.handle_history_get_stream(ctx)
+
+    assert _history["page_idx"] == expected
     assert sink.sent[0]["payload"]["event_type"] == "chat.error"
     assert sink.sent[0]["payload"]["code"] == "session_history_not_found"
