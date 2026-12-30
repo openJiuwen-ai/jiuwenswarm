@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 from contextlib import closing
+from pathlib import Path
 import inspect
 import json
 import sqlite3
@@ -72,6 +73,7 @@ def _activate_execution_context(
     session_id: str = "session-1",
     channel_id: str = "web",
     request_id: str = "request-1",
+    user_id: str = "",
     metadata: dict[str, Any] | None = None,
 ) -> AuthorizerRoute | None:
     route = (
@@ -88,6 +90,7 @@ def _activate_execution_context(
         AuthorizationExecutionContext(
             request_id=request_id,
             session_id=session_id,
+            user_id=user_id,
             channel_id=channel_id,
             agent_id="agent-1",
             metadata=dict(metadata or {}),
@@ -258,6 +261,11 @@ def test_a4p_tool_schema_exposes_only_security_critical_params(monkeypatch) -> N
     assert "/project/**" in params_description
     assert "/project/**/*.md" in params_description
     assert "all subdirectories" in params_description
+    assert "cron_get_job" in params_description
+    assert "runtime.paths.projectless_tasks_root" in params_description
+    assert "project_id" in params_description and "default_code" in params_description
+    assert "workspace.tasks_root" not in params_description
+    assert "/projects/**/1.txt" in params_description
     assert "authorize each complete exact command by default" in params_description
     assert "cannot absorb whitespace, Shell operators, redirections, or extra arguments" in params_description
     assert "Never use a bare * as the entire parameter" in params_description
@@ -285,6 +293,11 @@ def test_a4p_file_scope_description_uses_turn_language(monkeypatch) -> None:
     actions = get_tools()[0].card.input_params["properties"]["actions"]
     description = actions["items"]["properties"]["params"]["description"]
     assert "全部子目录" in description
+    assert "cron_get_job" in description
+    assert "runtime.paths.projectless_tasks_root" in description
+    assert "project_id" in description and "default_code" in description
+    assert "workspace.tasks_root" not in description
+    assert "/projects/**/1.txt" in description
     assert "/project/**/*.md" in description
     assert "执行时使用具体路径" in description
 
@@ -1142,6 +1155,102 @@ async def test_a4p_cron_authorization_target_includes_job_description(
 
     assert target is not None
     assert target["description"] == "Write a daily report to the workspace"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recursive", [True, False])
+async def test_cron_file_scope_in_new_session_matches_only_the_submitted_pattern(monkeypatch, tmp_path, recursive):
+    from openjiuwen.harness.tools.cron import CronToolContext
+
+    from jiuwenswarm.agents.harness.common.tools.cron import cron_tools
+    from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import CronRuntimeBridge
+    from jiuwenswarm.common.runtime_workspace import bind_session_runtime_workspace
+
+    root = tmp_path.resolve() / "tenant" / "projects"
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(root))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(tmp_path / "registry"))
+    config = {"a4p": {"enabled": True}}
+    runtime = A4PRuntime(config)
+    metadata = {
+        "user_id": "owner", "routing": {"group_id": "group", "bot_id": "bot"},
+        "project_id": "another-project", "project_dir": str(tmp_path / "unrelated"),
+    }
+    _activate_execution_context(session_id="new-session", user_id="owner", metadata=metadata)
+    stored = {
+        "id": "daily", "name": "Report", "user_id": "owner", "enabled": False, "project_id": "default",
+        "session_id": "creation-session", "description": "Write 11 to 1.txt",
+    }
+    queries = []
+    displayed = []
+
+    async def gateway(payload: dict) -> bool:
+        body = payload["body"]
+        assert payload["metadata"]["_jiuwenswarm_cron_owner_user_id"] == "owner"
+        if body["action"] == "list":
+            cron_tools.resolve_gateway_cron_command_ack(body["command_id"], {"data": [stored]})
+            return True
+        assert body["action"] == "get" and body["data"]["job_id"] == "daily"
+        authoritative = bool(body["data"].get("authoritative"))
+        if not authoritative:
+            assert body["data"] == {"job_id": "daily", "group_id": "group", "bot_id": "bot"}
+        queries.append((payload["session_id"], authoritative))
+        data = {"status": "found", "job": stored} if authoritative else stored
+        cron_tools.resolve_gateway_cron_command_ack(body["command_id"], {"data": data})
+        return True
+
+    async def approve(request: WebAuthorizationRequest) -> UserAuthorizationResponse:
+        displayed.extend(action["params"] for action in request.original_actions)
+        return UserAuthorizationResponse(approved=True, signedMandate=approve_user_mandate(request.mandate))
+
+    monkeypatch.setattr(cron_tools, "send_runtime_push", gateway)
+    monkeypatch.setattr(runtime.authorizer, "request_authorization", approve)
+    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: config)
+    monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: runtime)
+    tools = CronRuntimeBridge().build_tools(
+        context=CronToolContext(channel_id="web", session_id="new-session", metadata=metadata),
+        agent_id="agent-1",
+    )
+    by_name = {tool.card.name: tool for tool in tools}
+    jobs = await by_name["cron_list_jobs"].invoke({})
+    target = next(item for item in jobs if item["name"] == "Report")
+    assert target["enabled"] is False
+    job = await by_name["cron_get_job"].invoke({"job_id": target["id"]})
+    assert job["project_id"] == "default"
+    assert "workspace" not in job
+    assert "workspace" not in stored
+
+    # Simulate the Agent's explicit choice. A bare filename must stay relative.
+    pattern = str(root / "**" / "1.txt") if recursive else "1.txt"
+    actions = [{"name": "write_file", "params": {"file_path": pattern}}]
+    grant = await get_tools("new-session")[0].invoke({"actions": actions, "cronJobId": job["id"]})
+    assert queries == [("new-session", False), ("new-session", True)]
+    assert displayed == [{"file_path": pattern}]
+    assert grant["permittedActions"] == actions
+
+    reloaded = A4PRuntime(config)
+    summary = await reloaded.cron_intent_authorization_summary("daily")
+    assert summary["actions"][0]["params"]["file_path"] == pattern
+
+    async def permitted(path: str | Path, job_id: str = "daily") -> bool:
+        return await reloaded.find_valid_cron_intent_token(
+            cron_job_id=job_id, identity=A4PIdentity(agent_id="agent-1"), action="write_file",
+            params={"file_path": str(path), "content": "11"},
+        ) is not None
+
+    runs = [
+        bind_session_runtime_workspace(
+            internal_workspace_dir=tmp_path / "internal", project_dir=None, session_id=session_id,
+        )
+        for session_id in ("cron-run-1", "cron-run-2")
+    ]
+    assert runs[0].cwd != runs[1].cwd
+    for run in runs:
+        assert await permitted(run.cwd / "1.txt") is recursive
+        assert await permitted(run.outputs_dir / "1.txt") is recursive
+        assert not await permitted(run.cwd / "2.txt")
+        assert not await permitted(run.cwd / "1.txt", "another-job")
+    assert await permitted("1.txt") is not recursive
+    assert not await permitted(tmp_path / "1.txt")
 
 
 @pytest.mark.asyncio

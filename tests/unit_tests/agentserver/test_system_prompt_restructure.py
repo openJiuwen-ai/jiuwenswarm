@@ -1445,7 +1445,14 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 'submit list_files and read_file together',
                 'without expanding to parents or siblings',
                 '`/dir/*`, one level',
-                'Only if the user requests subdirectories, use `/dir/**` for list_files',
+                'In ordinary sessions use `/dir/**` only on request',
+                'For existing jobs across sessions, find the ID via `cron_list_jobs`',
+                'then call `cron_get_job(job_id)`',
+                'build the write_file/edit_file scope from `runtime.paths.projectless_tasks_root`',
+                '`/projects/**/1.txt`',
+                '`mode`',
+                '`project_id`',
+                'Never infer it from this session',
                 'read_file/write_file/edit_file (files at every level',
                 '`/dir/**/*.md`',
                 'a fixed absolute base below the filesystem root',
@@ -1474,6 +1481,9 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 'actual calls still recheck permissions',
             ),
             (
+                "submit just `1.txt`",
+                "workspace.tasks_root",
+                "workspace.project_root",
                 "determine and freeze the most direct future call list",
                 "use only one clearly defined read-only source for the same dynamic value",
                 "Never guess or use placeholders",
@@ -1508,6 +1518,13 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 '不自行扩大到父目录或兄弟目录',
                 '`/dir/*` 仅限同层',
                 '仅当用户要求包含子目录时申请 `/dir/**`',
+                '若不知 ID，先用 `cron_list_jobs` 定位',
+                '即使在新会话中，也用 `cron_get_job(job_id)` 查询目标任务',
+                '按 `runtime.paths.projectless_tasks_root` 构造 write_file/edit_file 范围',
+                '`/projects/**/1.txt`',
+                '`mode`',
+                '`project_id`',
+                '不从当前会话推测',
                 'list_files 覆盖该目录及所有子目录',
                 'read_file/write_file/edit_file 覆盖各层文件',
                 '`/dir/**/*.md`',
@@ -1537,6 +1554,9 @@ async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_qu
                 '实际调用仍重新校验权限',
             ),
             (
+                "只提交 `1.txt`",
+                "workspace.tasks_root",
+                "workspace.project_root",
                 "确定并冻结一份最直接的未来调用清单",
                 "同一动态值只使用一个明确的只读来源",
                 "不得猜测或使用占位符",
@@ -1797,6 +1817,10 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(
     agent = _FakeAgent(builder)
     rail = RuntimePromptRail(language=language, channel=channel)
     rail.init(agent)
+    rail.set_runtime_paths(
+        cwd="/workspace/reports/chat-30/work",
+        task_outputs_dir="/workspace/reports/chat-30/outputs",
+    )
     rail.set_request_metadata({"cron": {"job_id": "job-1"}})
     ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
 
@@ -1812,6 +1836,10 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(
     assert '"name": "edit_file"' in rendered
     assert "/workspace/reports/**/*.md" in rendered
     assert path_guidance in rendered
+    assert "/workspace/reports/chat-30/work" in rendered
+    assert "/workspace/reports/chat-30/outputs" in rendered
+    assert ("concrete absolute path for this run" if language == "en" else "本次运行的具体绝对路径") in rendered
+    assert ("approved relative paths unchanged" if language == "en" else "相对路径精确授权的文件沿用原路径") in rendered
 
 
 @pytest.mark.asyncio
@@ -2177,6 +2205,115 @@ async def test_main_agent_runtime_separates_rules_from_facts(tmp_path, monkeypat
 async def _runtime_attachment_content(agent, section):
     items = await agent.prompt_attachment_manager.collect_for_session("sess1")
     return next((item.content for item in items if item.section == section), "")
+
+
+def _a4p_runtime_context(channel: str = "web") -> tuple[RuntimePromptRail, AgentCallbackContext]:
+    agent = _FakeAgent(SystemPromptBuilder(language="en"))
+    rail = RuntimePromptRail(language="en", channel=channel)
+    rail.set_a4p_authorizer_available(True)
+    rail.set_a4p_preauthorization_active(True)
+    rail.init(agent)
+    ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
+    return rail, ctx
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binding", ["projectless", "project", "web_roots"])
+async def test_a4p_runtime_paths_distinguish_tasks_root_from_authorizing_session(tmp_path, monkeypatch, binding):
+    tasks = tmp_path.resolve() / "tasks"
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks))
+    rail, ctx = _a4p_runtime_context()
+    current = tmp_path.resolve() / "current"
+    current.mkdir()
+    if binding == "projectless":
+        for name in ("work", "outputs"):
+            (current / name).mkdir()
+        rail.set_runtime_paths(
+            cwd=str(current / "work"),
+            task_workspace_root=str(current),
+            task_work_dir=str(current / "work"),
+            task_outputs_dir=str(current / "outputs"),
+        )
+    else:
+        rail.set_runtime_paths(cwd=str(current), project_dir=str(current))
+        if binding == "web_roots":
+            rail.set_trusted_dirs([])
+
+    await rail.before_model_call(ctx)
+
+    paths = await _runtime_attachment_content(ctx.agent, "runtime.paths")
+    assert f"- projectless_tasks_root: `{tasks}`" in paths
+    assert paths.count(str(tasks)) == 1
+    assert not tasks.exists()
+    if binding == "projectless":
+        assert f"- task_root: `{current}`" in paths
+    elif binding == "web_roots":
+        assert f"<root>{current}</root>" in paths
+        assert paths.index("</environment_context>") < paths.index("projectless_tasks_root")
+    else:
+        assert f"cwd / project_root: `{current}`" in paths
+
+
+@pytest.mark.asyncio
+async def test_a4p_runtime_paths_refresh_tasks_root_per_tenant_request(monkeypatch, tmp_path):
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.delenv("JIUWENSWARM_TASKS_DIR", raising=False)
+    monkeypatch.setattr(paths, "get_profile_data_dir", lambda: tmp_path)
+    rail, ctx = _a4p_runtime_context()
+    for tenant in ("first", "second"):
+        bound = TenantContext.bind(tenant)
+        try:
+            rail.set_request_metadata({})
+            await rail.before_model_call(ctx)
+            content = await _runtime_attachment_content(ctx.agent, "runtime.paths")
+            expected = tmp_path.resolve() / f"profile_{tenant}" / "agent" / "workspace" / "projects"
+            assert f"- projectless_tasks_root: `{expected}`" in content
+            assert content.count("projectless_tasks_root") == 1
+        finally:
+            bound.reset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["disabled", "cron", "no_authorizer", "tui"])
+async def test_tasks_root_is_only_resolved_for_interactive_web_a4p(monkeypatch, case):
+    lookup = Mock()
+    monkeypatch.setattr("jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail.get_projectless_tasks_dir", lookup)
+    rail, ctx = _a4p_runtime_context("tui" if case == "tui" else "web")
+    rail.set_a4p_authorizer_available(case != "no_authorizer")
+    rail.set_a4p_preauthorization_active(case != "disabled")
+    if case == "cron":
+        rail.set_request_metadata({"cron": {"job_id": "daily"}})
+    if case == "disabled":
+        monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {"a4p": {"enabled": True}})
+        rail = rail.fork_for_agent()
+        rail.init(ctx.agent)
+
+    await rail.before_model_call(ctx)
+
+    assert "projectless_tasks_root" not in await _runtime_attachment_content(ctx.agent, "runtime.paths")
+    lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tasks_root_lookup_runs_once_per_request_and_omits_unusable_roots(tmp_path, monkeypatch):
+    tasks = tmp_path.resolve() / "tasks"
+    file = tmp_path / "file"
+    file.touch()
+    results = [tasks, OSError("unavailable"), Path(tmp_path.anchor), file, tmp_path / "glob*", tmp_path / "bad`path"]
+    lookup = Mock(side_effect=results)
+    monkeypatch.setattr("jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail.get_projectless_tasks_dir", lookup)
+    rail, ctx = _a4p_runtime_context()
+    for count, result in enumerate(results, start=1):
+        rail.set_request_metadata({})
+        await rail.before_invoke(ctx)
+        await rail.before_model_call(ctx)
+        assert lookup.call_count == count
+        paths = await _runtime_attachment_content(ctx.agent, "runtime.paths")
+        assert ("projectless_tasks_root" in paths) == (result == tasks)
+        assert "cwd" in paths
 
 
 @pytest.mark.asyncio
