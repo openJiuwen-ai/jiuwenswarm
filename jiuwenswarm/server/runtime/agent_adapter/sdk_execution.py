@@ -271,9 +271,12 @@ class SDKExecutionDriver:
                         "session_id=%s error=%s", request.session_id, exc,
                     )
                     raise
-            if (
-                request.channel_id == "web" and request.session_id
+            panel_requested = (
+                request.channel_id == "web" and bool(request.session_id)
                 and supports_task_panel((request.params or {}).get("mode"))
+            )
+            if (
+                panel_requested
                 and supports_task_panel(getattr(owner, "_session_instance_mode", None))
                 and callable(getattr(owner._instance, "set_background_task_state_callback", None))
             ):

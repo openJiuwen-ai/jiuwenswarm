@@ -24,17 +24,15 @@ async def _execute(ctx: RequestContext) -> dict[str, Any]:
     request = ctx.request
     params = request.params or {}
     sid = request.session_id or params.get("session_id")
-    if (
-        request.channel_id != "web" or request.is_stream or not isinstance(sid, str)
-        or not is_valid_session_id(sid) or params.get("session_id", sid) != sid
-    ):
+    if request.channel_id != "web" or request.is_stream:
+        raise ValueError
+    if not isinstance(sid, str) or not is_valid_session_id(sid) or params.get("session_id", sid) != sid:
         raise ValueError
     metadata = await get_session_metadata_async(sid, enable_writeback=False)
     user = request_user(request)
-    if (
-        not metadata or not supports_task_panel(metadata.get("mode")) or not supports_task_panel(params.get("mode"))
-        or not mode_switch_metadata_matches(metadata, channel_id="web", expected_creator=user)
-    ):
+    if not metadata or not supports_task_panel(metadata.get("mode")) or not supports_task_panel(params.get("mode")):
+        raise PermissionError
+    if not mode_switch_metadata_matches(metadata, channel_id="web", expected_creator=user):
         raise PermissionError
 
     mode, _, _ = resolve_agent_request_mode(metadata.get("mode") or "agent", work_mode=metadata.get("work_mode"))
@@ -87,10 +85,9 @@ async def _execute(ctx: RequestContext) -> dict[str, Any]:
         return {**identity, "status": status}
     if request.req_method == ReqMethod.BACKGROUND_TASK_MOVE:
         turn, ids = params.get("turn_id"), params.get("tool_call_ids")
-        if (
-            not isinstance(turn, str) or not turn or not isinstance(ids, list)
-            or not ids or not all(isinstance(key, str) and key for key in ids)
-        ):
+        if not isinstance(turn, str) or not turn:
+            raise ValueError
+        if not isinstance(ids, list) or not ids or not all(isinstance(key, str) and key for key in ids):
             raise ValueError
         decisions = await binding.agent.move_to_background(turn, ids)
         return {**identity, "results": [
