@@ -24,7 +24,7 @@ import { McpAppView } from './McpAppView';
 import { isSensitiveQuestion } from '../InteractionSlot/qaSummary';
 import { remapAskUserDispositionResult } from '../../types/askUserDisposition';
 import { PtcRunCard } from '../../features/ptc/PtcRunCard';
-import { parseRunIdFromOuterText, usePtcStore, type PtcRunRecord } from '../../features/ptc/ptcStore';
+import { usePtcStore, type PtcRunRecord } from '../../features/ptc/ptcStore';
 
 interface ToolGroupDisplayProps {
   executions: ToolExecution[];
@@ -100,6 +100,10 @@ export function isToolExecutionFailed(execution: ToolExecution): boolean {
   }
   if (execution.result?.pending) {
     return false;
+  }
+  if (['run_code', 'wait_code'].includes(execution.toolCall.name) &&
+      execution.result?.result.startsWith('[PTC Error:')) {
+    return true;
   }
   if (execution.result && !isToolResultSuccessful(execution.result)) {
     return true;
@@ -182,7 +186,7 @@ export function collectViewedSkillIds(executions: ToolExecution[]): string[] {
 }
 
 /** 行内下拉展开的工具详情：工具名 + 参数 + 结果（替代原弹窗）。 */
-function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
+function ToolExecutionDetails({ execution, ptcRun }: { execution: ToolExecution; ptcRun?: PtcRunRecord }) {
   const { t } = useTranslation();
   const { toolCall, result, status } = execution;
   const isTimeout = status === 'timeout' || Boolean(result?.timedOut);
@@ -203,7 +207,8 @@ function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
   const displayedResult = useAnswerSummary
     ? t('chatUi.toolResult.answersInSummary')
     : remappedAskUserResult;
-  const hasArguments = Object.keys(toolCall.arguments).length > 0;
+  const hasArguments = Object.keys(toolCall.arguments).length > 0 ||
+    ['run_code', 'wait_code'].includes(toolCall.name);
   const toolNameLabel = toolCall.name?.trim() || result?.toolName || 'tool';
   const resultWordCount = isSymphonyCommandTool(toolCall.name) && result
     ? countResultWords(result.result)
@@ -304,6 +309,10 @@ function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
             </pre>
           )}
         </div>
+      )}
+
+      {ptcRun && (ptcRun.subCalls.length > 0 || (!result && ptcRun.consoleChunks.length > 0)) && (
+        <PtcRunCard run={ptcRun} supplemental />
       )}
 
       {!result && isTimeout && (
@@ -421,65 +430,7 @@ export function ToolGroupDisplay({
     : executions;
 
   const ptcSessionState = usePtcStore((s) => (sessionId ? s.bySession[sessionId] : undefined));
-  const ptcRunsToRender: PtcRunRecord[] = [];
-  const seenPtcRunIds = new Set<string>();
-  const nonPtcExecutions: ToolExecution[] = [];
-
-  for (const execution of visibleExecutions) {
-    const toolName = execution.toolCall.name;
-    if (toolName !== 'run_code' && toolName !== 'wait_code') {
-      nonPtcExecutions.push(execution);
-      continue;
-    }
-    const argRunId =
-      typeof execution.toolCall.arguments?.run_id === 'string'
-        ? execution.toolCall.arguments.run_id.trim()
-        : '';
-    const resultText =
-      typeof execution.result?.result === 'string' ? execution.result.result : '';
-    const runId =
-      ptcSessionState?.runIdByToolCallId[execution.toolCallId] ||
-      argRunId ||
-      parseRunIdFromOuterText(resultText) ||
-      execution.toolCallId;
-
-    if (seenPtcRunIds.has(runId)) {
-      continue;
-    }
-    seenPtcRunIds.add(runId);
-
-    const storeRun = ptcSessionState?.runsById[runId];
-    if (storeRun) {
-      ptcRunsToRender.push(storeRun);
-    } else if (toolName === 'run_code') {
-      const code =
-        typeof execution.toolCall.arguments?.code === 'string'
-          ? execution.toolCall.arguments.code
-          : '';
-      const description =
-        typeof execution.toolCall.arguments?.description === 'string'
-          ? execution.toolCall.arguments.description
-          : '';
-      ptcRunsToRender.push({
-        runId,
-        anchorToolCallId: execution.toolCallId,
-        toolCallIds: [execution.toolCallId],
-        description,
-        code,
-        status:
-          execution.status === 'completed'
-            ? 'completed'
-            : execution.status === 'error'
-              ? 'failed'
-              : 'running',
-        subCalls: [],
-        consoleChunks: [],
-        outerResultText: resultText || undefined,
-      });
-    }
-  }
-
-  const headerLines = buildGroupLines(nonPtcExecutions, t);
+  const headerLines = buildGroupLines(visibleExecutions, t);
   const skillTreeExecutions = visibleExecutions.filter(
     (execution) => execution.result?.skillTree
   );
@@ -543,6 +494,9 @@ export function ToolGroupDisplay({
           )}
           {headerLines.map((line) => {
             const open = Boolean(openKeys[line.key]);
+            const runId = ptcSessionState?.runIdByToolCallId[line.key];
+            const run = runId ? ptcSessionState?.runsById[runId] : undefined;
+            const anchoredRun = run?.anchorToolCallId === line.key ? run : undefined;
             return (
               <div key={line.key} className="tool-tree__section" data-testid="chat-panel-tool-tree-section" data-variant={line.key}>
                 <button
@@ -590,7 +544,7 @@ export function ToolGroupDisplay({
                   <div className="tool-tree-item__collapse-inner">
                     {line.executions[0] ? (
                       <div className="tool-tree-item__detail-wrap">
-                        <ToolExecutionDetails execution={line.executions[0]} />
+                        <ToolExecutionDetails execution={line.executions[0]} ptcRun={anchoredRun} />
                       </div>
                     ) : null}
                   </div>
@@ -599,10 +553,6 @@ export function ToolGroupDisplay({
             );
           })}
         </div>
-
-        {ptcRunsToRender.map((run) => (
-          <PtcRunCard key={run.runId} run={run} />
-        ))}
 
         {mcpAppExecutions.map((execution) => (
           <McpAppView

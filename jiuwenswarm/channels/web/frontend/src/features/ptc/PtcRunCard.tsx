@@ -63,7 +63,7 @@ function StatusIcon({ status }: { status: PtcRunStatus }) {
   return <LoaderCircle size={15} className="animate-spin" style={{ color: 'var(--color-accent, currentColor)' }} aria-hidden="true" />;
 }
 
-export function PtcRunCard({ run }: { run: PtcRunRecord }) {
+export function PtcRunCard({ run, supplemental = false }: { run: PtcRunRecord; supplemental?: boolean }) {
   const { t } = useTranslation();
   const [codeOpen, setCodeOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(true);
@@ -91,6 +91,7 @@ export function PtcRunCard({ run }: { run: PtcRunRecord }) {
       }}
     >
       {/* Header */}
+      {!supplemental && (
       <div
         style={{
           display: 'flex',
@@ -131,8 +132,10 @@ export function PtcRunCard({ run }: { run: PtcRunRecord }) {
         </div>
       </div>
 
+      )}
+
       {/* Section 1: Script Code (collapsed by default) */}
-      {run.code && (
+      {!supplemental && run.code && (
         <div style={{ borderBottom: '1px solid var(--color-border)' }}>
           <button
             type="button"
@@ -272,7 +275,8 @@ export function PtcRunCard({ run }: { run: PtcRunRecord }) {
       )}
 
       {/* Section 3: Console & Return Output */}
-      {(run.consoleChunks.length > 0 || run.outerResultText || run.spilledOutputPath) && (
+      {(!supplemental || !run.outerResultText) &&
+        (run.consoleChunks.length > 0 || run.outerResultText || run.spilledOutputPath) && (
         <div>
           <button
             type="button"
