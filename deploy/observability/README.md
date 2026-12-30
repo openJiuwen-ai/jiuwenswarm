@@ -16,12 +16,36 @@ Application --(OTLP gRPC)--> OTel Collector --(OTLP HTTP)--> Langfuse
 
 - Docker & Docker Compose
 
+## Required Environment Variables
+
+`docker-compose.yml` 不提供任何默认口令或密钥：以下 10 个变量为必填，compose 中均以
+`${VAR:?set <VAR> in deployment environment}` 引用，缺失或为空时 `docker-compose` 直接报错退出。
+
+| Variable | Purpose |
+|---|---|
+| `POSTGRES_PASSWORD` | 内置 Postgres 口令（同时拼入 `DATABASE_URL`） |
+| `CLICKHOUSE_PASSWORD` | 内置 ClickHouse 口令 |
+| `REDIS_PASSWORD` | 内置 Redis 口令（`--requirepass` 与 healthcheck 同源） |
+| `MINIO_ROOT_PASSWORD` | 内置 MinIO root 口令 |
+| `NEXTAUTH_SECRET` | Langfuse Web 会话签名密钥 |
+| `SALT` | Langfuse 字段加密盐 |
+| `ENCRYPTION_KEY` | Langfuse 字段加密密钥（64 位十六进制串） |
+| `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` | 初始化项目 public key |
+| `LANGFUSE_INIT_PROJECT_SECRET_KEY` | 初始化项目 secret key |
+| `LANGFUSE_INIT_USER_PASSWORD` | 初始化用户（`jiuwenswarm@jiuwen.local`）口令 |
+
+注入方式：在 `docker-compose up` 前由部署环境注入（shell `export`，或写入本目录的 `.env` 文件）。
+
+**`DATABASE_URL` 口令编码**：`POSTGRES_PASSWORD` 会内联进 `DATABASE_URL`
+（`postgresql://postgres:<POSTGRES_PASSWORD>@postgres:5432/postgres`），口令中若含 `@`、`:`、`/`、`?`
+等 URL 保留字符，必须先做 URL 编码（如 `@` → `%40`、`:` → `%3A`、`/` → `%2F`、`?` → `%3F`），否则连接串解析失败。
+
 ## Quick Start
 
 ```bash
 cd deploy/observability
 
-# Start all services
+# 先注入 10 个必填环境变量（见 "Required Environment Variables"），再启动
 docker-compose up -d
 
 # Check status
@@ -37,8 +61,8 @@ Wait for all services to become healthy (~30-60s on first start).
 
 - URL: http://localhost:3000
 - Login email: `jiuwenswarm@jiuwen.local`
-- Password: `jiuwenswarm`
-- Project keys: `pk-lf-jiuwen` / `sk-lf-jiuwen`
+- Password: 不提供默认口令，为启动时注入的 `LANGFUSE_INIT_USER_PASSWORD`
+- Project keys: 不提供默认值，为启动时注入的 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY`
 
 ## File Exporter (offline / two-phase)
 
@@ -205,15 +229,15 @@ Traces printed as JSON to console.
 
 ## Customizing Langfuse Keys
 
-The default keys (`pk-lf-jiuwen` / `sk-lf-jiuwen`) are configured in:
+项目密钥不提供默认值，由部署环境注入：
 
-1. **docker-compose.yml** - Langfuse initialization:
+1. **docker-compose.yml** - Langfuse initialization（`${VAR:?}` 注入，缺失或为空即报错）：
    ```yaml
-   LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-jiuwen
-   LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-jiuwen
+   LANGFUSE_INIT_PROJECT_PUBLIC_KEY: "${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:?set LANGFUSE_INIT_PROJECT_PUBLIC_KEY in deployment environment}"
+   LANGFUSE_INIT_PROJECT_SECRET_KEY: "${LANGFUSE_INIT_PROJECT_SECRET_KEY:?set LANGFUSE_INIT_PROJECT_SECRET_KEY in deployment environment}"
    ```
 
-2. **otel-collector-config.yaml** - Collector authentication:
+2. **otel-collector-config.yaml** - Collector authentication: `Authorization` 为文件内固定的 Basic 头（`Basic <base64(pk:sk)>`），若注入的项目密钥与仓库内该头不一致，需同步更新此头：
    ```yaml
    exporters:
      otlphttp/langfuse:
@@ -233,7 +257,7 @@ Or in PowerShell:
 
 ## Production Notes
 
-1. **Security**: Change `NEXTAUTH_SECRET`, `SALT`, `ENCRYPTION_KEY`, and database passwords in `docker-compose.yml` before exposing outside localhost.
+1. **Security**: `docker-compose.yml` 不内置口令/密钥，10 个必填变量（见 "Required Environment Variables"）须由部署环境通过 `${VAR:?}` 注入，缺失或为空时 `docker-compose` 直接报错。`POSTGRES_PASSWORD` 内联进 `DATABASE_URL`，含 `@` `:` `/` `?` 等 URL 保留字符时需 URL 编码。
 
 2. **Sampling**: Set `sample_rate < 1.0` in production (e.g., 0.1) to reduce trace volume.
 
