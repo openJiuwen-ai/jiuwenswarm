@@ -2,7 +2,9 @@ import { webRequest } from '../../../services/webClient';
 import i18n from '../../../i18n';
 import type { Message } from '../../../types/message';
 import { useGoalStore } from '../../../stores/goalStore';
+import { useManualCompactStore } from '../../../stores/manualCompactStore';
 import { usePlanStore } from '../../../stores/planStore';
+import { parseContextCompressionProgress } from '../../../utils/contextCompression';
 import { isSessionBusyForPlanToggle } from '../../../features/planMode/planModeGate';
 import { evaluateGoalArm } from '../../../features/goalMode/goalModeGate';
 import { NEW_CONVERSATION_ID } from '../../../multi-session/state/newConversationLifecycle';
@@ -273,6 +275,8 @@ type CompactStatusResponse = {
   stats?: CompactStats;
   reason?: string;
   error?: CompactTaskError;
+  started_at?: number;
+  progress?: unknown;
 };
 
 function compactSubmitErrorOutput(error: unknown): string {
@@ -292,7 +296,7 @@ function compactStatusErrorOutput(status: Pick<CompactStatusResponse, 'reason' |
 
 const compactPollSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 轮询任务状态直到终态；accepted/running 继续等，查询失败按压缩失败收尾。 */
+/** 轮询任务状态直到终态；accepted/running 持续同步实时阶段进度，查询失败按压缩失败收尾。 */
 async function pollCompactOperation(sessionId: string, operationId: string): Promise<string> {
   for (;;) {
     await compactPollSleep(COMPACT_POLL_INTERVAL_MS);
@@ -310,6 +314,14 @@ async function pollCompactOperation(sessionId: string, operationId: string): Pro
     }
     if (status.status === 'failed') {
       return compactStatusErrorOutput(status);
+    }
+    const progress = parseContextCompressionProgress(status.progress);
+    if (progress || typeof status.started_at === 'number') {
+      useManualCompactStore.getState().updateProgress(sessionId, {
+        operationId,
+        ...(typeof status.started_at === 'number' ? { startedAt: status.started_at } : {}),
+        ...(progress ? { progress } : {}),
+      });
     }
   }
 }
@@ -337,6 +349,7 @@ async function executeEnterpriseCompact(ctx: SlashCommandContext): Promise<void>
     return;
   }
   compactPollingSessions.add(sessionId);
+  useManualCompactStore.getState().start(sessionId, { operationId });
   let output: string;
   try {
     output = await pollCompactOperation(sessionId, operationId);
@@ -354,10 +367,11 @@ export type CompactTaskReplay = {
   stats?: Record<string, unknown> | null;
   reason?: string;
   error?: CompactTaskError;
+  started_at?: number;
 };
 
 /**
- * 刷新/回到会话后恢复压缩任务：进行中继续轮询，终态直接显示结果。
+ * 刷新/回到会话后恢复压缩任务：进行中继续轮询并恢复进度条，终态直接显示结果。
  * 服务端重启丢任务时轮询会拿到 reason=lost，提示重试。
  */
 export async function restoreCompactOperationFromHistory(
@@ -374,10 +388,15 @@ export async function restoreCompactOperationFromHistory(
   } else {
     if (compactPollingSessions.has(sessionId)) return;
     compactPollingSessions.add(sessionId);
+    useManualCompactStore.getState().start(sessionId, {
+      operationId: task.operation_id,
+      ...(typeof task.started_at === 'number' ? { startedAt: task.started_at } : {}),
+    });
     try {
       output = await pollCompactOperation(sessionId, task.operation_id);
     } finally {
       compactPollingSessions.delete(sessionId);
+      useManualCompactStore.getState().finish(sessionId);
     }
   }
   addMessage(sessionId, commandResultMessage('/compact', output));

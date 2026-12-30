@@ -17,11 +17,15 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember, isUserMember } from '../../utils/teamMemberAvatar';
 import {
   contextCompressionElapsedText,
-  contextCompressionRunningText,
+  contextCompressionStageText,
   contextCompressionTeamTitle,
   contextCompressionTerminalText,
+  formatCompressionResultMetric,
 } from '../../utils/contextCompression';
-import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
+import {
+  useContextCompressionElapsed,
+  useMonotonicCompressionPercent,
+} from '../../hooks/useCompressionElapsed';
 import { getSkillAvatar } from '../../utils/skillAvatar';
 import teamIcon from '../../assets/team.svg';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
@@ -1078,6 +1082,14 @@ function TeamMemberContextCompressionBar({
   const runtime = state?.runtime;
   const summary = state?.summary;
   const runningElapsedSeconds = useContextCompressionElapsed(runtime);
+  const progressPercent = useMonotonicCompressionPercent({
+    runKey: runtime?.operationId || runtime?.startedAt,
+    status: runtime?.status,
+    progress: runtime?.progress,
+    processor: runtime?.processor,
+    elapsedSeconds: runningElapsedSeconds,
+    beforeTokens: runtime?.beforeTokens ?? runtime?.progress?.targetTokens,
+  });
   const summaryItems = (summary?.summaries ?? []).filter(Boolean);
   const showSummaryDetails = summaryItems.length > 0;
 
@@ -1087,6 +1099,7 @@ function TeamMemberContextCompressionBar({
 
   const status = runtime?.status;
   const isRunning = status === 'running';
+  const isCompleted = status === 'completed';
   const isFailed = status === 'failed';
   const isBusy =
     status === 'unchanged' &&
@@ -1116,11 +1129,18 @@ function TeamMemberContextCompressionBar({
   const terminalText = !isRunning
     ? contextCompressionTerminalText(t, runtime?.status, runtime?.reason)
     : null;
+  const completedMetric = isCompleted
+    ? formatCompressionResultMetric(runtime?.beforeTokens, runtime?.afterTokens, runtime?.savedPercent)
+    : null;
   const activityText = isRunning
-    ? (runtime?.summary ? contextCompressionRunningText(t, runtime?.processor, runtime.summary) : null)
+    ? contextCompressionStageText(t, {
+        stage: runtime?.progress?.stage,
+        processor: runtime?.processor,
+        fallback: runtime?.summary ?? '',
+      })
     : (isFailed || isBusy)
       ? (terminalText ?? runtime?.summary ?? null)
-      : null;
+      : completedMetric;
 
   return (
     <div
@@ -1154,6 +1174,14 @@ function TeamMemberContextCompressionBar({
             {activityText}
           </span>
         )}
+        {isRunning && (
+          <span
+            className="team-event-group-summary__activity context-compression-elapsed"
+            data-testid="team-area-context-compression-percent"
+          >
+            {progressPercent}%
+          </span>
+        )}
         {isRunning && runningElapsedSeconds !== undefined && (
           <span
             className="team-event-group-summary__activity context-compression-elapsed"
@@ -1175,6 +1203,27 @@ function TeamMemberContextCompressionBar({
           </button>
         )}
       </div>
+      {(isRunning || isCompleted) && (
+        <div
+          className={`context-compression-progress context-compression-progress--compact context-compression-progress--${isRunning ? 'running' : 'completed'} px-[18px] pb-1.5`}
+        >
+          <div
+            className="context-compression-progress__track"
+            role="progressbar"
+            aria-label={statusTitle}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progressPercent}
+            data-testid="team-area-context-compression-progress-track"
+          >
+            <div
+              className="context-compression-progress__fill"
+              data-testid="team-area-context-compression-progress-fill"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
