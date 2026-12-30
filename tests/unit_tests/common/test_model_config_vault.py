@@ -1217,6 +1217,410 @@ def test_copy_rejects_media_source_reference(tmp_path) -> None:
         sg.get_secret(_ref("mdl_copy"))
 
 
+def test_verify_rejects_media_reference_with_conflicting_model_id(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    media_base = "http://media.example/v1"
+    chat_base = "http://chat.example/v1"
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media-and-chat\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": media_base,
+                "api_key": "sk-media",
+            },
+            {
+                "type": "set",
+                "model_id": "mdl_a",
+                "api_base": chat_base,
+                "api_key": "sk-chat",
+            },
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+    for op in (
+        {
+            "type": "verify",
+            "model_id": "mdl_a",
+            "reference": media_ref,
+            "api_base": media_base,
+        },
+        {
+            "type": "verify",
+            "model_id": "mdl_a",
+            "media_section": "image_gen",
+            "reference": media_ref,
+            "api_base": media_base,
+        },
+    ):
+        with pytest.raises(sg.HelperError) as exc:
+            _apply(tmp_path, path, current, current + "# verify-conflict\n", [op])
+        assert exc.value.code == "SECRET_BINDING_MISMATCH"
+        assert path.read_text(encoding="utf-8") == current
+        assert (
+            sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+            == "sk-media"
+        )
+        assert (
+            sg.get_secret(_ref("mdl_a"), expected_model_id="mdl_a", expected_api_base=chat_base)
+            == "sk-chat"
+        )
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# verify-media-model-id\n",
+        [
+            {
+                "type": "verify",
+                "model_id": "image_gen",
+                "reference": media_ref,
+                "api_base": media_base,
+            }
+        ],
+    )
+    assert result["results"] == [{"type": "verify", "verified": True}]
+
+
+def test_write_ops_ignore_media_reference_without_explicit_section(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    media_base = "http://media.example/v1"
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media-and-chat\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": media_base,
+                "api_key": "sk-media",
+            },
+            {
+                "type": "set",
+                "model_id": "mdl_a",
+                "api_base": "http://chat.example/v1",
+                "api_key": "sk-chat-old",
+            },
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# stray-set\n",
+        [
+            {
+                "type": "set",
+                "model_id": "mdl_a",
+                "api_key": "sk-chat-new",
+                "api_base": "http://chat.example/v1",
+                "reference": media_ref,
+            }
+        ],
+    )
+    assert result["results"][0]["reference"] == _ref("mdl_a")
+    current = path.read_text(encoding="utf-8")
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+        == "sk-media"
+    )
+    assert (
+        sg.get_secret(_ref("mdl_a"), expected_model_id="mdl_a", expected_api_base="http://chat.example/v1")
+        == "sk-chat-new"
+    )
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# stray-rebind\n",
+        [
+            {
+                "type": "rebind",
+                "model_id": "mdl_a",
+                "api_base": "http://chat2.example/v1",
+                "reference": media_ref,
+            }
+        ],
+    )
+    assert result["results"][0]["reference"] == _ref("mdl_a")
+    current = path.read_text(encoding="utf-8")
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+        == "sk-media"
+    )
+    assert (
+        sg.get_secret(_ref("mdl_a"), expected_model_id="mdl_a", expected_api_base="http://chat2.example/v1")
+        == "sk-chat-new"
+    )
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# stray-copy\n",
+        [
+            {
+                "type": "copy",
+                "source_reference": _ref("mdl_a"),
+                "model_id": "mdl_copy",
+                "api_base": "http://copy.example/v1",
+                "reference": media_ref,
+            }
+        ],
+    )
+    assert result["results"][0]["reference"] == _ref("mdl_copy")
+    assert (
+        sg.get_secret(_ref("mdl_copy"), expected_model_id="mdl_copy", expected_api_base="http://copy.example/v1")
+        == "sk-chat-new"
+    )
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+        == "sk-media"
+    )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"type": "set", "api_key": "sk-hijack", "api_base": "http://media.example/v1"},
+        {"type": "rebind", "api_base": "http://media.example/v1"},
+        {
+            "type": "copy",
+            "source_reference": _ref("mdl_src"),
+            "api_base": "http://media.example/v1",
+        },
+    ],
+)
+def test_write_ops_with_stray_media_reference_reject_missing_target(
+    tmp_path, operation
+) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    media_base = "http://media.example/v1"
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media-and-source\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": media_base,
+                "api_key": "sk-media",
+            },
+            {
+                "type": "set",
+                "model_id": "mdl_src",
+                "api_base": "http://src.example/v1",
+                "api_key": "sk-src",
+            },
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+    op = dict(operation, reference=media_ref)
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(tmp_path, path, current, current + "# stray-missing-target\n", [op])
+    assert exc.value.code == "INVALID_REQUEST"
+    assert path.read_text(encoding="utf-8") == current
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+        == "sk-media"
+    )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {
+            "type": "set",
+            "model_id": "mdl_a",
+            "media_section": "image_gen",
+            "api_key": "sk-overwrite",
+            "api_base": "http://media.example/v1",
+        },
+        {
+            "type": "rebind",
+            "model_id": "mdl_a",
+            "media_section": "image_gen",
+            "api_base": "http://media.example/v1",
+        },
+        {
+            "type": "copy",
+            "model_id": "mdl_a",
+            "media_section": "image_gen",
+            "source_reference": _ref("mdl_src"),
+            "api_base": "http://media.example/v1",
+        },
+    ],
+)
+def test_write_ops_reject_conflicting_media_section_and_model_id(
+    tmp_path, operation
+) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    media_base = "http://media.example/v1"
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media-and-models\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": media_base,
+                "api_key": "sk-media",
+            },
+            {
+                "type": "set",
+                "model_id": "mdl_a",
+                "api_base": "http://chat.example/v1",
+                "api_key": "sk-chat",
+            },
+            {
+                "type": "set",
+                "model_id": "mdl_src",
+                "api_base": "http://src.example/v1",
+                "api_key": "sk-src",
+            },
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(tmp_path, path, current, current + "# write-conflict\n", [operation])
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+    assert path.read_text(encoding="utf-8") == current
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+        == "sk-media"
+    )
+    assert (
+        sg.get_secret(_ref("mdl_a"), expected_model_id="mdl_a", expected_api_base="http://chat.example/v1")
+        == "sk-chat"
+    )
+    assert (
+        sg.get_secret(_ref("mdl_src"), expected_model_id="mdl_src", expected_api_base="http://src.example/v1")
+        == "sk-src"
+    )
+
+
+def test_explicit_media_section_rebind_and_copy_target_media_record(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media-and-source\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": "http://media.example/v1",
+                "api_key": "sk-media",
+            },
+            {
+                "type": "set",
+                "model_id": "mdl_src",
+                "api_base": "http://src.example/v1",
+                "api_key": "sk-src",
+            },
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# media-rebind\n",
+        [
+            {
+                "type": "rebind",
+                "media_section": "image_gen",
+                "api_base": "http://media2.example/v1",
+            }
+        ],
+    )
+    assert result["results"][0]["reference"] == media_ref
+    current = path.read_text(encoding="utf-8")
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base="http://media2.example/v1")
+        == "sk-media"
+    )
+
+    result = _apply(
+        tmp_path,
+        path,
+        current,
+        current + "# media-copy\n",
+        [
+            {
+                "type": "copy",
+                "media_section": "image_gen",
+                "source_reference": _ref("mdl_src"),
+                "api_base": "http://media3.example/v1",
+            }
+        ],
+    )
+    assert result["results"][0]["reference"] == media_ref
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base="http://media3.example/v1")
+        == "sk-src"
+    )
+    assert (
+        sg.get_secret(_ref("mdl_src"), expected_model_id="mdl_src", expected_api_base="http://src.example/v1")
+        == "sk-src"
+    )
+
+
+def test_delete_media_reference_rejects_conflicting_model_id(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    media_ref = _media_ref()
+    media_base = "http://media.example/v1"
+    _apply(
+        tmp_path,
+        path,
+        old,
+        old + "# media\n",
+        [
+            {
+                "type": "set",
+                "media_section": "image_gen",
+                "api_base": media_base,
+                "api_key": "sk-media",
+            }
+        ],
+    )
+    current = path.read_text(encoding="utf-8")
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            current,
+            current + "# delete-conflict\n",
+            [{"type": "delete", "model_id": "mdl_a", "reference": media_ref}],
+        )
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+    assert path.read_text(encoding="utf-8") == current
+    assert (
+        sg.get_secret(media_ref, media_section="image_gen", expected_api_base=media_base)
+        == "sk-media"
+    )
+
+
 @pytest.mark.parametrize(
     "bad_ref",
     [
