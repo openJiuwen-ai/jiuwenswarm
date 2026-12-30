@@ -68,7 +68,16 @@ class _TodoResult(dict):
 
 
 @pytest.mark.asyncio
-async def test_failed_todo_call_without_snapshot_does_not_emit_todo_updated():
+@pytest.mark.parametrize(
+    "tool_result",
+    [
+        None,
+        SimpleNamespace(success=False, data=None, error=""),
+        SimpleNamespace(success=False, data=None, error="", todo_snapshot=None),
+    ],
+    ids=["result-none", "no-snapshot-attr", "snapshot-none"],
+)
+async def test_failed_todo_call_without_snapshot_does_not_emit_todo_updated(tool_result):
     todo_tool = _FakeTodoTool()
     rail = _make_rail(todo_tool)
     session = _FakeSession()
@@ -76,7 +85,7 @@ async def test_failed_todo_call_without_snapshot_does_not_emit_todo_updated():
     await rail.after_tool_call(
         _todo_ctx(
             session,
-            tool_result=None,
+            tool_result=tool_result,
             exception=RuntimeError("[182503] tasks: each task requires nonempty content"),
         )
     )

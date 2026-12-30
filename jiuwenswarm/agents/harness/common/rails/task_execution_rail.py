@@ -2515,6 +2515,11 @@ class TaskExecutionRail(DeepAgentRail):
 
         result = getattr(ctx.inputs, "tool_result", None)
         snapshot = getattr(result, "todo_snapshot", None)
+        if getattr(ctx, "exception", None) is not None and snapshot is None:
+            # 失败的 todo 调用未提交状态且无快照：不重读磁盘、不广播 task.update，
+            # 避免按新 generation token 过滤后把空任务列表推给前端；与
+            # StreamEventRail 的 todo.updated 门控保持一致。
+            return
         try:
             if snapshot is not None:
                 if snapshot["revision"] < self._todo_snapshot_revision:

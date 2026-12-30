@@ -32,7 +32,7 @@
 
 **N1 事件映射固定**
 - `pending → in_progress` 发 `task.start`；`in_progress → completed` 发 `task.complete`；`pending → completed`（跳过 in_progress）**先发 task.start 再发 task.complete**（前端 hidePending 隐藏 pending 行，漏发 start 会让该段直到冻结快照才可见）
-- 每次 todo 工具调用后（`_sync_todo_and_emit_transitions` 尾部）总发一次 `task.update` 全量快照
+- 每次 todo 工具调用后（`_sync_todo_and_emit_transitions` 尾部）发一次 `task.update` 全量快照；**调用失败（`ctx.exception` 非空）且工具结果无已提交 `todo_snapshot` 时跳过**：不重读磁盘、不发任何 task.* 事件（与 S_20 的 `todo.updated` 失败门控一致，避免按新 generation token 过滤后广播空任务列表）
 - 迁移检测是 **before/after diff**（`_todo_map_before_tool` vs 工具执行后重读磁盘），不监听工具返回值
 
 **N2 todo_create 永不立即发 task.start**
@@ -96,7 +96,7 @@ Flash 主会话直接调用本地 `write_file` 且 `file_path` 为相对路径�
 | `before_model_call(ctx)` | — | 重绑 + **S_03** 的 hold 布防 |
 | `after_model_call(ctx)` | — | **S_03** 的 nudge 挂接与 drop/release |
 | `before_tool_call(ctx)` | — | 按 tool_name 分派：nudge 拒绝（S_03）/ todo 快照 / skill_complete 阻断 / 产物检测准备（记 start_time + `baseline.ensure`）/ 工作工具绑定 |
-| `after_tool_call(ctx)` | — | todo 工具→`_sync_todo_and_emit_transitions`；工作工具→auto_advance + lazy_start + 重绑；产物工具→`_trigger_artifact_hooks` |
+| `after_tool_call(ctx)` | — | todo 工具→`_sync_todo_and_emit_transitions`（失败且无已提交快照时跳过）；工作工具→auto_advance + lazy_start + 重绑；产物工具→`_trigger_artifact_hooks` |
 | `after_invoke(ctx)` | — | 清 `_todo_map_before_tool` + 重绑 |
 | `init(agent)` | — | `self._deep_agent = agent`（供 workspace 解析；见 N8） |
 | `get_current_task_id()` | → `str \| None` | 读 `_ACTIVE_TASK_ID` |
@@ -147,7 +147,7 @@ Flash 主会话直接调用本地 `write_file` 且 `file_path` 为相对路径�
 
 **P2 before_invoke**：清状态 → 捕 token → 记录本轮用户 query（S_01 词汇层）→ `_init_task_tracking`（execution 过滤加载）→ 有活跃项发首帧 task.update → `_bind_context_to_in_progress_task`。
 
-**P3 todo 工具闭环**：before_tool_call 记 `_todo_map_before_tool` 快照 → 工具执行（S_01）→ after_tool_call `_sync_todo_and_emit_transitions`：重读磁盘 → 逐项 diff（create 轮 in_progress defer start；其余 in_progress 常规发 start；completed 补 start+complete，均即时发射）→ 更新 `_todo_map` → `_bind_context_after_todo_sync`（in_progress 优先于"completed 锚点后下一 pending"）→ `snapshot_includes_persistent_todos` 决定 include_persistent（S_01 N8：查询/改提醒轮走 display 列表且不回写 `_todo_map`）→ 发 task.update。
+**P3 todo 工具闭环**：before_tool_call 记 `_todo_map_before_tool` 快照 → 工具执行（S_01）→ after_tool_call `_sync_todo_and_emit_transitions`：调用失败且工具结果无已提交 `todo_snapshot` 时直接返回（不重读磁盘、不发 task.*）→ 否则重读磁盘 → 逐项 diff（create 轮 in_progress defer start；其余 in_progress 常规发 start；completed 补 start+complete，均即时发射）→ 更新 `_todo_map` → `_bind_context_after_todo_sync`（in_progress 优先于"completed 锚点后下一 pending"）→ `snapshot_includes_persistent_todos` 决定 include_persistent（S_01 N8：查询/改提醒轮走 display 列表且不回写 `_todo_map`）→ 发 task.update。
 
 **P4 工作工具闭环**：`_resolve_work_tool_todo_id`（打分，N5）→ after_tool_call：auto_advance（N6）→ lazy_start（N2 补发）→ 重绑 → 产物检测（P6）。`skill_acceleration_exec` 额外导出 `SKILL_TURBO_OUTER_TODO_ACTIVE/PENDING_EXTRA_KEY` 到 ctx.extra（外层 todo 显示所有权 + `_pending_items_after` 后续未完成项快照，供停止提示条件化）。
 
