@@ -69,7 +69,7 @@ class _ServerHandle:
             ],
             env=env,
             stdout=subprocess.DEVNULL,
-            stderr=open(self._log_path, "wb"),  # noqa: SIM115 - 子进程生命周期
+            stderr=open(self._log_path, "wb"),
         )
 
     def wait_ready(self, timeout: float = _SERVER_BOOT_TIMEOUT) -> None:
@@ -87,7 +87,7 @@ class _ServerHandle:
                 # 200 = 无鉴权场景就绪; 401 = Token 场景就绪 (中间件已生效)。
                 if resp.status_code in (200, 401):
                     return
-            except Exception:  # noqa: BLE001 - boot 期间连接被拒属正常
+            except Exception:
                 pass
             time.sleep(0.3)
         raise RuntimeError(

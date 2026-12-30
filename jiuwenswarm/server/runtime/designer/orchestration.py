@@ -724,7 +724,7 @@ def assign_audio_node_agents(graph: DesignerExecutionGraph) -> dict[str, Any]:
                 )
 
                 chain_prior_speech_across_clips(graph)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("chain_prior_speech_across_clips failed", exc_info=True)
             prune_non_contributing_nodes(graph)
         embedded_assigned = ["clip_embedded"]
@@ -1452,7 +1452,7 @@ class Director:
             notes = "Director LLM authored creative brief."
         except DesignerLlmError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("Director author_creative_brief LLM failed", exc_info=True)
             raise DesignerLlmError(
                 f"Chat model request failed while authoring the brief: {exc}",
@@ -1712,7 +1712,7 @@ class Director:
                 )
         except DesignerLlmError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("Director author_storyboard LLM failed", exc_info=True)
             raise DesignerLlmError(
                 f"Chat model request failed while authoring the storyboard: {exc}",
@@ -1758,7 +1758,7 @@ class Director:
             chain_notes = validate_storyboard_state_chain(shots)
             if chain_notes:
                 meta["storyboard_state_notes"] = chain_notes[:20]
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         characters = list(analysis.get("characters") or characters)
         meta["language_lock"] = str(analysis.get("language_lock") or "en")
@@ -1840,7 +1840,7 @@ class Director:
             )
 
             chain_prior_speech_across_clips(graph)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("chain_prior_speech_across_clips failed", exc_info=True)
 
         meta["approved_storyboard"] = sb_md
@@ -2076,7 +2076,7 @@ class Director:
             analysis["scene_consistency_mode"] = "scene_specs_plus_clips"
         except DesignerLlmError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("Director design_execution_graph LLM failed", exc_info=True)
             raise DesignerLlmError(
                 f"Chat model request failed while designing the execution graph: {exc}",
@@ -2095,7 +2095,7 @@ class Director:
                 for i, sh in enumerate(shots, start=1):
                     if isinstance(sh, dict):
                         sh["clip_index"] = i
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         if not shots:
             from jiuwenswarm.server.runtime.designer.model_tools import (
@@ -2117,7 +2117,7 @@ class Director:
             analysis = apply_shot_scope(analysis, user_prompt)
             shots = list(analysis.get("clips") or shots)
             analysis["clips"] = shots
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         analysis["target_clip_count"] = len(shots)
         meta["script_analysis"] = analysis
@@ -2282,7 +2282,7 @@ class Director:
                 prompt = prompt + "\n" + cloth
                 notes.append("inject_clothing_lock")
                 changed = True
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
         if spatial and "SPATIAL LOCK" not in prompt and role != "scene":
@@ -2491,7 +2491,7 @@ class Director:
                     cfg["crowd_state"] = infer_crowd_state(cfg, events=[])
                 notes.append("stamp_crowd_state")
                 changed = True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         detail_needles = ("gaze", "screen-left", "screen left", "motion direction", "looks at")
@@ -2528,7 +2528,7 @@ class Director:
                 prompt = prompt + "\n" + staging_clause
                 notes.append("inject_staging_lock")
                 changed = True
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
         # Film-wide style lock (Director enforces; leaves cannot drop).
@@ -2550,7 +2550,7 @@ class Director:
                     )
 
                     clause = (style_lock_clause(style) or "").strip()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     clause = ""
                 if not clause:
                     look = str(style.get("look") or style.get("medium") or "").strip()
@@ -2568,7 +2568,7 @@ class Director:
                         cfg["style_lock"] = style
                         look = str(style.get("look") or style.get("medium") or "").strip()
                         clause = f"STYLE LOCK (film-wide): {look}" if look else ""
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         clause = (
                             "STYLE LOCK (film-wide): match the visual medium specified "
                             "by the brief and storyboard."
@@ -2632,7 +2632,7 @@ class Director:
                         )
 
                         cfg = ensure_prior_clip_story_on_cfg(cfg, graph if isinstance(graph, dict) else {})
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         pass
             try:
                 from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
@@ -2640,7 +2640,7 @@ class Director:
                 )
 
                 cfg = scrub_restated_speech(cfg)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             try:
                 from jiuwenswarm.server.runtime.designer.pipeline.wan_r2v_best_practices import (
@@ -2651,7 +2651,7 @@ class Director:
                     prompt = prompt + "\n" + contact_anti_penetration_clause(for_clip=True)
                     notes.append("inject_contact_anti_penetration")
                     changed = True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             # Character consistency / costume remain available to the leaf agent.
             prior_shots = collect_prior_clip_prompts(graph, clip_index=clip_index)
@@ -2679,7 +2679,7 @@ class Director:
                     if n and n not in notes:
                         notes.append(n)
                         changed = True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             # Keep prior_shots available for debug / regenerate packets only.
             if prior_shots:
@@ -2704,7 +2704,7 @@ class Director:
                         prompt = prompt + "\n\n" + positive
                         notes.append("inject_positive_continuity")
                         changed = True
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             # Character consistency on every shot call (Director enforce).
             cast_who = ", ".join(
@@ -2806,7 +2806,7 @@ class Director:
                     if n and n not in notes:
                         notes.append(n)
                         changed = True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         # Soft anti-repeat for images only. Shot video calls stay positive — director
@@ -2875,7 +2875,7 @@ class Director:
                         tod["lighting"] = str(specs.get("lighting"))
                     if tod:
                         cfg["time_of_day_lock"] = tod
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
 
         # Always stamp Director lock gate; patched=True when prompt text changed.
@@ -2911,7 +2911,7 @@ class Director:
                             or ""
                         ),
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     tod = {}
             if tod:
                 cfg["time_of_day_lock"] = tod
@@ -2940,7 +2940,7 @@ class Director:
                         ["image_llm_authority"],
                     )
                 cfg["director_image_prompt_approved"] = True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         # Stamp configured backend prompt budgets onto the leaf (advisory only — never truncates).
@@ -2960,7 +2960,7 @@ class Director:
                 notes.append(
                     f"prompt_over_limit:{len(prompt)}>{lim.max_chars}"
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             packet = {}
             lim = None
 
@@ -3042,7 +3042,7 @@ class Director:
                 )
 
                 axis_notes = apply_axis_locks_to_graph(graph)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 axis_notes = []
             # User-added canvas nodes → LLM agents + tools + contribution wiring.
             try:
@@ -3050,7 +3050,7 @@ class Director:
                 axis_notes.extend(
                     [f"user:{x}" for x in (user_onboard.get("notes") or []) if isinstance(x, str)][:20]
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             # Prune unused nodes + keep graph coherent for compose; stamp agents.
             prune_notes = _director_prune_and_cohere(graph)
@@ -3207,7 +3207,7 @@ class Director:
         # Re-onboard + soft-wire before auditing so Run sees latest Director decisions.
         try:
             self.onboard_user_added_nodes(graph)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("user node onboard during run audit failed", exc_info=True)
         orphans = []
         for nid in find_non_contributing_node_ids(graph):
@@ -3282,7 +3282,7 @@ class Director:
                         cfg["prompt_limit_guidance"] = lim.guidance()
                         if "media_prompt_limits" not in cfg:
                             cfg["media_prompt_limits"] = media_prompt_limit_packet()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
                 node["config"] = cfg
             return notes
@@ -3379,7 +3379,7 @@ class Director:
             ack["issues"] = list(parsed.get("issues") or [])[:20]
         except DesignerLlmError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("Director review_brief LLM failed", exc_info=True)
             raise DesignerLlmError(
                 f"Chat model request failed while reviewing the brief: {exc}",
@@ -3596,7 +3596,7 @@ class Director:
             ack["notes"] = str(parsed.get("notes") or ack["notes"])[:1000]
         except DesignerLlmError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("Director storyboard LLM review failed", exc_info=True)
             raise DesignerLlmError(
                 f"Chat model request failed while reviewing the storyboard: {exc}",
@@ -3677,9 +3677,9 @@ class Director:
                     )
 
                     chain_prior_speech_across_clips(graph)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("chain_prior_speech_across_clips failed", exc_info=True)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.info("Director storyboard patch of leaf configs failed", exc_info=True)
 
         # After storyboard edits: prune unused + keep spatial graph coherent for final shot.
@@ -3792,7 +3792,7 @@ class Director:
                 )
         except DesignerLlmError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.info("Director LLM validate_plan failed", exc_info=True)
             raise DesignerLlmError(
                 f"Chat model request failed while validating the plan: {exc}",
@@ -4255,7 +4255,7 @@ def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
                 cfg["planned_shots"] = planned
                 node["config"] = cfg
                 notes.append(f"{node.get('id')}: storyboard refreshed from cast-focus fixes")
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     for node in graph.get("nodes") or []:

@@ -114,7 +114,7 @@ async def _touch_tenant_pool_managers(live_sessions: set[str]) -> None:
         from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
 
         pool = TenantAgentPool.peek_instance()
-    except Exception:  # noqa: BLE001 - keepalive never escalates
+    except Exception:
         logger.warning(
             "[RunKeepalive] tenant pool probe failed", exc_info=True
         )
@@ -126,7 +126,7 @@ async def _touch_tenant_pool_managers(live_sessions: set[str]) -> None:
         return
     try:
         await touch(live_sessions)
-    except Exception:  # noqa: BLE001 - keepalive never escalates
+    except Exception:
         logger.warning(
             "[RunKeepalive] tenant pool manager touch failed", exc_info=True
         )
@@ -159,7 +159,7 @@ async def _run_keepalive_loop(client, interval: float) -> None:
                         session_id=session_id,
                         request_id=uuid.uuid4().hex,
                     )
-                except Exception as exc:  # noqa: BLE001 - keepalive never escalates
+                except Exception as exc:
                     logger.warning(
                         "[RunKeepalive] touch failed: session_id=%s error=%s",
                         session_id,
@@ -206,7 +206,7 @@ def ensure_run_keepalive() -> None:
     client = None
     try:
         client = _build_touch_client()
-    except Exception as exc:  # noqa: BLE001 - misconfiguration must not break runs
+    except Exception as exc:
         logger.warning(
             "[RunKeepalive] runtime touch client unavailable: %s; "
             "only the manager touch will run",

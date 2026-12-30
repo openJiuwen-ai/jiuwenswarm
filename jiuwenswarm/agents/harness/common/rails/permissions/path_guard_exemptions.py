@@ -84,7 +84,7 @@ class PathGuardExemptions:
         try:
             raw = self._skill_roots()
             items = [raw] if isinstance(raw, (str, Path)) else list(raw or ())
-        except Exception:  # noqa: BLE001 - no roots means no exemption
+        except Exception:
             return []
         roots = []
         for item in items:

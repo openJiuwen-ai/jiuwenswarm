@@ -86,7 +86,7 @@ def _runtime_package_id(package_kind: str, local_id: str) -> str:
     """
     try:
         return package_manager.resolve_equipment_runtime_id(package_kind, local_id)
-    except Exception:  # noqa: BLE001 换算失败按原始 id 继续解析
+    except Exception:
         return local_id
 
 
@@ -222,7 +222,7 @@ def _pending_connectors(manifest: dict) -> tuple[str, ...]:
         return ()
     try:
         return tuple(package_manager.unready_connectors(names))
-    except Exception:  # noqa: BLE001 连接器状态读取失败仅降级为空名单
+    except Exception:
         logger.warning("[assets] unready connectors check failed", exc_info=True)
         return ()
 
@@ -284,7 +284,7 @@ class AgentTemplateAdapter:
         package_id = _runtime_package_id(_TEMPLATE_PACKAGE_KIND, local_id)
         try:
             pkg_dir = package_manager.resolve_agent_template_dir(package_id)
-        except Exception as exc:  # noqa: BLE001 解析失败统一收敛 NOT_FOUND
+        except Exception as exc:
             _raise_not_found(exc, local_id, label="专家")
         source = _export_source(pkg_dir, version, label="专家")
         # 导入链路对专家包强制 README.md，而创建链路不产出该文件：缺失
@@ -311,7 +311,7 @@ class AgentTemplateAdapter:
         _ensure_template_readme(package_dir, manifest)
         try:
             result = package_manager.import_agent_template({"path": str(package_dir)})
-        except Exception as exc:  # noqa: BLE001 统一收敛为契约错误码
+        except Exception as exc:
             _reraise_import_failure(exc)
         package_id = str(result.get("id") or package_dir.name)
         return ImportOutcome(
@@ -330,7 +330,7 @@ class AgentGroupAdapter:
         package_id = _runtime_package_id(_GROUP_PACKAGE_KIND, local_id)
         try:
             pkg_dir = package_manager.resolve_agent_group_publish_dir(package_id)
-        except Exception as exc:  # noqa: BLE001 解析失败统一收敛 NOT_FOUND
+        except Exception as exc:
             _raise_not_found(exc, local_id, label="专家团")
         return _export_source(pkg_dir, version, label="专家团")
 
@@ -355,13 +355,13 @@ class AgentGroupAdapter:
             package_dir = canonical_dir
         try:
             result = package_manager.import_agent_group_definition({"path": str(package_dir)})
-        except Exception as exc:  # noqa: BLE001 统一收敛为契约错误码
+        except Exception as exc:
             _reraise_import_failure(exc)
         imported_id = str(result.get("id") or package_id)
         # Import is durable. The install gate rechecks even if this preview fails.
         try:
             pending = package_manager.pending_agent_group_connectors(package_dir)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[assets] group connector preview failed", exc_info=True)
             pending = []
         return ImportOutcome(asset_id=imported_id, pending_connectors=tuple(pending))

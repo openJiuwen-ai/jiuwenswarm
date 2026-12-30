@@ -142,7 +142,7 @@ class PlanModeController:
                 # A rejected restore must reach the caller before any plan state
                 # can be written to a separate Session or execution starts.
                 raise
-            except Exception as exc:  # noqa: BLE001 - compatibility fallback
+            except Exception as exc:
                 logger.warning(
                     "Failed to start live plan-state session for session=%s: %s; "
                     "falling back to a throwaway session",

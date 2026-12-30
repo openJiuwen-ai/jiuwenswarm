@@ -489,7 +489,7 @@ class WorkerLogRotation:
                         self.path.parent, max_bytes=self.max_bytes,
                         backup_count=self.backup_count, protected=self.path,
                     )
-            except Exception:  # noqa: BLE001 - logging maintenance must not stop the Worker
+            except Exception:
                 now = time.monotonic()
                 if now - last_warning >= 60:
                     last_warning = now

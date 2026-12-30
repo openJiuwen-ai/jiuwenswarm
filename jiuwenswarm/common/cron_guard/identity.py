@@ -70,7 +70,7 @@ def verify_run_token(token: Any, run_id: str, job_id: str, sid: str) -> bool:
             return False
         expected = sign_run_token(run_id, job_id, sid, secret)
         return hmac.compare_digest(expected, token)
-    except Exception as exc:  # noqa: BLE001 — verification failure is fail-closed for trust, but never raises
+    except Exception as exc:
         logger.warning("[cron_guard] token verification error: %s", exc)
         return False
 
@@ -219,7 +219,7 @@ class RunRegistry:
             survivors = {p for p in pids if _pid_alive(p)}
             _signal_wave(survivors, signal.SIGKILL, my_pgid)
             return all(not _pid_alive(p) for p in pids)
-        except Exception as exc:  # noqa: BLE001 — reap must never raise
+        except Exception as exc:
             logger.warning("[cron_guard] reap(%s) failed: %s", run_id, exc)
             return False
 
@@ -244,11 +244,11 @@ def _signal_wave(pids: set[int], sig: int, my_pgid: int | None) -> None:
             try:
                 os.killpg(pgid, sig)
                 continue
-            except OSError:  # noqa: BLE001 — ESRCH/EPERM; fall through to the pid
+            except OSError:
                 pass
         try:
             os.kill(pid, sig)
-        except OSError:  # noqa: BLE001 — already gone (or not ours); never raise
+        except OSError:
             pass
 
 
@@ -365,7 +365,7 @@ def get_current_or_registered_run(session_id: str | None = None) -> Optional[Cro
         return ctx
     try:
         return get_run_registry().get_by_session(session_id)
-    except Exception as exc:  # noqa: BLE001 — lookup failure = not a cron run (fail-open for interactive)
+    except Exception as exc:
         logger.warning("[cron_guard] registry lookup failed: %s", exc)
         return None
 
@@ -381,5 +381,5 @@ def record_shell_wait(started_monotonic: float, session_id: str | None = None) -
         ctx = get_current_or_registered_run(session_id)
         if ctx is not None:
             ctx.budget.add_shell_seconds(max(0.0, time.monotonic() - started_monotonic))
-    except Exception as exc:  # noqa: BLE001 — budget accounting must never break the tool
+    except Exception as exc:
         logger.debug("[cron_guard] shell wait accounting failed: %s", exc)

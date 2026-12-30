@@ -284,7 +284,7 @@ def validate_a2ui_response(
                     )
                 try:
                     validate_messages(messages)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     return A2UIValidationResult(
                         valid=False,
                         error=f"A2UI block {block_index}: {exc}",
@@ -295,7 +295,7 @@ def validate_a2ui_response(
             if part.kind == "a2ui":
                 validate_messages(part.messages or [])
         return A2UIValidationResult(valid=True)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return A2UIValidationResult(valid=False, error=str(exc))
 
 

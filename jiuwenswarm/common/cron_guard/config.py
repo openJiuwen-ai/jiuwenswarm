@@ -90,7 +90,7 @@ def get_cron_guard_config() -> dict[str, Any]:
         merged = _merged(guard_cfg, DEFAULTS)
         _validate(merged)
         return merged
-    except Exception as exc:  # noqa: BLE001 — guard config failure must not break callers
+    except Exception as exc:
         logger.warning("[cron_guard] config read failed, guard disabled: %s", exc)
         disabled = copy.deepcopy(DEFAULTS)
         disabled["enabled"] = False

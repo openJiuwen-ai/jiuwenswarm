@@ -1201,7 +1201,7 @@ async def preflight_team_mcps(spec: Any) -> list[str]:
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state
                     set_mcp_state(name, state="disconnected")
-                except Exception as degr_exc:  # noqa: BLE001 — degrade is best-effort
+                except Exception as degr_exc:
                     logger.debug(
                         "[swarm.assembly] state degrade for '%s' failed: %s",
                         name, degr_exc,

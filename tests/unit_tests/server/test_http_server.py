@@ -505,7 +505,7 @@ async def test_chunked_body_stops_at_the_limit(monkeypatch) -> None:
     monkeypatch.setattr("jiuwenswarm.server.agent_http_routes.AGENT_WS_MAX_MESSAGE_BYTES", 8)
     seen: list[bytes] = []
 
-    async def _app(scope, receive, send) -> None:  # noqa: ANN001
+    async def _app(scope, receive, send) -> None:
         message = await receive()
         seen.append(message.get("body", b""))
         await send({"type": "http.response.start", "status": 200, "headers": []})
@@ -521,7 +521,7 @@ async def test_chunked_body_stops_at_the_limit(monkeypatch) -> None:
 
     sent: list[dict] = []
 
-    async def _send(message) -> None:  # noqa: ANN001
+    async def _send(message) -> None:
         sent.append(message)
 
     await RequestBodyLimitMiddleware(_app)(

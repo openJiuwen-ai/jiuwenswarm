@@ -295,7 +295,7 @@ def admit_code_graph_workspace(workspace: str, config: Any) -> Any | None:
     try:
         from openjiuwen.core.retrieval.code_graph.errors import CodeGraphLimitExceeded
         from openjiuwen.core.retrieval.code_graph.indexing import builder as graph_builder
-    except Exception:  # noqa: BLE001 — status / session create must still return
+    except Exception:
         return None
     # Same walk ``build_index`` uses. Prefer a public name if the engine adds one.
     admit = getattr(graph_builder, "admit_source_files", None) or getattr(
@@ -310,7 +310,7 @@ def admit_code_graph_workspace(workspace: str, config: Any) -> Any | None:
         admit(list(iterate(Path(root), config)), config)
     except CodeGraphLimitExceeded as exc:
         return exc
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return None
 

@@ -683,7 +683,7 @@ def _connector_display(name: str) -> tuple[dict[str, str], dict[str, str]]:
         )
 
         return get_connector_catalog_display(name)
-    except Exception:  # noqa: BLE001 — show must not fail if MCP catalog is unavailable
+    except Exception:
         logger.debug("connector display lookup failed for %s", name, exc_info=True)
         return _i18n(name, name), _i18n("")
 
@@ -891,7 +891,7 @@ def resolve_package_avatar_thumbnail(pkg_dir: Path, reference: str) -> str:
         if mime == "image/svg+xml":
             return _avatar_data_url(data, mime)
         return thumbnail(data)
-    except Exception:  # noqa: BLE001 - avatar I/O or decoding must not fail delegation
+    except Exception:
         return ""
 
 
@@ -4967,7 +4967,7 @@ def _swap_package_dir(stage: Path, destination: Path, backup: Path) -> None:
         raise
     try:
         _rmtree(backup)
-    except Exception:  # noqa: BLE001 - the swap has already committed
+    except Exception:
         logger.warning(
             "swap backup %s left behind after a successful edit; "
             "startup reconcile will clear it",
@@ -5007,7 +5007,7 @@ def reconcile_interrupted_package_swaps(kind: str) -> list[str]:
             try:
                 validate(destination)
                 target_ok = True
-            except Exception:  # noqa: BLE001 - invalid target means roll back
+            except Exception:
                 target_ok = False
         try:
             if target_ok:
@@ -5306,7 +5306,7 @@ def update_agent_group(params: dict) -> dict:
                     installed=installed,
                     source="local",
                 )
-            except Exception as exc:  # noqa: BLE001 - package already swapped
+            except Exception as exc:
                 # installed/source are preserved values; only update_time can
                 # lag. Warn and keep the edit instead of failing post-swap.
                 logger.warning(
@@ -5535,7 +5535,7 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
                 package_id,
                 fields={"installed": installed, "source": "local"},
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[extension_package_manager] failed to roll back marketplace entry: %s",
                 package_id,
@@ -5572,7 +5572,7 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
         if manifest_written:
             try:
                 _write_json_atomic(target_dir / "manifest.json", original_manifest)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[extension_package_manager] failed to roll back manifest: %s",
                     package_id,
@@ -5581,7 +5581,7 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
         if renamed:
             try:
                 target_dir.rename(pkg_dir)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[extension_package_manager] failed to roll back package rename: %s",
                     package_id,
@@ -5596,7 +5596,7 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
             upsert_plugin_marketplace_entry(
                 new_id, installed=installed, source="local", update_time=_current_time_ms()
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             # The package itself is already updated; only its content timestamp is
             # stale, which must not fail the request.
             logger.warning(
@@ -5645,7 +5645,7 @@ def uninstall_plugin_packages_bulk(params: dict) -> dict[str, Any]:
             source = "hub" if record is not None else ("local" if local_present else "builtin")
             try:
                 connectors = manifest_connector_names(_PLUGIN_PACKAGE_KIND, package_id)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 connectors = []
             uninstall_plugin_package({"id": identifier})
             results.append(
@@ -5657,7 +5657,7 @@ def uninstall_plugin_packages_bulk(params: dict) -> dict[str, Any]:
                 }
             )
             notice = notice or bool(connectors)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             results.append(
                 {
                     "id": str(identifier),
@@ -6170,7 +6170,7 @@ async def import_plugin_package_checked(params: dict) -> dict:
         return result
     try:
         names = manifest_connector_names(_PLUGIN_PACKAGE_KIND, package_id)
-    except Exception:  # noqa: BLE001 - the install gate would fail on the same manifest
+    except Exception:
         _discard_imported_plugin(package_id)
         raise
     try:
@@ -6180,7 +6180,7 @@ async def import_plugin_package_checked(params: dict) -> dict:
         # point; the caller will never run the install, so the copy must not stay.
         _discard_imported_plugin(package_id)
         raise
-    except Exception:  # noqa: BLE001 - dependency probing must not fail the import
+    except Exception:
         logger.warning(
             "[extension_package_manager] connector check failed for %s",
             package_id,
@@ -6231,7 +6231,7 @@ async def _unknown_plugin_connectors(names: list[str]) -> list[str]:
         except HubNotFoundError:
             missing.append(name)
             continue
-        except Exception:  # noqa: BLE001 - unresolved is not the same as not-found
+        except Exception:
             logger.warning(
                 "[extension_package_manager] connector %r could not be resolved; keeping the import",
                 name,
@@ -6250,7 +6250,7 @@ def _discard_imported_plugin(package_id: str) -> None:
         if local_dir.is_dir():
             _rmtree(local_dir)
         remove_plugin_marketplace_entry(package_id)
-    except Exception:  # noqa: BLE001 - the connector error stays the user-facing one
+    except Exception:
         logger.warning(
             "[extension_package_manager] failed to roll back imported plugin %s",
             package_id,
@@ -6402,7 +6402,7 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
             seeded.add(package_id)
         except AgentGroupConnectorsPending as exc:
             logger.info("Deferring builtin agent_group %r until connectors are ready: %s", package_id, exc)
-        except Exception as exc:  # noqa: BLE001 - one bad shelf package must not block startup
+        except Exception as exc:
             logger.warning("builtin agent_group %r not installed: %s", package_id, exc)
             continue
     return installed

@@ -112,7 +112,7 @@ def parse_cron_jobs(jobs_raw: list[Any]) -> list[CronJob]:
             continue
         try:
             jobs.append(CronJob.from_dict(item))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Keep one corrupt entry from disabling the scheduler, but
             # make the rejected job and reason observable to operators.
             logger.warning(
@@ -249,7 +249,7 @@ def apply_cron_job_patch(existing: CronJob, patch: dict[str, Any]) -> CronJob:
         raw = patch.get("wake_offset_seconds")
         try:
             wos = int(raw)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ValueError("wake_offset_seconds must be int") from exc
         updated = replace(updated, wake_offset_seconds=max(0, wos))
     if "description" in patch:

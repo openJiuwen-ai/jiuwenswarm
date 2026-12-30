@@ -817,7 +817,7 @@ class TeamQuotaService(TeamQuotaPolicyStore):
         if not session_only and not tid and sid:
             try:
                 peeked = self.peek_team_create_lease(sid)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 peeked = None
             if peeked:
                 tid = _clean(peeked.get("team_id"))
@@ -1052,7 +1052,7 @@ class TeamQuotaService(TeamQuotaPolicyStore):
                 self.commit_lease(lease, team_id=tid, member_name=name)
             except TeamQuotaExceeded:
                 logger.info("[TeamQuota] roster backfill over limit team=%s member=%s", tid, name)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("[TeamQuota] roster backfill failed team=%s member=%s", tid, name, exc_info=True)
         _ = now
 

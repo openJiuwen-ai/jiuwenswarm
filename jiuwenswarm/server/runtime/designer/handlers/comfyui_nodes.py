@@ -264,7 +264,7 @@ class ComfyuiImageNodeHandler:
                 negative_prompt=request.negative_prompt,
                 **request.extra_fields,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(f"vLLM-Omni image generation failed: {exc}") from exc
         path = _into_workspace(ctx, str(result.get("image_path") or ""))
         return NodeResult(
@@ -314,7 +314,7 @@ class ComfyuiVideoNodeHandler:
                 reference_images=refs.images or None,
                 **options,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(f"vLLM-Omni video generation failed: {exc}") from exc
         path = _into_workspace(ctx, str(result.get("video_path") or ""))
         return NodeResult(

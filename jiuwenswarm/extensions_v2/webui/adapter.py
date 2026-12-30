@@ -208,7 +208,7 @@ class WebUIDispatchAdapter(GatewayAdapter):
                                    "status": output.status if output else "no_handler"}
                         if output is not None and output.code:
                             receipt["code"] = output.code
-                    except Exception:  # noqa: BLE001 - isolate each declared package's initialization
+                    except Exception:
                         logger.exception("[WebUI] list ready failed: target=%s", scoped.target.key)
                         receipt = {"package_id": package_id, "accepted": False,
                                    "status": "error", "code": "INTERNAL_ERROR"}
@@ -224,7 +224,7 @@ class WebUIDispatchAdapter(GatewayAdapter):
                 )
         try:
             output = await runtime.dispatch(action, **dispatch_kwargs)
-        except Exception as exc:  # noqa: BLE001 - map event-chain failures to a response
+        except Exception as exc:
             logger.exception("[WebUI] upstream event failed: event=%s target=%s", event_name, target.key)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
 

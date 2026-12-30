@@ -731,7 +731,7 @@ async def add_page_presentation(prov: Any, doc_ref: str, title: str) -> str:
         h = re.search(r'\sheight="([\d.]+)"', tag.group(0)) if tag else None
         if w and h:
             width, height = float(w.group(1)), float(h.group(1))
-    except Exception:  # noqa: BLE001 - a default canvas beats refusing to add a page
+    except Exception:
         pass
 
     pad = round(width * 0.0625, 2)

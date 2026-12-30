@@ -63,7 +63,7 @@ class SubmitNodeOutput(Tool):
                 text=data.get("text") if isinstance(data.get("text"), str) else "",
                 label=data.get("label") if isinstance(data.get("label"), str) else "",
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {"success": False, "status": "rejected", "output_ref": None, "error": str(exc)}
 
     async def stream(self, inputs: Any, **kwargs: Any) -> AsyncIterator[dict]:

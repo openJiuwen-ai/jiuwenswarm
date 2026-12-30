@@ -128,7 +128,7 @@ def _prefix() -> str:
         from jiuwenswarm.server.runtime.mcp import cli_sandbox
 
         parts.append(cli_sandbox.sandbox_shell_prefix())
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[mcp.cli_env] prefix unavailable: %s", exc)
     for key, value in _credential_env().items():
         if not _ENV_KEY_RE.fullmatch(key):
@@ -159,7 +159,7 @@ def _credential_env() -> dict[str, str]:
             return {}
         names = sorted(path.stem for path in cred_dir.glob("*.json"))
         store = CredentialStore()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[mcp.cli_env] credentials unavailable: %s", exc)
         return {}
     env: dict[str, str] = {}
@@ -167,7 +167,7 @@ def _credential_env() -> dict[str, str]:
         try:
             keys = required_tokens_from_schema(name)
             stored = store.get_all(name) if keys else {}
-        except Exception:  # noqa: BLE001 — one bad file must not block the rest
+        except Exception:
             continue
         for key in keys:
             value = stored.get(key)
@@ -230,7 +230,7 @@ def _should_wrap(sys_operation: Any) -> bool:
         from jiuwenswarm.server.runtime.mcp import cli_sandbox
 
         return cli_sandbox.sandbox_cli_enabled()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -250,7 +250,7 @@ def wrap_shell_operation(sys_operation: Any, shell_operation: Any) -> Any:
         if isinstance(instances, dict):
             instances[_SHELL_KEY] = wrapped
         return wrapped
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_env] wrap failed: %s", exc)
         return shell_operation
 
@@ -283,7 +283,7 @@ def install_shell_patch() -> None:
         SysOperation.shell = shell  # type: ignore[method-assign]
         _PATCHED = True
         logger.info("[mcp.cli_env] sandbox shell patch installed")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.cli_env] install failed: %s", exc)
 
 

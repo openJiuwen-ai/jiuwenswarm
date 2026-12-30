@@ -109,7 +109,7 @@ def _normalize_language(language: str | None) -> str:
 
         resolved = to_runtime_language(resolve_preferred_language())
         return resolved if resolved in _MESSAGES else _DEFAULT_LANGUAGE
-    except Exception:  # noqa: BLE001
+    except Exception:
         return _DEFAULT_LANGUAGE
 
 

@@ -3898,7 +3898,7 @@ async def test_recommendation_request_disables_thinking_for_every_model(
             return _Response()
 
     class _Client:
-        class chat:  # noqa: N801 - mimics the OpenAI client shape
+        class chat:
             completions = _Completions()
 
         async def close(self) -> None:
@@ -4634,7 +4634,7 @@ async def test_v6_ark_stage_invoker_caps_parallel_provider_calls() -> None:
             return _Response()
 
     class _Client:
-        class chat:  # noqa: N801 - mimics the OpenAI client shape
+        class chat:
             completions = _Completions()
 
         async def close(self) -> None:
@@ -4794,7 +4794,7 @@ async def test_recommendation_retries_when_model_rejects_disabled_thinking() -> 
             return _Response()
 
     class _Client:
-        class chat:  # noqa: N801 - mimics the OpenAI client shape
+        class chat:
             completions = _Completions()
 
         async def close(self) -> None:
@@ -4895,7 +4895,7 @@ async def test_recommendation_stage_invoker_parses_fenced_json_without_response_
             return _Response()
 
     class _Client:
-        class chat:  # noqa: N801 - mimics the OpenAI client shape
+        class chat:
             completions = _Completions()
 
         async def close(self) -> None:
@@ -4972,7 +4972,7 @@ async def test_unconsumed_validation_receipts_stay_bounded() -> None:
             return _Response()
 
     class _Client:
-        class chat:  # noqa: N801 - mimics the OpenAI client shape
+        class chat:
             completions = _Completions()
 
         async def close(self) -> None:
@@ -5225,7 +5225,7 @@ async def test_stage_invoker_repairs_provider_required_temperature() -> None:
             return _Response()
 
     class _Client:
-        class chat:  # noqa: N801 - mimics the OpenAI client shape
+        class chat:
             completions = _Completions()
 
         async def close(self) -> None:

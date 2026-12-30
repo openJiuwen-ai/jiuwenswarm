@@ -29,7 +29,7 @@ from jiuwenswarm.server.runtime.session.session_message_service import (
 )
 from jiuwenswarm.server.runtime.session.session_message_store import SessionMessageStore
 from tests.unit_tests.agentserver.client_attachments_support import CLIENT_APP
-from tests.unit_tests.server.test_archive_lifecycle import archive  # noqa: F401 - the fixture
+from tests.unit_tests.server.test_archive_lifecycle import archive
 from jiuwenswarm.common import paths
 
 MODE = "agent.work.normal"
@@ -119,7 +119,7 @@ async def test_the_agent_s_session_list_leaves_them_out_and_a_message_sent_by_id
 
 
 async def test_a_project_s_batch_archive_leaves_client_app_conversations_to_their_app(
-        archive,  # noqa: F811 - the pytest fixture imported above
+        archive,
 ) -> None:
     service, create, root, _runtime = archive
     create("web-chat")

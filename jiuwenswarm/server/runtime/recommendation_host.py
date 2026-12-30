@@ -91,7 +91,7 @@ def _build_topic_starter_services(
 
     try:
         scrub_legacy_negative_preferences(topic_starter_store, now=time.time())
-    except Exception:  # noqa: BLE001 - a corrupt legacy row must not block startup
+    except Exception:
         logger.warning("[Topic] legacy dismissal scrub failed", exc_info=True)
 
     topic_outcome_queue = outcome_queue

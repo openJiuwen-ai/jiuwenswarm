@@ -179,7 +179,7 @@ def resolve_video_style(graph: dict[str, Any] | None = None, prompt: str = "") -
         )
 
         has_refs = bool(user_reference_image_paths(graph or {}))
-    except Exception:  # noqa: BLE001
+    except Exception:
         refs = meta.get("user_references") if isinstance(meta.get("user_references"), list) else []
         has_refs = any(
             isinstance(r, dict) and str(r.get("kind") or "").lower() in {"image", "img", "still"}
@@ -228,7 +228,7 @@ def enforce_style_clip_floor(
 
         if int(_explicit_clip_count_from_prompt(text) or 0) >= 1:
             return data
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     shots = [dict(s) for s in (data.get("clips") or []) if isinstance(s, dict)]
     if len(shots) >= floor:

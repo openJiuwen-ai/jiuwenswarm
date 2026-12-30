@@ -44,7 +44,7 @@ def _resolve_root_config(config: Mapping[str, Any] | None) -> Mapping[str, Any]:
 
         loaded = get_config()
         return loaded if isinstance(loaded, Mapping) else {}
-    except Exception:  # noqa: BLE001 - configuration projection fails closed
+    except Exception:
         return {}
 
 

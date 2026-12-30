@@ -133,7 +133,7 @@ def _validate_engine_manifest(package: Path) -> Path:
         return manifest
     try:
         load_plugin_package(manifest)
-    except Exception as exc:  # noqa: BLE001 - normalize SDK parser errors
+    except Exception as exc:
         raise _invalid(f"Harness manifest 无法通过 openjiuwen 解析: {manifest}") from exc
 
     # Reuse JiuwenSwarm's existing security guards for legacy YAML packages.
@@ -149,7 +149,7 @@ def _validate_engine_manifest(package: Path) -> Path:
             validate_harness_config(manifest, package_dir=package)
         except RsiHarnessInvalid:
             raise
-        except Exception as exc:  # noqa: BLE001 - normalize security errors
+        except Exception as exc:
             raise _invalid(f"Harness 配置安全校验失败: {manifest}") from exc
     return manifest
 
@@ -649,7 +649,7 @@ class RsiHarnessInstaller:
             hot_load = await self._broadcast(old, target)
         except RsiHarnessInstallConflict:
             raise
-        except Exception as exc:  # noqa: BLE001 - manager guarantees local compensation
+        except Exception as exc:
             raise RsiHarnessInstallFailed("RSI Harness 回退热加载失败，旧版本保持激活") from exc
         target["hot_load"] = hot_load
         try:
@@ -743,13 +743,13 @@ class RsiHarnessInstaller:
             package_sha256 = hash_harness_package(parsed.package_path)
         except RsiHarnessInvalid:
             raise
-        except Exception as exc:  # noqa: BLE001 - normalize package failures
+        except Exception as exc:
             raise RsiHarnessInvalid(f"Harness 发布物校验失败: {exc}") from exc
 
         try:
             old = self.activation_store.get_active()
             snapshot = self.activation_store.snapshot()
-        except Exception as exc:  # noqa: BLE001 - normalize corrupt pointer state
+        except Exception as exc:
             raise RsiHarnessInstallFailed("RSI Harness active 指针不可读") from exc
         if (
             old
@@ -841,11 +841,11 @@ class RsiHarnessInstaller:
                 provenance[key] = record.get(key)
             try:
                 self.store.merge_config(task_id, {"rsi_installation": provenance})
-            except Exception as exc:  # noqa: BLE001 - pointer remains authoritative
+            except Exception as exc:
                 live_restored = await self._restore_live(record, old)
                 try:
                     self.activation_store.restore(snapshot)
-                except Exception as restore_exc:  # noqa: BLE001 - report split-brain explicitly
+                except Exception as restore_exc:
                     raise RsiHarnessInstallConflict(
                         "RSI Harness provenance 写入失败且 active 指针恢复失败"
                     ) from restore_exc
@@ -870,7 +870,7 @@ class RsiHarnessInstaller:
         except RsiHarnessInstallConflict:
             shutil.rmtree(staging_root, ignore_errors=True)
             raise
-        except Exception as exc:  # noqa: BLE001 - normalize DeepAgent failures
+        except Exception as exc:
             shutil.rmtree(staging_root, ignore_errors=True)
             if created_copy:
                 shutil.rmtree(version_root, ignore_errors=True)
@@ -903,13 +903,13 @@ class RsiHarnessInstaller:
         if callable(self.adapter_resolver):
             try:
                 adapter = self.adapter_resolver(task_id)
-            except Exception:  # noqa: BLE001 - state-file fallback remains authoritative
+            except Exception:
                 adapter = None
         reader = getattr(adapter, "read_publication_state", None)
         if callable(reader):
             try:
                 state = reader(task_id)
-            except Exception:  # noqa: BLE001 - state-file fallback
+            except Exception:
                 state = None
             # HarnessEngineAdapter keeps the boundary stable for older
             # providers by returning ``{}`` when raw publication state is not
@@ -957,7 +957,7 @@ class RsiHarnessInstaller:
             if inspect.isawaitable(result):
                 await result
             return True
-        except Exception:  # noqa: BLE001 - original pointer-write error is primary
+        except Exception:
             logger.exception("[RSI] live Harness restore failed")
             return False
 

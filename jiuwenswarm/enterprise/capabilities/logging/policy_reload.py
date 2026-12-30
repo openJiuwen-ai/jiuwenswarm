@@ -84,7 +84,7 @@ async def reload_logging_levels_from_gateway_db() -> dict[str, Any] | None:
             _LOGGING_CONFIG_READ_TIMEOUT,
         )
         return None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[enterprise.logging] read logging_config failed: %s", exc)
         return None
     row = rows[0] if rows else None

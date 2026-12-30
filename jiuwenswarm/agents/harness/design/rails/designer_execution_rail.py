@@ -337,7 +337,7 @@ class DesignerExecutionRail(DeepAgentRail):
     def uninit(self, agent: Any) -> None:
         try:
             agent.ability_manager.remove(TOOL_NAME)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[DesignerExecutionRail] tool already absent on uninit")
         if self.system_prompt_builder is not None:
             self.system_prompt_builder.remove_section(SECTION_NAME)

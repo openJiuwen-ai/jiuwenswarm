@@ -802,7 +802,7 @@ async def test_cancel_queued_stream_wakes_consumer_instead_of_hanging() -> None:
             )) as stream:
                 async for _item in stream:
                     pass
-        except BaseException as exc:  # noqa: BLE001 - 测试观察取消语义
+        except BaseException as exc:
             b_error[0] = exc
         finally:
             b_done.set()

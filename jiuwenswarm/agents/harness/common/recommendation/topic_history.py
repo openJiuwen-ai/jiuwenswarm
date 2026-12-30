@@ -973,13 +973,13 @@ class StageTokenCounter:
                 self._encoding = tiktoken.encoding_for_model(model_name)
             except KeyError:
                 self._encoding = tiktoken.get_encoding("cl100k_base")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ContextCountingUnverified(str(exc)) from exc
 
     def count_text(self, text: str) -> int:
         try:
             return len(self._encoding.encode(text, disallowed_special=()))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ContextCountingUnverified(str(exc)) from exc
 
     def framed_tokens(self, system_prompt: str, user_payload: str) -> int:
@@ -1193,7 +1193,7 @@ async def extract_verbatim_spans(
             _VERBATIM_SPAN_SYSTEM_PROMPT,
             json.dumps(payload, ensure_ascii=False),
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[TopicPrepare] verbatim span invoke failed: %s", exc)
         return []
     return _parse_span_proposals(response)
@@ -3612,7 +3612,7 @@ def construct_v4_request_model(
     mco = _effective_model_config_obj(entry)
     try:
         model = _build_model_from_entry(mcc, mco)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[TopicHistory] model construction failed: %s", exc)
         return None, None, "model_unavailable"
     provenance = dict(resolution.provenance or {})
@@ -3716,7 +3716,7 @@ class TopicHistoryEngine:
             await asyncio.to_thread(
                 self.store.record_event, self._stage_event(event_type, payload)
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicHistory] failure event write failed: %s", exc)
 
     def _intervention_projection(
@@ -3811,7 +3811,7 @@ class TopicHistoryEngine:
                 response = await self.invoke_stage(
                     "behavior_map_batch", _MAPPING_SYSTEM_PROMPT, payload
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[TopicHistory] mapping invoke failed: %s", exc)
                 response = None
             entries, failure = validate_mapping_batch(response, batch)
@@ -3843,7 +3843,7 @@ class TopicHistoryEngine:
                         repair_payload,
                     )
                     entries, failure = validate_mapping_batch(response, batch)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("[TopicHistory] mapping repair failed: %s", exc)
                     response = None
                     entries, failure = None, "mapping_schema_invalid"
@@ -3999,7 +3999,7 @@ class TopicHistoryEngine:
 
         try:
             response = await self.invoke_stage(stage, system_prompt, payload_text)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicHistory] %s invoke failed: %s", stage, exc)
             response = None
         active_indices = {item.behavior_index for item in active_mapped}
@@ -4187,7 +4187,7 @@ class TopicHistoryEngine:
             stored = await asyncio.to_thread(
                 save_history_state, self.store, state, events=[success_event], now=now
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicHistory] memory commit failed: %s", exc)
             return "persist_failed", "memory_persist_failed"
         # Copy field-by-field: rebinding the parameter would not reach the
@@ -4245,7 +4245,7 @@ class TopicHistoryEngine:
             response = await self.invoke_stage(
                 "topic_plan", _PLANNER_SYSTEM_PROMPT, payload_text
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicHistory] topic_plan invoke failed: %s", exc)
             response = None
         personas, reason = validate_planner_output(response, anchors)
@@ -4297,7 +4297,7 @@ class TopicHistoryEngine:
             response = await self.invoke_stage(
                 "expert_batch", _EXPERT_SYSTEM_PROMPT, expert_text
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicHistory] expert_batch invoke failed: %s", exc)
             response = None
         candidates, reason = validate_expert_batch(
@@ -4340,7 +4340,7 @@ class TopicHistoryEngine:
             return
         try:
             await asyncio.to_thread(prune, now=self.now())
-        except Exception as exc:  # noqa: BLE001 - serving must not fail on maintenance
+        except Exception as exc:
             logger.warning("[TopicHistory] store prune failed: %s", exc)
 
     async def refresh(
@@ -4463,7 +4463,7 @@ class TopicHistoryEngine:
                     events=mapping_events,
                     now=self.now(),
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[TopicHistory] mapping commit failed: %s", exc)
                 outcome.status = "blocked"
                 outcome.reason = "mapping_persist_failed"

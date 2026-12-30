@@ -146,7 +146,7 @@ def _current_request_identity() -> str:
         headers = getattr(request, "headers", None)
         if headers is not None:
             return _identity_from_authorization(headers.get("authorization", ""))
-    except Exception:  # noqa: BLE001 - 测试网关：读不到回退包装层身份
+    except Exception:
         pass
     return _GATEWAY_IDENTITY.get()
 
@@ -372,7 +372,7 @@ async def _serve(app: Any):
         server.should_exit = True
         try:
             await asyncio.wait_for(task, timeout=10)
-        except Exception:  # noqa: BLE001 - 关停失败不影响断言
+        except Exception:
             task.cancel()
 
 

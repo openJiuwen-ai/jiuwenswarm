@@ -22,7 +22,7 @@ import websockets
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
-from runtime_logs import latest_worker_pid  # noqa: E402
+from runtime_logs import latest_worker_pid
 
 WS_URL = "ws://localhost:20000/ws?user_id=recheck-user"
 VERDICTS = {}

@@ -74,7 +74,7 @@ def _find_ffmpeg() -> str | None:
 
         exe = str(imageio_ffmpeg.get_ffmpeg_exe() or "").strip()
         return exe or None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -174,7 +174,7 @@ def _synthesize_bed(dest: Path, *, duration: float, kind: str) -> bool:
     try:
         proc = run_ffmpeg([ffmpeg, *args], timeout=20)
         return proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.info("ffmpeg audio bed failed", exc_info=True)
         return False
 
@@ -248,7 +248,7 @@ async def render_bgm(
         generated, warning = await _try_music_api(node, ctx, duration_sec=duration, instructions=instructions)
     except FfmpegCancelled:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Designer BGM backend raised for %s", ctx.node_id, exc_info=True)
         generated, warning = None, f"music backend failed: {type(exc).__name__}: {exc}"
     if generated is not None:

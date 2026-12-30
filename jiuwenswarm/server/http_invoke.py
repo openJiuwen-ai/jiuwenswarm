@@ -29,7 +29,7 @@ async def _request_tenant_scope(ctx: RequestContext):
     if callable(execution_runtime):
         try:
             runtime = execution_runtime()
-        except Exception:  # noqa: BLE001 — 测试假对象可能没有完整工具箱
+        except Exception:
             runtime = None
         if runtime is not None and hasattr(runtime, "resolve_manager"):
             async with bind_request_tenant(ctx):

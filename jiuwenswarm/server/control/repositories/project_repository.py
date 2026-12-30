@@ -83,7 +83,7 @@ def _handle_project_request(request: AgentRequest) -> AgentResponse:
             return _from_triple(
                 request, resolve_cron_binding(params, request.channel_id)
             )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[project_repository] %s failed: %s", method, exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     return build_error_response(

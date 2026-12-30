@@ -24,8 +24,8 @@ import uuid
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
-from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
-from runtime_logs import latest_worker_pid  # noqa: E402
+from recheck_issues import Client, WS_URL, note, collect_state
+from runtime_logs import latest_worker_pid
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

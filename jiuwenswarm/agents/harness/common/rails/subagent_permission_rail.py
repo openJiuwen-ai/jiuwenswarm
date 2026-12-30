@@ -220,7 +220,7 @@ class SubagentPermissionRail(ConfirmInterruptRail):
     def _enabled(self) -> bool:
         try:
             return is_skill_authorization_enabled(self._config_provider())
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[skill_authorization] subagent.permission.flag_read_failed",
                 exc_info=True,
@@ -231,7 +231,7 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         """手工合成裁决配置：生效配置（全局 + 会话 overlay）+ 当前 ACTIVE Grant overlay。"""
         try:
             base = self._config_provider()
-        except Exception:  # noqa: BLE001 — 配置读取失败按空配置（全 ASK）处理
+        except Exception:
             logger.warning(
                 "[skill_authorization] subagent.permission.config_read_failed",
                 exc_info=True,
@@ -394,7 +394,7 @@ class SubagentPermissionRail(ConfirmInterruptRail):
                         f"{result.matched_rule or 'permission_engine'}|owner_scopes:{owner_level}"
                     )
                     result.reason = f"owner_scopes 将权限收紧为 {tightened.value}"
-        except Exception:  # noqa: BLE001 — owner 上下文存在时异常必须拒绝
+        except Exception:
             logger.warning(
                 "[skill_authorization] subagent.permission.owner_scope_failed",
                 exc_info=True,
@@ -501,7 +501,7 @@ class SubagentPermissionRail(ConfirmInterruptRail):
             return self.reject(
                 tool_result="[PERMISSION_DENIED] 子 Agent 权限审批已取消或请求过多",
             )
-        except Exception:  # noqa: BLE001 — 审批通道异常 fail-closed：仅拒绝当前调用
+        except Exception:
             logger.warning(
                 "[skill_authorization] subagent.permission.ask_channel_error session=%s scope=%s tool=%s",
                 session_id,

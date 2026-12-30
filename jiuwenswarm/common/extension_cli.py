@@ -206,7 +206,7 @@ class LocalControl:
                 await writer.drain()
         except (OSError, ValueError):
             logger.debug("[ExtensionCLI] local connection closed or rejected")
-        except Exception:  # noqa: BLE001 - keep the host running after a failed management request
+        except Exception:
             logger.exception("[ExtensionCLI] local request failed")
             try:
                 response = {"id": request_id, "ok": False, "payload": {

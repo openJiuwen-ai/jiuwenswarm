@@ -83,7 +83,7 @@ def _consent_state(store: Any = None) -> dict[str, Any]:
         if _MISSING_TABLE not in str(exc):
             logger.warning("[Recommendation] consent state unreadable at %s: %s", path, exc)
         return _unset_consent()
-    except Exception as exc:  # noqa: BLE001 - a damaged store must not break the caller
+    except Exception as exc:
         logger.warning("[Recommendation] consent state unreadable at %s: %s", path, exc)
         return _unset_consent()
     if row is None:
@@ -320,7 +320,7 @@ def migrate_recommendation_consent_state() -> bool:
                 deleted_at=epoch if epoch is not None else current["deleted_at"],
                 now=time.time(),
             )
-        except Exception as exc:  # noqa: BLE001 - keep the config keys rather than lose the state
+        except Exception as exc:
             logger.warning("[Recommendation] consent state not migrated: %s", exc)
             return False
 

@@ -179,7 +179,7 @@ def _cleanup_session_shell_processes(session_id: str) -> int:
         )
 
         install_shell_tool_safety_hooks()
-    except Exception:  # noqa: BLE001 - optional safety hook installation
+    except Exception:
         pass
     try:
         from openjiuwen.core.sys_operation.shell_process_registry import (
@@ -194,7 +194,7 @@ def _cleanup_session_shell_processes(session_id: str) -> int:
                 session_id,
             )
         return killed
-    except Exception:  # noqa: BLE001 - helper is optional depending on environment
+    except Exception:
         logger.debug("[PTC] shell process tree cleanup skipped for session=%s", session_id)
         return 0
 
@@ -304,7 +304,7 @@ class ScriptRunHandler:
         if self._program_store is not None:
             try:
                 await self._program_store.prepare()
-            except Exception as exc:  # noqa: BLE001 - fail the run before JS starts
+            except Exception as exc:
                 self.status = ScriptRunStatus.FAILED
                 self._error_text = f"Store prepare failed: {type(exc).__name__}: {exc}"
                 self._store_telemetry = self._program_store.discard()
@@ -320,7 +320,7 @@ class ScriptRunHandler:
             if self.session_id:
                 shell_sid_token = set_shell_session_id(self.session_id)
                 reset_shell_sid = reset_shell_session_id
-        except Exception:  # noqa: BLE001 - optional registry
+        except Exception:
             pass
         try:
             outcome = await self._session.start(
@@ -342,7 +342,7 @@ class ScriptRunHandler:
             if not self.status.is_terminal:
                 self.status = ScriptRunStatus.CANCELLED
                 self._error_text = "Script run cancelled."
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if not self.status.is_terminal:
                 self.status = ScriptRunStatus.FAILED
                 self._error_text = f"{type(exc).__name__}: {exc}"
@@ -376,10 +376,10 @@ class ScriptRunHandler:
                 except asyncio.CancelledError:
                     try:
                         self._store_telemetry = await asyncio.shield(commit_task)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         self.status = ScriptRunStatus.FAILED
                         self._error_text = f"Store commit failed: {type(exc).__name__}: {exc}"
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     self.status = ScriptRunStatus.FAILED
                     self._error_text = f"Store commit failed: {type(exc).__name__}: {exc}"
             else:
@@ -563,7 +563,7 @@ class ScriptRunHandler:
                     "ptc.store.session_bytes": telemetry.session_store_bytes,
                 }.items():
                     span.set_attribute(key, value)
-            except Exception:  # noqa: BLE001 - tracing is optional
+            except Exception:
                 pass
         await self._transformer.emit_activity(
             run_id=self.run_id,

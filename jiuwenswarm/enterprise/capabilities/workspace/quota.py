@@ -577,7 +577,7 @@ def _pick_policy(
         try:
             if not matches(_decode_match_expr(row.get("match_expr")), identity):
                 continue
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # match_expr evaluation rejects this policy (e.g. unknown name when
             # the locked openjiuwen-e2a allowlist lacks a field). Log at debug
             # so silent fallback to local_default stays observable instead of
@@ -610,7 +610,7 @@ def resolve_tenant_root(tenant_root: Path | None = None) -> Path:
             bound = TenantContext.current_tenant_root()
             if bound is not None:
                 root = bound
-        except Exception:  # noqa: BLE001
+        except Exception:
             root = None
     if root is None:
         from jiuwenswarm.enterprise.tenant.tenant_paths import (

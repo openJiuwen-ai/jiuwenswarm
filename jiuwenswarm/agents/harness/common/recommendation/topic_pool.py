@@ -804,7 +804,7 @@ class BackgroundGenerationCoordinator:
                             await generation_task
                         except asyncio.CancelledError:
                             pass
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             pass
                         self.record_generation_event(
                             "background_generation_deadline",
@@ -813,7 +813,7 @@ class BackgroundGenerationCoordinator:
                         )
                         return "background_generation_deadline"
                     result = generation_task.result()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 self.record_generation_event(
                     "background_generation_failed",
                     trigger_key,
@@ -977,7 +977,7 @@ class BackgroundGenerationCoordinator:
                     await generation_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             self.record_generation_event(
                 "background_generation_cancelled",
@@ -992,7 +992,7 @@ class BackgroundGenerationCoordinator:
                     await generation_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             current = asyncio.current_task()
             if self._inflight.get(token) is current:

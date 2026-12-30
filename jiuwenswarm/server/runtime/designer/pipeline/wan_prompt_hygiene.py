@@ -86,7 +86,7 @@ def positive_continuity_clause(
             character_name_map,
             on_screen_ids,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         def character_name_map(_chars: Any) -> dict[str, str]:  # type: ignore[misc]
             return {}
 

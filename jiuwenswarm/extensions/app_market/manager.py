@@ -385,7 +385,7 @@ class AppMarketManager:
             if project_request is not None and not self._service.has_project_binding(manifest):
                 try:
                     await self.bind_app_project(manifest, project_request)
-                except Exception as exc:  # noqa: BLE001 - start can retry project resolution
+                except Exception as exc:
                     manifest.project_id, manifest.project_dir, manifest.project_work_mode = detached_context
                     logger.warning("Project binding failed while converting %s: %s", app_id, exc)
             if (manifest.project_id, manifest.project_dir, manifest.project_work_mode) != previous_context:
@@ -1404,7 +1404,7 @@ class AppMarketManager:
             job.error_code = exc.code
             job.error = str(exc)
             job.cancellable = False
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Hub app install failed: app_id=%s", job.app_id)
             job.state = "failed"
             job.error_code = "app_register_failed"
@@ -1459,7 +1459,7 @@ class AppMarketManager:
                 job.error_code = exc.code
                 job.error = str(exc)
             job.cancellable = False
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Hub app update failed: app_id=%s", app_id)
             job.state = "failed"
             job.error_code = "app_register_failed"
@@ -1499,7 +1499,7 @@ class AppMarketManager:
             return
         try:
             hidden, _ = await request(ReqMethod.PROJECT_REMOVE, {"project_id": app.project_id})
-        except Exception:  # noqa: BLE001 - deregistration already succeeded
+        except Exception:
             logger.warning("Could not hide the removed project of %s", app.app_id, exc_info=True)
             return
         if not hidden:

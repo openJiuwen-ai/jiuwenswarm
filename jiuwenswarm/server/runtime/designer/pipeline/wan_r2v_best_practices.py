@@ -152,7 +152,7 @@ def ensure_style_lock(
         )
 
         return default_style_lock(prompt, scene_desc)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {
             "look": (
                 "cartoonish animated feature look, flat shapes, soft rendering, rounded forms, "

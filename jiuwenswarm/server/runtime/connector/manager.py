@@ -29,7 +29,7 @@ def _is_enterprise() -> bool:
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         return bool(is_enterprise())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -112,7 +112,7 @@ class ConnectorSourceManager:
         for factory in cls._list_extensions():
             try:
                 config = factory.default_source_config()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "connector source extension %s failed to provide default source config",
                     getattr(factory, "provider_type", "?"),
@@ -368,7 +368,7 @@ class ConnectorSourceManager:
             loaded = await load_effective_enterprise_config(
                 request, frozenset({SOURCE_CONFIG_SLOT})
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[ConnectorSourceManager] enterprise connector source load failed",
                 exc_info=True,
@@ -388,7 +388,7 @@ class ConnectorSourceManager:
             await self.apply_connector_source_configs(
                 [{"custom_config": {"connector_sources": entries}}]
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.error(
                 "[ConnectorSourceManager] enterprise connector source apply failed",
                 exc_info=True,

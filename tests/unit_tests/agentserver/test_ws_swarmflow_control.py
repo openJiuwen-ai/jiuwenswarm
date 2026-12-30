@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace  # noqa: F401  (kept for parity with sibling tests)
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 

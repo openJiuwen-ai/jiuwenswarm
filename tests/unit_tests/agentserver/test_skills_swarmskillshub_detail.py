@@ -74,7 +74,7 @@ async def test_swarmskillshub_detail_success_whitelist_merge(tmp_path):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
     calls: list[tuple[str, dict | None]] = []
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         calls.append((path, kwargs.get("params")))
         if path == "/api/v1/plugins":
             return _plugin_list_payload()
@@ -112,7 +112,7 @@ async def test_swarmskillshub_detail_uses_public_latest_not_latest_version(tmp_p
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
     seen_versions: list[str] = []
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         if path == "/api/v1/plugins":
             return _plugin_list_payload(public_latest_version="1.0.0")
         assert "/versions/" in path
@@ -131,7 +131,7 @@ async def test_swarmskillshub_detail_uses_public_latest_not_latest_version(tmp_p
 async def test_swarmskillshub_detail_empty_public_latest_not_found(tmp_path):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         assert path == "/api/v1/plugins"
         return {
             "items": [
@@ -161,7 +161,7 @@ async def test_swarmskillshub_detail_falls_back_to_latest_version_when_public_mi
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
     seen_versions: list[str] = []
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         if path == "/api/v1/plugins":
             return {
                 "items": [
@@ -193,7 +193,7 @@ async def test_swarmskillshub_detail_falls_back_to_latest_version_when_public_mi
 async def test_swarmskillshub_detail_asset_missing_not_found(tmp_path):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         return {"items": [{"asset_id": "other-skill", "public_latest_version": "1.0.0"}]}
 
     manager.set_mock_get_data(_fake_get_data)
@@ -218,7 +218,7 @@ async def test_swarmskillshub_detail_ignores_frontend_market_url_and_token(tmp_p
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
     seen: dict = {}
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         seen["base_url"] = kwargs.get("base_url")
         seen["token"] = kwargs.get("token")
         seen["system_token"] = kwargs.get("system_token")
@@ -247,7 +247,7 @@ async def test_swarmskillshub_detail_ignores_frontend_market_url_and_token(tmp_p
 async def test_swarmskillshub_detail_upstream_failure_mapped(tmp_path):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         raise RuntimeError("Team Skills Hub API 错误 HTTP 500: secret-upstream-body")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -283,7 +283,7 @@ async def test_swarmskillshub_detail_skips_artifact_when_detail_desc_present(tmp
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
     artifact_called = False
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         nonlocal artifact_called
         if path.startswith("/api/v1/artifacts/"):
             artifact_called = True
@@ -292,7 +292,7 @@ async def test_swarmskillshub_detail_skips_artifact_when_detail_desc_present(tmp
             return _plugin_list_payload()
         return _version_detail_payload()
 
-    async def _unexpected_download(*args, **kwargs):  # noqa: ANN001
+    async def _unexpected_download(*args, **kwargs):
         raise AssertionError("should not download zip")
 
     manager.set_mock_get_data(_fake_get_data)
@@ -307,7 +307,7 @@ async def test_swarmskillshub_detail_skips_artifact_when_detail_desc_present(tmp
 async def test_swarmskillshub_detail_hydrates_from_readme_when_detail_desc_empty(tmp_path, monkeypatch):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         if path == "/api/v1/plugins":
             return _plugin_list_payload()
         if path == "/api/v1/plugins/demo-skill/versions/2.0.0":
@@ -322,7 +322,7 @@ async def test_swarmskillshub_detail_hydrates_from_readme_when_detail_desc_empty
             "version": "2.0.0",
         }
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         assert url == "https://cdn.example/demo.zip"
         return _make_skill_zip_bytes(with_readme=True, with_skill_md=True)
 
@@ -338,7 +338,7 @@ async def test_swarmskillshub_detail_hydrates_from_readme_when_detail_desc_empty
 async def test_swarmskillshub_detail_hydrates_from_skill_md_body_without_readme(tmp_path, monkeypatch):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         if path == "/api/v1/plugins":
             return _plugin_list_payload()
         if "/versions/" in path:
@@ -347,7 +347,7 @@ async def test_swarmskillshub_detail_hydrates_from_skill_md_body_without_readme(
             return payload
         return {"download_url": "https://cdn.example/demo.zip", "checksum_sha256": ""}
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return _make_skill_zip_bytes(with_readme=False, with_skill_md=True)
 
     manager.set_mock_get_data(_fake_get_data)
@@ -363,7 +363,7 @@ async def test_swarmskillshub_detail_hydrates_readme_at_package_root(tmp_path, m
     """README 在包根、SKILL.md 在子目录时仍应回填 README（对齐官网）."""
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         if path == "/api/v1/plugins":
             return _plugin_list_payload()
         if "/versions/" in path:
@@ -385,7 +385,7 @@ async def test_swarmskillshub_detail_hydrates_readme_at_package_root(tmp_path, m
             )
         return buf.getvalue()
 
-    async def _fake_download(url, **kwargs):  # noqa: ANN001
+    async def _fake_download(url, **kwargs):
         return _zip_readme_at_root()
 
     manager.set_mock_get_data(_fake_get_data)
@@ -401,7 +401,7 @@ async def test_swarmskillshub_detail_hydrates_readme_at_package_root(tmp_path, m
 async def test_swarmskillshub_detail_artifact_failure_soft_fallback(tmp_path, monkeypatch):
     manager = SwarmSkillsHubDetailHarness(workspace_dir=str(tmp_path))
 
-    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+    async def _fake_get_data(path, **kwargs):
         if path == "/api/v1/plugins":
             return _plugin_list_payload()
         if "/versions/" in path:

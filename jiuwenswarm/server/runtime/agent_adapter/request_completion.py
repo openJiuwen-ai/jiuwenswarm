@@ -58,7 +58,7 @@ def _announce_durable_completion(
         if host is not None:
             try:
                 host.on_chat_completed(session_id, request_id)
-            except Exception:  # noqa: BLE001 - replenishment must not block the receipt
+            except Exception:
                 logger.warning(
                     "topic replenishment after completion failed: session_id=%s",
                     session_id,

@@ -467,7 +467,7 @@ async def classify_reference_images(
         if not reads:
             logger.info("reference image classification returned no route for %s", roster)
         return reads
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("reference image classification failed: %s", exc)
         return []
 
@@ -1273,7 +1273,7 @@ def _preview_reference(item: dict[str, Any], *, kind: str, index: int) -> dict[s
             parsed = urlparse(uri)
             path = Path(url2pathname(unquote(parsed.path)))
             path_raw = str(path)
-        except Exception:  # noqa: BLE001
+        except Exception:
             path_raw = ""
     return {
         "id": str(item.get("id") or f"ref_{index:02d}"),

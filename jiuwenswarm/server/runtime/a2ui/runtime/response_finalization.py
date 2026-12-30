@@ -99,7 +99,7 @@ async def finalize_a2ui_assistant_content(
             (time.perf_counter() - started_at) * 1000,
         )
         return _a2ui_timeout_fallback(content)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("A2UI response finalization failed: request_id=%s error=%s", request_id, exc)
         return content
 
@@ -167,7 +167,7 @@ async def _validate_parseable_tagged_a2ui_fast_path(content: str) -> tuple[bool,
         )
     except asyncio.TimeoutError:
         return False, "timeout"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("A2UI fast-path schema validation failed unexpectedly: error=%s", exc)
         return False, str(exc)
 
@@ -179,7 +179,7 @@ def _a2ui_timeout_fallback(content: str) -> str:
         readable = get_protocol_spec().format_for_text_channel(content)
         if readable:
             return readable
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("A2UI timeout fallback formatting failed: error=%s", exc)
     stripped = strip_tagged_a2ui_blocks(content or "")
     if stripped:

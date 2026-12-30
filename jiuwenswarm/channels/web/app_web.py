@@ -47,13 +47,13 @@ from jiuwenswarm.common.client.agent_http_bridge import (
     resolve_agent_http_base,
     resolve_agent_http_base_for_token,
     resolve_agent_upload_base,
-    set_agent_http_base_resolver,  # noqa: F401  — re-exported 扩展点
+    set_agent_http_base_resolver,
 )
 
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
-from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
+from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -159,7 +159,7 @@ def _splash_candidates() -> bool:
         from agent_gateway.extensions_v2.splash_hint import installed_splash_providers
 
         return bool(installed_splash_providers())
-    except Exception:  # noqa: BLE001 - an unreadable install counts as none; the Gateway answer decides
+    except Exception:
         logging.getLogger(__name__).debug("splash hint unavailable", exc_info=True)
         return False
 
@@ -174,7 +174,7 @@ def _appearance_providers() -> bool:
         from agent_gateway.extensions_v2.splash_hint import installed_appearance_providers
 
         return bool(installed_appearance_providers())
-    except Exception:  # noqa: BLE001 - an unreadable install counts as none; the Gateway answer decides
+    except Exception:
         logging.getLogger(__name__).debug("appearance hint unavailable", exc_info=True)
         return False
 
@@ -559,7 +559,7 @@ def _uses_agentos_routing() -> bool:
         gateway = (get_config_raw() or {}).get("gateway") or {}
         client = gateway.get("agent_client") or {}
         return str(client.get("type") or "").strip().lower() == "agentos_router"
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -1124,7 +1124,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     return
             elif self.command != "HEAD":
                 self.wfile.write(resp_body)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.log_error("proxy http error: %s", exc)
             if not headers_sent:
                 self._write_proxy_error(502, "proxy http error")
@@ -1357,7 +1357,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                                 return
                             continue
                         pending = pending[sent:]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.log_error(
                 "proxy ws error: %s",
                 _format_ws_diagnostics(
@@ -1371,12 +1371,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             )
             try:
                 self.send_error(502, "proxy ws error")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         finally:
             try:
                 upstream.close()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     def _send_desktop_forbidden(self) -> None:
@@ -1839,7 +1839,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             endpoint = SystemPluginRecovery().endpoint()
             parsed = urlparse(endpoint or "")
             port = parsed.port
-        except Exception:  # noqa: BLE001 - keep the emergency route isolated
+        except Exception:
             self.logger.warning("[SystemPluginRecovery] could not read sidecar endpoint", exc_info=True)
             return None
         query = parse_qs(parsed.query, keep_blank_values=True)
@@ -2623,7 +2623,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 if file_arg.replace("\\", "/") == "agent/workspace/agent-data.json":
                     try:
                         _generate_agent_data()
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         self._write_json(500, {"error": "generate_failed", "detail": str(exc)})
                         return
                 if not full_path.exists():
@@ -2931,7 +2931,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                             break
                         self.wfile.write(chunk)
                         remaining -= len(chunk)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.log_error("file download error: %s", exc)
             self._write_json(500, {"error": "download_failed", "detail": str(exc)})
 
@@ -2965,7 +2965,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             if range_header:
                 headers["Range"] = range_header
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
+            with urllib.request.urlopen(req, timeout=60) as upstream:
                 status = int(getattr(upstream, "status", 200))
                 self.send_response(status)
                 for header_name in (
@@ -3005,7 +3005,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             body = b""
             try:
                 body = exc.read()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 body = b""
             try:
                 self.send_response(int(exc.code))
@@ -3021,10 +3021,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(body)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             return True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.logger.warning("[file-api/download] 代理转发失败: %s", exc)
             if headers_sent:
                 # The response head (and likely a partial body) already went out
@@ -3080,7 +3080,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     target.write_bytes(body)
                     self._write_json(200, {"path": str(target), "size": len(body)})
                     return
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self.logger.warning("[file-api/upload] local legacy persist failed: %s", exc)
                 self._write_json(500, {"error": "upload_failed"})
                 return
@@ -3100,7 +3100,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(body))},
         )
         try:
-            with urllib.request.urlopen(req, timeout=300) as upstream:  # noqa: S310
+            with urllib.request.urlopen(req, timeout=300) as upstream:
                 status = int(getattr(upstream, "status", 200))
                 raw = upstream.read()
         except urllib.error.HTTPError as exc:
@@ -3108,10 +3108,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raw = b""
             try:
                 raw = exc.read()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 raw = b""
             status = int(exc.code)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.logger.warning("[file-api/upload] 代理转发失败: %s", exc)
             self._write_json(503, {"error": "agent_server_unavailable"})
             return
@@ -3168,7 +3168,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 status, skill_sync_http.skill_sync_http_error_body(exc.code, exc.message)
             )
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 预检兜底：任何未预期异常（如畸形 header 触发的解析错误）
             # 都不得冒泡到 BaseHTTPRequestHandler 打印 traceback 断连
             self.log_error("skill-sync precheck failed: %s", exc)
@@ -3279,7 +3279,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/file-api/rebuild-agent-data":
             try:
                 _generate_agent_data()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self._write_json(500, {"error": "rebuild_failed", "detail": str(exc)})
                 return
 
@@ -3633,7 +3633,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self.send_error(404 if read else 405)
         return False
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
@@ -3684,7 +3684,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
@@ -3735,35 +3735,35 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         self.send_error(405, "method not allowed")
 
-    def do_PUT(self) -> None:  # noqa: N802
+    def do_PUT(self) -> None:
         if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
-    def do_PATCH(self) -> None:  # noqa: N802
+    def do_PATCH(self) -> None:
         if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
-    def do_DELETE(self) -> None:  # noqa: N802
+    def do_DELETE(self) -> None:
         if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
+    def do_OPTIONS(self) -> None:
         if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
-    def do_HEAD(self) -> None:  # noqa: N802
+    def do_HEAD(self) -> None:
         if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
@@ -3785,10 +3785,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         super().do_HEAD()
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A002
+    def log_message(self, format: str, *args) -> None:
         self.logger.info("%s - %s", self.address_string(), self._redact_desktop_token(format % args))
 
-    def log_error(self, format: str, *args) -> None:  # noqa: A002
+    def log_error(self, format: str, *args) -> None:
         self.logger.error("%s - %s", self.address_string(), self._redact_desktop_token(format % args))
 
     def _redact_desktop_token(self, message: str) -> str:
@@ -4355,7 +4355,7 @@ def main() -> None:
                 logger.info(
                     "[jiuwenswarm-web] removed %s stale skill uploads", removed
                 )
-        except Exception as exc:  # noqa: BLE001 - 清理失败不应阻断启动
+        except Exception as exc:
             logger.debug("[jiuwenswarm-web] skill upload cleanup skipped: %s", exc)
 
     # 技能导入临时上传的兜底回收放到后台线程，避免拖慢 Web 启动。
@@ -4395,7 +4395,7 @@ def main() -> None:
         try:
             logger = _setup_logger(logs_root, args.log_level)
             _ConfiguredHandler.logger = logger
-        except Exception as exc:  # noqa: BLE001 - preserve serving on logging failure
+        except Exception as exc:
             logger.warning("Failed to configure web file logging: %s", exc)
 
         logger.info("[jiuwenswarm-web] serving %s", dist_dir)
@@ -4419,7 +4419,7 @@ def main() -> None:
                 json.dumps({"pid": os.getpid(), "argv": sys.argv[:]}, indent=2),
                 encoding="utf-8",
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to write web process info: %s", exc)
 
         # Gateway 未就绪不阻塞静态页服务；前端会自行重连。

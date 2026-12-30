@@ -151,7 +151,7 @@ async def generate_team_name(
                 failure = TeamNameGenerationError(
                     f"attempt timed out after {timeout_seconds:g} seconds"
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 failure = exc
 
             logger.warning(

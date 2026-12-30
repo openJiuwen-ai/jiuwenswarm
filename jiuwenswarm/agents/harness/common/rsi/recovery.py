@@ -47,7 +47,7 @@ class RsiWorkspaceRecovery:
                 self.projector.register_root(task.task_id)
                 target, cause = self._target_status(task)
                 self.store.update_status(task.task_id, [task.status], target, cause=cause)
-            except Exception as exc:  # noqa: BLE001 - isolate one corrupt task at startup
+            except Exception as exc:
                 logger.exception("[RSI] workspace recovery failed: task=%s", task.task_id)
                 summary["errors"].append({"task_id": task.task_id, "error": str(exc)})
                 continue
@@ -91,7 +91,7 @@ def _read_provider_state(adapter: Any, task_id: str) -> Any:
         return None
     try:
         state = reader(task_id)
-    except Exception as exc:  # noqa: BLE001 - provider recovery is best effort
+    except Exception as exc:
         logger.warning("[RSI] provider state unavailable during recovery: task=%s error=%s", task_id, exc)
         return None
     if state is None:

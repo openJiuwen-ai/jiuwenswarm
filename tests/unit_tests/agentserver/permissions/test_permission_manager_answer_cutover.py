@@ -1,7 +1,6 @@
 """Keep old manual answers on their runtime after the desired mode changes."""
 
 # Imported pytest fixtures intentionally share test parameter names.
-# ruff: noqa: F811
 
 import asyncio
 from copy import deepcopy
@@ -20,8 +19,8 @@ from jiuwenswarm.server.runtime.agent_manager import AgentManager, _make_agent_c
 from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import (
     _interrupt,
     _request,
-    answer_host,  # noqa: F401
-    cold,  # noqa: F401
+    answer_host,
+    cold,
 )
 
 

@@ -47,7 +47,7 @@ def _trace_recorder(trace_state: dict[str, Any] | None) -> Any:
         from jiuwenswarm.runtime_trace.lifecycle import current_recorder
 
         return current_recorder()
-    except Exception:  # noqa: BLE001 - tracing must not affect startup
+    except Exception:
         return None
 
 
@@ -70,7 +70,7 @@ async def _cold_load_logging_levels() -> None:
         )
 
         await reload_logging_levels_from_gateway_db()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[Worker] logging_config cold load skipped", exc_info=True)
 
 
@@ -92,7 +92,7 @@ def _start_workspace_usage_reconciler() -> None:
         )
 
         start_usage_reconciler()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[Worker] workspace usage reconciler start skipped", exc_info=True)
 
 
@@ -107,7 +107,7 @@ async def _cold_load_audit_log_config() -> None:
         )
 
         await reload_audit_log_config_from_gateway_db()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[Worker] audit_log_config cold load skipped", exc_info=True)
 
 
@@ -246,7 +246,7 @@ async def _start_worker_runtime(
         from jiuwenswarm.telemetry.audit import install_audit_emit_provider
 
         install_audit_emit_provider()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[Worker] audit emit provider skipped", exc_info=True)
     await _cold_load_logging_levels()
     await _cold_load_audit_log_config()
@@ -277,7 +277,7 @@ async def _start_worker_runtime(
                     worker_instance=trace_state.get("instance"),
                     generation=trace_state.get("generation"),
                 )
-            except Exception:  # noqa: BLE001 - trace must not block startup
+            except Exception:
                 logger.warning(
                     "[Worker] runtime trace attach failed", exc_info=True
                 )
@@ -441,5 +441,5 @@ def _start_profile_prewarm(runtime: WorkerRuntime) -> None:
     runtime.server._profile_prewarmer = runtime.profile_prewarmer
     try:
         runtime.profile_prewarmer.start()
-    except Exception as exc:  # noqa: BLE001 - optional preparation cannot fail required startup
+    except Exception as exc:
         logger.warning("[Worker] profile prewarm not started: %s", type(exc).__name__)

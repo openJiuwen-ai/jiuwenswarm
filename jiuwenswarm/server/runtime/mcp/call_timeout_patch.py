@@ -115,7 +115,7 @@ def stamp_mcp_tool_card_timeouts(manager: Any) -> None:
                     **properties,
                     "resilience": {**resilience, "timeout_s": timeout_s},
                 }
-            except Exception as exc:  # noqa: BLE001 — best-effort, must not break discovery
+            except Exception as exc:
                 logger.warning(
                     "[mcp-timeout] failed to stamp timeout_s=%.1fs onto tool card %r: %r",
                     timeout_s,
@@ -201,13 +201,13 @@ def apply_mcp_call_timeout_patch(default_timeout: float = DEFAULT_CALL_TIMEOUT) 
                     # Older clients: tear down so the next call fails fast.
                     try:
                         await self.disconnect()
-                    except BaseException as disc_exc:  # noqa: BLE001
+                    except BaseException as disc_exc:
                         from jiuwenswarm.server.runtime.mcp.exc_group import (
                             reraise_as_exception,
                         )
                         try:
                             reraise_as_exception(disc_exc)
-                        except Exception as coerce_exc:  # noqa: BLE001
+                        except Exception as coerce_exc:
                             logger.warning(
                                 "[mcp-timeout] %s.%s disconnect after timeout also failed: %r",
                                 cls.__name__,

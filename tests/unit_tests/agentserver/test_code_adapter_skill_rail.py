@@ -19,7 +19,7 @@ import openjiuwen.agent_evolving.trajectory as _traj_mod
 if not hasattr(_traj_mod, "InMemoryTrajectoryRegistry"):
     _traj_mod.InMemoryTrajectoryRegistry = MagicMock
 
-from jiuwenswarm.server.runtime.agent_adapter.interface_code import (  # noqa: E402
+from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
 )
 

@@ -82,7 +82,7 @@ async def _emit_roster_event(parent_session: Any, projection: dict[str, Any]) ->
         )
 
         await emit_subagent_updated(parent_session, projection=projection)
-    except Exception as exc:  # noqa: BLE001 - roster emission must never break the tool
+    except Exception as exc:
         _logger.warning("[task-tool-events] roster emission failed: %s", exc)
 
 
@@ -160,7 +160,7 @@ class _SyncActivityEmitter:
                 chunk,
                 task_id=self._subagent_id,
             )
-        except Exception as exc:  # noqa: BLE001 - projection must never break the tool
+        except Exception as exc:
             self._record_failure(exc)
             return
         for activity in activities:
@@ -172,7 +172,7 @@ class _SyncActivityEmitter:
             return
         try:
             pending = self._ensure_projector().flush_pending(task_id=self._subagent_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._record_failure(exc)
             return
         for activity in pending:
@@ -217,7 +217,7 @@ class _SyncActivityEmitter:
                 )
             )
             self._consecutive_failures = 0
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._record_failure(exc)
 
     def _record_failure(self, exc: Exception) -> None:

@@ -322,7 +322,7 @@ class DiagnosisService:
             interrupted = self._store.mark_running_interrupted()
             if interrupted:
                 logger.info("[diagnosis] marked %d stale running record(s) as interrupted", interrupted)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[diagnosis] startup interruption sweep failed", exc_info=True)
 
     # ── access ────────────────────────────────────────────────────────
@@ -340,7 +340,7 @@ class DiagnosisService:
             raise DiagnosisHostError("BAD_REQUEST", "invalid session_id", 400)
         try:
             metadata = self._metadata_loader(normalized)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[diagnosis] session metadata lookup failed: session_id=%s", normalized)
             raise DiagnosisHostError("INTERNAL_ERROR", "session lookup failed", 500) from exc
         if not metadata:
@@ -429,7 +429,7 @@ class DiagnosisService:
             snapshot, excluded_running = await load_trajectory_snapshot(self._reader_provider(), session_id)
         except DiagnosisHostError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[diagnosis] trajectory read failed: session_id=%s", session_id)
             raise DiagnosisHostError("INTERNAL_ERROR", "trajectory read failed", 500) from exc
         # Range resolution and indexing are CPU work over the whole trajectory;
@@ -513,7 +513,7 @@ class DiagnosisService:
             logger.warning("[diagnosis] engine reported failure: session_id=%s code=%s", session_id, exc.code)
             final_status = DiagnosisStatus.FAILED
             record.error = DiagnosisError(code=exc.code, message=exc.message)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[diagnosis] engine failed: session_id=%s", session_id)
             final_status = DiagnosisStatus.FAILED
             record.error = DiagnosisError(code="INTERNAL_ERROR", message=str(exc) or type(exc).__name__)
@@ -532,7 +532,7 @@ class DiagnosisService:
         state.finishing = True
         try:
             await self._persist(session_id, record)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[diagnosis] final persist failed: session_id=%s", session_id)
         try:
             await self._send_status(session_id, record)
@@ -608,7 +608,7 @@ class DiagnosisService:
         if event.kind == "stage_finished":
             try:
                 await self._persist(session_id, record)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("[diagnosis] stage persist failed: session_id=%s", session_id, exc_info=True)
 
     async def _on_reward(self, session_id: str, state: _RunState, event: EngineEvent) -> None:
@@ -630,7 +630,7 @@ class DiagnosisService:
         await self._safe_push(session_id, PROGRESS_EVENT, progress.model_dump(mode="json", exclude_none=True))
         try:
             await self._persist(session_id, record)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[diagnosis] reward persist failed: session_id=%s", session_id, exc_info=True)
 
     async def _on_reward_failure_causes(
@@ -693,7 +693,7 @@ class DiagnosisService:
     def _session_exists(self, session_id: str) -> bool:
         try:
             return bool(self._metadata_loader(session_id))
-        except Exception:  # noqa: BLE001
+        except Exception:
             # An unreadable lookup must not lose a finished diagnosis.
             return True
 
@@ -725,7 +725,7 @@ class DiagnosisService:
     async def _safe_push(self, session_id: str, event: str, payload: dict[str, Any]) -> None:
         try:
             await self._push(session_id, event, payload)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[diagnosis] push failed: session_id=%s event=%s", session_id, event, exc_info=True)
 
     # ── cancel / delete ───────────────────────────────────────────────
@@ -822,7 +822,7 @@ class DiagnosisService:
             raise DiagnosisHostError("AGENT_UNAVAILABLE", "TTSE trigger is not configured", 502)
         try:
             snapshot, _excluded = await load_trajectory_snapshot(self._reader_provider(), session_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[diagnosis] trajectory read failed: session_id=%s", session_id)
             raise DiagnosisHostError("INTERNAL_ERROR", "trajectory read failed", 500) from exc
         now = utc_now_iso()

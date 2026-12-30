@@ -342,7 +342,7 @@ async def prepare_agentserver_packages() -> None:
             from jiuwenswarm.extensions_v2.webui_loading import publish_webui_packages
 
             await publish_webui_packages(data)
-    except Exception:  # noqa: BLE001 - a WebUI error must not block the backend services
+    except Exception:
         logger.exception("Could not publish the restored WebUI package selection")
 
 

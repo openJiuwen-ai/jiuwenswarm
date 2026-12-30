@@ -66,7 +66,7 @@ def preload_code_graph_grammars() -> bool:
 
 def _language_pack_importable() -> bool:
     try:
-        import tree_sitter_language_pack  # noqa: F401
+        import tree_sitter_language_pack
     except ImportError:
         return False
     return True

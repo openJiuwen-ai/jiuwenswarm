@@ -147,7 +147,7 @@ def _replay_front_startup_phases(recorder: object, config_end_ns: int) -> None:
             attributes={"runtime.stage": "config"},
         )
         recorder.end(handle, "success", mono_end=config_end_ns)
-    except Exception:  # noqa: BLE001 - tracing must not affect startup
+    except Exception:
         logger.warning("[AgentServer] runtime trace replay failed", exc_info=True)
 
 
@@ -182,7 +182,7 @@ def _end_startup_phase(
             mono_end=end_ns if isinstance(end_ns, int) else time.monotonic_ns(),
             attributes=attributes,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[AgentServer] runtime trace phase failed", exc_info=True)
 
 
@@ -198,7 +198,7 @@ def _close_startup_root(
             close_open_startup_root()
         else:
             close_open_startup_root(outcome=outcome, reason_code=reason_code)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[AgentServer] runtime trace startup close failed", exc_info=True)
 
 
@@ -313,7 +313,7 @@ async def _run(host: str, port: int) -> None:
         if callable(request_stop):
             try:
                 request_stop()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug(
                     "[AgentServer] supervisor stop request failed", exc_info=True
                 )
@@ -346,7 +346,7 @@ async def _run(host: str, port: int) -> None:
                     signal.signal(signum, _fallback_handler)
                 except (ValueError, OSError):
                     continue
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[AgentServer] fallback signal handler install failed",
                 exc_info=True,
@@ -377,7 +377,7 @@ async def _run(host: str, port: int) -> None:
                 startup_start_mono_ns=int(_PROCESS_START_T0 * 1_000_000_000),
             )
         trace_attach_end_ns = time.monotonic_ns()
-    except Exception:  # noqa: BLE001 - tracing must never block startup
+    except Exception:
         logger.warning("[AgentServer] runtime trace init failed", exc_info=True)
         trace_attach_end_ns = time.monotonic_ns()
         trace_recorder = None
@@ -433,7 +433,7 @@ async def _run(host: str, port: int) -> None:
         from jiuwenswarm.telemetry.audit import install_audit_emit_provider
 
         install_audit_emit_provider()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[AgentServer] audit emit provider skipped", exc_info=True)
 
     # 企业版：冷加载 Manager 下发的日志级别（Pod 拉起/重建时 DB 行生效）。
@@ -452,7 +452,7 @@ async def _run(host: str, port: int) -> None:
             # 空列、无此列、冷加载失败和单机版都保留第一次的 YAML / INFO。
             if explicit_harness_log_level() is not None:
                 _configure_openjiuwen_logging()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[AgentServer] logging_config cold load skipped",
             exc_info=True,
@@ -465,7 +465,7 @@ async def _run(host: str, port: int) -> None:
         )
 
         await reload_audit_log_config_from_gateway_db()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[AgentServer] audit_log_config cold load skipped",
             exc_info=True,
@@ -484,7 +484,7 @@ async def _run(host: str, port: int) -> None:
             logger.info(
                 "[AgentServer] workspace_quota_policy loaded from Gateway DB (if any)"
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[AgentServer] workspace_quota_policy cold load skipped",
             exc_info=True,
@@ -570,7 +570,7 @@ async def _run(host: str, port: int) -> None:
             # mask the original startup error.
             try:
                 await supervisor.abort_startup()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[AgentServer] supervisor abort after failed startup failed",
                     exc_info=True,
@@ -586,7 +586,7 @@ async def _run(host: str, port: int) -> None:
             nonlocal supervisor, startup_outcome, startup_reason
             try:
                 supervisor = await backend_task
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.exception("[AgentServer] runtime supervisor failed: %s", exc)
                 startup_outcome, startup_reason = "error", "ipc_timeout"
                 mark_failed = getattr(front.readiness, "mark_failed", None)
@@ -634,7 +634,7 @@ async def _run(host: str, port: int) -> None:
                 )
 
                 start_shutdown_root()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[AgentServer] runtime trace shutdown root failed",
                     exc_info=True,
@@ -666,7 +666,7 @@ async def _run(host: str, port: int) -> None:
                     )
 
                     await stop_usage_reconciler()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[AgentServer] workspace usage reconciler stop failed: %s", exc
                     )
@@ -708,7 +708,7 @@ async def _run(host: str, port: int) -> None:
                         if backend_task.done() and not backend_task.cancelled():
                             try:
                                 supervisor = backend_task.result()
-                            except Exception:  # noqa: BLE001
+                            except Exception:
                                 supervisor = None
                     if supervisor is not None:
                         # Detach only. The Worker keeps its loaded Runtime for the next Front.
@@ -795,7 +795,7 @@ async def _run(host: str, port: int) -> None:
                     outcome=final_outcome,
                     reason_code=final_reason,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[AgentServer] runtime trace drain failed", exc_info=True
                 )

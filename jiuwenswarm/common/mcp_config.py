@@ -72,7 +72,7 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     try:
         store = _credential_store()
         stored = store.get_all(name)
-    except Exception:  # noqa: BLE001 — no store / not an MCP → leave as-is
+    except Exception:
         return None
 
     def resolver(key: str) -> str | None:
@@ -131,7 +131,7 @@ def merge_selected_mcp_servers(
         seen.add(name)
         try:
             entry = get_mcp_server_config(name)
-        except Exception as exc:  # noqa: BLE001 - optional connector lookup
+        except Exception as exc:
             logger.warning(
                 "Skipping selected MCP %s: local configuration lookup failed (%s)",
                 name, type(exc).__name__,
@@ -165,7 +165,7 @@ def extract_enabled_mcp_server_entries(
 
         try:
             servers = get_mcp_servers()
-        except Exception:  # noqa: BLE001
+        except Exception:
             # Early bootstrap may not have a local store yet.
             pass
 
@@ -404,7 +404,7 @@ def _connector_server_entries() -> dict[str, dict[str, Any]]:
             for item in get_mcp_servers()
             if isinstance(item, dict)
         }
-    except Exception as exc:  # noqa: BLE001 — degrade, like the sibling reader
+    except Exception as exc:
         logger.warning("[mcp_config] connector server entries unavailable: %s", exc)
         return {}
 
@@ -418,7 +418,7 @@ def _connector_skills_roots() -> dict[str, str]:
     """
     try:
         items = _mcp_state().connected_mcp_skill_dirs()
-    except Exception as exc:  # noqa: BLE001 — degrade; state read via the provider
+    except Exception as exc:
         logger.warning("[mcp_config] connector skill dirs unavailable: %s", exc)
         return {}
     roots: dict[str, str] = {}
@@ -436,7 +436,7 @@ def _connector_state_record(name: str) -> dict[str, Any] | None:
     """One connector's state record, degrading to None on a bad read."""
     try:
         return _mcp_state().get_mcp_record(name)
-    except Exception as exc:  # noqa: BLE001 — one bad read skips one connector
+    except Exception as exc:
         logger.warning("[mcp_config] connector %s state read failed: %s", name, exc)
         return None
 
@@ -454,7 +454,7 @@ def _connector_mcp_config(
             credential_resolver=build_mcp_credential_resolver(name),
             resolve_node_launcher=True,
         )
-    except Exception as exc:  # noqa: BLE001 — one bad connector must not drop the rest
+    except Exception as exc:
         logger.warning("[mcp_config] connector %s server skipped: build failed: %s", name, exc)
         return None
     if cfg is None:
@@ -591,7 +591,7 @@ async def preflight_mcp_server_reachable(
     try:
         from mcp.types import LATEST_PROTOCOL_VERSION
         protocol_version = LATEST_PROTOCOL_VERSION
-    except Exception:  # noqa: BLE001
+    except Exception:
         protocol_version = "2025-06-18"
     body = json.dumps(
         {
@@ -643,7 +643,7 @@ async def preflight_mcp_server_reachable(
                         try:
                             await resp.aread()
                             snippet = (resp.text or "")[:120].replace("\n", " ")
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             pass
                         return False, f"http {resp.status_code} from server{(': ' + snippet) if snippet else ''}"
                     return True, f"ok (http {resp.status_code})"
@@ -656,7 +656,7 @@ async def preflight_mcp_server_reachable(
         return False, f"unreachable: {type(exc).__name__}: {exc}"
     except httpx.InvalidURL as exc:
         return False, f"invalid url: {exc}"
-    except Exception as exc:  # noqa: BLE001 — probe must never raise
+    except Exception as exc:
         return False, f"probe failed: {type(exc).__name__}: {exc}"
 
     if resp.status_code in (401, 403):
@@ -668,7 +668,7 @@ async def preflight_mcp_server_reachable(
         snippet = ""
         try:
             snippet = (resp.text or "")[:120].replace("\n", " ")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return False, f"http {resp.status_code} from server{(': ' + snippet) if snippet else ''}"
     return True, f"ok (http {resp.status_code})"
@@ -819,7 +819,7 @@ async def _fetch_mcp_tools_temp(
             entry = provider("mcp_credential").resolve_placeholders(
                 entry, _credential_store(), name
             )
-        except Exception as resolve_exc:  # noqa: BLE001
+        except Exception as resolve_exc:
             logger.debug("[mcp-config] placeholder resolve failed: %s", resolve_exc)
 
     cfg = build_mcp_server_config(entry, credential_resolver=resolver, resolve_node_launcher=True)
@@ -848,7 +848,7 @@ async def _fetch_mcp_tools_temp(
                 "server_name": name,
             })
         return True, tools_info
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         # The mcp SDK's streamablehttp_client raises a BaseExceptionGroup
         # (containing the real HTTPStatusError + a GeneratorExit from
         # task-group teardown) on server errors like 403. That group is NOT
@@ -857,7 +857,7 @@ async def _fetch_mcp_tools_temp(
         from jiuwenswarm.common.mcp_exc_group import reraise_as_exception
         try:
             reraise_as_exception(exc)
-        except Exception as coerced:  # noqa: BLE001
+        except Exception as coerced:
             if not swallow_errors:
                 raise
             logger.warning("[mcp-config] fetch failed for %s: %s", name, coerced)
@@ -865,7 +865,7 @@ async def _fetch_mcp_tools_temp(
     finally:
         try:
             await client.disconnect()
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             # disconnect can raise the same BaseExceptionGroup (SSE/HTTP
             # task-group teardown) as the call path; without this it would
             # escape the finally and replace the original exception. Coerce
@@ -879,7 +879,7 @@ async def _fetch_mcp_tools_temp(
                 )
                 try:
                     reraise_as_exception(exc)
-                except Exception as disc_exc:  # noqa: BLE001
+                except Exception as disc_exc:
                     logger.warning("[mcp-config] fetch disconnect failed: %s", disc_exc)
 
 
@@ -948,7 +948,7 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
                  "description": str(t.get("description", "") or "")}
                 for t in fetched
             ]
-    except Exception as fetch_exc:  # noqa: BLE001
+    except Exception as fetch_exc:
         logger.debug("[mcp-config] show tools fallback for '%s' failed: %s", name, fetch_exc)
 
 
@@ -1085,7 +1085,7 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
         reachable, reason = await preflight_mcp_server_reachable(cfg)
         if not reachable:
             return False, reason
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # preflight itself failing must not abort connect — degrade to spawn
         # verification only.
         logger.debug("[mcp-config] probe preflight for '%s' failed: %s", n, exc)
@@ -1095,7 +1095,7 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
     # stays cached for reconcile to reuse.
     try:
         from openjiuwen.core.runner import Runner
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return False, f"Runner unavailable: {exc}"
     try:
         if (cfg.params or {}).get("host_oauth_binding"):
@@ -1118,7 +1118,7 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
         if private_probe:
             await discard_probed_mcp(n, server_id=cfg.server_id)
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if private_probe:
             await discard_probed_mcp(n, server_id=cfg.server_id)
         return False, str(exc) or repr(exc)
@@ -1138,7 +1138,7 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
             if callable(fn):
                 try:
                     val = fn()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     val = None
                 if val:
                     runner_reason = str(val)
@@ -1172,7 +1172,7 @@ async def discard_probed_mcp(name: str, *, server_id: str | None = None) -> None
     task = asyncio.create_task(removal)
     try:
         await asyncio.wait_for(task, timeout=10.0)
-    except Exception as exc:  # noqa: BLE001 - cleanup is best-effort
+    except Exception as exc:
         logger.warning("[mcp-config] discard probed MCP '%s' failed: %s", name, exc)
 
 
@@ -1221,7 +1221,7 @@ async def prewarm_connected_mcps(
         if connecting_set:
             try:
                 mcp_registry = provider("mcp_registry")
-            except Exception as exc:  # noqa: BLE001 - settling is best-effort
+            except Exception as exc:
                 logger.warning(
                     "[mcp-prewarm] mcp_registry provider unavailable; "
                     "connecting MCPs will not be settled: %s", exc,
@@ -1242,7 +1242,7 @@ async def prewarm_connected_mcps(
                     )
                 except asyncio.TimeoutError:
                     reason = f"stalled >{_PREWARM_STALL_TIMEOUT_S:.0f}s"
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     reason = f"{type(exc).__name__}: {exc}"
                 if ok:
                     logger.info("[mcp-prewarm] '%s' prewarmed", name)
@@ -1264,7 +1264,7 @@ async def prewarm_connected_mcps(
         if not report_status:
             return None
         return all(ok for name, ok in zip(names, results) if name in connected_set)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp-prewarm] background prewarm failed: %s", exc)
         return False if report_status else None
 

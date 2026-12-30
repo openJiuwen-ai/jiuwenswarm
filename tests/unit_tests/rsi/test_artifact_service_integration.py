@@ -44,7 +44,7 @@ async def _wait_for_status(context, task_id: str, expected: str) -> None:
 
 
 async def _stop_worker(context) -> None:
-    runner = context.worker._run_task  # noqa: SLF001 - test lifecycle cleanup
+    runner = context.worker._run_task
     if runner is not None and not runner.done():
         runner.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -144,7 +144,7 @@ async def test_program_provider_closes_service_loop(artifact_context, tmp_path: 
 @pytest.mark.asyncio
 async def test_paper_instruction_only_and_control_boundary(artifact_context):
     context, handlers, _ = artifact_context
-    context.worker._ensure_runner = lambda: None  # noqa: SLF001 - keep task queued
+    context.worker._ensure_runner = lambda: None
     created = handlers.handle(FakeRequest(ReqMethod.RSI_TASK_CREATE, {
         "scenario": "ARTIFACT",
         "artifact_type": "PAPER",
@@ -256,9 +256,9 @@ async def test_provider_snapshots_survive_service_context_restart(tmp_path: Path
 async def test_mock_provider_does_not_rewind_terminal_state(tmp_path: Path):
     provider = MockArtifactProvider(tmp_path / "tasks", "program")
     task_id = "rsi-terminal"
-    state = provider._new_state(task_id, 2)  # noqa: SLF001 - seed durable provider state
+    state = provider._new_state(task_id, 2)
     state.update({"status": "completed", "best_node_id": "node-2"})
-    provider._save_state(task_id, state)  # noqa: SLF001 - seed durable provider state
+    provider._save_state(task_id, state)
 
     paused = await provider.pause(task_id)
     terminated = await provider.terminate(task_id)

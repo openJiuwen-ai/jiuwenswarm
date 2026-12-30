@@ -53,7 +53,7 @@ def _audit_delete_sandbox(*, success: bool, message: str) -> None:
             uid="system",
             message=message,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[JiuwenBoxRunner] delete_sandbox audit skipped", exc_info=True)
 
 # Linux ``prctl`` PR_SET_PDEATHSIG 选项常量 (来自 ``<linux/prctl.h>``);
@@ -76,7 +76,7 @@ def _try_set_pdeathsig() -> None:
 
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         libc.prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -378,7 +378,7 @@ class JiuwenBoxRunner:
                 self._stderr_pump_task = asyncio.create_task(
                     self._pump_stream(self._process.stderr, "stderr")
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error("[JiuwenBoxRunner] spawn failed: %s", exc)
                 self._process = None
                 self._owns_process = False
@@ -479,7 +479,7 @@ class JiuwenBoxRunner:
                     return
                 try:
                     line = line_bytes.decode("utf-8", errors="replace").rstrip()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     line = repr(line_bytes)
                 if kind == "stderr":
                     self._stderr_tail.append(line)
@@ -489,7 +489,7 @@ class JiuwenBoxRunner:
                 logger.debug("[jiuwenbox/%s] %s", kind, line)
         # ``asyncio.CancelledError`` 是 ``BaseException`` 子类 (Python 3.8+),
         # 不会被 ``except Exception`` 捕获, 因此无需显式 ``except ... raise``。
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("[JiuwenBoxRunner] pump %s stopped: %s", kind, exc)
 
     async def _wait_until_ready(self, host: str, port: int, *, timeout: float) -> bool:
@@ -517,7 +517,7 @@ class JiuwenBoxRunner:
         try:
             atexit.register(self._sync_terminate)
             self._atexit_registered = True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[JiuwenBoxRunner] atexit register failed: %s", exc)
 
     def _sync_terminate(self) -> None:
@@ -542,7 +542,7 @@ class JiuwenBoxRunner:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[JiuwenBoxRunner] atexit SIGTERM failed: %s", exc)
             return
         # 等待最多 3s
@@ -553,7 +553,7 @@ class JiuwenBoxRunner:
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return
             time.sleep(0.1)
         # 超时则 SIGKILL
@@ -640,7 +640,7 @@ class JiuwenBoxRunner:
             try:
                 proc.kill()
                 await proc.wait()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[JiuwenBoxRunner] kill failed: %s", exc)
         else:
             # SIGTERM 之后子进程 lifespan 会跑 shutdown_all_sandboxes。

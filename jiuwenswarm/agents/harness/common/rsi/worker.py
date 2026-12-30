@@ -255,7 +255,7 @@ class RsiWorker:
                 )
                 self._execution_tasks[task_id] = exec_task
                 await exec_task
-            except Exception:  # noqa: BLE001 - 单任务状态冲突/异常不拖垮 worker
+            except Exception:
                 logger.exception("[RSI] 任务执行异常 task=%s，跳过继续取下一个", task_id)
             finally:
                 self._execution_tasks.pop(task_id, None)
@@ -397,7 +397,7 @@ class RsiWorker:
             if self._is_current_execution(task_id, generation):
                 self._mark_terminated(task_id)
             result = None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[RSI] 任务执行失败 task=%s: %s", task_id, exc)
             if self._is_current_execution(task_id, generation):
                 self._mark_failed_if_running(
@@ -416,17 +416,17 @@ class RsiWorker:
                         await consume_task
                     except asyncio.CancelledError:
                         pass
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.exception("[RSI] 事件消费协程退出异常 task=%s", task_id)
                 else:
                     try:
                         await queue.join()
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         pass
                     queue.put_nowait(None)
                     try:
                         await consume_task
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.exception("[RSI] 事件消费协程退出异常 task=%s", task_id)
                     if provider_result_ready and self._is_current_execution(task_id, generation):
                         self._apply_result_status(task_id, result, adapter=adapter)
@@ -651,7 +651,7 @@ class RsiWorker:
                 terminate(task_id),
                 timeout=_PROVIDER_TERMINATE_TIMEOUT_SECONDS,
             )
-        except Exception as exc:  # noqa: BLE001 - timeout cleanup is best effort
+        except Exception as exc:
             logger.warning(
                 "[RSI] Provider 超时清理失败，task=%s error=%s",
                 task_id,
@@ -702,7 +702,7 @@ class RsiWorker:
                 except asyncio.CancelledError:
                     if not previous.cancelled():
                         raise
-                except Exception as exc:  # noqa: BLE001 - continue queued control
+                except Exception as exc:
                     logger.warning(
                         "[RSI] 前一个 Provider 控制失败，继续执行 Provider.%s task=%s: %s",
                         mode,
@@ -724,7 +724,7 @@ class RsiWorker:
                 return
             try:
                 done.result()
-            except Exception as exc:  # noqa: BLE001 - keep worker alive
+            except Exception as exc:
                 logger.warning("[RSI] Provider.%s failed task=%s: %s", mode, task_id, exc)
 
         control_task.add_done_callback(_control_done)
@@ -812,7 +812,7 @@ class RsiWorker:
         if callable(reader):
             try:
                 state = reader(task_id)
-            except Exception as exc:  # noqa: BLE001 - preserve the original failure
+            except Exception as exc:
                 logger.debug("[RSI] failed to read Provider failure snapshot task=%s: %s", task_id, exc)
             else:
                 snapshot_reason = failure_reason(state)
@@ -867,7 +867,7 @@ class RsiWorker:
                             if value is not None:
                                 results[key] = str(value)
             self.store.merge_results(task_id, results)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[RSI] 持久化引擎结果失败 task=%s", task_id)
 
     def _push(self, event_type: str):

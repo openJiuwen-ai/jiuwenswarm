@@ -347,7 +347,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 force=args.force,
                 dry_run=args.dry_run,
             )
-    except Exception as exc:  # noqa: BLE001 - CLI should surface a stable message
+    except Exception as exc:
         logger.error("%s", exc)
         return 2
     logger.info("%s", report)

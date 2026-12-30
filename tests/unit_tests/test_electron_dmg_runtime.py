@@ -29,7 +29,7 @@ def test_frozen_entry_uses_bundled_node_for_both_layouts(tmp_path, monkeypatch, 
     block = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
                  and ast.unparse(node.test) == "sys.platform == 'darwin'")
     module = ast.Module(body=[block], type_ignores=[])
-    exec(compile(module, "<frozen-bootstrap>", "exec"), {  # noqa: S102 - execute the real bootstrap with isolated state
+    exec(compile(module, "<frozen-bootstrap>", "exec"), {
         "Path": Path, "os": os,
         "sys": SimpleNamespace(platform="darwin", executable=str(executable)),
         "_frozen_exe_dir": executable.parent,

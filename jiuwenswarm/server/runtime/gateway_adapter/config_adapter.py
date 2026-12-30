@@ -63,7 +63,7 @@ def _append_zen_free_models(payload: dict[str, Any]) -> None:
         from jiuwenswarm.server.runtime.opencode_zen import append_zen_free_models
 
         append_zen_free_models(models)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[ConfigAdapter] append Zen free models failed", exc_info=True)
 
 
@@ -76,7 +76,7 @@ async def _warm_zen_after_free_model_toggle(payload: dict[str, Any]) -> None:
         from jiuwenswarm.server.runtime.opencode_zen import warm_zen_free_models
 
         await warm_zen_free_models(reason="config-toggle")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ConfigAdapter] warm_zen_free_models failed: %s", exc)
 
 
@@ -166,7 +166,7 @@ async def overlay_swarmflow_gate(channel: Any, request: Any) -> None:
         )
 
         policy = await resolve_enterprise_swarmflow(request)
-    except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+    except Exception:
         logger.warning(
             "[config_adapter] swarmflow policy resolve failed; failing closed",
             exc_info=True,
@@ -350,7 +350,7 @@ class ConfigAdapter(GatewayAdapter):
             if host is not None:
                 try:
                     await host.on_language_changed(lang)
-                except Exception:  # noqa: BLE001 - language save must still succeed
+                except Exception:
                     logger.warning(
                         "[Config] recommendation language refresh failed",
                         exc_info=True,

@@ -64,7 +64,7 @@ class GenerateBrief(Tool):
                 member="brief",
                 prompt=prompt,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return self._failure(prompt, str(exc))
 
     async def stream(self, inputs: Any, **kwargs: Any) -> AsyncIterator[dict]:

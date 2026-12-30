@@ -19,7 +19,7 @@ import logging
 from typing import ClassVar
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
-from jiuwenswarm.server.control.responses import (  # noqa: F401
+from jiuwenswarm.server.control.responses import (
     build_error_response,
     parse_int_param,
 )

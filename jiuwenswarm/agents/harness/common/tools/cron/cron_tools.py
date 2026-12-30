@@ -94,7 +94,7 @@ def install_gateway_jobs_snapshot(rows: list[Any], *, user_id: str = "") -> int:
             continue
         try:
             job = CronJob.from_dict(row)
-        except Exception as exc:  # noqa: BLE001 - ignore one malformed stored row
+        except Exception as exc:
             logger.warning("[CronTools] ignore malformed Gateway cron snapshot row: %s", exc)
             continue
         snapshot[job.id] = job
@@ -877,7 +877,7 @@ class CronTools:
         for _ in range(count):
             try:
                 push_dt = _cron_next_push_dt(job.cron_expr, push_dt)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 msg = str(exc)
                 if "CroniterBadDateError" in msg or "failed to find next date" in msg:
                     break

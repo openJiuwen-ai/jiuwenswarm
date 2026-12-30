@@ -173,7 +173,7 @@ async def reload_memory_config_from_gateway_db() -> dict[str, Any]:
         _memory_config_db_cache = None
         _memory_config_cache_source = None
         return {"ok": True, "source": MEMORY_CONFIG_SOURCE_YAML}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "memory_config read failed: %s",
             exc,
@@ -637,7 +637,7 @@ async def reload_task_memory_config_from_gateway_db() -> None:
             }
         else:
             _task_memory_config_db_cache = None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "task_memory_config read failed: %s",
             exc,

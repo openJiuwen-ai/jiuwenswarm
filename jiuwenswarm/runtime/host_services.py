@@ -6,7 +6,7 @@
 必须全仓唯一模块实例，故归共享层 common。
 """
 
-from jiuwenswarm.common.host_services import (  # noqa: F401
+from jiuwenswarm.common.host_services import (
     RuntimeHostPushTransport,
     RuntimeXiaoyiChannelProvider,
     get_runtime_xiaoyi_channel,

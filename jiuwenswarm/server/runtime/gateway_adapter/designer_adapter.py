@@ -847,12 +847,12 @@ async def _create_design_workspace_once(
             "graph": graph,
             "messages": [],
         }, None, None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         try:
             from jiuwenswarm.enterprise.capabilities.workspace.quota import (
                 WorkspaceQuotaExceeded as _workspace_quota_exceeded,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             _workspace_quota_exceeded = ()  # type: ignore[misc, assignment]
         if isinstance(exc, _workspace_quota_exceeded):
             return None, "WORKSPACE_QUOTA_EXCEEDED", "WORKSPACE_QUOTA_EXCEEDED"
@@ -968,12 +968,12 @@ def _create_design_session(
             work_mode=DESIGN_WORK_MODE,
             agent_group_name=DESIGNER_AGENT_GROUP,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         try:
             from jiuwenswarm.enterprise.capabilities.workspace.quota import (
                 WorkspaceQuotaExceeded as _workspace_quota_exceeded,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             _workspace_quota_exceeded = ()  # type: ignore[misc, assignment]
         if isinstance(exc, _workspace_quota_exceeded):
             return None, "WORKSPACE_QUOTA_EXCEEDED", "WORKSPACE_QUOTA_EXCEEDED"
@@ -996,7 +996,7 @@ def _create_design_session(
             }
         )
         _store.save_graph(graph)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         shutil.rmtree(get_agent_sessions_dir() / session_id, ignore_errors=True)
         logger.exception("Failed to create design session")
         return None, str(exc), "INTERNAL_ERROR"
@@ -1072,7 +1072,7 @@ def _compose_design_session(
             _store.save_graph(graph)
     except UserReferenceError as exc:
         return None, str(exc), exc.code
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("Failed to prepare design session")
         return None, str(exc), "INTERNAL_ERROR"
     # Sessions created before the designer AgentGroup existed carry no group
@@ -1158,7 +1158,7 @@ async def _push_designer_event(
                 "payload": body,
             }
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[DesignerAdapter] push %s failed: %s", event_type, exc)
 
 
@@ -1445,7 +1445,7 @@ async def _ensure_design_context(graph: dict[str, Any]) -> None:
         from jiuwenswarm.server.runtime.design.team_bridge import ensure_design_context
 
         await ensure_design_context(graph)
-    except Exception:  # noqa: BLE001 — warm-up must not block the trigger path
+    except Exception:
         logger.exception(
             "[DesignerAdapter] design context warm-up failed: graph_id=%s",
             graph.get("graph_id"),
@@ -1472,7 +1472,7 @@ def _launch_run_trigger(
                 cascade=bool(payload.get("cascade")),
                 on_update=on_update,
             )
-        except Exception:  # noqa: BLE001 — background task must never raise
+        except Exception:
             logger.exception(
                 "[DesignerAdapter] run trigger crashed: graph_id=%s",
                 payload.get("graph_id"),
@@ -1561,7 +1561,7 @@ async def _launch_run_trigger_and_ack(
                 cascade=bool(payload.get("cascade")),
                 on_update=_capture,
             )
-        except Exception as exc:  # noqa: BLE001 — background task must never raise
+        except Exception as exc:
             if not first:
                 latest.setdefault("error", str(exc) or exc.__class__.__name__)
                 started.set()
@@ -1585,7 +1585,7 @@ async def _launch_run_trigger_and_ack(
             await asyncio.wait_for(
                 asyncio.shield(task), timeout=failure_grace_seconds
             )
-        except Exception:  # noqa: BLE001 — timeout or already-logged crash
+        except Exception:
             pass
         if str(latest.get("status") or "") == "failed":
             return None, str(latest.get("error") or "design run failed")
@@ -1781,7 +1781,7 @@ class DesignerAdapter(GatewayAdapter):
         except DesignerLlmError as exc:
             logger.warning("[DesignerAdapter] %s LLM failed: %s", method, exc)
             return build_error_response(request, exc.user_message, code=exc.code)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[DesignerAdapter] %s failed: %s", method, exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
 

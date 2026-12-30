@@ -316,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         records, findings = run(args.root, args.stage, args.document)
-    except Exception as exc:  # noqa: BLE001 - 顶层兜底
+    except Exception as exc:
         print(f"内部错误：{exc}", file=sys.stderr)
         return 2
 

@@ -121,7 +121,7 @@ def _load_list(request: AgentRequest) -> AgentResponse:
             offset=offset,
             channel_id=parse_session_list_channel(params),
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[session_repository] session.list failed: %s", exc)
         channel_id = str(request.channel_id or "").strip().lower()
         if channel_id == "tui":
@@ -185,7 +185,7 @@ def _load_metadata(request: AgentRequest) -> AgentResponse:
         meta = get_session_metadata(
             sid, cache_bust=True, enable_writeback=enable_writeback
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[session_repository] session.get_metadata failed: %s", exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     if not meta:
@@ -217,7 +217,7 @@ async def handle_pin(request: AgentRequest) -> AgentResponse:
         # from every sidebar list; surface the refusal as a client error.
         logger.info("[session_repository] session.pin rejected: %s", exc)
         return build_error_response(request, str(exc), code=exc.code)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[session_repository] session.pin failed: %s", exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     if result is None:
@@ -238,7 +238,7 @@ async def handle_color_set(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, f"invalid color: {color}", code="BAD_REQUEST")
     try:
         await asyncio.to_thread(patch_session_metadata, target, {"accent_color": str(color)})
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[session_repository] session.color_set failed: %s", exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     return _ok(request, {"session_id": target, "accent_color": str(color)})
@@ -250,7 +250,7 @@ def _load_color(request: AgentRequest, target: str) -> AgentResponse:
         return blocked
     try:
         metadata = get_session_metadata(target, cache_bust=True)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[session_repository] session.color_set query failed: %s", exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     accent_color = metadata.get("accent_color", "default") if metadata else "default"
@@ -279,7 +279,7 @@ def _load_preview(request: AgentRequest, target: str, count: int) -> AgentRespon
     try:
         raw = load_history_records(target)
         preview_messages = _build_preview_messages(raw, count)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[session_repository] session.preview read failed: %s", exc)
         preview_messages = []
     return _ok(request, {"session_id": target, "preview_messages": preview_messages})

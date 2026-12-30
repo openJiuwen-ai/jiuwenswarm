@@ -102,7 +102,7 @@ def audit_claw_log(
             level=None if level is None else str(level),
             extra=merged_extra,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "audit_claw_log failed submdl=%s proc=%s", submdl, proc, exc_info=True,
         )
@@ -140,7 +140,7 @@ def bind_audit_routing(request: Any) -> None:
             bot_id=_pick("bot_id"),
             channel_id=_text(getattr(request, "channel_id", None)) or _pick("channel_id"),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("bind_audit_routing skipped", exc_info=True)
 
 
@@ -157,5 +157,5 @@ def install_audit_emit_provider() -> None:
         )
 
         register(AUDIT_EMIT_DOMAIN, sys.modules[__name__])
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("audit emit provider registration skipped", exc_info=True)

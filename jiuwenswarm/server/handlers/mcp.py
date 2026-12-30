@@ -107,7 +107,7 @@ async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, s
         _logging.disable(_logging.NOTSET)
         try:
             await asyncio.wait_for(client.disconnect(), timeout=5.0)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # disconnect runs anyio task-group teardown which raises an
             # ExceptionGroup (Exception subclass) on SSE/HTTP streamable
             # clients. The pre-check already returns a (ok, msg) tuple, so
@@ -343,7 +343,7 @@ async def _persist_and_probe_mcp(
             rollback_failed_connect(
                 name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
             )
-        except Exception as rollback_exc:  # noqa: BLE001
+        except Exception as rollback_exc:
             logger.warning("[command.mcp] rollback '%s' failed: %s", name, rollback_exc)
         return AgentResponse(
             request_id=request.request_id,
@@ -355,13 +355,13 @@ async def _persist_and_probe_mcp(
         try:
             from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state
             set_mcp_state(name, state="connected")
-        except Exception as state_exc:  # noqa: BLE001
+        except Exception as state_exc:
             logger.warning("[command.mcp] flip '%s' to connected failed: %s", name, state_exc)
     applied = True
     error_message = ""
     try:
         await services.agent_manager.reload_agents_config(get_config(), None)
-    except Exception as reload_exc:  # noqa: BLE001
+    except Exception as reload_exc:
         applied = False
         error_message = str(reload_exc)
         logger.warning("[command.mcp] reload after %s failed: %s", types.fail, reload_exc)
@@ -422,7 +422,7 @@ def _mcp_description_language() -> str:
 
         language = str(configured_preferred_language() or "").strip().lower()
         return "en" if language.startswith("en") else "zh"
-    except Exception:  # noqa: BLE001
+    except Exception:
         return "zh"
 
 
@@ -444,7 +444,7 @@ def _enrich_mcp_descriptions(items: list[dict[str, Any]]) -> None:
                         )
 
                         catalog = installed_mcp_descriptions()
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.debug("[command.mcp] installed descriptions unavailable: %s", exc)
                         catalog = {}
                 description = _normalize_mcp_description(catalog.get(name), language)
@@ -456,7 +456,7 @@ def _enrich_mcp_descriptions(items: list[dict[str, Any]]) -> None:
 
                         _, display_desc = get_connector_catalog_display(name)
                         description = _normalize_mcp_description(display_desc, language)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.debug("[command.mcp] connector description unavailable: %s", exc)
                         description = ""
         if description:
@@ -469,7 +469,7 @@ def _resolve_visible_mcp_entry(name: str) -> dict[str, Any] | None:
     """Resolve one non-template MCP entry from live config, package, or state."""
     try:
         entry = get_mcp_server_config(name)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.mcp] config lookup for %r failed: %s", name, exc)
         entry = None
     if isinstance(entry, dict):
@@ -478,7 +478,7 @@ def _resolve_visible_mcp_entry(name: str) -> dict[str, Any] | None:
         from jiuwenswarm.server.runtime.mcp.registry import build_config_entry
 
         entry = build_config_entry(name)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.mcp] package config for %r failed: %s", name, exc)
         entry = None
     if isinstance(entry, dict):
@@ -492,7 +492,7 @@ def _resolve_visible_mcp_entry(name: str) -> dict[str, Any] | None:
         record = get_mcp_record(name)
         if isinstance(record, dict):
             entry = record_to_mcp_entry(name, record)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.mcp] state lookup for %r failed: %s", name, exc)
         entry = None
     if isinstance(entry, dict):
@@ -509,7 +509,7 @@ def _list_visible_self_mcp_names() -> list[str]:
             is_stale_marketplace_record,
             list_local_packages,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.mcp] registry unavailable for visible MCPs: %s", exc)
         return names
     try:
@@ -518,7 +518,7 @@ def _list_visible_self_mcp_names() -> list[str]:
             if name and name not in seen:
                 seen.add(name)
                 names.append(name)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.mcp] installed package scan failed: %s", exc)
     try:
         from jiuwenswarm.server.runtime.mcp.state_store import list_registered_mcps
@@ -530,11 +530,11 @@ def _list_visible_self_mcp_names() -> list[str]:
             try:
                 if is_stale_marketplace_record(name, record):
                     continue
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             seen.add(name)
             names.append(name)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.mcp] state MCP scan failed: %s", exc)
     return names
 
@@ -560,7 +560,7 @@ async def _resolve_enterprise_web_mcp_entries(request: Any) -> list[dict[str, An
     equipment = get_session_equipment(session_id)
     try:
         enterprise = await load_effective_enterprise_config(request, [TemplateRefSlot.MCP])
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise _McpConfigUnavailable(str(exc)) from exc
 
     template_entries: dict[str, dict[str, Any]] = {}
@@ -749,7 +749,7 @@ async def persist_command_mcp_history(request: Any, response: AgentResponse) -> 
             mode=str(params.get("mode") or "agent"),
             wait_for_write=True,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[command.mcp] persist /mcp history failed: %s", exc)
 
 
@@ -811,7 +811,7 @@ async def _command_mcp_enterprise_web_response(request: Any) -> AgentResponse:
         resp = _err("MCP_NOT_FOUND", str(exc))
     except ValueError as exc:
         resp = _err("MCP_BAD_REQUEST", str(exc))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[AgentWebSocketServer] enterprise command.mcp failed: %s", exc)
         resp = _err("MCP_INTERNAL", str(exc))
     await persist_command_mcp_history(request, resp)
@@ -942,7 +942,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 old_item = get_mcp_server_config(name)
                 if old_item is not None:
                     old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 old_enabled = None
 
             # set_mcp_server_enabled 双查(state.json 优先，兜底 config.yaml)，
@@ -965,7 +965,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 if config_changed:
                     try:
                         await services.agent_manager.reload_agents_config(get_config(), None)
-                    except Exception as reload_exc:  # noqa: BLE001
+                    except Exception as reload_exc:
                         applied = False
                         error_message = str(reload_exc)
                         logger.warning("[command.mcp] reload after %s failed: %s", action, reload_exc)
@@ -999,7 +999,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 error_message = ""
                 try:
                     await services.agent_manager.reload_agents_config(get_config(), None)
-                except Exception as reload_exc:  # noqa: BLE001
+                except Exception as reload_exc:
                     applied = False
                     error_message = str(reload_exc)
                     logger.warning("[command.mcp] reload after remove failed: %s", reload_exc)
@@ -1171,7 +1171,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             ok=False,
             payload={"error": str(exc), "code": "MCP_BAD_REQUEST"},
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[AgentWebSocketServer] command.mcp failed: %s", exc)
         resp = AgentResponse(
             request_id=request.request_id,

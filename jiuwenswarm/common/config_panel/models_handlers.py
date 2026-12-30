@@ -148,9 +148,9 @@ def reasoning_level_display(value: Any) -> str:
 
 
 # 供旧调用方/单测引用的兼容别名（原 app_web_handlers 私有符号）
-is_env_var_placeholder = _is_env_var_placeholder  # noqa: F401
-values_match = _values_match  # noqa: F401
-_reasoning_level_display = reasoning_level_display  # noqa: F401
+is_env_var_placeholder = _is_env_var_placeholder
+values_match = _values_match
+_reasoning_level_display = reasoning_level_display
 
 
 def normalize_provider_value(value: str) -> str:
@@ -302,7 +302,7 @@ def resolve_persisted_model_id_for_validate(
             entry_alias = str(entry.get("alias", "")).strip()
             if entry_model_name == model_name or entry_alias == model_name:
                 return str(entry.get("model_id") or "").strip()
-    except Exception as exc:  # noqa: BLE001 - fall back to a broken-reference error
+    except Exception as exc:
         logger.warning(
             "[config.validate_model] failed to resolve persisted model_id for '%s': %s",
             model_name,
@@ -700,7 +700,7 @@ def _merge_models_for_replace_all(
     return out
 
 
-merge_models_for_replace_all = _merge_models_for_replace_all  # noqa: F401 — 兼容别名
+merge_models_for_replace_all = _merge_models_for_replace_all
 
 
 def _get_crypto_provider() -> Any:
@@ -717,7 +717,7 @@ def _get_crypto_provider() -> Any:
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -1001,7 +1001,7 @@ def fetch_model_list_sync(url: str, headers: dict[str, str]) -> list[str]:
             timeout=MODEL_LIST_TIMEOUT_SECONDS,
             follow_redirects=False,
         )
-    except Exception as exc:  # noqa: BLE001 - every transport error maps to one reason
+    except Exception as exc:
         logger.debug(
             "[config.validate_model] model list request failed: %s",
             type(exc).__name__,
@@ -1066,7 +1066,7 @@ async def config_list_models_handler(
         unavailable["reason"] = str(exc)
         await channel.send_response(ws, req_id, ok=True, payload=unavailable)
         return
-    except Exception:  # noqa: BLE001 - a failed lookup must not block manual input
+    except Exception:
         logger.warning("[config.validate_model] model list failed", exc_info=True)
         await channel.send_response(ws, req_id, ok=True, payload=unavailable)
         return
@@ -1227,7 +1227,7 @@ async def config_validate_model_handler(
             if isinstance(_budget, int) and _budget > 0:
                 thinking_budget = _budget
                 supremum_max_tokens = max(supremum_max_tokens, _budget + 16)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug(
             "[config.validate_model] skip budget floor from reasoning plan",
             exc_info=True,
@@ -1265,7 +1265,7 @@ async def config_validate_model_handler(
             token_limits=(infimum_max_tokens, supremum_max_tokens),
             log_context="config.validate_model",
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # 原始异常（[181001] ... APIStatusError ...）只留在日志里；回给用户的是
         # 能直接照做的提示，例如账户欠费时明确提示去充值，而不是一串内部报错。
         logger.warning("[config.validate_model] LLM probe failed: %s", exc)
@@ -1426,7 +1426,7 @@ async def models_list_handler(
             "model_groups": ModelCatalog(config).list_public_groups(),
             "active_model": active_model,
         })
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[models.list] %s", exc)
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
 
@@ -1492,7 +1492,7 @@ async def models_replace_all_handler(
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
     except ModelSelectionError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[models.replace_all] %s", exc)
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
 
@@ -1555,7 +1555,7 @@ async def _apply_models_change(
             await agent_client.send_request(env)
         else:
             get_config()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     return True
 

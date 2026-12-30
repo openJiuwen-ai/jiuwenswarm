@@ -182,7 +182,7 @@ async def test_stopped_listener_does_not_serve_late_connection():
 
     writer.close = recording_close
 
-    await proxy._handle_connection(reader, writer)  # noqa
+    await proxy._handle_connection(reader, writer)
 
     # The writer itself is closed, not only its transport aborted.
     assert closed == [True]

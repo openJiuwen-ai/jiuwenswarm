@@ -273,7 +273,7 @@ class CloudDocCommentWatcher:
         if fn is not None:
             try:
                 domain = await fn(doc_id)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[clouddoc] %s 的文本域取不到，按 provider 默认值 %s 处理：%s",
                     doc_id,
@@ -389,7 +389,7 @@ class CloudDocCommentWatcher:
 
             section = deployment_config().get("clouddoc") or {}
             raw = section.get("poll_interval_seconds")
-        except Exception:  # noqa: BLE001 - an unreadable config must not stop the loop
+        except Exception:
             raw = None
         fallback = clamp_poll_interval(self._cfg.poll_interval_seconds)
         return fallback if raw is None else clamp_poll_interval(raw, fallback)
@@ -990,13 +990,13 @@ class CloudDocCommentWatcher:
         try:
             missed = self._highlight_missed
             receipts = [r for r in sink.list_for(doc_id) if _still_highlighted(r, missed)]
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         if not receipts:
             return
         try:
             full = await self._provider.list_comments(doc_id, include_resolved=True)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         resolved = {c.comment_id for c in full if c.resolved}
         if not resolved:

@@ -249,13 +249,13 @@ def test_agentos_download_is_proxied_to_web_channel(tmp_path):
     received_paths: list[str] = []
 
     class WebChannelHandler(BaseHTTPRequestHandler):
-        def do_HEAD(self):  # noqa: N802
+        def do_HEAD(self):
             received_paths.append(self.path)
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             del format, args
 
     web_channel = ThreadingHTTPServer(("127.0.0.1", 0), WebChannelHandler)

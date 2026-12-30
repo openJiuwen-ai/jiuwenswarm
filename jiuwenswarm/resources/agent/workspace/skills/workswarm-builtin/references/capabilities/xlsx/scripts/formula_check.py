@@ -17,7 +17,7 @@ import sys
 try:
     from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter
-except Exception as e:  # noqa: BLE001
+except Exception as e:
     print("openpyxl is required: " + str(e), file=sys.stderr)
     sys.exit(2)
 

@@ -341,7 +341,7 @@ def test_file_api_post_cross_site_rejected(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
     called = {"create": False}
 
-    def _boom(self) -> None:  # noqa: ANN001
+    def _boom(self) -> None:
         called["create"] = True
         raise AssertionError("create-from-knowledge must not run for cross-site")
 
@@ -373,7 +373,7 @@ def test_file_api_post_same_origin_not_blocked_by_fetch_site(
     monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
     called = {"n": 0}
 
-    def _ok(self) -> None:  # noqa: ANN001
+    def _ok(self) -> None:
         called["n"] += 1
         self._write_json(200, {"ok": True})
 
@@ -405,7 +405,7 @@ def test_file_api_post_missing_fetch_site_still_allowed(
     monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
     called = {"n": 0}
 
-    def _ok(self) -> None:  # noqa: ANN001
+    def _ok(self) -> None:
         called["n"] += 1
         self._write_json(200, {"ok": True})
 

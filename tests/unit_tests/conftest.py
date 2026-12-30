@@ -216,7 +216,7 @@ def _close_leftover_persistent_checkpointer(_checkpointer) -> None:
         CheckpointerFactory.set_default_checkpointer(_checkpointer._shared_checkpointer)
     try:
         asyncio.run(_checkpointer.close_persistent_checkpointer())
-    except Exception:  # noqa: BLE001 - best-effort cleanup must not fail the test teardown
+    except Exception:
         pass
 
 

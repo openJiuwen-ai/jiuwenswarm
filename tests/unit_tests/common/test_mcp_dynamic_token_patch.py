@@ -992,7 +992,7 @@ async def _serve(app: Any):
         server.should_exit = True
         try:
             await asyncio.wait_for(task, timeout=10)
-        except Exception:  # noqa: BLE001 - 关停失败不影响断言结果
+        except Exception:
             task.cancel()
         finally:
             AppStatus.should_exit = previous_should_exit

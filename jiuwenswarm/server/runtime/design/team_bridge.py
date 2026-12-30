@@ -76,7 +76,7 @@ def ensure_designer_agent_group_installed() -> None:
 
                 _shutil.rmtree(installed, ignore_errors=True)
                 install_agent_group({"id": DESIGNER_AGENT_GROUP})
-        except Exception:  # noqa: BLE001 — refresh is best-effort
+        except Exception:
             pass
         return
     install_agent_group({"id": DESIGNER_AGENT_GROUP})

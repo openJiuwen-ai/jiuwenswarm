@@ -126,7 +126,7 @@ async def _prompt_suggestion_event(host: Any, params: dict[str, Any]) -> Recomme
             return _fail("session_id is required", "BAD_REQUEST")
         try:
             cancelled = prompt_suggestion.forks.cancel_suggestion(target_session.strip())
-        except Exception:  # noqa: BLE001 - a failed cancel still answers the page
+        except Exception:
             logger.warning(
                 "[PromptSuggestion] cancel failed: session_id=%s",
                 target_session,
@@ -283,7 +283,7 @@ async def _get(host: Any, params: dict[str, Any], session_id: str) -> Recommenda
                     (config.get("react", {}) or {}).get("context_engine_config", {}) or {}
                 ),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicHistory] get failed: %s", exc)
             payload = {"available": False, "reason": "topic_starter_unavailable"}
         finally:
@@ -313,7 +313,7 @@ async def _get(host: Any, params: dict[str, Any], session_id: str) -> Recommenda
             if host.topic_service.ark_config is None:
                 try:
                     await host.topic_service.reload_config()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("[Topic] config reload on read failed: %s", exc)
             from jiuwenswarm.agents.harness.common.recommendation.switches import (
                 is_topic_recommendation_enabled,
@@ -340,7 +340,7 @@ async def _get(host: Any, params: dict[str, Any], session_id: str) -> Recommenda
                 work_mode=work_mode,
                 **({"slate_id": params["slate_id"]} if params.get("slate_id") else {}),
             )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[Topic] pool read failed: %s", exc)
         payload = {
             "available": False,
@@ -405,7 +405,7 @@ async def _event(
                 host.legacy_topic_service = build_default_topic_starter_service()
             recorded = host.legacy_topic_service.record_event(event)
             return _ok({"recorded": bool(recorded)})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[TopicStarter] event failed: %s", exc)
             return _fail("failed to record event", "INTERNAL_ERROR")
     if policy_id != TOPIC_POLICY_ID:
@@ -521,16 +521,16 @@ async def _apply_saved_config(host: Any, params: dict[str, Any]) -> None:
         if enabled_now is False:
             try:
                 await service.set_enabled(False, persist=False)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[Topic] enable sync on config save failed: %s", exc)
     try:
         await service.reload_config()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[Topic] model reload on config save failed: %s", exc)
     if enabled_now is True:
         try:
             await service.set_enabled(True, persist=False)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[Topic] enable sync on config save failed: %s", exc)
     if enabled_now is not None:
         await host.emit(

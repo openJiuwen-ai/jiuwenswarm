@@ -95,7 +95,7 @@ def resolved_ui_language() -> str:
             mapped = try_normalize_preferred_language(provider())
             if mapped:
                 return mapped
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("resolve UI language from provider failed", exc_info=True)
     try:
         from jiuwenswarm.common.config import get_config
@@ -103,7 +103,7 @@ def resolved_ui_language() -> str:
         mapped = try_normalize_preferred_language((get_config() or {}).get("preferred_language"))
         if mapped:
             return mapped
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("read yaml preferred_language failed", exc_info=True)
     return "en"
 
@@ -127,7 +127,7 @@ def to_runtime_language(raw: object) -> str | None:
 def _load_catalog_file(path: Path) -> dict[str, str]:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - catalog failure must not break requests
+    except Exception:
         logger.warning(
             "failed to load i18n catalog %s; treating as empty",
             path,
@@ -174,7 +174,7 @@ def _interpolate(template: str, params: Mapping[str, Any]) -> str:
     for key, value in params.items():
         try:
             values[str(key)] = str(value)
-        except Exception:  # noqa: BLE001 - never raise into chat
+        except Exception:
             logger.warning(
                 "i18n interpolate failed for placeholder %s",
                 key,

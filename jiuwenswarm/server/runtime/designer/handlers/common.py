@@ -53,7 +53,7 @@ def graph_prompt(graph: DesignerExecutionGraph, node: DesignerGraphNode | None =
                     duration_from_timeline,
                     looks_like_full_story_restatement,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 clip_assignment_text = None  # type: ignore[assignment]
                 duration_from_timeline = None  # type: ignore[assignment]
                 looks_like_full_story_restatement = None  # type: ignore[assignment]
@@ -886,7 +886,7 @@ async def generate_designer_image(
                 )
                 logger.info("Designer image generation timed out (attempt %s/%s)", attempt, attempts)
                 result = {"error": last_error}
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 last_error = str(exc)
                 result = {"error": last_error}
 

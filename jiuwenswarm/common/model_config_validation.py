@@ -207,7 +207,7 @@ async def probe_model_connection(
             if not has_output:
                 raise ValueError("Empty response from model")
             return ModelProbeResult(response=response, content=content)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 欠费、鉴权失败、模型不存在是永久性错误：换一个 max_tokens 再试
             # 只会多等一轮、多打一条同样的失败日志，直接反馈给用户更快。
             if is_non_retryable_model_error(exc):

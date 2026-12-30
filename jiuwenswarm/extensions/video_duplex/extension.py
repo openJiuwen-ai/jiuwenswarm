@@ -72,7 +72,7 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
             normalize_media_attachments=services.normalize_media_attachments,
         )
 
-        async def get_settings(ws, req_id, params, session_id):  # noqa: ANN001
+        async def get_settings(ws, req_id, params, session_id):
             del params, session_id
             await channel.send_response(
                 ws,
@@ -81,7 +81,7 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
                 payload=settings.settings_payload(enabled=self.is_enabled()),
             )
 
-        async def update_settings(ws, req_id, params, session_id):  # noqa: ANN001
+        async def update_settings(ws, req_id, params, session_id):
             del session_id
             values = params.get("values") if isinstance(params, dict) else None
             if not isinstance(values, dict):
@@ -124,7 +124,7 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
                 payload=settings.settings_payload(enabled=self.is_enabled()),
             )
 
-        async def set_enabled(ws, req_id, params, session_id):  # noqa: ANN001
+        async def set_enabled(ws, req_id, params, session_id):
             del session_id
             enabled = params.get("enabled") if isinstance(params, dict) else None
             if not isinstance(enabled, bool):
@@ -151,13 +151,13 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
             available_when_disabled=True,
         )
 
-        async def test_connection(ws, req_id, params, session_id):  # noqa: ANN001
+        async def test_connection(ws, req_id, params, session_id):
             del params, session_id
             try:
                 from jiuwenswarm.extensions.video_duplex.backend.connection_check import check_saved_connection
 
                 await check_saved_connection()
-            except Exception:  # noqa: BLE001 - do not expose provider URLs or credentials
+            except Exception:
                 await channel.send_response(
                     ws, req_id, ok=False,
                     error="Model connection failed. Check the saved endpoint, API key and model.",

@@ -55,7 +55,7 @@ def _configure_openjiuwen_logging() -> None:
         from jiuwenswarm.enterprise.capabilities.logging.policy_reload import explicit_harness_log_level
 
         harness_level = explicit_harness_log_level()
-    except Exception:  # noqa: BLE001 - use workspace logging if the policy is unavailable
+    except Exception:
         harness_level = None
 
     try:
@@ -66,7 +66,7 @@ def _configure_openjiuwen_logging() -> None:
             output=("file",),
             harness_level=harness_level,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[AgentServer] openjiuwen log config failed; Front keeps default logging",
             exc_info=True,

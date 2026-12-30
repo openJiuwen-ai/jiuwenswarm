@@ -128,7 +128,7 @@ def _get_crypto_provider() -> Any:
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -340,7 +340,7 @@ async def clear_agent_config_cache(
             )
         else:
             get_config()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.debug("[cli config.set] clear agent config cache skipped: %s", e)
 
 
@@ -951,7 +951,7 @@ async def config_set_handler(
                     )
                     if inspect.isawaitable(callback_result):
                         await callback_result
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     logger.warning("[cli config.set] on_config_saved failed: %s", e)
 
             asyncio.create_task(_config_set_on_saved_background())
@@ -1081,7 +1081,7 @@ async def config_validate_model_handler(
             invoke_kwargs={"temperature": 0},
             log_context="cli config.validate_model",
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # 与 Web 侧保持一致：内部异常进日志，用户看到可执行的提示。
         logger.warning("[cli config.validate_model] LLM probe failed: %s", exc)
         await channel.send_response(

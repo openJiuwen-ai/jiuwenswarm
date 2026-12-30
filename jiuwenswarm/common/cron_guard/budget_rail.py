@@ -173,7 +173,7 @@ class CronBudgetRail(DeepAgentRail):
                 return
         except CronBudgetExceeded:
             raise
-        except Exception as exc:  # noqa: BLE001 — rail failure must not break the agent loop
+        except Exception as exc:
             logger.warning("[cron_guard] budget rail error (fail-open): %s", exc)
 
     @staticmethod
@@ -194,7 +194,7 @@ class CronBudgetRail(DeepAgentRail):
                 "result_type": "answer",
                 "code": "CRON_BUDGET_EXCEEDED",
             })
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[cron_guard] force_finish unavailable (%s) — raising CronBudgetExceeded",
                 exc,

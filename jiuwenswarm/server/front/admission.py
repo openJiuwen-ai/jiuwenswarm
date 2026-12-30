@@ -72,7 +72,7 @@ class ExecutionAdmission:
             from jiuwenswarm.common.process_identity import read_process_identity
 
             return read_process_identity(os.getpid())
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Front] process identity unavailable for admissions")
             return None
 
@@ -103,7 +103,7 @@ class ExecutionAdmission:
 
         try:
             projection, fresh = await asyncio.to_thread(accept)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Front] execution admission persistence failed session_id=%s", session_id)
             await self._reject(ws, request, send_lock, "STATE_UNAVAILABLE", "execution state unavailable")
             return False
@@ -163,7 +163,7 @@ class ExecutionAdmission:
 
         try:
             projection, owner_request_id = await asyncio.to_thread(read)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Front] committed projection read failed session_id=%s", session_id)
             return
         if projection is None:
@@ -248,7 +248,7 @@ class ExecutionAdmission:
         )
         try:
             await self._send(ws, send_lock, wire)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Front] committed admission state could not be pushed session_id=%s", session_id)
 
     async def replay_committed_state(
@@ -263,7 +263,7 @@ class ExecutionAdmission:
         for wire in frames:
             try:
                 await self._send(ws, send_lock, wire)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "[Front] state replay send failed session_id=%s frames=%s",
                     session_id, len(frames),
@@ -471,7 +471,7 @@ class ExecutionAdmission:
             return False, False
         try:
             recovered = bool(await recover(operator_initiated=operator_initiated))
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "[Front] runtime recovery attempt failed: request_id=%s",
                 request.request_id,
@@ -502,7 +502,7 @@ class ExecutionAdmission:
             return False
         try:
             return bool(ready_task.result())
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[Front] readiness_wait_failed request_id=%s session_id=%s error_type=%s",
                            tracked.request_id, tracked.session_id, type(exc).__name__)
             return False
@@ -518,7 +518,7 @@ class ExecutionAdmission:
                     request, readiness_state=self._readiness.state.value
                 ),
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[Front] failed to emit runtime.warming: request_id=%s",
                 request.request_id,

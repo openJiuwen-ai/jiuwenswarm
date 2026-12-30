@@ -112,7 +112,7 @@ async def handle_browser_runtime_restart(ctx: RequestContext) -> None:
                 "reset_runtimes": reset_runtimes,
             },
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] browser.runtime_restart failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -136,7 +136,7 @@ async def handle_config_cache_clear(ctx: RequestContext) -> None:
             ok=True,
             payload={"cleared": True},
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.exception("[AgentWebSocketServer] config.cache_clear failed: %s", e)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -273,7 +273,7 @@ async def handle_agent_reload_config(ctx: RequestContext) -> None:
                         request.request_id,
                         sorted(reload_scopes),
                     )
-            except Exception as exc:  # noqa: BLE001 - cleanup must not reject config reload
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] failed to stop paused team runtimes after agent.reload_config: %s",
                     exc,

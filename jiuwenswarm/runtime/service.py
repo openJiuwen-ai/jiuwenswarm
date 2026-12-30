@@ -911,7 +911,7 @@ class AgentRuntime:
         try:
             config = get_config()
             configured_entries = tuple(get_default_models(config))
-        except Exception:  # noqa: BLE001 - stable secret-free SDK boundary
+        except Exception:
             from jiuwenswarm.runtime.model_catalog import ModelCatalogError
 
             raise ModelCatalogError(
@@ -936,7 +936,7 @@ class AgentRuntime:
                     apply_global_model_stream_timeouts(client_config, config),
                     dict(model_config or {}),
                 )
-            except Exception:  # noqa: BLE001 - match Adapter skip semantics
+            except Exception:
                 catalog_entries.append(None)
             else:
                 catalog_entries.append(entry)
@@ -1590,7 +1590,7 @@ class AgentRuntime:
                 )
                 if receipt is not None:
                     await wait_for_history_receipt(receipt)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[Runtime] Failed to record ask_user stop: session_id=%s", request.session_id)
 
     async def cancel_request(
@@ -1824,7 +1824,7 @@ class AgentRuntime:
                     request.session_id,
                     reason="user_stop",
                 )
-            except Exception:  # noqa: BLE001 - best-effort PTC teardown must not block cancel
+            except Exception:
                 logger.debug(
                     "[Runtime] PTC session cleanup during cancel failed: session_id=%s",
                     request.session_id,
@@ -2577,7 +2577,7 @@ class AgentRuntime:
             activity_execution_succeeded = True
         except asyncio.CancelledError as exc:
             cancellation = exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             execution_error = exc
             events.append(
                 RuntimeEvent.error(
@@ -3508,7 +3508,7 @@ class AgentRuntime:
             raise
         except asyncio.CancelledError as exc:
             cancellation = exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             error = exc
         finally:
             plan_error: BaseException | None = None
@@ -5061,7 +5061,7 @@ class AgentRuntime:
             return
         try:
             superseded = await service.supersede_waiting_for_target(target_session_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "[SessionMessaging] failed to supersede bypassed messages: "
                 "session_id=%s",
@@ -5412,7 +5412,7 @@ class AgentRuntime:
                 plugin_names=params.get("plugin_names"),
                 mcp=mcp,
             )
-        except Exception:  # noqa: BLE001 - a missing snapshot must not fail the turn
+        except Exception:
             logger.warning(
                 "Could not persist the seeded default equipment for session %s",
                 session_id,
@@ -6041,7 +6041,7 @@ class AgentRuntime:
 
             for kind in ("agent_groups", "agent_templates"):
                 reconcile_interrupted_package_swaps(kind)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("interrupted package swap reconcile skipped: %s", exc)
         # Shipped AgentGroups must be usable on first start; a bad package only warns.
         try:
@@ -6050,7 +6050,7 @@ class AgentRuntime:
             )
 
             ensure_builtin_agent_groups_installed()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("builtin agent_group install skipped: %s", exc)
 
     async def _rollback_start(self) -> None:

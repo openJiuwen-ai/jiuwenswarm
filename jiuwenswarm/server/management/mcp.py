@@ -1860,7 +1860,7 @@ class McpManagement:
                             name,
                             wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
                         )
-                    except Exception as rollback_exc:  # noqa: BLE001
+                    except Exception as rollback_exc:
                         logger.warning(
                             "[mcp] rollback failed host-OAuth probe '%s': %s",
                             name, rollback_exc,
@@ -1876,13 +1876,13 @@ class McpManagement:
                         set_mcp_state,
                     )
                     set_mcp_state(name, state="connected")
-                except Exception as flip_exc:  # noqa: BLE001
+                except Exception as flip_exc:
                     logger.warning(
                         "[mcp] flip host-OAuth '%s' connected failed: %s", name, flip_exc
                     )
                 try:
                     host._agent_manager.sync_mcp_credentials()
-                except Exception as sync_exc:  # noqa: BLE001
+                except Exception as sync_exc:
                     logger.warning("[mcp] sync credentials after host OAuth failed: %s", sync_exc)
                 return {
                     "type": "connected",
@@ -1995,7 +1995,7 @@ class McpManagement:
                     params.get("entry") or {}, CredentialStore(), name or None
                 )
                 return _ok({"entry": resolved})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[AgentWebSocketServer] command.mcp internal state failed: %s", exc)
             return AgentResponse(
                 request_id=request.request_id,
@@ -2082,7 +2082,7 @@ class McpManagement:
                 ok=True,
                 payload={"completed": bool(completed)},
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[AgentWebSocketServer] command.mcp oauth callback failed: %s", exc)
             return AgentResponse(
                 request_id=request.request_id,
@@ -2147,7 +2147,7 @@ class McpManagement:
                 ok=False,
                 payload={"type": "bad_request", "error": str(exc), "code": "MCP_BAD_REQUEST"},
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.oauth.start failed: %s", exc)
             resp = AgentResponse(
                 request_id=request.request_id,

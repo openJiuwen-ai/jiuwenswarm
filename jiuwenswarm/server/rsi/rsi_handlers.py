@@ -97,7 +97,7 @@ class RsiAgentServerHandlers:
             return {"ok": True, "payload": payload}
         except RsiError as exc:
             return {"ok": False, "error": exc.message, "code": exc.code}
-        except Exception as exc:  # noqa: BLE001 - 统一 INTERNAL_ERROR 语义
+        except Exception as exc:
             logger.exception("[RSI] %s failed: %s", method, exc)
             return {"ok": False, "error": str(exc), "code": "INTERNAL_ERROR"}
 
@@ -129,7 +129,7 @@ class RsiAgentServerHandlers:
             return {"ok": True, "payload": payload}
         except RsiError as exc:
             return {"ok": False, "error": exc.message, "code": exc.code}
-        except Exception as exc:  # noqa: BLE001 - 统一 INTERNAL_ERROR 语义
+        except Exception as exc:
             logger.exception("[RSI] %s failed: %s", method, exc)
             return {"ok": False, "error": str(exc), "code": "INTERNAL_ERROR"}
 
@@ -243,7 +243,7 @@ class RsiAgentServerHandlers:
             if new == "FAILED":
                 try:
                     reason = self.context.store.get(task_id).failure_reason_text()
-                except Exception:  # noqa: BLE001 - status push is best effort
+                except Exception:
                     reason = None
                 if reason:
                     payload["failure_reason"] = reason
@@ -293,7 +293,7 @@ class RsiAgentServerHandlers:
                 session_id = str(config.get("rsi_session_id") or "").strip()
                 if session_id:
                     message["session_id"] = session_id
-            except Exception:  # noqa: BLE001 - a late push must not break worker
+            except Exception:
                 pass
         return message
 
@@ -303,7 +303,7 @@ class RsiAgentServerHandlers:
             result = self.send_push(self._build_push_message(event_type, payload))
             if inspect.isawaitable(result):
                 await result
-        except Exception:  # noqa: BLE001 - a late push must not break worker
+        except Exception:
             logger.warning("[RSI] push failed: %s", event_type)
 
     def _push(self, event_type: str, payload: dict[str, Any]) -> None:
@@ -318,5 +318,5 @@ class RsiAgentServerHandlers:
                 if inspect.iscoroutine(result):
                     result.close()
                 logger.warning("[RSI] push 无运行中事件循环，丢弃: %s", event_type)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[RSI] push failed: %s", event_type)

@@ -918,7 +918,7 @@ def external_cli_managed_cli_path(cli_agent: str) -> str:
         return ""
     try:
         spec = importlib.util.find_spec(relative[0])
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     if spec is None or not spec.origin:
         return ""
@@ -999,7 +999,7 @@ def run_external_cli_version_command(cli_agent: str, resolved_path: str) -> tupl
                 timeout=5,
                 shell=False,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(str(exc))
             continue
         output = "\n".join(part for part in (process.stdout, process.stderr) if part).strip()
@@ -1469,7 +1469,7 @@ def refresh_external_cli_builtin_models(
         from jiuwenswarm.common.external_cli_catalog import refresh_external_cli_builtin_models as _refresh
 
         _refresh(enabled_now=enabled_now or ())
-    except Exception as exc:  # noqa: BLE001 - a health check must not fail the switch
+    except Exception as exc:
         logger.warning("[config.set] external CLI builtin model check failed: %s", exc)
 
 
@@ -1516,14 +1516,14 @@ def _fallback_a2ui_config_payload(raw: dict[str, Any] | None = None) -> dict[str
 def _a2ui_config_payload(raw: dict[str, Any]) -> dict[str, str]:
     try:
         return provider("a2ui").get_a2ui_config_payload(raw)
-    except Exception:  # noqa: BLE001 — ExternalProviderUnregistered 或装配失败
+    except Exception:
         return _fallback_a2ui_config_payload(raw)
 
 
 def _default_a2ui_config_payload() -> dict[str, str]:
     try:
         return dict(provider("a2ui").get_default_a2ui_config_payload())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return _fallback_a2ui_config_payload(None)
 
 
@@ -1537,7 +1537,7 @@ def _get_crypto_provider() -> Any:
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -1733,7 +1733,7 @@ def apply_config_payload(
             raise ConfigPanelBadRequest(str(exc)) from exc
         except ConfigPanelInternalError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[config.set] 写回 modes.team 失败: %s", exc)
             raise ConfigPanelInternalError("failed to update modes.team") from exc
 
@@ -1928,7 +1928,7 @@ def apply_config_payload(
         except ConfigPanelBadRequest:
             # proactive 数值校验等：直接返回前端，不被外层吞成 warning
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("[config.set] 写回 config.yaml 失败 %s: %s", param_key, e)
             if param_key == "cua_agent_enabled":
                 raise ConfigPanelInternalError("failed to update cua_agent.enabled") from e
@@ -1943,7 +1943,7 @@ def apply_config_payload(
                 ASCEND_AFFINITY_PROVIDER
             ):
                 yaml_updated.append("models.default_provider")
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("[config.set] 写回默认模型 provider 失败: %s", e)
 
     symphony_updates = build_symphony_config_update(params)
@@ -2046,7 +2046,7 @@ async def _clear_agent_config_cache(agent_client=None) -> None:
             await agent_client.send_request(env)
         else:
             get_config()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -2203,7 +2203,7 @@ async def config_get_handler(
         from jiuwenswarm.common.design_generation_selection import saved_generation_config
 
         payload.update(saved_generation_config())
-    except Exception:  # noqa: BLE001
+    except Exception:
         for key, value in flatten_moa_for_config_panel({}).items():
             payload.setdefault(key, value)
         payload.setdefault("context_engine_enabled", "false")
@@ -2314,7 +2314,7 @@ async def config_set_handler(
     if "enable_free_models" in apply_result.yaml_updated and on_free_models_toggled is not None:
         try:
             await on_free_models_toggled()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[config.set] zen free-model warmup failed: %s", exc)
 
     updated_param_keys = [k for k, e in CONFIG_SET_ENV_MAP.items() if e in env_updates] + yaml_updated
@@ -2476,7 +2476,7 @@ async def config_save_all_handler(
         if "enable_free_models" in yaml_updated and on_free_models_toggled is not None:
             try:
                 await on_free_models_toggled()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[config.save_all] zen free-model warmup failed: %s", exc)
 
         payload = {
@@ -2505,7 +2505,7 @@ async def config_save_all_handler(
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
     except ConfigPanelInternalError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[config.save_all] %s", exc)
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
 

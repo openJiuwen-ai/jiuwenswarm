@@ -246,7 +246,7 @@ class HeartbeatSchedulerService:
                     await self._check_store_changed()
             except asyncio.CancelledError:
                 break
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[HeartbeatScheduler] loop error: %s", exc, exc_info=True)
                 await asyncio.sleep(0.5)
 
@@ -262,7 +262,7 @@ class HeartbeatSchedulerService:
                 time.monotonic_ns(),
                 failed=failed,
             )
-        except Exception:  # noqa: BLE001 - tracing never changes scheduling
+        except Exception:
             return
 
     async def _tick_once(self) -> None:
@@ -273,7 +273,7 @@ class HeartbeatSchedulerService:
         for job in jobs:
             try:
                 await self._handle_job_tick(job, now, admitted_job_ids)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[HeartbeatScheduler] handle job tick failed job=%s: %s",
                     job.id,
@@ -644,7 +644,7 @@ class HeartbeatSchedulerService:
         base_dt = datetime.fromtimestamp(base_ts, tz=tz)
         try:
             nxt = next_cron_datetime(job.schedule.cron_expr or "", base_dt)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[HeartbeatScheduler] cron next run failed job=%s expr=%r: %s",
                 job.id,
@@ -826,7 +826,7 @@ class HeartbeatSchedulerService:
                 "not_found",
                 "exact AgentServer heartbeat execution was not found",
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[HeartbeatScheduler] send cancel to session failed job=%s run_id=%s: %s",
                 job.id,

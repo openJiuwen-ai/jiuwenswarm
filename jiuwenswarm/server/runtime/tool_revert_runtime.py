@@ -69,7 +69,7 @@ class SessionRevert:
         if loop_session is not None:
             try:
                 sid = str(loop_session.get_session_id() or "")
-            except Exception:  # noqa: BLE001 - fall back to the swarm id
+            except Exception:
                 sid = ""
             if sid:
                 return sid
@@ -239,7 +239,7 @@ async def attach(deep_agent: Any, session_id: str | None, root: str | Path | Non
         if (await asyncio.to_thread(lc.state, "session", sid)).get("deleted"):
             return
         await _attach(deep_agent, sid, Path(root).expanduser().resolve())
-    except Exception as exc:  # noqa: BLE001 - revert is optional
+    except Exception as exc:
         logger.warning("[tool_revert] cannot attach session %s: %s", sid, exc, exc_info=True)
         entry = _SESSIONS.get(sid)
         if entry is not None and not entry.permanent_reason:
@@ -269,7 +269,7 @@ async def _attach(deep_agent: Any, sid: str, root: Path) -> None:
             return
         try:
             manager.check_workspace(root)
-        except Exception as exc:  # noqa: BLE001 - storage inside the directory
+        except Exception as exc:
             entry.permanent_reason = str(exc)
             return
         entry.manager = manager

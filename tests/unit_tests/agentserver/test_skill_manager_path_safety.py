@@ -222,7 +222,7 @@ async def test_teamskills_publish_rejects_zip_slip_source_zip(tmp_path):
 async def test_import_local_supports_remote_obs_zip(tmp_path):
     manager = SkillManagerHarness(workspace_dir=str(tmp_path / "workspace"))
 
-    async def _fake_remote_import(*, download_url, force, checksum_sha256=""):  # noqa: ANN001
+    async def _fake_remote_import(*, download_url, force, checksum_sha256=""):
         assert force is False
         assert checksum_sha256 == ""
         assert download_url == "https://demo-bucket.obs.cn-north-4.myhuaweicloud.com/skills/remote-demo.zip"
@@ -251,7 +251,7 @@ async def test_import_local_supports_remote_obs_zip(tmp_path):
 async def test_import_local_supports_remote_obs_tar_gz(tmp_path):
     manager = SkillManagerHarness(workspace_dir=str(tmp_path / "workspace"))
 
-    async def _fake_remote_import(*, download_url, force, checksum_sha256=""):  # noqa: ANN001
+    async def _fake_remote_import(*, download_url, force, checksum_sha256=""):
         assert force is False
         assert checksum_sha256 == ""
         assert download_url == "https://demo-bucket.obs.cn-north-4.myhuaweicloud.com/skills/remote-tar-demo.tgz"
@@ -679,17 +679,17 @@ def _force_normal_path_failures(monkeypatch) -> None:
     # OSError(2, msg, None, 3) 构造——2 参 OSError(3, msg) 不解析 winerror，
     # str 是 "[Errno 3]"、类型还是 ProcessLookupError，与真实故障完全不同，
     # 会绕过 _copytree_long 按 winerror/str 判定 WinError 3/206 的分支。
-    def fake_write(self, data):  # noqa: ANN001
+    def fake_write(self, data):
         if not str(self).startswith("\\\\?\\"):
             raise OSError(2, "simulated MAX_PATH(260) failure", None, 3)
         return real_write(self, data)
 
-    def fake_mkdir(self, *args, **kwargs):  # noqa: ANN001
+    def fake_mkdir(self, *args, **kwargs):
         if not str(self).startswith("\\\\?\\"):
             raise OSError(2, "simulated MAX_PATH(260) failure", None, 3)
         return real_mkdir(self, *args, **kwargs)
 
-    def fake_copytree(src, *args, **kwargs):  # noqa: ANN001
+    def fake_copytree(src, *args, **kwargs):
         # py3.11 copytree 内部递归传 DirEntry 对象（str() 是 "<DirEntry ...>" 表示
         # 形式），取 .path 才是真实路径；同时透传 7 个位置参数
         real_src = getattr(src, "path", src)
@@ -961,7 +961,7 @@ def test_copytree_long_resumes_after_partial_first_pass(tmp_path, monkeypatch):
     real_copyfile = shutil.copyfile
     calls = {"n": 0}
 
-    def flaky_copyfile(s, d, **kwargs):  # noqa: ANN001
+    def flaky_copyfile(s, d, **kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
             # 与真实 Win32 超长失败同构：winerror=3 的 FileNotFoundError。

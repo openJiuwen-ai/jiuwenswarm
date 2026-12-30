@@ -194,7 +194,7 @@ async def _abort_prepared_session(
             "process CLI Session abort was cancelled while preserving %s",
             type(primary_error).__name__,
         )
-    except Exception as exc:  # noqa: BLE001 - preserve the primary operation error
+    except Exception as exc:
         logger.warning("process CLI Session abort failed: %s", exc)
 
 
@@ -306,7 +306,7 @@ async def _create_session(
                 "process CLI session.create post-delivery commit cancelled: %s",
                 exc,
             )
-        except Exception as exc:  # noqa: BLE001 - success is already delivered
+        except Exception as exc:
             logger.warning(
                 "process CLI session.create post-delivery commit failed: %s",
                 exc,
@@ -902,7 +902,7 @@ async def run(
             await _bounded_cleanup(client.cancel(_cancel_request(request)))
         renderer.interrupted()
         raise
-    except Exception as exc:  # noqa: BLE001 - CLI converts failures to events
+    except Exception as exc:
         error_metadata = None
         if isinstance(exc, SessionProvisionError) and exc.code is not None:
             error_metadata = {"code": exc.code}
@@ -949,7 +949,7 @@ async def _bounded_cleanup(awaitable: Any) -> None:
     """Bound every cleanup step so process exit cannot hang indefinitely."""
     try:
         await asyncio.wait_for(awaitable, timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 

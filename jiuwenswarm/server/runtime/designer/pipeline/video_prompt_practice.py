@@ -516,7 +516,7 @@ def resolve_clip_prompt_budget() -> int:
         limit = resolve_prompt_limit("video")
         if limit.max_chars and limit.max_chars > 0:
             return int(limit.max_chars)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return 2200
 
@@ -700,7 +700,7 @@ def _ensure_crowd_state(cfg: dict[str, Any]) -> dict[str, Any]:
             events=list(cfg.get("previous_clip_finished_events") or []),
         )
         cfg["crowd_state"] = state
-    except Exception:  # noqa: BLE001
+    except Exception:
         state = {}
     return state if isinstance(state, dict) else {}
 
@@ -717,7 +717,7 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
             text = sentence(line, lang)
             if text and not _BAD_DIRECTIVE.search(text):
                 lines.append(text)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     holds = [str(x).strip() for x in (cfg.get("pose_holds") or []) if str(x).strip()]
     if not holds and not lines:
@@ -736,7 +736,7 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
             holds = pose_holds_from_events(events)
             if holds:
                 cfg["pose_holds"] = holds
-        except Exception:  # noqa: BLE001
+        except Exception:
             holds = []
     prior_action = str(cfg.get("previous_clip_action") or "")
     this_action = str(cfg.get("clip_action") or cfg.get("action") or "")
@@ -744,7 +744,7 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
         from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
             _is_action_restatement,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         _is_action_restatement = None  # type: ignore[assignment]
     start = cfg.get("start_state") if isinstance(cfg.get("start_state"), dict) else {}
     start_pose = strip_phrase(str(start.get("pose") or ""))

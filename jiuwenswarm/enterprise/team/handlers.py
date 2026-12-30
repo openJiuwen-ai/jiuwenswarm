@@ -51,7 +51,7 @@ async def _wait_for_startup_sweep() -> None:
         from jiuwenswarm.enterprise.team.session_cleanup import wait_for_startup_sweep
 
         await wait_for_startup_sweep()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamControl] startup sweep wait failed", exc_info=True)
 
 
@@ -153,7 +153,7 @@ def _runtime_state(entity: TeamEntityRecord) -> dict[str, Any]:
                 state["runtime_active"] = True
             if manager.is_runtime_pending(session_id):
                 state["runtime_pending"] = True
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamControl] runtime state lookup failed", exc_info=True)
     return state
 
@@ -357,7 +357,7 @@ async def handle_team_create(ctx: RequestContext) -> None:
         )
         await _fail(ctx, str(exc), getattr(exc, "code", "BAD_REQUEST"))
         return
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[TeamControl] team.create failed: session=%s", session_id)
         from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
 
@@ -377,7 +377,7 @@ async def handle_team_create(ctx: RequestContext) -> None:
                 quota_lease,
                 team_id=control_entity.team_id,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[TeamControl] quota commit failed: team_id=%s", control_entity.team_id)
 
     payload = {
@@ -397,18 +397,18 @@ def _rollback_create(control, binding_store, entity_store, binding, control_enti
             from jiuwenswarm.enterprise.team.quota import get_team_quota_service
 
             get_team_quota_service().release_lease(quota_lease)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[TeamControl] rollback quota lease failed", exc_info=True)
     if control_entity is not None:
         try:
             from jiuwenswarm.enterprise.team.quota import get_team_quota_service
 
             get_team_quota_service().release_team(control_entity.team_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[TeamControl] rollback quota team failed", exc_info=True)
         try:
             control.delete_entity(control_entity.team_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[TeamControl] rollback control entity failed", exc_info=True)
     if binding is not None:
         for step in (
@@ -417,7 +417,7 @@ def _rollback_create(control, binding_store, entity_store, binding, control_enti
         ):
             try:
                 step()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("[TeamControl] rollback binding failed", exc_info=True)
 
 
@@ -449,7 +449,7 @@ async def handle_team_get(ctx: RequestContext) -> None:
         from jiuwenswarm.enterprise.team.quota import get_team_quota_service
 
         payload["teammate_quota"] = get_team_quota_service().snapshot_team(entity.team_id, entity.owner)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamControl] teammate quota snapshot skipped", exc_info=True)
     await _reply(ctx, ok=True, payload=payload)
 
@@ -481,7 +481,7 @@ async def handle_team_list(ctx: RequestContext) -> None:
             from jiuwenswarm.enterprise.team.quota import get_team_quota_service
 
             payload["quota"] = get_team_quota_service().snapshot_user(identity)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[TeamControl] user quota snapshot skipped", exc_info=True)
     await _reply(ctx, ok=True, payload=payload)
 
@@ -519,14 +519,14 @@ async def handle_team_stop(ctx: RequestContext) -> None:
                     session_id=entity.team_session_id, reason="team.stop: ",
                 )
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[TeamControl] team.stop runtime stop failed: team_id=%s", entity.team_id)
     updated = get_team_control_store().set_status(entity.team_id, TEAM_STATUS_STOPPED) or entity
     try:
         from jiuwenswarm.enterprise.team.quota import get_team_quota_service
 
         get_team_quota_service().release_team(entity.team_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("[TeamControl] quota release on stop failed: team_id=%s", entity.team_id)
     await _reply(
         ctx,
@@ -560,7 +560,7 @@ async def handle_team_member_join(ctx: RequestContext) -> None:
     except TeamMembershipError as exc:
         await _fail(ctx, str(exc), exc.code)
         return
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[TeamControl] team.member.join failed")
         await _fail(ctx, str(exc), "INTERNAL_ERROR")
         return

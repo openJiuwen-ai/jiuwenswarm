@@ -177,7 +177,7 @@ def _read_session_metadata(session_id: str) -> dict[str, Any] | None:
         metadata = get_session_metadata(
             session_id, cache_bust=True, enable_writeback=False,
         )
-    except Exception as exc:  # noqa: BLE001 - gating must not break member build
+    except Exception as exc:
         # Fail-open keeps the member usable, but it also means the cron gate
         # degrades to request signals; keep that visible in logs.
         logger.warning(

@@ -87,8 +87,8 @@ def _make_router(auth_client: _FakeAuthClient | None = None) -> AgentOSRouterCli
         sandbox_id="inst-1",
         metadata={"session_id": "sess-1"},
     )
-    manager._runtimes[key] = AgentRuntime(info=info, key=key)  # noqa: SLF001
-    router._current_agent_types["user-1"] = "claude"  # noqa: SLF001
+    manager._runtimes[key] = AgentRuntime(info=info, key=key)
+    router._current_agent_types["user-1"] = "claude"
     return router
 
 

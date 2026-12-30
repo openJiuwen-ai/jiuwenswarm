@@ -167,7 +167,7 @@ async def test_session_delete_delegates_heartbeat_lifecycle_to_agentserver() -> 
         def __init__(self) -> None:
             self.requests = []
 
-        async def send_request(self, env):  # noqa: ANN001
+        async def send_request(self, env):
             self.requests.append(env)
             return SimpleNamespace(ok=True, payload={"session_id": "tui-session"})
 

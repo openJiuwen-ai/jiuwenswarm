@@ -21,7 +21,7 @@ from agent_gateway.routing.keys import RoutingKey
 
 # --- from test_input_change_on_blur.py ---
 
-_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]  # noqa: PTH200
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 _FRONTEND_ROOT = _REPOSITORY_ROOT / "jiuwenswarm" / "channels" / "web" / "frontend"
 

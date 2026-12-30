@@ -74,7 +74,7 @@ class GenerateScene(Tool):
                 prompt=prompt,
                 setting=data.get("setting") if isinstance(data.get("setting"), str) else "",
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return self._failure(prompt, str(exc))
 
     async def stream(self, inputs: Any, **kwargs: Any) -> AsyncIterator[dict]:

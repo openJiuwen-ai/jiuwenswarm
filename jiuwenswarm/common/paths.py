@@ -1619,7 +1619,7 @@ def _win32_protected_pids() -> set[int]:
                 break
             protected.add(parent.pid)
             current = parent
-    except Exception:  # noqa: BLE001 - 尽力而为：psutil 不可用时仅保护自身
+    except Exception:
         pass
     return protected
 
@@ -2041,7 +2041,7 @@ def migrate_profile_data_root_layout() -> None:
             except WorkspaceMigrationError:
                 _partition_migration_done = False
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _partition_migration_done = False
                 logger.critical(
                     "workspace profile migration failed; aborting startup instead of"
@@ -2435,7 +2435,7 @@ def _record_link_creation(link: Path, target_abs: Path, link_type: str) -> None:
                 # 列名行与数据行共用同一格式串：前两列固定 20/8 列宽，天然左对齐
                 stream.write(line_format.format("timestamp", "type", "link", "target"))
             stream.write(line)
-    except Exception:  # noqa: BLE001 - diagnostics must never break migration
+    except Exception:
         logger.debug("link inventory record failed", exc_info=True)
 
 

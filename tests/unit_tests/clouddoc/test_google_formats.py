@@ -349,7 +349,7 @@ async def test_the_cell_write_sends_the_literal_form():
         def spreadsheets(self):
             return self
 
-        def batchUpdate(self, **kw):  # noqa: N802 - the SDK's own spelling
+        def batchUpdate(self, **kw):
             sent.update(kw)
             return self
 
@@ -497,7 +497,7 @@ class _Workbook:
         self._next = {"sheets": [{"properties": {"title": t}} for t in self.titles]}
         return self
 
-    def batchGet(self, **kw):  # noqa: N802 - the SDK's own spelling
+    def batchGet(self, **kw):
         self.asked.append(kw["ranges"])
         self._next = {"valueRanges": self.returned[kw["valueRenderOption"]]}
         return self
@@ -569,7 +569,7 @@ async def _deck_requests(shape_text, edits):
         def presentations(self):
             return self
 
-        def batchUpdate(self, **kw):  # noqa: N802 - the SDK's own spelling
+        def batchUpdate(self, **kw):
             sent.update(kw)
             return self
 

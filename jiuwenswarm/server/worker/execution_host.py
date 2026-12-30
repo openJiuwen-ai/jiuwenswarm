@@ -517,7 +517,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
             await get_swarm_symphony_service().start()
             return True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] Symphony Flow recovery failed: %s",
                 exc,
@@ -625,7 +625,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             except asyncio.CancelledError:
                 await asyncio.gather(memory_start, return_exceptions=True)
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 from jiuwenswarm.agents.harness.common.memory.local_connection import LocalMemoryConnectionError
 
                 diagnostic = str(exc) if isinstance(exc, LocalMemoryConnectionError) else type(exc).__name__
@@ -645,7 +645,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                         "[Worker] preparation stage=heartbeat_start duration_ms=%.3f",
                         (time.monotonic() - phase_started) * 1000,
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[AgentWebSocketServer] Runtime warmup failed; "
                         "retrying in %.1fs: %s",
@@ -684,7 +684,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                     # HTTP listener task has settled.
                     try:
                         await asyncio.shield(memory_start)
-                    except Exception:  # noqa: BLE001 - memory startup is optional
+                    except Exception:
                         # CancelledError derives from BaseException, so outer
                         # cancellation still propagates instead of being caught.
                         return
@@ -737,7 +737,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                     # settles stale connecting records.
                     settle_connecting=not bind_transport,
                 ) is not False
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] MCP prewarm failed "
                     "(will lazy-connect on first chat): %s",
@@ -852,7 +852,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             await self._personal_context_host.start()
         except asyncio.CancelledError as exc:
             start_cancelled = exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] optional PersonalContext startup failed: %s",
                 type(exc).__name__,
@@ -874,7 +874,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await manager_setter(enabled)
         except asyncio.CancelledError as exc:
             rail_sync_cancelled = exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] optional PersonalContext Rail sync failed: %s",
                 type(exc).__name__,
@@ -962,7 +962,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                     startup_mode="internal",
                     policy_file=effective_policy_file,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] persist sandbox endpoint failed "
                     "after auto-start: %s",
@@ -972,7 +972,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             # Record successful enablement for legacy configs without the flag.
             try:
                 update_sandbox_runtime({"enabled": True})
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] persist sandbox.enabled=True "
                     "failed after auto-start: %s",
@@ -984,7 +984,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 url,
                 policy_path,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "[AgentWebSocketServer] jiuwenbox auto-start raised an "
                 "unexpected error; check the sandbox environment and config.yaml"
@@ -1035,7 +1035,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 current_task = asyncio.current_task()
                 if current_task is not None and current_task.cancelling():
                     raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] optional PersonalContext startup cleanup failed: %s",
                     type(exc).__name__,
@@ -1047,7 +1047,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await context.stop()
         except asyncio.CancelledError as exc:
             stop_cancelled = exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] optional PersonalContext stop failed: %s",
                 type(exc).__name__,
@@ -1093,7 +1093,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await warmup
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
         memory_warmup = getattr(self, "_memory_warmup_task", None)
         self._memory_warmup_task = None
@@ -1104,7 +1104,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await memory_warmup
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
         if draining:
             # The listener is already closed, so nothing new arrives; wait for
@@ -1139,7 +1139,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             self._diagnosis_host = None
             try:
                 await diagnosis_host.shutdown()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[AgentWebSocketServer] diagnosis shutdown failed: %s", exc)
         try:
             await self._close_persistent_group_fanout()
@@ -1176,7 +1176,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # Shutdown must keep going: a failing fork teardown may not strand the services below.
         try:
             await forks.shutdown()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[AgentWebSocketServer] forks.shutdown() failed", exc_info=True)
         session_message_service = getattr(self, "_session_message_service", None)
         if session_message_service is not None:
@@ -1191,7 +1191,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await warmup
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] checkpointer warmup cancel failed: %s", exc
                 )
@@ -1207,7 +1207,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await team_reconcile
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[AgentWebSocketServer] team reconcile cancel failed: %s", exc)
         # 同理取消 MCP 连接缓存预热任务.
         mcp_prewarm = self._mcp_prewarm_task
@@ -1218,7 +1218,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await mcp_prewarm
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] MCP prewarm cancel failed: %s", exc
                 )
@@ -1236,7 +1236,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await image_modality_refresh
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] image modality refresh cancel failed: %s",
                     exc,
@@ -1288,7 +1288,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
                     await drain_system_memory_writes()
                     await asyncio.to_thread(managed_memory_http.stop)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.warning("[AgentWebSocketServer] managed memory HTTP shutdown failed")
                 self._runtime_services_started = False
 
@@ -1296,7 +1296,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
     
             await get_swarm_symphony_service().close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] Symphony runtime close failed: %s",
                 exc,
@@ -1320,7 +1320,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         try:
             if self._jiuwenbox_runner_instance is not None:
                 await self._jiuwenbox_runner_instance.stop()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] jiuwenbox_runner.stop failed: %s", exc
             )

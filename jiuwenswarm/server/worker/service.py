@@ -51,7 +51,7 @@ def _trace_recorder(trace_state: dict[str, Any] | None) -> Any:
         from jiuwenswarm.runtime_trace.lifecycle import current_recorder
 
         return current_recorder()
-    except Exception:  # noqa: BLE001 - tracing must not affect worker flow
+    except Exception:
         return None
 
 
@@ -62,7 +62,7 @@ def _trace_lifecycle(trace_state: dict[str, Any] | None) -> Any:
         from jiuwenswarm.runtime_trace import lifecycle
 
         return lifecycle
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[Worker] runtime trace lifecycle unavailable", exc_info=True)
         return None
 
@@ -350,7 +350,7 @@ async def _runtime_for_shutdown(
     except asyncio.CancelledError:
         logger.info("[Worker] runtime load cancelled during shutdown")
         return None
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("[Worker] runtime load failed during shutdown")
         return runtime
 
@@ -479,7 +479,7 @@ async def _shutdown_runtime(runtime: Any, *, timeout: float) -> None:
         task.result()
     except asyncio.CancelledError:
         logger.info("[Worker] runtime shutdown cancelled")
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("[Worker] runtime shutdown failed")
         raise WorkerForceExit("runtime shutdown failed; persistence or resource cleanup incomplete") from None
 
@@ -525,7 +525,7 @@ async def _load_runtime(
             on_constructed=constructed,
             trace_state=trace_state,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[Worker] runtime load failed: %s", exc)
         signals.failed(str(exc))
         await dispatcher.mark_failed(str(exc))
@@ -543,7 +543,7 @@ async def _load_runtime(
                     generation=(trace_state or {}).get("generation"),
                     reason_code="runtime_load_failed",
                 )
-            except Exception:  # noqa: BLE001 - trace must not mask load failure
+            except Exception:
                 logger.warning(
                     "[Worker] runtime trace failure attach skipped", exc_info=True
                 )

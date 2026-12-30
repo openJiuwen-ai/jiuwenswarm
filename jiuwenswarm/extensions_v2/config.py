@@ -68,6 +68,6 @@ def _read_config() -> Mapping[str, Any]:
         from jiuwenswarm.common.config import get_config
 
         value = get_config()
-    except Exception:  # noqa: BLE001 - a broken config only disables the feature
+    except Exception:
         return {}
     return value if isinstance(value, Mapping) else {}

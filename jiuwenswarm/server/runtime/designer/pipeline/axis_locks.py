@@ -249,7 +249,7 @@ def format_style_clause(analysis: dict[str, Any] | None) -> str:
         from jiuwenswarm.server.runtime.designer.media_model_playbook import style_lock_clause
 
         return (style_lock_clause(style) or "").strip()
-    except Exception:  # noqa: BLE001
+    except Exception:
         look = str(style.get("look") or style.get("medium") or "").strip()
         return f"STYLE LOCK (film-wide): {look[:280]}" if look else ""
 
@@ -332,7 +332,7 @@ def apply_axis_locks_to_graph(graph: dict[str, Any]) -> list[str]:
                 str((analysis.get("scene") or {}).get("description") or ""),
             )
             analysis["style_lock"] = style
-        except Exception:  # noqa: BLE001
+        except Exception:
             style = {}
     shots = {
         int(s.get("clip_index") or 0): s

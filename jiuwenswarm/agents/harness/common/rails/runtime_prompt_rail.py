@@ -835,13 +835,13 @@ class RuntimePromptRail(DeepAgentRail):
             state_path = get_runtime_state_path(self._session_id)
             try:
                 # Blocking read kept intentional: tiny YAML file, unchanged baseline path.
-                with open(state_path, encoding="utf-8") as f:  # noqa: ASYNC230
+                with open(state_path, encoding="utf-8") as f:
                     loaded_state = yaml.safe_load(f) or {}
                     if isinstance(loaded_state, dict):
                         runtime_state = loaded_state
             except FileNotFoundError:
                 pass
-            except Exception as exc:  # noqa: BLE001 - degrade to defaults, never fail the prompt
+            except Exception as exc:
                 logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
 
         configured_models: list[str] = []

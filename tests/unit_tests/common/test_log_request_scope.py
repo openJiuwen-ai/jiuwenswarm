@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-import jiuwenswarm.common.utils  # noqa: F401 - installs the log record factory
+import jiuwenswarm.common.utils
 from jiuwenswarm.common.log_context import correlation_keys, log_request_scope
 from jiuwenswarm.server.front import event_forwarder
 from jiuwenswarm.server.supervisor import runtime_supervisor

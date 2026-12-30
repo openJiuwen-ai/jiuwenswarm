@@ -11,7 +11,7 @@ from playwright.async_api import async_playwright
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
-from runtime_logs import latest_worker_pid  # noqa: E402
+from runtime_logs import latest_worker_pid
 
 BADGE = '.conversation-list-item__status-error'
 

@@ -125,7 +125,7 @@ def _install_macos_media_capture_permission(get_frontend_url: Callable[[], str])
     try:
         import objc  # type: ignore[import-not-found]
         from webview.platforms.cocoa import BrowserView
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[desktop] media permission hook unavailable: %s", exc)
         return
     delegate_cls = BrowserView.BrowserDelegate
@@ -186,7 +186,7 @@ def _macos_display_capture_supported() -> bool:
             return False
         objc.lookUpClass("SCContentSharingPicker")
         return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.info("[desktop] screen capture picker unavailable: %s", exc)
         return False
 
@@ -587,7 +587,7 @@ def _build_child_env(
             from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
 
             inject_file_download_secret_env(env, create=True)
-        except Exception:  # noqa: BLE001 - download secret injection must not block startup
+        except Exception:
             logger.debug("[desktop] could not inject file download secret", exc_info=True)
     # Desktop now starts Gateway directly, so preserve the original launcher
     # command here instead of relying on jiuwenswarm.app to add it. The
@@ -729,7 +729,7 @@ def _warmup_page_cache_background() -> None:
                             _ = fh.read(_WARMUP_READ_BYTES)
                     except OSError:
                         pass
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def _worker():
@@ -790,7 +790,7 @@ def _wait_for_http(
             response.read()
             if response.status < 500:
                 return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             last_error = exc
         finally:
             conn.close()
@@ -953,7 +953,7 @@ class _WindowApi:
 
         # 从文档页 HTML 提取当前授权直链：必须落在成功页同源、路径含 authorize。
         try:
-            with urllib.request.urlopen(doc_url, timeout=10) as resp:  # noqa: S310 已校验 https
+            with urllib.request.urlopen(doc_url, timeout=10) as resp:
                 page = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
         except (OSError, ValueError) as exc:
             logger.warning("[desktop] fetch oauth doc page failed: %s", exc)
@@ -984,7 +984,7 @@ class _WindowApi:
         while not state["closed"] and time.monotonic() < deadline:
             try:
                 current = win.get_current_url() or ""
-            except Exception:  # noqa: BLE001 窗口中途销毁
+            except Exception:
                 break
             if current.startswith(success_prefix):
                 params = parse_qs(urlsplit(current).fragment)
@@ -996,7 +996,7 @@ class _WindowApi:
         if not state["closed"]:
             try:
                 win.destroy()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         return {"accessToken": state["token"]} if state["token"] else None
 
@@ -1126,7 +1126,7 @@ def _clipboard_file_paths_macos() -> list[str]:
     """Read file paths from the macOS general pasteboard."""
     try:
         from AppKit import NSPasteboard  # type: ignore[import-not-found]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
     try:
@@ -1135,7 +1135,7 @@ def _clipboard_file_paths_macos() -> list[str]:
         if not items:
             return []
         return [str(item).strip() for item in items if str(item).strip()]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
 
@@ -1145,7 +1145,7 @@ def _clipboard_file_paths() -> list[str]:
             return _clipboard_file_paths_windows()
         if sys.platform == "darwin":
             return _clipboard_file_paths_macos()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[desktop] clipboard file path read failed: %s", exc)
     return []
 
@@ -1183,7 +1183,7 @@ def _dib_to_png_bytes(dib: bytes) -> bytes | None:
         import struct
 
         from PIL import Image
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
     try:
@@ -1202,7 +1202,7 @@ def _dib_to_png_bytes(dib: bytes) -> bytes | None:
             out = BytesIO()
             image.save(out, format="PNG")
             return out.getvalue()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[desktop] clipboard DIB convert failed: %s", exc)
         return None
 
@@ -1252,7 +1252,7 @@ def _clipboard_image_png_bytes_macos() -> bytes | None:
         )
         from PIL import Image
         from io import BytesIO
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
     try:
@@ -1272,7 +1272,7 @@ def _clipboard_image_png_bytes_macos() -> bytes | None:
             out = BytesIO()
             image.save(out, format="PNG")
             return out.getvalue()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[desktop] clipboard image read failed: %s", exc)
         return None
 
@@ -1283,7 +1283,7 @@ def _clipboard_image_png_bytes() -> bytes | None:
             return _clipboard_image_png_bytes_windows()
         if sys.platform == "darwin":
             return _clipboard_image_png_bytes_macos()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[desktop] clipboard image read failed: %s", exc)
     return None
 
@@ -1447,7 +1447,7 @@ class DesktopRuntime:
             return
         try:
             self.window.load_html(self._build_loading_html())
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[desktop] failed to present startup failure surface")
             return
         self._startup_failure_surface_presented = True
@@ -1533,7 +1533,7 @@ class DesktopRuntime:
                 restart_requested = recovery.consume_backend_restart(
                     self.recovery_session_id
                 )
-            except Exception:  # noqa: BLE001 - recovery must not stop desktop supervision
+            except Exception:
                 logger.warning(
                     "[desktop] could not read system plugin recovery restart request",
                     exc_info=True,
@@ -1547,7 +1547,7 @@ class DesktopRuntime:
                     self._restart_backend_processes()
                     recovery_failed = False
                     failed_pair = None
-                except Exception:  # noqa: BLE001 - keep the independent recovery page available
+                except Exception:
                     logger.exception(
                         "[desktop] could not restart backend services after system plugin recovery"
                     )
@@ -1594,7 +1594,7 @@ class DesktopRuntime:
                 if peer_process.poll() is None:
                     try:
                         _terminate_process_tree(peer_process)
-                    except Exception:  # noqa: BLE001 - recovery supervision must remain available
+                    except Exception:
                         logger.exception(
                             "[desktop] could not terminate %s after %s exited",
                             peer_name,
@@ -1623,7 +1623,7 @@ class DesktopRuntime:
             from jiuwenswarm.common.system_plugin_recovery import begin_system_plugin_recovery_session
 
             begin_system_plugin_recovery_session()
-        except Exception:  # noqa: BLE001 - recovery history must not block desktop startup
+        except Exception:
             logger.warning(
                 "[desktop] could not create system plugin recovery startup record",
                 exc_info=True,
@@ -1692,7 +1692,7 @@ class DesktopRuntime:
                     STARTUP_TIMEOUT_SECONDS,
                     process=agent_process,
                 )
-            except Exception as exc:  # noqa: BLE001 收集到主线程统一处理
+            except Exception as exc:
                 with errors_lock:
                     errors.append(exc)
 
@@ -1704,7 +1704,7 @@ class DesktopRuntime:
                     STARTUP_TIMEOUT_SECONDS,
                     process=gateway_process,
                 )
-            except Exception as exc:  # noqa: BLE001 收集到主线程统一处理
+            except Exception as exc:
                 with errors_lock:
                     errors.append(exc)
 
@@ -1721,7 +1721,7 @@ class DesktopRuntime:
                 # 静态服务已立即可用: 记下成功, 供主流程在 app 就绪前先行导航。
                 with errors_lock:
                     web_ready_ok = True
-            except Exception as exc:  # noqa: BLE001 收集到主线程统一处理
+            except Exception as exc:
                 with errors_lock:
                     errors.append(exc)
 
@@ -1935,7 +1935,7 @@ class DesktopRuntime:
             time.sleep(0.15)
             try:
                 self.window.destroy()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if sys.platform == "darwin":
                     self._allow_window_close = False
                 logger.warning("[desktop] failed to close desktop window: %s", exc)
@@ -2137,7 +2137,7 @@ class DesktopRuntime:
                 return None, False
             finally:
                 dialog.Dispose()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] failed to show close behavior dialog: %s", exc)
             return None, False
 
@@ -2171,7 +2171,7 @@ class DesktopRuntime:
             self._tray_menu = menu
             self._tray_icon = tray
             return True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] failed to create Windows tray icon: %s", exc)
             return False
 
@@ -2184,7 +2184,7 @@ class DesktopRuntime:
         try:
             tray.Visible = False
             tray.Dispose()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] failed to dispose Windows tray icon: %s", exc)
 
     def _on_closing(self) -> bool | None:
@@ -2258,7 +2258,7 @@ class DesktopRuntime:
             os.replace(temp_path, target_path)
             temp_path = None
             logger.info("[desktop] file downloaded to: %s", target_path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[desktop] download failed: %s", exc)
             if temp_path is not None:
                 try:
@@ -2334,7 +2334,7 @@ class DesktopRuntime:
                 directory=str(Path.home()),
                 allow_multiple=False,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[desktop] project directory picker failed: %s", exc)
             return None
 
@@ -2343,7 +2343,7 @@ class DesktopRuntime:
         selected_path = selected_paths if isinstance(selected_paths, str) else selected_paths[0]
         try:
             return str(Path(selected_path).expanduser().resolve())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return str(Path(selected_path).expanduser())
 
     @staticmethod
@@ -2564,7 +2564,7 @@ class DesktopRuntime:
                 allow_multiple=bool(allow_multiple),
                 file_types=attachment_open_file_types(),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[desktop] local file picker failed: %s", exc)
             return []
 
@@ -2610,7 +2610,7 @@ class DesktopRuntime:
                 allow_multiple=False,
                 file_types=file_types,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[desktop] local file path picker failed: %s", exc)
             return None
 
@@ -2619,14 +2619,14 @@ class DesktopRuntime:
         selected_path = selected_paths if isinstance(selected_paths, (str, Path)) else selected_paths[0]
         try:
             return str(Path(selected_path).expanduser().resolve())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return str(Path(selected_path).expanduser())
 
     @staticmethod
     def _describe_local_file(raw_path: str | Path) -> dict[str, Any] | None:
         try:
             path = Path(raw_path).expanduser().resolve()
-        except Exception:  # noqa: BLE001
+        except Exception:
             path = Path(raw_path).expanduser()
 
         if not path.is_file():
@@ -2755,7 +2755,7 @@ class DesktopRuntime:
             return
         try:
             self.window.evaluate_js(script)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] evaluate_js failed: %s", exc)
 
     def _run_js(self, script: str) -> Any:
@@ -2767,7 +2767,7 @@ class DesktopRuntime:
             if callable(run_js):
                 return run_js(script)
             return self.window.evaluate_js(script)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] run_js failed: %s", exc)
             return None
 
@@ -2974,7 +2974,7 @@ class DesktopRuntime:
             logger.info(
                 "[desktop] dispatched %d local file(s) from %s", len(files), source
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] failed to dispatch local files event: %s", exc)
 
     @staticmethod
@@ -2990,7 +2990,7 @@ class DesktopRuntime:
             payload = event or {}
             data_transfer = payload.get("dataTransfer") or {}
             raw_files = data_transfer.get("files") or []
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         if not raw_files:
             logger.info("[desktop] drop event without files")
@@ -3043,7 +3043,7 @@ class DesktopRuntime:
             document.events.drop += DOMEventHandler(self._on_desktop_drop, True, True)
             self._desktop_dnd_bound = True
             logger.info("[desktop] file drag-and-drop handlers bound")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[desktop] failed to bind file drag-and-drop handlers: %s", exc)
 
     def _schedule_desktop_file_dnd_bind(self) -> None:
@@ -3057,7 +3057,7 @@ class DesktopRuntime:
             try:
                 self._mark_desktop_shell()
                 self._bind_desktop_file_dnd()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[desktop] retry bind file drag-and-drop failed: %s", exc)
 
         threading.Timer(1.0, _retry).start()
@@ -3222,7 +3222,7 @@ class DesktopRuntime:
                     alert.beginSheetModalForWindow_completionHandler_(native_window, completed)
 
                 AppHelper.callAfter(confirm_macos)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[desktop] failed to show download complete: %s", exc)
 
     def install_update(self, installer_path: str) -> bool:
@@ -3705,7 +3705,7 @@ nohup {q_executable} >/dev/null 2>&1 &
                         doctor_result,
                         child_failure,
                     )
-                except Exception as diagnostic_exc:  # noqa: BLE001
+                except Exception as diagnostic_exc:
                     logger.exception(
                         "[desktop] failed to build startup diagnostics: %s",
                         diagnostic_exc,
@@ -3746,7 +3746,7 @@ nohup {q_executable} >/dev/null 2>&1 &
         if logo_path.is_file():
             try:
                 logo_svg = logo_path.read_text(encoding="utf-8")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         return r"""<!DOCTYPE html>

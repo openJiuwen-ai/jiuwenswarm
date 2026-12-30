@@ -100,7 +100,7 @@ def capture_diagnostics(*, capture_stdout: bool, debug: bool) -> Iterator[Visibl
                 ):
                     try:
                         yield VisibleStreams(visible_stdout, visible_stderr, log_path)
-                    except Exception:  # noqa: BLE001 - preserve CLI traceback
+                    except Exception:
                         traceback.print_exc(file=log_file)
                         raise
             return
@@ -128,7 +128,7 @@ def capture_diagnostics(*, capture_stdout: bool, debug: bool) -> Iterator[Visibl
                 stdout_redirected = True
             try:
                 yield VisibleStreams(visible_stdout, visible_stderr, log_path)
-            except Exception:  # noqa: BLE001 - preserve diagnostics at CLI boundary
+            except Exception:
                 traceback.print_exc(file=sys.stderr)
                 raise
         finally:

@@ -10,7 +10,7 @@ def check():
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     logger.info("=== docx-pro 依赖检查 ===")
     try:
-        import docx  # noqa: F401
+        import docx
         logger.info("  [OK] python-docx 已安装")
     except ImportError:
         logger.warning("  [缺] python-docx 未安装")

@@ -1087,7 +1087,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             )
 
             language = resolve_preferred_language()
-        except Exception:  # noqa: BLE001 - schema 注入不得拖垮主链路
+        except Exception:
             language = "en"
         next_tools: list[Any] = []
         changed = False

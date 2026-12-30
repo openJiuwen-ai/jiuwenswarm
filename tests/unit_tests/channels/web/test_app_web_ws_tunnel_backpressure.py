@@ -77,7 +77,7 @@ def _flooding_upstream(payload: bytes) -> Iterator[int]:
 @contextmanager
 def _serve_ws_proxy(upstream_port: int, directory: Path) -> Iterator[int]:
     class _TestProxyHandler(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     _TestProxyHandler.ws_target = f"ws://127.0.0.1:{upstream_port}"

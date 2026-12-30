@@ -159,7 +159,7 @@ async def _run_flow(page: Page, ui_port: int, report_dir: Path) -> list[CaseResu
         await setup_skip.wait_for(state="visible", timeout=10_000)
         await setup_skip.click()
         await setup_skip.wait_for(state="detached", timeout=10_000)
-    except Exception:  # noqa: BLE001 - the guide is optional for configured workspaces
+    except Exception:
         pass
 
     microphone = page.locator('[data-testid="chat-panel-input-microphone"]')
@@ -359,7 +359,7 @@ async def async_main() -> int:
         browser, playwright = await _launch_browser()
         page = await browser.new_page(viewport={"width": 1440, "height": 1200})
         cases = await _run_flow(page, ui_port, report_dir)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         cases.append(CaseResult(name="Runner failure", status="FAIL", details=str(exc)))
     finally:
         if browser is not None:

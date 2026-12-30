@@ -452,7 +452,7 @@ def _parse_stage_json(text: str) -> Any:
         for candidate in candidates:
             try:
                 repaired = json_repair.loads(candidate)
-            except Exception:  # noqa: BLE001 - malformed input stays malformed
+            except Exception:
                 continue
             if isinstance(repaired, (dict, list)):
                 logger.warning("[Topic] stage JSON repaired after parse failure")
@@ -629,7 +629,7 @@ def build_ark_stage_invoker(
     model = None if client is not None else (model_factory or _default_model_factory)(config)
     try:
         reasoning = _minimal_reasoning(config)
-    except Exception:  # noqa: BLE001 - capability lookup must not block stages
+    except Exception:
         logger.warning(
             "[Topic] reasoning capability lookup failed model=%s",
             config.model,

@@ -32,7 +32,7 @@ from jiuwenswarm.office.rails import OfficeToolsRail
 from jiuwenswarm.runtime.client_tools import client_tool_answers, client_tool_request_event
 from jiuwenswarm.server.client_attachments import attach, close_client_attachments, get_attachment_directory, registry
 from jiuwenswarm.server.runtime.attachments import media_attachments
-from tests.unit_tests.agentserver.client_attachments_support import CLIENT_APP, isolated  # noqa: F401 - the fixture
+from tests.unit_tests.agentserver.client_attachments_support import CLIENT_APP, isolated
 
 # The packages JiuwenSwarm ships for the apps, read before a test's ``isolated`` fixture replaces the apps.
 POWERPOINT_PACKAGE = registry.client_apps()[CLIENT_APP].package_dir

@@ -209,7 +209,7 @@ async def serve_realtime_websocket(websocket: WebSocket, adapter) -> None:
         )
     except WebSocketDisconnect:
         return
-    except Exception as exc:  # noqa: BLE001 - isolate one upstream session
+    except Exception as exc:
         message = _safe_upstream_error(exc, key)
         logger.warning("%s relay failed: %s", label, message)
         await _send_gateway_error(websocket, f"{provider}_gateway_upstream_error", message)

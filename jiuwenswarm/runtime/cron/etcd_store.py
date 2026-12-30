@@ -280,7 +280,7 @@ class EtcdCronJobStore:
                 delay = _CONNECT_INITIAL_DELAY
                 async for _events in self._client.watch_prefix(self._prefix_bytes()):
                     await callback()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("[Cron] etcd watch/connect retry in %.1fs: %s", delay, exc)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, _CONNECT_MAX_DELAY)

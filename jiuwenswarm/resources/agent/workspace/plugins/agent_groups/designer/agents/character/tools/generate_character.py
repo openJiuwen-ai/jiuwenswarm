@@ -74,7 +74,7 @@ class GenerateCharacter(Tool):
                 prompt=prompt,
                 subject=data.get("subject") if isinstance(data.get("subject"), str) else "",
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return self._failure(prompt, str(exc))
 
     async def stream(self, inputs: Any, **kwargs: Any) -> AsyncIterator[dict]:

@@ -20,13 +20,13 @@ def test_core_assembly_details_are_debug_only(location, message):
     from jiuwenswarm.common.background_logging import _CoreAssemblyDiagnostics
 
     # Direct Logger instances keep the test isolated from the global registry.
-    logger = logging.Logger("runner", logging.INFO)  # noqa: LOG001
+    logger = logging.Logger("runner", logging.INFO)
     rule = _CoreAssemblyDiagnostics(logger)
     source = f"D:/sdk/openjiuwen/core/runner/{location}"
     record = logging.LogRecord("runner", logging.INFO, source, 1, message, (), None)
     assert not rule.filter(record)
 
-    rule = _CoreAssemblyDiagnostics(logging.Logger("runner", logging.DEBUG))  # noqa: LOG001
+    rule = _CoreAssemblyDiagnostics(logging.Logger("runner", logging.DEBUG))
     assert rule.filter(record)
     assert record.levelno == logging.DEBUG
 

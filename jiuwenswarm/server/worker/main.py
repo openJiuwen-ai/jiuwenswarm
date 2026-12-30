@@ -101,7 +101,7 @@ def _activate_managed_external_cli_paths() -> None:
         )
 
         activate_external_cli_runtime_paths()
-    except Exception:  # noqa: BLE001 - optional capability must not block startup
+    except Exception:
         logging.getLogger(__name__).warning(
             "Managed external CLI runtime activation failed at worker startup",
             exc_info=True,
@@ -288,7 +288,7 @@ def _run_worker() -> int:
             from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
 
             stop_owned_subprocesses()
-        except Exception:  # noqa: BLE001 - exit must not wait on cleanup failures
+        except Exception:
             logging.getLogger(__name__).warning("owned subprocess reap failed before force exit", exc_info=True)
         exit_process(1)
     except Exception as exc:

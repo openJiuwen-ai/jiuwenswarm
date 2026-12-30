@@ -138,7 +138,7 @@ async def _with_session(client: Any, operation: Callable[[Any], Awaitable[T]]) -
 
     try:
         return await operation(_session_of(client))
-    except Exception as exc:  # noqa: BLE001 - classified below
+    except Exception as exc:
         if not is_retryable_transport_error(exc):
             raise
         logger.warning("[mcp.apps] transport error on %s, reconnecting: %r", getattr(client, "_name", "?"), exc)
@@ -244,7 +244,7 @@ async def read_app_resource(name: str, uri: str) -> dict[str, Any]:
     result = _dump(await _with_session(client, lambda session: session.read_resource(u)))
     try:
         listed_ui = await _listed_ui_meta(client, u)
-    except Exception:  # noqa: BLE001 - resources/list is optional for servers
+    except Exception:
         logger.debug("[mcp.apps] resources/list unavailable for %s", name, exc_info=True)
         listed_ui = {}
     if listed_ui:
@@ -475,7 +475,7 @@ def apply_mcp_apps_patch() -> None:
                         sink[-1] if sink else None,
                         result=result,
                     )
-            except Exception:  # noqa: BLE001 - never fail a tool call over UI metadata
+            except Exception:
                 logger.warning("[mcp.apps] attaching mcp_app block failed", exc_info=True)
             return result
 

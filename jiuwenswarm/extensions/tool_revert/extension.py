@@ -52,7 +52,7 @@ class ToolRevertApplicationPlugin(ApplicationPluginExtension):
         agent_client = services.require_agent_client()
 
         def forward(method: _GatewayMethod):
-            async def handler(ws, req_id, params, session_id):  # noqa: ANN001
+            async def handler(ws, req_id, params, session_id):
                 params = params if isinstance(params, dict) else {}
                 await proxy_unary_request(
                     channel=channel, agent_client=agent_client, ws=ws, req_id=req_id,

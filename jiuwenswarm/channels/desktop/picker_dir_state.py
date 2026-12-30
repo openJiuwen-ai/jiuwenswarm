@@ -34,7 +34,7 @@ def get_last_file_picker_dir() -> str | None:
         return None
     try:
         return str(candidate.resolve())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return str(candidate)
 
 
@@ -49,12 +49,12 @@ def remember_file_picker_dir(path: str | Path | None) -> None:
             return
         try:
             stored = str(directory.resolve())
-        except Exception:  # noqa: BLE001
+        except Exception:
             stored = str(directory)
         state_path = _last_dir_state_path()
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(stored + "\n", encoding="utf-8")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[picker_dir_state] failed to remember directory: %s", exc)
 
 
@@ -67,7 +67,7 @@ def resolve_file_picker_initial_dir(initial_dir: str | None = None) -> str:
         if candidate.is_dir():
             try:
                 return str(candidate.resolve())
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return str(candidate)
     return str(Path.home())
 

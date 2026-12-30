@@ -54,7 +54,7 @@ def _ensure_stdio() -> None:
             continue
         try:
             rebound = _register_rebound_stdio_stream(_open_rebound_stdio_fd(fd, mode))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if attr_name in ("stdin", "stdout"):
                 raise RuntimeError(
                     f"team MCP stdio requires {attr_name}; failed to bind fd {fd}",

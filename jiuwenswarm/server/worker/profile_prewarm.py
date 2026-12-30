@@ -216,7 +216,7 @@ class ProfilePrewarmer:
         except PreparationDeferred as exc:
             self._state = exc.state
             self._warm_model = None
-        except Exception as exc:  # noqa: BLE001 - optional work must not fail Runtime
+        except Exception as exc:
             self._state = "failed"
             self._metrics["error_type"] = type(exc).__name__
             logger.warning("[Worker] profile prewarm attempt %d failed: %s",

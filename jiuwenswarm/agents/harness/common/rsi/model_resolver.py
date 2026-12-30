@@ -181,7 +181,7 @@ class RsiModelConfigResolver:
             request_data = _dump_model_part(
                 getattr(model, "model_config", getattr(model, "model_request_config", None))
             )
-        except Exception as exc:  # noqa: BLE001 - normalize builder validation
+        except Exception as exc:
             # Do not place the builder's validation repr on the wire: some
             # provider clients include the complete input mapping (including
             # a decrypted API key) in their exception text.

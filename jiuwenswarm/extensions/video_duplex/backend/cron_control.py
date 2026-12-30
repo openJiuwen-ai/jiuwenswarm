@@ -240,7 +240,7 @@ def _next_push(job: dict[str, Any]) -> str | None:
     try:
         tz = ZoneInfo(str(job.get("timezone") or "Asia/Shanghai"))
         return next_cron_datetime(str(job.get("cron_expr") or ""), datetime.now(tz=tz)).isoformat()
-    except Exception:  # noqa: BLE001 - an expired one-shot has no next occurrence
+    except Exception:
         return None
 
 
@@ -312,7 +312,7 @@ class CronControl:
         normalized = parse_cron_arguments(name, arguments)
         try:
             controller = self._get_controller()
-        except Exception:  # noqa: BLE001 - cron is optional in some deployments
+        except Exception:
             logger.warning("[video-duplex] cron controller is unavailable", exc_info=True)
             return {
                 "operation": name,
@@ -327,7 +327,7 @@ class CronControl:
             if name == CRON_UPDATE_TOOL:
                 return await self._update(controller, normalized)
             return await self._delete(controller, normalized)
-        except Exception as exc:  # noqa: BLE001 - rejections are receipts, not exceptions
+        except Exception as exc:
             logger.warning("[video-duplex] cron tool failed name=%s", name, exc_info=True)
             return _failed(name, str(exc) or type(exc).__name__)
 
@@ -341,7 +341,7 @@ class CronControl:
             try:
                 preview = await controller.preview_job(job_id, _PREVIEW_COUNT, user_id=self.user_id)
                 runs = [item.get("push_at") for item in preview]
-            except Exception:  # noqa: BLE001 - a preview is optional detail
+            except Exception:
                 logger.info("[video-duplex] cron preview failed job=%s", job_id, exc_info=True)
             return {
                 "operation": CRON_QUERY_TOOL,

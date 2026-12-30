@@ -74,7 +74,7 @@ async def _cleanup_orphaned_sandbox_network(reason: str) -> None:
     """
     try:
         await asyncio.to_thread(cleanup_orphaned_uplinks, reason=reason)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("orphan network cleanup (%s) failed", reason)
 
 
@@ -86,7 +86,7 @@ async def _cleanup_orphaned_sandbox_cgroups(reason: str) -> None:
     """
     try:
         await asyncio.to_thread(cleanup_orphaned_cgroups, reason=reason)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("orphan cgroup cleanup (%s) failed", reason)
 
 
@@ -336,7 +336,7 @@ async def lifespan(_application: FastAPI):
         try:
             loop = asyncio.get_running_loop()
             _sandbox_manager.register_zombie_reaper(loop)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "register_zombie_reaper failed during lifespan startup; bwrap "
                 "<defunct> processes may accumulate under the box-server pid",
@@ -345,7 +345,7 @@ async def lifespan(_application: FastAPI):
         # 显式配置时生效, 否则是 no-op (默认禁用), 跟未引入本特性前行为完全等价。
         try:
             _sandbox_manager.start_idle_reaper()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "start_idle_reaper failed during lifespan startup; idle sandboxes "
                 "will not be auto-reaped",
@@ -354,7 +354,7 @@ async def lifespan(_application: FastAPI):
         if start_warm_pool is not None:
             try:
                 await asyncio.to_thread(start_warm_pool, _sandbox_manager.policy)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "Warm pool failed to start; sandbox create stays on the cold path",
                 )
@@ -395,7 +395,7 @@ async def lifespan(_application: FastAPI):
                 if stop_warm_pool is not None:
                     await asyncio.to_thread(stop_warm_pool)
                 await asyncio.to_thread(_sandbox_manager.drop_all_host_uplinks)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("drop_all_host_uplinks failed during lifespan shutdown")
         await _cleanup_orphaned_sandbox_network("shutdown-fast")
         # Stop accepting MCP requests before tearing down managed resources.
@@ -411,7 +411,7 @@ async def lifespan(_application: FastAPI):
         # continue.
         try:
             await _proxy_manager.stop()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("proxy_manager.stop failed during lifespan shutdown")
         # Stop the idle reaper *before* shutdown_all_sandboxes so the reaper
         # cannot race with the explicit teardown below (both grab
@@ -421,7 +421,7 @@ async def lifespan(_application: FastAPI):
         try:
             if _sandbox_manager is not None:
                 await _sandbox_manager.stop_idle_reaper()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "sandbox_manager.stop_idle_reaper failed during lifespan shutdown",
             )
@@ -434,7 +434,7 @@ async def lifespan(_application: FastAPI):
         try:
             if _sandbox_manager is not None:
                 await _sandbox_manager.shutdown_all_sandboxes()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "sandbox_manager.shutdown_all_sandboxes failed during lifespan shutdown",
             )
@@ -444,7 +444,7 @@ async def lifespan(_application: FastAPI):
             # whose backing bubblewrap / netns state no longer exists.
             if _sandbox_manager is not None:
                 _sandbox_manager.clear_persistent_state()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "sandbox_manager.clear_persistent_state failed during lifespan shutdown",
             )
@@ -455,7 +455,7 @@ async def lifespan(_application: FastAPI):
         try:
             if _sandbox_manager is not None:
                 _sandbox_manager.unregister_zombie_reaper()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "sandbox_manager.unregister_zombie_reaper failed during lifespan shutdown",
             )

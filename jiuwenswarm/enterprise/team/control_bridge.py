@@ -76,7 +76,7 @@ def record_team_status(
             entity.status, status,
         )
         return entity.team_id
-    except Exception:  # noqa: BLE001 - best effort
+    except Exception:
         logger.warning(
             "[TeamControl] failed to record team status: status=%s team=%s session=%s",
             status, team_name, session_id, exc_info=True,
@@ -87,7 +87,7 @@ def record_team_status(
 def lookup_team_id(*, team_name: str = "", session_id: str = "") -> str | None:
     try:
         entity = _resolve_entity(team_name=team_name, session_id=session_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[TeamControl] lookup_team_id failed", exc_info=True)
         return None
     return entity.team_id if entity is not None else None
@@ -96,7 +96,7 @@ def lookup_team_id(*, team_name: str = "", session_id: str = "") -> str | None:
 def entity_payload(*, team_name: str = "", session_id: str = "") -> dict[str, Any] | None:
     try:
         entity = _resolve_entity(team_name=team_name, session_id=session_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return entity.to_dict() if entity is not None else None
 

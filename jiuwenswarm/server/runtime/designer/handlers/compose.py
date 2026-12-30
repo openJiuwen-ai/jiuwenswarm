@@ -368,7 +368,7 @@ def _audio_path_from_ref(ref: dict | None) -> Path | None:
         if raw.startswith("/") and len(raw) > 2 and raw[2] == ":":
             raw = raw[1:]
         path = Path(raw) if uri.startswith("file:") else Path(uri)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     audio_ext = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
     if path.is_file() and path.suffix.lower() in audio_ext and path.stat().st_size > 64:
@@ -705,7 +705,7 @@ def _align_music_tracks(
             aligned, notes = align_music(ffmpeg, track, sheet, work_dir / f"{track.stem}_aligned")
         except FfmpegCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("compose BGM alignment failed for %s: %s", track.name, exc)
             aligned, notes = None, []
         if aligned is not None:
@@ -965,7 +965,7 @@ def _assemble_film(
             )
     except RuntimeError:
         raise
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("compose duration probe skipped", exc_info=True)
     return scored
 
@@ -1016,7 +1016,7 @@ class ComposeNodeHandler:
                         + ", ".join(bad[:4])
                     )
                 break
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 last_exc = exc
                 if attempt >= max_attempts - 1:
                     break

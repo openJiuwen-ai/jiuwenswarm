@@ -309,10 +309,10 @@ class _FakeAgentFacade:
         self.ensure_instance_calls = 0
         self.ensure_live_calls = 0
 
-    def get_live_session_instance(self, session_id):  # noqa: ARG002
+    def get_live_session_instance(self, session_id):
         return self._live_instance
 
-    async def ensure_live_session_instance(self, session_id):  # noqa: ARG002
+    async def ensure_live_session_instance(self, session_id):
         self.ensure_live_calls += 1
         return self._started_instance
 
@@ -361,14 +361,14 @@ async def test_plan_state_session_falls_back_before_the_first_turn(monkeypatch):
 
     created = SimpleNamespace(pre_run_calls=0)
 
-    async def _pre_run(inputs=None):  # noqa: ARG001
+    async def _pre_run(inputs=None):
         created.pre_run_calls += 1
 
     temp_session = SimpleNamespace(pre_run=_pre_run)
     monkeypatch.setattr(
         single_agent,
         "create_agent_session",
-        lambda **kwargs: temp_session,  # noqa: ARG005
+        lambda **kwargs: temp_session,
     )
     root_agent = SimpleNamespace(card=object())
     agent = _FakeAgentFacade(root_instance=root_agent)
@@ -407,7 +407,7 @@ async def _work_rail_visible_tools(plan_mode: str, tool_names: list[str]) -> lis
     rail.system_prompt_builder = _FakePromptBuilder()
     rail.attachment_manager = None
     rail._agent = SimpleNamespace(
-        load_state=lambda session: SimpleNamespace(  # noqa: ARG005
+        load_state=lambda session: SimpleNamespace(
             plan_mode=SimpleNamespace(mode=plan_mode)
         )
     )

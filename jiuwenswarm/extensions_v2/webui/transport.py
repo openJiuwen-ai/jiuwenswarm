@@ -69,7 +69,7 @@ class RenderTransport:
             message["session_id"] = target.session_id
         try:
             return bool(await self._resolve_push().send_push(message))
-        except Exception as exc:  # noqa: BLE001 - a delivery failure must not break the event chain
+        except Exception as exc:
             logger.warning("[WebUI] failed to send %s: %s", event_type, exc)
             return False
 
@@ -98,7 +98,7 @@ class RenderTransport:
         }
         try:
             return bool(await self._resolve_push().send_push(message))
-        except Exception:  # noqa: BLE001 - UI notification does not undo installation
+        except Exception:
             logger.warning("[WebUI] %s notification failed", event_type)
             return False
 

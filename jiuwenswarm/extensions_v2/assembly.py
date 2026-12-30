@@ -210,7 +210,7 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
             from agent_gateway.common.extension_workspace import prepare_copied_extension_workspace
 
             await asyncio.to_thread(prepare_copied_extension_workspace, install_dir, report_path)
-        except Exception:  # noqa: BLE001 - a broken install layout disables extensions, not the server
+        except Exception:
             logger.exception("[ExtensionsV2] extension assembly is unavailable")
             return None
         try:
@@ -219,7 +219,7 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                 install_dir,
                 report_path.parent,
             )
-        except Exception:  # noqa: BLE001 - recovery history must not block extension startup
+        except Exception:
             logger.warning(
                 "[ExtensionsV2] could not create system plugin recovery startup record",
                 exc_info=True,
@@ -249,7 +249,7 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                         candidate.manager.state_store,
                         candidate.manager.state_dependencies,
                     )
-            except Exception as exc:  # noqa: BLE001 - extensions must not block chat startup
+            except Exception as exc:
                 if delay is None or not _is_transient_assembly_failure(exc):
                     logger.exception("[ExtensionsV2] assembly failed; extension features are unavailable")
                     return None
@@ -271,14 +271,14 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
         _wire_team_extension_bus(assembly.bus)
         try:
             _publish_extension_bus(assembly.bus)
-        except Exception:  # noqa: BLE001 - bus publish must not block assembly registration
+        except Exception:
             logger.exception("[ExtensionsV2] failed to publish the AgentLoop extension bus")
         _ASSEMBLY = assembly
         try:
             from jiuwenswarm.extensions_v2.management.local_cli import start_local_cli
 
             _LOCAL_CLI = await start_local_cli()
-        except Exception:  # noqa: BLE001 - CLI unavailability must not disable the host
+        except Exception:
             logger.exception("[ExtensionsV2] local CLI unavailable")
         logger.info("[ExtensionsV2] assembly ready")
         return assembly
@@ -321,7 +321,7 @@ async def drop_webui_session(session_id: str, *, permanent: bool = True) -> None
         if runtime is None:
             return
         await runtime.drop_session(sid, permanent=permanent)
-    except Exception:  # noqa: BLE001 - WebUI cleanup must not block session lifecycle
+    except Exception:
         logger.warning(
             "[ExtensionsV2] failed to drop WebUI session state: session_id=%s",
             sid,
@@ -340,7 +340,7 @@ async def reopen_webui_session(session_id: str) -> None:
         if runtime is None:
             return
         await runtime.reopen_session(sid)
-    except Exception:  # noqa: BLE001 - WebUI cleanup must not block session lifecycle
+    except Exception:
         logger.warning(
             "[ExtensionsV2] failed to reopen WebUI session state: session_id=%s",
             sid,
@@ -378,13 +378,13 @@ async def shutdown_extensions() -> None:
             _LOCAL_CLI = None
         try:
             _publish_extension_bus(None)
-        except Exception:  # noqa: BLE001 - withdrawing the bus must not block teardown
+        except Exception:
             logger.exception("[ExtensionsV2] failed to withdraw the AgentLoop extension bus")
         try:
             from jiuwenswarm.extensions_v2.management import containers
 
             await containers.cancel_retries()
-        except Exception:  # noqa: BLE001 - retry cleanup must not block teardown
+        except Exception:
             logger.warning("[ExtensionsV2] failed to cancel package retries", exc_info=True)
         try:
             await assembly.measurement.close()
@@ -523,11 +523,11 @@ async def _activate_installed(
         from jiuwenswarm.extensions_v2.management import containers
 
         containers.register_active_managed_roots(manager)
-    except Exception:  # noqa: BLE001 - registration failure must not block standalone packages
+    except Exception:
         logger.exception("[ExtensionsV2] failed to register bundle member roots")
     try:
         await manager.load_installed()
-    except Exception:  # noqa: BLE001 - one bad package must not disable the rest
+    except Exception:
         logger.exception("[ExtensionsV2] failed to activate installed packages")
     if manager.startup_pending:
         return
@@ -535,7 +535,7 @@ async def _activate_installed(
         from jiuwenswarm.extensions_v2.management import containers
 
         await containers.recover_containers(manager)
-    except Exception:  # noqa: BLE001 - recovery must not block chat startup
+    except Exception:
         logger.exception("[ExtensionsV2] failed to recover package containers")
     try:
         from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
@@ -544,7 +544,7 @@ async def _activate_installed(
             SystemPluginRecovery(install_dir, report_path.parent).settle_startup()
 
         await asyncio.to_thread(_settle_startup)
-    except Exception:  # noqa: BLE001 - recovery history must not block startup
+    except Exception:
         logger.warning("[ExtensionsV2] could not settle system plugin recovery startup record", exc_info=True)
 
 

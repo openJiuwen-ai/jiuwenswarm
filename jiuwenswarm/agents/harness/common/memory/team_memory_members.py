@@ -22,7 +22,7 @@ def supports_team_memory_membership() -> bool:
     # Dimension was briefly available from the storage module before it was
     # re-exported from the public API. Keep supporting those installations.
     try:
-        from jiuwen_memory.storage.collective_members import Dimension  # noqa: F401
+        from jiuwen_memory.storage.collective_members import Dimension
     except ImportError:
         return False
     return True

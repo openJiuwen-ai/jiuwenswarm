@@ -24,7 +24,7 @@ import zipfile
 
 try:
     from openpyxl import load_workbook
-except Exception as e:  # noqa: BLE001
+except Exception as e:
     print(f"openpyxl is required: {e}", file=sys.stderr)
     sys.exit(2)
 
@@ -58,7 +58,7 @@ def describe(path):
         })
     try:
         info["named_ranges"] = sorted(list(wb.defined_names))
-    except Exception:  # noqa: BLE001
+    except Exception:
         info["named_ranges"] = sorted(list(getattr(wb, "defined_names", {}).keys()))
     wb.close()
     return info
@@ -135,7 +135,7 @@ def diff_against(new_path, old_path):
                     changes.append(f"{sheet}!{ref}: {ov!r} -> {nv!r}")
         report["changed_cells_sample"] = changes[:100]
         report["notes"].append(f"{len(changes)} changed cell(s) in sample")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         report["notes"].append(f"cell sample diff skipped: {e}")
 
     return report

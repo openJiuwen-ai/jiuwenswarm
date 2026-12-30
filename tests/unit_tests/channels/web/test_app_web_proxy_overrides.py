@@ -39,7 +39,7 @@ def _upstream(seen: list[dict], *, events: threading.Event | None = None):
     """A backend that records each request; with ``events`` it answers with an event stream."""
 
     class _Upstream(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
         def _respond_ok(self) -> None:
@@ -49,7 +49,7 @@ def _upstream(seen: list[dict], *, events: threading.Event | None = None):
             self.end_headers()
             self.wfile.write(body)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             seen.append({"path": self.path, "host": self.headers.get("Host")})
             if events is None:
                 self._respond_ok()
@@ -62,7 +62,7 @@ def _upstream(seen: list[dict], *, events: threading.Event | None = None):
             events.wait(5)
             self.wfile.write(SECOND_EVENT)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             seen.append({"path": self.path, "surface": self.headers.get_all("X-Jiuwen-Web-Surface") or []})
             self._respond_ok()
 
@@ -74,13 +74,13 @@ def _proxy(api_port: int, directory: Path, **overrides) -> Iterator[int]:
     """A Web UI server whose every GET/POST goes through ``_proxy_http(**overrides)``."""
 
     class _Proxy(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self._proxy_http(**overrides)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             self._proxy_http(**overrides)
 
     _Proxy.api_target = f"http://127.0.0.1:{api_port}"

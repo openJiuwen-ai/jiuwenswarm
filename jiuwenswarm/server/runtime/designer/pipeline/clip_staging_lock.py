@@ -146,7 +146,7 @@ def build_action_lock(
         )
         if pose_hint and pose_hint != "engaged_in_beat":
             bits.insert(0, f"beat_pose={pose_hint}")
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     motion = str(shot.get("motion_detail") or "").strip()
     if motion:
@@ -309,7 +309,7 @@ def staging_lock_clause(
         )
 
         lines.append(f"- {contact_anti_penetration_clause(for_clip=for_clip)}")
-    except Exception:  # noqa: BLE001
+    except Exception:
         lines.append(
             "- CONTACT: bodies on support surfaces only — never intersect solid furniture/props."
         )

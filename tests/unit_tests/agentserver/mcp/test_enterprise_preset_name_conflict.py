@@ -200,7 +200,7 @@ async def test_show_prefers_preset_when_hub_asset_id_equals_service_name(
 async def test_uninstall_allows_local_package_when_preset_has_same_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_preset_names(request):  # noqa: ANN001
+    async def fake_preset_names(request):
         return {"shared"}
 
     monkeypatch.setattr(marketplace_ops, "_enterprise_preset_names", fake_preset_names)

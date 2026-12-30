@@ -9,7 +9,6 @@ round, the Smart queue would refuse the question's answer.
 """
 
 # Imported pytest fixtures intentionally share test parameter names.
-# ruff: noqa: F811
 
 from __future__ import annotations
 
@@ -26,9 +25,9 @@ from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import (
     _interrupt,
     _request,
-    answer_host,  # noqa: F401
+    answer_host,
 )
-from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold
 
 
 pytestmark = pytest.mark.asyncio

@@ -631,7 +631,7 @@ class VideoSearchManager:
         reader = getattr(self, "list_scheduled_jobs", gateway_scheduled_jobs)
         try:
             jobs = list(await reader(owner) or [])
-        except Exception as exc:  # noqa: BLE001 - report the gap; never present it as "no jobs"
+        except Exception as exc:
             logger.warning("[VideoTasks] scheduled job lookup failed", exc_info=True)
             return {"available": False, "error": str(exc)[:300],
                     "message": "Scheduled jobs could not be read; do not claim there are none."}

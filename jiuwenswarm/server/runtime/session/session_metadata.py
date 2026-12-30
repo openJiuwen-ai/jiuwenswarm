@@ -907,7 +907,7 @@ def _apply_metadata_defaults_with_inference(
                 preserve_pin_fields=True,
                 merge_fields=frozenset(changed_fields),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("惰性迁移写回会话 %s 失败: %s", session_id, exc)
 
     return metadata
@@ -1066,7 +1066,7 @@ def _read_metadata_with_status(
                 break
         else:
             raise OSError("metadata changed repeatedly during read")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "failed to read metadata.json: %s (session_id=%s)", exc, session_id,
         )
@@ -1083,7 +1083,7 @@ def _read_metadata_with_status(
         return {}, True
     try:
         data = json.loads(raw)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "failed to parse metadata.json: %s (session_id=%s, size=%d)",
             exc, session_id, len(raw),
@@ -1140,7 +1140,7 @@ def _read_metadata_file_in(session_dir: Path) -> dict[str, Any]:
         data = json.loads(fpath.read_text(encoding="utf-8") or '{}')
         if isinstance(data, dict):
             return data
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("读取 %s 失败: %s", fpath, exc)
     return {}
 
@@ -1252,7 +1252,7 @@ def _write_metadata_unfenced(
                 parsed = json.loads(raw) if raw.strip() else None
                 if isinstance(parsed, dict):
                     current = parsed
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if options.migration_key is not None and isinstance(exc, FileNotFoundError):
                     raise _ObsoleteMetadataMigration(
                         f"metadata disappeared before migration: {session_id}"
@@ -1601,7 +1601,7 @@ def _merge_pin_fields_from_disk(session_id: str, metadata: dict[str, Any]) -> di
     try:
         with _FILE_LOCK:
             current = json.loads(fpath.read_text(encoding="utf-8") or "{}")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("读取 metadata.json 置顶字段失败: %s", exc)
         return metadata
     if not isinstance(current, dict):
@@ -1681,7 +1681,7 @@ def _ensure_worker_started() -> None:
                         metadata.set()
                         continue
                     options.context.run(_write_queued_metadata, sid, metadata, options)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     if sid is not None and options is not None:
                         _discard_failed_write(sid, options)
                     _log_metadata_write_failure(sid, options, exc)
@@ -2032,7 +2032,7 @@ def init_session_metadata(
             check_workspace_write,
             is_workspace_quota_enabled,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         _workspace_quota_exceeded = ()  # type: ignore[misc, assignment]
         check_workspace_write = None  # type: ignore[assignment]
         is_workspace_quota_enabled = None  # type: ignore[assignment]
@@ -2044,7 +2044,7 @@ def init_session_metadata(
             check_workspace_write(additional_bytes=max(64, approx))
         except _workspace_quota_exceeded:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
@@ -3115,7 +3115,7 @@ def rebind_session_project(
             from jiuwenswarm.common.utils import resolve_git_branch
 
             ch_meta["git_branch"] = resolve_git_branch(clean_dir)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "rebind_session_project: resolve_git_branch failed for %s",
                 clean_dir, exc_info=True,
@@ -3322,7 +3322,7 @@ def remove_team_mode_session_dirs_at_startup() -> None:
             continue
         try:
             raw = json.loads(meta_path.read_text(encoding="utf-8") or '{}')
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("启动清理跳过会话 %s: 读取 metadata.json 失败: %s", session_dir.name, exc)
             continue
         if not isinstance(raw, dict):
@@ -3339,7 +3339,7 @@ def remove_team_mode_session_dirs_at_startup() -> None:
             with _CACHE_LOCK:
                 _METADATA_CACHE.pop(_metadata_cache_key(session_id), None)
             removed += 1
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("启动清理删除 team 会话目录失败 %s: %s", session_id, exc)
 
     if removed:

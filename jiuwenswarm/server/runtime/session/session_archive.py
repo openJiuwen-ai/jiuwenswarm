@@ -403,7 +403,7 @@ class SessionArchiveService:
             return
         try:
             await stopper(session_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "session lifecycle could not stop heartbeat runs: session_id=%s",
                 session_id,
@@ -429,7 +429,7 @@ class SessionArchiveService:
                 channel_id=channel_id,
                 reason="session_archived" if action == "archive" else "session_deleted",
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "session lifecycle could not release subagents: session_id=%s",
                 session_id,
@@ -448,7 +448,7 @@ class SessionArchiveService:
             return None
         try:
             value = snapshot(session_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         return getattr(value, "generation", None)
 
@@ -529,7 +529,7 @@ class SessionArchiveService:
                 completed.result()
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("session finalizer crashed: session_id=%s", sid)
 
         task.add_done_callback(_done)
@@ -577,7 +577,7 @@ class SessionArchiveService:
                         )
                         if updated is not None:
                             self._poke_recovery()
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.warning(
                             "session finalizer could not mark cancellation: "
                             "session_id=%s",
@@ -585,7 +585,7 @@ class SessionArchiveService:
                             exc_info=True,
                         )
                     raise
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     if getattr(exc, "code", "") == "OPERATION_IN_PROGRESS":
                         # The accepting request may still be unwinding its own
                         # lock (its async context manager awaits the lease
@@ -675,7 +675,7 @@ class SessionArchiveService:
                 operation.get("stop_generation", generation),
                 operation,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await self._record_finalize_failure(
                 session_id, action, attempts, exc, operation_id
             )
@@ -709,7 +709,7 @@ class SessionArchiveService:
             if callable(probe):
                 try:
                     running = bool(probe(session_id))
-                except Exception:  # noqa: BLE001
+                except Exception:
                     running = True
             if running or generation is not None or action == "delete":
                 # Delete always drains the writer path, even when no execution
@@ -952,7 +952,7 @@ class SessionArchiveService:
             if mailbox is not None:
                 try:
                     await mailbox.abort_target_delete(session_id)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.warning(
                         "session cleanup could not release mailbox barrier: "
                         "session_id=%s",

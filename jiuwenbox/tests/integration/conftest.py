@@ -216,7 +216,7 @@ def simple_http_target(http_target_port):
         daemon_threads = True
 
     class LoggingWSGIRequestHandler(WSGIRequestHandler):
-        def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        def log_message(self, fmt: str, *args) -> None:
             logger.info("[simple_http_target] " + fmt, *args)
 
     def simple_wsgi_app(environ, start_response):

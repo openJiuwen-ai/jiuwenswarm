@@ -63,7 +63,7 @@ def _load_config() -> dict[str, Any]:
     try:
         data = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8")) or {}
         return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("读取 SwarmSkillHub config.yaml 失败，使用内置默认配置", exc_info=True)
         return {}
 

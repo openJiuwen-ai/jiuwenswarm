@@ -194,7 +194,7 @@ def test_generate_agent_data_atomic_concurrent_writes(tmp_path: Path) -> None:
         try:
             for _ in range(5):
                 SkillManager._generate_agent_data_for_workspace(workspace)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(exc)
 
     def _reader(_: int) -> None:
@@ -202,7 +202,7 @@ def test_generate_agent_data_atomic_concurrent_writes(tmp_path: Path) -> None:
             for _ in range(20):
                 parsed = json.loads(output_path.read_text(encoding="utf-8"))
                 assert isinstance(parsed, dict)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(exc)
 
     with ThreadPoolExecutor(max_workers=10) as pool:

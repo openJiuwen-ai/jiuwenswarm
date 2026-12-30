@@ -215,7 +215,7 @@ async def handle_command_sandbox(ctx: RequestContext) -> None:
             ok=False,
             payload={"error": str(exc), "code": "SANDBOX_BAD_REQUEST"},
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[AgentWebSocketServer] command.sandbox failed: %s", exc)
         resp = AgentResponse(
             request_id=request.request_id,
@@ -320,7 +320,7 @@ async def _handle_sandbox_enable(services, channel_id: str) -> dict[str, Any]:
             policy_file=effective_policy_file,
             preserve_file_sharing_mode=preserve_mode,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[command.sandbox] persist sandbox endpoint failed: %s", exc)
 
     runtime = update_sandbox_runtime({"enabled": True})
@@ -357,7 +357,7 @@ async def _handle_sandbox_disable(services, channel_id: str) -> dict[str, Any]:
         try:
             await services.jiuwenbox_runner.stop()
             jiuwenbox_stopped = True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] /sandbox disable: jiuwenbox stop failed: %s",
                 exc,
@@ -648,7 +648,7 @@ def _resolve_active_is_code_agent(services, channel_id: str) -> bool:
     """
     try:
         agent = services.agent_manager.get_agent_nowait(channel_id)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[command.sandbox] is_code_agent lookup: get_agent_nowait failed: %s", exc)
         return False
     adapter = services.resolve_adapter(agent)
@@ -693,7 +693,7 @@ def _attach_effective_sandbox_files(
                 channel_id,
                 project_dir=project_dir,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("[command.sandbox] get_agent_nowait failed: %s", exc)
             agent = None
         if agent is not None:
@@ -735,7 +735,7 @@ def _attach_effective_sandbox_files(
             is_code_agent=is_code_agent,
             startup_mode=get_sandbox_startup_mode(),
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[command.sandbox] attach effective_files failed: %s", exc)
 
 

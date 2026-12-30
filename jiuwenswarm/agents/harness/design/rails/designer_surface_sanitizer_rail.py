@@ -139,7 +139,7 @@ class DesignerSurfaceSanitizerRail(DeepAgentRail):
                 continue
             try:
                 ability_manager.remove_ability(name)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug(
                     "[DesignerSurfaceSanitizer] tool %s already absent", name
                 )
@@ -197,7 +197,7 @@ class DesignerSurfaceSanitizerRail(DeepAgentRail):
         for section in _REMOVED_SECTIONS:
             try:
                 builder.remove_section(section)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
 
 

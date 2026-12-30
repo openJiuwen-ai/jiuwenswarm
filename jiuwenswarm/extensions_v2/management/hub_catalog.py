@@ -203,7 +203,7 @@ async def list_hub_system_plugins(
     port = create_default_hub_asset_port()
     try:
         items, cache = await cached_asset_catalog(port, SYSTEM_PLUGIN_KIND, refresh=refresh)
-    except Exception:  # noqa: BLE001 - the local catalog must stay usable offline
+    except Exception:
         logger.warning("[ExtensionsV2] failed to list Hub system plugins", exc_info=True)
         return [], None, True
     if install_dir is not None:

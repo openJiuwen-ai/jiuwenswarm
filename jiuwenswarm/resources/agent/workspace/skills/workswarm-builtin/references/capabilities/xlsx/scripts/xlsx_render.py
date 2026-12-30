@@ -40,7 +40,7 @@ def _pick_cjk_font():
         return None
     try:
         out = subprocess.run(["fc-list", "family"], capture_output=True, text=True, timeout=20).stdout
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     low = out.lower()
     for f in CJK_FONT_CANDIDATES:
@@ -51,7 +51,7 @@ def _pick_cjk_font():
         zh = subprocess.run(["fc-list", ":lang=zh", "family"], capture_output=True, text=True, timeout=20).stdout
         first = [l.strip() for l in zh.splitlines() if l.strip()]
         return first[0].split(",")[0] if first else None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 

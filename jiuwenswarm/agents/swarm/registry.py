@@ -47,15 +47,15 @@ from openjiuwen.agent_teams.schema.build_context import register_build_context_f
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.agents.swarm.model_auth_retry import install_model_auth_retry_guard
-from jiuwenswarm.agents.swarm import group_chat as _group_chat  # noqa: F401 -- registers tool providers
-from jiuwenswarm.agents.swarm import group_execution as _group_execution  # noqa: F401 -- registers task providers
-from jiuwenswarm.agents.swarm import group_org_lifecycle as _group_org_lifecycle  # noqa: F401 -- registers org policy
+from jiuwenswarm.agents.swarm import group_chat as _group_chat
+from jiuwenswarm.agents.swarm import group_execution as _group_execution
+from jiuwenswarm.agents.swarm import group_org_lifecycle as _group_org_lifecycle
 from jiuwenswarm.agents.swarm.providers import (
     builtin_rails as _builtin_rails,
     code_rails as _code_rails,
     code_subagents as _code_subagents,
     design_rails as _design_rails,
-    designer_tools as _designer_tools,  # noqa: F401  # imported for provider registration
+    designer_tools as _designer_tools,  # imported for provider registration
     evolution_rails as _evolution_rails,
     member_rails as _member_rails,
     team_memory as _team_memory,

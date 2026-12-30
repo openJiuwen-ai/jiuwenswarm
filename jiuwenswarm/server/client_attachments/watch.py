@@ -106,7 +106,7 @@ async def _sweep_forever() -> None:
         await asyncio.sleep(SWEEP_SECONDS)
         try:
             await sweep_once(directory.clock())
-        except Exception:  # noqa: BLE001 - the next sweep tries again
+        except Exception:
             logger.warning("[client_attachments] the sweep failed", exc_info=True)
 
 
@@ -116,7 +116,7 @@ async def sweep_once(now: float) -> None:
     for owner_id in dict.fromkeys(owner_scope(c.owner_id) for c in lapsed):
         try:
             await announce_change(_conversations().push, owner_id)
-        except Exception:  # noqa: BLE001 - best effort, as for an attach
+        except Exception:
             logger.warning("[client_attachments] announcing lapsed attachments failed", exc_info=True)
     waiting = tuple(_conversations().awaiting())
     for session_id in _unattended.keys() - set(waiting):
@@ -124,7 +124,7 @@ async def sweep_once(now: float) -> None:
     for session_id in waiting:
         try:
             await _sweep_conversation(session_id, now)
-        except Exception:  # noqa: BLE001 - the other conversations are swept all the same
+        except Exception:
             logger.warning("[client_attachments] sweeping %s failed", session_id, exc_info=True)
 
 
@@ -156,7 +156,7 @@ async def _answered_as_gone(session_id: str, calls: list[dict[str, Any]], answer
         await _conversations().client_gone(session_id, channel_id, owner_id, calls)
     except (ClientToolAnswerMismatch, NoControlTargetError) as exc:
         logger.info("[client_attachments] the calls of unattended %s were answered meanwhile: %s", session_id, exc)
-    except Exception:  # noqa: BLE001 - the calls still wait for a client
+    except Exception:
         logger.warning("[client_attachments] answering the calls of unattended %s failed", session_id, exc_info=True)
         return False
     finally:
@@ -173,7 +173,7 @@ async def _give_withheld_calls_to_a_client_attached_meanwhile(session_id: str) -
     try:
         for event in await _pending_client_tool_requests(session_id):
             await push_to(_conversations().push, connection, event)
-    except Exception:  # noqa: BLE001 - its next attach still gets them
+    except Exception:
         logger.warning("[client_attachments] giving the calls of %s back to its client failed", session_id,
                        exc_info=True)
 

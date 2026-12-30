@@ -204,7 +204,7 @@ class StreamResponsePipeline:
                 repair_call=self.repair_call,
                 retry_without_a2ui_call=self.retry_without_a2ui_call,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "Team A2UI local finalization failed: request_id=%s round=%s member=%s",
                 self.rid,

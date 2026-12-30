@@ -69,7 +69,7 @@ async def run_mcp_connect_flow(
                     name,
                     wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
                 )
-            except Exception as rollback_exc:  # noqa: BLE001
+            except Exception as rollback_exc:
                 logger.warning(
                     "[mcp] rollback failed-probe entry '%s' failed: %s",
                     name, rollback_exc,
@@ -81,14 +81,14 @@ async def run_mcp_connect_flow(
             set_mcp_state,
         )
         set_mcp_state(name, state="connected")
-    except Exception as flip_exc:  # noqa: BLE001
+    except Exception as flip_exc:
         logger.warning(
             "[mcp] flip connecting→connected after connect failed for '%s': %s",
             name, flip_exc,
         )
     try:
         services.agent_manager.sync_mcp_credentials()
-    except Exception as sync_exc:  # noqa: BLE001
+    except Exception as sync_exc:
         logger.warning("[mcp] sync_mcp_credentials after connect failed: %s", sync_exc)
     return {
         "type": "connected",
@@ -115,14 +115,14 @@ async def finalize_cli_auth(
             set_mcp_state,
         )
         set_mcp_state(name, state="connected")
-    except Exception as flip_exc:  # noqa: BLE001
+    except Exception as flip_exc:
         logger.warning(
             "[mcp] flip connecting→connected after CLI auth failed for '%s': %s",
             name, flip_exc,
         )
     try:
         services.agent_manager.sync_mcp_credentials()
-    except Exception as sync_exc:  # noqa: BLE001
+    except Exception as sync_exc:
         logger.warning("[mcp] sync_mcp_credentials after CLI auth failed: %s", sync_exc)
     return {
         "type": "connected",
@@ -196,7 +196,7 @@ async def await_cli_auth(
         return {"type": "auth_failed", "name": name, "error": timeout_error}
     except CliConnectError:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] await_cli_auth '%s' failed: %s", name, exc)
         return {"type": "auth_failed", "name": name, "error": str(exc)}
 
@@ -240,7 +240,7 @@ async def execute_connect(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] connect failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -268,7 +268,7 @@ async def execute_cancel_connect(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] cancel_connect failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -315,7 +315,7 @@ async def execute_wait_auth(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] wait_auth failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -376,7 +376,7 @@ async def execute_disconnect(
                     name,
                 )
                 raise
-            except Exception as reload_exc:  # noqa: BLE001
+            except Exception as reload_exc:
                 applied = False
                 error_message = str(reload_exc)
                 logger.warning(
@@ -386,7 +386,7 @@ async def execute_disconnect(
             # disconnected skill-only MCP's token doesn't linger.
             try:
                 services.agent_manager.clear_mcp_credentials(name)
-            except Exception as clear_exc:  # noqa: BLE001
+            except Exception as clear_exc:
                 logger.warning(
                     "[mcp] clear_mcp_credentials after disconnect failed: %s",
                     clear_exc,
@@ -395,7 +395,7 @@ async def execute_disconnect(
             # reload SkillUseRail so the agent stops seeing those skills.
             try:
                 await services.agent_manager.refresh_skill_rails()
-            except Exception as skill_exc:  # noqa: BLE001
+            except Exception as skill_exc:
                 logger.warning(
                     "[mcp] refresh_skill_rails after disconnect failed: %s", skill_exc
                 )
@@ -420,7 +420,7 @@ async def execute_disconnect(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] disconnect failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -456,7 +456,7 @@ async def execute_register_custom(
         if was_connected:
             try:
                 await services.agent_manager.apply_mcp_change(name, "remove")
-            except Exception as reload_exc:  # noqa: BLE001
+            except Exception as reload_exc:
                 logger.warning(
                     "[mcp] remove old instance after register_custom '%s' failed: %s",
                     name, reload_exc,
@@ -479,7 +479,7 @@ async def execute_register_custom(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] register_custom failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -501,7 +501,7 @@ async def execute_delete_custom(
             raise ValueError("mcp name is required")
         try:
             services.agent_manager.clear_mcp_credentials(name)
-        except Exception as clear_exc:  # noqa: BLE001
+        except Exception as clear_exc:
             logger.warning(
                 "[mcp] clear_mcp_credentials before delete failed: %s", clear_exc
             )
@@ -531,7 +531,7 @@ async def execute_delete_custom(
                     "[mcp] apply_mcp_change after delete CancelledError for '%s'", name
                 )
                 raise
-            except Exception as reload_exc:  # noqa: BLE001
+            except Exception as reload_exc:
                 applied = False
                 error_message = str(reload_exc)
                 logger.warning(
@@ -539,7 +539,7 @@ async def execute_delete_custom(
                 )
         try:
             await services.agent_manager.refresh_skill_rails()
-        except Exception as skill_exc:  # noqa: BLE001
+        except Exception as skill_exc:
             logger.warning(
                 "[mcp] refresh_skill_rails after delete failed: %s", skill_exc
             )
@@ -564,7 +564,7 @@ async def execute_delete_custom(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] delete_custom failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -599,7 +599,7 @@ async def execute_save_credentials(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] save_credentials failed: %s", exc)
         return False, {
             "type": "internal_error",

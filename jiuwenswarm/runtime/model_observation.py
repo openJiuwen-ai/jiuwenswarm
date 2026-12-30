@@ -40,5 +40,5 @@ def record_model_use(model: Any) -> None:
     if observer is not None:
         try:
             observer.note_model_use(model)
-        except Exception as exc:  # noqa: BLE001 - an observer is never an execution barrier
+        except Exception as exc:
             logger.debug("model use observation failed: %s", type(exc).__name__)

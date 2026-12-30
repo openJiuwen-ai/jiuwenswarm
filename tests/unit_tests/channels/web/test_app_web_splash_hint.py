@@ -95,7 +95,7 @@ def test_hint_is_served_by_the_web_server(tmp_path, monkeypatch):
     monkeypatch.setattr(app_web, "_appearance_providers", lambda: False)
 
     class _Handler(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Handler, directory=str(tmp_path)))

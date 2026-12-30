@@ -2,7 +2,7 @@
 
 """兼容别名：MCP 异常组转换已下沉 ``jiuwenswarm.common.mcp_exc_group``。"""
 
-from jiuwenswarm.common.mcp_exc_group import (  # noqa: F401
+from jiuwenswarm.common.mcp_exc_group import (
     reraise_as_exception,
 )
 

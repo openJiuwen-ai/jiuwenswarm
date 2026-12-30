@@ -12,7 +12,7 @@ from typing import Any
 
 from e2a.mcp_oauth import (
     MCP_REGISTRY_PROVIDER_DOMAIN,
-    McpOAuthError,  # noqa: F401 — 旧 import 路径兼容
+    McpOAuthError,
 )
 
 from jiuwenswarm.common.external_providers import provider

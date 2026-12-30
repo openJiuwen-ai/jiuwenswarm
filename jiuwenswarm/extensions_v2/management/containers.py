@@ -589,7 +589,7 @@ async def _remove_stale_members(
         if member.active and member.domain == DOMAIN_AGENT_SERVER:
             try:
                 await manager.disable_version(member.package_id, member.version)
-            except Exception:  # noqa: BLE001 - removal must continue
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] stale member %s could not be disabled",
                     member.package_id,
@@ -668,7 +668,7 @@ async def _activate_bundle_member(
             # standalone copy): Core would short-circuit on the version alone.
             try:
                 await manager.disable_version(package_id, member.version)
-            except Exception:  # noqa: BLE001 - the target load decides the result
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] old instance %s@%s could not be released",
                     package_id,
@@ -682,7 +682,7 @@ async def _activate_bundle_member(
             report = await manager.enable_version(
                 package_id, member.version, skip_dependencies=True,
             )
-        except Exception as exc:  # noqa: BLE001 - report one member, keep the manager alive
+        except Exception as exc:
             logger.warning("[ExtensionsV2] bundle member %s failed to load", package_id, exc_info=True)
             report = _failure_report(package_id, f"load failed: {exc}")
         ok = getattr(report, "status", "") == "SUCCESS"
@@ -996,7 +996,7 @@ async def _install_single(
         if claim is not None and claim.kind != "standalone" and claim.version == version:
             try:
                 await manager.disable_version(package_id, version)
-            except Exception:  # noqa: BLE001 - the target load decides the result
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] old instance %s@%s could not be released",
                     package_id,
@@ -1487,7 +1487,7 @@ def _load_webui_installed(
         publisher.publish_prepared(prepared, commit=commit, installed=_webui_install_order(discovered.values()))
     except WebUISelectionChanged:
         raise
-    except Exception as exc:  # noqa: BLE001 - publication failure must not prevent backend startup
+    except Exception as exc:
         logger.exception("[ExtensionsV2] could not commit the WebUI startup publication")
         reports.extend(_failure_report(package_id, str(exc)) for package_id in prepared)
     else:
@@ -1752,7 +1752,7 @@ async def recover_containers(manager: Any) -> None:
                     if member.domain == DOMAIN_AGENT_SERVER:
                         try:
                             await manager.disable_version(member.package_id, member.version)
-                        except Exception:  # noqa: BLE001 - startup must not fail on one record
+                        except Exception:
                             logger.warning(
                                 "[ExtensionsV2] inactive member %s@%s could not be disabled",
                                 member.package_id,
@@ -1925,7 +1925,7 @@ def register_active_managed_roots(manager: Any) -> None:
                     register(member.package_id, member.version, root)
                 else:
                     manager.register_peer_startup_root(member.package_id, member.version, root)
-            except Exception:  # noqa: BLE001 - one bad member must not block startup
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] managed root %s@%s could not be registered",
                     member.package_id,
@@ -2283,7 +2283,7 @@ async def notify_ui(package_ids: Sequence[str], *, domain: str = DOMAIN_AGENT_SE
                 await runtime.notify_publication_changed()
             else:
                 await runtime.notify_packages_changed(list(package_ids))
-    except Exception:  # noqa: BLE001 - notification failure does not undo the load
+    except Exception:
         logger.warning("[ExtensionsV2] package change UI notification failed", exc_info=True)
 
 
@@ -2312,7 +2312,7 @@ async def _emit_outcome(spec: BundleSpec, member: BundleMember, success: bool, e
         await bus.trigger(
             Event("package.install_finish" if success else "package.install_failed", outcome)
         )
-    except Exception:  # noqa: BLE001 - a notification failure does not undo the record
+    except Exception:
         logger.warning("[ExtensionsV2] package outcome event failed", exc_info=True)
 
 
@@ -2504,7 +2504,7 @@ def _schedule_single_retry(
                     else:
                         reports = list(await manager.install([root]))
                         report = reports[0] if reports else None
-                except Exception as exc:  # noqa: BLE001 - report one package, keep the host alive
+                except Exception as exc:
                     await asyncio.to_thread(
                         _mark_failed, store, package_id, version, f"load failed: {exc}",
                     )
@@ -2842,7 +2842,7 @@ async def _disable_target_member_instances(
         if record.active and member.domain == DOMAIN_AGENT_SERVER:
             try:
                 await manager.disable_version(member.package_id, member.version)
-            except Exception:  # noqa: BLE001 - the failure path must keep going
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] target member %s could not be disabled",
                     member.package_id,
@@ -2901,7 +2901,7 @@ async def _restore_previous_claims(
                     await manager.enable_version(
                         package_id, claim.version, skip_dependencies=True,
                     )
-                except Exception:  # noqa: BLE001 - keep the original install failure
+                except Exception:
                     logger.warning(
                         "[ExtensionsV2] previous member %s could not be restored",
                         package_id,
@@ -2921,7 +2921,7 @@ async def _restore_previous_claims(
                 await asyncio.to_thread(unregister, package_id, claim.version)
             try:
                 await manager.enable_version(package_id, claim.version)
-            except Exception:  # noqa: BLE001 - keep the original install failure
+            except Exception:
                 logger.warning(
                     "[ExtensionsV2] previous standalone %s could not be restored",
                     package_id,
@@ -2951,7 +2951,7 @@ async def _deactivate_old_bundle_members(
             if record.domain == DOMAIN_AGENT_SERVER:
                 try:
                     await manager.disable_version(record.package_id, record.version)
-                except Exception:  # noqa: BLE001 - the new version stays active
+                except Exception:
                     logger.warning(
                         "[ExtensionsV2] previous member %s could not be disabled",
                         record.package_id,
@@ -3145,7 +3145,7 @@ async def _promote_bundle_member(
             report = await manager.enable_version(
                 member.package_id, member.version, skip_dependencies=True,
             )
-        except Exception:  # noqa: BLE001 - the copy stays standby for a later retry
+        except Exception:
             logger.warning(
                 "[ExtensionsV2] standby member %s could not take over", member.package_id,
                 exc_info=True,
@@ -3186,7 +3186,7 @@ async def _promote_standalone(
             await asyncio.to_thread(accept, record.package_id, record.version)
         try:
             report = await manager.enable_version(record.package_id, record.version)
-        except Exception:  # noqa: BLE001 - the copy stays standby for a later retry
+        except Exception:
             logger.warning(
                 "[ExtensionsV2] standby %s could not take over", record.package_id,
                 exc_info=True,

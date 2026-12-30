@@ -206,8 +206,8 @@ _saved_utils_get_agent_workspace_dir = _paths_mod.get_agent_workspace_dir
 _install_jiuwenswarm_stubs()
 _install_agent_core_stubs()
 
-from jiuwenswarm.agents.harness.common.memory import external_memory_builder as emb  # noqa: E402
-from jiuwenswarm.agents.harness.common.memory import external_memory_config as emc  # noqa: E402
+from jiuwenswarm.agents.harness.common.memory import external_memory_builder as emb
+from jiuwenswarm.agents.harness.common.memory import external_memory_config as emc
 
 
 # Immediately restore real modules/utils so other test modules can collect.

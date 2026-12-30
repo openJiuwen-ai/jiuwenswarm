@@ -204,7 +204,7 @@ class ExecutionRequests:
                         await self._ensure_persistent_group_fanout()
                     except Exception as exc:
                         logger.warning('DingTalk authorized group runtime startup failed (%s)', type(exc).__name__)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception(
                 "[AgentWebSocketServer] Gateway adapter failed: request_id=%s method=%s",
                 request.request_id,
@@ -315,7 +315,7 @@ class ExecutionRequests:
             return False
         try:
             return is_internal_jiuwenbox_startup_enabled()
-        except Exception:  # noqa: BLE001 - an unknown backend retains its barrier
+        except Exception:
             return True
 
     async def _dispatch_table_request(
@@ -381,7 +381,7 @@ class ExecutionRequests:
                         "error": "channel snapshot was not applied",
                         "code": "BAD_REQUEST",
                     }
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[AgentServer] channel config sync failed: %s",
                     type(exc).__name__,
@@ -704,7 +704,7 @@ class ExecutionRequests:
                 session_id = str(request.session_id or "").strip()
                 try:
                     cancelled = forks.cancel_suggestion(session_id) if session_id else False
-                except Exception:  # noqa: BLE001 - a failed cancel still owns the client an answer
+                except Exception:
                     logger.warning(
                         "[AgentWebSocketServer] cancel suggestion failed: session_id=%s",
                         session_id,
@@ -1921,7 +1921,7 @@ class ExecutionRequests:
                     outcome=resume_outcome,
                     error=resume_error,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "[SessionMessaging] failed to finalize resumed unary turn: "
                     "request_id=%s",
@@ -2948,7 +2948,7 @@ class ExecutionRequests:
                         outcome=resume_outcome,
                         error=resume_error,
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception(
                         "[SessionMessaging] failed to finalize resumed stream turn: "
                         "request_id=%s",
@@ -3053,7 +3053,7 @@ class ExecutionRequests:
             )
             if receipt is not None:
                 await wait_for_history_receipt(receipt, timeout=5.0)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             outcome = "unknown"
             error_code = "HISTORY_PERSISTENCE_UNCONFIRMED"
             error = f"history completion was not confirmed: {exc}"
@@ -3326,7 +3326,7 @@ class ExecutionRequests:
         try:
             await self._heartbeat_runtime.start()
             return True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] Heartbeat runtime is not ready yet: %s",
                 exc,
@@ -3582,7 +3582,7 @@ class ExecutionRequests:
                     "preserving %s",
                     type(primary_error).__name__,
                 )
-            except Exception as abort_error:  # noqa: BLE001
+            except Exception as abort_error:
                 logger.warning(
                     "[AgentServer] session.create abort failed while preserving %s: %s",
                     (
@@ -3923,7 +3923,7 @@ class ExecutionRequests:
                         "preserving %s",
                         type(primary_error).__name__,
                     )
-                except Exception as abort_exc:  # noqa: BLE001
+                except Exception as abort_exc:
                     logger.warning(
                         "[AgentServer] session.fork abort failed: %s",
                         abort_exc,
@@ -3987,7 +3987,7 @@ class ExecutionRequests:
             from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
             annotate_chat_model_error(payload, session_id)
-        except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
+        except Exception:
             return
 
     async def _handle_lifecycle_request(self, ws, request, send_lock) -> bool:
@@ -4342,7 +4342,7 @@ class ExecutionRequests:
                             "while preserving %s",
                             type(primary_error).__name__,
                         )
-                    except Exception as abort_exc:  # noqa: BLE001
+                    except Exception as abort_exc:
                         logger.warning(
                             "[AgentServer] session.switch abort failed: %s",
                             abort_exc,
@@ -4797,7 +4797,7 @@ class ExecutionRequests:
                     repository.has_sessions_outside_dingtalk_app, "local", agent_id.strip(), app_id.strip(),
                 )
                 ok, payload = True, {"allowed": not served_elsewhere}
-            except Exception as exc:  # noqa: BLE001 - an unknown answer must not approve the binding
+            except Exception as exc:
                 logger.warning(
                     "[AgentWebSocketServer] DingTalk binding check failed: error_type=%s", type(exc).__name__,
                 )
@@ -4837,7 +4837,7 @@ class ExecutionRequests:
             ok = True
         except PersistentAgentError as exc:
             ok, payload = False, {"error": str(exc), "code": exc.code}
-        except Exception as exc:  # noqa: BLE001 - Gateway must not change bindings on an unknown answer
+        except Exception as exc:
             logger.warning(
                 "[AgentWebSocketServer] colleague connection request failed: error_type=%s", type(exc).__name__,
             )
@@ -5006,7 +5006,7 @@ class ExecutionRequests:
             ok, payload = False, {"error": str(exc), "code": "MCP_APP_FORBIDDEN"}
         except ValueError as exc:
             ok, payload = False, {"error": str(exc), "code": "MCP_BAD_REQUEST"}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[AgentWebSocketServer] %s failed: %s", request.req_method, exc)
             ok, payload = False, {"error": str(exc), "code": "MCP_INTERNAL"}
         resp = AgentResponse(

@@ -58,7 +58,7 @@ from jiuwenswarm.server.runtime.marketplace.listing import (
     normalize_timestamp,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
-    HubInstallRecord,  # noqa: F401 - compatibility re-export
+    HubInstallRecord,
     HubInstallStateStore,
     normalize_install_source_id,
 )
@@ -104,7 +104,7 @@ def _is_enterprise_edition() -> bool:
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         return bool(is_enterprise())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -123,7 +123,7 @@ def _provider_context(
             from jiuwenswarm.common.request_identity import web_routing_identity
 
             identity = dict(web_routing_identity(meta))
-        except Exception:  # noqa: BLE001
+        except Exception:
             identity = {}
 
     def _pick(key: str, explicit: str | None) -> str | None:
@@ -499,7 +499,7 @@ async def _attach_preset_connector_tools(
             exc_info=True,
         )
         return
-    except Exception:  # noqa: BLE001 - tool listing must not fail mcp.show
+    except Exception:
         logger.debug(
             "[mcp.marketplace] preset tool list failed for %s",
             card.get("name"),
@@ -531,7 +531,7 @@ async def _load_enterprise_preset_mcp_entities(
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
         resolved = await resolve_agent_config({}, request=request)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[mcp.marketplace] enterprise preset load failed",
             exc_info=True,
@@ -1463,7 +1463,7 @@ async def _install_via_provider(
     download_policy = None
     try:
         download_policy = host.registry.get_config(source_id).download_policy
-    except Exception:  # noqa: BLE001
+    except Exception:
         download_policy = None
     _assert_connector_download_url_allowed(
         descriptor.download_url,

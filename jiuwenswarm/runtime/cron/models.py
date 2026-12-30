@@ -211,7 +211,7 @@ def normalize_cron_job_timeout_seconds(raw: Any) -> int | None:
         return None
     try:
         value = int(raw)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise ValueError("timeout_seconds must be int") from exc
     if value < 60:
         raise ValueError("timeout_seconds must be at least 60")
@@ -339,7 +339,7 @@ def resolve_cron_model(
                 if is_qualified_login_model_name(value) and bare in configured_selection_names(get_default_models()):
                     return value, CRON_MODEL_SOURCE_LOGIN
                 return login_model.model_name, CRON_MODEL_SOURCE_LOGIN
-    except Exception as exc:  # noqa: BLE001 - optional catalog must not break cron
+    except Exception as exc:
         logger.debug("[cron] login model lookup failed for %r: %s", value, exc)
 
     available = get_model_names()
@@ -475,7 +475,7 @@ class CronJob(_ProtocolCronJob):
         wake_offset_seconds_raw = data.get("wake_offset_seconds", 0)
         try:
             wake_offset_seconds = int(wake_offset_seconds_raw)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ValueError("wake_offset_seconds must be int") from exc
         if wake_offset_seconds < 0:
             wake_offset_seconds = 0

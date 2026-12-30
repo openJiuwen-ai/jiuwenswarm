@@ -115,7 +115,7 @@ def _validate_timezone(raw: str, *, default: str = DEFAULT_TIMEZONE) -> str:
         from zoneinfo import ZoneInfo
 
         ZoneInfo(value)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise ValueError(f"invalid timezone {value!r}: {exc}") from exc
     return value
 
@@ -196,7 +196,7 @@ class HeartbeatSchedule:
             raw_iv = data.get("interval_seconds", None)
             try:
                 interval_seconds = int(raw_iv) if raw_iv is not None else None
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise ValueError("schedule.interval_seconds must be int") from exc
             if interval_seconds is None:
                 raise ValueError("schedule.interval_seconds is required for interval type")
@@ -229,7 +229,7 @@ class HeartbeatSchedule:
         raw_run_at = data.get("run_at", None)
         try:
             run_at = float(raw_run_at) if raw_run_at is not None else None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ValueError("schedule.run_at must be number") from exc
         if run_at is None:
             raise ValueError("schedule.run_at is required for once type")
@@ -471,7 +471,7 @@ class HeartbeatJob:
         else:
             try:
                 max_runs = int(raw_max_runs)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise ValueError("max_runs must be int or null") from exc
             if max_runs < 1:
                 raise ValueError("max_runs must be at least 1")

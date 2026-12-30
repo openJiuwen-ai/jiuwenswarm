@@ -199,7 +199,7 @@ async def read_node_context(shot_ticket: Any) -> dict[str, Any]:
         return {"error": exc.code}
     try:
         return _context_packet(env, node)
-    except Exception as exc:  # noqa: BLE001 — tools answer, never raise
+    except Exception as exc:
         logger.exception("[design-tools] read_node_context failed")
         return {"error": f"context_read_failed: {exc}"}
 
@@ -309,7 +309,7 @@ def _clip_slots(ctx: Any, node: dict[str, Any]) -> list[Any] | None:
 
     try:
         return list(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
-    except Exception:  # noqa: BLE001 — an undrawn sheet must not cost the whole packet
+    except Exception:
         logger.warning("[design-tools] clip reference slots unresolved", exc_info=True)
         return []
 
@@ -626,7 +626,7 @@ async def generate_node_output(
                 member,
             )
             raise
-        except Exception as exc:  # noqa: BLE001 — a failed generation is an answer
+        except Exception as exc:
             last_error = exc
             logger.warning(
                 "[design-tools] generate failed: node=%s member=%s attempt=%d/%d err=%s",
@@ -797,7 +797,7 @@ def _submit(
             node_id,
             {"text": body, "output_ref": refs[0], "output_refs": refs},
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[design-tools] submit writeback failed: node=%s", node_id)
         return rejected(f"writeback_failed: {exc}")
     return {"success": True, "status": "completed", "output_ref": refs[0], "output_refs": refs}

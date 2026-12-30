@@ -59,7 +59,7 @@ class MemoryAdapter(GatewayAdapter):
                 )
             else:
                 result = await self._dispatch(method, workspace, dict(params))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[MemoryAdapter] %s failed: %s", method, exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")
         return AgentResponse(

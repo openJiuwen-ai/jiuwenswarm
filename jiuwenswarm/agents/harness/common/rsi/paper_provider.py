@@ -265,7 +265,7 @@ class PaperProvider:
         except asyncio.CancelledError:
             cancel_event.set()
             raise
-        except Exception as exc:  # noqa: BLE001 - Provider owns terminalization
+        except Exception as exc:
             logger.exception("[RSI] paper Provider failed task=%s", task_id)
             outcome = _ExecutionOutcome(
                 status="failed",
@@ -752,7 +752,7 @@ class PaperProvider:
                             on_event=on_event,
                         )
                     )
-                except Exception:  # noqa: BLE001 - retry the report next poll
+                except Exception:
                     logger.exception(
                         "[RSI] paper Provider could not project manager report task=%s run=%s index=%s",
                         task_id,

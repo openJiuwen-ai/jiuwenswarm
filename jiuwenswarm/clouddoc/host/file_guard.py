@@ -471,7 +471,7 @@ def _governed_documents() -> frozenset[str]:
 
         tokens = (doc_ref_token(d) for d in _configured_documents())
         return frozenset(t for t in tokens if t)
-    except Exception:  # noqa: BLE001 - an unreadable config governs nothing
+    except Exception:
         logger.warning("[CloudDocFileGuardRail] clouddoc section unreadable, no document governed", exc_info=True)
         return frozenset()
 
@@ -484,7 +484,7 @@ def _feature_on() -> bool:
         from jiuwenswarm.common.config import get_config
 
         cfg = get_config().get("clouddoc")
-    except Exception:  # noqa: BLE001 - an unreadable config means the feature is not running
+    except Exception:
         return False
     return isinstance(cfg, dict) and bool(cfg.get("enabled"))
 
@@ -562,7 +562,7 @@ class CloudDocFileGuardRail(DeepAgentRail):
                 )
             else:
                 await writer.clear_section(_TITLES_SECTION)
-        except Exception:  # noqa: BLE001 - routing evidence is help, not a gate
+        except Exception:
             logger.debug("[CloudDocFileGuardRail] adopted-titles note skipped", exc_info=True)
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:

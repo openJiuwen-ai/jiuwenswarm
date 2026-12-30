@@ -48,7 +48,7 @@ async def handle_mcp_request(ctx: RequestContext) -> None:
             return
         try:
             response = await manager.process_message(request)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("[AgentHTTPServer] enterprise mcp request failed")
             response = AgentResponse(
                 request_id=request.request_id,

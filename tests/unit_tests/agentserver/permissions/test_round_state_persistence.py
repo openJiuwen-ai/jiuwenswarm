@@ -26,7 +26,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
-from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import (  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import (
     _interrupt,
     _request,
     answer_host,
@@ -52,7 +52,7 @@ async def _persisted_interrupt(h, checkpointer):
 
 
 @pytest.fixture(autouse=True)
-def disable_observability(answer_host, monkeypatch):  # noqa: F811 - imported pytest fixture
+def disable_observability(answer_host, monkeypatch):
     monkeypatch.setattr(agent_observability, "sync_agent_observability", lambda **_kwargs: None)
 
 
@@ -93,7 +93,7 @@ async def _send_request(h, streaming=False, expect_ok=True, **params):
 
 @pytest.mark.asyncio
 async def test_pending_interrupt_is_persisted_when_the_round_ends(
-    answer_host,  # noqa: F811 - the pytest fixture imported above
+    answer_host,
     checkpointer,
     monkeypatch,
 ):
@@ -107,7 +107,7 @@ async def test_pending_interrupt_is_persisted_when_the_round_ends(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_answered_interrupt_is_not_restored_after_the_round_ends(
-    answer_host,  # noqa: F811 - the pytest fixture imported above
+    answer_host,
     checkpointer,
     monkeypatch,
     streaming,
@@ -124,7 +124,7 @@ async def test_answered_interrupt_is_not_restored_after_the_round_ends(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_a_request_rejected_while_another_reader_holds_the_round_does_not_commit_it(
-    answer_host,  # noqa: F811 - the pytest fixture imported above
+    answer_host,
     checkpointer,
     monkeypatch,
     streaming,
@@ -149,7 +149,7 @@ async def test_a_request_rejected_while_another_reader_holds_the_round_does_not_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_a_cancel_during_the_round_commit_still_releases_the_session(
-    answer_host,  # noqa: F811 - the pytest fixture imported above
+    answer_host,
     checkpointer,
     monkeypatch,
     streaming,
@@ -229,7 +229,7 @@ async def _recovered_ids(h, *, session_id=None):
 @pytest.mark.parametrize("count,first", [(1, 0), (2, 0), (2, 1)])
 @pytest.mark.parametrize("action", ["allow_once", "reject", "session_allow", "always_allow"])
 async def test_sqlite_reopen_recovers_only_unanswered_tools(
-    answer_host,  # noqa: F811 - imported pytest fixture
+    answer_host,
     sqlite_checkpoint, monkeypatch, streaming, count, first, action,
 ):
     h = answer_host
@@ -267,7 +267,7 @@ async def test_sqlite_reopen_recovers_only_unanswered_tools(
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("boundary", ["close", "commit", "observer"])
 async def test_round_persistence_and_cleanup_at_output_boundaries(
-    answer_host,  # noqa: F811 - imported pytest fixture
+    answer_host,
     checkpointer, monkeypatch, streaming, boundary,
 ):
     h = answer_host
@@ -321,7 +321,7 @@ async def test_round_persistence_and_cleanup_at_output_boundaries(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answered", [False, True])
 async def test_session_rebuild_after_idle_cleanup_recovers_round_state(
-    answer_host,  # noqa: F811 - imported pytest fixture
+    answer_host,
     sqlite_checkpoint, monkeypatch, answered,
 ):
     h = answer_host

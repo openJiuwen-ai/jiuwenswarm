@@ -1371,7 +1371,7 @@ class SessionMessageService:
                 )
                 if updated is not None:
                     await self._notify(updated)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.exception(
                     "[SessionMessaging] message execution failed: message_id=%s",
                     record.message_id,

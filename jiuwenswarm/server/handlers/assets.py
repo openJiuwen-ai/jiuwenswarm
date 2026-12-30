@@ -65,7 +65,7 @@ async def handle_assets_export(ctx: RequestContext) -> None:
             session_id=str(request.session_id or ""),
             user_id=str(request.user_id or ""),
         )
-    except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+    except Exception as exc:
         await _finish(ctx, "assets.export", False, converge_error_payload(exc))
         return
     await _finish(ctx, "assets.export", True, payload)
@@ -76,7 +76,7 @@ async def handle_assets_import(ctx: RequestContext) -> None:
     request = ctx.request
     try:
         payload = await asyncio.to_thread(service.import_asset, request.params or {})
-    except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+    except Exception as exc:
         await _finish(ctx, "assets.import", False, converge_error_payload(exc))
         return
     await _finish(ctx, "assets.import", True, payload)
@@ -89,7 +89,7 @@ async def handle_assets_stage_url(ctx: RequestContext) -> None:
         payload = await asyncio.to_thread(
             service.stage_url_asset, request.params or {}, request
         )
-    except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+    except Exception as exc:
         await _finish(ctx, "assets.stage_url", False, converge_error_payload(exc))
         return
     await _finish(ctx, "assets.stage_url", True, payload)

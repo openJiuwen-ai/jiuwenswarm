@@ -37,7 +37,7 @@ def _ask_channel_available() -> bool:
 
         perms = deployment_config().get("permissions") or {}
         return bool(perms.get("enabled", False))
-    except Exception:  # noqa: BLE001 - fail-closed: unverifiable = floor active
+    except Exception:
         return False
 
 
@@ -206,7 +206,7 @@ class ToolkitBase:
         cfg = RangeRailConfig(text_domain=await self._text_domain(doc_id), **conf)
         try:
             caps = await self._once("caps", doc_id)
-        except Exception:  # noqa: BLE001 - a rail that cannot ask still has a default
+        except Exception:
             return cfg
         measured = getattr(caps, "max_quote_chars", None)
         if measured is None:
@@ -292,7 +292,7 @@ class ToolkitBase:
             if doc_id:
                 try:
                     passed = self._provider.parse_doc_ref(str(doc_id))
-                except Exception:  # noqa: BLE001 - parsed for the log line only
+                except Exception:
                     passed = doc_id
                 if passed != bound:
                     logger.warning(
@@ -500,7 +500,7 @@ class ToolkitBase:
             return bool(WatchRegistry().check(doc_id).dispatchable)
         except ImportError:
             return False
-        except Exception:  # noqa: BLE001 - an unreadable registry must not block chat
+        except Exception:
             return False
 
     def _address_for(self, doc_id: str | None) -> str:
@@ -515,7 +515,7 @@ class ToolkitBase:
         if doc_id and callable(fn):
             try:
                 found = str(fn(doc_id) or "").strip()
-            except Exception:  # noqa: BLE001 - an identity lookup must not fail a read
+            except Exception:
                 found = ""
             if found:
                 return found

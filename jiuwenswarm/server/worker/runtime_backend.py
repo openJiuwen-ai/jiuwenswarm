@@ -45,7 +45,7 @@ def _configure_openjiuwen_logging() -> None:
         from jiuwenswarm.enterprise.capabilities.logging.policy_reload import explicit_harness_log_level
 
         core_level = explicit_harness_log_level()
-    except Exception:  # noqa: BLE001 - use workspace logging if the policy is unavailable
+    except Exception:
         core_level = None
     # 单机版和无 YAML 的默认装配把框架 logger 压到 CRITICAL。
     # 企业版已写下合法 harness 时根级别就是该值，不再压低。
@@ -95,11 +95,11 @@ def _apply_runtime_entry_patches() -> None:
     apply_provider_compat_patches()
     try:
         install_team_workspace_read_guard()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamWorkspace] optional tool read guard installation failed", exc_info=True)
     try:
         preload_bundled_team_descriptions()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[TeamWorkspace] optional bundled description preload failed", exc_info=True)
     try:
         from jiuwenswarm.common.auth.login_credentials import (
@@ -107,7 +107,7 @@ def _apply_runtime_entry_patches() -> None:
         )
 
         apply_login_credential_patch()
-    except Exception:  # noqa: BLE001 — 补丁装不上不该拖垮启动
+    except Exception:
         logger.warning("[LoginCredential] 凭据钩子安装失败", exc_info=True)
 
     def _should_apply_sse_invoke_patch() -> bool:
@@ -120,7 +120,7 @@ def _apply_runtime_entry_patches() -> None:
                 .get("xiaoyi", {})
                 .get("mode")
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[Worker] 读取 channels.xiaoyi.mode 失败，默认应用 SSE 兼容补丁: %s",
                 exc,
@@ -167,15 +167,15 @@ def _prepare_worker_configuration() -> None:
 def _preload_sdk_execution_modules() -> None:
     """Import required SDK code only; do not construct clients or read Swarm config."""
     began = time.monotonic()
-    from openjiuwen.core.runner import Runner  # noqa: F401
-    from openjiuwen.harness import DeepAgent  # noqa: F401
-    from openjiuwen.harness.factory import create_deep_agent  # noqa: F401
-    from openjiuwen.harness.tools.shell import BashTool, PowerShellTool  # noqa: F401
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.harness import DeepAgent
+    from openjiuwen.harness.factory import create_deep_agent
+    from openjiuwen.harness.tools.shell import BashTool, PowerShellTool
 
     # The compatible SDK is otherwise imported at its first transport call.
     try:
-        from openai import AsyncOpenAI  # noqa: F401
-    except Exception:  # noqa: BLE001 - optional provider imports remain lazy on failure
+        from openai import AsyncOpenAI
+    except Exception:
         logger.debug("OpenAI SDK import deferred to first use")
 
     _log_preparation_stage("sdk_execution_imports", began)
@@ -194,8 +194,8 @@ def preload_shared_execution_code() -> None:
     )
 
     if resolve_sdk_choice() == "harness":
-        import jiuwenswarm.server.runtime.agent_adapter.interface  # noqa: F401
-        import jiuwenswarm.server.runtime.agent_adapter.interface_deep  # noqa: F401
+        import jiuwenswarm.server.runtime.agent_adapter.interface
+        import jiuwenswarm.server.runtime.agent_adapter.interface_deep
     _log_preparation_stage("execution_code", began)
 
 
@@ -239,7 +239,7 @@ def preload_runtime_backend() -> None:
     _apply_runtime_entry_patches()
     _log_preparation_stage("runtime_patches", began)
     began = time.monotonic()
-    import openjiuwen.core.runner  # noqa: F401
+    import openjiuwen.core.runner
     _log_preparation_stage("runner_import", began)
     # Sandbox shell wrapper for MCP CLI connectors: installed after the
     # openjiuwen log config above, otherwise the import raises [183001]
@@ -248,13 +248,13 @@ def preload_runtime_backend() -> None:
 
     install_shell_patch()
     began = time.monotonic()
-    import agent_gateway.extensions.manager  # noqa: F401
-    import agent_gateway.extensions.registry  # noqa: F401
+    import agent_gateway.extensions.manager
+    import agent_gateway.extensions.registry
     _log_preparation_stage("extension_imports", began)
     began = time.monotonic()
-    import jiuwenswarm.server.worker.execution_host  # noqa: F401
+    import jiuwenswarm.server.worker.execution_host
     _log_preparation_stage("execution_host_import", began)
     # Core persistence is independent of agent mode and optional Rail imports.
     began = time.monotonic()
-    import jiuwenswarm.runtime.checkpointer  # noqa: F401
+    import jiuwenswarm.runtime.checkpointer
     _log_preparation_stage("checkpointer_import", began)

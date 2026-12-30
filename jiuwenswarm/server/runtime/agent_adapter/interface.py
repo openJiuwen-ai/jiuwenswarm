@@ -23,7 +23,7 @@ from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Tuple  # noqa: UP035 - legacy typing alias kept intentionally
+from typing import Any, Tuple
 
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE
 from agent_gateway.common.mode_matrix import (
@@ -42,12 +42,12 @@ from agent_gateway.common.session_message import (
     SESSION_MESSAGE_ORIGIN,
     with_cross_session_history_metadata,
 )
-from agent_gateway.extensions.registry import ExtensionRegistry  # noqa: F401 - facade import kept for compatibility
+from agent_gateway.extensions.registry import ExtensionRegistry
 from e2a.constants import (
     E2A_CANCEL_SOURCE_CLIENT_DISCONNECT,
     E2A_INTERNAL_CANCEL_SOURCE_KEY,
 )
-from e2a.hooks import AgentServerHookEvents, MemoryHookContext  # noqa: F401 - facade import kept for compatibility
+from e2a.hooks import AgentServerHookEvents, MemoryHookContext
 
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
     PLAN_EXECUTE_OPTION_VALUES,
@@ -102,7 +102,7 @@ from jiuwenswarm.common.eval_mode import (
 )
 from jiuwenswarm.common.input_guard import InputTooLongError
 from jiuwenswarm.common.paths import (
-    get_agent_home_dir,  # noqa: F401 - facade import kept for compatibility
+    get_agent_home_dir,
     get_agent_workspace_dir,
     get_env_file,
 )
@@ -119,7 +119,7 @@ from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.client_tools import client_tool_answers
 from jiuwenswarm.runtime.session.model import (
     TEAM_ATTACH_ONLY_PARAM,
-    TEAM_EXECUTION_CONTEXT_METADATA_KEY,  # noqa: F401 - facade import kept for compatibility
+    TEAM_EXECUTION_CONTEXT_METADATA_KEY,
 )
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
     AgentAdapter,
@@ -128,7 +128,7 @@ from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
-    _AGENT_GROUP_PACKAGE_METHODS as _AGENT_GROUP_PACKAGE_METHODS,  # noqa: PLC0414 - intentional facade re-export alias
+    _AGENT_GROUP_PACKAGE_METHODS as _AGENT_GROUP_PACKAGE_METHODS,
 )
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
     _PACKAGE_ROUTES,
@@ -140,10 +140,10 @@ from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
     _SKILLDEV_METHODS,
 )
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
-    _SKILL_SYNC_HANDLERS as _SKILL_SYNC_HANDLERS,  # noqa: PLC0414 - intentional facade re-export alias
+    _SKILL_SYNC_HANDLERS as _SKILL_SYNC_HANDLERS,
 )
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
-    _SKILL_VISIBILITY_WRITE_HANDLERS as _SKILL_VISIBILITY_WRITE_HANDLERS,  # noqa: PLC0414 - facade re-export alias
+    _SKILL_VISIBILITY_WRITE_HANDLERS as _SKILL_VISIBILITY_WRITE_HANDLERS,
 )
 from jiuwenswarm.server.runtime.agent_adapter.method_guard import (
     is_chat_turn_method,
@@ -175,7 +175,7 @@ from jiuwenswarm.server.runtime.session.session_history import (
     collapse_file_content_blocks,
 )
 from jiuwenswarm.server.runtime.session.session_manager import SessionManager
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError  # noqa: F401 - facade import
+from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError
 from jiuwenswarm.server.utils.utils import is_team_params
 
 TeamA2UIBlockBuffer = deferred("jiuwenswarm.server.runtime.a2ui.integration", "TeamA2UIBlockBuffer")
@@ -212,7 +212,7 @@ async def _check_user_input_guard(adapter: Any, request: AgentRequest, query: An
             await result
     except InputTooLongError:
         raise
-    except Exception:  # noqa: BLE001 - the gate must never break a request
+    except Exception:
         logger.warning(
             "[JiuWenSwarm] input guard check failed; continuing request",
             exc_info=True,
@@ -273,7 +273,7 @@ def _cross_session_marker_from_params(params: Any) -> Any:
 
 
 from jiuwenswarm.server.runtime.agent_adapter.request_completion import (
-    _announce_durable_completion,  # noqa: F401 - facade import kept for compatibility
+    _announce_durable_completion,
     _await_history_receipt,
     _complete_history_request,
     _session_message_owns_completion,
@@ -533,7 +533,7 @@ def get_session_language(session_id: str | None) -> str | None:
         stored = try_normalize_preferred_language(
             (get_session_metadata(session_id) or {}).get("session_language")
         )
-    except Exception:  # noqa: BLE001 — 元数据不可读时交给决议函数决定
+    except Exception:
         logger.debug("[Language] read session_language failed", exc_info=True)
         stored = None
     return stored or None
@@ -3066,7 +3066,7 @@ class JiuWenSwarm:
                 pending = ensure(request)
                 if inspect.isawaitable(pending):
                     await pending
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[mcp] enterprise connector source hydrate failed",
                     exc_info=True,
@@ -3096,7 +3096,7 @@ class JiuWenSwarm:
                 payload=payload,
                 metadata=request.metadata,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception(
                 "[JiuWenSwarm] mcp request failed: method=%s error=%s",
                 method,
@@ -3167,7 +3167,7 @@ class JiuWenSwarm:
                 payload={"error": str(exc), "code": "BAD_REQUEST"},
                 metadata=request.metadata,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception(
                 "[JiuWenSwarm] session_equipment.defaults request failed: "
                 "method=%s error=%s",

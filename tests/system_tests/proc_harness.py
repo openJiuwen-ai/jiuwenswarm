@@ -91,7 +91,7 @@ async def _wait_for_websocket_ready(url: str, timeout: float = 30.0) -> None:
         try:
             async with websockets.connect(url):
                 return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             last_error = exc
             await asyncio.sleep(0.2)
     raise AssertionError(

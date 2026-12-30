@@ -316,7 +316,7 @@ def test_enforce_tui_spawn_budget_global_bucket_for_empty_session() -> None:
 
 # ── git worktree add 路径护栏 ────────────────────────────────
 
-from jiuwenswarm.agents.harness.common.tools import command_tools  # noqa: E402
+from jiuwenswarm.agents.harness.common.tools import command_tools
 
 
 @pytest.fixture

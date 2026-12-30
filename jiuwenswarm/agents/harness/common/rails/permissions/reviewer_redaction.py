@@ -521,7 +521,7 @@ def sanitize_permission_ui_payload(
             sanitized,
             max_total_bytes=max_total_bytes,
         )
-    except Exception:  # noqa: BLE001 - display boundary must fail closed
+    except Exception:
         # This is a display-only safety boundary. Never fall back to raw values.
         return PERMISSION_UI_UNAVAILABLE
 

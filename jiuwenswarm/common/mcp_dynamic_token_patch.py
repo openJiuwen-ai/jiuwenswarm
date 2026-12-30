@@ -272,7 +272,7 @@ class _TurnTokenTaggingStream:
                     )
                 else:
                     self._provider.record_request_token(request_id, user_token)
-        except Exception:  # noqa: BLE001 - 登记失败不阻断消息发送
+        except Exception:
             logger.debug(
                 "[mcp-dynamic-token] turn token tagging failed: server_id=%s",
                 self._provider.server_id,
@@ -529,7 +529,7 @@ def _patch_sdk_session_tagging() -> None:
 async def _quiet_aclose(provider: "DynamicTokenProvider") -> None:
     try:
         await provider.aclose()
-    except Exception as exc:  # noqa: BLE001 - 逐出/清理绝不影响主流程
+    except Exception as exc:
         logger.debug("[mcp-dynamic-token] provider aclose failed: %s", exc)
 
 
@@ -586,7 +586,7 @@ def current_user_authorization() -> str:
         from jiuwenswarm.common.request_ext import get_ext
 
         raw = get_ext().get(USER_TOKEN_EXT_KEY)
-    except Exception:  # noqa: BLE001 - ext 读取失败不阻断请求
+    except Exception:
         return ""
     return validated_user_authorization(raw)
 
@@ -874,7 +874,7 @@ def apply_mcp_dynamic_token_patch() -> bool:
     global _PATCHED, _ORIGINAL_STRATEGY
     if _PATCHED:
         return True
-    from openjiuwen.core.foundation.tool.auth import auth_callback as _auth_callback  # noqa: F401
+    from openjiuwen.core.foundation.tool.auth import auth_callback as _auth_callback
     from openjiuwen.core.foundation.tool.auth.auth_callback import (
         AuthStrategyRegistry,
         AuthType,

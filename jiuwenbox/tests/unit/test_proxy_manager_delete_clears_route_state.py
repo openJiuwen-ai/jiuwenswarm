@@ -296,8 +296,8 @@ async def test_delete_drops_cached_tls_context_of_route():
         await manager.start_proxy("keep")
         instance = manager.get_global_instance()
         proxy = instance.proxy
-        assert proxy._get_ssl_context(instance.config.routes[0]).verify_mode == ssl.CERT_REQUIRED  # noqa
-        keep_ctx = proxy._get_ssl_context(instance.config.routes[1])  # noqa
+        assert proxy._get_ssl_context(instance.config.routes[0]).verify_mode == ssl.CERT_REQUIRED
+        keep_ctx = proxy._get_ssl_context(instance.config.routes[1])
 
         await manager.delete_proxy("secure")
         await manager.create_proxy(
@@ -315,8 +315,8 @@ async def test_delete_drops_cached_tls_context_of_route():
 
         assert instance.proxy is proxy
         recreated = next(r for r in instance.config.routes if r.path_prefix == "/secure")
-        assert proxy._get_ssl_context(recreated).verify_mode == ssl.CERT_NONE  # noqa
-        assert proxy._get_ssl_context(instance.config.routes[0]) is keep_ctx  # noqa
+        assert proxy._get_ssl_context(recreated).verify_mode == ssl.CERT_NONE
+        assert proxy._get_ssl_context(instance.config.routes[0]) is keep_ctx
     finally:
         if manager.get_global_instance().proxy is not None:
             await manager.get_global_instance().proxy.stop()

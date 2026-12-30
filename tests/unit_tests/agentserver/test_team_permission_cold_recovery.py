@@ -25,7 +25,7 @@ from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.runtime.context_checkpointer import ContextCheckpointer
 from jiuwenswarm.server.runtime.agent_adapter import team_permission_recovery as recovery
 from jiuwenswarm.server.runtime.session import context_snapshot
-from tests.unit_tests.agentserver.permissions.test_round_state_persistence import sqlite_checkpoint  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_round_state_persistence import sqlite_checkpoint
 
 
 @pytest.fixture

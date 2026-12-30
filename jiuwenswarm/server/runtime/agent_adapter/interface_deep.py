@@ -39,7 +39,7 @@ from functools import partial
 from pathlib import Path
 from shutil import copytree, ignore_patterns, which
 from tempfile import TemporaryDirectory
-from typing import (  # noqa: UP035 - legacy typing aliases kept intentionally
+from typing import (
     TYPE_CHECKING,
     Any,
     List,
@@ -141,8 +141,8 @@ from openjiuwen.harness.rails.evolution import (
 )
 from openjiuwen.harness.rails.personal_context import PersonalContextRail
 from openjiuwen.harness.subagent_runtime import (
-    SUBAGENT_ACTIVITY_EVENT_TYPE,  # noqa: F401 - facade import kept for compatibility
-    SUBAGENT_MESSAGE_EVENT_TYPE,  # noqa: F401 - facade import kept for compatibility
+    SUBAGENT_ACTIVITY_EVENT_TYPE,
+    SUBAGENT_MESSAGE_EVENT_TYPE,
     SUBAGENT_UPDATED_EVENT_TYPE,
 )
 from pydantic import ValidationError
@@ -177,7 +177,7 @@ from agent_gateway.common.mode_matrix import (
     is_single_agent_mode,
     is_team_mode,
 )
-from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY  # noqa: E402
+from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from openjiuwen.harness.goal.schema import GoalOperationError, GoalStatus
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.interaction import (
@@ -248,7 +248,7 @@ from jiuwenswarm.common.scheduled_task_policy import (
     is_scheduled_task_supported,
 )
 from jiuwenswarm.runtime.checkpointer import (
-    close_persistent_checkpointer as close_persistent_checkpointer,  # noqa: PLC0414 - intentional re-export
+    close_persistent_checkpointer as close_persistent_checkpointer,
 )
 from jiuwenswarm.runtime.checkpointer import (
     ensure_persistent_checkpointer,
@@ -260,7 +260,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import defer
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
     discard_pending_permission_interrupt_for_target,
     discard_permission_continuation,
-    discard_restored_permission_batch,  # noqa: F401 - facade import kept for compatibility
+    discard_restored_permission_batch,
     has_live_pending_interrupt,
     unanswered_permission_batch,
     validate_client_tool_answers,
@@ -295,8 +295,8 @@ from jiuwenswarm.server.runtime.session.history_io import (
     stream_chunk_writes_history,
 )
 from jiuwenswarm.server.runtime.session.recovery_budget import (
-    LegacyGroupLimit,  # noqa: F401 - facade import kept for compatibility
-    serialize_adapter_assembly,  # noqa: F401 - facade import kept for compatibility
+    LegacyGroupLimit,
+    serialize_adapter_assembly,
 )
 
 if TYPE_CHECKING:
@@ -374,11 +374,11 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import 
     convert_interactions_to_ask_user_question,
     has_pending_skill_evolution_approval,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.artifact_path_provenance import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.artifact_path_provenance import (
     SessionArtifactPaths,
     artifact_workspace_host_visible,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
     is_auto_permission_enabled,
     normalize_auto_permission_options,
     resolve_declared_auto_workspace,
@@ -392,39 +392,39 @@ from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
     permission_rail_required,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.permission_interaction import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.permission_interaction import (
     contains_permission_interaction,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     RootDecisionContext,
     RootIntentTurnKind,
     build_root_intent_projection,
     put_root_decision_context_in_inputs,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import (
     RootContextRail,
     put_permission_owner_in_inputs,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
     RootPermissionAnswer,
     RootPermissionQueue,
     RootPermissionQueueError,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
     RootPermissionCompletionRail,
     RootPermissionQueueRail,
     bind_root_permission_request,
     current_root_permission_queue,
     reset_root_permission_request,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (
     ToolInvocationKeyV1,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
     TOOL_PERMISSION_CHANNEL_ID,
     TOOL_PERMISSION_REQUEST_ID,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import (
     SessionTrustedSearchUrls,
 )
 from jiuwenswarm.agents.harness.common.rails.skill_retrieval_prompt_rail import (
@@ -442,7 +442,7 @@ from jiuwenswarm.agents.harness.common.tools.archive_tools import (
     extract_archive,
     inspect_archive,
 )
-from jiuwenswarm.agents.harness.common.tools.command_execution_context import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.tools.command_execution_context import (
     bind_command_execution,
     reset_command_execution,
 )
@@ -466,7 +466,7 @@ from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
 )
 from jiuwenswarm.agents.harness.common.tools.pdf_tools import read_pdf
 from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
-from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (  # noqa: E402
+from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
     SessionMessagingRouteRail,
     SessionMessagingToolkit,
     bind_session_messaging_route,
@@ -534,7 +534,7 @@ from jiuwenswarm.common.context_window import (
     resolve_context_window_tokens,
 )
 from jiuwenswarm.common.hooks_config import load_hooks_config
-from jiuwenswarm.common.input_guard import (  # noqa: E402
+from jiuwenswarm.common.input_guard import (
     InputBudget,
     InputGuardConfig,
     InputTooLongError,
@@ -564,9 +564,9 @@ from jiuwenswarm.common.model_config_validation import (
 )
 from jiuwenswarm.common.model_error_messages import model_failure_summary
 from jiuwenswarm.common.opencode_go import (
-    SCOPE_AUX,  # noqa: F401 - facade import kept for compatibility
-    inject_session_header,  # noqa: F401 - facade import kept for compatibility
-    inject_session_into_selection,  # noqa: F401 - facade import kept for compatibility
+    SCOPE_AUX,
+    inject_session_header,
+    inject_session_into_selection,
     resolve_scope,
 )
 from jiuwenswarm.common.paths import (
@@ -588,10 +588,10 @@ from jiuwenswarm.common.projectless_workspace import (
     get_projectless_task_workspace,
 )
 from jiuwenswarm.common.reasoning_config import (
-    resolve_endpoint_profile_override,  # noqa: F401 - facade import kept for compatibility
+    resolve_endpoint_profile_override,
 )
 from jiuwenswarm.common.reasoning_injector import (
-    build_reasoning_model_request_kwargs,  # noqa: F401 - facade import kept for compatibility
+    build_reasoning_model_request_kwargs,
 )
 from jiuwenswarm.common.runtime_workspace import (
     RuntimeWorkspacePaths,
@@ -701,7 +701,7 @@ from jiuwenswarm.server.runtime.mcp.call_timeout_patch import (
 )
 from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 from jiuwenswarm.server.runtime.session.history_replay import (
-    HistoryReplayError,  # noqa: F401 - facade import kept for compatibility
+    HistoryReplayError,
 )
 from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
 from jiuwenswarm.server.runtime.session.session_history import (
@@ -724,7 +724,7 @@ from jiuwenswarm.server.utils.stream_utils import (
     parse_model_retry_notice,
     task_failure_text,
 )
-from jiuwenswarm.server.utils.utils import is_team_params  # noqa: E402
+from jiuwenswarm.server.utils.utils import is_team_params
 
 GOAL_UPDATED_EVENT_TYPE = InteractionEventType.GOAL_UPDATED.value
 _ERROR_EVENT = getattr(InteractionEventType, "EXECUTION_ERROR", None)
@@ -1180,7 +1180,7 @@ def _bind_audit_routing(request: Any) -> None:
         from jiuwenswarm.telemetry.audit import bind_audit_routing
 
         bind_audit_routing(request)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("bind_audit_routing skipped", exc_info=True)
 
 
@@ -1258,7 +1258,7 @@ def _audit_sandbox_created(
             extra={"DSTIP": host, "SRCIP": _agentserver_srcip()},
             message="create_sandbox",
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("create_sandbox audit skipped", exc_info=True)
 
 # AgentSSAS backend 异步初始化 Task 的强引用集合:
@@ -6336,7 +6336,7 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.runtime.mcp.state_store import (
                 list_connected_mcps,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] mcp credential sync skipped: %s", exc,
             )
@@ -6353,7 +6353,7 @@ class JiuWenSwarmDeepAdapter:
                 continue
             try:
                 tokens = store.get_all(n)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] mcp '%s' tokens read failed: %s",
                     n, exc,
@@ -6382,7 +6382,7 @@ class JiuWenSwarmDeepAdapter:
             store_keys = set(CredentialStore().get_all(n).keys())
             keys.update(store_keys)
             keys.update(required_tokens_from_schema(n))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return sorted(keys)
 
@@ -7001,7 +7001,7 @@ class JiuWenSwarmDeepAdapter:
         """Enabled config.yaml mcp.servers; fallback to config_base on read error."""
         try:
             servers = get_config_yaml_mcp_servers()
-        except Exception:  # noqa: BLE001
+        except Exception:
             servers = []
             if isinstance(config_base, dict):
                 mcp_cfg = config_base.get("mcp", {})
@@ -7035,7 +7035,7 @@ class JiuWenSwarmDeepAdapter:
                 if entry is None:
                     continue  # C/D — no MCP host, surface via skills
                 out.append(entry)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] read state.json enabled mcps failed: %s",
                 exc,
@@ -7140,7 +7140,7 @@ class JiuWenSwarmDeepAdapter:
                 if callable(fn):
                     try:
                         val = fn()
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         val = None
                     if val:
                         runner_reason = str(val)
@@ -7153,7 +7153,7 @@ class JiuWenSwarmDeepAdapter:
                 runner_reason
                 or f"MCP server '{cfg.server_name}' register rejected (no runner reason)"
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server '%s' register failed: %s",
                 cfg.server_name, exc,
@@ -7199,12 +7199,12 @@ class JiuWenSwarmDeepAdapter:
         async def _do() -> None:
             try:
                 await Runner.resource_mgr.remove_mcp_server(server_id)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug("[JiuWenSwarmDeepAdapter] remove_mcp_server inner: %s", exc)
         try:
             t = asyncio.create_task(_do())
             await asyncio.wait_for(t, timeout=10.0)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] MCP remove timed out/errored: %s", exc)
 
     # --- Targeted single-MCP control (no full reload) ---
@@ -7300,7 +7300,7 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 try:
                     await adapter._unregister_mcp_server(already_sid)  # pylint: disable=protected-access
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] replace shadowed MCP '%s' failed: %s",
                         name, exc,
@@ -7329,7 +7329,7 @@ class JiuWenSwarmDeepAdapter:
                         f"(adapter returned ok=False; see prior WARNING for the "
                         f"runner error / cancel-scope error)"
                     )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # register_mcp_server (via openjiuwen add_tool_server) surfaces
                 # plain Exceptions only — WorkflowError for connect/register
                 # failures, RuntimeError for ok=False. Collect the first failure
@@ -7407,7 +7407,7 @@ class JiuWenSwarmDeepAdapter:
                     try:
                         await adapter._unregister_mcp_server(server_id)  # pylint: disable=protected-access
                         removed_any = True
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning(
                             "[JiuWenSwarmDeepAdapter] unregister_mcp_by_name '%s' failed on %s: %s",
                             name,
@@ -7586,7 +7586,7 @@ class JiuWenSwarmDeepAdapter:
                     return
                 selected.add(name)
                 changed = True
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # Equipment connectors are unioned into needed. An enterprise
                 # preset with no local config that the caller did not list is
                 # not a switch the client can turn off, so skip it and continue.
@@ -7628,7 +7628,7 @@ class JiuWenSwarmDeepAdapter:
                 continue
             try:
                 await child.unregister_mcp_by_name(name)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] reconcile remove '%s' failed: %s",
                     name, exc,
@@ -7647,7 +7647,7 @@ class JiuWenSwarmDeepAdapter:
         if changed or pending_scan_names:
             try:
                 await child.refresh_skill_rails()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] refresh_skill_rails after "
                     "reconcile failed: %s", exc,
@@ -7721,7 +7721,7 @@ class JiuWenSwarmDeepAdapter:
 
         try:
             await asyncio.to_thread(persist)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] drop unavailable preset MCP failed session=%s: %s",
                 sid,
@@ -7835,13 +7835,13 @@ class JiuWenSwarmDeepAdapter:
                         rec = get_mcp_record(server_name)
                         if rec and rec.get("state") == "connecting":
                             set_mcp_state(server_name, state="connected")
-                    except Exception as prom_exc:  # noqa: BLE001
+                    except Exception as prom_exc:
                         logger.debug(
                             "[JiuWenSwarmDeepAdapter] connecting→connected "
                             "promote for '%s' failed: %s",
                             server_name, prom_exc,
                         )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP '%s' register failed on "
                     "startup, marking disconnected (one-shot; won't retry on "
@@ -7854,7 +7854,7 @@ class JiuWenSwarmDeepAdapter:
                             set_mcp_state,
                         )
                         set_mcp_state(server_name, state="disconnected")
-                    except Exception as degr_exc:  # noqa: BLE001
+                    except Exception as degr_exc:
                         logger.debug(
                             "[JiuWenSwarmDeepAdapter] state degrade for '%s' failed: %s",
                             server_name, degr_exc,
@@ -7944,7 +7944,7 @@ class JiuWenSwarmDeepAdapter:
                     tag=tag,
                     dynamic_token_url=dynamic_token_url_by_name.get(server_name),
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP '%s' register failed on "
                     "reload, marking disconnected: %s",
@@ -7955,7 +7955,7 @@ class JiuWenSwarmDeepAdapter:
                         set_mcp_state,
                     )
                     set_mcp_state(server_name, state="disconnected")
-                except Exception as degr_exc:  # noqa: BLE001
+                except Exception as degr_exc:
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] state degrade for '%s' failed: %s",
                         server_name, degr_exc,
@@ -7995,7 +7995,7 @@ class JiuWenSwarmDeepAdapter:
                     tag=tag,
                     dynamic_token_url=dynamic_token_url_by_name.get(server_name),
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] MCP '%s' re-register failed on "
                     "reload, marking disconnected: %s",
@@ -8006,7 +8006,7 @@ class JiuWenSwarmDeepAdapter:
                         set_mcp_state,
                     )
                     set_mcp_state(server_name, state="disconnected")
-                except Exception as degr_exc:  # noqa: BLE001
+                except Exception as degr_exc:
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] state degrade for '%s' failed: %s",
                         server_name, degr_exc,
@@ -10075,7 +10075,7 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.common.auth.model_catalog import get_models
 
             return bare_name in {m.model_name for m in get_models(allow_refresh=False)}
-        except Exception:  # noqa: BLE001 — 目录读不到就按普通模型处理
+        except Exception:
             logger.debug("[JiuWenSwarmDeepAdapter] login model catalog unavailable", exc_info=True)
             return False
 
@@ -10207,7 +10207,7 @@ class JiuWenSwarmDeepAdapter:
             model = build_model_from_entry(
                 client, entry["model_config_obj"]
             )
-        except Exception:  # noqa: BLE001 — 构建失败就退回普通解析路径
+        except Exception:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] 请求级登录模型构建失败 model=%r，"
                 "回退到进程内模型缓存",
@@ -10726,7 +10726,7 @@ class JiuWenSwarmDeepAdapter:
         try:
             id_to_card = getattr(Runner.resource_mgr, "_id_to_card", None) or {}
             card = id_to_card.get(str(sys_operation.id))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] failed to look up registered card: %s",
                 exc,
@@ -10746,7 +10746,7 @@ class JiuWenSwarmDeepAdapter:
                 mode=OperationMode.SANDBOX,
                 gateway_config=gateway_config,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] failed to derive card from reused "
                 "sys_operation: %s",
@@ -10798,7 +10798,7 @@ class JiuWenSwarmDeepAdapter:
                 )
 
                 install_write_quota_guard(sys_operation)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] install write quota guard failed",
                     exc_info=True,
@@ -11276,13 +11276,13 @@ class JiuWenSwarmDeepAdapter:
                 RsiHarnessActivationStore,
             )
             from jiuwenswarm.common.paths import (
-                get_profile_data_dir,  # noqa: F401 - facade import kept for compatibility
+                get_profile_data_dir,
                 get_rsi_dir,
             )
 
             store = RsiHarnessActivationStore(get_rsi_dir() / "tasks")
             active = store.get_active()
-        except Exception as exc:  # noqa: BLE001 - startup must remain available
+        except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] RSI Harness state unavailable: %s", exc)
             return None
         if not active:
@@ -11295,7 +11295,7 @@ class JiuWenSwarmDeepAdapter:
             return await self.apply_rsi_harness_install_local(
                 "activate", config_path=config_path, installation_id=installation_id,
             )
-        except Exception as exc:  # noqa: BLE001 - a bad active package must not kill startup
+        except Exception as exc:
             logger.error(
                 "[JiuWenSwarmDeepAdapter] Failed to restore RSI Harness %s: %s: %r",
                 config_path,
@@ -11620,7 +11620,7 @@ class JiuWenSwarmDeepAdapter:
                 d = str(entry.get("dir", "") or "").strip()
                 if d and d not in roots:
                     roots.append(d)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return roots
 
@@ -13149,7 +13149,7 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.clouddoc.host.file_guard import CloudDocFileGuardRail
 
             return CloudDocFileGuardRail()
-        except Exception as exc:  # noqa: BLE001 - a missing guard must not stop assembly
+        except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] CloudDocFileGuardRail create failed: %s", exc)
             return None
 
@@ -13321,7 +13321,7 @@ class JiuWenSwarmDeepAdapter:
         if reload_state is not None:
             try:
                 reload_state()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         # Include disabled MCP skills, which are outside the installed Skill list.
         list_disabled = getattr(manager, "list_disabled_skills", None)
@@ -13411,7 +13411,7 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 try:
                     await child.refresh_skill_rails()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] session skill rail reload %s failed: %s",
                         _sid, exc,
@@ -13436,7 +13436,7 @@ class JiuWenSwarmDeepAdapter:
                 return
             # _SESSION_STATE_KEY = "skill_use" (openjiuwen SkillUseRail)
             loop_session.update_state({"skill_use": None})
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def _build_symphony_orchestration_rail(
@@ -14871,7 +14871,7 @@ class JiuWenSwarmDeepAdapter:
             return
         try:
             await register(rail)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] _permission_rail live-register failed: %s",
                 exc,
@@ -15718,7 +15718,7 @@ class JiuWenSwarmDeepAdapter:
                 base=config_base,
             )
             config_base = result.config
-        except Exception as exc:  # noqa: BLE001 — 读库失败回落 yaml
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] load enterprise config failed: %s",
                 exc,
@@ -16593,7 +16593,7 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(loaded_metadata, dict):
                     session_metadata = loaded_metadata
                     has_persisted_id = bool(session_metadata.get("cron_id"))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] failed to load session metadata for cron context: %s",
                     exc,
@@ -16703,7 +16703,7 @@ class JiuWenSwarmDeepAdapter:
                     await adapter.refresh_personal_context_rail()
                 except asyncio.CancelledError as exc:
                     cancelled = exc
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] optional PersonalContext session "
                         "Rail refresh failed: %s",
@@ -16722,7 +16722,7 @@ class JiuWenSwarmDeepAdapter:
             if rail is not None and not enabled:
                 try:
                     await self._instance.unregister_rail(rail)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] optional PersonalContext Rail "
                         "unregister failed: %s",
@@ -16741,11 +16741,11 @@ class JiuWenSwarmDeepAdapter:
 
                     rail = PersonalContextRail(get_personal_context_dir())
                     await self._instance.register_rail(rail)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     if rail is not None:
                         try:
                             await self._instance.unregister_rail(rail)
-                        except Exception as cleanup_exc:  # noqa: BLE001
+                        except Exception as cleanup_exc:
                             logger.warning(
                                 "[JiuWenSwarmDeepAdapter] optional PersonalContext Rail "
                                 "registration cleanup failed: %s",
@@ -17270,7 +17270,7 @@ class JiuWenSwarmDeepAdapter:
                 try:
                     remover(name)
                     removed.append(name)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] heartbeat tool remove skipped for %s",
                         name,
@@ -18170,7 +18170,7 @@ class JiuWenSwarmDeepAdapter:
         await self._finalize_external_memory_session()
         try:
             await self._sync_personal_context_rail("cleanup")
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] PersonalContextRail cleanup failed: %s",
                 exc,
@@ -18337,7 +18337,7 @@ class JiuWenSwarmDeepAdapter:
                 try:
                     rm.remove_tool(rid)
                     removed += 1
-                except Exception as exc:  # noqa: BLE001 - 单条失败不中止
+                except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] session registry purge "
                         "failed: id=%s error=%s", rid, exc,
@@ -18346,7 +18346,7 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] session registry purged: owner=%s "
                 "removed=%d/%d", owner, removed, len(stale),
             )
-        except Exception as exc:  # noqa: BLE001 - 止血路径不阻塞 cleanup
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] session registry purge error: %s", exc
             )
@@ -18377,7 +18377,7 @@ class JiuWenSwarmDeepAdapter:
             if instance_close is not None:
                 try:
                     await instance_close()
-                except Exception as exc:  # noqa: BLE001 - 失败降级 DFS
+                except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] session instance aclose "
                         "failed: %s", exc,
@@ -18420,7 +18420,7 @@ class JiuWenSwarmDeepAdapter:
                     if isinstance(public_attr, property):
                         try:
                             manager = public_attr.__get__(obj, type(obj))
-                        except Exception:  # noqa: BLE001 - skip broken descriptors
+                        except Exception:
                             manager = None
                 if manager is None:
                     slots = getattr(type(obj), "__slots__", ())
@@ -18449,7 +18449,7 @@ class JiuWenSwarmDeepAdapter:
                 try:
                     await manager.clear()
                     released += 1
-                except Exception as exc:  # noqa: BLE001 - 单个失败不中止
+                except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] session agent callback release "
                         "failed: error=%s", exc,
@@ -18467,7 +18467,7 @@ class JiuWenSwarmDeepAdapter:
                     "no-op for this instance",
                     self._parent_session_id,
                 )
-        except Exception as exc:  # noqa: BLE001 - 止血路径不阻塞 cleanup
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] session agent callback release error: %s", exc
             )
@@ -19297,7 +19297,7 @@ class JiuWenSwarmDeepAdapter:
                 model_config_obj=model_config,
                 model_context_window_override=model_window_override,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             window = 0
         if window <= 0:
             logger.info(
@@ -19401,13 +19401,13 @@ class JiuWenSwarmDeepAdapter:
         if engine is not None:
             try:
                 context = engine.get_context(session_id=session_id)
-            except Exception:  # noqa: BLE001 - guard must never block a request
+            except Exception:
                 logger.debug("[InputGuard] context lookup failed", exc_info=True)
                 context = None
             if context is not None:
                 try:
                     token_counter = context.token_counter()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[InputGuard] token counter unavailable", exc_info=True)
                     token_counter = None
 
@@ -19496,7 +19496,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
             metadata = get_session_metadata(session_id, enable_writeback=False)
-        except Exception:  # noqa: BLE001 - guard must never block a request
+        except Exception:
             logger.debug("[InputGuard] session metadata lookup failed", exc_info=True)
             return ""
         if not isinstance(metadata, dict):
@@ -19531,13 +19531,13 @@ class JiuWenSwarmDeepAdapter:
             try:
                 tools = list(await list_tool_info() or [])
                 listed = True
-            except Exception:  # noqa: BLE001 - guard must never block a request
+            except Exception:
                 logger.debug("[InputGuard] list_tool_info failed", exc_info=True)
                 tools = []
         if not listed:
             try:
                 cards = list(manager.list() or [])
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("[InputGuard] tool list failed", exc_info=True)
                 cards = []
             for card in cards:
@@ -19546,13 +19546,13 @@ class JiuWenSwarmDeepAdapter:
                     try:
                         tools.append(to_tool_info())
                         continue
-                    except Exception:  # noqa: BLE001 - skip an unrenderable card
+                    except Exception:
                         logger.debug("[InputGuard] to_tool_info failed", exc_info=True)
                 if hasattr(card, "name") and hasattr(card, "description"):
                     tools.append(self._tool_info_from_ability_card(card))
         try:
             tokens = int(token_counter.count_tools(tools)) if tools else 0
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[InputGuard] tool token count failed", exc_info=True)
             tokens = 0
         # ``list_tool_info`` may materialize MCP cards and advance the revision.
@@ -20121,7 +20121,7 @@ class JiuWenSwarmDeepAdapter:
             refresh_warnings: list[str] = []
             try:
                 await self.refresh_skill_rails()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 refresh_warnings.append("agent_skill_rails")
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] Agent Skill rail refresh failed: %s",
@@ -20133,7 +20133,7 @@ class JiuWenSwarmDeepAdapter:
 
             try:
                 await reload_team_skill_views_across_managers()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 refresh_warnings.append("team_skill_views")
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] Team Skill view refresh failed: %s",
@@ -20141,7 +20141,7 @@ class JiuWenSwarmDeepAdapter:
                 )
             try:
                 await service.start_refresh_graph(force=False)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 refresh_warnings.append("static_skill_graph")
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] Skill Graph refresh failed: %s",
@@ -21674,12 +21674,12 @@ class JiuWenSwarmDeepAdapter:
         # 提前 import 观测 span 工具：原 import 在 try 内 _sync_prompt_attachments
         # 之后，若该处抛异常，finally 的 close_agent_run_span 会因名字未绑定
         # 抛 UnboundLocalError，掩盖真因。提前到函数顶部规避（见 traceback 8111）。
-        from openjiuwen.harness.observability import (  # noqa: E402
+        from openjiuwen.harness.observability import (
             close_agent_run_span,
             open_agent_run_span,
         )
 
-        from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
+        from jiuwenswarm.agents.harness.agent_observability import (
             main_agent_trace_turn,
             sync_agent_observability,
         )
@@ -23179,12 +23179,12 @@ class JiuWenSwarmDeepAdapter:
         # 提前 import 观测 span 工具（同 7382 处理由）：原 import 在 try 内
         # _sync_prompt_attachments 之后，该处异常会让 finally 的
         # close_agent_run_span 因名字未绑定抛 UnboundLocalError，掩盖真因。
-        from openjiuwen.harness.observability import (  # noqa: E402
+        from openjiuwen.harness.observability import (
             close_agent_run_span,
             open_agent_run_span,
         )
 
-        from jiuwenswarm.agents.harness.agent_observability import (  # noqa: E402
+        from jiuwenswarm.agents.harness.agent_observability import (
             main_agent_trace_turn,
             sync_agent_observability,
         )
@@ -27426,7 +27426,7 @@ class JiuWenSwarmDeepAdapter:
                 try:
                     remover(name)
                     removed.append(name)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug(
                         "[JiuWenSwarmDeepAdapter] cron tool remove skipped name=%s",
                         name,
@@ -27858,7 +27858,7 @@ class JiuWenSwarmDeepAdapter:
                 from jiuwenswarm.common.model_catalog import ModelCatalog
 
                 name = ModelCatalog().group_display_name(group_id)
-            except Exception:  # noqa: BLE001 - naming must never fail the state write
+            except Exception:
                 name = group_id
             cache[group_id] = name
         if str(language).lower().startswith("en"):
@@ -28005,7 +28005,7 @@ class JiuWenSwarmDeepAdapter:
                 if callable(fn):
                     try:
                         val = fn()
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         val = None
                     if val:
                         runner_reason = str(val)
@@ -28018,7 +28018,7 @@ class JiuWenSwarmDeepAdapter:
                 runner_reason
                 or f"MCP server '{cfg.server_name}' register rejected (no runner reason)"
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server '%s' register failed: %s",
                 cfg.server_name, exc,
@@ -28059,7 +28059,7 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.common.edition import is_enterprise
 
             enterprise = is_enterprise()
-        except Exception:  # noqa: BLE001
+        except Exception:
             enterprise = False
         if not enterprise:
             try:
@@ -28069,7 +28069,7 @@ class JiuWenSwarmDeepAdapter:
                 )
 
                 enterprise = resolve_config_source() == ConfigSource.ENTERPRISE
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return None
         if not enterprise:
             return None
@@ -28087,7 +28087,7 @@ class JiuWenSwarmDeepAdapter:
             resolved = await self._load_enterprise_config(
                 request, base=dict(self._config_base_cache or {}),
             )
-        except Exception:  # noqa: BLE001 - policy read failures must not abort chat
+        except Exception:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] enterprise MCP policy load failed; "
                 "keeping per-message selection",
@@ -28177,7 +28177,7 @@ class JiuWenSwarmDeepAdapter:
             base = self._config_base_cache if isinstance(self._config_base_cache, dict) else {}
             try:
                 result = await self._load_enterprise_config(request, base=base)
-            except Exception:  # noqa: BLE001 — 读库失败时保持原有“未配置模型”提示
+            except Exception:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] enterprise model load failed before chat",
                     exc_info=True,
@@ -28473,7 +28473,7 @@ class JiuWenSwarmDeepAdapter:
         if loaded is not None and self._skill_manager is not None:
             try:
                 await self._apply_skill_sources_from_effective(loaded)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] skill source config rejected: %s",
                     exc,
@@ -28494,7 +28494,7 @@ class JiuWenSwarmDeepAdapter:
                         await self._apply_connector_sources_from_effective(
                             loaded, connector_manager
                         )
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.error(
                             "[JiuWenSwarmDeepAdapter] connector source config rejected: %s",
                             exc,
@@ -28606,7 +28606,7 @@ class JiuWenSwarmDeepAdapter:
                 agent_id,
                 skill_manager=manager,
             ).sync(skill_config)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[SkillPrebuilt] sync failed: agent_id=%s service_id=%s error=%s",
                 agent_id,

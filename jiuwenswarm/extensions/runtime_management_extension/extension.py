@@ -34,7 +34,7 @@ class RuntimeManagementExtension(AgentServerClientExtension):
     async def shutdown(self) -> None:
         try:
             await self._client.disconnect()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[RuntimeManagement] shutdown error: %s", exc)
 
     def setup_gateway_shutdown_signals(self, shutdown_requested: asyncio.Event) -> None:

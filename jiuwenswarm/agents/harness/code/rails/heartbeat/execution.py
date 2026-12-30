@@ -28,7 +28,7 @@ def _consume_background_task_result(task: asyncio.Task[Any]) -> None:
         task.result()
     except asyncio.CancelledError:
         pass
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("[HeartbeatAdmission] background preemption failed")
 
 
@@ -653,7 +653,7 @@ class HeartbeatExecutionService:
             outcome = "cancelled"
             if run_id in self._user_preempted_runs:
                 error = "heartbeat preempted by user request"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             outcome = "failed"
             error = str(exc)
             logger.exception(
@@ -707,7 +707,7 @@ class HeartbeatExecutionService:
                 try:
                     async with asyncio.timeout(_WEB_NOTIFICATION_TIMEOUT_SECONDS):
                         delivered = await self._server.push_heartbeat_run_finished(request)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception("[HeartbeatExecution] Web completion push failed: run=%s", run_id)
                 else:
                     if not delivered:
@@ -729,7 +729,7 @@ class HeartbeatExecutionService:
                 break
             except asyncio.CancelledError:
                 continue
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "[HeartbeatExecution] durable finalization failed; retrying: "
                     "job=%s run=%s",
@@ -744,7 +744,7 @@ class HeartbeatExecutionService:
                     break
                 except asyncio.CancelledError:
                     continue
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception(
                         "[HeartbeatExecution] completion hook failed; retrying: "
                         "session=%s",
@@ -772,7 +772,7 @@ class HeartbeatExecutionService:
                 outcome=outcome,
                 error=error,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(
                 "[HeartbeatExecution] %s cleanup failed: run=%s",
                 operation,

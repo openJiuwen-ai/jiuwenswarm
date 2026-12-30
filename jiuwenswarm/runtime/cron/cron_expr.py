@@ -176,7 +176,7 @@ def validate_cron_expression(expr: str, *, timezone: str, check_calendar: bool =
             second_at_beginning=True,
             max_years_between_matches=_MAX_YEARS_BETWEEN_MATCHES,
         ).get_next(datetime)
-    except Exception as exc:  # noqa: BLE001 - croniter raises several internal types
+    except Exception as exc:
         if not is_croniter_no_next_date(exc):
             raise
         raise ValueError(
@@ -222,10 +222,10 @@ def is_one_shot_cron_expr(expr: str, *, timezone: str = "Asia/Shanghai") -> bool
         first = next_cron_datetime(
             normalized, _validation_base_datetime(normalized, timezone)
         )
-    except Exception:  # noqa: BLE001 - 非法/永不匹配的表达式交给既有校验报错
+    except Exception:
         return False
     try:
         next_cron_datetime(normalized, first)
-    except Exception as exc:  # noqa: BLE001 - croniter raises several internal types
+    except Exception as exc:
         return is_croniter_no_next_date(exc)
     return False

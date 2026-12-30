@@ -49,8 +49,8 @@ def _patch_agent_gateway_skill_source_exports() -> None:
 
 _patch_agent_gateway_skill_source_exports()
 
-from jiuwenswarm.server.runtime.agent_adapter import interface_deep  # noqa: E402
-from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (  # noqa: E402
+from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
 

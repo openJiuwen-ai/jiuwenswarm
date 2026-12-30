@@ -242,7 +242,7 @@ def _main_call_parameters(ctx: AgentCallbackContext, llm: Any) -> dict[str, Any]
             parent_session_id=parent_session_id,
             turn_num=turn_num,
         ))
-    except Exception:  # noqa: BLE001 - the fork still sends the prompt without extra kwargs
+    except Exception:
         logger.debug("[PromptSuggestion] parent invoke kwargs unavailable", exc_info=True)
     return parameters
 
@@ -306,7 +306,7 @@ def _record(epoch: float, event_type: str, session_id: str, request_id: str, sug
             "payload": {"suggestion_id": suggestion_id, "session_id": session_id, "request_id": request_id,
                         "prompt_version": PROMPT_VERSION, **payload},
         })
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[PromptSuggestion] ledger write failed: session_id=%s", session_id, exc_info=True)
 
 
@@ -448,7 +448,7 @@ class PromptSuggestionForks:
             _record(epoch, "prompt_suggestion_generation", session_id, request_id, suggestion_id,
                     outcome="cancelled", latency_ms=round((time.monotonic() - started) * 1000), **record)
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[PromptSuggestion] fork failed: session_id=%s error=%s", session_id, exc)
             _record(epoch, "prompt_suggestion_generation", session_id, request_id, suggestion_id, outcome="failed",
                     reason=type(exc).__name__, latency_ms=round((time.monotonic() - started) * 1000), **record)
@@ -635,7 +635,7 @@ async def _push_checked_suggestions(
                 "request_id": request_id,
                 "payload": shown,
             })
-        except Exception:  # noqa: BLE001 - one suggestion must not drop the others
+        except Exception:
             logger.warning(
                 "[PromptSuggestion] delivery failed: session_id=%s suggestion_id=%s",
                 session_id,

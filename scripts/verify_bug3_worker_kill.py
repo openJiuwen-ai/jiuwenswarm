@@ -24,7 +24,7 @@ import websockets
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
-from runtime_logs import latest_worker_pid  # noqa: E402
+from runtime_logs import latest_worker_pid
 
 WS_URL = "ws://localhost:20000/ws?user_id=verify-bug3"
 RESULTS_PATH = "scripts/verify-bug3-results.json"

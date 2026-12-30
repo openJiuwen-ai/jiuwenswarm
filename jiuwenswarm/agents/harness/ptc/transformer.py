@@ -38,7 +38,7 @@ def truncate_summary(value: Any, *, max_chars: int = MAX_ACTIVITY_SUMMARY_CHARS)
     else:
         try:
             text = json.dumps(value, ensure_ascii=False, default=str)
-        except Exception:  # noqa: BLE001
+        except Exception:
             text = str(value)
     if len(text) <= max_chars:
         return text
@@ -62,7 +62,7 @@ def _serialize_return_value(value: Any) -> str:
         return value
     try:
         return json.dumps(value, ensure_ascii=False, default=str)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return str(value)
 
 
@@ -126,7 +126,7 @@ def apply_outer_output_budget(
     spilled_path: Path | None = None
     try:
         spilled_path = persist_oversized_ptc_output(session_id, run_id, full_text)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[PTC] Failed to spill oversized output for run_id=%s", run_id, exc_info=True)
 
     head_budget = min(_HEAD_KEEP_BYTES, max(1024, max_output_bytes // 2))
@@ -224,7 +224,7 @@ class PTCActivityTransformer:
             await write_stream(
                 OutputSchema(type=PTC_ACTIVITY_EVENT_TYPE, index=0, payload=payload)
             )
-        except Exception:  # noqa: BLE001 - UI activity emission must never break script execution
+        except Exception:
             logger.debug("[PTC] Failed to emit chat.ptc_activity chunk", exc_info=True)
 
     def format_outer_result(

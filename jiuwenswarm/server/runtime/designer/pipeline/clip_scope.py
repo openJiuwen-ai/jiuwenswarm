@@ -240,7 +240,7 @@ def _beat_list_from_prompt(prompt: str, n: int) -> list[str]:
         )
 
         beats = [b for b in _split_prompt_beats(prompt) if b and not _is_non_story_beat(b)]
-    except Exception:  # noqa: BLE001
+    except Exception:
         beats = []
     if not beats:
         parts = re.split(r"(?<=[.!?。！？])\s+", str(prompt or "").strip())

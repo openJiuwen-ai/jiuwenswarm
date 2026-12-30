@@ -458,7 +458,7 @@ class PolicySyncClient:
                         delay = _CONNECT_INITIAL_DELAY
                         await on_event(self.decode(kv))
                 raise RuntimeError("etcd watch stream ended")
-            except Exception as exc:  # noqa: BLE001 - keep the watcher alive
+            except Exception as exc:
                 logger.warning(
                     "[PolicySync] watch/connect retry in %.1fs: %s", delay, exc
                 )

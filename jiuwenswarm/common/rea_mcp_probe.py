@@ -112,7 +112,7 @@ def _reader(stdout, messages: queue.Queue[dict[str, Any] | BaseException]) -> No
             if not text:
                 continue
             messages.put(json.loads(text))
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         messages.put(exc)
 
 
@@ -433,7 +433,7 @@ async def _run_gdb_probe(
             call_tool("start_gdb_session", {}),
             timeout=timeout,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return normalize_functional_probe_result("start_gdb_session", error=str(exc))
     start_probe = normalize_functional_probe_result("start_gdb_session", started)
     if start_probe.get("ok") is not True:
@@ -449,7 +449,7 @@ async def _run_gdb_probe(
             call_tool("close_gdb_session", {"session_id": session_id}),
             timeout=timeout,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return normalize_functional_probe_result("close_gdb_session", error=str(exc))
     close_probe = normalize_functional_probe_result("close_gdb_session", closed)
     if close_probe.get("ok") is not True:
@@ -489,7 +489,7 @@ async def run_functional_tool_probes(
                 call_tool(name, call_arguments),
                 timeout=timeout,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return (
                 name,
                 normalize_functional_probe_result(
@@ -537,7 +537,7 @@ def probe_rea_mcp_inventory(
     if not command:
         raise RuntimeError("REA MCP command is missing")
     env = mcp_record_environment(record)
-    process = subprocess.Popen(  # noqa: S603
+    process = subprocess.Popen(
         [command, *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

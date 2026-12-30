@@ -99,7 +99,7 @@ def _retitle_session(session_id: str, graph: dict[str, Any], prompt: str) -> Non
             touch_last_message_at=False,
             sync_write=True,
         )
-    except Exception:  # noqa: BLE001 — a title is cosmetic
+    except Exception:
         logger.debug("[DesignerAuthoringRail] session retitle failed", exc_info=True)
 
 
@@ -248,7 +248,7 @@ class DesignerAuthoringRail(DeepAgentRail):
     def uninit(self, agent: Any) -> None:
         try:
             agent.ability_manager.remove(TOOL_NAME)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[DesignerAuthoringRail] tool already absent on uninit")
         if self.system_prompt_builder is not None:
             self.system_prompt_builder.remove_section(SECTION_NAME)

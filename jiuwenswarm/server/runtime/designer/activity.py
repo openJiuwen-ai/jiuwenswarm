@@ -36,7 +36,7 @@ def stage_text_for_node(node: dict[str, Any] | None) -> str:
     if isinstance(node, dict):
         try:
             pipeline = str(node_pipeline(node) or "").strip()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pipeline = str((node.get("config") or {}).get("pipeline") or "")
         if not pipeline:
             pipeline = str(node.get("type") or "").strip()

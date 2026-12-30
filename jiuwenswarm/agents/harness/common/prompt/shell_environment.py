@@ -102,7 +102,7 @@ class _ShellCapabilityCache:
                     name="shell-capability-probe",
                     daemon=True,
                 ).start()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self._finish(probe, ShellCapabilities(), os_type)
                 logger.warning("Shell capability probe could not start: %s", type(exc).__name__)
 
@@ -131,7 +131,7 @@ class _ShellCapabilityCache:
         result = ShellCapabilities()
         try:
             result = _detect_shell_capabilities(os_type)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Shell capability probe failed: %s", type(exc).__name__)
         finally:
             self._finish(probe, result, os_type)

@@ -34,7 +34,7 @@ def write_worker_failure(exc: BaseException, *, stage: str = "worker", path: Pat
         return
     try:
         recorded = vars(exc).setdefault("_jiuwenswarm_written_diagnostics", set())
-    except Exception:  # noqa: BLE001 - recording must work without exception metadata
+    except Exception:
         recorded = set()
     try:
         target = Path(target_value)
@@ -47,7 +47,7 @@ def write_worker_failure(exc: BaseException, *, stage: str = "worker", path: Pat
             traceback.print_exception(type(exc), exc, exc.__traceback__, file=stream)
         # Failed writes remain retryable; different phases retain their own evidence.
         recorded.add(record_key)
-    except Exception:  # noqa: BLE001 - diagnostics must not replace the original failure
+    except Exception:
         return
 
 
@@ -118,7 +118,7 @@ class LoopBeat:
             return None
         try:
             return self._tracker.snapshot()
-        except Exception:  # noqa: BLE001 - attribution must never stop heartbeats
+        except Exception:
             return {"operation": "unavailable"}
 
     def beat(self) -> None:

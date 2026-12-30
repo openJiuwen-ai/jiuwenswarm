@@ -569,7 +569,7 @@ async def run_machine(
                 code="RUNTIME_FAILED", message="Runtime exited unexpectedly."
             )
         )
-    except Exception as error:  # noqa: BLE001 - machine execution boundary
+    except Exception as error:
         run.fail(_exception_info(error))
         logger.warning("one-shot execution failed (%s)", type(error).__name__)
     finally:

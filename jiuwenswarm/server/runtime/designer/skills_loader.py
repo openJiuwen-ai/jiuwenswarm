@@ -237,7 +237,7 @@ def skill_bundle_for_graph(
             )
 
             style_skill = video_style_skill_excerpt(style_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             style_skill = ""
     return {
         "scenario": scenario,
@@ -302,7 +302,7 @@ def attach_skills_metadata(graph: dict[str, Any], prompt: str | None = None) -> 
 
         style_id = stamp_video_style_on_graph(graph, text)
         style_skill = load_style_skill(style_id) or video_style_skill_excerpt(style_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         style_id = str(meta.get("video_style") or "")
         style_skill = load_style_skill(style_id) if style_id else ""
     meta = dict(graph.get("metadata") or {})
@@ -351,7 +351,7 @@ def attach_skills_metadata(graph: dict[str, Any], prompt: str | None = None) -> 
                 cfg["skill_excerpt"] = (
                     str(cfg.get("skill_excerpt") or "") + "\n\n" + pb
                 ).strip()[:2800]
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("media playbook not attached for role %s", role, exc_info=True)
         node["config"] = cfg
     bundle = skill_bundle_for_graph(

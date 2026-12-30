@@ -64,11 +64,11 @@ async def test_cancel_kills_running_ffmpeg_and_blocks_new_starts() -> None:
         first_started.set()
         try:
             run_ffmpeg(_SLEEPER, timeout=60)
-        except BaseException as exc:  # noqa: BLE001 - recorded for assertions
+        except BaseException as exc:
             outcome["first"] = exc
         try:
             run_ffmpeg(_SLEEPER, timeout=60)
-        except BaseException as exc:  # noqa: BLE001 - recorded for assertions
+        except BaseException as exc:
             outcome["second"] = exc
 
     task = asyncio.create_task(run_off_loop(media_job))

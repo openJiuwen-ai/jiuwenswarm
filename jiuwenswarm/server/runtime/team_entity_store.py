@@ -182,7 +182,7 @@ class TeamEntityStore:
     def _read_unlocked(path: Path) -> TeamEntity | None:
         try:
             data = _yaml().load(path.read_text(encoding="utf-8")) or {}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise TeamEntityStoreError(
                 f"failed to read team entity metadata: {exc}",
                 code="INTERNAL_ERROR",

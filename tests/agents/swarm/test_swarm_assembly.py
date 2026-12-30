@@ -157,7 +157,7 @@ def test_team_heartbeat_provider_mounts_new_job_rail_once() -> None:
 
     class AbilityManager:
         @staticmethod
-        def add_ability(card, tool) -> None:  # noqa: ANN001
+        def add_ability(card, tool) -> None:
             registered_tools[card.name] = tool
 
     rail.init(SimpleNamespace(ability_manager=AbilityManager()))

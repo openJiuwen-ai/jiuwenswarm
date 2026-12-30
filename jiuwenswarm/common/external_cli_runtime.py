@@ -300,7 +300,7 @@ def activate_external_cli_runtime_paths() -> None:
             if site_packages_text not in sys.path:
                 sys.path.append(site_packages_text)
         importlib.invalidate_caches()
-    except Exception:  # noqa: BLE001 - optional capability must not break the caller
+    except Exception:
         logger.warning("Managed external CLI runtime activation failed", exc_info=True)
 
 

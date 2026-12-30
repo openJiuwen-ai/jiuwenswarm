@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from jiuwenswarm.clouddoc.providers import textmap
-from jiuwenswarm.clouddoc.providers.formats import (  # noqa: F401 - re-exported for the provider
+from jiuwenswarm.clouddoc.providers.formats import (
     _cell_texts,
     _col_index,
     _grid_flat,
@@ -518,7 +518,7 @@ async def _sheet_gids(prov: Any, doc_ref: str) -> dict[str, int]:
             if p.get("title") is not None and p.get("sheetId") is not None:
                 out[str(p["title"])] = int(p["sheetId"])
         return out
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
 
 

@@ -212,7 +212,7 @@ class _CronToolsCronBackend(CronToolBackend):
                     canonical,
                 )
                 return out
-        except Exception as exc:  # noqa: BLE001 - 继承失败不阻断创建
+        except Exception as exc:
             logger.debug(
                 "[CronRuntimeBridge] reuse session model failed session=%s: %s",
                 session_id,
@@ -249,7 +249,7 @@ class _CronToolsCronBackend(CronToolBackend):
                 inherited,
             )
             return out
-        except Exception as exc:  # noqa: BLE001 - 继承失败不阻断创建
+        except Exception as exc:
             logger.debug(
                 "[CronRuntimeBridge] reuse session mode failed session=%s: %s",
                 session_id,
@@ -298,7 +298,7 @@ class _CronToolsCronBackend(CronToolBackend):
                 inherited,
             )
             return out
-        except Exception as exc:  # noqa: BLE001 - 继承失败不阻断创建
+        except Exception as exc:
             logger.debug(
                 "[CronRuntimeBridge] reuse session mcp failed session=%s: %s",
                 session_id,

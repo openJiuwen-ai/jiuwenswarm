@@ -98,7 +98,7 @@ def _err_details(exc: Any) -> tuple[int | None, str, str]:
                         break
         if not reason:
             reason = err.get("status") or ""
-    except Exception:  # noqa: BLE001 - the error body's shape is not ours to control,
+    except Exception:
         # and failing to parse it must not hide the original error
         message = str(exc)
     return status, reason, message
@@ -313,7 +313,7 @@ class GoogleDocsProvider(DocProvider):
         def run():
             try:
                 return fn(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - classified first, then re-raised
+            except Exception as exc:
                 if type(exc).__name__ == "HttpError":
                     raise _classify(exc) from exc
                 if any(c.__name__ == "RefreshError" for c in type(exc).__mro__):
@@ -892,7 +892,7 @@ class GoogleDocsProvider(DocProvider):
             if exc.kind in PRE_MUTATION_KINDS:
                 self.receipt_abort(receipt_id, str(exc)[:200])
             raise
-        except Exception as exc:  # noqa: BLE001 - outcome unknown: leave the receipt pending
+        except Exception as exc:
             raise ProviderError("unknown", f"新增页的结果未知：{exc}") from exc
         self.receipt_commit(receipt_id, "")
         return PageAdded(address=str(address), receipt_id=receipt_id)
@@ -1020,7 +1020,7 @@ class GoogleDocsProvider(DocProvider):
             return sink.begin(str(doc_ref), edits, highlight=highlight,
                               source=str(meta.get("source") or ""),
                               executor=str(meta.get("executor") or ""))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # IC-2: a write the ledger cannot record is refused. This runs before the
             # platform call, so nothing has landed; refusing here is the whole point
             # of the write-ahead order. Swallowing it (the old behaviour) let the
@@ -1045,7 +1045,7 @@ class GoogleDocsProvider(DocProvider):
             self.receipt_sink.commit(
                 receipt_id, revision_after=new_rev, highlighted=highlighted
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[clouddoc] receipt commit failed")
 
     def receipt_abort(self, receipt_id, reason):
@@ -1053,7 +1053,7 @@ class GoogleDocsProvider(DocProvider):
             return
         try:
             self.receipt_sink.abort(receipt_id, reason=reason)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("[clouddoc] receipt abort failed")
 
     async def _insert_first(

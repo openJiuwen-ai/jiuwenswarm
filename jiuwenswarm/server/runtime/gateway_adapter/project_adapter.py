@@ -19,7 +19,7 @@ from agent_gateway.common.work_mode import (
 )
 
 from jiuwenswarm.runtime.project_activity import (
-    project_busy_sessions as _project_busy_sessions,  # noqa: F401 - compatibility export
+    project_busy_sessions as _project_busy_sessions,
     project_conversation_state as _project_conversation_state,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -210,7 +210,7 @@ def _create_project(
             refreshed = project_store.get_project_by_id(project.project_id, cache_bust=True)
             if refreshed is not None:
                 project = refreshed
-        except Exception as exc:  # noqa: BLE001 - Git probe must not block creation
+        except Exception as exc:
             logger.warning(
                 "[ProjectAdapter] git probe failed on project create (id=%s dir=%s): %s",
                 project.project_id,
@@ -269,7 +269,7 @@ def _project_running_sessions(project_id: str, runtime: Any) -> list[str]:
             continue
         try:
             meta = lc.raw_metadata(session_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if str(meta.get("project_id") or "") == project_id:
             sessions.append(session_id)
@@ -289,7 +289,7 @@ def _project_stop_snapshot(
     for session_id in _project_running_sessions(project_id, runtime):
         try:
             meta = lc.raw_metadata(session_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             meta = {}
         channel_id = str(meta.get("channel_id") or "")
         generation: int | None = None
@@ -297,7 +297,7 @@ def _project_stop_snapshot(
         if callable(probe):
             try:
                 generation = getattr(probe(session_id), "generation", None)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 generation = None
         snapshot.append((session_id, channel_id, generation))
     return snapshot
@@ -344,14 +344,14 @@ async def _stop_project_sessions(
         project = await asyncio.to_thread(
             project_store.get_project_by_id, project_id, cache_bust=True
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         project = None
     if project is None or project.hidden:
         try:
             refreshed = await asyncio.to_thread(
                 _project_stop_snapshot, project_id, runtime
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug(
                 "[ProjectAdapter] project stop rescan failed: project_id=%s",
                 project_id,
@@ -387,7 +387,7 @@ async def _stop_project_sessions(
                         stop_runner=True,
                     )
                     return
-                except Exception:  # noqa: BLE001
+                except Exception:
                     if attempt >= _PROJECT_STOP_MAX_ATTEMPTS:
                         logger.warning(
                             "[ProjectAdapter] giving up on session stop after "
@@ -542,7 +542,7 @@ def _run_git_status(
             if probe
             else get_project_git_service().status(project)
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.%s failed: %s", "probe" if probe else "status", exc)
         return None, _git_error_payload(exc)
     if status.error is not None:
@@ -566,7 +566,7 @@ def _run_git_init(
     initial_branch = str(params.get("initial_branch") or "main").strip() or "main"
     try:
         status = get_project_git_service().init(project, initial_branch=initial_branch)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.init failed: %s", exc)
         return None, _git_error_payload(exc)
     if status.error is not None:
@@ -599,7 +599,7 @@ def _run_git_branch_operation(
             result = get_project_git_service().create_branch(
                 project, branch, checkout=checkout, start_point=start_point
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[ProjectAdapter] project.git.create_branch failed: %s", exc)
             return None, _git_error_payload(exc)
         if not result.success:
@@ -616,7 +616,7 @@ def _run_git_branch_operation(
         result = get_project_git_service().switch_branch(
             project, branch, require_clean=require_clean
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.switch_branch failed: %s", exc)
         return None, _git_error_payload(exc)
     if not result.success:
@@ -709,7 +709,7 @@ def _run_git_commit(
             amend=amend,
             no_verify=no_verify,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.commit failed: %s", exc)
         return None, _git_error_payload(exc)
     if not result.success:
@@ -766,7 +766,7 @@ def _run_git_push(
             force=force,
             delete=delete,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.push failed: %s", exc)
         return None, _git_error_payload(exc)
     if not result.success:
@@ -812,7 +812,7 @@ def _run_git_diff_status(
             include_hunks=include_hunks,
             hunk_paths=hunk_paths,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.diff_status failed: %s", exc)
         return None, _git_error_payload(exc)
     return status.to_dict(include_hunks=include_hunks), None
@@ -828,7 +828,7 @@ def _validate_diff_session_binding(
         metadata = get_session_metadata(
             session_id, cache_bust=True, enable_writeback=False
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] failed to read session metadata: %s", exc)
         return f"failed to read session metadata: {exc}", "INTERNAL_ERROR"
     if not metadata:
@@ -882,7 +882,7 @@ def _run_turn_diff_list(
             limit=50 if limit < 0 else limit,
             cursor=0 if cursor < 0 else cursor,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.turn_diff_list failed: %s", exc)
         return None, _git_error_payload(exc)
     return payload, None
@@ -937,7 +937,7 @@ def _run_turn_diff(
         )
     except DiffHistoryExpiredError as exc:
         return None, {"error": str(exc) or "diff history expired", "code": "DIFF_HISTORY_EXPIRED"}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] project.git.turn_diff failed: %s", exc)
         return None, _git_error_payload(exc)
     if payload is None:
@@ -999,7 +999,7 @@ def _run_discard_turn_changes(
                 project_dir=project.project_dir,
                 extra_history_roots=roots,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 定位失败(如持久化数据畸形)是错误态:映射为 INTERNAL_ERROR,
             # 不能降级成 turn_index=0 的 NO_TURN_TO_DISCARD"没有可撤销修改"
             # 空态误导用户。
@@ -1056,7 +1056,7 @@ def _run_discard_turn_changes(
                 project_dir=project.project_dir,
                 extra_history_roots=roots,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[ProjectAdapter] discard_turn_changes restore failed: %s", exc)
             return {}, {"error": f"failed to restore session files: {exc}", "code": "INTERNAL_ERROR"}
         errors = restored.get("errors", []) or []
@@ -1124,7 +1124,7 @@ def _run_redo_turn_changes(
                 project_dir=project.project_dir,
                 extra_history_roots=roots,
             )["turn_index"]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 与 discard 同口径:定位失败映射为 INTERNAL_ERROR,而非
             # NO_TURN_TO_REDO 的"没有可重新应用的修改"空态。
             logger.warning("[ProjectAdapter] redo_turn_changes failed to locate target: %s", exc)
@@ -1173,7 +1173,7 @@ def _run_redo_turn_changes(
                 project_dir=project.project_dir,
                 extra_history_roots=roots,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[ProjectAdapter] redo_turn_changes failed: %s", exc)
             return {}, {"error": f"failed to redo session files: {exc}", "code": "INTERNAL_ERROR"}
         errors = redone.get("errors", []) or []
@@ -1259,7 +1259,7 @@ async def _run_threaded(
         return build_error_response(
             request, str(exc), code=exc.code, extra=exc.details
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[ProjectAdapter] %s failed: %s", label, exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
 
@@ -1415,7 +1415,7 @@ class ProjectAdapter(GatewayAdapter):
                 stop_snapshot = await asyncio.to_thread(
                     _project_stop_snapshot, project_id, runtime
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "[ProjectAdapter] project stop snapshot failed; removal "
                     "proceeds: project_id=%s",

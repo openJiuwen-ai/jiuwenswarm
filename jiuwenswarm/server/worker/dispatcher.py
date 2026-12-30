@@ -140,7 +140,7 @@ class _CompletionReplySender:
                     return
         except TimeoutError:
             self._fail(IpcError("completion reply send timed out"))
-        except Exception as exc:  # noqa: BLE001 - retire this IPC session on write failure
+        except Exception as exc:
             self._fail(IpcError(f"completion reply send failed: {exc}"))
 
     async def close(self, *, flush: bool = False, timeout: float = _COMPLETION_REPLY_TIMEOUT) -> None:
@@ -225,7 +225,7 @@ class WorkerDispatcher:
                 from jiuwenswarm.common.process_identity import read_process_identity
 
                 owner_identity: float | str | None = read_process_identity(owner_pid)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("[Worker] owner process identity unavailable for execution facts")
                 owner_identity = None
 
@@ -314,7 +314,7 @@ class WorkerDispatcher:
         async def publish() -> None:
             try:
                 await self._bridge.send(wire)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.info(
                     "[Worker] committed state publish deferred session_id=%s revision=%s",
                     session_id, revision,
@@ -797,7 +797,7 @@ class WorkerDispatcher:
         # team members backed by external CLIs probe and import them here.
         try:
             activate_external_cli_runtime_paths()
-        except Exception:  # noqa: BLE001 - optional capability must not fail the turn
+        except Exception:
             logger.warning(
                 "[Worker] managed external CLI runtime activation failed; "
                 "external CLI members may stay unavailable this turn",
@@ -825,7 +825,7 @@ class WorkerDispatcher:
         except asyncio.CancelledError:
             cancelled = True
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             ok = False
             error = str(exc)
             logger.exception(

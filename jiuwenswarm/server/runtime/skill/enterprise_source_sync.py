@@ -107,7 +107,7 @@ async def ensure_enterprise_skill_sources_for_request(
         loaded = await load_effective_enterprise_config(
             request, DEFAULT_AGENT_LOAD_SLOTS
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[skills] enterprise skill source load failed",
             exc_info=True,
@@ -122,7 +122,7 @@ async def ensure_enterprise_skill_sources_for_request(
         await skill_manager.apply_skill_source_configs(
             [{"custom_config": {"skill_sources": entries}}]
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[skills] enterprise skill source apply failed",
             exc_info=True,

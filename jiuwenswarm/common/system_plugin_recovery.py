@@ -930,7 +930,7 @@ def _extension_config_value(key: str) -> str:
         from jiuwenswarm.common.config import get_config_without_symphony
 
         config = get_config_without_symphony()
-    except Exception:  # noqa: BLE001 - recovery must work with a damaged main configuration
+    except Exception:
         return ""
     extensions = config.get("extensions") if isinstance(config, Mapping) else None
     value = extensions.get(key) if isinstance(extensions, Mapping) else None

@@ -300,7 +300,7 @@ def _resolve_config_ro_path() -> Path | None:
     """Resolve jiuwenswarm config.yaml for ro bind (internal startup_mode only)."""
     try:
         raw = get_config_file()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[sysop_builder] config file path resolve failed: %s", exc)
         return None
     if raw is None:
@@ -1268,7 +1268,7 @@ def create_sandbox_sysop_card(
 ) -> SysOperationCard | None:
     """Create a sandbox SysOperationCard for the configured provider."""
     # 触发 sandbox provider 注册（@SandboxRegistry.provider 装饰器副作用）
-    import openjiuwen.extensions.sys_operation.sandbox.providers  # noqa: F401
+    import openjiuwen.extensions.sys_operation.sandbox.providers
 
     normalized_type = str(sandbox_type or "").strip().lower()
     try:
@@ -1492,7 +1492,7 @@ def create_sandbox_sysop_card(
             extra_params["policy_mode"],
         )
         return sysop_card
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[sysop_builder] create sandbox sysop card failed: %s", exc)
         return None
 

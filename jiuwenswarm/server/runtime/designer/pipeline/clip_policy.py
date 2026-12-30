@@ -342,7 +342,7 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         )
 
         coverage = user_asked_coverage(str(out.get("user_prompt") or ""))
-    except Exception:  # noqa: BLE001
+    except Exception:
         coverage = False
     for i, shot in enumerate(shots, start=1):
         shot["clip_index"] = i
@@ -562,7 +562,7 @@ def build_scene_specs_for_setting(
             tod_lock = infer_time_of_day_lock(place_bit, str(shot.get("action") or ""))
             lighting_raw = tod_lock.get("lighting")
             tod_raw = tod_raw or str(tod_lock.get("time_of_day") or "")
-        except Exception:  # noqa: BLE001
+        except Exception:
             lighting_raw = "motivated key light with stable direction; no relight mid-scene"
     lighting = str(lighting_raw or "motivated key light with stable direction; no relight mid-scene").strip()
     from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (

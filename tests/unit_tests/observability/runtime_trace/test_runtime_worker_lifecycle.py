@@ -60,7 +60,7 @@ def trace_env(tmp_path: Path, monkeypatch):
             lifecycle.shutdown_runtime_trace(
                 deadline_mono=time.monotonic() + 0.2
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         lifecycle._reset()
     state.clear_state()

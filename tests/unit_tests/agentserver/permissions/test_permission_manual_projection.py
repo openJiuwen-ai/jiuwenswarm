@@ -1,7 +1,6 @@
 """Public permission questions must round-trip through real SDK continuation."""
 
 # Imported pytest fixtures intentionally share test parameter names.
-# ruff: noqa: F811
 
 from __future__ import annotations
 
@@ -31,9 +30,9 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 from tests.unit_tests.agentserver.permissions import test_permission_answer_cutover as continuation
-from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import answer_host  # noqa: F401
-from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold  # noqa: F401
-from tests.unit_tests.runtime.test_stream_interaction_answer import harness, isolated_agent_dirs  # noqa: F401
+from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover import answer_host
+from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold
+from tests.unit_tests.runtime.test_stream_interaction_answer import harness, isolated_agent_dirs
 
 
 async def _stream_request(h, **params):

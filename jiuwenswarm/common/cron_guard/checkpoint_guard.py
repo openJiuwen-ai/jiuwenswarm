@@ -85,7 +85,7 @@ def has_checkpoint_blob(sid: str, db_path: Path | None = None) -> bool:
             return cur.fetchone() is not None
         finally:
             conn.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[cron_guard] checkpoint probe failed (fail-open): %s", exc)
         return False
 
@@ -165,7 +165,7 @@ def quarantine_checkpoint(sid: str, db_path: Path | None = None) -> tuple[bool, 
             return True, prefix
         finally:
             conn.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # review root 200900674: a guard-internal error during the backup
         # itself is a real backup failure — original keys stay untouched and
         # the caller refuses the run (design §3.3.4), unlike the benign
@@ -198,7 +198,7 @@ def restore_quarantined(sid: str, quarantine_prefix: str, db_path: Path | None =
             return True
         finally:
             conn.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[cron_guard] quarantine restore failed: %s", exc)
         return False
 

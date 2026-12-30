@@ -149,7 +149,7 @@ class RsiTaskMaterializer:
                 result = check(str(target))
             except (RsiDatasetInvalid, RsiPathInvalid, RsiPathNotAllowed):
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise RsiDatasetInvalid(f"数据集校验失败: {exc}") from exc
             if not _validation_ok(result):
                 raise RsiDatasetInvalid(
@@ -209,7 +209,7 @@ class RsiTaskMaterializer:
                 )
         except RsiInvalidHarness:
             raise
-        except Exception as exc:  # noqa: BLE001 - normalize package guards
+        except Exception as exc:
             raise RsiInvalidHarness(f"Harness 配置安全校验失败: {config_path}") from exc
         role_name = str(role or "").strip()
         if not role_name or Path(role_name).name != role_name:
@@ -351,7 +351,7 @@ class RsiTaskMaterializer:
             )
 
             load_auto_coordinating_harness_config(str(target))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RsiPathInvalid(f"Validation profile 无效: {exc}") from exc
         return {
             "name": str(profile_name or VALIDATION_PROFILE_NAME),
@@ -612,7 +612,7 @@ def _validate_materialized_harness(manifest: Path, package: Path) -> None:
         return
     try:
         load_plugin_package(manifest)
-    except Exception as exc:  # noqa: BLE001 - normalize SDK parser errors
+    except Exception as exc:
         raise RsiInvalidHarness(f"任务私有 Harness 包校验失败: {manifest}") from exc
     if manifest.name == "manifest.json":
         return
@@ -624,7 +624,7 @@ def _validate_materialized_harness(manifest: Path, package: Path) -> None:
         validate_harness_config(manifest, package_dir=package)
     except RsiInvalidHarness:
         raise
-    except Exception as exc:  # noqa: BLE001 - normalize security errors
+    except Exception as exc:
         raise RsiInvalidHarness(
             f"任务私有 Harness 配置安全校验失败: {manifest}"
         ) from exc

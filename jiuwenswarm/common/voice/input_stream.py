@@ -177,7 +177,7 @@ class VoiceInputStream:
                 raise
             except task_asr.TaskAsrError as exc:
                 result = ("", exc.code)
-            except Exception:  # noqa: BLE001 - report unexpected ASR failures per utterance
+            except Exception:
                 result = ("", "transcriptionFailed")
             if self.closed:
                 self.queue.task_done()
@@ -287,7 +287,7 @@ async def start_voice_input(channel, ws, req_id, params, session_id, user_id=Non
                 )
                 return
             stream = VoiceInputStream(channel, ws, target, startup_id)
-            setattr(ws, "_voice_input_stream", stream)  # noqa: B010 - connection-scoped voice stream state
+            setattr(ws, "_voice_input_stream", stream)
         await stream.start()
         if stream.closed:
             raise ValueError("Voice input startup was cancelled")
@@ -300,7 +300,7 @@ async def start_voice_input(channel, ws, req_id, params, session_id, user_id=Non
             raise
         # An explicit stop cancels initialization while the start RPC is still active.
         await channel.send_response(ws, req_id, ok=False, error="Voice input startup cancelled", code="CANCELLED")
-    except Exception as exc:  # noqa: BLE001 - convert any failure into a VOICE_INPUT_FAILED response
+    except Exception as exc:
         if stream is not None:
             await stream.close()
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="VOICE_INPUT_FAILED")
@@ -333,7 +333,7 @@ async def control_voice_input(channel, ws, req_id, params, session_id, user_id=N
         if stream is not None:
             await stream.close()
         raise
-    except Exception as exc:  # noqa: BLE001 - convert any failure into a VOICE_INPUT_FAILED response
+    except Exception as exc:
         if stream is not None:
             await stream.close()
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="VOICE_INPUT_FAILED")

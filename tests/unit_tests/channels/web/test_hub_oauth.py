@@ -122,7 +122,7 @@ def test_mock_hub_redirect_reaches_local_callback_and_delivers_token(monkeypatch
     hub_oauth._attempts.clear()
 
     class MockHub(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             parsed = urlparse(self.path)
             assert parsed.path == f"/api/v1/auth/oauth/{provider}/start"
             return_uri = parse_qs(parsed.query)["redirect_to"][0]
@@ -131,7 +131,7 @@ def test_mock_hub_redirect_reaches_local_callback_and_delivers_token(monkeypatch
             self.send_header("Location", return_uri + separator + f"oauth_session=mock-ticket&oauth_provider={provider}")
             self.end_headers()
 
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             assert self.path == f"/api/v1/auth/oauth/{provider}/session"
             assert json.loads(self.rfile.read(int(self.headers["Content-Length"]))) == {"session": "mock-ticket"}
             body = json.dumps({"data": {"provider": provider, "access_token": "mock-token", "user": {"login": "alice"}}}).encode()

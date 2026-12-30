@@ -59,7 +59,7 @@ async def _report_gateway_usage(
                 user_id,
                 bot_id,
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[workspace.quota] gateway usage report skipped",
             exc_info=True,
@@ -76,7 +76,7 @@ async def _reconcile_one(entry: Any) -> None:
             group_id=entry.group_id,
             bot_id=entry.bot_id,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[workspace.quota] reconcile scan failed root=%s",
             root,
@@ -108,7 +108,7 @@ async def _reconcile_loop(stop: asyncio.Event) -> None:
                 if stop.is_set():
                     break
                 await _reconcile_one(entry)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "[workspace.quota] reconcile loop iteration failed",
                 exc_info=True,
@@ -152,5 +152,5 @@ async def stop_usage_reconciler() -> None:
         await task
     except asyncio.CancelledError:
         pass
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[workspace.quota] reconciler stop error", exc_info=True)

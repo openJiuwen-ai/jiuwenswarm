@@ -1508,7 +1508,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             for tool in candidate_context.artifacts.tools:
                 try:
                     unregister_tool(tool)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[JiuwenSwarmCodeAdapter] rollback candidate tool "
                         "cleanup failed: %s",
@@ -1519,7 +1519,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             for tool in previous_context.artifacts.tools:
                 try:
                     register_tool(tool, previous_context.tool_owner_id)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[JiuwenSwarmCodeAdapter] rollback tool restore failed: %s",
                         exc,
@@ -1536,7 +1536,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 # whenever progressive_tool_enabled is True; re-drop so the
                 # rollback does not resurrect the engine disclosure.
                 self._drop_pending_progressive_tool_rail()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuwenSwarmCodeAdapter] rollback config restore failed: %s",
                     exc,
@@ -1548,7 +1548,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 continue
             try:
                 await self._instance.unregister_rail(rail)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuwenSwarmCodeAdapter] rollback candidate rail cleanup "
                     "failed: %s",
@@ -1574,7 +1574,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             try:
                 await self._instance.register_rail(rail)
                 configured_ids.add(id(rail))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "[JiuwenSwarmCodeAdapter] rollback previous rail restore "
                     "failed: %s",
@@ -1583,7 +1583,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
         try:
             await self._instance.ensure_initialized()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuwenSwarmCodeAdapter] rollback initialization failed: %s",
                 exc,
@@ -1920,7 +1920,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     for tool in new_context.artifacts.tools:
                         try:
                             unregister_tool(tool)
-                        except Exception as cleanup_exc:  # noqa: BLE001
+                        except Exception as cleanup_exc:
                             logger.warning(
                                 "[JiuwenSwarmCodeAdapter] rollback candidate "
                                 "tool cleanup failed: %s",
@@ -1943,7 +1943,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     for tool in previous_context.artifacts.tools:
                         try:
                             register_tool(tool, previous_context.tool_owner_id)
-                        except Exception as cleanup_exc:  # noqa: BLE001
+                        except Exception as cleanup_exc:
                             logger.warning(
                                 "[JiuwenSwarmCodeAdapter] rollback tool restore "
                                 "failed: %s",
@@ -2257,11 +2257,11 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if self._code_graph_sdk_available is None:
             try:
                 from openjiuwen.core.retrieval.code_graph.manager import (
-                    get_code_graph_manager,  # noqa: F401
+                    get_code_graph_manager,
                 )
-                from openjiuwen.core.retrieval.code_graph.models import CodeGraphConfig  # noqa: F401
+                from openjiuwen.core.retrieval.code_graph.models import CodeGraphConfig
                 from openjiuwen.harness.rails.code_graph_profile_rail import (
-                    CodeGraphProfileRail,  # noqa: F401
+                    CodeGraphProfileRail,
                 )
             except ImportError:
                 self._code_graph_sdk_available = False
@@ -2710,7 +2710,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 len(additional_dirs),
             )
             return rail
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuwenSwarmCodeAdapter] ProjectMemoryRail create failed: %s", exc,
             )
@@ -2730,7 +2730,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             rail = AgentMdPromptRail()
             logger.debug("[JiuwenSwarmCodeAdapter] AgentMdPromptRail create success")
             return rail
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuwenSwarmCodeAdapter] AgentMdPromptRail create failed: %s", exc,
             )
@@ -2760,7 +2760,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             from jiuwenswarm.agents.harness.code.rails.sdd.design_rail import (
                 DesignRail as _DesignRail,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuwenSwarmCodeAdapter] DesignRail import failed: %s", exc
             )
@@ -2774,7 +2774,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             )
             logger.debug("[JiuwenSwarmCodeAdapter] DesignRail create success")
             return rail
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuwenSwarmCodeAdapter] DesignRail create failed (config "
                 "validation or construction error): %s",
@@ -2805,7 +2805,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._project_dir,
             )
             return rail
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[JiuwenSwarmCodeAdapter] WorktreeRail create failed: %s", exc)
             return None
 
@@ -3167,7 +3167,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             rail = CodeAgentRail(workspace_dir=self._workspace_dir)
             logger.debug("[JiuwenSwarmCodeAdapter] CodeAgentRail created")
             return rail
-        except Exception as exc:  # noqa: BLE001 - degrade to no rail, never fail assembly
+        except Exception as exc:
             logger.warning("[JiuwenSwarmCodeAdapter] CodeAgentRail create failed: %s", exc)
             return None
 
@@ -3181,7 +3181,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             rail = PlanApprovalInterruptRail()
             logger.debug("[JiuwenSwarmCodeAdapter] PlanApprovalInterruptRail created")
             return rail
-        except Exception as exc:  # noqa: BLE001 - degrade to no rail, never fail assembly
+        except Exception as exc:
             logger.warning("[JiuwenSwarmCodeAdapter] PlanApprovalInterruptRail create failed: %s", exc)
             return None
 
@@ -3677,7 +3677,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "[JiuwenSwarmCodeAdapter] ToolRetrievalToolkit registered: tools=%s",
                 [tool.card.name for tool in self._tool_retrieval_tools],
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "[JiuwenSwarmCodeAdapter] tool_retrieval registration failed: %s",
                 exc,

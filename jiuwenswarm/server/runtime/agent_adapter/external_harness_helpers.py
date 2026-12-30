@@ -541,7 +541,7 @@ async def _discard_cli_fork(
                 await codex.thread_archive(forked)
 
         await asyncio.wait_for(archive(), timeout=_CODEX_FORK_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "Removing the unused %s fork %s failed: %s",
             provider_name,
@@ -1094,7 +1094,7 @@ async def _with_input_boundaries(
             pending.cancel()
             try:
                 await pending
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except (asyncio.CancelledError, Exception):
                 pass
         if taken is not None:
             # A steered input taken from the queue but not yielded stays first in it.
@@ -1215,7 +1215,7 @@ async def _close_output_reader(merged: AsyncIterator[tuple[str, Any]]) -> None:
     """
     try:
         await merged.aclose()
-    except Exception as exc:  # noqa: BLE001 - the stream's own outcome goes on
+    except Exception as exc:
         logger.warning(
             "External Harness output reader did not close cleanly: %s",
             _visible_error(exc, type(exc).__name__),

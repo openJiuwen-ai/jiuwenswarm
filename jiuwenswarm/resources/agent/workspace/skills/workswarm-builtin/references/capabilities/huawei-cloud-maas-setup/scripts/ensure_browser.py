@@ -31,7 +31,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.append(str(_SCRIPT_DIR))
 
-from lib.cdp_client import (  # noqa: E402
+from lib.cdp_client import (
     emit,
     emit_progress,
     is_cdp_ready,
@@ -40,7 +40,7 @@ from lib.cdp_client import (  # noqa: E402
     resolve_cdp_url,
     wait_for_cdp,
 )
-from lib.flow_state import make_failure, make_success  # noqa: E402
+from lib.flow_state import make_failure, make_success
 
 
 # 多浏览器候选顺序：Windows Edge 优先（系统自带）

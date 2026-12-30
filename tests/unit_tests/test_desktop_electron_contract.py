@@ -191,7 +191,7 @@ def _js_number(expression: str) -> int | float:
     assert re.fullmatch(r"[0-9a-fA-FxX_+*(). ]+", expression), (
         f"unsafe/unsupported numeric expression: {expression!r}"
     )
-    return eval(expression)  # noqa: S307 - 字符集白名单后求值
+    return eval(expression)
 
 
 def _js_number_const(source: str, name: str) -> int | float:

@@ -340,7 +340,7 @@ def _apply(pid: int, user_ns: bool, mounts: list[dict]) -> str:
 def _child_apply(pid: int, user_ns: bool, mounts: list[dict], err_w: int) -> None:
     try:
         propagation = _apply(pid, user_ns, mounts)
-    except Exception as exc:  # noqa: BLE001 - the parent only has the pipe.
+    except Exception as exc:
         try:
             os.write(err_w, str(exc).encode()[:4000])
         except OSError:
@@ -391,7 +391,7 @@ def main() -> int:
             message = json.loads(text)
             request_id = message.get("id")
             propagation = apply_request(message)
-        except Exception as exc:  # noqa: BLE001 - reported to the server.
+        except Exception as exc:
             _write_reply({"id": request_id, "ok": False, "error": str(exc)})
             continue
         _write_reply({"id": request_id, "ok": True, "propagation": propagation})

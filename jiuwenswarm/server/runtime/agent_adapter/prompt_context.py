@@ -62,7 +62,7 @@ async def prepare_prompt_context(
     )
     try:
         result = await bus.trigger(Event(PROMPT_CONTEXT_EVENT, event_input), session)
-    except Exception as exc:  # noqa: BLE001 - prompt context is fail-open
+    except Exception as exc:
         _log_dispatch_failure(request, event_input, exc)
         return turn.with_prompt_contexts(original_blocks, None)
 
@@ -78,7 +78,7 @@ def _get_extension_bus():
     try:
         from jiuwenswarm.extensions_v2.assembly import get_extension_bus
         return get_extension_bus()
-    except Exception:  # noqa: BLE001 - a disabled assembly is a valid state
+    except Exception:
         logger.debug("[ExtensionsV2] prompt.context assembly unavailable", exc_info=True)
         return None
 

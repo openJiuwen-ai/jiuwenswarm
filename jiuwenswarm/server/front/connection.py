@@ -161,7 +161,7 @@ class ConnectionHandler:
             )
             await send_wire_payload(ws, ack)
             logger.info("[Front] 已发送 connection.ack: %s", remote)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[Front] 发送 connection.ack 失败: %s", exc)
 
         tasks: set[asyncio.Task] = set()

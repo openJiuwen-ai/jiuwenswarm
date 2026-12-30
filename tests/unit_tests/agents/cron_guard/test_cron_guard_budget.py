@@ -492,12 +492,12 @@ def test_lazy_facade_missing_module_raises_attribute_error(monkeypatch):
 
     monkeypatch.setattr(importlib, "import_module", fake_import)
     with pytest.raises(AttributeError):
-        pkg.get_cron_guard_config  # noqa: B018 — attribute probe on purpose
+        pkg.get_cron_guard_config
     with pytest.raises(AttributeError):
-        pkg.STATE_RUNNING  # noqa: B018
+        pkg.STATE_RUNNING
     # unknown names keep the plain AttributeError path
     with pytest.raises(AttributeError):
-        pkg.definitely_not_there  # noqa: B018
+        pkg.definitely_not_there
 
 
 # ── R6 检视整改回归（MF-2 / SF-4）─────────────────────────────────────

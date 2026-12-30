@@ -293,7 +293,7 @@ class AppEditorSessions:
             if exc.code != "NOT_GIT_REPOSITORY":
                 return False, False
             status = {}
-        except Exception:  # noqa: BLE001 - Git never blocks editing
+        except Exception:
             return False, False
         repo = status.get("repo") if isinstance(status.get("repo"), dict) else {}
         if repo.get("is_git"):
@@ -307,6 +307,6 @@ class AppEditorSessions:
                 ReqMethod.PROJECT_GIT_INIT,
                 {"project_id": project_id, "initial_branch": "main"},
             )
-        except Exception:  # noqa: BLE001 - Git never blocks editing
+        except Exception:
             return False, False
         return True, True

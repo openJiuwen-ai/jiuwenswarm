@@ -209,7 +209,7 @@ def uninstall_mcp_skills(name: str) -> dict[str, Any]:
                     removed.append(child.name)
                     try:
                         mgr.remove_skill_config(child.name)
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         pass
             shutil.rmtree(skills_dir)
         except OSError as exc:

@@ -129,7 +129,7 @@ async def execute_list(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] list failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -179,7 +179,7 @@ async def execute_show(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] show failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -228,7 +228,7 @@ async def execute_install(
                 "install_cmd": cli_exc.install_cmd,
                 "name": name,
             }
-        except Exception as connect_exc:  # noqa: BLE001
+        except Exception as connect_exc:
             logger.warning(
                 "[mcp] install connect step failed for '%s': %s",
                 name,
@@ -253,7 +253,7 @@ async def execute_install(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] install failed: %s", exc)
         return False, {
             "type": "install_failed",
@@ -292,7 +292,7 @@ async def _apply_remove_after_uninstall(
             "[mcp] apply_mcp_change after uninstall CancelledError for '%s'", name
         )
         raise
-    except Exception as reload_exc:  # noqa: BLE001
+    except Exception as reload_exc:
         applied = False
         error_message = str(reload_exc)
         logger.warning(
@@ -300,13 +300,13 @@ async def _apply_remove_after_uninstall(
         )
     try:
         agent_manager.clear_mcp_credentials(name)
-    except Exception as clear_exc:  # noqa: BLE001
+    except Exception as clear_exc:
         logger.warning(
             "[mcp] clear_mcp_credentials after uninstall failed: %s", clear_exc
         )
     try:
         await agent_manager.refresh_skill_rails()
-    except Exception as skill_exc:  # noqa: BLE001
+    except Exception as skill_exc:
         logger.warning(
             "[mcp] refresh_skill_rails after uninstall failed: %s", skill_exc
         )
@@ -442,7 +442,7 @@ async def _uninstall_one(
 
         try:
             await discard_probed_mcp(package_name)
-        except Exception as discard_exc:  # noqa: BLE001
+        except Exception as discard_exc:
             logger.warning(
                 "[mcp] drop probed MCP after Hub uninstall failed: %s",
                 discard_exc,
@@ -508,7 +508,7 @@ async def execute_uninstall(
                         "error": str(exc),
                     }
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.exception("[mcp] uninstall '%s' failed: %s", identifier, exc)
                 results.append(
                     {
@@ -524,7 +524,7 @@ async def execute_uninstall(
             "results": results,
         }
         return True, payload
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] uninstall failed: %s", exc)
         return False, {
             "type": "uninstall_failed",
@@ -555,7 +555,7 @@ async def execute_import_local(
             "error": str(exc),
             "code": "MCP_BAD_REQUEST",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] import_local failed: %s", exc)
         return False, {
             "type": "internal_error",
@@ -585,7 +585,7 @@ async def execute_sources_providers(
             metadata=metadata,
         )
         return True, {"type": "list", "providers": providers}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("[mcp] sources.providers failed: %s", exc)
         return False, {
             "type": "internal_error",

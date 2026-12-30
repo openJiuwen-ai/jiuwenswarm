@@ -96,7 +96,7 @@ def start_service(module_path: str, args: list[str], service_name: str) -> subpr
             from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
 
             inject_file_download_secret_env(child_env, create=True)
-        except Exception:  # noqa: BLE001 - download secret injection is best effort
+        except Exception:
             pass
     child_env["PYTHONUNBUFFERED"] = "1"
     proc = subprocess.Popen(

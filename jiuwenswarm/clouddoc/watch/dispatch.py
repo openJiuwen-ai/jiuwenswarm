@@ -142,7 +142,7 @@ class CloudDocDispatcher:
             from jiuwenswarm.clouddoc.settings import expand_env
 
             name = expand_env(stored).strip()
-        except Exception:  # noqa: BLE001 - expansion is a convenience, not a gate
+        except Exception:
             name = stored
         if not name:
             # The pin was set and then evaporated: a ``${VAR}`` whose variable is
@@ -172,7 +172,7 @@ class CloudDocDispatcher:
                 source, stored, where, fallback,
             )
             return ""
-        except Exception as exc:  # noqa: BLE001 - validation must never stop a dispatch
+        except Exception as exc:
             logger.warning(
                 "[clouddoc] %s model_name=%r failed validation (%s)%s; using %s for this turn",
                 source, stored, type(exc).__name__, where, fallback,
@@ -182,7 +182,7 @@ class CloudDocDispatcher:
         # a ``${VAR}`` template; the agentserver looks models up by the expanded name.
         try:
             expanded = expand_env(canonical).strip()
-        except Exception:  # noqa: BLE001 - expansion is a convenience, not a gate
+        except Exception:
             expanded = canonical
         if canonical and (not expanded or "${" in expanded):
             logger.warning(
@@ -203,7 +203,7 @@ class CloudDocDispatcher:
 
             section = deployment_config().get("clouddoc") or {}
             return str(section.get("model_name") or "").strip()
-        except Exception:  # noqa: BLE001 - an unreadable config must not stop dispatch
+        except Exception:
             return ""
 
     async def _doc_model_name(self, doc_id: str) -> str:
@@ -218,7 +218,7 @@ class CloudDocDispatcher:
             health = await self._store.doc_health(doc_id)
             meta = health.get("panel_meta") or {}
             return str(meta.get("model_name") or "").strip()
-        except Exception:  # noqa: BLE001 - an unreadable store must not stop dispatch
+        except Exception:
             return ""
 
     async def _configured_model_name(self, doc_id: str) -> str:

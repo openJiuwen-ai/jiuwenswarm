@@ -855,7 +855,7 @@ class GitDiffWatcherRegistry:
                     project_id,
                 )
                 return
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # 结构性错误(NOT_GIT_REPOSITORY / PROJECT_DIR_MISSING):暂停 watcher,
                 # 保留 watches 等待 mark_dirty 唤醒(如 project.git.init 后重试)
                 from jiuwenswarm.server.runtime.session.project_git import GitOperationError
@@ -1009,7 +1009,7 @@ class GitDiffWatcherRegistry:
                         },
                         extra_history_roots=extra_roots,
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning(
                         "[GitDiffWatcher] get_turn_diff_summaries failed (session=%s): %s",
                         session_id, exc,
@@ -1079,7 +1079,7 @@ class GitDiffWatcherRegistry:
             if extractor is not None:
                 try:
                     uid = str(extractor(watch.ws) or "").strip()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     uid = ""
                 if uid:
                     return uid
@@ -1276,7 +1276,7 @@ class GitDiffWatcherRegistry:
                 watch.ws, "project.git.diff_changed", payload,
             )
             watch.push_failures = 0
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[GitDiffWatcher] push diff_changed failed (watch=%s): %s",
                 watch.watch_id, exc,
@@ -1340,7 +1340,7 @@ class GitDiffWatcherRegistry:
                 watch.ws, "project.git.diff_files_changed", payload,
             )
             watch.push_failures = 0
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[GitDiffWatcher] push files_changed failed (watch=%s): %s",
                 watch.watch_id, exc,
@@ -1382,7 +1382,7 @@ class GitDiffWatcherRegistry:
                 watch.ws, "project.git.diff_detail_changed", payload,
             )
             watch.push_failures = 0
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "[GitDiffWatcher] push detail_changed failed (watch=%s): %s",
                 watch.watch_id, exc,
@@ -1460,7 +1460,7 @@ class GitDiffWatcherRegistry:
                     watch.ws, "project.git.error", payload,
                 )
                 watch.push_failures = 0
-            except Exception:  # noqa: BLE001
+            except Exception:
                 await self._on_push_failure(watch)
 
 

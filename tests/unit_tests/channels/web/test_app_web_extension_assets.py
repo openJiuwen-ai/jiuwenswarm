@@ -48,7 +48,7 @@ def test_extension_assets_forward_media_and_backend_errors_instead_of_spa_html(
     status = 404 if filename == "missing.svg" else 200
 
     class AssetHandler(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             requests.append((self.command, self.path))
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -61,7 +61,7 @@ def test_extension_assets_forward_media_and_backend_errors_instead_of_spa_html(
 
         do_HEAD = do_GET
 
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             pass
 
     (tmp_path / "index.html").write_text("<html>SPA entry</html>", encoding="utf-8")
@@ -69,7 +69,7 @@ def test_extension_assets_forward_media_and_backend_errors_instead_of_spa_html(
         class FrontendHandler(_SpaStaticHandler):
             api_target = f"http://127.0.0.1:{upstream_port}"
 
-            def log_message(self, format, *args):  # noqa: A002
+            def log_message(self, format, *args):
                 pass
 
         with _serve(partial(FrontendHandler, directory=str(tmp_path))) as frontend_port:
@@ -95,7 +95,7 @@ def test_asset_prefix_does_not_capture_similarly_named_frontend_routes(tmp_path)
     class FrontendHandler(_SpaStaticHandler):
         api_target = "http://127.0.0.1:1"
 
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             pass
 
     marker = "__JIUWEN_IFRAME_HOST_ISOLATION_VALUE__"
@@ -135,7 +135,7 @@ def _serve_streaming(handler) -> Iterator[int]:
 
 def _streaming_upstream(seen: list[dict], release: threading.Event | None = None):
     class _Upstream(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
         def _reply(self, with_body: bool) -> None:
@@ -163,10 +163,10 @@ def _streaming_upstream(seen: list[dict], release: threading.Event | None = None
                 release.wait(10)
             self.wfile.write(body[half:])
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self._reply(True)
 
-        def do_HEAD(self) -> None:  # noqa: N802
+        def do_HEAD(self) -> None:
             self._reply(False)
 
     return _Upstream
@@ -175,7 +175,7 @@ def _streaming_upstream(seen: list[dict], release: threading.Event | None = None
 @contextmanager
 def _streaming_proxy(upstream_port: int, directory: Path) -> Iterator[int]:
     class _Proxy(_SpaStaticHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+        def log_message(self, format: str, *args) -> None:
             pass
 
     _Proxy.api_target = f"http://127.0.0.1:{upstream_port}"

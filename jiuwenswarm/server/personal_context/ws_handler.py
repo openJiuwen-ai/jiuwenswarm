@@ -346,7 +346,7 @@ async def _notify_runtime_enabled(
         await callback(enabled)
     except asyncio.CancelledError as exc:
         cancelled = exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "PersonalContext runtime Rail refresh failed: %s",
             type(exc).__name__,
@@ -415,7 +415,7 @@ async def handle_personal_context_request(
             code=str(exc.code),
             status=exc.status.name,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log_error(exc)
         await _send_error(
             ws,

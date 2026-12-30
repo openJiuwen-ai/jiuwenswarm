@@ -36,7 +36,7 @@ def resolve_config_source() -> ConfigSource:
                 else None
             )
             raw = yaml_raw
-        except Exception:  # noqa: BLE001 - invalid config must fall back to edition default
+        except Exception:
             raw = None
     # 产品形态闸门（edition）；与平面是否组装无关。
     chosen = ConfigSource.ENTERPRISE if is_enterprise() else ConfigSource.YAML

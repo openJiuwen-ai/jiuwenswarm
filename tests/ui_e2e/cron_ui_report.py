@@ -262,7 +262,7 @@ async def _screenshot(page: Page, report_dir: Path, name: str) -> str:
                 caret="hide",
             )
             return path.name
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     try:
@@ -275,7 +275,7 @@ async def _screenshot(page: Page, report_dir: Path, name: str) -> str:
             scale="css",
         )
         return path.name
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     session = await page.context.new_cdp_session(page)
@@ -568,7 +568,7 @@ async def async_main() -> int:
             report_dir=report_dir,
             case_prefix=prefix,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         exit_code = 1
         cases.append(
             CaseResult(

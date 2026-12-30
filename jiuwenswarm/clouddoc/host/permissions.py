@@ -59,7 +59,7 @@ def resolve_unattended_turn(snapshot: TurnSnapshot | None) -> dict[str, Any] | N
         provider = _turn_readers_snapshot
     try:
         turn = provider()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("[clouddoc] turn snapshot failed", exc_info=True)
         return None
     return turn if isinstance(turn, dict) and turn else None
@@ -93,7 +93,7 @@ def unattended_scene(
         from jiuwenswarm.clouddoc.tools.toolkit import unattended_allowlist_for
 
         allowed = unattended_allowlist_for(turn.get("mode"))
-    except Exception:  # noqa: BLE001 - never raises: the engine's ask would hang the turn
+    except Exception:
         logger.warning("[clouddoc] closed set unavailable, refusing %s", tool_name, exc_info=True)
         allowed = frozenset()
     if tool_name in allowed:

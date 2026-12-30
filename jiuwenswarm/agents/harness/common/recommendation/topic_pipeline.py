@@ -5228,7 +5228,7 @@ class TopicPipeline:
                 trigger_origin,
                 "state_unavailable",
             )
-        except Exception:  # noqa: BLE001 - generation input is fail closed
+        except Exception:
             return _empty_result(
                 trigger_key, trigger_origin, "generation_input_contract_failed"
             )
@@ -5579,7 +5579,7 @@ class TopicPipeline:
                     "message": str(cause)[:500],
                 }
             return result
-        except Exception as exc:  # noqa: BLE001 - no partial cards leave this boundary
+        except Exception as exc:
             logger.warning(
                 "Topic Starter v6 terminal generation failed",
                 exc_info=True,
@@ -5639,7 +5639,7 @@ class TopicPipeline:
             )
         except StateUnavailableError:
             return failed("state_unavailable")
-        except Exception:  # noqa: BLE001 - generation input is fail closed
+        except Exception:
             return failed("generation_input_contract_failed")
         if (
             int(snapshot.profile_projection.get("profile_semantic_version") or 0)
@@ -5729,7 +5729,7 @@ class TopicPipeline:
             )
         except TerminalGenerationRejection as exc:
             return failed(exc.reason)
-        except Exception:  # noqa: BLE001 - the pool keeps its news card
+        except Exception:
             logger.warning("Topic Starter v6 news refresh failed", exc_info=True)
             return failed("news_refresh_failed")
         finally:
@@ -6213,7 +6213,7 @@ class TopicPipeline:
                 }
                 if 0 < len(pending) <= _PREPARED_SUMMARY_LIMIT:
                     pending_by_scope[scope] = pending
-        except Exception:  # noqa: BLE001 - each scope's generation summarizes what is still missing
+        except Exception:
             logger.warning("Topic Starter v6 summary preparation failed", exc_info=True)
             return
         scopes = sorted(pending_by_scope)
@@ -6255,7 +6255,7 @@ class TopicPipeline:
             return exc.reason
         except StateUnavailableError:
             return "state_unavailable"
-        except Exception:  # noqa: BLE001 - the scope's generation reads its own snapshot
+        except Exception:
             logger.warning("Topic Starter v6 summary input failed", exc_info=True)
             return "summary_input_failed"
         # The snapshot decides which turns become messages; only sessions whose
@@ -6294,7 +6294,7 @@ class TopicPipeline:
                 self._persist_session_summaries(summary_batch.artifacts)
         except TerminalGenerationRejection as exc:
             return exc.reason
-        except Exception:  # noqa: BLE001 - the scope's generation summarizes what is still missing
+        except Exception:
             logger.warning("Topic Starter v6 session summaries failed", exc_info=True)
             return "session_summary_failed"
         finally:
@@ -6748,7 +6748,7 @@ class TopicPipeline:
                     _rejected8
                 ):
                     raise TerminalGenerationRejection("hot_news_match_contract_failed")
-        except Exception:  # noqa: BLE001 - the page goes without news, not without cards
+        except Exception:
             logger.warning("Topic Starter v6 hot news match failed", exc_info=True)
             return None, "hot_news_matcher_failed"
         return (
@@ -7904,7 +7904,7 @@ class TopicPipeline:
 
         try:
             result = await search()
-        except Exception as exc:  # noqa: BLE001 - terminal audit already recorded
+        except Exception as exc:
             return _CandidateEvidence(
                 search_audit_ref=search_audit_ref,
                 evidence=evidence,
@@ -8098,7 +8098,7 @@ class TopicPipeline:
             evidence["fetches"].append(fetch_evidence)
             try:
                 page = await asyncio.shield(task)
-            except Exception:  # noqa: BLE001 - terminal audit already recorded
+            except Exception:
                 if isinstance(task.exception(), _OptionalLaneTimeout):
                     lanes.timed_out.add(lane)
                 fetch_failure = "provider_invocation_failed"
@@ -8777,7 +8777,7 @@ class TopicPipeline:
                     reason=exc.reason,
                 )
                 return None
-            except Exception:  # noqa: BLE001 - one candidate simply becomes ineligible
+            except Exception:
                 external_audit.record_failure(
                     operation="extractor",
                     operation_id=operation_id,

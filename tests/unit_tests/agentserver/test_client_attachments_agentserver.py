@@ -25,7 +25,7 @@ from tests.unit_tests.runtime.test_client_tool_control_resume import (
     _client_request,
     _paused,
 )
-from tests.unit_tests.agentserver.client_attachments_support import (  # noqa: F401 - the fixture
+from tests.unit_tests.agentserver.client_attachments_support import (
     CLIENT_APP,
     RESOURCE,
     Socket,

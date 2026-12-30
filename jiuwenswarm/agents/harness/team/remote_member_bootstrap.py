@@ -617,7 +617,7 @@ def _persisted_cron_session(session_id: str | None) -> dict[str, Any] | None:
         )
 
         metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
-    except Exception as exc:  # noqa: BLE001 - bootstrap must not fail on this
+    except Exception as exc:
         # Fail-open would silently re-expose cron tools on the remote member, so
         # keep the failure visible instead of hiding it behind a debug log.
         logger.warning(

@@ -19,7 +19,7 @@ from jiuwenswarm.server.client_attachments import (
 )
 from jiuwenswarm.server.client_attachments.directory import LEASE_SECONDS, get_attachment_directory
 from jiuwenswarm.server.client_attachments.watch import CLIENT_GONE_GRACE_SECONDS
-from tests.unit_tests.agentserver.client_attachments_support import (  # noqa: F401 - the fixture
+from tests.unit_tests.agentserver.client_attachments_support import (
     RESOURCE,
     PAUSED,
     answer_async,

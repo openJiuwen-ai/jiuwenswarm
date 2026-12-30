@@ -171,7 +171,7 @@ def build_cron_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any
                     model = session_metadata.get("model")
                     if isinstance(model, str) and model.strip():
                         metadata["model_name"] = model.strip()
-        except Exception as exc:  # noqa: BLE001 - cron retains legacy fallback
+        except Exception as exc:
             # The same read feeds the cron gate; on failure the gate falls back
             # to request signals and may re-expose cron tools, so log it.
             logger.warning(

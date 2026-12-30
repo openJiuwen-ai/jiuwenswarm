@@ -310,7 +310,7 @@ def session_owner_identity(session_id: str) -> Any | None:
         )
 
         metadata = get_session_metadata(sid, cache_bust=True) or {}
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("[MemberLimits] session metadata read failed: %s", sid, exc_info=True)
         return None
     channel_metadata = metadata.get("channel_metadata") or {}
@@ -357,7 +357,7 @@ async def resolve_session_member_limit(session_id: str) -> tuple[int, Any | None
             # policy must not silently turn the guard off.
             limit = DEFAULT_MAX_TEAMMATES
         return limit, owner
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "[MemberLimits] member limit resolve failed; using default cap: session=%s",
             session_id,
@@ -462,7 +462,7 @@ def claim_swarmflow_worker_slot(backend: Any, call_key: str = "") -> tuple[bool,
                     limit=int(entry["team_limit"]),
                     member_name=key,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("[MemberLimits] swarmflow quota notice failed", exc_info=True)
         return False, len(seen) + 1, int(entry["team_limit"])
     seen.add(key or f"worker-{len(seen)}")
@@ -481,7 +481,7 @@ def install_swarmflow_worker_quota_guard() -> bool:
             TeamWorkerBackend,
         )
         from openjiuwen.agent_teams.workflow.engine.errors import BackendError
-    except Exception:  # noqa: BLE001 - older openjiuwen has no swarmflow backend
+    except Exception:
         return False
     original = getattr(TeamWorkerBackend, "run", None)
     if not callable(original):
@@ -588,12 +588,12 @@ def _teammate_quota_fails_closed(svc: Any) -> bool:
 
         if not is_enterprise() or not team_quota_enabled():
             return False
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     try:
         use_shared = getattr(svc, "use_shared_store", None)
         return bool(use_shared()) if callable(use_shared) else True
-    except Exception:  # noqa: BLE001
+    except Exception:
         # Enterprise quota is enabled but the store could not be classified;
         # refusing is safer than guessing a member count.
         return True
@@ -606,7 +606,7 @@ async def _reserve_teammate_spawn_with_retry(svc: Any, **kwargs: Any) -> Any:
     for attempt in range(_RESERVE_RETRY_ATTEMPTS):
         try:
             return await run_team_store(svc.reserve_teammate_spawn, **kwargs)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if (
                 not _is_retryable_db_error(exc)
                 or attempt + 1 >= _RESERVE_RETRY_ATTEMPTS
@@ -702,10 +702,10 @@ def attach_teammate_limit_guard(
                                 limit=exc.limit,
                                 member_name=str(member_name),
                             )
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             logger.debug("[MemberLimits] quota notice callback failed", exc_info=True)
                     return MemberOpResult.fail(reason)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     if _teammate_quota_fails_closed(svc):
                         logger.warning(
                             "[MemberLimits] quota reserve unavailable; refusing spawn: "
@@ -743,13 +743,13 @@ def attach_teammate_limit_guard(
 
                     limits = await run_team_store(get_team_quota_service().resolve_limits, owner)
                     limit = limits.max_teammates_per_team
-            except Exception:  # noqa: BLE001
+            except Exception:
                 limit = DEFAULT_MAX_TEAMMATES
         if limit <= 0:
             limit = DEFAULT_MAX_TEAMMATES
         try:
             current = await count_team_members(self)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("[MemberLimits] roster count failed; allowing spawn", exc_info=True)
             current = -1
         if current >= limit:
@@ -762,7 +762,7 @@ def attach_teammate_limit_guard(
                         limit=limit,
                         member_name=str(member_name),
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[MemberLimits] quota notice callback failed", exc_info=True)
             return MemberOpResult.fail(reason)
         return await original(member_name, *args, **kwargs)
@@ -786,7 +786,7 @@ def attach_teammate_limit_guard(
                         tid,
                         str(member_name),
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("[MemberLimits] teammate quota release failed", exc_info=True)
             return result
 

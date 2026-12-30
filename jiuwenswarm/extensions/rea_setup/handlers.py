@@ -529,7 +529,7 @@ async def _verify_rea_mcp(
                 "binary_session": binary_session,
                 **validation,
             }, None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return None, str(exc)
 
     async def inspect_configured() -> tuple[dict[str, Any] | None, str | None]:
@@ -545,7 +545,7 @@ async def _verify_rea_mcp(
                 ),
                 None,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return None, str(exc)
 
     (live_inventory, live_error), (configured_inventory, configured_error) = (
@@ -586,7 +586,7 @@ async def _verify_rea_mcp(
             "hopper_probe_error": inventory.get("hopper_probe_error"),
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if persist_downgrade:
             mark_rea_mcp_state("registered", workspace)
         return {"ok": False, "tool_count": 0, "error": str(exc)}
@@ -852,7 +852,7 @@ async def _run_base_job(
             error=None,
             result={"kind": "base", "base_ready": False, "cancelled": True},
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _finish_steps(job_id, ok=False)
         _update_job(
             job_id,
@@ -994,7 +994,7 @@ async def _run_enhanced_job(
                 )
             scan = await asyncio.to_thread(scan_rea_setup)
             refreshed = await _attach_capability_cards(scan, verification)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             verification_error = str(exc)
         _update_job(
             job_id,
@@ -1016,7 +1016,7 @@ async def _run_enhanced_job(
                 "verification_error": verification_error,
             },
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _finish_steps(job_id, ok=False)
         _update_job(
             job_id,
@@ -1111,7 +1111,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                     "hopper_probe_error": verification.get("hopper_probe_error"),
                 }
             await channel.send_response(ws, req_id, ok=True, payload=payload)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await channel.send_response(
                 ws,
                 req_id,
@@ -1189,7 +1189,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                 steps=_enhanced_steps(plan),
                 plan=plan,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await channel.send_response(
                 ws,
                 req_id,
@@ -1246,7 +1246,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                     "scan": scan,
                 },
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await channel.send_response(
                 ws,
                 req_id,
@@ -1270,7 +1270,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
         try:
             result = await asyncio.to_thread(open_rea_component, component_id)
             await channel.send_response(ws, req_id, ok=True, payload=result)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await channel.send_response(
                 ws,
                 req_id,

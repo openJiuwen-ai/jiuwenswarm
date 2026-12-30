@@ -172,7 +172,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
 
             return request
 
-        async def handle_publish(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_publish(ws, req_id, params, session_id):
             if not isinstance(params, dict):
                 params = {}
             entry_path = params.get("entry_path")
@@ -202,7 +202,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_list(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_list(ws, req_id, params, session_id):
             del session_id
             result = self._manager.list_apps(owner(ws))
             from jiuwenswarm.enterprise.edition import is_enterprise
@@ -226,7 +226,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
             app = self._manager.get_editor_app(editor_session_id.strip(), owner(ws))
             await channel.send_response(ws, req_id, ok=True, payload={"app": app})
 
-        async def handle_instances(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_instances(ws, req_id, params, session_id):
             del params, session_id
             result = self._manager.list_instances(owner(ws))
             await channel.send_response(ws, req_id, ok=True, payload=result)
@@ -236,7 +236,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
             result = await self._manager.resources(owner(ws))
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def send_market_error(ws, req_id, exc: Exception) -> None:  # noqa: ANN001
+        async def send_market_error(ws, req_id, exc: Exception) -> None:
             payload = (
                 {"artifact_sha256": exc.artifact_sha256}
                 if isinstance(exc, RunConsentRequired)
@@ -306,7 +306,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_pin(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_pin(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             app_id = params.get("app_id")
@@ -337,7 +337,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload={"session_groups": groups})
 
-        async def handle_start(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_start(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             app_id = params.get("app_id", "")
@@ -366,7 +366,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_stop(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_stop(ws, req_id, params, session_id):
             del session_id
             instance_id = params.get("instance_id", "") if isinstance(params, dict) else ""
             if not instance_id:
@@ -381,7 +381,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=ok, payload={"stopped": ok})
 
-        async def handle_delete(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_delete(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             app_id = params.get("app_id", "")
@@ -404,7 +404,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=bool(result.get("deleted")), payload=result)
 
-        async def handle_market_list(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_market_list(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             try:
@@ -414,12 +414,12 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     page_size=int(params.get("page_size") or 20),
                     owner_id=owner(ws),
                 )
-            except Exception as exc:  # noqa: BLE001 - upstream errors stay user-facing
+            except Exception as exc:
                 await send_market_error(ws, req_id, exc)
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_market_detail(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_market_detail(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             asset_id = params.get("asset_id")
@@ -434,17 +434,17 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     version=str(params.get("version") or ""),
                     owner_id=owner(ws),
                 )
-            except Exception as exc:  # noqa: BLE001 - upstream errors stay user-facing
+            except Exception as exc:
                 await send_market_error(ws, req_id, exc)
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_install_dir_default(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_install_dir_default(ws, req_id, params, session_id):
             del params, session_id
             result = await self._manager.install_dir_default()
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_install(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_install(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             asset_id = params.get("asset_id")
@@ -483,7 +483,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_install_status(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_install_status(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             try:
@@ -515,7 +515,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_install_cancel(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_install_cancel(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             try:
@@ -527,7 +527,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_update(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_update(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             app_id = params.get("app_id")
@@ -549,7 +549,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_uninstall(ws, req_id, params, session_id):  # noqa: ANN001
+        async def handle_uninstall(ws, req_id, params, session_id):
             del session_id
             params = params if isinstance(params, dict) else {}
             app_id = params.get("app_id")

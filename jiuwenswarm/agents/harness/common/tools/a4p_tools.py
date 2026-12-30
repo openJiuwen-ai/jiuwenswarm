@@ -424,7 +424,7 @@ async def request_a4p_intent_authorization(
             reason=reason,
             authorizer_route=execution_context.authorizer_route,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if not cron_job_id:
             AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
                 session_id, request_id=execution_context.request_id,

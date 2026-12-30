@@ -364,7 +364,7 @@ class TestTaskDelete:
 
         assert ctx.task_service.delete({"task_id": task_id}, worker=ctx.worker) == {"ok": True}
 
-        assert ctx.worker._queue.empty()  # noqa: SLF001 - verify queued deletion cleanup
+        assert ctx.worker._queue.empty()
         with pytest.raises(RsiTaskNotFound):
             ctx.store.get(task_id)
 

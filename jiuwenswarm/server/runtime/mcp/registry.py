@@ -230,7 +230,7 @@ def is_stale_marketplace_record(
     try:
         if _resolve_package(n) is not None:
             return False
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     if n in _LEGACY_BUILTIN_PACKAGE_IDS:
         return True
@@ -238,7 +238,7 @@ def is_stale_marketplace_record(
         try:
             from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record
             record = get_mcp_record(n)
-        except Exception:  # noqa: BLE001
+        except Exception:
             record = None
     if isinstance(record, dict) and str(
         record.get("integration_type", "") or ""
@@ -249,7 +249,7 @@ def is_stale_marketplace_record(
             HubInstallStateStore,
         )
         return HubInstallStateStore(_mcp_root()).get_by_package_id(n) is not None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -544,7 +544,7 @@ def _connected_server_names() -> set[str]:
             n = str(rec.get("name", "") or "").strip()
             if n:
                 names.add(n)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return names
 
@@ -568,7 +568,7 @@ def _connecting_server_names() -> set[str]:
             n = str(rec.get("name", "") or "").strip()
             if n:
                 names.add(n)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return names
 
@@ -658,7 +658,7 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                     "tags_i18n": [],
                 })
                 seen_names.add(name)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("[mcp.registry] custom MCP list append failed: %s", exc)
         from jiuwenswarm.extensions.app_market.app_mcp import chat_services
 
@@ -712,7 +712,7 @@ def get_mcp(name: str) -> dict[str, Any] | None:
             get_mcp_record,
         )
         rec = get_mcp_record(target)
-    except Exception:  # noqa: BLE001
+    except Exception:
         rec = None
     if rec is None and target.startswith("jwapp_"):
         from jiuwenswarm.extensions.app_market.app_mcp import chat_services
@@ -849,7 +849,7 @@ def get_mcp_tools(name: str) -> list[dict[str, Any]]:
                 seen.add(card.name)
                 tools.append({"name": card.name, "description": card.description or ""})
         return tools
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("[mcp.registry] get_mcp_tools '%s' failed: %s", n, exc)
         return []
 
@@ -952,7 +952,7 @@ def cancel_connect(name: str) -> dict[str, Any]:
             cancel_pending_auth_proc,
         )
         cancel_pending_auth_proc(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] cancel pending auth proc '%s' failed: %s", n, exc)
     # Roll back only an in-flight connecting record. Never touch a record that
     # already reached connected (e.g. the auth completed a split-second before
@@ -962,7 +962,7 @@ def cancel_connect(name: str) -> dict[str, Any]:
         rec = get_mcp_record(n)
         if isinstance(rec, dict) and rec.get("state") == "connecting":
             rollback_failed_connect(n, wipe_credentials=False)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] cancel rollback '%s' failed: %s", n, exc)
     return {"type": "cancelled", "name": n}
 
@@ -1221,7 +1221,7 @@ def _install_bundled_skills_safe(name: str) -> list[str]:
             install_mcp_skills,
         )
         return install_mcp_skills(name).get("installed", [])
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] skill install '%s' failed: %s", name, exc)
         return []
 
@@ -1257,7 +1257,7 @@ def rollback_failed_connect(name: str, *, wipe_credentials: bool = True) -> None
             set_mcp_state(n, state="registered")
         if wipe_credentials:
             _wipe_stored_credentials(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] rollback '%s' failed: %s", n, exc)
 
 
@@ -1277,12 +1277,12 @@ def settle_connecting_mcp(name: str, *, probe_ok: bool) -> None:
     if not probe_ok:
         try:
             is_custom = _resolve_package(n) is None
-        except Exception:  # noqa: BLE001 - a broken package must not block settling
+        except Exception:
             is_custom = False
         target = "registered" if is_custom else "disconnected"
     try:
         set_mcp_state_if(n, expected="connecting", state=target)
-    except Exception as exc:  # noqa: BLE001 - startup self-heal is best-effort
+    except Exception as exc:
         logger.warning("[mcp.registry] settle connecting '%s' failed: %s", n, exc)
 
 
@@ -1310,7 +1310,7 @@ def _cli_cred_tokens_stored(name: str) -> bool:
         store = CredentialStore()
         stored = set(store.get_all(name).keys()) if name else set()
         return all(k in stored for k in keys)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -1638,7 +1638,7 @@ def _wipe_stored_credentials(n: str) -> None:
     try:
         from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
         disconnect_oauth(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] wipe credentials '%s' failed: %s", n, exc)
 
 
@@ -1669,7 +1669,7 @@ def disconnect_mcp(name: str) -> dict[str, Any]:
             from jiuwenswarm.server.runtime.mcp.cli_driver import CliDriver
             drv = CliDriver(n)
             drv.unauth()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[mcp.registry] cli unauth '%s' failed: %s", n, exc)
     # Uninstall bundled skills for any type that has them. Previously only the
     # ``cli`` branch called this, so skill-only / remote-mcp / stdio-mcp MCPs
@@ -1682,7 +1682,7 @@ def disconnect_mcp(name: str) -> dict[str, Any]:
             uninstall_mcp_skills,
         )
         uninstall_mcp_skills(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] skill uninstall '%s' failed: %s", n, exc)
     # Disconnect wipes the local CredentialStore token file
     # (mcp/credentials/<name>.json) — a disconnect severs the auth, so the
@@ -1824,12 +1824,12 @@ def delete_custom_mcp(name: str) -> dict[str, Any]:
     try:
         from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
         disconnect_oauth(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
     try:
         from jiuwenswarm.server.runtime.mcp.skill_installer import uninstall_mcp_skills
         uninstall_mcp_skills(n)  # no-op when no skills dir exists
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] skill uninstall '%s' failed: %s", n, exc)
     return {"name": n, "removed": True, "was_connected": was_connected}
 
@@ -1854,12 +1854,12 @@ def delete_local_mcp_package(name: str) -> dict[str, Any]:
     try:
         from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
         disconnect_oauth(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
     try:
         from jiuwenswarm.server.runtime.mcp.skill_installer import uninstall_mcp_skills
         uninstall_mcp_skills(n)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("[mcp.registry] skill uninstall '%s' failed: %s", n, exc)
     import shutil
 

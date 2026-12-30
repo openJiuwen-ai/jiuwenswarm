@@ -28,7 +28,7 @@ def trace_env(tmp_path: Path, monkeypatch):
             lifecycle.shutdown_runtime_trace(
                 deadline_mono=time.monotonic() + 0.2
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         lifecycle._reset()
 
@@ -141,8 +141,8 @@ def test_replay_happens_once(trace_env: Path) -> None:
         role="worker", settings=_settings(), clock=clock
     )
     assert recorder is not None
-    before = len(recorder._kinds._entries)  # noqa: SLF001 - test inspection
-    lifecycle._replay_early_marks(recorder, clock)  # noqa: SLF001
+    before = len(recorder._kinds._entries)
+    lifecycle._replay_early_marks(recorder, clock)
     assert len(recorder._kinds._entries) == before
     lifecycle.shutdown_runtime_trace()
 

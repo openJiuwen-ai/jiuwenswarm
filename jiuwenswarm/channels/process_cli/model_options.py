@@ -30,7 +30,7 @@ def _validate_connection(entry: dict[str, Any]) -> None:
             apply_global_model_stream_timeouts(entry.get("model_client_config") or {}, get_config()),
             dict(entry.get("model_config_obj") or {}),
         )
-    except Exception:  # noqa: BLE001 - configuration errors may contain credentials
+    except Exception:
         raise ModelOptionsError(
             "所选模型连接配置无效；请检查 API 地址、密钥来源、提供方和模型配置。"
         ) from None

@@ -936,7 +936,7 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
                 pass
             raise
         logger.info("已保留覆盖前的三方 agent 配置与路径历史")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(f"保留覆盖前的三方 agent 配置失败: {exc}")
 
 
@@ -950,7 +950,7 @@ def external_cli_state_sidecar_path(workspace_dir: Path) -> Path:
     """
     try:
         from jiuwenswarm.common._build_config import DISPLAY_NAME as display_name
-    except Exception:  # noqa: BLE001
+    except Exception:
         display_name = "WorkSwarm"
     identity = hashlib.sha1(str(Path(workspace_dir).resolve()).encode("utf-8")).hexdigest()[:10]
     if os.name == "nt":
@@ -971,7 +971,7 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
     """
     try:
         state = _read_previous_external_cli_state(config_path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(f"读取三方 agent 配置失败，跳过旁路刷新（保留既有旁路）: {exc}")
         return
     payload = state or {"agents": [], "histories": {}, "transport": None, "disabled_modes": {}}
@@ -1017,7 +1017,7 @@ def _read_external_cli_state_sidecar(workspace_dir: Path) -> Optional[dict[str, 
             "transport": payload.get("transport"),
             "disabled_modes": disabled_state,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(f"读取三方 agent 状态旁路文件失败: {exc}")
         return None
 
@@ -1685,7 +1685,7 @@ def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
             cumulative_diff=CopyDiffResult([], [], []),
         )
         return True
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("Gateway config ensure failed", exc_info=True)
         return False
 
@@ -2291,7 +2291,7 @@ def _ensure_mcp_builtins(
     if mcp_builtins_dir.exists():
         try:
             shutil.rmtree(mcp_builtins_dir)
-        except OSError as rmtree_exc:  # noqa: BLE001
+        except OSError as rmtree_exc:
             logger.warning(
                 "[mcp_builtins] rmtree old dir failed (will retry rename): %s",
                 rmtree_exc,
@@ -2300,7 +2300,7 @@ def _ensure_mcp_builtins(
             # 覆盖（shutil.move 跨目录 rename 失败会降级 copy+remove）。
             try:
                 shutil.rmtree(mcp_builtins_dir, ignore_errors=True)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
     try:
         os.replace(tmp_dir, mcp_builtins_dir)
@@ -3315,7 +3315,7 @@ def configure_openjiuwen_runtime_logging(*, service: Literal["server", "worker"]
             wrap_log_handlers(source)
         for previous_handler in previous:
             previous_handler.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
 
 
@@ -3426,7 +3426,7 @@ def _apply_openjiuwen_log_config(config: dict[str, Any]) -> None:
 
     try:
         configure_log_config(config)
-    except Exception:  # noqa: BLE001 - retried without the keys an older openjiuwen rejects
+    except Exception:
         configure_log_config({
             key: value for key, value in config.items()
             if key not in ("lock_path", "lock_on_log_file", "loggers")
@@ -3470,7 +3470,7 @@ def configure_openjiuwen_logging(
         try:
             # Every reconfiguration of openjiuwen's logging rebuilds the file handlers below.
             _install_jiuwen_log_reset_guard()
-        except Exception as exc:  # noqa: BLE001 - logging setup must not block the process
+        except Exception as exc:
             logger.warning("openjiuwen logging is not available: %s", exc)
             return False
         logging_yaml = get_user_core_logging_yaml() if harness_level is None else None
@@ -3481,7 +3481,7 @@ def configure_openjiuwen_logging(
 
                 configure_log(str(logging_yaml))
                 user_managed = True
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "openjiuwen logging.yaml config failed (%s); using built-in config: %s",
                     logging_yaml,
@@ -3492,7 +3492,7 @@ def configure_openjiuwen_logging(
                 _apply_openjiuwen_log_config(_build_openjiuwen_log_config(
                     log_dir, service=service, log_file=log_file, output=output, level=harness_level or "INFO",
                 ))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("openjiuwen core logging bootstrap failed: %s", exc)
         if not user_managed and suppress_level is not None and harness_level is None:
             from openjiuwen.core.common.logging import LogManager
@@ -3546,7 +3546,7 @@ class _JiuwenLogFileHandler(logging.Handler):
                 # A file handler openjiuwen closed in the meantime, because its logging
                 # was configured again, opens its file again for this line.
                 file_handler.handle(record)
-        except Exception:  # noqa: BLE001 - logging must not break the code that logs
+        except Exception:
             self.handleError(record)
         return True
 
@@ -3578,7 +3578,7 @@ def _wait_for_jiuwen_log_files() -> None:
         try:
             _install_jiuwen_log_reset_guard()
             _configure_openjiuwen_at_startup()
-        except Exception as exc:  # noqa: BLE001 - the console keeps working without the log files
+        except Exception as exc:
             logger.warning(
                 "openjiuwen logging could not be configured; jiuwenswarm logs go to the console only: %s", exc
             )
@@ -3715,7 +3715,7 @@ def _attach_jiuwen_file_handlers() -> None:
                 sink_logger.set_level(file_handler.level)
                 built[category] = file_handler
                 owners[category] = sink_logger
-            except Exception as exc:  # noqa: BLE001 - the other logs and the console keep working
+            except Exception as exc:
                 logger.warning("the jiuwenswarm %s log is not written to a file: %s", category, exc)
 
         # From now on lines go to the new file handlers. This one assignment replaces
@@ -3759,10 +3759,10 @@ def _restore_jiuwen_log_sinks() -> None:
             if loggers != config.get("loggers") or config.get("lock_on_log_file") is not True:
                 try:
                     log_config.load_from_dict({**config, "loggers": loggers, "lock_on_log_file": True})
-                except Exception:  # noqa: BLE001 - an older openjiuwen rejects these keys
+                except Exception:
                     pass  # Its configuration stays as it is; the file handlers are built directly.
         _attach_jiuwen_file_handlers()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("jiuwenswarm log files could not be reattached after openjiuwen logging changed: %s", exc)
 
 
@@ -3809,7 +3809,7 @@ def _keep_permission_results_out_of(core_logger: Any) -> None:
         handler = _file_handler_of(core_logger)
         if handler is not None and not any(isinstance(item, _NotAPermissionResult) for item in handler.filters):
             handler.addFilter(_NotAPermissionResult())
-    except Exception:  # noqa: BLE001 - logging must not break the code that logs
+    except Exception:
         pass
 
 
@@ -3828,7 +3828,7 @@ def keep_permission_results_out_of_the_common_file() -> None:
 
         if getattr(LogManager, "_initialized", False):
             _keep_permission_results_out_of(LogManager.get_all_loggers().get("common"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("the results of permission checks could not be kept out of jiuwen.log", exc_info=True)
 
 
@@ -3878,7 +3878,7 @@ def _set_openjiuwen_file_settings(log_type: str, core_logger: Any) -> None:
                 sink.setLevel(min(target_handler.level for target_handler in targets))
         if level < current_level:
             source.setLevel(level)
-    except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
+    except Exception:
         pass
 
 
@@ -3926,7 +3926,7 @@ def _set_openjiuwen_file_settings_of_existing_loggers() -> None:
     try:
         for log_type, core_logger in LogManager.get_all_loggers().items():
             _set_openjiuwen_file_settings(log_type, core_logger)
-    except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
+    except Exception:
         pass
 
 
@@ -4831,7 +4831,7 @@ def wait_for_pid_exit(pid: int, timeout: float = 60.0) -> None:
 
 
 # 多租户路径实现在 enterprise.tenant.tenant_paths；此处再导出以兼容既有调用方。
-from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
+from jiuwenswarm.enterprise.tenant.tenant_paths import (
     build_tenant_key,
     get_agent_root_relative_dir,
     get_agent_sessions_relative_dir,

@@ -1117,7 +1117,7 @@ async def test_enterprise_normalizes_unified_and_legacy_filters(
     mgr = ConnectorSourceManager()
     calls: list[str] = []
 
-    async def fake_list(mcp_filter: str, **kwargs):  # noqa: ANN001
+    async def fake_list(mcp_filter: str, **kwargs):
         calls.append(mcp_filter)
         return marketplace.CatalogResult([])
 

@@ -132,7 +132,7 @@ def _card_isolation_key(card: Any) -> str | None:
 
     try:
         return SysOperation(card).isolation_key_template
-    except Exception:  # noqa: BLE001 - local cards double as non-sandbox cards
+    except Exception:
         return None
 
 

@@ -244,7 +244,7 @@ class InProcessV8Session:
                 error_name=exc.error_name,
                 error_message=str(exc),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._safe_deliver_store(
                 native,
                 call_id,
@@ -279,7 +279,7 @@ class InProcessV8Session:
                 error_name=exc.error_name,
                 error_message=str(exc),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._safe_deliver_store(
                 native,
                 call_id,
@@ -312,7 +312,7 @@ class InProcessV8Session:
         except PTCSubCallError as exc:
             self._safe_deliver(native, call_id, False, None, exc.to_payload())
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._safe_deliver(
                 native,
                 call_id,
@@ -344,7 +344,7 @@ class InProcessV8Session:
         except PTCSubCallError as exc:
             self._safe_deliver(native, call_id, False, None, exc.to_payload())
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._safe_deliver(
                 native,
                 call_id,
@@ -361,7 +361,7 @@ class InProcessV8Session:
         # Defense Layer 3: enforce single tool result UTF-8 byte ceiling (default 4 MB).
         try:
             result_json = json.dumps(result, ensure_ascii=False, default=str)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._safe_deliver(
                 native,
                 call_id,
@@ -407,7 +407,7 @@ class InProcessV8Session:
             return
         try:
             native.deliver_tool_result(call_id, ok, result_json, error)
-        except Exception:  # noqa: BLE001 - late delivery race after close is harmless
+        except Exception:
             logger.debug("[PTC] ignored late deliver_tool_result for call_id=%s", call_id)
 
     def _safe_deliver_store(
@@ -433,21 +433,21 @@ class InProcessV8Session:
                 error_name,
                 error_message,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("[PTC] ignored late deliver_store_result for call_id=%s", call_id)
 
     def _on_console_output(self, stream: str, text: str) -> None:
         if self._console_sink is not None and not self._closed:
             try:
                 self._console_sink(stream, text)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("[PTC] console_sink raised", exc_info=True)
 
     def _on_yield_control(self, seq: int) -> None:
         if self._yield_cb is not None and not self._closed:
             try:
                 self._yield_cb(seq)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("[PTC] yield_cb raised", exc_info=True)
 
     def _on_native_done(self, native_outcome: Any) -> None:
@@ -465,7 +465,7 @@ class InProcessV8Session:
             has_return = True
             try:
                 return_value = json.loads(raw_ret)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return_value = raw_ret
 
         error_info: ScriptErrorInfo | None = None
@@ -503,7 +503,7 @@ class InProcessV8Session:
         if native is not None:
             try:
                 native.terminate(reason)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("[PTC] native.terminate failed", exc_info=True)
         await self._cancel_in_flight_tasks()
 
@@ -529,7 +529,7 @@ class InProcessV8Session:
                             raw_metrics.get("oom_terminated", self._last_metrics.oom_terminated)
                         ),
                     )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             await asyncio.to_thread(native.close)
         self._bridge = None
@@ -549,7 +549,7 @@ class InProcessV8Session:
                         v8_heap_peak_bytes=int(raw.get("v8_heap_peak_bytes", 0)),
                         oom_terminated=bool(raw.get("oom_terminated", False)),
                     )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         return self._last_metrics
 

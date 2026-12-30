@@ -86,7 +86,7 @@ class WorkerRuntime:
             )
 
             await stop_usage_reconciler()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[Worker] workspace usage reconciler stop failed: %s", exc)
         if self.profile_prewarmer is not None:
             await self.profile_prewarmer.close()
