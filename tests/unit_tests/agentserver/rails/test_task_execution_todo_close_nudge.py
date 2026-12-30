@@ -9,6 +9,9 @@ import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 
+from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+    ROLLBACK_COUNT_EXTRA_KEY,
+)
 from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
     _build_skill_protocol_section_text,
 )
@@ -18,6 +21,7 @@ from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     TODO_CLOSE_NUDGE_ID_PREFIX,
     TODO_CLOSE_NUDGE_TOOL_NAME,
+    TaskExecutionContext,
     TaskExecutionRail,
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
@@ -26,12 +30,14 @@ from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 class _FakeSession:
     def __init__(self) -> None:
         self.events: list[str] = []
+        self.payloads: list[dict] = []
 
     def get_session_id(self) -> str:
         return "sess-1"
 
     async def write_stream(self, schema: object) -> None:
         self.events.append(str(getattr(schema, "type", "")))
+        self.payloads.append(dict(getattr(schema, "payload", None) or {}))
 
 
 def _rail_with_open_task() -> TaskExecutionRail:
@@ -49,7 +55,15 @@ def _rail_with_open_task() -> TaskExecutionRail:
         },
     }
     rail._todo_started.add("env")
-    rail._active_tasks["todo:env"] = SimpleNamespace()
+    rail._active_tasks["todo:env"] = TaskExecutionContext(
+        task_id="todo:env",
+        task_content="环境预检",
+        task_index=0,
+        total_tasks=2,
+        parent_request_id="",
+        start_time=0.0,
+        source="todo",
+    )
     return rail
 
 
@@ -101,6 +115,37 @@ async def test_truncated_text_does_not_attach_nudge() -> None:
     assert ctx.inputs.response.content == "正文被截断"
     assert rail._todo_close_nudge_used is False
     assert ctx.session.events == ["todo_close_hold", "todo_close_release"]
+
+
+@pytest.mark.asyncio
+async def test_rollback_closing_reply_does_not_attach_nudge() -> None:
+    """回退收尾说明不是任务结果:有待办未完成属预期,正文保留,待办状态不动。"""
+    rail = _rail_with_open_task()
+    ctx = _text_ctx("刚才的请求被内容安全审核拦截，未能处理。")
+    ctx.extra[ROLLBACK_COUNT_EXTRA_KEY] = 1
+
+    await rail.before_model_call(ctx)
+    await rail.after_model_call(ctx)
+
+    assert ctx.inputs.response.tool_calls == []
+    assert ctx.inputs.response.content == "刚才的请求被内容安全审核拦截，未能处理。"
+    assert rail._todo_close_nudge_used is False
+    assert ctx.session.events == ["todo_close_hold", "todo_close_release"]
+    assert rail._todo_map["env"]["status"] == "in_progress"
+
+
+@pytest.mark.asyncio
+async def test_close_started_tasks_as_skipped_only_emits_frontend_events() -> None:
+    """关闭任务段只发界面事件:进行中的待办标为跳过,待办文件与状态不变。"""
+    rail = _rail_with_open_task()
+    session = _FakeSession()
+
+    await rail.close_started_tasks_as_skipped(session)
+
+    assert session.events == ["task.complete"]
+    assert session.payloads[0]["task_id"] == "todo:env"
+    assert session.payloads[0]["status"] == "skipped"
+    assert rail._todo_map["env"]["status"] == "in_progress"
 
 
 @pytest.mark.asyncio

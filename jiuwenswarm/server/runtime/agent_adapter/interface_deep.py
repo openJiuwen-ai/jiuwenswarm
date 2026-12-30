@@ -10072,6 +10072,10 @@ class JiuWenSwarmDeepAdapter:
             _RailBuildInfo(
                 "_sensitive_text_recovery_rail",
                 _build_sensitive_text_recovery_rail,
+                {
+                    "config_base": config_base,
+                    "task_execution_rail": lambda: self._task_execution_rail or self._task_planning_rail,
+                },
             ),
             _RailBuildInfo(
                 "_deepresearch_execution_rail",
@@ -10818,6 +10822,20 @@ class JiuWenSwarmDeepAdapter:
                     self._model,
                     self._default_model_name or config.get("model_name", "gpt-4"),
                 )
+
+        # 文本审核回退 rail 不随 configure 重建:按新配置原位更新回退次数。
+        recovery_rail = getattr(self, "_sensitive_text_recovery_rail", None)
+        if recovery_rail is not None:
+            from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+                resolve_rollback_rounds,
+            )
+
+            guard_cfg = (config_base or {}).get("execution_guard")
+            recovery_rail.rollback_rounds = resolve_rollback_rounds(
+                guard_cfg.get("sensitive_text_rollback_rounds")
+                if isinstance(guard_cfg, dict)
+                else None
+            )
 
         # Reuse existing SkillUseRail to preserve dynamically loaded skills
         # from activate_package() / load_harness_config().  When agentic

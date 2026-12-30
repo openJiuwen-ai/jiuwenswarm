@@ -314,6 +314,13 @@ class ConcurrentSafeTaskPlanningRail(TaskPlanningRail):
         used to overwrite in-memory completions with stale PENDING todos and
         left the outer loop replaying the same query forever.
         """
+        from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+            ROLLBACK_COUNT_EXTRA_KEY,
+        )
+        from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import turn_extra
+
+        if ROLLBACK_COUNT_EXTRA_KEY in turn_extra(ctx):
+            return
         if self._iteration_interrupted(ctx):
             await self._clear_task_plan(ctx)
             logger.info(

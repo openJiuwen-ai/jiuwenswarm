@@ -29,6 +29,9 @@ from openjiuwen.harness.tools.todo_store import (
     snapshot_from_result,
 )
 
+from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+    ROLLBACK_COUNT_EXTRA_KEY,
+)
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     is_todo_close_nudge,
 )
@@ -505,11 +508,25 @@ class FlashTodoRail(DeepAgentRail):
         self._inject_todo_section()
         if self._waiting_or_stopped(ctx):
             return
+        if self._in_rollback(ctx):
+            # 回退后的正文是向用户的说明,不是任务结果:先在正文发出前关闭本轮打开的
+            # 任务段,并跳过待办收尾提醒,说明正文原样送达。
+            if self._task_events_enabled and self._plan is not None:
+                await self._plan.close_segments(ctx.session)
+            else:
+                await self._close_lazy_task_segments(ctx.session)
         self._inject_step_warning()
         if self.turn_guard is None:
             await self.arm_close(ctx)
 
+    @staticmethod
+    def _in_rollback(ctx) -> bool:
+        extra = getattr(ctx, "extra", None)
+        return isinstance(extra, dict) and ROLLBACK_COUNT_EXTRA_KEY in extra
+
     async def arm_close(self, ctx, *, hold_reply=False):
+        if self._in_rollback(ctx):
+            hold_reply = False
         can_nudge = self._can_nudge(ctx)
         await self._close_gate.arm(ctx.session, can_nudge=can_nudge)
         self._hold_failed = bool(self._task_events_enabled and can_nudge and not self._close_gate.used
@@ -533,6 +550,11 @@ class FlashTodoRail(DeepAgentRail):
         scrub = self._refusal_scrub
         if guard is None:
             gate.join_delivery_hold(ctx)
+        if self._in_rollback(ctx):
+            # 回退收尾说明不替换正文、不追加未完成待办后缀:放行已暂存的正文。
+            await gate.finish(ctx.session, dropped=False)
+            await scrub.finish(ctx.session, dropped=False)
+            return
         if self._waiting_or_stopped(ctx):
             await gate.finish(ctx.session, dropped=False)
             await scrub.finish(ctx.session, dropped=False)
@@ -1256,6 +1278,12 @@ class FlashTodoRail(DeepAgentRail):
             if todo_id in self._task_started and todo_id not in self._task_closed:
                 await self._emit_task_complete(session, row, "skipped")
 
+    async def close_started_tasks_as_skipped(self, session: Any) -> None:
+        if self._task_events_enabled and self._plan is not None:
+            await self._plan.close_segments(session)
+        else:
+            await self._close_lazy_task_segments(session)
+
     async def _publish_todo_updated(self, session: Any, result: Any) -> None:
         """用修改引擎回执里的已提交快照补发 todo.updated。
 
@@ -1336,7 +1364,8 @@ class FlashTodoRail(DeepAgentRail):
             logger.warning("[FlashTodoRail] refusal body stream failed: %s", exc)
 
     def _can_nudge(self, ctx) -> bool:
-        return (not self._waiting_or_stopped(ctx) and ctx.session is not None
+        return (not self._waiting_or_stopped(ctx) and not self._in_rollback(ctx)
+                and ctx.session is not None
                 and self._task_events_enabled is not False
                 and bool(self._unfinished_todos)
                 and self.has_rounds_to_close_and_reply(ctx))

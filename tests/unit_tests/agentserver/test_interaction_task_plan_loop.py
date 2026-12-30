@@ -132,6 +132,49 @@ async def test_next_work_regenerated_while_plan_has_pending():
 
 
 @pytest.mark.asyncio
+async def test_rollback_turn_clears_plan_and_stops_auto_continue() -> None:
+    """内容审核回退结束本轮后清空任务计划桥接,外层循环不再用原请求自动续跑。"""
+    from openjiuwen.core.foundation.llm import AssistantMessage
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ModelCallInputs
+    from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+        ROLLBACK_COUNT_EXTRA_KEY,
+        SensitiveTextRecoveryRail,
+    )
+
+    agent, session = _make_agent_with_plan()
+    added: list = []
+
+    async def _add(message) -> None:
+        added.append(message)
+
+    rail = SensitiveTextRecoveryRail(rollback_rounds=2)
+    rail.init(agent)
+    content = "刚才的请求被内容安全审核拦截。"
+    ctx = AgentCallbackContext(
+        agent=agent,
+        session=session,
+        context=SimpleNamespace(add_messages=_add),
+        extra={ROLLBACK_COUNT_EXTRA_KEY: 1},
+        inputs=ModelCallInputs(response=AssistantMessage(content=content)),
+    )
+    await rail.after_model_call(ctx)
+
+    assert agent._has_remaining_tasks(session) is False
+    assert agent.load_state(session).task_plan is None
+    coordinator, controller = await agent.prepare_interaction_task_loop(session)
+    work = RoundWorkItem.user(request_id="req-1", inputs={"query": "user query"})
+    next_work = agent._build_interaction_next_work(
+        work=work,
+        result={"output": content, "result_type": "answer"},
+        session=session,
+        coordinator=coordinator,
+        controller=controller,
+    )
+    assert next_work is None
+    assert [message.content for message in added] == [content]
+
+
+@pytest.mark.asyncio
 async def test_held_output_lease_blocks_new_attach():
     """验证 已有消费者持有输出租约时新的 attach 拿不到租约。"""
     from openjiuwen.harness.schema.interaction import OutputLeaseManager

@@ -160,6 +160,31 @@ async def test_after_task_iteration_persists_memory_completion_before_disk_refre
 
 
 @pytest.mark.asyncio
+async def test_after_task_iteration_skips_refresh_after_sensitive_rollback():
+    from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+        ROLLBACK_COUNT_EXTRA_KEY,
+    )
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+        _begin_turn,
+        _end_turn,
+    )
+
+    rail = module.ConcurrentSafeTaskPlanningRail()
+    refresh = AsyncMock()
+    rail._refresh_task_plan_from_todos = refresh
+    session = SimpleNamespace(get_session_id=lambda: "s")
+    outer = SimpleNamespace(session=session, extra={})
+    _begin_turn(outer)
+    try:
+        outer.extra[ROLLBACK_COUNT_EXTRA_KEY] = 1
+        ctx = AgentCallbackContext(agent=SimpleNamespace(), session=session, extra={})
+        await rail.after_task_iteration(ctx)
+        refresh.assert_not_awaited()
+    finally:
+        _end_turn(outer)
+
+
+@pytest.mark.asyncio
 async def test_persistent_reminder_stays_pending_outside_the_plan():
     """A remembered todo must not be completed when the outer loop finishes."""
     reminder = TodoItem(

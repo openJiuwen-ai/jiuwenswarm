@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_03 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-23 |
+| 修订日期 | 2026-12-30 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（与 [[S_02]] 同文件的另一机制面：`_todo_close_nudge_message` / `_attach_todo_close_nudge` / `_arm/_finish/_retry/_mark/_write_todo_close_control` / `_reject_todo_close_nudge` / `_is_last_react_iteration` / `_started_in_progress_tasks`）<br>`jiuwenswarm/server/runtime/agent_adapter/todo_close_text_hold.py`（117 行，adapter 侧缓冲状态机）<br>消费点：`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py` stream() 主循环（实例创建 ~21056、first_chunk 判定 ~21121、decide 分派 ~21206、buffer push ~21298、`_parse_stream_chunk` 剔除 ~22402）<br>配合面（不展开）：`skill_turbo/rails/skill_prompt_rail.py` 的 guide 文本与 `_PPT_DELIVERY_SUMMARY_POST_TOOL_HINT`、`JiuSwarmStreamEventRail` 对 nudge 的静默处理 |
 | 装配点 | rail 侧随 [[S_02]]（config `enable_task_execution_rail`，默认 False）一并装配，无独立开关；adapter 侧在每条用户请求的 stream() 循环内新建 `TodoCloseTextHold()` 实例（per-request 生命周期） |
 
@@ -43,7 +43,7 @@
 nudge 假调用 `name="todo_modify"`（`TODO_CLOSE_NUDGE_TOOL_NAME`，与真工具**同名**），id 形如 `todo-close-nudge-{uuid12}`（`TODO_CLOSE_NUDGE_ID_PREFIX`）。`is_todo_close_nudge` 只认 id 前缀。nudge 的 `before_tool_call` 走 `_reject_todo_close_nudge`：`mark_skipped(ctx)` 拦截执行（否决标记 per-call：新 core 落 `AgentCallbackContext` 的 marker，旧 core 回落 `extra["_skip_tool"]`，见 [B_14](../bugfix/B_14_skip-tool-per-call-marker.md)），tool_result/tool_msg = 中文收口指令（含"上一轮正文视为作废、必须完整重写"）；**不改 todo.json、不触发 auto_advance、`after_tool_call` 直接 return**。流式侧 `JiuSwarmStreamEventRail` 对 nudge 同样不发 tool_call/tool_update/tool_result 帧（用户全程不可见）。
 
 **N3 挂接前置条件（全过才挂）**
-`_attach_todo_close_nudge` 七条闸门，任一不过即返回 False：① `_todo_close_nudge_used` 已用；② `ctx.session is None`；③ response 已有 tool_calls（真工具调用照常走）；④ `finish_reason == "length"`（截断重试会持久化无配对 tool_result 的 assistant 消息，不能拦）；⑤ `_is_last_react_iteration`（最后一轮没有空间补一轮回复）；⑥ content 为空；⑦ `_started_in_progress_tasks()` 为空。
+`_attach_todo_close_nudge` 八条闸门，任一不过即返回 False：① `_todo_close_nudge_used` 已用；② `ctx.session is None`；③ `ctx.extra` 含 `ROLLBACK_COUNT_EXTRA_KEY`（请求处于回退收尾状态，本次回复是向用户说明情况的收尾说明而非任务结果，未完成的待办保持原状；键由 [B_41](../bugfix/B_41_sensitive-text-turn-rollback.md) 的 `SensitiveTextRecoveryRail` 定义并写入，本 rail 只读）；④ response 已有 tool_calls（真工具调用照常走）；⑤ `finish_reason == "length"`（截断重试会持久化无配对 tool_result 的 assistant 消息，不能拦）；⑥ `_is_last_react_iteration`（最后一轮没有空间补一轮回复）；⑦ content 为空；⑧ `_started_in_progress_tasks()` 为空。
 
 **N4 挂接即抹除原响应**
 attach 成功时 `response.content = ""` 且 `response.tool_calls = [nudge]`——历史里留下原文会让下一轮误以为"已送达"（适配器此刻还没下发挂起的流式块）。
@@ -81,7 +81,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 |---|---|---|
 | `before_model_call` | — | 先 `_bind_context_to_in_progress_task`（[[S_02]]）再 `_arm_todo_close_text_hold` |
 | `after_model_call` | — | `dropped = _attach_todo_close_nudge(ctx)`，finally `_finish_todo_close_text_hold(ctx, dropped=dropped)`——attach 抛错也必须结账 |
-| `_attach_todo_close_nudge(ctx)` | → `bool` | 七闸门（N3）→ 抹除原响应（N4）→ 置 `_todo_close_nudge_used` |
+| `_attach_todo_close_nudge(ctx)` | → `bool` | 八闸门（N3）→ 抹除原响应（N4）→ 置 `_todo_close_nudge_used` |
 | `_arm_todo_close_text_hold(ctx)` | — | 先重试（N7）→ 四闸门（undelivered 在账 / hold_pending / nudge 已用 / 最后迭代 / 无开放任务，任中即不布防）→ 发 hold 帧 |
 | `_finish_todo_close_text_hold(ctx, *, dropped)` | — | session None 直接清三态；want_drop 走 drop 帧否则 release 帧；未布防且无对应 undelivered 则不发（省帧） |
 | `_retry_undelivered_todo_close(ctx)` | — | N7 重试 |
@@ -127,7 +127,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 **P1 正常放行（release 路径，多数轮次）**：before_model_call 无开放任务/未布防 → 无控制帧 → 正文正常流式。布防了的正常轮：hold 帧 → llm_output 入缓冲（用户侧零输出）→ after_model_call attach 返回 False（有 tool_calls 或判定不过）→ release 帧 → adapter flush 缓冲下发（含气泡边界帧）。
 
-**P2 nudge 拦截闭环（drop 路径）**：hold 帧 → 正文入缓冲 → 纯文本收尾且七闸门全过 → attach 抹除原响应挂 nudge（N4）→ drop 帧（缓冲正文作废，N6）→ ReAct 因 tool_calls 非空继续 → before_tool_call 拦截 nudge 返回收口指令（N2）→ 分支一：模型调真 todo_modify 标 completed → [[S_02]] P3 闭环发 task.complete；分支二：本步仍在等待后台任务、外部服务或用户补充信息，模型保留真实 in_progress 并在下一轮文本说明进度/阻塞 → 下一轮纯文本收尾（N1 已用，不再拦；hold 亦不再布防）→ 正文直达用户。文案同时禁止为绕过提示反复调用无状态变化的 todo_modify，避免同参幂等调用累加到工具循环全局断路器。
+**P2 nudge 拦截闭环（drop 路径）**：hold 帧 → 正文入缓冲 → 纯文本收尾且八闸门全过 → attach 抹除原响应挂 nudge（N4）→ drop 帧（缓冲正文作废，N6）→ ReAct 因 tool_calls 非空继续 → before_tool_call 拦截 nudge 返回收口指令（N2）→ 分支一：模型调真 todo_modify 标 completed → [[S_02]] P3 闭环发 task.complete；分支二：本步仍在等待后台任务、外部服务或用户补充信息，模型保留真实 in_progress 并在下一轮文本说明进度/阻塞 → 下一轮纯文本收尾（N1 已用，不再拦；hold 亦不再布防）→ 正文直达用户。文案同时禁止为绕过提示反复调用无状态变化的 todo_modify，避免同参幂等调用累加到工具循环全局断路器。
 
 **P3 失败重试**：finish 阶段 drop/release 帧写失败 → `undelivered` 记账 → 下一次 before_model_call 的 `_retry_undelivered_todo_close` 首先重发 → 成功清账后本轮才继续 arm 判定。极端情况下 release 永远没到 → adapter 侧 commit 帧兜底（N9）。
 
@@ -141,7 +141,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 | buffer | armed 外层 llm_output | push 后 continue |
 | pass | 其余（含 foreign llm_output、llm_usage、llm_reasoning……） | 正常下发 |
 
-**P5 不达路径**：`finish_reason=length` 截断轮（不挂 nudge，但 hold 已布防 → release 放行）；最后 ReAct 迭代（不挂不布防，正文照常流式）；force_finish 路径（deepresearch 直显等）不进 after_model_call，维持各自原有收尾行为；无 started in_progress（三态全部静默）。
+**P5 不达路径**：`finish_reason=length` 截断轮（不挂 nudge，但 hold 已布防 → release 放行）；请求处于回退收尾状态（不挂 nudge，hold 已布防 → release 放行，待办状态不变）；最后 ReAct 迭代（不挂不布防，正文照常流式）；force_finish 路径（deepresearch 直显等）不进 after_model_call，维持各自原有收尾行为；无 started in_progress（三态全部静默）。
 
 ## 6. 异常分支与退出路径
 
@@ -159,6 +159,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 |---|---|---|
 | 纯文本收尾挂一次 nudge | 挂接且仅一次 | `test_text_only_ending_attaches_one_todo_close_nudge` |
 | 截断（finish_reason=length）不挂 | 不挂 | `test_truncated_text_does_not_attach_nudge` |
+| 回退收尾说明不挂（请求处于回退收尾状态） | 不挂，正文保留并 release，待办状态不变 | `test_rollback_closing_reply_does_not_attach_nudge` |
 | 最后 ReAct 迭代不挂 | 不挂 | `test_last_react_iteration_does_not_attach_nudge` |
 | 有真 tool_calls 时不改响应 | 保留原调用 | `test_text_only_ending_keeps_real_tool_calls` |
 | 无开放任务不挂 | 不挂 | `test_text_only_ending_skipped_without_open_task` |
@@ -180,11 +181,11 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 | foreign llm_output 不缓冲 | N8 | `test_foreign_llm_output_is_not_buffered` |
 | 旧格式 chunk 路径剔除控制帧 | N11② | `test_parse_stream_chunk_drops_todo_close_control` |
 
-（前 14 项位于 `tests/unit_tests/agentserver/rails/test_task_execution_todo_close_nudge.py`，后 7 项位于上一级 `tests/unit_tests/agentserver/test_todo_close_text_hold.py`。）
+（前 15 项位于 `tests/unit_tests/agentserver/rails/test_task_execution_todo_close_nudge.py`，后 7 项位于上一级 `tests/unit_tests/agentserver/test_todo_close_text_hold.py`。）
 
 ## 8. 修改检查单
 
-1. 改 nudge 拦截条件（N3 七闸门）→ 逐条评估"拦不住"（正文吞进任务段）与"拦错"（死循环/截断轮被拦）两侧后果，跑 `test_task_execution_todo_close_nudge.py` 全量
+1. 改 nudge 拦截条件（N3 八闸门）→ 逐条评估"拦不住"（正文吞进任务段）与"拦错"（死循环/截断轮被拦）两侧后果，跑 `test_task_execution_todo_close_nudge.py` 全量
 2. 改三帧类型名或 payload → rail 侧 `import` 单一真相源（todo_close_text_hold.py）+ interface_deep 消费点 + N11 三处不可见保证同步
 3. 改 drop/release 语义 → **绝不可**把 drop 失败重写成 release（N6 是产品语义不是实现细节）
 4. 改 commit 帧集合 → 评估"定案帧"完备性：漏一种 = 该路径正文卡死到请求结束
@@ -203,6 +204,8 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 ## 10. Flash 本轮未完成工作的有界续接
 
 `FlashTodoRail` 使用 `FlashCloseGate` 管理待办催办。只有本轮接纳的未完成普通任务参与催办，显式续跑可恢复同一计划。查询、持久提醒和旧代任务不单独触发催办。停止、等待审批、拒答、异常、截断和轮次不足时不追加内部调用。催办不修改任务，用户停止保留任务状态。
+
+请求处于内容审核回退收尾状态（`ROLLBACK_COUNT_EXTRA_KEY`）时同样不催办：回退重试的模型调用前先以 skipped 关闭本轮打开的任务段，模型说明正文原样送达，不追加未完成待办后缀。见 [B_41](../bugfix/B_41_sensitive-text-turn-rollback.md)。
 
 当前 `FlashTurnGuardRail` 通过 `FlashTodoRail` 复用同一个 `FlashCloseGate`，每次模型调用最多暂存一次正文，不创建回合协调器。先判断是否需要催办待办，没有触发催办时再检查交付。流式路径用 `todo_close_drop` 携带本次票据，适配器确认正文仍在缓冲区后才丢弃。确认或写入失败时保留原答复。待办催办和文件提醒各有一次机会，同请求续跑或审批恢复不重复提醒文件。
 

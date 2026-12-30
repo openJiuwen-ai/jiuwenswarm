@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_02 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-23 |
+| 修订日期 | 2026-12-30 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（3,113 行，主体）<br>`jiuwenswarm/agents/harness/common/rails/artifact_state_sync.py`（产物后处理读登记再观测，N15）<br>`jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（304 行）<br>`jiuwenswarm/common/todo_snapshot.py`（快照格式化与代际过滤，纯函数）<br>`jiuwenswarm/common/todo_generation.py`（代际过滤纯函数；token 语义见 S_01 N5）<br>上游依赖（agent-core，无本仓 AGENTS.md 覆盖）：`openjiuwen/harness/rails/base.py`（DeepAgentRail）、`openjiuwen/harness/rails/task_planning_rail.py`（CodeTaskPlanningRail 的父类） |
 | 装配点 | deep 侧：`server/runtime/agent_adapter/interface_deep.py` `_build_task_execution_rail` + `_RailBuildInfo("_task_execution_rail", ...)`，config 门控 `enable_task_execution_rail`（默认 **False**），切换需重启实例（by design）；每轮 `bind_request` 经 `set_skill_turbo_request_metadata(meta)` 注入请求 metadata 副本。code 侧：`interface_code.py` 与 `swarm/providers/code_rails.py` 各返回一个 `CodeTaskPlanningRail()` |
 
@@ -102,6 +102,7 @@ Flash 主会话直接调用本地 `write_file` 且 `file_path` 为相对路径�
 | `get_current_task_id()` | → `str \| None` | 读 `_ACTIVE_TASK_ID` |
 | `set_skill_turbo_request_metadata(metadata)` | — | adapter 每轮 bind_request 注入请求 metadata 副本（workspace 从副本直读，见 P1） |
 | `external_todo_completion_events(session_id, task_id, *, parent_request_id)` | → `list[OutputSchema]` | rail 钩子外完成一项时构造 `[task.complete, task.update]`（不 write_stream，调用方自行下发）；目标缺失返回 [] |
+| `close_started_tasks_as_skipped(session)` | — | 本轮打开且仍在进行中的任务各发一条 `skipped` 的 `task.complete`，关闭界面上仍打开的任务段；只发界面事件，不改待办文件与状态。供 [B_41](../bugfix/B_41_sensitive-text-turn-rollback.md) 的内容审核回退在发出说明正文前调用 |
 
 ### 3.2 模块级公开函数（产物检测，与 SkillTurboArtifactRail 共享）
 
@@ -186,6 +187,7 @@ Flash 主会话直接调用本地 `write_file` 且 `file_path` 为相对路径�
 | deferred in_progress 项直接 completed | start+complete 连发 | `test_deferred_in_progress_completed_emits_start_then_complete` |
 | pending 直达 completed | start→complete | `test_pending_to_completed_emits_start_then_complete` |
 | 外部完成构造事件对 | [complete, update] | `test_external_todo_completion_events_build_complete_and_update` |
+| 按跳过关闭本轮任务段 | 每项一条 skipped 的 task.complete，待办状态不变 | `test_close_started_tasks_as_skipped_only_emits_frontend_events` |
 | 并行工具 skill_name 匹配优先于首个 in_progress | 绑定到匹配项 | `test_resolve_prefers_skill_name_over_first_in_progress` |
 | 前缀未完时后项 completed | 立即补 start+complete、状态 completed | `test_later_complete_emits_immediately_without_deferral` |
 | todo.json 无 index 字段时 task_index 回退列表序 | 回退 | `test_task_update_uses_list_index_when_json_has_no_index_field` |
