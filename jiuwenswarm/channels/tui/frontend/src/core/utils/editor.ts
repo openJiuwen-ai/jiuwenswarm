@@ -210,29 +210,50 @@ function spawnGuiEditorSync(tui: TUI, editor: string, filePath: string, onExit?:
 // Terminal editor: synchronous spawn (blocking)
 // ---------------------------------------------------------------------------
 
+/**
+ * Resolve the real executable + argv for a Windows launch.
+ *
+ * `start` is a cmd.exe builtin, so it used to be launched through a shell
+ * (`start /wait "" notepad "<path>"`). Translate it into a direct executable
+ * call instead: the file path then travels as a literal argv entry and shell
+ * metacharacters such as `& | > ^ ( )` are never interpreted.
+ */
+function resolveWin32Launch(cmd: string, fullArgs: string[]): { program: string; args: string[] } {
+  if (cmd !== "start") {
+    return { program: cmd, args: fullArgs };
+  }
+
+  const rest = fullArgs[0] === "/wait" ? fullArgs.slice(1) : fullArgs;
+  // `start` reads a leading empty token ("") as the window title.
+  const target = rest[0] === "" ? rest.slice(1) : rest;
+  const [program, ...programArgs] = target;
+  if (!program || programArgs.length === 0) {
+    // Nothing launchable after `start` (e.g. EDITOR="start"): open the file
+    // with notepad directly, which also needs no shell.
+    return { program: "notepad.exe", args: target };
+  }
+
+  return { program, args: programArgs };
+}
+
 function spawnEditorSync(cmd: string, args: string[], filePath: string): SpawnSyncReturns<string | Buffer> {
-  const spawnOptions: SpawnSyncOptions = { stdio: "inherit" };
+  const spawnOptions: SpawnSyncOptions = { stdio: "inherit", shell: false };
   const fullArgs = [...args, filePath];
 
   if (process.platform === "win32") {
-    if (cmd === "start") {
-      const waitFlag = fullArgs[0] === "/wait" ? "/wait " : "";
-      const programArgs = waitFlag ? fullArgs.slice(1) : fullArgs;
-      const quoted = programArgs.map((a) => `"${a}"`).join(" ");
-      return spawnSync(`start ${waitFlag}"" ${quoted}`, { ...spawnOptions, shell: true });
-    }
-    const quoted = fullArgs.map((a) => `"${a}"`).join(" ");
-    return spawnSync(`${cmd} ${quoted}`, { ...spawnOptions, shell: true });
+    const launch = resolveWin32Launch(cmd, fullArgs);
+    return spawnSync(launch.program, launch.args, spawnOptions);
   }
 
   return spawnSync(cmd, fullArgs, spawnOptions);
 }
 
 function spawnFallbackSync(filePath: string): SpawnSyncReturns<string | Buffer> {
-  const spawnOptions: SpawnSyncOptions = { stdio: "inherit" };
+  const spawnOptions: SpawnSyncOptions = { stdio: "inherit", shell: false };
 
   if (process.platform === "win32") {
-    return spawnSync(`start /wait "" notepad "${filePath}"`, { ...spawnOptions, shell: true });
+    // notepad.exe takes the path as a literal argv entry — no shell involved.
+    return spawnSync("notepad.exe", [filePath], spawnOptions);
   }
 
   return spawnSync("vi", [filePath], spawnOptions);
@@ -253,7 +274,7 @@ function spawnFallbackSync(filePath: string): SpawnSyncReturns<string | Buffer> 
  * use the false return to show a copyable path hint instead.
  */
 export function openFolderInExplorer(folderPath: string): boolean {
-  const spawnOptions: SpawnSyncOptions = { stdio: "inherit" };
+  const spawnOptions: SpawnSyncOptions = { stdio: "inherit", shell: false };
 
   // Ensure folder exists before opening (explorer opens Documents if path doesn't exist)
   if (!existsSync(folderPath)) {
@@ -265,7 +286,9 @@ export function openFolderInExplorer(folderPath: string): boolean {
   }
 
   if (process.platform === "win32") {
-    spawnSync(`explorer "${folderPath}"`, { ...spawnOptions, shell: true });
+    // explorer.exe takes the path as a literal argv entry — no shell involved,
+    // so `& | > ^ ( )` in the folder name are not interpreted.
+    spawnSync("explorer.exe", [folderPath], spawnOptions);
     return true;
   } else if (process.platform === "darwin") {
     spawnSync("open", ["-R", folderPath], spawnOptions);
