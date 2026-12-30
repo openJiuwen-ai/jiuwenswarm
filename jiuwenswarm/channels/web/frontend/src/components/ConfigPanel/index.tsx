@@ -18,6 +18,10 @@ import {
   type ModelIdentity,
 } from "./openaiAccountModelState";
 import { ConfigFieldHintLabel } from "./ConfigFieldHintLabel";
+import {
+  REQUIRED_MODEL_FIELD_SET,
+  findMissingRequiredModelFields,
+} from "./requiredModelFields";
 import { PersonalContextSettingsPanel } from '../PersonalContext/SettingsPanel';
 import { PermissionsToolsEditor } from "./PermissionsToolsEditor";
 import { SensitiveMaskPanel, type SensitiveMaskHandle } from "./SensitiveMaskPanel";
@@ -307,8 +311,6 @@ const THIRD_PARTY_API_KEYS = new Set([
   "serper_api_key",
   "github_token",
 ]);
-const REQUIRED_MODEL_FIELDS = ["api_base", "api_key", "model", "model_provider"] as const;
-const REQUIRED_MODEL_FIELD_SET = new Set<string>(REQUIRED_MODEL_FIELDS);
 const EVOLUTION_KEYS = new Set(["evolution_enabled", "skill_create"]);
 
 // 模型字段长度校验常量
@@ -4072,13 +4074,8 @@ export function ConfigPanel({
     onHasChangesChange?.(hasChanges);
   }, [hasChanges, onHasChangesChange]);
   const missingRequiredModelFields = useMemo(
-    () => REQUIRED_MODEL_FIELDS.filter((key) => {
-      if (key === "api_key" && isOpenAIAccountProvider(draftValues.model_provider)) {
-        return false;
-      }
-      return !(draftValues[key] ?? "").trim();
-    }),
-    [draftValues],
+    () => findMissingRequiredModelFields(draftValues, draftModels),
+    [draftValues, draftModels],
   );
   const hasMissingRequiredModelFields = missingRequiredModelFields.length > 0;
   const hasDuplicateAgentNames = useMemo(
