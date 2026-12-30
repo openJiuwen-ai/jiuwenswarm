@@ -37,7 +37,7 @@ globalThis.document = bootstrapDom.window.document;
 const {
   ChatTimelineList, MessageItem, useChatStore, useSessionStore, useTeamSelectorStore,
   applyTeamSnapshotToSession, setTeamOrganizationUiEnabled,
-  humanMemberDeliveries, withArtifactReferences,
+  humanMemberDeliveries,
 } = await import('../node_modules/.cache/organization-leader-identity/identity.mjs');
 
 async function withOrganizationIdentity(run) {
@@ -120,24 +120,23 @@ test('human deliveries render one addressed message per human and omit AI recipi
   });
 });
 
-test('path-derived file cards render only in enterprise while ordinary personal file cards remain', async () => {
+test('paths in message text never create file cards in either edition while ordinary file cards remain', async () => {
   await withOrganizationIdentity(async ({ root }) => {
     const path = '/home/app/team-workspace/artifacts/report.md';
     const render = async message => act(async () => root.render(createElement(A2UIProvider, null,
       createElement(MessageItem, { key: message.id, message, hideMeta: true, showAvatar: false }),
     )));
-    const raw = { id: 'personal-path', role: 'assistant', timestamp: '2026-11-27T00:00:00Z', content: path };
-    window.__JIUWENSWARM_EDITION__ = 'personal';
-    await render(withArtifactReferences(raw));
-    assert.equal(document.querySelector('[data-testid="chat-panel-file-download-btn"]'), null);
-    assert.ok(document.body.textContent.includes(path));
-    await render(withArtifactReferences({ ...raw, id: 'personal-file', fileItems: [{
-      name: 'report.md', path, size: 0, mime_type: 'text/markdown', download_url: '/file-api/download?token=real', download_token: 'real',
-    }] }));
-    assert.ok(document.querySelector('[data-testid="chat-panel-file-download-btn"]'));
-    window.__JIUWENSWARM_EDITION__ = 'enterprise';
-    await render(withArtifactReferences({ ...raw, id: 'enterprise-path' }));
-    assert.ok(document.querySelector('[data-testid="chat-panel-file-download-btn"]'));
+    const raw = { id: 'path', role: 'assistant', timestamp: '2026-11-27T00:00:00Z', content: path };
+    for (const edition of ['personal', 'enterprise']) {
+      window.__JIUWENSWARM_EDITION__ = edition;
+      await render({ ...raw, id: `${edition}-path` });
+      assert.equal(document.querySelector('[data-testid="chat-panel-file-download-btn"]'), null, edition);
+      assert.ok(document.body.textContent.includes(path), edition);
+      await render({ ...raw, id: `${edition}-file`, fileItems: [{
+        name: 'report.md', path, size: 0, mime_type: 'text/markdown', download_url: '/file-api/download?token=real', download_token: 'real',
+      }] });
+      assert.ok(document.querySelector('[data-testid="chat-panel-file-download-btn"]'), edition);
+    }
   });
 });
 

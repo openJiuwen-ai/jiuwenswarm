@@ -1,4 +1,4 @@
-import { humanMemberDeliveries, withArtifactReferences } from '../../features/humanMemberDeliveries';
+import { humanMemberDeliveries } from '../../features/humanMemberDeliveries';
 /**
  * ChatPanel 组件
  *
@@ -342,14 +342,6 @@ function ActiveTeamGroupEntry({
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
   );
-  useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
-    const chat = useChatStore.getState();
-    for (const message of messages) {
-      const normalized = withArtifactReferences(message);
-      if (normalized !== message) chat.updateMessage(activeSessionId, message.id, normalized);
-    }
-  }, [activeSessionId, mode, messages]);
   const hasVisibleMembers = teamMembers.some(
     (m) => m.member_id && m.member_id !== 'user' && !isTeamLeaderMember(m.member_id),
   );
