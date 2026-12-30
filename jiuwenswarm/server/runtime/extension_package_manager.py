@@ -4927,7 +4927,8 @@ _PACKAGE_LOCKS_GUARD = threading.Lock()
 def package_lock(kind: str, package_id: str):
     """Serialize concurrent updates of one (kind, package_id).
 
-    Only the group update flow takes this lock; delete/install/uninstall stay
+    Group edits lock by package ID. Imports use a separate key per workspace
+    because the ID is only known after extraction. Delete/install/uninstall stay
     lock-free because the two-step rename swap gives readers a consistent
     whole-old-or-whole-new package view and startup reconciliation heals a
     crash-left backup. Keys differ per kind, so cross-kind races (e.g.
@@ -6126,12 +6127,15 @@ def import_agent_template(params: dict) -> dict:
 
 def import_agent_group_definition(params: dict) -> dict:
     """Store a local AgentGroup definition without installing it."""
-    return _import_package_from_path(
-        params,
-        kind=_AGENT_GROUP_KIND,
-        kind_label="agent_group",
-        package_type="agent_group",
-    )
+    # Keep the duplicate check and rollback together so a losing import
+    # cannot delete the successful import. Release before memory restoration.
+    with package_lock("agent_group_import", str(get_local_root(_AGENT_GROUP_KIND))):
+        return _import_package_from_path(
+            params,
+            kind=_AGENT_GROUP_KIND,
+            kind_label="agent_group",
+            package_type="agent_group",
+        )
 
 
 def import_agent_group(params: dict) -> dict:
@@ -6360,9 +6364,9 @@ def install_agent_group(params: dict) -> None:
             logger.warning("Installed builtin agent_group %r but could not record its seed marker: %s", package_id, exc)
     if not already_installed:
         try:
-            from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+            from jiuwenswarm.agents.harness.common.memory.team_memory_members import restore_expert_group_memory
 
-            managed_memory_http.restore_group_members(package_id, templates)
+            restore_expert_group_memory(package_id, templates)
         except Exception as exc:
             logger.warning(
                 "Installed agent group %s, but could not schedule memory restoration (%s). "
@@ -6459,7 +6463,7 @@ async def install_agent_group_with_hub(
             downloader=downloader or _create_package_hub_downloader("agent_group"),
         )
         package_id = result.package_id
-    install_agent_group({"id": package_id})
+    await asyncio.to_thread(install_agent_group, {"id": package_id})
     if store.get(requested_id) or store.get_by_package_id(package_id):
         upsert_agent_group_marketplace_entry(package_id, installed=True, source="hub")
 
