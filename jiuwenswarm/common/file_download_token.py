@@ -234,7 +234,8 @@ def _load_or_create_secret_locked(secret_file: Path) -> str:
     existing, state, source = _load_existing_secret(secret_file)
     if state == "ok":
         if source is not None and source != secret_file:
-            raw = source.read_text(encoding="utf-8").strip()
+            # 复用有界读取：超限或读不到时跳过写回，避免整文件读入内存。
+            raw = _read_raw_secret_file(source) or ""
             if raw.startswith("sg://"):
                 _write_secret_file(secret_file, raw)
         return existing
