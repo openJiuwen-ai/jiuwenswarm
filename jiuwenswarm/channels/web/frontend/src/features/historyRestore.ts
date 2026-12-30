@@ -564,7 +564,7 @@ interface BeginHistoryRestoreOptions {
   sessionId: string;
   subagentId?: string;
   /** Continue initial restore past batches with no restorable content. */
-  requestNextBatch: (cursor: string) => Promise<unknown>;
+  requestNextBatch: (cursor: string, onRequestId: (id: string) => void) => Promise<unknown>;
   /** Validate recovery against the live turn before publishing any history data. */
   shouldApply?: () => boolean;
   onDiscard?: () => void;
@@ -615,6 +615,10 @@ export interface HistoryRestoreFailure {
 export interface HistoryRestoreHandle {
   generation: number;
   dispose: () => void;
+}
+
+interface HistoryRequestRestoreHandle extends HistoryRestoreHandle {
+  setRequestId: (id: string) => void;
 }
 
 let restoreGeneration = 0;
@@ -2485,12 +2489,16 @@ function isHistoryBatchEnd(payload: Record<string, unknown>): boolean {
   return markers.some((marker) => marker === true);
 }
 
+// WebSocket gateways can omit the outer request id on event frames.
+function historyFrameRequestId(event: WsEvent): string | undefined {
+  return event.request_id || (typeof event.payload.history_request_id === 'string'
+    ? event.payload.history_request_id : undefined);
+}
+
 /**
  * Identify one record so re-delivery does not append it twice.
  *
- * Frames carry no request id, so a superseded `history.get` that is still streaming is
- * indistinguishable from the active one. Its records are byte-identical, and applying the same
- * record twice would duplicate the user turn and the answer in the restored timeline.
+ * Also deduplicate legacy frames without request ids and repeated records within a stream.
  */
 function historyRecordFingerprint(record: Record<string, unknown>): string | null {
   try {
@@ -2563,7 +2571,7 @@ function readHistoryCursorMeta(
   };
 }
 
-export function beginHistoryRestore(options: BeginHistoryRestoreOptions): HistoryRestoreHandle {
+export function beginHistoryRestore(options: BeginHistoryRestoreOptions): HistoryRequestRestoreHandle {
   const requestKey = makeHistoryRestoreKey(options.sessionId, options.subagentId);
   const restorePendingAskUser = isEnterprise() && !options.subagentId && Boolean(options.onPendingQuestionReplay);
   const releaseLiveEvents = webClient.suspendSessionEvents(options.sessionId);
@@ -2573,6 +2581,8 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
   restoreGeneration = generation;
 
   const entries: HistoryTimelineEntry[] = [];
+  let requestId: string | null = null;
+  const setRequestId = (id: string) => { requestId = id; };
   let requestCursor: string | null = null;
   let cursorMeta: HistoryCursorMeta | null = null;
   let completionTokenUsage: SessionTokenUsageSnapshot | null = null;
@@ -2588,6 +2598,9 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
     if (disposed) {
       return;
     }
+    // A superseded request may still be streaming on the shared event bus.
+    const frameRequestId = historyFrameRequestId(event);
+    if (frameRequestId && frameRequestId !== requestId) return;
 
     const payload = event.payload;
     if (!shouldProcessHistoryPayload(
@@ -2749,10 +2762,11 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
     if (isEmpty && cursorMeta.hasMore && nextCursor) {
       // A filtered batch does not establish that the whole snapshot is empty.
       requestCursor = nextCursor;
+      requestId = null;
       cursorMeta = null;
       resetRestoreTimer();
       void Promise.resolve().then(() => {
-        if (!disposed && !finalized) return options.requestNextBatch(nextCursor);
+        if (!disposed && !finalized) return options.requestNextBatch(nextCursor, setRequestId);
       }).catch((error: unknown) => {
         fail({
           code: 'HISTORY_RESTORE_FAILED',
@@ -2882,7 +2896,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
     }
   }
 
-  const handle: HistoryRestoreHandle = { generation, dispose };
+  const handle: HistoryRequestRestoreHandle = { generation, dispose, setRequestId };
   activeHistoryRequests.set(requestKey, handle);
   function resetRestoreTimer(): void {
     if (restoreTimer) clearTimeout(restoreTimer);
@@ -2937,7 +2951,7 @@ export interface FetchHistoryCursorBatchOptions {
 /** Subscribe before sending the matching cursor-based ``history.get`` request. */
 export function fetchHistoryCursorBatch(
   options: FetchHistoryCursorBatchOptions,
-): HistoryRestoreHandle {
+): HistoryRequestRestoreHandle {
   const requestKey = makeHistoryCursorKey(options.sessionId, options.cursor, options.subagentId);
   replaceActiveHistoryRequest(requestKey);
 
@@ -2954,8 +2968,11 @@ export function fetchHistoryCursorBatch(
   const reassembler = new HistoryRecordReassembler();
   const appliedRecordFingerprints = new Set<string>();
 
+  let requestId: string | null = null;
+  const setRequestId = (id: string) => { requestId = id; };
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
-    if (disposed) return;
+    const frameRequestId = historyFrameRequestId(event);
+    if (disposed || (frameRequestId && frameRequestId !== requestId)) return;
     const payload = event.payload;
     if (!shouldProcessHistoryPayload(
       payload,
@@ -3066,7 +3083,7 @@ export function fetchHistoryCursorBatch(
     });
   }
 
-  const handle: HistoryRestoreHandle = { generation, dispose };
+  const handle: HistoryRequestRestoreHandle = { generation, dispose, setRequestId };
   activeHistoryRequests.set(requestKey, handle);
   restoreTimer = setTimeout(() => {
     fail({ code: 'HISTORY_RESTORE_TIMEOUT', message: 'history restore timed out' });

@@ -784,3 +784,10 @@ test('enterprise ignores a replayed terminal status from the previous approval r
   const personal = await pump([stale, current, final], { edition: 'personal' });
   assert.equal(personal.events[0].payload.request_id, 'old');
 });
+
+test('history stream events retain the owning fetch identity when SSE ids are absent or different', async () => {
+  const withoutId = 'event: history.message\ndata: {"session_id":"s1","status":"done"}\n\n';
+  const withOtherId = frame('history.message', { cursor: null }, 'gateway-id');
+  const { events } = await pump([withOtherId + withoutId], { kind: 'history-stream' });
+  assert.deepEqual(events.map(event => event.request_id), ['r1', 'r1']);
+});

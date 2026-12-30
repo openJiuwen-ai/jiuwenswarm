@@ -433,6 +433,7 @@ class MethodRouter:
                 channel_id=request.channel_id,
                 payload={
                     "event_type": "history.message",
+                    "history_request_id": request.request_id,
                     "status": "error",
                     "error": str(exc),
                     "code": error_code,
@@ -481,6 +482,7 @@ class MethodRouter:
                     channel_id=request.channel_id,
                     payload={
                         "event_type": "history.message",
+                        "history_request_id": request.request_id,
                         "message": chunk_record,
                         "session_id": str(session_id or ""),
                         "subagent_id": str(response_subagent_id or subagent_id or ""),
@@ -580,6 +582,7 @@ class MethodRouter:
             channel_id=request.channel_id,
             payload={
                 "event_type": "history.message",
+                "history_request_id": request.request_id,
                 "status": "done",
                 "session_id": str(session_id or ""),
                 "subagent_id": str(response_subagent_id or subagent_id or ""),

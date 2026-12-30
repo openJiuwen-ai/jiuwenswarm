@@ -678,6 +678,7 @@ class WebClient {
         payload,
         seq: typeof msg.seq === 'number' ? msg.seq : undefined,
         stream_id: typeof msg.stream_id === 'string' ? msg.stream_id : undefined,
+        request_id: typeof msg.request_id === 'string' ? msg.request_id : undefined,
       };
     }
 
@@ -692,6 +693,7 @@ class WebClient {
         event:
           mappedEvent === 'chat.final' && payload.event_type === 'runtime.accepted' ? 'runtime.accepted' : mappedEvent,
         payload,
+        request_id: typeof msg.request_id === 'string' ? msg.request_id : undefined,
       };
     }
 
