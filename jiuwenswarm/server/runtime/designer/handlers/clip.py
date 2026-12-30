@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import logging
 import shutil
 from pathlib import Path
@@ -520,7 +521,8 @@ def collect_clip_reference_slots(
     if selected is None and not character_nids:
         cid_by_node = {nid: cid for cid, nid in solo_by_cid.items()}
         character_nids = [nid for nid in preferred if cid_by_node.get(nid) not in offscreen - partial]
-        if not (character_nids or needed or offscreen):
+        declared = any(key in cfg for key in ("on_screen", "character_ids", "occupancy"))
+        if not (declared or character_nids or needed or offscreen):
             character_nids = [other["id"] for other in graph.get("nodes") or []
                               if isinstance(other, dict) and node_pipeline(other) == NODE_ROLE_CHARACTER]
     for nid in character_nids:
@@ -561,8 +563,33 @@ def attachable_slots(slots: list[ReferenceSlot]) -> list[ReferenceSlot]:
     return reindex_slots(slots, kept)
 
 
+def _reference_snapshot(ctx, node):
+    """Copy before thread dispatch. Preserve aliases between the graph and its node."""
+    graph, shot, run = deepcopy((ctx.graph, node, getattr(ctx, "run", None)))
+    return NodeExecutionContext(graph=graph, run=run, run_id=getattr(ctx, "run_id", ""), node_id=shot["id"]), shot
+
+
 def clip_reference_request(ctx, node):
-    """Resolve the same attachment order for the leaf, prompt composer and sender."""
+    """Preview attachment order without publishing a submission or editing the canvas."""
+    return _resolve_clip_references(*_reference_snapshot(ctx, node))
+
+
+async def prepare_clip_submission(ctx, node):
+    """Do media work off-thread, then publish only this shot's delivery details."""
+    snapshot, shot = _reference_snapshot(ctx, node)
+    result = await asyncio.to_thread(_resolve_clip_references, snapshot, shot)
+    prepared = shot["config"]
+    cfg = node["config"]
+    for field in ("wardrobe_overrides", "discovered_reference_model",
+                  "submitted_character_node_order", "reference_manifest"):
+        if field in prepared:
+            cfg[field] = prepared[field]
+        else:
+            cfg.pop(field, None)
+    return result
+
+
+def _resolve_clip_references(ctx, node):
     from jiuwenswarm.server.runtime.designer.pipeline.reference_allocation import prepare_clip_references
     from jiuwenswarm.server.runtime.designer.pipeline.reference_led import video_generation_overrides
 
@@ -570,7 +597,7 @@ def clip_reference_request(ctx, node):
 
     isolate_generated_clips(ctx.graph, getattr(ctx, "run", None))
     slots = attachable_slots(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
-    cfg = node.get("config") or {}
+    cfg = node.setdefault("config", {})
     overrides = video_generation_overrides(cfg, ctx.graph, [str(slot.path) for slot in slots])
     return prepare_clip_references(cfg, ctx.graph, slots, overrides), overrides
 
@@ -803,7 +830,7 @@ class ClipNodeHandler:
             return NodeResult(output_ref=output, message=f"Replayed the selected request for clip {clip_index}")
         node["config"] = cfg
 
-        slots, overrides = await asyncio.to_thread(clip_reference_request, ctx, node)
+        slots, overrides = await prepare_clip_submission(ctx, node)
         duration = video_duration_seconds(ctx, node)
         note_video_duration(ctx, node, duration)
         storyboard_prompt = approved_source_shot_prompt(graph, cfg, slots)

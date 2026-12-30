@@ -229,6 +229,10 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
         cfg = clip.setdefault("config", {})
         index = int(cfg.get("clip_index") or 1)
         row = deepcopy(by_index.get(index))
+        # A previous reconciliation records the sheets it owns. Older canvases
+        # used identity_refs for the same binding. A bare manual edge is not one.
+        managed = set(cfg.get("storyboard_character_node_ids",
+                              (cfg.get("identity_refs") or {}).get("character_node_ids")) or [])
         if row:
             for field in ("start_state", "end_state", "seat_anchors", "pose_holds", "already_done",
                           "state_beats", "blocking", "screen_positions", "screen_axis", "forbidden_speech",
@@ -290,10 +294,20 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
         stamp_track_policy(cfg, audio)
         authority = row or cfg
         selected, partial = source_cast_contract(analysis, index, shot_config=authority)
-        has_cast = any(k in authority for k in ("on_screen", "character_ids", "occupancy"))
-        if selected is None and not has_cast and not partial:
+        has_cast = any(k in authority for k in ("on_screen", "character_ids", "occupancy", "offscreen"))
+        omitted = selected is None and not has_cast and not partial
+        if omitted and not (row and managed):
             continue
-        ids = selected if selected is not None else list(dict.fromkeys([*on_screen_ids(authority), *sorted(partial)]))
+        visible = on_screen_ids(authority)
+        if row:
+            # Replace the whole visibility declaration. An omitted counterpart
+            # must not resurrect a previous on_screen, occupancy or character_ids.
+            cfg["on_screen"] = list(visible)
+            cfg["character_ids"] = list(visible)
+            for field in ("occupancy", "offscreen"):
+                if field not in row:
+                    cfg.pop(field, None)
+        ids = selected if selected is not None else list(dict.fromkeys([*visible, *sorted(partial)]))
         for cid in ids:
             if cid in sheets or cid not in people:
                 continue
@@ -318,7 +332,13 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
             if candidates:
                 wanted.append(next((nid for nid in preferred if nid in candidates), candidates[0]))
         wanted = list(dict.fromkeys(wanted))
-        unwanted = {nid for options in sheets.values() for nid in options} - set(wanted)
+        candidates = {nid for options in sheets.values() for nid in options}
+        unwanted = (managed if omitted else candidates | managed) - set(wanted)
+        cfg["storyboard_character_node_ids"] = list(wanted)
+        if isinstance(cfg.get("reference_image_plan"), list):
+            cfg["reference_image_plan"] = [
+                item for item in cfg["reference_image_plan"] if item.get("node_id") not in unwanted
+            ]
         edges[:] = [e for e in edges if e["target"] != clip["id"] or e["source"] not in unwanted]
         cfg["inputs"] = list(dict.fromkeys([*(n for n in cfg.get("inputs") or [] if n not in unwanted), *wanted]))
         order = cfg.get("attachment_node_order")
