@@ -1264,6 +1264,7 @@ generated: true
 | [B_20261201_2001_code-capability-search](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261201_2001_code-capability-search.md) | B | Code 会话能力检索的恢复与热重载 | lin-xiaoyu | 无独立 D：依据对话中确认的修复方案与现有 Symphony 会话冻结约定，无独立设计文档。 |
 | [B_20261203_0854_team-reply-history](bugfix/jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+| [B_20261222_1100_eval-session-kv-cache-release](bugfix/jiuwenswarm/runtime/B_20261222_1100_eval-session-kv-cache-release.md) | B | 一次性评测会话缺少 KV Cache 终态释放 | MengHan18 | 无独立 D：补齐现有一次性评测会话的终态资源释放，复用 Runtime 会话生命周期参与者契约。 |
 | [B_20261222_1519_normal-eval-kvc-binding](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261222_1519_normal-eval-kvc-binding.md) | B | Normal 评测会话未登记推理模型，结束时可能漏发缓存清理请求 | MengHan18 | 无独立 D：补齐现有 Normal 评测会话的 KV Cache 释放链路，沿用已有配置和协议。 |
 | [B_20261223_1636_normal-tool-feedback](bugfix/jiuwenswarm/agents/harness/minimal/B_20261223_1636_normal-tool-feedback.md) | B | 减少 Normal 重复命令并明确文件编辑前置条件 | MengHan18 | 无独立 D：用户已确认按一体机 A 版时间线迁移工具行为，沿用本修复记录，无独立设计。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
@@ -1354,6 +1355,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [B_20261222_1100_eval-session-kv-cache-release](bugfix/jiuwenswarm/runtime/B_20261222_1100_eval-session-kv-cache-release.md) | B | 一次性评测会话缺少 KV Cache 终态释放 | MengHan18 | 无独立 D：补齐现有一次性评测会话的终态资源释放，复用 Runtime 会话生命周期参与者契约。 |
 | [B_20261222_1519_normal-eval-kvc-binding](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261222_1519_normal-eval-kvc-binding.md) | B | Normal 评测会话未登记推理模型，结束时可能漏发缓存清理请求 | MengHan18 | 无独立 D：补齐现有 Normal 评测会话的 KV Cache 释放链路，沿用已有配置和协议。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>

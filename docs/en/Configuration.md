@@ -390,6 +390,8 @@ When enabled, the system will:
 
 KV Cache compute affinity manages Session cache through the unified `agent_hint` protocol.
 
+With affinity enabled, multi-turn Normal sessions retain their history across follow-ups, including when using the default model. Without an explicit model selection, Normal, Work and Code send offload, prefetch and eviction requests only to the model bound during inference for that session. If no binding exists, no management request goes to a fallback model. Waiting while the session remains in the foreground does not trigger offload.
+
 - **Field**: `kv_cache_affinity_config.enable_kv_cache_affinity`
 - **Default**: `false` (disabled)
 - **Purpose**: When enabled, the system prefetches, offloads, and evicts KV Cache along the Session lifecycle.

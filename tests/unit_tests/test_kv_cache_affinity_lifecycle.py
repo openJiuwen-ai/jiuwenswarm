@@ -451,6 +451,63 @@ async def test_historical_session_uses_cached_default_binding(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.normal", "normal"])
+@pytest.mark.parametrize("bound", [True, False])
+async def test_implicit_model_lifecycle_follows_only_inference_binding(monkeypatch, mode, bound):
+    from jiuwenswarm.runtime.session_lifecycle import (
+        SessionDescriptor, SessionExecutionEvent, SessionExecutionFinishedEvent, SessionForegroundEvent,
+        SessionInputIntentEvent, SessionKind, SessionLifecycleTarget,
+    )
+    from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_session_lifecycle_participant import (
+        KVCacheSessionLifecycleParticipant,
+    )
+
+    monkeypatch.delenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", raising=False)
+    monkeypatch.setattr(kv_cache_model_provider, "get_session_model_selection", lambda _sid: None)
+    fallback = _AffinityModel()
+    monkeypatch.setattr(kv_cache_model_provider, "create_default_kv_cache_model", lambda: fallback)
+    runtime = kv_cache_application_runtime.get_kv_cache_runtime()
+    participant = KVCacheSessionLifecycleParticipant(runtime)
+    model = _AffinityModel()
+    sid = "implicit-" + mode
+    target = SessionLifecycleTarget(
+        descriptor=SessionDescriptor(session_id=sid, channel_id="web", mode=mode, work_mode="work"),
+        kind=SessionKind.AGENT,
+    )
+
+    async def show(visible):
+        await participant.foreground_changed(SessionForegroundEvent(
+            target=target, view_id="view", visible=visible, has_history=not visible,
+        ))
+        await asyncio.gather(*participant._tasks)
+
+    try:
+        await show(True)
+        await participant.execution_started(SessionExecutionEvent(target=target, request_id="turn"))
+        if bound:
+            lease = await runtime.begin_inference(KVCacheIdentity(sid, sid), model)
+            await runtime.end_inference(lease, succeeded=True)
+        participant.execution_finished(SessionExecutionFinishedEvent(target=target, request_id="turn", succeeded=True))
+        await asyncio.gather(*participant._tasks)
+        assert not model.calls
+        await show(False)
+        assert [name for name, _ in model.calls] == (["offload"] if bound else [])
+        await show(True)
+        intent = SessionInputIntentEvent(target=target, view_id="view", has_history=True, intent_id="typing")
+        await participant.session_input_intent(intent)
+        await asyncio.gather(*participant._tasks)
+        await participant.session_input_intent(intent)
+        await participant.before_delete(target)
+        await participant.release_resources(target)
+        assert not fallback.calls
+        assert [name for name, _ in model.calls] == (["offload", "prefetch", "evict"] if bound else [])
+        assert all(params["session_id"] == sid and params["target"] == "session" for _, params in model.calls)
+    finally:
+        await participant.delete_committed(target)
+        await participant.close()
+
+
+@pytest.mark.asyncio
 async def test_unbound_normal_evaluation_never_evicts_the_cached_default(monkeypatch):
     from jiuwenswarm.common import eval_sessions
     from jiuwenswarm.runtime.session_lifecycle import SessionDescriptor, SessionKind, SessionLifecycleTarget

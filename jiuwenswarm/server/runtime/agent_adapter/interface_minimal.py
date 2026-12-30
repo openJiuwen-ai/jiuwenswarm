@@ -841,21 +841,24 @@ class MinimalAdapter:
     @staticmethod
     async def _stream_turn(state: _MinimalSession, sid: str, inputs: dict[str, Any]) -> AsyncIterator[Any]:
         """Own the injected Session without changing the process-wide checkpointer."""
-        session = None
-        if is_eval_mode():
-            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
-                get_kv_cache_runtime,
-            )
+        from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
+            get_kv_cache_runtime,
+        )
 
-            session = create_agent_session(
-                session_id=sid,
-                card=state.agent.card,
-                checkpointer=NoopCheckpointer(),
-                kv_cache_runtime=get_kv_cache_runtime(),
-            )
+        session = None
         try:
-            if session is not None:
-                await session.pre_run(inputs=inputs)
+            evaluation = is_eval_mode()
+            runtime = get_kv_cache_runtime()
+            if evaluation or runtime is not None:
+                # Core-created turns lack the application runtime. Only one-shot evaluations skip history.
+                turn_session = create_agent_session(
+                    session_id=sid,
+                    card=state.agent.card,
+                    checkpointer=NoopCheckpointer() if evaluation else None,
+                    kv_cache_runtime=runtime,
+                )
+                await turn_session.pre_run(inputs=inputs)
+                session = turn_session
             stream = state.agent.stream(inputs, session=session) if session is not None else state.agent.stream(inputs)
             async with aclosing(stream):
                 async for chunk in stream:
