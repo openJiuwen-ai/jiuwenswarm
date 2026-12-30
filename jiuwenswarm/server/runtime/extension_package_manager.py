@@ -2886,6 +2886,7 @@ async def _list_equipment_with_hub(
             port,
             hub_asset_kind,
             refresh=bool(params.get("refresh")),
+            wait_on_miss=True,
         )
         hub_total = len(remote_items)
     else:
@@ -2979,6 +2980,11 @@ async def _list_equipment_with_hub(
         result,
         params,
         total=total_hint,
+        degraded=bool(
+            cache_state
+            and cache_state.get("state") in {"miss", "error"}
+            and not remote_items
+        ),
         truncated=hub_total > fetched_remote,
         cache=cache_state,
     )
@@ -3121,6 +3127,7 @@ async def list_agent_groups_with_hub(
             port,
             "agent_group",
             refresh=bool(params.get("refresh")),
+            wait_on_miss=True,
         )
     else:
         try:
