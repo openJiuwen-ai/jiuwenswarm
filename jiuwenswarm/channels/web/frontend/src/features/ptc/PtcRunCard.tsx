@@ -6,7 +6,6 @@ import {
   Clock,
   Code2,
   LoaderCircle,
-  Terminal,
   XCircle,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -294,7 +293,6 @@ export function PtcRunCard({ run }: { run: PtcRunRecord }) {
             }}
           >
             {outputOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-            <Terminal size={13} aria-hidden="true" />
             <span>{t('chat.ptc.card.outputSection')}</span>
           </button>
           {outputOpen && (
