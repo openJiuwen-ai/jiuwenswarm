@@ -219,6 +219,12 @@ let sessionPorts = null;
 let recoveryRestartSignalPath = '';
 let recoveryRestartWatcher = null;
 let backendRestartInProgress = false;
+// 后端对崩溃后的自动冷重启退避：失败指数增长（1s→2s→…→30s 封顶）；
+// 成功后保留 1s 最小间隔，避免"重启成功即旋即再崩"时形成零退避热循环。
+// 与 Python 桌面壳（desktop_app._watch_backend_pair）保持同一语义。
+const CRASH_RESTART_BACKOFF_MIN_MS = 1_000;
+const CRASH_RESTART_BACKOFF_MAX_MS = 30_000;
+let backendCrashRestartBackoffMs = 0;
 const intentionallyStoppedProcesses = new WeakSet();
 
 function repositoryRoot() {
@@ -564,10 +570,73 @@ function prepareRuntimeWorkspace() {
   ]);
 }
 
-function watchBackendPair(agentProcess, gatewayProcess) {
+function nextCrashRestartBackoff(currentMs) {
+  return Math.min(
+    Math.max(currentMs * 2, CRASH_RESTART_BACKOFF_MIN_MS),
+    CRASH_RESTART_BACKOFF_MAX_MS,
+  );
+}
+
+function backendProcessExited(child) {
+  // SIGKILL 等信号终止不写 exitCode，只写 signalCode，两者都算退出。
+  return child.exitCode !== null || child.signalCode != null;
+}
+
+function scheduleBackendCrashRestart(ports, observedAgent, observedGateway) {
+  // 失败也必须继续重排下一次尝试：Python 壳的 watcher 是 while True 无限退
+  // 避重试，Electron 侧只排一个 setTimeout 的话，一次失败（waitForTcp 超时/
+  // 端口被占/Gateway 单例锁未释放/启动崩溃）就会让重试链断裂，前端回退到
+  // #8895 的永久「连接已关闭」。身份绑定只用于识别「其他流程已换绑的新活
+  // 对」；重启失败残留的新死对由 restartBackendServices 自行清除登记。
+  const backoffMs = backendCrashRestartBackoffMs;
+  setTimeout(() => {
+    if (shuttingDown) return;
+    if (backendRestartInProgress) {
+      // 恢复流程正在重启：让位，按 250ms 例行节奏重查（其失败遗留的死对
+      // 仍登记在册时，由本链路接手重启）。
+      setTimeout(() => scheduleBackendCrashRestart(ports, observedAgent, observedGateway), 250);
+      return;
+    }
+    const agent = serviceProcesses.get('agent');
+    const gateway = serviceProcesses.get('gateway');
+    // 存活且不是本链观察到的进程对：其他流程已换绑新对（新对自带
+    // watcher），本链结束并把退避复位到最小间隔。
+    const replaced = (
+      (agent && agent !== observedAgent && agent !== observedGateway && !backendProcessExited(agent))
+      || (gateway && gateway !== observedGateway && gateway !== observedAgent
+        && !backendProcessExited(gateway))
+    );
+    if (replaced) {
+      backendCrashRestartBackoffMs = CRASH_RESTART_BACKOFF_MIN_MS;
+      return;
+    }
+    // 已确认死亡的观察对移除登记；存活的旧对端保留登记，交由
+    // restartBackendServices 统一终止/确认（P2-1：监控与重启不各自清理
+    // 同一 PID）。残留的死对登记由 restart 流程的失败清理兜底移除。
+    if (agent === observedAgent && backendProcessExited(agent)) serviceProcesses.delete('agent');
+    if (gateway === observedGateway && backendProcessExited(gateway)) serviceProcesses.delete('gateway');
+    console.error('[electron] backend pair is down; cold-restarting it');
+    void restartBackendServices(ports).then(restarted => {
+      backendCrashRestartBackoffMs = restarted
+        ? CRASH_RESTART_BACKOFF_MIN_MS
+        : nextCrashRestartBackoff(backendCrashRestartBackoffMs);
+      if (!restarted) {
+        scheduleBackendCrashRestart(ports, observedAgent, observedGateway);
+      }
+    }).catch(error => {
+      backendCrashRestartBackoffMs = nextCrashRestartBackoff(backendCrashRestartBackoffMs);
+      console.error('[electron] backend crash restart failed', error);
+      scheduleBackendCrashRestart(ports, observedAgent, observedGateway);
+    });
+  }, backoffMs);
+}
+
+function watchBackendPair(agentProcess, gatewayProcess, ports) {
   // Same paired-lifecycle rule as the Python desktop: if either backend exits
-  // after startup, promptly stop its peer so it cannot keep ports, cron jobs,
-  // or the gateway singleton lock alive.
+  // after startup (exit code or termination signal), hand the pair to the
+  // crash-restart chain: 对端清理统一由 restartBackendServices 执行（避免监控
+  // 与重启对同一 PID 各清理一次），并带指数退避地冷重启，否则前端永远停在
+  // 「连接已关闭」（issue #8895）。
   const watcher = setInterval(() => {
     if (shuttingDown) {
       clearInterval(watcher);
@@ -581,22 +650,15 @@ function watchBackendPair(agentProcess, gatewayProcess) {
       clearInterval(watcher);
       return;
     }
-    const agentExited = agentProcess.exitCode !== null;
-    const gatewayExited = gatewayProcess.exitCode !== null;
+    const agentExited = backendProcessExited(agentProcess);
+    const gatewayExited = backendProcessExited(gatewayProcess);
     if (!agentExited && !gatewayExited) return;
     clearInterval(watcher);
-    console.error('[electron] backend service exited after startup; terminating peer', {
+    console.error('[electron] backend service exited after startup; scheduling paired restart', {
       agentExited,
       gatewayExited,
     });
-    if (agentExited && gatewayProcess.exitCode === null) {
-      void terminateService(gatewayProcess).catch(error =>
-        console.error('[electron] background service cleanup incomplete', error));
-    }
-    if (gatewayExited && agentProcess.exitCode === null) {
-      void terminateService(agentProcess).catch(error =>
-        console.error('[electron] background service cleanup incomplete', error));
-    }
+    scheduleBackendCrashRestart(ports, agentProcess, gatewayProcess);
   }, 250);
 }
 
@@ -652,7 +714,7 @@ async function restartBackendServices(ports) {
       waitForTcp(BACKEND_HOST, ports.gatewayApi, gatewayProcess),
     ]);
     if (shuttingDown) return false;
-    watchBackendPair(agentProcess, gatewayProcess);
+    watchBackendPair(agentProcess, gatewayProcess, ports);
     console.log('[electron] AgentServer and Gateway restarted after system plugin recovery');
     return true;
   } catch (error) {
@@ -666,6 +728,13 @@ async function restartBackendServices(ports) {
       } catch (cleanupError) {
         cleanupComplete = false;
         console.error('[electron] recovery replacement cleanup incomplete', cleanupError);
+      }
+    }
+    // 清理失败的新进程对登记：残留的死对会让 crash-restart 链的身份校验
+    // 永远失败，重试链断裂（前端停留在「连接已关闭」）。
+    for (const [name, child] of serviceProcesses.entries()) {
+      if (restarted.includes(child) && !serviceTreeRunning(child)) {
+        serviceProcesses.delete(name);
       }
     }
     if (restarted.length && cleanupComplete) {
@@ -978,7 +1047,7 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   }
 
   if (shuttingDown) return;
-  watchBackendPair(agentProcess, gatewayProcess);
+  watchBackendPair(agentProcess, gatewayProcess, ports);
   watchRecoveryRestartRequests(ports);
   // 健康启动不产生 failure 记录, 删除空的会话诊断目录避免累积
   // (对齐 desktop_app; 非空目录保留)。
