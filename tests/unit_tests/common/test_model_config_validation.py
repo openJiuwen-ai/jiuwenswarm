@@ -126,3 +126,79 @@ async def test_probe_model_connection_enforces_invocation_deadline():
             token_limits=(16,),
             timeout_seconds=0.01,
         )
+
+
+@pytest.mark.asyncio
+async def test_probe_model_connection_uses_fresh_copy_of_custom_messages_per_attempt():
+    seen = []
+
+    class FakeModel:
+        async def invoke(self, messages, **kwargs):
+            seen.append((messages[0]["content"][0]["text"], kwargs["max_tokens"]))
+            # Clients may annotate message dicts in place; the retry must
+            # start again from the caller's original probe messages.
+            messages[0]["content"][0]["text"] += "!"
+            if len(seen) == 1:
+                raise RuntimeError("token budget too small")
+            return {"content": "Red"}
+
+    messages = [{"role": "user", "content": [{"type": "text", "text": "What color?"}]}]
+    result = await probe_model_connection(
+        FakeModel(),
+        token_limits=(16, 64),
+        messages=messages,
+    )
+
+    assert seen == [("What color?", 16), ("What color?", 64)]
+    assert messages[0]["content"][0]["text"] == "What color?"
+    assert result.content == "Red"
+
+
+@pytest.mark.asyncio
+async def test_probe_model_connection_require_content_retries_past_reasoning_only_reply():
+    calls = []
+
+    class ReasoningModel:
+        async def invoke(self, messages, **kwargs):
+            calls.append(kwargs["max_tokens"])
+            if len(calls) == 1:
+                return {"content": "", "reasoning_content": "thinking about the color"}
+            return {"content": "red"}
+
+    result = await probe_model_connection(
+        ReasoningModel(),
+        token_limits=(64, 256),
+        require_content=True,
+    )
+
+    assert calls == [64, 256]
+    assert result.content == "red"
+
+
+@pytest.mark.asyncio
+async def test_probe_model_connection_require_content_gives_up_after_all_limits():
+    calls = []
+
+    class ReasoningModel:
+        async def invoke(self, messages, **kwargs):
+            calls.append(kwargs["max_tokens"])
+            return {"content": "", "reasoning_content": "still thinking"}
+
+    with pytest.raises(ValueError, match="Empty response from model"):
+        await probe_model_connection(
+            ReasoningModel(),
+            token_limits=(64, 256),
+            require_content=True,
+        )
+    assert calls == [64, 256]
+
+
+@pytest.mark.asyncio
+async def test_probe_model_connection_accepts_content_block_arrays():
+    class BlockModel:
+        async def invoke(self, messages, **kwargs):
+            return {"content": [{"type": "text", "text": "Re"}, {"type": "text", "text": "d"}]}
+
+    result = await probe_model_connection(BlockModel(), require_content=True)
+
+    assert result.content == "Red"

@@ -1,5 +1,6 @@
 import { useModelConfigSave } from '../../services/useModelConfigSave';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { VendorFetchModelsResult, VendorPreset, VendorPresetMap } from '../../../../types';
 import { Button } from '../../../../components/ui';
@@ -12,6 +13,12 @@ import { ModelProviderSelect } from '../models/ModelProviderSelect';
 import { ContextWindowField } from '../models/ContextWindowField';
 import { parseContextWindowTokens } from '../models/contextWindow';
 import { useCustomModelDiscovery } from '../models/useCustomModelDiscovery';
+import {
+  buildMediaDraftProbePayloads,
+  describeProbeOutcome,
+  probeOperationsForCapabilities,
+  runProbePayloads,
+} from '../models/mediaModelProbe';
 import { type ModelConfigDialogExtension } from './modelConfigDialogExtension';
 import {
   CUSTOM_VENDOR_SELECTION,
@@ -110,6 +117,7 @@ export function MediaModelConfigDialog({
   onClose,
   titleKey,
   extension,
+  probeCapabilities,
 }: {
   modality: ModelConfigurationSlot;
   config: Record<string, unknown>;
@@ -119,6 +127,8 @@ export function MediaModelConfigDialog({
   onClose: () => void;
   titleKey?: string;
   extension?: ModelConfigDialogExtension;
+  /** Capabilities of the edited multimodal model; enables the on-demand probe button. */
+  probeCapabilities?: readonly string[];
 }) {
   const { t } = useTranslation();
   const { isConnected, request } = useSettingsServices();
@@ -131,6 +141,8 @@ export function MediaModelConfigDialog({
   const [catalogError, setCatalogError] = useState('');
   const { submitting, saveError, setSaveError, persist: persistConfig } = useModelConfigSave(onClose);
   const [testing, setTesting] = useState(false);
+  const [probeTesting, setProbeTesting] = useState(false);
+  const [probeStatus, setProbeStatus] = useState<{ success: boolean; message: string } | null>(null);
   const [fetching, setFetching] = useState(false);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [fetchStatus, setFetchStatus] = useState('');
@@ -141,6 +153,7 @@ export function MediaModelConfigDialog({
   const catalogRequestId = useRef(0);
   const fetchRequestId = useRef(0);
   const validationRequestId = useRef(0);
+  const probeRequestId = useRef(0);
   const fetchedModelLists = useRef(new Set<string>());
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
@@ -158,8 +171,10 @@ export function MediaModelConfigDialog({
   });
   const closeBlocked = submitting || testing;
   // Topic is a chat LLM: probe with the same config.validate_model path as
-  // ModelDialog. Vision/audio/video stay form-only (non-chat endpoints).
+  // ModelDialog before saving. Vision/audio/video save without a forced probe
+  // and offer an on-demand test button using the modality probe operations.
   const probeBeforeSave = modality === 'topic';
+  const probeOperations = probeOperationsForCapabilities(probeCapabilities ?? []);
   const { discardConfirmationOpen, requestClose, cancelDiscard, confirmDiscard } = useSettingsFormDialogClose({
     id: `agent-${modality}-model-dialog`,
     form,
@@ -544,9 +559,28 @@ export function MediaModelConfigDialog({
     }
   };
 
+  const probeConnection = async () => {
+    if (probeTesting || !isConnected || !probeOperations.length) return;
+    const result = form.validate();
+    if (!result.valid) return;
+    const payloads = buildMediaDraftProbePayloads(probeOperations, result.values, catalog, {
+      apiKeyFallback: initialValues.api_key,
+    });
+    const requestId = ++probeRequestId.current;
+    setProbeTesting(true);
+    setProbeStatus(null);
+    try {
+      const outcome = await runProbePayloads(request, payloads);
+      if (requestId !== probeRequestId.current) return;
+      setProbeStatus({ success: outcome.success, message: describeProbeOutcome(outcome, t) });
+    } finally {
+      if (requestId === probeRequestId.current) setProbeTesting(false);
+    }
+  };
+
   const formProps = {
     form,
-    disabled: submitting || testing,
+    disabled: submitting || testing || probeTesting,
     optionalText: t('common.optional'),
     showOptional: false,
     testIdPrefix: 'settings-agent-media-config-dialog',
@@ -566,7 +600,7 @@ export function MediaModelConfigDialog({
         open
         title={t(titleKey ?? `settingsPanel.agent.${modality}ConfigTitle`)}
         submitting={closeBlocked}
-        confirmDisabled={!isConnected || fetching || testing || submitting}
+        confirmDisabled={!isConnected || fetching || testing || submitting || probeTesting}
         confirmLabel={t(
           testing
             ? 'settingsPanel.models.testingConnection'
@@ -575,6 +609,29 @@ export function MediaModelConfigDialog({
               : 'common.save',
         )}
         cancelLabel={t('common.cancel')}
+        secondaryAction={probeOperations.length ? (
+          <Button
+            size="sm"
+            loading={probeTesting}
+            disabled={!isConnected || fetching || submitting || testing || probeTesting}
+            onClick={() => void probeConnection()}
+            data-testid="settings-agent-media-config-dialog-test-btn"
+          >
+            {t('settingsPanel.models.testConnection')}
+          </Button>
+        ) : undefined}
+        status={probeStatus ? (
+          <div
+            className={`settings-models__toast settings-models__toast--${probeStatus.success ? 'success' : 'error'}`}
+            role={probeStatus.success ? 'status' : 'alert'}
+            aria-live="polite"
+            data-testid="settings-agent-media-config-dialog-probe-status"
+            data-variant={probeStatus.success ? 'success' : 'error'}
+          >
+            {probeStatus.success ? <Check aria-hidden /> : null}
+            <span>{probeStatus.message}</span>
+          </div>
+        ) : null}
         dialogClassName="settings-model-dialog"
         testIdPrefix="settings-agent-media-config-dialog"
         testVariant={modality}

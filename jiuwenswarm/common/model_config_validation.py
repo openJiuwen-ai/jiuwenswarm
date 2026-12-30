@@ -130,6 +130,27 @@ class ModelProbeResult:
     content: str
 
 
+def _message_content_text(content: Any) -> str:
+    """Return the visible text of a message content value.
+
+    Some gateways return OpenAI-style content arrays (``[{"type": "text",
+    "text": ...}]``) instead of a plain string; concatenate their text parts.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") in {"text", "output_text"}:
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return ""
+
+
 def _model_probe_output(response: Any) -> tuple[str, bool]:
     """Extract display content and decide whether a probe produced output."""
     if hasattr(response, "content"):
@@ -138,6 +159,7 @@ def _model_probe_output(response: Any) -> tuple[str, bool]:
         content = response.get("content", "")
     else:
         content = "" if response is None else str(response)
+    content = _message_content_text(content)
 
     if isinstance(response, dict):
         reasoning_content = response.get("reasoning_content")
@@ -174,6 +196,8 @@ async def probe_model_connection(
     model: Any,
     *,
     token_limits: Sequence[int] = (3, 16),
+    messages: Sequence[Mapping[str, Any]] | None = None,
+    require_content: bool = False,
     invoke_kwargs: Mapping[str, Any] | None = None,
     timeout_seconds: float | None = None,
     log_context: str = "model connection probe",
@@ -185,16 +209,28 @@ async def probe_model_connection(
     raised to the caller so each subsystem can format its own error response.
     ``timeout_seconds`` bounds each complete invocation even when a model
     client ignores its own timeout setting.
+
+    ``messages`` defaults to a single ``"Hi"`` user turn. Modality probes pass
+    their own probe turn (for example a chat turn carrying a tiny image); each
+    attempt gets a fresh copy because model clients may annotate the message
+    dicts in place.
+
+    With ``require_content=True`` a response that only carries reasoning or
+    token usage (no visible content) counts as a failed attempt, so reasoning
+    models retry with the next, larger token limit until they actually answer.
     """
     extra_kwargs = dict(invoke_kwargs or {})
     limits = tuple(token_limits)
     if not limits:
         raise ValueError("token_limits must contain at least one value")
+    probe_messages = (
+        deepcopy(list(messages)) if messages is not None else [{"role": "user", "content": "Hi"}]
+    )
 
     for attempt, max_tokens in enumerate(limits):
         try:
             invocation = model.invoke(
-                messages=[{"role": "user", "content": "Hi"}],
+                messages=deepcopy(probe_messages),
                 max_tokens=max_tokens,
                 **extra_kwargs,
             )
@@ -204,7 +240,7 @@ async def probe_model_connection(
                 else await asyncio.wait_for(invocation, timeout=timeout_seconds)
             )
             content, has_output = _model_probe_output(response)
-            if not has_output:
+            if not has_output or (require_content and not content.strip()):
                 raise ValueError("Empty response from model")
             return ModelProbeResult(response=response, content=content)
         except Exception as exc:  # noqa: BLE001

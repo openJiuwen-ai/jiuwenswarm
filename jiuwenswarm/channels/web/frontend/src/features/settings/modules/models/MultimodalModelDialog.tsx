@@ -207,6 +207,7 @@ export function MultimodalModelDialog({
           }} />
       ) : values.purpose === 'understanding' ? (
         <MediaModelConfigDialog key="understanding" modality="vision" config={config} enableOnSave={false}
+          probeCapabilities={values.capabilities}
           titleKey={model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add'} extension={extension}
           save={save} onSaved={() => undefined} onClose={onClose} />
       ) : (

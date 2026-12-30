@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { settingsActionIcons } from '../../../../assets/settings';
 import { Button, Loading, Tag } from '../../../../components/ui';
@@ -8,18 +9,52 @@ import { useMultimodalSettings } from '../../services/useMultimodalSettings';
 import { multimodalErrorDetails, multimodalProviderLabel, type MultimodalCapability, type MultimodalModel, type PublicMultimodalModel } from '../../services/multimodalSettings';
 import { MultimodalModelDialog } from './MultimodalModelDialog';
 import { multimodalErrorMessage, MultimodalReferenceMessage, MultimodalSettingsFeedback } from './MultimodalSettingsFeedback';
+import {
+  buildStoredMediaProbePayload,
+  describeProbeOutcome,
+  probeOperationsForCapabilities,
+  runProbePayloads,
+} from './mediaModelProbe';
 
 type Deletion = { model: PublicMultimodalModel; tools: MultimodalCapability[] };
 
 export function MultimodalModelsSettings({ disabled = false }: { disabled?: boolean }) {
   const { t } = useTranslation();
-  const { isConnected } = useSettingsServices();
+  const { isConnected, request } = useSettingsServices();
   const { snapshot, saving, loading, store } = useMultimodalSettings();
   const [dialog, setDialog] = useState<{ model?: MultimodalModel } | null>(null);
   const [opening, setOpening] = useState(false);
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const [error, setError] = useState('');
-  const blocked = disabled || !isConnected || saving || loading || opening || !snapshot;
+  const [testingModelId, setTestingModelId] = useState<string | null>(null);
+  const [probeToast, setProbeToast] = useState<{ success: boolean; message: string } | null>(null);
+  const probeRequestId = useRef(0);
+  const probeToastTimer = useRef<number | null>(null);
+  const blocked = disabled || !isConnected || saving || loading || opening || !snapshot || testingModelId !== null;
+  useEffect(() => () => {
+    if (probeToastTimer.current !== null) window.clearTimeout(probeToastTimer.current);
+  }, []);
+  const showProbeToast = useCallback((toast: { success: boolean; message: string }) => {
+    if (probeToastTimer.current !== null) window.clearTimeout(probeToastTimer.current);
+    setProbeToast(toast);
+    probeToastTimer.current = window.setTimeout(() => setProbeToast(null), 4000);
+  }, []);
+  const testModel = async (model: PublicMultimodalModel) => {
+    const operations = probeOperationsForCapabilities(model.capabilities);
+    if (!operations.length) return;
+    const requestId = ++probeRequestId.current;
+    setTestingModelId(model.model_id);
+    try {
+      const outcome = await runProbePayloads(request, operations.map((operation) => ({
+        operation,
+        params: buildStoredMediaProbePayload(model.model_id, operation),
+      })));
+      if (requestId !== probeRequestId.current) return;
+      showProbeToast({ success: outcome.success, message: describeProbeOutcome(outcome, t) });
+    } finally {
+      if (requestId === probeRequestId.current) setTestingModelId(null);
+    }
+  };
   const edit = async (modelId: string) => {
     setOpening(true);
     setError('');
@@ -74,6 +109,14 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
             <p data-testid="settings-multimodal-model-capabilities">{model.capabilities.map((tool) => t(`settingsPanel.multimodal.tools.${tool}`)).join(t('settingsPanel.multimodal.separator'))}</p>
           </div>
           <div className="settings-model-card__actions">
+            {probeOperationsForCapabilities(model.capabilities).length ? (
+              <Button icon={<settingsActionIcons.test aria-hidden />} disabled={blocked}
+                loading={testingModelId === model.model_id}
+                aria-label={t('settingsPanel.models.testConnection')}
+                title={t('settingsPanel.models.testConnection')}
+                onClick={() => void testModel(model)} data-testid="settings-multimodal-test-btn"
+                data-variant={model.model_id} />
+            ) : null}
             <Button icon={<settingsActionIcons.edit aria-hidden />} disabled={blocked} aria-label={t('common.modify')}
               title={t('common.modify')} onClick={() => void edit(model.model_id)} data-testid="settings-multimodal-edit-btn" />
             <Button icon={<settingsActionIcons.delete aria-hidden />} disabled={blocked} aria-label={t('common.delete')}
@@ -88,5 +131,17 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
       message={<MultimodalReferenceMessage tools={deletion?.tools ?? []} operation="delete" />}
       confirming={saving} error={error || undefined} confirmVariant="danger" confirmLabel={t('settingsPanel.multimodal.confirmDelete')}
       onConfirm={() => void remove()} onCancel={() => { if (!saving) { setDeletion(null); setError(''); } }} />
+    {probeToast ? (
+      <div
+        className={`settings-models__toast settings-models__toast--${probeToast.success ? 'success' : 'error'}`}
+        role={probeToast.success ? 'status' : 'alert'}
+        aria-live="polite"
+        data-testid="settings-multimodal-probe-toast"
+        data-variant={probeToast.success ? 'success' : 'error'}
+      >
+        {probeToast.success ? <Check aria-hidden /> : null}
+        <span>{probeToast.message}</span>
+      </div>
+    ) : null}
   </>;
 }

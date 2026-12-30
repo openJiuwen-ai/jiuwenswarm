@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { settingsActionIcons } from '../../../../assets/settings';
 import { Button, Loading, Switch, Tag } from '../../../../components/ui';
@@ -16,18 +17,51 @@ import {
   VECTOR_MODEL_MAX_MODELS,
   type VectorModelDraft,
 } from './vectorModelConfig';
+import {
+  buildStoredVectorProbePayload,
+  describeProbeOutcome,
+  runProbePayloads,
+  VECTOR_PROBE_OPERATION,
+} from './mediaModelProbe';
 
 export function VectorModelSettings({ disabled = false }: { disabled?: boolean }) {
   const { t } = useTranslation();
-  const { isConnected } = useSettingsServices();
+  const { isConnected, request } = useSettingsServices();
   const { config, loading, error, save: saveConfigFields } = useSettingsConfig();
   const [dialogMode, setDialogMode] = useState<'add' | 'edit' | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [probeToast, setProbeToast] = useState<{ success: boolean; message: string } | null>(null);
   const [actionError, setActionError] = useState('');
+  const probeRequestId = useRef(0);
+  const probeToastTimer = useRef<number | null>(null);
   const model = parseVectorModelConfig(config);
   const configured = hasVectorModel(model);
-  const blocked = disabled || !isConnected || loading || Boolean(error) || busy;
+  const blocked = disabled || !isConnected || loading || Boolean(error) || busy || testing;
+  useEffect(() => () => {
+    if (probeToastTimer.current !== null) window.clearTimeout(probeToastTimer.current);
+  }, []);
+  const showProbeToast = useCallback((toast: { success: boolean; message: string }) => {
+    if (probeToastTimer.current !== null) window.clearTimeout(probeToastTimer.current);
+    setProbeToast(toast);
+    probeToastTimer.current = window.setTimeout(() => setProbeToast(null), 4000);
+  }, []);
+  const testVectorModel = async () => {
+    if (testing || !isConnected) return;
+    const requestId = ++probeRequestId.current;
+    setTesting(true);
+    try {
+      const outcome = await runProbePayloads(request, [{
+        operation: VECTOR_PROBE_OPERATION,
+        params: buildStoredVectorProbePayload(),
+      }]);
+      if (requestId !== probeRequestId.current) return;
+      showProbeToast({ success: outcome.success, message: describeProbeOutcome(outcome, t) });
+    } finally {
+      if (requestId === probeRequestId.current) setTesting(false);
+    }
+  };
   const saveDraft = async (draft: VectorModelDraft) => {
     await saveConfigFields(
       buildVectorModelUpdates(draft, dialogMode === 'edit' && model.api_key_configured),
@@ -118,6 +152,15 @@ export function VectorModelSettings({ disabled = false }: { disabled?: boolean }
                   data-testid="settings-vector-model-enabled-switch"
                 />
                 <Button
+                  icon={<settingsActionIcons.test aria-hidden />}
+                  aria-label={t('settingsPanel.models.testConnection')}
+                  title={t('settingsPanel.models.testConnection')}
+                  loading={testing}
+                  disabled={blocked}
+                  onClick={() => void testVectorModel()}
+                  data-testid="settings-vector-model-test-btn"
+                />
+                <Button
                   icon={<settingsActionIcons.edit aria-hidden />}
                   aria-label={t('common.modify')}
                   title={t('common.modify')}
@@ -164,6 +207,18 @@ export function VectorModelSettings({ disabled = false }: { disabled?: boolean }
         onConfirm={() => void confirmDelete()}
         onCancel={() => { if (!busy) { setDeleting(false); setActionError(''); } }}
       />
+      {probeToast ? (
+        <div
+          className={`settings-models__toast settings-models__toast--${probeToast.success ? 'success' : 'error'}`}
+          role={probeToast.success ? 'status' : 'alert'}
+          aria-live="polite"
+          data-testid="settings-vector-model-probe-toast"
+          data-variant={probeToast.success ? 'success' : 'error'}
+        >
+          {probeToast.success ? <Check aria-hidden /> : null}
+          <span>{probeToast.message}</span>
+        </div>
+      ) : null}
     </>
   );
 }

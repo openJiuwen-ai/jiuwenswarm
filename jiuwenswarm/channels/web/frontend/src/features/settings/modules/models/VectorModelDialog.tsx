@@ -1,10 +1,18 @@
 import { useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '../../../../components/ui';
 import { Form, FormDialog, useForm, useFormState, type FormItem } from '../../../../components/form';
 import { SettingsConfirmDialog } from '../../components';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { useSettingsFormDialogClose } from '../../services/useSettingsFormDialogClose';
 import { validateVectorModelDraft, type VectorModelDraft } from './vectorModelConfig';
+import {
+  buildVectorDraftProbePayload,
+  describeProbeOutcome,
+  runProbePayloads,
+  VECTOR_PROBE_OPERATION,
+} from './mediaModelProbe';
 
 export function VectorModelDialog({
   mode,
@@ -21,11 +29,14 @@ export function VectorModelDialog({
 }) {
   const testIdPrefix = 'settings-vector-model-dialog';
   const { t } = useTranslation();
-  const { isConnected } = useSettingsServices();
+  const { isConnected, request } = useSettingsServices();
   const form = useForm<VectorModelDraft>({ initialValues });
   useFormState(form);
   const busy = useRef(false);
+  const probeRequestId = useRef(0);
   const [submitting, setSubmitting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [probeStatus, setProbeStatus] = useState<{ success: boolean; message: string } | null>(null);
   const [saveError, setSaveError] = useState('');
   const { discardConfirmationOpen, requestClose, cancelDiscard, confirmDiscard } = useSettingsFormDialogClose({
     id: testIdPrefix,
@@ -87,15 +98,56 @@ export function VectorModelDialog({
       setSubmitting(false);
     }
   };
+  const testConnection = async () => {
+    if (testing || !isConnected) return;
+    const result = form.validate();
+    if (!result.valid) return;
+    const requestId = ++probeRequestId.current;
+    setTesting(true);
+    setProbeStatus(null);
+    try {
+      const outcome = await runProbePayloads(request, [{
+        operation: VECTOR_PROBE_OPERATION,
+        params: buildVectorDraftProbePayload(result.values),
+      }]);
+      if (requestId !== probeRequestId.current) return;
+      setProbeStatus({ success: outcome.success, message: describeProbeOutcome(outcome, t) });
+    } finally {
+      if (requestId === probeRequestId.current) setTesting(false);
+    }
+  };
   return (
     <>
       <FormDialog
         open
         title={t(mode === 'add' ? 'settingsPanel.vector.add' : 'settingsPanel.vector.edit')}
         submitting={submitting}
-        confirmDisabled={!isConnected}
+        confirmDisabled={!isConnected || testing}
         confirmLabel={t('common.confirm')}
         cancelLabel={t('common.cancel')}
+        secondaryAction={
+          <Button
+            size="sm"
+            loading={testing}
+            disabled={!isConnected || submitting || testing}
+            onClick={() => void testConnection()}
+            data-testid={`${testIdPrefix}-test-btn`}
+          >
+            {t('settingsPanel.models.testConnection')}
+          </Button>
+        }
+        status={probeStatus ? (
+          <div
+            className={`settings-models__toast settings-models__toast--${probeStatus.success ? 'success' : 'error'}`}
+            role={probeStatus.success ? 'status' : 'alert'}
+            aria-live="polite"
+            data-testid={`${testIdPrefix}-probe-status`}
+            data-variant={probeStatus.success ? 'success' : 'error'}
+          >
+            {probeStatus.success ? <Check aria-hidden /> : null}
+            <span>{probeStatus.message}</span>
+          </div>
+        ) : null}
         dialogClassName="settings-model-dialog"
         testIdPrefix={testIdPrefix}
         onConfirm={() => void confirm()}
