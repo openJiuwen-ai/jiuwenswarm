@@ -48,6 +48,7 @@ from typing import Any, Literal, Optional
 import logging
 import queue as _queue
 from jiuwenswarm.common.log_context import NO_SESSION_ID, current_log_session_id
+from jiuwenswarm.common.safe_json_repair import safe_repair_loads
 from logging.handlers import BaseRotatingHandler, QueueHandler, QueueListener
 from collections import OrderedDict
 import yaml
@@ -3998,32 +3999,21 @@ def fix_json_arguments(arguments: str | dict) -> str | dict:
 
     full_detail = logger.isEnabledFor(logging.DEBUG)
 
-    try:
-        import json_repair
-
-        repaired = json_repair.loads(s)
-    except Exception as exc:
+    repaired = safe_repair_loads(s)
+    if isinstance(repaired, dict):
         _log_tool_args_repair_stage(
             stage="json_repair",
             before_raw=s,
-            outcome="failed",
-            error=str(exc),
+            outcome="success",
+            after_dict=repaired,
         )
-    else:
-        if isinstance(repaired, dict):
-            _log_tool_args_repair_stage(
-                stage="json_repair",
-                before_raw=s,
-                outcome="success",
-                after_dict=repaired,
-            )
-            return repaired
-        _log_tool_args_repair_stage(
-            stage="json_repair",
-            before_raw=s,
-            outcome="failed",
-            error=f"repaired_not_object:{type(repaired).__name__}",
-        )
+        return repaired
+    _log_tool_args_repair_stage(
+        stage="json_repair",
+        before_raw=s,
+        outcome="failed",
+        error=f"repaired_not_object:{type(repaired).__name__}",
+    )
 
     fixed = _fix_missing_quotes(s)
     if fixed != s:
