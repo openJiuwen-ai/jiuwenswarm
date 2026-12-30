@@ -3288,7 +3288,7 @@
         "failed": "Failed",
         "timedOut": "Timed Out",
         "cancelled": "Cancelled",
-        "interrupted": "Interrupted (server restart)"
+        "interrupted": "Interrupted"
       },
       "subcall": {
         "running": "Running",

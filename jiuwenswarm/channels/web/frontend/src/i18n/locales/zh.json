@@ -3288,7 +3288,7 @@
         "failed": "执行失败",
         "timedOut": "已超时",
         "cancelled": "已中止",
-        "interrupted": "已中断（服务重启）"
+        "interrupted": "已中断"
       },
       "subcall": {
         "running": "执行中",

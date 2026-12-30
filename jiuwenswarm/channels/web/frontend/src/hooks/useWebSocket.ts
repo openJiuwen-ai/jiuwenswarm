@@ -2884,6 +2884,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // cancelled（暂停契约：pause 不改任务 status）。ack 成功后续跑期间保持；resume /
   // cancel ack、pause ack 失败、新 processing_status(true) 到达时清除。
   const pauseSettleGuardRef = useRef<Set<string>>(new Set());
+  const pendingPtcCancelRef = useRef<Set<string>>(new Set());
   const closeHeartbeatSessionState = useCallback((sessionId: string, runId: string) => {
     if (heartbeatSessionCloseHandledRunIdsRef.current.has(runId)) return;
     heartbeatSessionCloseHandledRunIdsRef.current.add(runId);
@@ -5872,6 +5873,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           if (!isProcessingNow) useChatStore.getState().setThinking(sessionId, false);
           return;
         }
+        if (!isProcessingNow && !replayed && !statusRuntime?.isPaused && !pauseSettleGuardRef.current.has(sessionId)) {
+          const cancelled = pendingPtcCancelRef.current.delete(sessionId);
+          usePtcStore.getState().settleActiveRuns(sessionId, cancelled ? 'cancelled' : 'interrupted');
+        }
         // Later idle frames may correct lifecycle state, but must not repeat
         // completion effects or dispatch the same queued task a second time.
         // Completion-effect idempotency comes from projection revision
@@ -6462,6 +6467,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           }
         } else if (resultPayload.intent === 'cancel') {
+          if (resultPayload.success) {
+            if (resultPayload.cancellation_pending === true &&
+                useChatStore.getState().getRuntime(sessionId)?.isProcessing !== false) {
+              pendingPtcCancelRef.current.add(sessionId);
+            } else {
+              pendingPtcCancelRef.current.delete(sessionId);
+              usePtcStore.getState().settleActiveRuns(sessionId, 'cancelled');
+            }
+          }
           // 取消即本轮终局：解除暂停窗口标记（todo 由下方服务端快照结算）。
           pauseSettleGuardRef.current.delete(sessionId);
           // The SSE may already be closed; use the authoritative cancel snapshot.

@@ -11,7 +11,7 @@ import {
   applyPtcActivityToState,
   applyPtcToolResultToState,
   createEmptyPtcSessionState,
-  markNonTerminalRunsInterrupted,
+  settleNonTerminalPtcRuns,
   registerPtcToolCallInState,
 } from '../node_modules/.cache/ptc-frontend/ptc/ptcState.js';
 
@@ -115,7 +115,7 @@ test('PTC-V-16: aggregates run_code + 2x wait_code into single run_id card and m
   assert.equal(run.spilledOutputPath, '/tmp/ptc_abc123.log');
 });
 
-test('markNonTerminalRunsInterrupted marks unfinished runs on history restore after server restart', () => {
+test('unfinished runs are interrupted on history restore after server restart', () => {
   let state = createEmptyPtcSessionState();
   state = applyPtcActivityToState(state, {
     run_id: 'ptc_live',
@@ -133,7 +133,36 @@ test('markNonTerminalRunsInterrupted marks unfinished runs on history restore af
     tool_name: 'grep',
   });
 
-  const restored = markNonTerminalRunsInterrupted(state);
+  const restored = settleNonTerminalPtcRuns(state, 'interrupted');
   assert.equal(restored.runsById['ptc_live'].status, 'interrupted');
   assert.equal(restored.runsById['ptc_live'].subCalls[0].status, 'aborted');
+});
+
+test('confirmed session cancellation aborts only running PTC subcalls and ignores late starts', () => {
+  let state = createEmptyPtcSessionState();
+  const activity = (kind, extra = {}) => ({
+    run_id: 'ptc_live', parent_tool_call_id: 'tc_1', kind, ...extra,
+  });
+  state = applyPtcActivityToState(state, activity('run_status', { status: 'running' }));
+  state = applyPtcActivityToState(state, activity('subcall_start', { sub_call_id: 'done' }));
+  state = applyPtcActivityToState(state, activity('subcall_end', { sub_call_id: 'done', status: 'succeeded' }));
+  state = applyPtcActivityToState(state, activity('subcall_start', { sub_call_id: 'active' }));
+  state = settleNonTerminalPtcRuns(state, 'cancelled');
+  assert.equal(state.runsById.ptc_live.status, 'cancelled');
+  assert.deepEqual(state.runsById.ptc_live.subCalls.map((call) => call.status), ['succeeded', 'aborted']);
+  state = applyPtcActivityToState(state, activity('subcall_start', { sub_call_id: 'late' }));
+  state = applyPtcActivityToState(state, activity('run_status', { status: 'running' }));
+  state = applyPtcActivityToState(state, activity('run_status', { status: 'completed' }));
+  assert.equal(state.runsById.ptc_live.status, 'cancelled');
+  assert.equal(state.runsById.ptc_live.subCalls.length, 2);
+});
+
+test('terminal run failure aborts unfinished subcalls', () => {
+  let state = createEmptyPtcSessionState();
+  state = applyPtcActivityToState(state, {
+    run_id: 'ptc_failed', kind: 'subcall_start', sub_call_id: 'active', tool_name: 'bash',
+  });
+  state = applyPtcActivityToState(state, { run_id: 'ptc_failed', kind: 'run_status', status: 'failed' });
+  assert.equal(state.runsById.ptc_failed.status, 'failed');
+  assert.equal(state.runsById.ptc_failed.subCalls[0].status, 'aborted');
 });

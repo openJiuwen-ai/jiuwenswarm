@@ -4,7 +4,7 @@ import {
   applyPtcToolResultToState,
   createEmptyPtcSessionState,
   extractPtcActivityPayload,
-  markNonTerminalRunsInterrupted,
+  settleNonTerminalPtcRuns,
   parseRunIdFromOuterText,
   parseSpilledPathFromOuterText,
   registerPtcToolCallInState,
@@ -22,7 +22,7 @@ export {
   applyPtcToolResultToState,
   createEmptyPtcSessionState,
   extractPtcActivityPayload,
-  markNonTerminalRunsInterrupted,
+  settleNonTerminalPtcRuns,
   parseRunIdFromOuterText,
   parseSpilledPathFromOuterText,
   registerPtcToolCallInState,
@@ -49,6 +49,7 @@ interface PtcStore {
   applyActivity: (sessionId: string, rawPayload: unknown) => void;
   applyToolResult: (sessionId: string, toolCallId: string, resultText: string) => void;
   replaceSessionState: (sessionId: string, nextState: PtcSessionState) => void;
+  settleActiveRuns: (sessionId: string, status: 'interrupted' | 'cancelled') => void;
   clearSession: (sessionId: string) => void;
 }
 
@@ -85,6 +86,15 @@ export const usePtcStore = create<PtcStore>((set) => ({
   replaceSessionState: (sessionId, nextState) => {
     if (!sessionId) return;
     set((store) => ({ bySession: { ...store.bySession, [sessionId]: nextState } }));
+  },
+  settleActiveRuns: (sessionId, status) => {
+    set((store) => {
+      const current = store.bySession[sessionId];
+      if (!current) return store;
+      const next = settleNonTerminalPtcRuns(current, status);
+      if (next === current) return store;
+      return { bySession: { ...store.bySession, [sessionId]: next } };
+    });
   },
   clearSession: (sessionId) => {
     if (!sessionId) return;
