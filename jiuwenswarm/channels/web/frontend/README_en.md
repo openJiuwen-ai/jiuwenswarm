@@ -6,6 +6,10 @@ AI coding assistant web UI built with React + TypeScript + Tailwind CSS, with de
 
 ### Implemented
 
+#### Agent selection for existing enterprise conversations
+
+When the original Agent is unavailable or a link matches multiple Agents, the page explains why you need to choose an Agent. Search by name or use the mouse wheel or Tab key to browse all available options. Clear the search to restore the full list. Switching between Chinese and English keeps your search text, and the selected language persists across reloads.
+
 #### Plugin trajectory selection
 
 The SwarmSkill right panel can request trajectory selection for the current session. Pending selection is cancelled when diagnosis is unavailable or the session changes. The host grants bridge access; other plugins have it disabled by default. Under an opaque-origin sandbox, the plugin must provide its page token and a dedicated reply port, so the companion plugin communication script must also be updated.
@@ -127,8 +131,11 @@ in a second terminal in the frontend directory. For a custom workspace, set the 
 `JIUWENSWARM_DATA_DIR` or `JIUWENSWARM_HOME` in both terminals.
 
 Vite starts a Python process on a dynamically assigned port on `127.0.0.1` for `/webui/current.json`,
-`/webui/releases/...`, and `/extension-splash/hint`. The page checks for a splash at startup, loads ordinary plugins
-after initial configuration, and checks for changes after plugin actions and workspace page changes. Vite stops the
+`/webui/releases/...`, and `/extension-splash/hint`. On each visit or reload, Vite embeds the Web server's current startup
+descriptor in the main HTML. An enabled plugin can set `appearance.identity.splash` in its manifest to display a waiting
+screen before React loads. A reload in the same tab can show this screen again without replaying the separate
+`application.splash` intro. The page loads ordinary plugins after initial configuration and checks for changes
+after plugin actions and workspace page changes. Vite stops the
 process when it restarts or exits. To use an existing local Web server, set `WORKSWARM_WEB_ACCESS_PORT`
 before starting Vite to forward these requests to that port. If the managed process exits unexpectedly,
 these requests return HTTP 503. Restart Vite to start a new resource process.

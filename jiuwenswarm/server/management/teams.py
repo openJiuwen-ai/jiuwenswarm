@@ -778,6 +778,12 @@ class TeamsManagement:
                 persisted = await host._load_persisted_organization(session_id, team_id)
                 if persisted is None:
                     error = "target expert team does not belong to the owner's organization"
+                elif persisted[0] is None:
+                    logger.warning(
+                        "Cannot restore expert without a Team database: session=%s team=%s", session_id, team_id,
+                    )
+                    error = "target expert team is unavailable or busy"
+                    error_code = "TEAM_DATABASE_UNAVAILABLE"
                 else:
                     from jiuwenswarm.agents.harness.team.expert_org.launcher import (
                         JiuwenExpertTeamLauncher,
@@ -1172,7 +1178,8 @@ class TeamsManagement:
                 team = None
                 identity = {}
                 try:
-                    team = await db.team.get_team(leader.team_id)
+                    if db is not None:
+                        team = await db.team.get_team(leader.team_id)
                 except Exception:
                     logger.warning(
                         "[AgentWebSocketServer] historical Team details unavailable: session=%s team=%s",

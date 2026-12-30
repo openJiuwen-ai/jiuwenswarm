@@ -1,6 +1,6 @@
-# SwarmChat 群聊 @ 专家团组建 Team Organization
+# SwarmChat 群聊 @ 专家团组建 Swarm Organization
 
-> **目标**：说明 SwarmChat 群聊里 @ 多个专家团时，系统如何把这些群代理收成一个 Team Organization，以及结果如何只由 Owner 发回群面板。读者是要改这条链路或对照线上日志的开发人员。
+> **目标**：说明 SwarmChat 群聊里 @ 多个专家团时，系统如何将这些专家团组成一个 Swarm Organization，并由 Owner 统一将结果发回群聊。读者是要改这条链路或对照线上日志的开发人员。
 >
 > **英文版：** [English Version](../en/SwarmChatGroupOrganization.md)
 

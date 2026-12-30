@@ -1105,7 +1105,7 @@ class RuntimeSessionProvisioner:
             session_created = not metadata_exists
             if session_created:
                 created_id = session_id
-                extension_data = await before_create(session_id, project_dir) if before_create is not None else None
+                pending = await before_create(session_id, project_dir) if before_create is not None else None
                 permission_selection = None
                 if not explicit_tui_session and permission_session:
                     from jiuwenswarm.common.config import get_config
@@ -1168,7 +1168,8 @@ class RuntimeSessionProvisioner:
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
                         permission_selection=permission_selection,
-                        extension_data=extension_data,
+                        extension_data=pending.extension_data if pending is not None else None,
+                        tags=pending.tags if pending is not None else None,
                     )
                     if member_sessions:
                         leader_user_id = str(provision_input.user_id or "").strip()

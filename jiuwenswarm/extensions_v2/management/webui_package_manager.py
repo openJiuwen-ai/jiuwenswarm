@@ -368,7 +368,7 @@ def _request_bindings(value: object, routes: list[str]) -> list[dict]:
 def read_webui_package(root: Path) -> WebUIPackage:
     """Read one manifest and validate it for both Core and WebUI."""
     root = root.expanduser().resolve()
-    raw = _mapping(json.loads((root / "manifest.json").read_text(encoding="utf-8")), "manifest")
+    raw = _mapping(json.loads((root / "manifest.json").read_text(encoding="utf-8-sig")), "manifest")
     manifest = parse_manifest_mapping(raw, root, require_domain=True)
     if manifest.domain != DOMAIN_WEBUI or manifest.extensions:
         raise WebUIPackageError("WebUI packages may contain browser modules only")

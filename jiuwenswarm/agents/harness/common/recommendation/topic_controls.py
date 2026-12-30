@@ -578,7 +578,11 @@ def permitted_recommendation_history(
     def kept(request_id: str) -> bool:
         return request_id not in agent_requests and (whole_history or request_id in allowed_requests)
 
-    return [row if kept(str(row.get("request_id") or "")) else {
+    from jiuwenswarm.agents.harness.common.recommendation.topic_history import (
+        is_scan_omitted,
+    )
+
+    return [row if is_scan_omitted(row) or kept(str(row.get("request_id") or "")) else {
         "role": "recommendation_history_excluded", "request_id": row.get("request_id"),
         "id": row.get("id"), "timestamp": row.get("timestamp"),
     } for row in records]
@@ -623,23 +627,51 @@ def recommendation_sources(
         if sid not in completed:
             completed[sid] = project_completed_session_records(
                 sid,
-                permitted_recommendation_history(
-                    history.load_recommendation_source_records(sid)
-                ),
+                history.prepare_scan_records(
+                    {
+                        sid: permitted_recommendation_history(
+                            history.load_recommendation_source_records(sid)
+                        )
+                    },
+                    (shared.get("state") or {}).get("history_ledger"),
+                )[sid],
                 allow_gaps=True,
             )
         rows = completed[sid]
         if ordinal >= len(rows):
             return []
-        if rows[ordinal].get("role") not in {"user", "human"}:
+        row = rows[ordinal]
+        if history.is_scan_omitted(row):
+            # Prefix rows outside the scan window are not re-read for inspect.
+            continue
+        if row.get("role") not in {"user", "human"}:
             return []
         if history.normalize_witness(
             witnesses.get((sid, ordinal))
-        ) != history.record_witness(rows[ordinal], True):
+        ) != history.record_witness(row, True):
             return []
         sources.append({"session_id": sid, "ordinal": ordinal,
-                        "event_id": rows[ordinal].get("id"), "content": rows[ordinal].get("content", "")})
+                        "event_id": row.get("id"), "content": row.get("content", "")})
     return sources
+
+
+def _locators_only_outside_scan_window(
+    locators: list[Any],
+    context: dict[str, Any],
+) -> bool:
+    """True when every cited row is an unread scan prefix, not a rewrite."""
+    from . import topic_history as history
+
+    completed = context.get("completed") or {}
+    if not locators:
+        return False
+    for sid, ordinal in locators:
+        rows = completed.get(sid)
+        if not isinstance(rows, list) or ordinal >= len(rows):
+            return False
+        if not history.is_scan_omitted(rows[ordinal]):
+            return False
+    return True
 
 
 def inspect_recommendation_profile(store: Any, *, now: float) -> dict[str, Any]:
@@ -647,12 +679,13 @@ def inspect_recommendation_profile(store: Any, *, now: float) -> dict[str, Any]:
     state = context["state"]
     units = []
     for unit in state.get("memory", {}).get("units", []):
+        locators = unit.get("companion", {}).get("canonical_source_locators", [])
         sources = recommendation_sources(
             store,
-            unit.get("companion", {}).get("canonical_source_locators", []),
+            locators,
             context=context,
         )
-        if sources:
+        if sources or _locators_only_outside_scan_window(locators, context):
             units.append({"unit_id": unit["companion"]["unit_id"],
                           "summary": unit["core"]["preference_summary"], "sources": sources})
     del now

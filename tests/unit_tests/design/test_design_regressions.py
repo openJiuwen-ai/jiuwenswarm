@@ -647,7 +647,7 @@ async def test_mode_filtered_session_list_scans_metadata_once(monkeypatch):
         calls.append((limit, offset))
         return [
             {"session_id": "work", "work_mode": "work"},
-            {"session_id": "design", "work_mode": "design"},
+            {"session_id": "design", "work_mode": "design", "tags": ["A"], "extension_data": {"stage": "draft"}},
         ], 2
 
     monkeypatch.setattr(
@@ -667,6 +667,8 @@ async def test_mode_filtered_session_list_scans_metadata_once(monkeypatch):
     assert response.payload is not None
     assert response.payload["total"] == 1
     assert [item["session_id"] for item in response.payload["sessions"]] == ["design"]
+    assert response.payload["sessions"][0]["tags"] == ["A"]
+    assert response.payload["sessions"][0]["extension_data"] == {"stage": "draft"}
     assert calls == [(10**9, 0)]
 
 # --- from test_team_bridge_context.py ---

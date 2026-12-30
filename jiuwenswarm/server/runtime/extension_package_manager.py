@@ -278,7 +278,7 @@ def read_package_manifest(pkg_dir: Path) -> dict | None:
     if not manifest_path.is_file():
         return None
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError):
         return None
     return data if isinstance(data, dict) else None
@@ -612,7 +612,7 @@ def _read_package_text(pkg_dir: Path, rel: str) -> str | None:
     if not path.is_file():
         return None
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -4137,7 +4137,7 @@ def _zip_member_text(body: bytes, package_root: str, rel: str) -> str | None:
     if data is None:
         return None
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
 
@@ -4179,7 +4179,7 @@ def _inspect_hub_preview_zip(
     except zipfile.BadZipFile as exc:
         raise ValueError(f"{kind_label} package missing/corrupt manifest.json") from exc
     try:
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8-sig"))
     except ValueError as exc:
         raise ValueError(
             f"{kind_label} package missing/corrupt manifest.json"
@@ -4262,7 +4262,7 @@ def _read_previewable_file_from_zip(
             "download_url": f"data:application/pdf;base64,{encoded}",
         }
     try:
-        content = data.decode("utf-8")
+        content = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         content = f"[二进制文件，大小 {size} bytes]"
     return {"path": rel, "content": _redact_preview_content(content, Path(rel).suffix)}
@@ -4409,7 +4409,7 @@ def _read_previewable_file(pkg_dir: Path, rel_path: str) -> dict:
     if size > _MAX_PREVIEW_FILE_BYTES:
         raise ValueError(f"file too large: {rel} ({size} bytes)")
     try:
-        content = full_path.read_text(encoding="utf-8")
+        content = full_path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         content = f"[二进制文件，大小 {size} bytes]"
     return {

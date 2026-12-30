@@ -43,6 +43,10 @@ DEFAULT_WARM_POOL_WORKERS = 4
 DEFAULT_WARM_POOL_REFILL_DELAY_MS = 300
 # How often a full pool looks again. Short, so the delay above is not rounded up.
 _REFILL_POLL_SECONDS = 0.05
+# Consecutive park failures wait 1s, 2s, 4s, ... capped here so a broken
+# template cannot spin the filler threads and iptables restore path.
+_PARK_FAIL_BACKOFF_INITIAL_SECONDS = 1.0
+_PARK_FAIL_BACKOFF_MAX_SECONDS = 30.0
 
 
 def warm_pool_size() -> int:
@@ -81,6 +85,18 @@ def warm_pool_low_watermark(size: int) -> int:
     if size <= 0:
         return 0
     return (size + 3) // 4
+
+
+def warm_pool_park_fail_delay(streak: int) -> float:
+    """Return how long to wait after ``streak`` consecutive park failures.
+
+    ``streak`` is 1 for the first failure. The delay doubles each time and
+    stops at :data:`_PARK_FAIL_BACKOFF_MAX_SECONDS`.
+    """
+    if streak <= 0:
+        return 0.0
+    delay = _PARK_FAIL_BACKOFF_INITIAL_SECONDS * (2 ** (streak - 1))
+    return min(_PARK_FAIL_BACKOFF_MAX_SECONDS, delay)
 
 
 def warm_pool_workers() -> int:
@@ -382,6 +398,7 @@ class WarmPool:
         self._inflight = 0
         self._last_checkout = 0.0
         self._refill_delay = warm_pool_refill_delay_s()
+        self._park_fail_streak = 0
         self._ready_logged = False
         self._helper = _MountPool(warm_pool_workers())
         self._template_mounts: list[dict] | None = None
@@ -548,6 +565,23 @@ class WarmPool:
             self._inflight += 1
             return self._template, self._epoch
 
+    def _note_park_failure(self) -> float:
+        """Increase the consecutive-failure streak and return the wait."""
+        with self._state_lock:
+            self._park_fail_streak += 1
+            streak = self._park_fail_streak
+        delay = warm_pool_park_fail_delay(streak)
+        logger.warning(
+            "Warm pool park failed %d time(s) in a row; retrying in %.1fs",
+            streak,
+            delay,
+        )
+        return delay
+
+    def _note_park_success(self) -> None:
+        with self._state_lock:
+            self._park_fail_streak = 0
+
     def _refill_paused(self, queued: int) -> bool:
         """True when a recent checkout should wait and the queue is still healthy.
 
@@ -613,8 +647,10 @@ class WarmPool:
                 except Exception:
                     logger.exception("Warm pool failed to park a sandbox")
                     self._release_inflight()
-                    self._stop.wait(1.0)
+                    delay = self._note_park_failure()
+                    self._stop.wait(delay)
                     continue
+                self._note_park_success()
                 previous = parked
                 parked = (slot_id, epoch)
                 if previous is not None:

@@ -576,7 +576,10 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
                 session_id=session_id,
             )
             # 先写进行中记录再登记：落盘失败（如配额）时不留僵尸任务。
-            append_history_record(
+            from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+            await run_history_io(
+                append_history_record,
                 session_id=session_id,
                 request_id=request.request_id,
                 channel_id=request.channel_id or "default",
@@ -584,8 +587,13 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
                 event_type=_COMPACT_TASK_EVENT_TYPE,
                 content="",
                 timestamp=_dt.datetime.now().timestamp(),
-                extra={"operation_id": operation.operation_id, "status": "running"},
+                extra={
+                    "operation_id": operation.operation_id,
+                    "status": "running",
+                    "tenant_key": operation_key[0],
+                },
                 mode=params.get("mode", "agent"),
+                wait_for_write=True,
             )
             _store_compact_operation(operation_key, operation)
             # 在请求作用域内捕获租户 Manager：回包后 bind_request_tenant 会清掉
@@ -620,6 +628,7 @@ async def _run_compact_operation(
     request = ctx.request
     session_id = request.session_id or "default"
     params = request.params or {}
+    tenant_key = _compact_operation_key(request)[0]
     operation.status = "running"
     terminal_extra: dict[str, Any]
     cancelled = False
@@ -633,6 +642,7 @@ async def _run_compact_operation(
             "status": "succeeded",
             "result": operation.result,
             "stats": operation.stats,
+            "tenant_key": tenant_key,
         }
     except asyncio.CancelledError:
         cancelled = True
@@ -646,6 +656,7 @@ async def _run_compact_operation(
             "operation_id": operation.operation_id,
             "status": "failed",
             "error": {"code": "INTERNAL_ERROR", "message": operation.error},
+            "tenant_key": tenant_key,
         }
     except Exception as e:  # noqa: BLE001
         logger.exception("[AgentWebSocketServer] command.compact task failed: %s", e)
@@ -655,9 +666,13 @@ async def _run_compact_operation(
             "operation_id": operation.operation_id,
             "status": "failed",
             "error": {"code": "INTERNAL_ERROR", "message": str(e)},
+            "tenant_key": tenant_key,
         }
     try:
-        append_history_record(
+        from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+        await run_history_io(
+            append_history_record,
             session_id=session_id,
             request_id=request.request_id,
             channel_id=request.channel_id or "default",
@@ -667,6 +682,7 @@ async def _run_compact_operation(
             timestamp=_dt.datetime.now().timestamp(),
             extra=terminal_extra,
             mode=params.get("mode", "agent"),
+            wait_for_write=True,
         )
     except Exception:  # 终态已在内存登记；落盘失败不改变任务结果，只告警。
         logger.warning(
@@ -677,16 +693,79 @@ async def _run_compact_operation(
         raise asyncio.CancelledError
 
 
+async def _compact_operation_from_history(
+    request: Any,
+    session_id: str,
+    tenant_key: str,
+    operation_id: str,
+) -> dict[str, Any] | None:
+    """Return the persisted terminal state of the same operation, if any."""
+    if not operation_id:
+        return None
+    from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+    from jiuwenswarm.server.runtime.session.session_history import (
+        read_session_history_records,
+    )
+
+    def _read_records() -> list[dict[str, Any]]:
+        with bind_control_tenant(request):
+            return read_session_history_records(session_id)
+
+    try:
+        records = await asyncio.to_thread(_read_records)
+    except Exception:  # noqa: BLE001 - status query degrades to lost
+        logger.warning(
+            "[AgentWebSocketServer] compact task history read failed: "
+            "session_id=%s operation_id=%s",
+            session_id,
+            operation_id,
+            exc_info=True,
+        )
+        return None
+    for record in reversed(records):
+        if not isinstance(record, dict):
+            continue
+        if record.get("event_type") != _COMPACT_TASK_EVENT_TYPE:
+            continue
+        if str(record.get("operation_id") or "") != operation_id:
+            continue
+        if str(record.get("tenant_key") or "") != tenant_key:
+            continue
+        status = record.get("status")
+        if status == "succeeded":
+            return {
+                "operation_id": operation_id,
+                "status": "succeeded",
+                "result": record.get("result"),
+                "stats": record.get("stats"),
+            }
+        if status == "failed":
+            error = record.get("error")
+            return {
+                "operation_id": operation_id,
+                "status": "failed",
+                "error": dict(error) if isinstance(error, dict) else {"code": "INTERNAL_ERROR"},
+            }
+    return None
+
+
 async def handle_command_compact_status(ctx: RequestContext) -> None:
     """查询压缩任务状态；重启或未知 operation_id 返回 failed 且 reason=lost。"""
     request = ctx.request
     params = request.params or {}
     session_id = request.session_id or "default"
     operation_id = str(params.get("operation_id") or "").strip()
-    operation = _COMPACT_OPERATIONS.get(_compact_operation_key(request))
+    operation_key = _compact_operation_key(request)
+    operation = _COMPACT_OPERATIONS.get(operation_key)
     payload: dict[str, Any]
     if operation is None or operation.operation_id != operation_id:
-        payload = {
+        history_payload = await _compact_operation_from_history(
+            request,
+            session_id,
+            operation_key[0],
+            operation_id,
+        )
+        payload = history_payload or {
             "operation_id": operation_id,
             "status": "failed",
             "reason": "lost",
@@ -765,9 +844,18 @@ async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str
     await asyncio.to_thread(sync_agent_observability)
     execution_subject = None
     if is_team_mode(canonical_mode):
-        from jiuwenswarm.agents.harness.team import get_team_manager
+        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+            ensure_team_agent_for_compaction,
+        )
 
-        team_agent = get_team_manager(channel_id).get_team_agent(session_id)
+        team_agent = await ensure_team_agent_for_compaction(
+            agent,
+            session_id,
+            channel_id=channel_id,
+            mode=canonical_mode,
+            request_id=request.request_id,
+            request=request,
+        )
         if team_agent is not None:
             execution_subject = team_agent.observability_execution_subject(session_id)
     # No turn id: manual /compact runs outside any ReAct loop, so it

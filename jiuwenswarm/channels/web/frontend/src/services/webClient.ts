@@ -10,6 +10,7 @@ import {
   WsResponse,
 } from '../types';
 import { getWebTransport, getWsBase } from '../utils/env';
+import { getDefaultRequestTimeoutMs } from '../utils/requestTimeout';
 import { isEnterprise } from '../edition';
 import { resolveUserId } from '../utils/userId';
 import { WebHttpClient } from './webHttpClient';
@@ -23,6 +24,7 @@ import { createSessionEventGate } from './sessionEventGate';
 import { RuntimeResume } from './runtimeResume';
 import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
+import { clearRequestParams, requestParamBinder } from '../features/webui/client/requestParams';
 import {
   classifyWorkerInterruption,
   workerRecoveryStatusMessageId,
@@ -48,7 +50,6 @@ interface PendingRequest {
   permissionAnswer: boolean;
 }
 
-const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 const MAX_RECOVERY_ATTEMPTS = 3;
 const MIN_RECOVERY_RETRY_MS = 1000;
@@ -394,6 +395,7 @@ class WebClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {},
   ): Promise<T> {
+    const bindParams = requestParamBinder(method);
     await this.ensureReady();
     await this.waitForClientContext();
 
@@ -402,7 +404,7 @@ class WebClient {
     }
 
     const id = this.generateRequestId();
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const message: WsRequest = browserClientCapabilities.bindWebSocket({
       type: 'req',
       id,
@@ -467,7 +469,7 @@ class WebClient {
             intent: params?.intent,
           }));
         }
-        this.ws!.send(JSON.stringify(message));
+        this.ws!.send(JSON.stringify({ ...message, params: bindParams(message.params) }));
       } catch (error) {
         window.clearTimeout(timeoutId);
         this.finishPending(id);
@@ -518,6 +520,7 @@ class WebClient {
     params?: Record<string, unknown>,
     options: { isStream?: boolean; onRequestId?: (requestId: string) => void } = {},
   ): Promise<void> {
+    const bindParams = requestParamBinder(method);
     await this.ensureReady();
     await this.waitForClientContext();
 
@@ -543,7 +546,7 @@ class WebClient {
       data: message,
     });
     options.onRequestId?.(message.id);
-    this.ws.send(JSON.stringify(message));
+    this.ws.send(JSON.stringify({ ...message, params: bindParams(message.params) }));
   }
 
   private async ensureReady(): Promise<void> {
@@ -1037,7 +1040,10 @@ class WebClient {
     // CLIENT_DECLARATIONS_REQUIRED 拦截；断开期间不启动该计时。
     if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();
     else browserClientCapabilities.clearDeclarationTimeout();
-    if (state === 'closed' || state === 'reconnecting') browserClientCapabilities.suspendConnection();
+    if (state === 'closed' || state === 'reconnecting') {
+      clearRequestParams();
+      browserClientCapabilities.suspendConnection();
+    }
     this.stateHandlers.forEach((handler) => {
       handler(state);
     });
@@ -1090,6 +1096,11 @@ class WebClient {
     return code === 'REQUEST_TIMEOUT' || code === 'WS_DISCONNECTED' || code === 'WS_NOT_READY';
   }
 }
+
+// Page bindings follow the Gateway context even when this page never opens a WebSocket.
+browserClientCapabilities.subscribe(({ phase }) => {
+  if (phase === 'changing') clearRequestParams();
+});
 
 export const webClient =
   getWebTransport() === 'http' ? new WebHttpClient() : new WebClient();

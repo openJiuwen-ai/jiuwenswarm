@@ -17,6 +17,19 @@ async def on_create(self, event, ops, next_handler):
 
 `session.create` 在第一次保存前触发。平台先暂存本次字段，等整个事件链放行后再随会话一起保存。日志表示插件已运行，最终是否创建成功请看平台回执。
 
+## 同时添加会话标签
+
+如果还要给新会话打标签，可将示例的 `on_create` 改为以下写法。
+
+```python
+async def on_create(self, event, ops, next_handler):
+    await ops.session.update_metadata({"review_stage": "pending"})
+    await ops.session.tag("待评审")
+    return await next_handler(event)
+```
+
+创建期间可用 `await ops.session.tags()` 查看暂存的标签。整条创建链放行后，`metadata.json` 首次保存就包含顶层 `tags` 和 `extension_data.review_stage`。创建被拒绝时两者都会丢弃。通过 `update_metadata` 写入名为 `tags` 的字段只会更新 `extension_data.tags`。
+
 ## 由插件选择模式
 
 默认的 `{}` 匹配所有通过 `session.create` 新建的会话。集群按主会话触发一次。独立群聊使用 `group.create`，有自己的生命周期。

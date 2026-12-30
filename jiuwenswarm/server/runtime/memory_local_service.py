@@ -55,6 +55,9 @@ class LocalMemoryServiceOwner:
         async with self._lock:
             if self._closing:
                 raise RuntimeError("Worker memory is stopping")
+            if self._starting is not None:
+                # Finish a cancelled threaded start before accepting another one.
+                await self.stop()
             managed = settings.get("managed") is True
             if "managed" in settings and not isinstance(settings["managed"], bool):
                 raise ValueError("Local memory managed must be a boolean")
@@ -65,7 +68,8 @@ class LocalMemoryServiceOwner:
                     raise RuntimeError("Worker already owns a different memory home")
                 if self._owner is None:
                     if not home.service_config.exists():
-                        # Prewarm and sessions share the same Swarm-owned home.
+                        if home.root.exists() and (not home.root.is_dir() or any(home.root.iterdir())):
+                            raise ValueError("Local memory directory is not empty but service.yaml is missing")
                         await asyncio.to_thread(_initialize_local_memory_service_home, home, managed=True)
                     if self._closing:
                         raise RuntimeError("Worker memory is stopping")
@@ -81,9 +85,10 @@ class LocalMemoryServiceOwner:
                     # The start thread retains the owner; it cannot adopt an external process.
                     start.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
                     raise
-                finally:
-                    if start.done():
-                        self._starting = None
+                except Exception:
+                    self._starting = None
+                    raise
+                self._starting = None
             if self._closing:
                 raise RuntimeError("Worker memory is stopping")
             options = await asyncio.to_thread(ensure_local_memory_connection, config, settings, home=home)
@@ -105,6 +110,10 @@ class LocalMemoryServiceOwner:
 
     async def close(self, *, timeout: float = 30.0) -> None:
         self._closing = True
+        await self.stop(timeout=timeout)
+
+    async def stop(self, *, timeout: float = 30.0) -> None:
+        """Release the current child while allowing a later plugin enable."""
         owner = self._owner
         if owner is not None:
             owner.request_stop()
@@ -127,6 +136,7 @@ class LocalMemoryServiceOwner:
                     raise
             finally:
                 self._owner = None
+                self._starting = None
 
 
 local_memory_service = LocalMemoryServiceOwner()

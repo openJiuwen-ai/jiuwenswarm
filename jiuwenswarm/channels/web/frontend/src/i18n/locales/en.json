@@ -36,7 +36,13 @@
     "back": "Back to sign in"
   },
   "enterpriseEntry": {
-    "chooseAgent": "Select the Agent for this conversation",
+    "workspace": "Enterprise workspace",
+    "chooseAgent": "Select an Agent",
+    "unavailable": "The Agent linked to this conversation is no longer available. Select another Agent.",
+    "ambiguous": "This link matches multiple Agents. Select the one used for this conversation.",
+    "search": "Search by Agent name",
+    "clearSearch": "Clear search",
+    "noResults": "No matching Agents. Try a different name.",
     "invalidIdentity": "Identity returned no user ID.",
     "emptyTitle": "No Agent Available",
     "backToLogin": "Back to Sign in",
@@ -3074,6 +3080,9 @@
     "sessionArchived": "This session has been archived. Restore it or start a new session to continue.",
     "sessionDeleted": "This session has been deleted and can no longer be used.",
     "sessionOperationInProgress": "An archive or delete operation is in progress for this session. Please try again later.",
+    "expertBusy": "This expert team is still working. Wait for its reply before sending another message.",
+    "expertInteractionExpired": "This question is no longer active. Refresh the page and check the expert team's latest reply.",
+    "expertUnavailable": "The expert team is unavailable. Check the connection to its node and try again.",
     "placeholderAwaitingApproval": "Please respond to the pending confirmation above",
     "placeholderProcessing": "Processing, enter to interrupt...",
     "placeholderProcessingQueue": "Processing, new input will join the queue...",
@@ -5700,6 +5709,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",

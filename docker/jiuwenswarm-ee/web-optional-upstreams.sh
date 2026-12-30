@@ -13,6 +13,18 @@
 CONF=/etc/nginx/optional-upstreams/user-web-custom.conf
 : > "$CONF"
 
+# Never substitute raw environment text into nginx directives or inline JavaScript.
+timeout_seconds=$(printf '%s' "${WEB_REQUEST_TIMEOUT_SECONDS:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+case "$timeout_seconds" in
+    '') timeout_seconds=60 ;;
+    *[!0-9]*|????????*) timeout_seconds=0 ;;
+esac
+if [ "$timeout_seconds" -lt 1 ] || [ "$timeout_seconds" -gt 2147483 ]; then
+    echo 'Invalid WEB_REQUEST_TIMEOUT_SECONDS, using 60 seconds' >&2
+    timeout_seconds=60
+fi
+printf "sub_filter '__JIUWEN_WEB_REQUEST_TIMEOUT_SECONDS_VALUE__' '%s';\n" "$timeout_seconds" >> "$CONF"
+
 # Each edition has exactly one listener on the existing Web service port.
 port=${WEB_HTTP_PORT:-5173}
 case "$port" in ''|*[!0-9]*) echo "Invalid WEB_HTTP_PORT" >&2; exit 1;; esac

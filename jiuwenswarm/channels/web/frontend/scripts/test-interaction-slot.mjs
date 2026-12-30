@@ -7,6 +7,7 @@ await build({
   absWorkingDir: root,
   entryPoints: [
     'src/components/InteractionSlot/index.tsx',
+    'src/features/teamOrganization/featureConfig.ts',
     'src/i18n/index.ts',
     'src/stores/index.ts',
   ],

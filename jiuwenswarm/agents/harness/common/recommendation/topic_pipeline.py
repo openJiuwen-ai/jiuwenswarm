@@ -942,19 +942,23 @@ def _v6_system_prompt(
 
 
 def _v6_max_tokens(stage: str) -> int:
-    """Completion budget for JSON stages (aligned with Designer structured calls).
+    """Completion budget for JSON stages.
 
-    Providers often default near 4,096; always-think models share that budget with
-    reasoning, so truncated JSON fails closed. Never omit ``max_tokens`` — raise
-    it high enough that content can finish after reasoning, matching Designer's
-    16k–65k structured-output practice.
+    Thinking is turned off on this lane, so the budget only needs to cover the
+    JSON reply. A smaller ceiling still fails closed on truncation, and prompt
+    fit reserves the same amount.
     """
 
-    if stage == "v6_session_summarizer":
-        return 65536
+    if stage == "v6_hot_news_matcher":
+        return 1024
     if stage in {
         "v6_utility_scorer",
         "v6_diversity_scorer",
+        "rid_interest_distiller",
+    }:
+        return 4096
+    if stage in {
+        "v6_session_summarizer",
         "v6_global_interest_generator",
         "v6_recent_candidate_generator",
         "v6_project_continuation_generator",
@@ -963,10 +967,9 @@ def _v6_max_tokens(stage: str) -> int:
         "behavior_map_batch",
         "memory_init",
         "memory_incremental",
-        "rid_interest_distiller",
     }:
-        return 32768
-    return 16384
+        return 8192
+    return 4096
 
 
 def _output_budget_for_stage(stage: str, context_window_tokens: int) -> int:
@@ -1920,7 +1923,7 @@ async def _invoke_v6_ark_evidence_selector(
         _EVIDENCE_PROMPT,
         json.dumps({**payload, "documents": documents}, ensure_ascii=False),
     )
-    with provider_validation(invoke_stage, response):
+    async with provider_validation(invoke_stage, response):
         if (
             not isinstance(response, dict)
             or set(response) != {"candidate_id", "spans"}
@@ -2222,6 +2225,8 @@ Read interest_summary and evidence_text before deciding: explicitly separate tas
 with independently verifiable results remain compatible even within one project,
 one source message, or shared constraints. Name the actual shared outcome when
 rejecting a pair; a shared topic or prerequisite alone does not make it a duplicate.
+Keep each reason to one short sentence naming the two explanations.
+每条 reason 只保留一句，点明两边答案各自依据的解释。
 """
 _PROJECT_CONTINUATION_PROMPT = """\
 为项目新建页生成 0–3 个用户愿意主动点开的问题。
@@ -3036,13 +3041,31 @@ def _attach_interest_sources(
                 if locator not in locators and locator[0] in scope_sessions
             )
         plan["source_locators"] = locators
-        original_statements = [
+        original_statements = _unique_user_statements(
             source_messages[locator]
             for locator in dict.fromkeys((session_id, ordinal) for session_id, ordinal in locators)
             if locator in source_messages
-        ]
+        )
         if original_statements:
             plan["persona_context"] += "\n用户原话：\n" + "\n".join(original_statements)
+
+
+def _unique_user_statements(statements: Iterable[str]) -> list[str]:
+    """Keep each distinct user statement once, in its first-seen order.
+
+    A long conversation can repeat the same question. Scoring still needs every
+    distinct statement, including a constraint the user stated only once.
+    """
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for statement in statements:
+        key = " ".join(str(statement).split())
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(str(statement))
+    return unique
 
 
 def _without_identifiers(value: Any, identifiers: Iterable[str]) -> str:
@@ -4096,10 +4119,16 @@ def _default_context_snapshot(
     now: float,
     records_loader: RecordsLoader,
     language: str = "zh",
+    require_state_receipt: bool = True,
 ) -> V6ContextSnapshot:
     project_id = project_id_for_scope(context_scope)
     normalized_work_mode = normalize_topic_work_mode(work_mode)
     records = records_loader()
+    snapshot_state = history.load_latest_history_state(store) or {}
+    records = history.prepare_scan_records(
+        records,
+        snapshot_state.get("history_ledger"),
+    )
     completed_prefix_by_session = {}
     for session_id, session_records in records.items():
         session_prefix = project_completed_session_prefix(
@@ -4118,7 +4147,9 @@ def _default_context_snapshot(
         "state_maintenance_receipt"
     )
     if not isinstance(raw_state_receipt, dict):
-        raise StateUnavailableError("state_unavailable")
+        if require_state_receipt:
+            raise StateUnavailableError("state_unavailable")
+        raw_state_receipt = {}
     sidecar_value = inputs.state.get("memory_sidecar")
     sidecar = dict(sidecar_value) if isinstance(sidecar_value, Mapping) else {}
     feedback = InterestFeedback.from_state(
@@ -4823,6 +4854,18 @@ class TopicPipeline:
                 language=self._language(),
             )
         )
+        # Mapping is enough to summarize; the state receipt is written after memory.
+        self._summary_context_loader = context_loader or (
+            lambda scope, mode: _default_context_snapshot(
+                store,
+                scope,
+                work_mode=mode,
+                now=self._now(),
+                records_loader=self.completed_records_loader,
+                language=self._language(),
+                require_state_receipt=False,
+            )
+        )
         if stage_invoker_factory is build_v6_ark_stage_invoker:
             stage_invoker_factory = partial(
                 build_v6_ark_stage_invoker,
@@ -4857,13 +4900,18 @@ class TopicPipeline:
     def _load_completed_records(self) -> dict[str, list[dict[str, Any]]]:
         """Project every loaded session onto its completed user requests."""
 
+        state = history.load_latest_history_state(self.store) or {}
+        records = history.prepare_scan_records(
+            self._records_loader(),
+            state.get("history_ledger"),
+        )
         return {
             session_id: project_completed_session_records(
                 session_id,
                 session_records,
                 allow_gaps=True,
             )
-            for session_id, session_records in self._records_loader().items()
+            for session_id, session_records in records.items()
         }
 
     @property
@@ -4880,12 +4928,22 @@ class TopicPipeline:
             )
         return selected_topic_search_provider_id()
 
+    def _web_candidates_enabled(self) -> bool:
+        """Whether this run may generate or retrieve web-evidence candidates."""
+
+        return (
+            self._search_override is not None
+            or topic_web_search_engines_enabled()
+        )
+
     async def refresh_state(self, config: ArkBackgroundConfig) -> str:
         # Global and project generators share one natural history and memory.
+        # Summaries only need the mapped turns, so they run beside memory.
         async with self._state_refresh_lock:
-            reason = await self._state_pipeline.refresh_state(config)
-        if not reason:
-            await self._summarize_completed_sessions(config)
+            reason = await self._state_pipeline.refresh_state(
+                config,
+                after_mapping=lambda: self._summarize_completed_sessions(config),
+            )
         return reason
 
     def scope_input_revision(
@@ -5369,9 +5427,12 @@ class TopicPipeline:
                 or self._search_provider_id
                 or ""
             )
-            if expected_search_provider_id == UNCONFIGURED_SEARCH_PROVIDER_ID:
-                # Web search is optional enrichment. Host-evidence and hot-list
-                # candidates still ground without a search lane.
+            if (
+                expected_search_provider_id == UNCONFIGURED_SEARCH_PROVIDER_ID
+                or not self._web_candidates_enabled()
+            ):
+                # Engines off: do not construct or call free search. Host-evidence
+                # and hot-list candidates still ground without a search lane.
                 search_provider = self._search_override
             else:
                 if self._search_override is None:
@@ -5407,7 +5468,9 @@ class TopicPipeline:
                     config=config,
                     invoke_stage=invoke_stage,
                 )
-                self._persist_session_summary_batch(latest_summary_batch)
+                await asyncio.to_thread(
+                    self._persist_session_summary_batch, latest_summary_batch,
+                )
             result = await self._generate_prepared(
                 snapshot=snapshot,
                 feedback=feedback,
@@ -5648,7 +5711,8 @@ class TopicPipeline:
         ):
             return failed("generation_input_version_mismatch")
         snapshot = replace(snapshot, input_snapshot_id=str(predecessor["generation_input_snapshot_id"]))
-        feedback = InterestFeedback.load(
+        feedback = await asyncio.to_thread(
+            InterestFeedback.load,
             self.store, snapshot.state, context_scope=GLOBAL_NEW_CHAT_SCOPE, project_id=None, now=self._now(),
         )
         summaries = [
@@ -5902,97 +5966,112 @@ class TopicPipeline:
         for session_id in selected_sessions:
             selected_grouped[session_id] = grouped[session_id]
         grouped = selected_grouped
-        artifacts_by_session: dict[str, SessionSummaryArtifact] = {}
-        pending_sessions: list[dict[str, Any]] = []
-        pending_metadata: dict[str, dict[str, Any]] = {}
-        generated_summary_ids: list[str] = []
-        for session_id in sorted(grouped):
-            messages = sorted(grouped[session_id], key=lambda item: item.ordinal)
-            input_origin, assistance_origin = _summary_origins(messages)
-            # Coverage, the digest and the model request share one turn selection.
-            session_payload = _session_identity_payload(session_id, messages)
-            boundary = prefixes_by_session[session_id].boundary
-            covered = [
-                message
-                for message in messages
-                if message.event_id in _summary_coverage_ids(messages)
-            ]
-            source_event_ids = tuple(item.event_id for item in covered)
-            source_locators = tuple(
-                SessionSourceLocator(
-                    session_id=item.session_id,
-                    ordinal=item.ordinal,
-                    event_id=item.event_id,
+
+        def collect_summary_work() -> tuple[
+            dict[str, SessionSummaryArtifact],
+            list[dict[str, Any]],
+            dict[str, dict[str, Any]],
+        ]:
+            artifacts_by_session: dict[str, SessionSummaryArtifact] = {}
+            pending_sessions: list[dict[str, Any]] = []
+            pending_metadata: dict[str, dict[str, Any]] = {}
+            for session_id in sorted(grouped):
+                messages = sorted(grouped[session_id], key=lambda item: item.ordinal)
+                input_origin, assistance_origin = _summary_origins(messages)
+                # Coverage, the digest and the model request share one turn selection.
+                session_payload = _session_identity_payload(session_id, messages)
+                boundary = prefixes_by_session[session_id].boundary
+                covered = [
+                    message
+                    for message in messages
+                    if message.event_id in _summary_coverage_ids(messages)
+                ]
+                source_event_ids = tuple(item.event_id for item in covered)
+                source_locators = tuple(
+                    SessionSourceLocator(
+                        session_id=item.session_id,
+                        ordinal=item.ordinal,
+                        event_id=item.event_id,
+                    )
+                    for item in covered
                 )
-                for item in covered
-            )
-            content_identity = _session_summary_content_identity(
-                context_scope=snapshot.context_scope,
-                session_payload=session_payload,
-                source_event_ids=source_event_ids,
-                source_locators=source_locators,
-                completion_boundary=boundary,
-            )
-            summary_id = (
-                f"summary:{session_id}:"
-                f"{_session_summary_content_digest(content_identity)}"
-            )
-            metadata = {
-                "session_summary_id": summary_id,
-                "session_id": session_id,
-                "context_scope": snapshot.context_scope,
-                "input_origin": input_origin,
-                "assistance_origin": assistance_origin,
-                "source_event_ids": source_event_ids,
-                "source_locators": source_locators,
-                "completion_boundary": boundary,
-                "completed_at": boundary.completed_at,
-                "summary_provider_id": "ark",
-                "summary_provider_version": provider_version,
-                "summary_config_version": summary_config_version,
-            }
-            cached = self._load_reusable_session_summary(
-                summary_id=summary_id,
-                session_id=session_id,
-                context_scope=snapshot.context_scope,
-                input_origin=input_origin,
-                assistance_origin=assistance_origin,
-                source_event_ids=source_event_ids,
-                source_locators=source_locators,
-                completion_boundary=boundary,
-                completed_at=boundary.completed_at,
-            )
-            if cached is not None:
-                artifacts_by_session[session_id] = cached
-                continue
-            pending_sessions.append(_session_model_payload(session_id, messages))
-            pending_metadata[session_id] = metadata
+                content_identity = _session_summary_content_identity(
+                    context_scope=snapshot.context_scope,
+                    session_payload=session_payload,
+                    source_event_ids=source_event_ids,
+                    source_locators=source_locators,
+                    completion_boundary=boundary,
+                )
+                summary_id = (
+                    f"summary:{session_id}:"
+                    f"{_session_summary_content_digest(content_identity)}"
+                )
+                metadata = {
+                    "session_summary_id": summary_id,
+                    "session_id": session_id,
+                    "context_scope": snapshot.context_scope,
+                    "input_origin": input_origin,
+                    "assistance_origin": assistance_origin,
+                    "source_event_ids": source_event_ids,
+                    "source_locators": source_locators,
+                    "completion_boundary": boundary,
+                    "completed_at": boundary.completed_at,
+                    "summary_provider_id": "ark",
+                    "summary_provider_version": provider_version,
+                    "summary_config_version": summary_config_version,
+                }
+                cached = self._load_reusable_session_summary(
+                    summary_id=summary_id,
+                    session_id=session_id,
+                    context_scope=snapshot.context_scope,
+                    input_origin=input_origin,
+                    assistance_origin=assistance_origin,
+                    source_event_ids=source_event_ids,
+                    source_locators=source_locators,
+                    completion_boundary=boundary,
+                    completed_at=boundary.completed_at,
+                )
+                if cached is not None:
+                    artifacts_by_session[session_id] = cached
+                    continue
+                pending_sessions.append(_session_model_payload(session_id, messages))
+                pending_metadata[session_id] = metadata
+            return artifacts_by_session, pending_sessions, pending_metadata
+
+        artifacts_by_session, pending_sessions, pending_metadata = (
+            await asyncio.to_thread(collect_summary_work)
+        )
+        generated_summary_ids: list[str] = []
 
         if pending_sessions:
-            counter, limit = self._summary_stage_budget(config)
-            bounded_sessions: list[dict[str, Any]] = []
-            for session in pending_sessions:
-                fitted = _fit_summary_session(
-                    session,
+            def bound_summary_batches() -> tuple[list[dict[str, Any]], list[list[int]]]:
+                counter, limit = self._summary_stage_budget(config)
+                bounded_sessions: list[dict[str, Any]] = []
+                for session in pending_sessions:
+                    fitted = _fit_summary_session(
+                        session,
+                        counter=counter,
+                        snapshot=snapshot,
+                        limit=limit,
+                    )
+                    if fitted is None:
+                        raise TerminalGenerationRejection(
+                            "session_summary_session_too_large"
+                        )
+                    bounded_sessions.append(fitted)
+                batches = _plan_summary_batches(
+                    bounded_sessions,
                     counter=counter,
                     snapshot=snapshot,
                     limit=limit,
                 )
-                if fitted is None:
+                if batches is None:
                     raise TerminalGenerationRejection(
-                        "session_summary_session_too_large"
+                        "session_summary_context_limit"
                     )
-                bounded_sessions.append(fitted)
-            batches = _plan_summary_batches(
-                bounded_sessions,
-                counter=counter,
-                snapshot=snapshot,
-                limit=limit,
-            )
-            if batches is None:
-                raise TerminalGenerationRejection(
-                    "session_summary_context_limit"
-                )
+                return bounded_sessions, batches
+
+            bounded_sessions, batches = await asyncio.to_thread(bound_summary_batches)
             semaphore = asyncio.Semaphore(_SUMMARY_BATCH_CONCURRENCY)
 
             async def summarize_batch(
@@ -6119,7 +6198,8 @@ class TopicPipeline:
             summary = str(item["summary"] or "").strip()
             if session_id in expected and named[session_id] == 1 and summary:
                 summaries[session_id] = summary
-        record_provider_validation(
+        await asyncio.to_thread(
+            record_provider_validation,
             invoke_stage,
             response,
             "business_validated" if set(summaries) == expected else "business_validation_failed",
@@ -6155,64 +6235,69 @@ class TopicPipeline:
                 return items
 
             metadata = await asyncio.to_thread(read_metadata)
-            project_by_session = {
-                str(item.get("session_id") or ""): (str(item.get("project_id") or "") or None)
-                for item in metadata
-            }
-            completed_by_scope: dict[str, dict[str, tuple[float, set[str]]]] = defaultdict(dict)
-            for session_id, session_records in records.items():
-                prefix = project_completed_session_prefix(session_id, session_records, allow_gaps=True)
-                if prefix is None:
-                    continue
-                project_id = project_by_session.get(session_id)
-                scope = (
-                    GLOBAL_NEW_CHAT_SCOPE
-                    if _scope_matches(project_id, GLOBAL_NEW_CHAT_SCOPE)
-                    else f"project:{project_id}"
-                )
-                answers = _completed_answers(session_id, session_records)
-                record_turns = []
-                for ordinal in sorted(prefix.completed_user_ordinals):
-                    record = session_records[ordinal]
-                    if not _summarizable_user_turn(record):
-                        continue
-                    event_id = str(record.get("id") or record.get("request_id") or "")
-                    content = record.get("content")
-                    if not event_id or not isinstance(content, str):
-                        continue
-                    record_turns.append((
-                        event_id,
-                        content,
-                        answers.get(str(record.get("request_id") or "")),
-                    ))
-                turn_ids = {
-                    event_id
-                    for event_id, _, _ in _select_summary_turns(record_turns)
+
+            def select_pending_summaries() -> dict[str, set[str]]:
+                project_by_session = {
+                    str(item.get("session_id") or ""): (str(item.get("project_id") or "") or None)
+                    for item in metadata
                 }
-                if turn_ids:
-                    completed_by_scope[scope][session_id] = (prefix.boundary.completed_at, turn_ids)
-            pending_by_scope: dict[str, set[str]] = {}
-            cutoff = self._now() - _SUMMARY_SESSION_WINDOW_SECONDS
-            for scope, completed in completed_by_scope.items():
-                ranked = sorted(
-                    (
-                        (session_id, completed_at, turn_ids)
-                        for session_id, (completed_at, turn_ids) in completed.items()
-                        if completed_at >= cutoff and turn_ids
-                    ),
-                    key=lambda item: (-item[1], item[0]),
-                )
-                selected = ranked[:_SUMMARY_SESSION_LIMIT]
-                latest = _latest_session_summaries(
-                    self.store, scope, {session_id for session_id, _, _ in selected},
-                )
-                pending = {
-                    session_id
-                    for session_id, completed_at, turn_ids in selected
-                    if _summary_lags(latest.get(session_id), completed_at, turn_ids)
-                }
-                if 0 < len(pending) <= _PREPARED_SUMMARY_LIMIT:
-                    pending_by_scope[scope] = pending
+                completed_by_scope: dict[str, dict[str, tuple[float, set[str]]]] = defaultdict(dict)
+                for session_id, session_records in records.items():
+                    prefix = project_completed_session_prefix(session_id, session_records, allow_gaps=True)
+                    if prefix is None:
+                        continue
+                    project_id = project_by_session.get(session_id)
+                    scope = (
+                        GLOBAL_NEW_CHAT_SCOPE
+                        if _scope_matches(project_id, GLOBAL_NEW_CHAT_SCOPE)
+                        else f"project:{project_id}"
+                    )
+                    answers = _completed_answers(session_id, session_records)
+                    record_turns = []
+                    for ordinal in sorted(prefix.completed_user_ordinals):
+                        record = session_records[ordinal]
+                        if not _summarizable_user_turn(record):
+                            continue
+                        event_id = str(record.get("id") or record.get("request_id") or "")
+                        content = record.get("content")
+                        if not event_id or not isinstance(content, str):
+                            continue
+                        record_turns.append((
+                            event_id,
+                            content,
+                            answers.get(str(record.get("request_id") or "")),
+                        ))
+                    turn_ids = {
+                        event_id
+                        for event_id, _, _ in _select_summary_turns(record_turns)
+                    }
+                    if turn_ids:
+                        completed_by_scope[scope][session_id] = (prefix.boundary.completed_at, turn_ids)
+                pending_by_scope: dict[str, set[str]] = {}
+                cutoff = self._now() - _SUMMARY_SESSION_WINDOW_SECONDS
+                for scope, completed in completed_by_scope.items():
+                    ranked = sorted(
+                        (
+                            (session_id, completed_at, turn_ids)
+                            for session_id, (completed_at, turn_ids) in completed.items()
+                            if completed_at >= cutoff and turn_ids
+                        ),
+                        key=lambda item: (-item[1], item[0]),
+                    )
+                    selected = ranked[:_SUMMARY_SESSION_LIMIT]
+                    latest = _latest_session_summaries(
+                        self.store, scope, {session_id for session_id, _, _ in selected},
+                    )
+                    pending = {
+                        session_id
+                        for session_id, completed_at, turn_ids in selected
+                        if _summary_lags(latest.get(session_id), completed_at, turn_ids)
+                    }
+                    if 0 < len(pending) <= _PREPARED_SUMMARY_LIMIT:
+                        pending_by_scope[scope] = pending
+                return pending_by_scope
+
+            pending_by_scope = await asyncio.to_thread(select_pending_summaries)
         except Exception:  # noqa: BLE001 - each scope's generation summarizes what is still missing
             logger.warning("Topic Starter v6 summary preparation failed", exc_info=True)
             return
@@ -6247,7 +6332,7 @@ class TopicPipeline:
     ) -> str:
         try:
             snapshot = await asyncio.to_thread(
-                self._context_loader,
+                self._summary_context_loader,
                 context_scope,
                 normalize_topic_work_mode(work_mode),
             )
@@ -6260,7 +6345,9 @@ class TopicPipeline:
             return "summary_input_failed"
         # The snapshot decides which turns become messages; only sessions whose
         # latest summary lacks one of them, or their boundary, are summarized.
-        latest = _latest_session_summaries(self.store, context_scope, session_ids)
+        latest = await asyncio.to_thread(
+            _latest_session_summaries, self.store, context_scope, session_ids,
+        )
         boundaries = {item.boundary.session_id: item.boundary for item in snapshot.completed_session_prefixes}
         grouped_messages: dict[str, list[V6SourceMessage]] = defaultdict(list)
         for item in snapshot.messages:
@@ -6291,7 +6378,9 @@ class TopicPipeline:
                 summary_batch = await self._summarize_sessions(
                     snapshot, config=config, invoke_stage=owned_stage_invoker,
                 )
-                self._persist_session_summaries(summary_batch.artifacts)
+                await asyncio.to_thread(
+                    self._persist_session_summaries, summary_batch.artifacts,
+                )
         except TerminalGenerationRejection as exc:
             return exc.reason
         except Exception:  # noqa: BLE001 - the scope's generation summarizes what is still missing
@@ -6480,7 +6569,8 @@ class TopicPipeline:
         )
         if reused is not None:
             return reused
-        self._fit_rid_inputs(
+        await asyncio.to_thread(
+            self._fit_rid_inputs,
             config,
             rid_inputs,
             required_summary_ids=_short_delta_summary_ids(
@@ -6501,7 +6591,8 @@ class TopicPipeline:
             request_id=f"v6-rid-{uuid.uuid4().hex}",
             invoke_distiller=invoke_with_snapshot,
         )
-        record_provider_validation(
+        await asyncio.to_thread(
+            record_provider_validation,
             invoke_stage, rid_response,
             "business_validation_failed" if reason or result is None else "business_validated",
         )
@@ -6719,7 +6810,7 @@ class TopicPipeline:
                 _HOT_NEWS_MATCHER_PROMPT,
                 json.dumps(payload, ensure_ascii=False),
             )
-            with provider_validation(invoke_stage, response):
+            async with provider_validation(invoke_stage, response):
                 if not isinstance(response, dict) or set(response) != {
                     "hot_entry_id", "interest_summary_id", "match", "news_query", "direction",
                 }:
@@ -6959,7 +7050,7 @@ class TopicPipeline:
             """Validate the recent plans as they arrive and hand on those still wanted."""
 
             recent_response = await response
-            with provider_validation(invoke_stage, recent_response):
+            async with provider_validation(invoke_stage, recent_response):
                 plans = self._validate_recent_candidates(
                     recent_response,
                     ranked=ranked,
@@ -7036,7 +7127,7 @@ class TopicPipeline:
         ))
         try:
             interest_response = await interest_task
-            with provider_validation(invoke_stage, interest_response):
+            async with provider_validation(invoke_stage, interest_response):
                 generated = self._validate_global_interest_candidates(
                     interest_response,
                     snapshot=snapshot,
@@ -7523,6 +7614,7 @@ class TopicPipeline:
         offered_questions: Sequence[dict[str, Any]] | None = None,
         carrying_cards: bool = False,
         lanes: _OptionalLanes | None = None,
+        enable_domain_web: bool = True,
     ) -> list[dict[str, Any]]:
         lanes = lanes if lanes is not None else _OptionalLanes()
         summaries_by_id = _interest_summary_text_by_id(snapshot, summaries)
@@ -7598,35 +7690,38 @@ class TopicPipeline:
                 ensure_ascii=False,
             ),
         ))
-        domain_candidate_slots = [
-            {
-                "slot_id": f"candidate-{uuid.uuid4().hex}",
-                "interest_summary_id": ranked[index % len(ranked)].interest_summary_id,
-            }
-            for index in range(max(3, len(ranked)))
-        ]
-        domain_task = asyncio.ensure_future(invoke_stage(
-            "v6_project_domain_candidate_generator",
-            _PROJECT_DOMAIN_PROMPT,
-            json.dumps(
+        domain_task: asyncio.Future[Any] | None = None
+        domain_candidate_slots: list[dict[str, str]] = []
+        if enable_domain_web:
+            domain_candidate_slots = [
                 {
-                    "input_snapshot_id": snapshot.input_snapshot_id,
-                    "local_date": time.strftime(
-                        "%Y-%m-%d", time.localtime(self._now())
-                    ),
-                    "ranked_interests": [asdict(item) for item in ranked],
-                    "required_category": "project_domain_progress",
-                    "previously_offered": offered_questions,
-                    "discussion_coverage": _discussion_coverage(summaries),
-                    "candidate_slots": domain_candidate_slots,
-                    "request_id": f"v6-project-domain-{uuid.uuid4().hex}",
-                },
-                ensure_ascii=False,
-            ),
-        ))
+                    "slot_id": f"candidate-{uuid.uuid4().hex}",
+                    "interest_summary_id": ranked[index % len(ranked)].interest_summary_id,
+                }
+                for index in range(max(3, len(ranked)))
+            ]
+            domain_task = asyncio.ensure_future(invoke_stage(
+                "v6_project_domain_candidate_generator",
+                _PROJECT_DOMAIN_PROMPT,
+                json.dumps(
+                    {
+                        "input_snapshot_id": snapshot.input_snapshot_id,
+                        "local_date": time.strftime(
+                            "%Y-%m-%d", time.localtime(self._now())
+                        ),
+                        "ranked_interests": [asdict(item) for item in ranked],
+                        "required_category": "project_domain_progress",
+                        "previously_offered": offered_questions,
+                        "discussion_coverage": _discussion_coverage(summaries),
+                        "candidate_slots": domain_candidate_slots,
+                        "request_id": f"v6-project-domain-{uuid.uuid4().hex}",
+                    },
+                    ensure_ascii=False,
+                ),
+            ))
         try:
             continuation_response = await continuation_task
-            with provider_validation(invoke_stage, continuation_response):
+            async with provider_validation(invoke_stage, continuation_response):
                 continuation = self._validate_project_continuations(
                     continuation_response,
                     allow_empty=carrying_cards,
@@ -7639,9 +7734,12 @@ class TopicPipeline:
             lanes.mandatory_ready()
             domain = []
             try:
-                if await lanes.finish(PROJECT_DOMAIN_LANE, domain_task):
+                if (
+                    domain_task is not None
+                    and await lanes.finish(PROJECT_DOMAIN_LANE, domain_task)
+                ):
                     domain_response = domain_task.result()
-                    with provider_validation(invoke_stage, domain_response):
+                    async with provider_validation(invoke_stage, domain_response):
                         domain = self._validate_recent_candidates(
                             domain_response,
                             ranked=ranked,
@@ -7672,10 +7770,17 @@ class TopicPipeline:
                 )
             return [plan for plan in generated if all(plan is not left_out for left_out, _ in restated)]
         finally:
-            for task in (continuation_task, domain_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(continuation_task, domain_task, return_exceptions=True)
+            pending = [
+                task
+                for task in (continuation_task, domain_task)
+                if task is not None and not task.done()
+            ]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(
+                *(task for task in (continuation_task, domain_task) if task is not None),
+                return_exceptions=True,
+            )
 
     @staticmethod
     def _validate_project_continuations(
@@ -8141,6 +8246,8 @@ class TopicPipeline:
         web_plans = [plan for plan in plans if _host_evidence(plan) is None]
         snapshot_date = str(trigger_key["local_date"])
         active_search = search_provider or self._search_override
+        if active_search is not None and not self._web_candidates_enabled():
+            active_search = None
         if not web_plans:
             return _FrozenEvidenceBatch(None, {}, {}, {}, {}, {})
         if active_search is None:
@@ -8497,19 +8604,22 @@ class TopicPipeline:
         if config.context_window_tokens is None:
             raise TerminalGenerationRejection("recent_finalization_context_limit")
         try:
-            counter = history.StageTokenCounter(config.model)
-            window = int(config.context_window_tokens)
-            fitted_candidates = _fit_recent_finalizer_candidates(
-                candidates,
-                counter=counter,
-                limit=window,
-                input_snapshot_id=snapshot.input_snapshot_id,
-                discussion_coverage=plans[0].get("discussion_coverage", []),
-                previously_offered=plans[0].get("previously_offered", []),
-                reserved_output=_output_budget_for_stage(
-                    "v6_recent_finalizer", window,
-                ),
-            )
+            def fit_finalizer() -> list[dict[str, Any]] | None:
+                counter = history.StageTokenCounter(config.model)
+                window = int(config.context_window_tokens)
+                return _fit_recent_finalizer_candidates(
+                    candidates,
+                    counter=counter,
+                    limit=window,
+                    input_snapshot_id=snapshot.input_snapshot_id,
+                    discussion_coverage=plans[0].get("discussion_coverage", []),
+                    previously_offered=plans[0].get("previously_offered", []),
+                    reserved_output=_output_budget_for_stage(
+                        "v6_recent_finalizer", window,
+                    ),
+                )
+
+            fitted_candidates = await asyncio.to_thread(fit_finalizer)
         except history.ContextCountingUnverified as exc:
             raise TerminalGenerationRejection(
                 "recent_finalization_context_limit"
@@ -8533,7 +8643,7 @@ class TopicPipeline:
             *{_optional_lane(plan) for plan in finalized},
         )
         response = _candidates_envelope(response)
-        with provider_validation(invoke_stage, response):
+        async with provider_validation(invoke_stage, response):
             if (
                 not isinstance(response, dict)
                 or set(response) != {"candidates"}
@@ -9669,23 +9779,28 @@ class TopicPipeline:
         search_provider: WebSearchFn | None,
         summary_batch: _SessionSummaryBatch | None = None,
     ) -> BackgroundGenerationResult:
-        if summary_batch is None:
-            summary_batch = await self._summarize_sessions(
-                snapshot, config=config, invoke_stage=invoke_stage
-            )
-        pull: HotListPull | None = None
+        pull_task: asyncio.Future[HotListPull | None] | None = None
         news_task: asyncio.Future[tuple[dict[str, Any] | None, str | None]] | None = None
         if snapshot.context_scope == GLOBAL_NEW_CHAT_SCOPE:
             # The match reads the profile interests and the dismissals, not RID's
-            # selection, so it is asked while RID decides. The pull answers within
-            # a second or comes from the last half hour.
-            pull = await self._hot_list.pull()
-            news_task = asyncio.ensure_future(
-                self._hot_news_lead(snapshot, pull, feedback=feedback, invoke_stage=invoke_stage)
-            )
+            # selection, so the pull and the match run while summaries and RID decide.
+            pull_task = asyncio.ensure_future(self._hot_list.pull())
         early_evidence: dict[str, asyncio.Future[_CandidateEvidence]] = {}
         fetch_tasks: _FetchTasks = {}
         try:
+            if summary_batch is None:
+                summary_batch = await self._summarize_sessions(
+                    snapshot, config=config, invoke_stage=invoke_stage
+                )
+            if pull_task is not None:
+
+                async def match_hot_news() -> tuple[dict[str, Any] | None, str | None]:
+                    pulled = await pull_task
+                    return await self._hot_news_lead(
+                        snapshot, pulled, feedback=feedback, invoke_stage=invoke_stage,
+                    )
+
+                news_task = asyncio.ensure_future(match_hot_news())
             return await self._generate_from_summaries(
                 snapshot=snapshot,
                 feedback=feedback,
@@ -9696,7 +9811,7 @@ class TopicPipeline:
                 external_audit=external_audit,
                 search_provider=search_provider,
                 summary_batch=summary_batch,
-                hot_list_pull=pull,
+                pull_task=pull_task,
                 news_task=news_task,
                 early_evidence=early_evidence,
                 fetch_tasks=fetch_tasks,
@@ -9707,6 +9822,9 @@ class TopicPipeline:
             if news_task is not None and not news_task.done():
                 news_task.cancel()
                 await asyncio.gather(news_task, return_exceptions=True)
+            if pull_task is not None and not pull_task.done():
+                pull_task.cancel()
+                await asyncio.gather(pull_task, return_exceptions=True)
             for task in early_evidence.values():
                 task.cancel()
             await asyncio.gather(*early_evidence.values(), return_exceptions=True)
@@ -9820,7 +9938,7 @@ class TopicPipeline:
         external_audit: ExternalInvocationAudit,
         search_provider: WebSearchFn | None,
         summary_batch: _SessionSummaryBatch,
-        hot_list_pull: HotListPull | None,
+        pull_task: asyncio.Future[HotListPull | None] | None,
         news_task: asyncio.Future[tuple[dict[str, Any] | None, str | None]] | None,
         early_evidence: dict[str, asyncio.Future[_CandidateEvidence]],
         fetch_tasks: _FetchTasks,
@@ -9920,7 +10038,10 @@ class TopicPipeline:
         def start_recent_evidence(recent: Sequence[dict[str, Any]]) -> None:
             """Search for the recent plans now; the freeze joins what they gathered."""
 
-            if (search_provider or self._search_override) is None:
+            if (
+                (search_provider or self._search_override) is None
+                or not self._web_candidates_enabled()
+            ):
                 return
             for plan in recent:
                 if _host_evidence(plan) is None:
@@ -9946,6 +10067,7 @@ class TopicPipeline:
                 now=self._now(),
             )
             # With a list in hand the generator leaves the news card's place open.
+            hot_list_pull = await pull_task if pull_task is not None else None
             plans, interest_selection = await self._global_candidate_plans(
                 snapshot,
                 rid,
@@ -9959,7 +10081,7 @@ class TopicPipeline:
                 news_lead=hot_list_pull is not None,
                 enable_recent_web=(
                     (search_provider or self._search_override) is not None
-                    and topic_web_search_engines_enabled()
+                    and self._web_candidates_enabled()
                 ),
                 lanes=lanes,
                 on_recent_plans=start_recent_evidence,
@@ -9995,6 +10117,10 @@ class TopicPipeline:
                 offered_questions=offered_questions,
                 carrying_cards=bool(retained),
                 lanes=lanes,
+                enable_domain_web=(
+                    (search_provider or self._search_override) is not None
+                    and self._web_candidates_enabled()
+                ),
             )
             # Carried cards take the earlier ranks, which selection uses to break ties.
             plans = [*retained, *generated]

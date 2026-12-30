@@ -346,40 +346,30 @@ async def _start_worker_runtime(
     _start_workspace_usage_reconciler()
     log_startup_stage("ready")
     if assembly is not None:
-        runtime.spawn(_prepare_local_memory(assembly.manager), name="local-memory-prewarm")
+        # Start only after required Worker startup work is complete. A first
+        # memory request reuses BundledMemoryService's preparation lock.
+        runtime.spawn(_prepare_bundled_memory_service(assembly.manager), name="memory-service-warmup")
     return runtime
 
 
-async def _prepare_local_memory(manager: ExtensionManager) -> None:
-    """Warm an enabled Local service without making Worker readiness depend on it."""
-    try:
-        from jiuwenswarm.common.memory_config import uses_personal_memory_service
+async def _prepare_bundled_memory_service(manager: ExtensionManager) -> None:
+    """Warm an enabled bundled memory transport without delaying Worker readiness."""
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled, session_memory_default_enabled
+    from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
 
-        if not uses_personal_memory_service():
-            return
+    try:
         if not any(record.package_id == "agent-memory" for record in manager.active_packages()):
             return
-
-        from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
-            get_jiuwen_builtin_config, resolve_jiuwen_memory_mode, supports_local_memory,
-        )
-        from jiuwenswarm.common.config import get_config
-
+        if not await asyncio.to_thread(bundled_memory_enabled):
+            return
         config = await asyncio.to_thread(get_config)
-        settings = get_jiuwen_builtin_config(config)
-        if resolve_jiuwen_memory_mode(settings) != "local":
+        if not session_memory_default_enabled(config):
             return
-        if config.get("memory", {}).get("plugin", {}).get("default_enabled", True) is not True:
-            return
-        if not supports_local_memory():
-            logger.info("[Worker] Local memory prewarm skipped: Local support is unavailable")
-            return
-
-        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
-
-        await local_memory_service.prepare(config, settings)
-    except Exception as exc:
-        logger.warning("[Worker] Local memory prewarm failed (%s); will retry on use", type(exc).__name__)
+        await bundled_memory_service.prepare(config)
+    except Exception as exc:  # noqa: BLE001 - optional memory must not fail Worker startup
+        if await asyncio.to_thread(bundled_memory_enabled):
+            logger.warning("[Worker] memory service warmup failed (%s)", type(exc).__name__)
 
 
 async def _forward_team_pushes(server: WorkerExecutionHost) -> None:

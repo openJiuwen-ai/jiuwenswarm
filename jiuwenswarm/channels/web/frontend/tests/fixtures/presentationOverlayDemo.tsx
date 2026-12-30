@@ -8,7 +8,7 @@ import { componentCatalog } from '../../src/features/webui/catalog/componentCata
 import { createWebUIRuntime } from '../../src/features/webui/runtime/index.ts';
 import { createMockTransport } from '../../src/features/webui/transport/index.ts';
 import { useSessionStore, useChatStore, useWorkspaceStore } from '../../src/stores/index.ts';
-import '../../src/features/webui/renderer/adapters/webuiApplicationSurface/WebUIApplicationSurface.css';
+import { ToastStack } from '../../src/components/ui/Toast/Toast.tsx';
 
 const registry = createComponentRendererRegistry();
 const transport = createMockTransport();
@@ -68,6 +68,7 @@ function Demo() {
   const [clicks, setClicks] = useState(0);
   disconnect = () => setConnected(false);
   return <WebUIProvider runtime={runtime} registry={registry}>
+    <ToastStack />
     <div style={{ position: 'absolute', left: 240, top: 100, width: 420, height: 300,
       transform: 'translateZ(0)', overflow: 'hidden', border: '1px solid currentColor' }} data-testid="demo-clipped-parent">
       <ApplicationPresentationHost sessionId={sessionId} connected={connected}

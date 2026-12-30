@@ -103,8 +103,22 @@ await ops.session.update_metadata({"review_stage": "done", "title": "本周评�
 
 - 同一会话的所有插件共享 `extension_data`，平台不添加包 ID 层。插件自行约定字段名。名称与平台字段相同时，写入仍仅影响 `extension_data` 内的键。
 - 同名键由最后一次写入整体覆盖，未传的键保留。对象和数组整体替换。`None` 写为 JSON `null`，不表示删除。空对象 `{}` 不产生写入。没有实际写入时，平台不预留 `extension_data`。
+- `session.list`、`project.get_sessions`、`project.pinned_sessions`、`project.get_cron_sessions` 和 `session.archived.list` 通过 `to_session_info()` 统一返回顶层 [`tags`](S_23_session-tags.md) 和 `extension_data` 副本。缺失或无效时分别返回 `[]` 和 `{}`，不写回存档。嵌套的 `extension_data.tags` 不覆盖平台标签。列表读取不触发 `session.metadata` 或 `session.tags` 事件。
 - 在 `session.create` 内，调用完成表示已暂存。完整事件链放行时一起首次保存，拒绝时丢弃暂存内容。
 - 在其他已绑定会话的 Handler 内，成功返回时更新已经写入当前会话。缺少会话存档时不能写入。
 - 2026-12-26 修订。插件可通过 [`await ops.session.metadata()`](S_27_session-metadata.md) 读取已落盘的扩展字段。创建期间的暂存值在首次保存后才可查询。平台不会将扩展数据应用于模型、权限或其他会话配置。
+
+## 6. 创建时添加标签
+
+在同一个 Handler 中可同时写入扩展字段和会话标签。
+
+```python
+async def on_create(self, event, ops, next_handler):
+    await ops.session.update_metadata({"review_stage": "pending"})
+    await ops.session.tag("待评审")
+    return await next_handler(event)
+```
+
+在 `next_handler` 前后都可以通过 `await ops.session.tags()` 查询本次创建的标签。标签操作仍经过 `session.tag` 和 `session.tags` 事件。默认处理器的暂存与保存规则见[标签规约 S-TAG-15](S_23_session-tags.md)。`update_metadata({"tags": [...]})` 仅更新 `extension_data.tags`，平台标签使用顶层 `tags`。
 
 [调用链与验证](../../../feature-impl/F_20261224_1026_session-create.md) · [可安装示例](../../../../../examples/extensions_v2/session_create/README.md)

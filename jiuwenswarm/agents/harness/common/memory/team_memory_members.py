@@ -194,14 +194,14 @@ async def prepare_project_memory(config, project: str, *, sdk_media_globals=None
     )
 
 
-def _team_membership_config(ctx) -> tuple[dict, bool] | None:
+def _team_membership_config(ctx, active_config: dict | None = None) -> tuple[dict, bool] | None:
     """Resolve the roster config and managed_only flag for enrollment and changes."""
     from jiuwenswarm.common.memory_config import team_memory_route, uses_personal_memory_service
 
     config = ctx.config or {}
     # Local and managed membership callbacks predate the mode field.
     if uses_personal_memory_service():
-        return config, True
+        return (config if active_config is None else active_config), True
     if team_memory_route(config, getattr(ctx, "mode", "")) != "external":
         return None
     from .plugin import external_memory_options
@@ -212,19 +212,26 @@ def _team_membership_config(ctx) -> tuple[dict, bool] | None:
     return {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": options}}}, False
 
 
-async def prepare_team_memory(ctx, *, seed: dict | None = None) -> bool:
+async def prepare_team_memory(ctx, *, seed: dict | None = None, active_config: dict | None = None) -> bool:
     """Prepare the roster and sync the readiness result to the member build seed."""
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled, uses_personal_memory_service
     from jiuwenswarm.common.team_memory_binding import expert_memory_subject, uses_jiuwen_team_memory
 
     if ctx is None or not getattr(ctx, "memory_team", None):
         return False
-    config = ctx.config or {}
+    config = (ctx.config or {}) if active_config is None else active_config
     if not uses_jiuwen_team_memory(config, ctx.mode):
         return False
-    roster = tuple(expert_memory_subject(ctx.memory_group, name) for name in ctx.memory_experts)
-    membership = _team_membership_config(ctx)
+    enabled = await asyncio.to_thread(bundled_memory_enabled)
+    if enabled and active_config is None and uses_personal_memory_service():
+        from .jiuwen_rail_builder import get_jiuwen_builtin_mode
+
+        # Enroll on the first real turn, after the plugin has prepared Local.
+        enabled = get_jiuwen_builtin_mode(config) != "local"
+    membership = _team_membership_config(ctx, active_config) if enabled else None
     ready = False
     if membership is not None:
+        roster = tuple(expert_memory_subject(ctx.memory_group, name) for name in ctx.memory_experts)
         config, managed_only = membership
         ready = await _prepare_members(
             config, {"project": ctx.memory_project, "team": ctx.memory_team},

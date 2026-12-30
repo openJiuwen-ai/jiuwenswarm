@@ -90,11 +90,12 @@ function normalizeTags(tags: RawAgentTag[] | undefined, locale: SupportedLocale)
     .filter((tag) => tag.label.length > 0);
 }
 
-function normalizeAvatarUrl(value: string | undefined): string | null {
+export function normalizeAvatarUrl(value: string | null | undefined): string | null {
   const avatar = value?.trim() || '';
   if (avatar.startsWith('/file-api/download?')) {
     const userId = resolveUserId();
-    const routed = userId ? `${avatar}&user_id=${encodeURIComponent(userId)}` : avatar;
+    const hasUser = new URLSearchParams(avatar.slice(avatar.indexOf('?') + 1)).has('user_id');
+    const routed = userId && !hasUser ? `${avatar}&user_id=${encodeURIComponent(userId)}` : avatar;
     const base = getApiBase();
     return base ? `${base}${routed}` : routed;
   }
@@ -134,6 +135,7 @@ export function normalizeAgentGroupListItem(raw: RawAgentGroupListItem, locale: 
   const installed = raw.installed === true;
   const members = (raw.members || []).map(member => normalizeGroupMember(member, locale));
   return {
+    ...(raw.organizationCanOwn === false ? { organizationCanOwn: false } : {}),
     id: raw.id,
     name: raw.name?.trim() || raw.id,
     displayName: resolveLocalizedText(raw.displayName, locale) || raw.name || raw.id,

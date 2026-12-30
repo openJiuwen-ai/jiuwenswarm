@@ -168,6 +168,7 @@ generated: true
 | [S_26_session-measure](jiuwenswarm/extensions_v2/S_26_session-measure.md) | S | session.measure / ops.session.measure 会话用量变化通知契约 | 刘瑜 | — |
 | [S_28_server-end](jiuwenswarm/extensions_v2/S_28_server-end.md) | S | Worker 系统关闭事件 | y00841611 | — |
 | [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
+| [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 | [S_29_server-start](jiuwenswarm/extensions_v2/S_29_server-start.md) | S | Worker 启动事件 server.start | 刘瑜 | — |
 
 <a id="module-extension-webui"></a>
@@ -482,7 +483,6 @@ generated: true
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 | [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 | [S_27_session-metadata](jiuwenswarm/extensions_v2/S_27_session-metadata.md) | S | 会话属性查询契约（session.metadata、id、surfaces、version） | 刘瑜 | — |
-| [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -689,7 +689,6 @@ generated: true
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 | [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 | [S_27_session-metadata](jiuwenswarm/extensions_v2/S_27_session-metadata.md) | S | 会话属性查询契约（session.metadata、id、surfaces、version） | 刘瑜 | — |
-| [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -825,6 +824,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 | [S_29_server-start](jiuwenswarm/extensions_v2/S_29_server-start.md) | S | Worker 启动事件 server.start | 刘瑜 | — |
 
 <a id="module-unclassified"></a>

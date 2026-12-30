@@ -1258,7 +1258,7 @@ documents:
         - team-agent
         reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
   designs/active/D_20261202_1105_ptc-mode/design.md:
-    source_sha256: e32dbe3ceca9bf325f4ed1f41a000f1a2c5eb404ec9169af2cc45173aff86f48
+    source_sha256: 6fdda21a46472eaf4c984d66e0f1709652e126e6dcdb8877aa22f0b407479676
     references:
       jiuwenswarm/runtime:
         disposition: mapped

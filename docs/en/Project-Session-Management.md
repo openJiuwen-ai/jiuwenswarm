@@ -104,6 +104,8 @@ Used by `ProjectInfo.git` and Git status-style responses.
 
 For Web clients, `session.list`, `project.get_sessions`, `project.pinned_sessions` and `project.get_cron_sessions` return this structure for each session. `session.archived.list` adds archive details to each entry. These lists omit internal fields such as `delivery_context` and `channel_metadata`.
 
+All five lists include `tags` and `extension_data`. In `{"tags":["pending"],"extension_data":{"tags":["billing"],"review_stage":"pending"}}`, the top-level `tags` are session labels. The plugin field `extension_data.tags` is independent of those labels.
+
 In the Web session list, if a stored `message_count` or `pin_order` cannot be converted to an integer, only that field defaults to `0`. Pinned sessions use the same default for sorting. Listing sessions does not write this default back to storage.
 
 | Field | Type | Description |
@@ -111,6 +113,7 @@ In the Web session list, if a stored `message_count` or `pin_order` cannot be co
 | `session_id` | string | Unique session ID |
 | `title` | string | Session title |
 | `tags` | string[] | Session tags in stored order. Missing or invalid tags yield `[]` for that session only. |
+| `extension_data` | object | Shared fields saved by plugins through `ops.session.update_metadata()`. A missing or invalid object yields `{}` for that session only. The read leaves stored data unchanged. |
 | `created_at` | number | Creation timestamp |
 | `last_message_at` | number | Last message timestamp |
 | `message_count` | integer | Message count |
@@ -152,7 +155,7 @@ In the Web session list, if a stored `message_count` or `pin_order` cannot be co
 
 ### session.list - List sessions
 
-Flat paginated session list.
+Returns a page of `SessionInfo` entries.
 
 **Request params:**
 
@@ -165,7 +168,7 @@ Flat paginated session list.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `sessions` | object[] | Full session metadata list, including `work_mode` |
+| `sessions` | object[] | Session entries including `work_mode`, `tags` and `extension_data` |
 | `total` | integer | Total session count |
 | `limit` | integer | Actual limit |
 | `offset` | integer | Actual offset |

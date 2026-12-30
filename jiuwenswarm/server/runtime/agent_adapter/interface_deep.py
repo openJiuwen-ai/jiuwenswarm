@@ -2832,6 +2832,16 @@ def _session_adapter_idle_ttl_default() -> int:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class _TeamLeaderContext:
+    """Live Team leader runtime resolved for out-of-band context operations."""
+
+    deep_agent: Any
+    react_agent: Any
+    context_engine: Any
+    session: Any = None
+
+
 class JiuWenSwarmDeepAdapter:
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
@@ -3212,6 +3222,7 @@ class JiuWenSwarmDeepAdapter:
         self._skill_evolution_rail: SkillEvolutionRail | None = None
         self._evolution_interrupt_rail: EvolutionInterruptRail | None = None
         self._evolution_auto_save_deferred = False
+        self._evolution_approval_replays = 0
         self._ttse_rail: Any | None = None
         self._skill_create_rail: SkillCreateRail | None = None
         self._symphony_graph_evolution_rail: Any = None
@@ -3859,6 +3870,12 @@ class JiuWenSwarmDeepAdapter:
         """Discard an optimistic sidecar unless it came from stored state."""
         if self._restored_skill_retrieval_profile is None:
             self._discard_skill_retrieval_session_profile()
+
+    def _resolve_instance_channel_id(self, config: dict[str, Any] | None) -> str | None:
+        """Keep the inherited channel when a rebuild supplies no channel override."""
+        channel = config.get("channel_id") if isinstance(config, dict) else None
+        explicit = str(channel).strip() if channel is not None else ""
+        return explicit or getattr(self, "_channel_id", None)
 
     def _new_session_scoped_adapter(self, session_id: str) -> "JiuWenSwarmDeepAdapter":
         """Create a child adapter that owns one DeepAgent for a single session."""
@@ -10416,10 +10433,25 @@ class JiuWenSwarmDeepAdapter:
         if callable(getattr(react_agent, "set_llm", None)):
             react_agent.set_llm(model)
         config = getattr(react_agent, "_config", None)
+        kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(
+            getattr(self, "_config_base_cache", None),
+            model,
+        )
+        self._kv_cache_affinity_enabled = (
+            kv_cache_affinity_config.enable_kv_cache_affinity
+        )
         if config is not None:
             config.model_name = model.model_config.model_name
             config.model_client_config = model.model_client_config
             config.model_config_obj = model.model_config
+            config.kv_cache_affinity_config = kv_cache_affinity_config
+            for _processor_name, processor_config in (
+                getattr(config, "context_processors", None) or ()
+            ):
+                if hasattr(processor_config, "enable_kv_cache_affinity"):
+                    processor_config.enable_kv_cache_affinity = (
+                        self._kv_cache_affinity_enabled
+                    )
 
             # ``ContextEngine`` keeps contexts by session/context ID.  Update
             # its global config for future contexts and rebind only the active
@@ -10497,6 +10529,19 @@ class JiuWenSwarmDeepAdapter:
             except (AttributeError, TypeError) as exc:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] deep config context binding skipped: %s",
+                    exc,
+                )
+        for deep_owner in (
+            deep_config,
+            getattr(self._instance, "deep_config", None),
+        ):
+            if deep_owner is None:
+                continue
+            try:
+                deep_owner.kv_cache_affinity_config = kv_cache_affinity_config
+            except (AttributeError, TypeError) as exc:
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] deep config kv affinity binding skipped: %s",
                     exc,
                 )
         # TaskCompletionRail 的 transcript assessor 读的是 deep_config.model，
@@ -12168,6 +12213,14 @@ class JiuWenSwarmDeepAdapter:
         """Indicate this adapter splits evolution_self_check rounds via in-band boundaries."""
         return True
 
+    def _evolution_language(self, requested: str) -> str:
+        """Keep the discovered tool fingerprint stable until the original answer is consumed."""
+        manager = self.evolution_manager
+        if manager is not None and manager.language != requested:
+            if getattr(self, "_evolution_approval_replays", 0) or has_pending_skill_evolution_approval(self._instance):
+                return manager.language
+        return requested
+
     async def _ensure_active_evolution_rails_registered(
         self,
         *,
@@ -12195,7 +12248,7 @@ class JiuWenSwarmDeepAdapter:
             await self._unconfigure_active_evolution_rails()
             return
 
-        resolved_language = self._resolve_runtime_language()
+        resolved_language = self._evolution_language(self._resolve_runtime_language())
         evolution_auto_save = get_evolution_auto_save_enabled(self._config_base_cache)
         disabled_skills = (
             self._skill_manager.list_execution_disabled_skills()
@@ -14612,6 +14665,23 @@ class JiuWenSwarmDeepAdapter:
     @asynccontextmanager
     async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):
         """Guard cached child references at the last supported Host execution entry."""
+        # Core clears the interruption before replay. Only a matching answer
+        # may extend protection past that point, including during a config reload.
+        query = inputs.get("query")
+        replay = isinstance(query, InteractiveInput) and has_pending_skill_evolution_approval(
+            self._instance, answer=query,
+        )
+        if replay:
+            self._evolution_approval_replays += 1
+        try:
+            async with self._reserve_permission_request(request, inputs):
+                yield
+        finally:
+            if replay:
+                self._evolution_approval_replays -= 1
+
+    @asynccontextmanager
+    async def _reserve_permission_request(self, request: AgentRequest, inputs: dict[str, Any]):
         if self._evolution_auto_save_deferred and not isinstance(inputs.get("query"), InteractiveInput):
             self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(self._config_base_cache))
         params = request.params if isinstance(request.params, dict) else {}
@@ -15662,10 +15732,7 @@ class JiuWenSwarmDeepAdapter:
         # the global-default set (config.yaml ∪ state.json enabled) on init;
         # the web channel loads nothing on init (session-level via chat.send's
         # ``mcp`` field). Session children inherit this from the root.
-        self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
-            or ""
-        ).strip() or getattr(self, "_channel_id", "")
+        self._channel_id = self._resolve_instance_channel_id(config)
         self._is_cron_execution = resolve_cron_execution_flag(
             channel_id=self._channel_id,
             is_session_scoped=self._is_session_scoped_adapter,
@@ -17797,11 +17864,10 @@ class JiuWenSwarmDeepAdapter:
         circuit_breaker_rail = getattr(self, "_circuit_breaker_rail", None)
         if circuit_breaker_rail is not None:
             circuit_breaker_rail.set_language(self._resolve_user_facing_runtime_language())
-        if (
-            self._evolution_manager is not None
-            and self._evolution_manager.language != resolved_language
-        ):
-            self._evolution_manager.update_language(resolved_language)
+        if self._evolution_manager is not None:
+            evolution_language = self._evolution_language(resolved_language)
+            if self._evolution_manager.language != evolution_language:
+                self._evolution_manager.update_language(evolution_language)
         model_anomaly_detection_rail = getattr(self, "_model_anomaly_detection_rail", None)
         if model_anomaly_detection_rail is not None:
             set_ui_language = getattr(model_anomaly_detection_rail, "set_ui_language", None)
@@ -25633,6 +25699,135 @@ class JiuWenSwarmDeepAdapter:
             self._external_memory_rail = None
             self._external_memory_rail_registered = False
 
+    @staticmethod
+    def _resolve_team_leader_context(
+        session_id: str,
+    ) -> tuple["_TeamLeaderContext | None", str]:
+        """Resolve the live Team leader runtime for context operations.
+
+        Returns ``(runtime, reason)`` where ``reason`` is empty on success and
+        names the unavailable path otherwise. A non-native member runtime (for
+        example an external CLI leader) reports ``"external_harness"``; callers
+        treat that as an unsupported local-context operation instead of failing.
+        """
+        from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+
+        manager = get_existing_team_manager()
+        if manager is None:
+            return None, "team_manager_unavailable"
+        get_team_agent = getattr(manager, "get_team_agent", None)
+        team_agent = get_team_agent(session_id) if callable(get_team_agent) else None
+        if team_agent is None:
+            return None, "team_agent_unavailable"
+        harness = getattr(team_agent, "harness", None)
+        if harness is None:
+            return None, "team_harness_unavailable"
+        get_deep_agent = getattr(harness, "get_deep_agent", None)
+        if not callable(get_deep_agent):
+            return None, "external_harness"
+        native = get_deep_agent()
+        if native is None:
+            return None, "team_leader_native_unavailable"
+        react_agent = getattr(native, "react_agent", None)
+        if react_agent is None:
+            return None, "team_leader_react_agent_unavailable"
+        context_engine = getattr(react_agent, "context_engine", None)
+        if context_engine is None:
+            return None, "team_leader_context_engine_unavailable"
+        leader_session = getattr(native, "session", None)
+        if leader_session is not None:
+            get_session_id = getattr(leader_session, "get_session_id", None)
+            if callable(get_session_id) and str(get_session_id()) != str(session_id):
+                return None, "team_leader_session_mismatch"
+            if not callable(get_session_id):
+                leader_session = None
+        return _TeamLeaderContext(
+            deep_agent=native,
+            react_agent=react_agent,
+            context_engine=context_engine,
+            session=leader_session,
+        ), ""
+
+    async def _get_or_restore_team_leader_context(
+        self,
+        leader_runtime: _TeamLeaderContext,
+        session_id: str,
+    ) -> Any | None:
+        """Return the live leader context, restoring it from restored session state.
+
+        A silent team restore rebuilds the leader runtime without an invoke, so
+        ReActAgent._init_context never runs and the ContextEngine pool stays
+        empty even though the restored child session already holds the
+        persisted context state. Out-of-band operations such as /compact and
+        context usage queries must hydrate it before reading or compressing.
+        """
+        context_engine = leader_runtime.context_engine
+        context = context_engine.get_context(session_id=session_id)
+        if context is not None:
+            return context
+        session = leader_runtime.session
+        if session is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] team leader session is not ready for context restore: "
+                "session_id=%s",
+                session_id,
+            )
+            return None
+        from jiuwenswarm.agents.harness.common.session_ops_service import (
+            _get_context_processors,
+        )
+
+        context = await context_engine.create_context(
+            session=session,
+            processors=_get_context_processors(leader_runtime.react_agent),
+        )
+        if context is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] failed to restore team leader context from session state: "
+                "session_id=%s",
+                session_id,
+            )
+            return None
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] restored team leader context from session state: "
+            "session_id=%s messages=%d",
+            session_id,
+            len(context.get_messages() or []),
+        )
+        return context
+
+    @staticmethod
+    def _react_agent_system_prompt(react_agent: Any) -> str:
+        """Return a ReActAgent's rendered system prompt without caching it."""
+        if react_agent is None:
+            return ""
+        builder = getattr(react_agent, "prompt_builder", None)
+        if builder is None:
+            builder = getattr(react_agent, "system_prompt_builder", None)
+        if builder is None:
+            return ""
+        try:
+            return builder.build() or ""
+        except Exception as exc:
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] failed to build react agent system prompt: %s",
+                exc,
+            )
+            return ""
+
+    @staticmethod
+    def _zeros_context_usage() -> dict[str, Any]:
+        return {
+            "context_window_limit": 0,
+            "total_tokens": 0,
+            "system_prompt_tokens": 0,
+            "messages_tokens": 0,
+            "tools_tokens": 0,
+            "occupancy_rate": 0,
+            "message_count": 0,
+            "context_occupancy": None,
+        }
+
     async def compress_context(
             self,
             session_id: str,
@@ -25673,26 +25868,65 @@ class JiuWenSwarmDeepAdapter:
             finally:
                 self._schedule_idle_session_eviction()
 
-        if getattr(self, "_external_harness_binding", None) is not None:
-            return {"result": "noop", "stats": None}
-        if self._instance is None or self._instance.react_agent is None:
-            raise ValueError("Agent instance not available")
+        leader_runtime: _TeamLeaderContext | None = None
+        context_system_prompt: str | None = None
+        if is_team_mode(getattr(self, "_session_instance_mode", "agent") or "agent"):
+            leader_runtime, reason = self._resolve_team_leader_context(session_id)
+            if leader_runtime is None:
+                if reason == "external_harness":
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] team leader runs on an external harness; "
+                        "manual compaction is a noop: session_id=%s",
+                        session_id,
+                    )
+                    return {"result": "noop", "stats": None}
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] team leader context unavailable: "
+                    "session_id=%s reason=%s",
+                    session_id,
+                    reason,
+                )
+                raise RuntimeError("Team leader context is not available")
+            react_agent = leader_runtime.react_agent
+            context_engine = leader_runtime.context_engine
+            context_system_prompt = self._react_agent_system_prompt(react_agent)
+        else:
+            if getattr(self, "_external_harness_binding", None) is not None:
+                return {"result": "noop", "stats": None}
+            if self._instance is None or self._instance.react_agent is None:
+                raise ValueError("Agent instance not available")
 
-        if request is not None:
-            await self._ensure_enterprise_models(request)
-            resolved_model = self._resolve_model_for_request(request)
-            self._apply_model_to_react_agent(resolved_model, session_id=session_id)
+            if request is not None:
+                await self._ensure_enterprise_models(request)
+                resolved_model = self._resolve_model_for_request(request)
+                self._apply_model_to_react_agent(resolved_model, session_id=session_id)
 
-        context_engine = self._instance.react_agent.context_engine
-        react_agent = self._instance.react_agent
+            context_engine = self._instance.react_agent.context_engine
+            react_agent = self._instance.react_agent
 
-        context = context_engine.get_context(session_id=session_id)
+        if leader_runtime is not None:
+            context = await self._get_or_restore_team_leader_context(
+                leader_runtime, session_id,
+            )
+        else:
+            context = context_engine.get_context(session_id=session_id)
         if context is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] no context available for manual compaction: "
+                "session_id=%s team_leader=%s",
+                session_id,
+                leader_runtime is not None,
+            )
             return {"result": "noop", "stats": None}
 
         raw_total_tokens = None
         try:
-            raw_total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+            raw_total_tokens = await self._count_full_context_tokens(
+                context,
+                react_agent,
+                session_id,
+                system_prompt=context_system_prompt,
+            )
         except Exception:
             logger.warning(
                 "Failed to measure context before manual compaction: session_id=%s",
@@ -25720,8 +25954,11 @@ class JiuWenSwarmDeepAdapter:
         #         processor_types=processor_types,
         #         instructions=instructions,
         #     )
+        compress_session = session
+        if leader_runtime is not None and compress_session is None:
+            compress_session = leader_runtime.session
         compact_result = await context_engine.compress_context(
-            session=session,
+            session=compress_session,
             session_id=session_id,
             return_state=True,
             processor_types=processor_types,
@@ -25759,7 +25996,10 @@ class JiuWenSwarmDeepAdapter:
                 from jiuwenswarm.server.runtime.session.context_snapshot import commit_context
                 from jiuwenswarm.agents.harness.common.session_ops_service import resolve_live_agent_session
 
-                effective_session = session or resolve_live_agent_session(self._instance, session_id)
+                if leader_runtime is not None:
+                    effective_session = session or leader_runtime.session
+                else:
+                    effective_session = session or resolve_live_agent_session(self._instance, session_id)
                 if effective_session is None:
                     effective_session = context.get_session_ref()
                 if effective_session is None:
@@ -25767,7 +26007,12 @@ class JiuWenSwarmDeepAdapter:
                 await commit_context(context_engine=context_engine, session=effective_session)
                 if raw_total_tokens is not None:
                     try:
-                        total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+                        total_tokens = await self._count_full_context_tokens(
+                            context,
+                            react_agent,
+                            session_id,
+                            system_prompt=context_system_prompt,
+                        )
                         response["stats"] = {
                             "total_messages": context.statistic().total_messages,
                             "total_tokens": total_tokens,
@@ -25809,36 +26054,49 @@ class JiuWenSwarmDeepAdapter:
             finally:
                 self._schedule_idle_session_eviction()
 
-        if getattr(self, "_external_harness_binding", None) is not None:
-            return {
-                "context_window_limit": 0,
-                "total_tokens": 0,
-                "system_prompt_tokens": 0,
-                "messages_tokens": 0,
-                "tools_tokens": 0,
-                "occupancy_rate": 0,
-                "message_count": 0,
-                "context_occupancy": None,
-            }
-        if self._instance is None:
-            raise ValueError("Agent instance not available")
+        leader_runtime: _TeamLeaderContext | None = None
+        usage_owner = self._instance
+        if is_team_mode(getattr(self, "_session_instance_mode", "agent") or "agent"):
+            leader_runtime, reason = self._resolve_team_leader_context(session_id)
+            if leader_runtime is None:
+                if reason == "external_harness":
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] team leader runs on an external harness; "
+                        "context usage is unavailable: session_id=%s",
+                        session_id,
+                    )
+                    return self._zeros_context_usage()
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] team leader context unavailable: "
+                    "session_id=%s reason=%s",
+                    session_id,
+                    reason,
+                )
+                raise RuntimeError("Team leader context is not available")
+            usage_owner = leader_runtime.deep_agent
+            react_agent = leader_runtime.react_agent
+            context_engine = leader_runtime.context_engine
+            system_prompt = self._react_agent_system_prompt(react_agent)
+        else:
+            if getattr(self, "_external_harness_binding", None) is not None:
+                return self._zeros_context_usage()
+            if self._instance is None:
+                raise ValueError("Agent instance not available")
+            react_agent = self._instance.react_agent
+            context_engine = react_agent.context_engine
+            system_prompt = self._get_agent_system_prompt()
 
-        context_engine = self._instance.react_agent.context_engine
-        react_agent = self._instance.react_agent
-        context = context_engine.get_context(session_id=session_id)
+        if leader_runtime is not None:
+            context = await self._get_or_restore_team_leader_context(
+                leader_runtime, session_id,
+            )
+        else:
+            context = context_engine.get_context(session_id=session_id)
         if context is None:
-            return {
-                "context_window_limit": 0, "total_tokens": 0,
-                "system_prompt_tokens": 0, "messages_tokens": 0,
-                "tools_tokens": 0, "occupancy_rate": 0,
-                "message_count": 0, "context_occupancy": None,
-            }
+            return self._zeros_context_usage()
 
         # 分项估算：直接用 context engine 的 token counter
         token_counter = context.token_counter()
-
-        # 系统提示词
-        system_prompt = self._get_agent_system_prompt()
         if system_prompt and token_counter:
             system_prompt_tokens = token_counter.count(system_prompt) or 0
         elif system_prompt:
@@ -25896,7 +26154,7 @@ class JiuWenSwarmDeepAdapter:
         context_occupancy = None
 
         try:
-            usage = self._instance.get_context_usage(session_id=session_id)
+            usage = usage_owner.get_context_usage(session_id=session_id)
             context_occupancy = usage
             # DeepAgent 的 total_tokens 来自 usage_metadata，比估算更准确
             da_total = usage.get("total_tokens", 0)
@@ -25906,15 +26164,23 @@ class JiuWenSwarmDeepAdapter:
             occupancy_rate = usage.get("usage_percent", 0)
         except Exception as exc:
             logger.debug("[JiuWenSwarmDeepAdapter] DeepAgent.get_context_usage failed: %s", exc)
-            model_name = (
-                getattr(self._model_request_config, "model_name", "") or ""
-                if self._model_request_config else ""
-            )
-            context_window_limit = resolve_context_window_tokens(
-                model_name=model_name,
-                context_engine_config=self._config_cache,
-                model_context_window_override=self._selected_model_context_window_tokens,
-            )
+            if leader_runtime is not None:
+                resolve_window = getattr(usage_owner, "_resolve_context_window_tokens", None)
+                if callable(resolve_window):
+                    try:
+                        context_window_limit = resolve_window() or 0
+                    except Exception:
+                        context_window_limit = 0
+            else:
+                model_name = (
+                    getattr(self._model_request_config, "model_name", "") or ""
+                    if self._model_request_config else ""
+                )
+                context_window_limit = resolve_context_window_tokens(
+                    model_name=model_name,
+                    context_engine_config=self._config_cache,
+                    model_context_window_override=self._selected_model_context_window_tokens,
+                )
             if context_window_limit > 0:
                 occupancy_rate = round(total_tokens / context_window_limit * 100, 1)
 
@@ -25948,19 +26214,44 @@ class JiuWenSwarmDeepAdapter:
             finally:
                 self._schedule_idle_session_eviction()
 
-        if self._instance is None or self._instance.react_agent is None:
-            return None
+        leader_runtime: _TeamLeaderContext | None = None
+        if is_team_mode(getattr(self, "_session_instance_mode", "agent") or "agent"):
+            leader_runtime, reason = self._resolve_team_leader_context(session_id)
+            if leader_runtime is None:
+                if reason == "external_harness":
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] team leader runs on an external harness; "
+                        "manual context usage snapshot skipped: session_id=%s",
+                        session_id,
+                    )
+                else:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] team leader context unavailable: "
+                        "session_id=%s reason=%s",
+                        session_id,
+                        reason,
+                    )
+                return None
+            react_agent = leader_runtime.react_agent
+            context_engine = leader_runtime.context_engine
+            session = leader_runtime.session
+        else:
+            if self._instance is None or self._instance.react_agent is None:
+                return None
+            react_agent = self._instance.react_agent
+            context_engine = react_agent.context_engine
+            session = None
 
-        context_engine = self._instance.react_agent.context_engine
-        context = context_engine.get_context(session_id=session_id)
+        if leader_runtime is not None:
+            context = await self._get_or_restore_team_leader_context(
+                leader_runtime, session_id,
+            )
+        else:
+            context = context_engine.get_context(session_id=session_id)
         if context is None:
             return None
 
-        build_snapshot = getattr(
-            self._instance.react_agent,
-            "build_context_usage_snapshot",
-            None,
-        )
+        build_snapshot = getattr(react_agent, "build_context_usage_snapshot", None)
         if not callable(build_snapshot):
             # Keep compatibility with an older agent-core during rolling
             # upgrades. The server will still return the compact result.
@@ -25970,13 +26261,18 @@ class JiuWenSwarmDeepAdapter:
             return None
 
         try:
-            session = context.get_session_ref()
+            if session is None:
+                session = context.get_session_ref()
             payload = await build_snapshot(
                 context,
                 session=session,
                 request_id=request_id,
                 phase="post_compact",
             )
+            if leader_runtime is not None and isinstance(payload, dict):
+                # Team session statistics only accept the leader window; the
+                # history writer merges payload fields over its outer role.
+                payload = {**payload, "role": "leader"}
             return normalize_context_usage_payload(payload)
         except Exception:  # usage telemetry must not fail /compact
             logger.warning(
@@ -26534,12 +26830,15 @@ class JiuWenSwarmDeepAdapter:
         context: Any,
         react_agent: Any,
         session_id: str,
+        *,
+        system_prompt: str | None = None,
     ) -> int:
         """计算完整上下文的 token 数（包含 system messages + context messages + tools）。
         Args:
             context: ModelContext 对象
             react_agent: ReActAgent 对象
             session_id: 会话ID
+            system_prompt: 显式系统提示词；None 时回退到当前适配器缓存
 
         Returns:
             完整上下文的 token 总数
@@ -26558,7 +26857,8 @@ class JiuWenSwarmDeepAdapter:
         total_tokens = 0
 
         # 1. 计算系统消息的 tokens
-        system_prompt = self._get_agent_system_prompt()
+        if system_prompt is None:
+            system_prompt = self._get_agent_system_prompt()
 
         if system_prompt:
             total_tokens += token_counter.count(system_prompt)
@@ -28023,7 +28323,7 @@ class JiuWenSwarmDeepAdapter:
         package_id = None
         manifest = Path(config_path) / "manifest.json"
         if manifest.is_file():
-            package_id = json.loads(manifest.read_text(encoding="utf-8")).get("id")
+            package_id = json.loads(manifest.read_text(encoding="utf-8-sig")).get("id")
         old_record = getattr(self, "_rsi_harness_load_record", None)
         if old_record is not None:
             await instance.unload_extension(old_record)
