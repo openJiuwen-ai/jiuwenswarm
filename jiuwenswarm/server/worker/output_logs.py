@@ -166,15 +166,24 @@ def open_worker_stderr(path: Path) -> BinaryIO:
         raise
 
 
-def _active_log_paths(directory: Path) -> set[str] | None:
+class _ActiveLogPaths(set[str]):
+    """Active paths collected by a process scan; ``denied`` marks unreadable handles."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.denied = False
+
+
+def _active_log_paths(directory: Path) -> _ActiveLogPaths | None:
     """Protect open files, including stderr inherited by SDK/tool children.
 
-    Numeric UIDs avoid username lookups for unrelated processes. An incomplete
-    scan still protects base logs; a partial active set cannot prove closure.
+    Numeric UIDs avoid username lookups for unrelated processes. A process whose
+    handles are denied is skipped so other processes are still scanned, but
+    files it may hold cannot be proven closed.
     """
     import psutil
 
-    active = set()
+    active = _ActiveLogPaths()
     root = os.path.normcase(str(directory.resolve()))
     try:
         uid = os.geteuid()
@@ -198,10 +207,11 @@ def _active_log_paths(directory: Path) -> set[str] | None:
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 continue
             except psutil.AccessDenied:
+                active.denied = True
                 logger.warning(
-                    "[Worker] output log cleanup deferred: process access denied (pid=%s)", process.pid,
+                    "[Worker] output log cleanup: skipped process access denied (pid=%s); base logs retained",
+                    process.pid,
                 )
-                return None
     except (psutil.AccessDenied, OSError, NotImplementedError) as error:
         logger.warning("[Worker] output log cleanup deferred: process scan unavailable (%s)", type(error).__name__)
         return None
@@ -258,6 +268,7 @@ def prune_worker_logs(
     if prune_outputs or temporary_outputs:
         active = _active_log_paths(directory) if os.name != "nt" else None
         owner = _local_log_owner() if os.name != "nt" else None
+        scan_complete = active is not None and not getattr(active, "denied", False)
         closed = []
         abandoned = []
         for item in outputs + temporary_outputs:
@@ -270,7 +281,7 @@ def prune_worker_logs(
             elif os.name == "nt":
                 if _windows_log_is_closed(path):
                     eligible.append(item)
-            elif active is not None and owner is not None:
+            elif scan_complete and owner is not None:
                 match = (_TEMP_NAME if path.suffix == ".tmp" else _LOG_NAME).fullmatch(path.name)
                 if match.group("owner") == owner and os.path.normcase(str(path.resolve())) not in active:
                     eligible.append(item)

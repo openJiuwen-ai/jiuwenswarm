@@ -527,6 +527,58 @@ def _posix_processes(monkeypatch, processes):
     monkeypatch.setattr(psutil, "process_iter", lambda *_args: iter(processes))
 
 
+def _denied_process(pid: int = 1430):
+    def open_files():
+        raise psutil.AccessDenied(pid=pid)
+
+    return SimpleNamespace(pid=pid, info={"pid": pid, "uids": (1000, 1000, 1000)}, open_files=open_files)
+
+
+def _holding_process(pid: int, path: Path):
+    return SimpleNamespace(
+        pid=pid,
+        info={"pid": pid, "uids": (1000, 1000, 1000)},
+        open_files=lambda: [SimpleNamespace(path=str(path))],
+    )
+
+
+def test_access_denied_process_is_skipped_and_later_processes_are_scanned(tmp_path, monkeypatch, caplog):
+    held = _stderr(tmp_path, 1)
+    held.write_bytes(b"live")
+    _posix_processes(monkeypatch, [_denied_process(), _holding_process(2000, held)])
+
+    active = output_logs._active_log_paths(tmp_path)
+
+    assert active is not None
+    assert os.path.normcase(str(held)) in active
+    assert active.denied is True
+    assert "process access denied (pid=1430)" in caplog.text
+
+
+def test_access_denied_process_keeps_possible_logs_but_prunes_archives(tmp_path, monkeypatch):
+    bases = []
+    archives = []
+    for number in range(4):
+        path = _stderr(tmp_path, number)
+        path.write_bytes(b"maybe held by denied process")
+        _age(path)
+        bases.append(path)
+        archive = path.with_name(f"{path.stem}_20261120_120000_{number}.log")
+        archive.write_bytes(b"closed archive")
+        _age(archive, 140 - number)
+        archives.append(archive)
+    temporary = bases[0].with_name(f"{bases[0].stem}_20261120_120000_123.tmp")
+    temporary.write_bytes(b"maybe written by denied process")
+    _age(temporary)
+    _posix_processes(monkeypatch, [_denied_process(), _holding_process(2000, bases[1])])
+
+    output_logs.prune_worker_logs(tmp_path, max_bytes=32, backup_count=2)
+
+    assert all(path.exists() for path in bases)
+    assert temporary.exists()
+    assert [path for path in archives if path.exists()] == archives[-2:]
+
+
 def test_shared_volume_retention_keeps_foreign_and_unattributed_mutable_files(tmp_path, monkeypatch):
     retired = [_stderr(tmp_path, number) for number in range(5)]
     for number, path in enumerate(retired):
