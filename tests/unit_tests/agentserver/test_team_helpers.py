@@ -1004,6 +1004,8 @@ def _runtime_followup_request(
     session_id: str,
     request_id: str,
     params: dict[str, Any] | None = None,
+    *,
+    persistent: bool = False,
 ) -> AgentRequest:
     """Build a follow-up request shaped like a real Runtime-submitted one.
 
@@ -1030,7 +1032,9 @@ def _runtime_followup_request(
         request_id=request_id,
         work_kind=SessionWorkKind.TEAM_REQUEST,
         channel_id="web",
-        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.NONE),
+        details=TeamExecutionDetails(
+            waiter_kind=TeamWaiterKind.PERSISTENT if persistent else TeamWaiterKind.NONE,
+        ),
     )
     return AgentRequest(
         request_id=request_id,
@@ -3637,7 +3641,9 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("first_outcome", ["success", "error", "cancel", "before_publication", "after_publication"])
+@pytest.mark.parametrize(
+    "first_outcome", ["success", "stale_waiter", "error", "cancel", "before_publication", "after_publication"],
+)
 async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, first_outcome):
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
         HOST_USER_ORIGIN_EXTERNAL,
@@ -3761,10 +3767,14 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
         monkeypatch.setattr(team_helpers, "_persist_team_notice", persist_notice)
 
     async def _submit(request_id, query):
-        request = AgentRequest(
-            session_id=session_id, request_id=request_id, channel_id="web",
-            metadata={}, params={"mode": "team"}, user_id="owner",
-        )
+        if first_outcome == "stale_waiter":
+            # Runtime classified both requests before the first waiter was registered.
+            request = _runtime_followup_request(session_id, request_id, persistent=True)
+        else:
+            request = AgentRequest(
+                session_id=session_id, request_id=request_id, channel_id="web",
+                metadata={}, params={"mode": "team"}, user_id="owner",
+            )
         if request_id == "req-gold":
             second_entered.set()
         inputs = {"query": query}
