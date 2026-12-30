@@ -6036,17 +6036,40 @@ class JiuWenSwarmDeepAdapter:
             and not getattr(self, "_is_code_agent", False)
         )
 
-    def _resolve_prompt_language(self) -> str:
-        """Resolve Work independently of the UI locale."""
+    def _uses_work_runtime_language(self) -> bool:
+        """Personal Work and enterprise Work, including enterprise team Work."""
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            uses_work_runtime_language,
+        )
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        return uses_work_runtime_language(
+            mode=getattr(self, "_session_instance_mode", "agent"),
+            sub_mode=getattr(self, "_session_instance_sub_mode", None),
+            enterprise=is_enterprise(),
+            code_agent=bool(getattr(self, "_is_code_agent", False)),
+        )
+
+    def _resolve_work_runtime_language(self) -> str:
+        """Read ``work_runtime_language`` independently of the UI locale."""
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            configured_work_runtime_language,
+        )
+
         config = getattr(self, "_config_base_cache", None) or get_config()
-        if self._is_personal_work_mode():
-            language = str(config.get("work_runtime_language") or "").strip().lower()
-            return "cn" if language in {"zh", "cn"} else "en"
+        return configured_work_runtime_language(
+            config if isinstance(config, dict) else None
+        )
+
+    def _resolve_prompt_language(self) -> str:
+        """Resolve model prompt language independently of the UI locale."""
+        if self._uses_work_runtime_language():
+            return self._resolve_work_runtime_language()
         return self._resolve_configured_prompt_language()
 
     def _resolve_user_facing_prompt_language(self) -> str:
         """Keep reply-oriented side prompts on their existing language policy."""
-        if self._is_personal_work_mode():
+        if self._uses_work_runtime_language():
             return self._resolve_configured_prompt_language()
         return self._resolve_prompt_language()
 
@@ -6065,17 +6088,21 @@ class JiuWenSwarmDeepAdapter:
     def _resolve_configured_prompt_language(self) -> str:
         """Resolve configured prompt language for builder input.
 
-        企业态一律走 ``resolve_preferred_language``（已 bind → memo/DB，
-        未 bind → yaml 回退）；个人态优先本 adapter 的 ``_config_base_cache``，
-        再回退 ``config.yaml``，避免只 patch 了模块内 ``get_config`` 别名时读偏。
+        企业态读 ``configured_preferred_language``（界面/配置偏好，不读回合 memo）；
+        个人态优先本 adapter 的 ``_config_base_cache``，再回退 ``config.yaml``，
+        避免只 patch 了模块内 ``get_config`` 别名时读偏。
         """
         from jiuwenswarm.enterprise.config.preferred_language import (
+            configured_preferred_language,
             resolve_preferred_language,
         )
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         if is_enterprise():
-            return resolve_preferred_language()
+            # After bind_turn_language, resolve_preferred_language() is the turn
+            # language. User-facing copy and non-Work prompt language must keep
+            # the configured / interface preference.
+            return configured_preferred_language()
 
         config_base = (
             self._config_base_cache
@@ -6091,15 +6118,12 @@ class JiuWenSwarmDeepAdapter:
     def _resolve_runtime_language(self) -> str:
         """Resolve normalized runtime language shared by rails and tools.
 
-        A locked session language wins. Prompt / preference language is only
-        the fallback before a session exists. ``zh`` is folded to ``cn``.
+        Model-visible copy follows ``_resolve_prompt_language()``. Turn /
+        session lock does not select this language. ``zh`` is folded to ``cn``.
         """
         from jiuwenswarm.common.i18n import to_runtime_language
-        from jiuwenswarm.enterprise.config.preferred_language import (
-            session_turn_language,
-        )
 
-        raw = session_turn_language() or self._resolve_prompt_language()
+        raw = self._resolve_prompt_language()
         return resolve_language(to_runtime_language(raw))
 
     def _resolve_model_name(self) -> str:
@@ -21413,10 +21437,15 @@ class JiuWenSwarmDeepAdapter:
     ) -> AgentResponse:
         """Bind trusted host identity and command execution for one request."""
         _bind_audit_routing(request)
+        from jiuwenswarm.enterprise.config.preferred_language import bind_runtime_mode
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
-        with use_plugins(self._plugin_turn_packages(request)):
-            return await self._process_message_with_plugin_reservation(request, inputs)
+        with bind_runtime_mode(
+            mode=getattr(self, "_session_instance_mode", None),
+            sub_mode=getattr(self, "_session_instance_sub_mode", None),
+        ):
+            with use_plugins(self._plugin_turn_packages(request)):
+                return await self._process_message_with_plugin_reservation(request, inputs)
 
     async def _process_message_with_plugin_reservation(
         self, request: AgentRequest, inputs: dict[str, Any]
@@ -22178,11 +22207,17 @@ class JiuWenSwarmDeepAdapter:
         _bind_audit_routing(request)
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
+        from jiuwenswarm.enterprise.config.preferred_language import bind_runtime_mode
+
         stream = self._process_stream_with_plugin_reservation(request, inputs)
-        with use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
-            async with aclosing(stream):
-                async for chunk in stream:
-                    yield chunk
+        with bind_runtime_mode(
+            mode=getattr(self, "_session_instance_mode", None),
+            sub_mode=getattr(self, "_session_instance_sub_mode", None),
+        ):
+            with use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
+                async with aclosing(stream):
+                    async for chunk in stream:
+                        yield chunk
 
     def _plugin_turn_packages(self, request: AgentRequest) -> list[str]:
         """Include saved selections before a root adapter delegates the turn."""
@@ -28353,7 +28388,7 @@ class JiuWenSwarmDeepAdapter:
 
     def _resolve_cua_card_language(self) -> str:
         """Resolve user-facing approval language independently of Work runtime."""
-        if self._is_personal_work_mode():
+        if self._uses_work_runtime_language():
             return "en" if self._resolve_user_facing_prompt_language() == "en" else "cn"
         return self._resolve_runtime_language()
 

@@ -905,7 +905,7 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- 当前模型：{model}\n"
                 f"- 可用模型：{available_models_str}\n"
                 f"- 当前模式：{mode}\n"
-                f"- 框架语言（仅界面与文案；回复语言以 preferred_response_language 和本轮指令为准）：{language_val}\n"
+                f"- 模型运行语言（系统段、rail 与工具说明；回复语言以 preferred_response_language 和本轮指令为准）：{language_val}\n"
                 f"- 当前渠道：{channel}"
             )
             if request_timestamp:
@@ -916,7 +916,8 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- Current model: {model}\n"
                 f"- Available models: {available_models_str}\n"
                 f"- Current mode: {mode}\n"
-                "- Framework language (UI and copy only; the reply language follows "
+                "- Model runtime language (system prompt, rails and tool descriptions; "
+                "the reply language follows "
                 f"preferred_response_language and this turn's instruction): {language_val}\n"
                 f"- Current channel: {channel}"
             )

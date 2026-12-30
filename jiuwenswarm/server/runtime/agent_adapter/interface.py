@@ -1945,9 +1945,9 @@ def _validate_application_channel(request: AgentRequest) -> None:
 
 def _session_approval_feedback(message_id: str, **params: Any) -> str:
     """Plan-approval feedback follows the locked session language, then preference."""
-    from jiuwenswarm.common.i18n import resolved_runtime_language, t
+    from jiuwenswarm.common.i18n import resolved_turn_language, t
 
-    return t(message_id, language=resolved_runtime_language(), **params)
+    return t(message_id, language=resolved_turn_language(), **params)
 
 
 class JiuWenSwarm:
@@ -3626,6 +3626,7 @@ class JiuWenSwarm:
         )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
+            bind_runtime_mode_from_request,
             bind_turn_language,
             current_preferred_language_user_id,
         )
@@ -3636,10 +3637,11 @@ class JiuWenSwarm:
                 context = await _request_language_context(
                     request, preferred_lang, user_id,
                 )
-                with bind_turn_language(user_id=user_id, context=context):
-                    return await self._process_message(
-                        request, schedule_session=True
-                    )
+                with bind_runtime_mode_from_request(request):
+                    with bind_turn_language(user_id=user_id, context=context):
+                        return await self._process_message(
+                            request, schedule_session=True
+                        )
 
     @history_context_request
     async def execute_message(self, request: AgentRequest) -> AgentResponse:
@@ -3649,6 +3651,7 @@ class JiuWenSwarm:
         )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
+            bind_runtime_mode_from_request,
             bind_turn_language,
             current_preferred_language_user_id,
         )
@@ -3659,10 +3662,11 @@ class JiuWenSwarm:
                 context = await _request_language_context(
                     request, preferred_lang, user_id,
                 )
-                with bind_turn_language(user_id=user_id, context=context):
-                    return await self._process_message(
-                        request, schedule_session=False
-                    )
+                with bind_runtime_mode_from_request(request):
+                    with bind_turn_language(user_id=user_id, context=context):
+                        return await self._process_message(
+                            request, schedule_session=False
+                        )
 
     async def _process_message(
         self,
@@ -4214,6 +4218,7 @@ class JiuWenSwarm:
         )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
+            bind_runtime_mode_from_request,
             bind_turn_language,
             current_preferred_language_user_id,
         )
@@ -4231,14 +4236,15 @@ class JiuWenSwarm:
         try:
             while True:
                 with bind_request_subject(request.metadata):
-                    with bind_turn_language(
-                        user_id=preferred_user_id,
-                        context=context,
-                    ):
-                        try:
-                            chunk = await anext(stream)
-                        except StopAsyncIteration:
-                            return
+                    with bind_runtime_mode_from_request(request):
+                        with bind_turn_language(
+                            user_id=preferred_user_id,
+                            context=context,
+                        ):
+                            try:
+                                chunk = await anext(stream)
+                            except StopAsyncIteration:
+                                return
                 yield chunk
         finally:
             await stream.aclose()
@@ -4263,6 +4269,7 @@ class JiuWenSwarm:
         )
         from jiuwenswarm.enterprise.config.preferred_language import (
             bind_preferred_language,
+            bind_runtime_mode_from_request,
             bind_turn_language,
             current_preferred_language_user_id,
         )
@@ -4281,6 +4288,7 @@ class JiuWenSwarm:
                 with (
                     bind_request_subject(request.metadata),
                     snapshot.bind(),
+                    bind_runtime_mode_from_request(request),
                     bind_turn_language(
                         user_id=preferred_user_id,
                         context=context,

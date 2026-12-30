@@ -31,6 +31,14 @@ _PREFERENCE_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 _LANGUAGE_CONTEXT_CV: contextvars.ContextVar["RequestLanguageContext | None"] = (
     contextvars.ContextVar("request_language_context", default=None)
 )
+# Request / adapter mode facts for model runtime language. Unbound means the
+# provider falls back to edition defaults instead of the turn / session lock.
+_RUNTIME_MODE_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "runtime_language_mode", default=None
+)
+_RUNTIME_SUB_MODE_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "runtime_language_sub_mode", default=None
+)
 
 
 def _normalize(raw: object) -> str | None:
@@ -224,17 +232,148 @@ def current_model_response_language() -> str:
     return ctx.model_response_language
 
 
-def resolve_runtime_language() -> str:
-    """Harness ``cn`` / ``en`` for model-visible copy on this turn.
+def current_runtime_mode() -> str | None:
+    """Canonical or raw mode bound for this request. Unbound returns ``None``."""
+    raw = _RUNTIME_MODE_CV.get()
+    text = str(raw or "").strip()
+    return text or None
 
-    Session language wins once locked; otherwise the preference chain (not the
-    interface language). Unrecognized values become ``en``.
+
+def current_runtime_sub_mode() -> str | None:
+    """Sub-mode bound for this request. Unbound returns ``None``."""
+    raw = _RUNTIME_SUB_MODE_CV.get()
+    text = str(raw or "").strip()
+    return text or None
+
+
+@contextmanager
+def bind_runtime_mode(
+    *,
+    mode: str | None,
+    sub_mode: str | None = None,
+) -> Iterator[None]:
+    """Bind the request mode used by model runtime language resolution."""
+    token_mode = _RUNTIME_MODE_CV.set(str(mode).strip() if mode else None)
+    token_sub = _RUNTIME_SUB_MODE_CV.set(str(sub_mode).strip() if sub_mode else None)
+    try:
+        yield
+    finally:
+        _RUNTIME_SUB_MODE_CV.reset(token_sub)
+        _RUNTIME_MODE_CV.reset(token_mode)
+
+
+def bind_runtime_mode_from_request(request: Any) -> Iterator[None]:
+    """Bind mode facts from ``request.params`` for the current turn."""
+    params = _request_params(request)
+    mode = params.get("mode")
+    sub_mode = params.get("sub_mode")
+    return bind_runtime_mode(
+        mode=str(mode).strip() if mode else None,
+        sub_mode=str(sub_mode).strip() if sub_mode else None,
+    )
+
+
+def configured_work_runtime_language(config: dict[str, Any] | None = None) -> str:
+    """Harness ``cn`` / ``en`` from ``work_runtime_language``. Missing / illegal → ``en``."""
+    raw = None
+    if isinstance(config, dict):
+        raw = config.get("work_runtime_language")
+    if raw is None:
+        try:
+            from jiuwenswarm.common.config import get_config
+
+            raw = (get_config() or {}).get("work_runtime_language")
+        except Exception:  # noqa: BLE001
+            logger.debug("read work_runtime_language failed", exc_info=True)
+            raw = None
+    language = str(raw or "").strip().lower()
+    return "cn" if language in {"zh", "cn"} else "en"
+
+
+def _is_auto_harness_mode(mode: str | None, sub_mode: str | None) -> bool:
+    mode_text = str(mode or "").strip().lower()
+    sub_text = str(sub_mode or "").strip().lower()
+    return mode_text == "auto_harness" or sub_text == "auto_harness"
+
+
+def uses_work_runtime_language(
+    *,
+    mode: str | None,
+    sub_mode: str | None = None,
+    enterprise: bool | None = None,
+    code_agent: bool = False,
+) -> bool:
+    """Whether this mode reads ``work_runtime_language`` for model-visible copy.
+
+    Personal: ``agent.work.*`` and not ``auto_harness``.
+    Enterprise: ``agent.work.*`` or ``team.work.*``, and not ``auto_harness``.
+    """
+    if code_agent or _is_auto_harness_mode(mode, sub_mode):
+        return False
+    from agent_gateway.common.mode_matrix import (
+        NEW_AGENT_WORK_NORMAL,
+        NEW_AGENT_WORK_PLAN,
+        NEW_TEAM_WORK_NORMAL,
+        NEW_TEAM_WORK_PLAN,
+        deprecate_mode,
+        is_code_profile_mode,
+    )
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    canonical = deprecate_mode(mode or "")
+    if is_code_profile_mode(canonical):
+        return False
+    if enterprise is None:
+        enterprise = is_enterprise()
+    if canonical in {NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN}:
+        return True
+    return bool(
+        enterprise and canonical in {NEW_TEAM_WORK_NORMAL, NEW_TEAM_WORK_PLAN}
+    )
+
+
+def resolve_turn_runtime_language() -> str:
+    """Harness ``cn`` / ``en`` for user-visible copy that still follows the turn lock.
+
+    Session lock wins once present; otherwise the preference chain. This is the
+    previous ``resolve_runtime_language`` contract.
     """
     from jiuwenswarm.common.i18n import to_runtime_language
 
     mapped = to_runtime_language(
         session_turn_language() or configured_preferred_language()
     )
+    return mapped or "en"
+
+
+def resolve_runtime_language() -> str:
+    """Harness ``cn`` / ``en`` for model-visible copy on this turn.
+
+    Personal Work and enterprise Work (including enterprise team Work) read
+    ``work_runtime_language``. Code stays ``en``. Personal team and
+    ``auto_harness`` read the configured preference. Turn / session lock does
+    not select this language.
+    """
+    from agent_gateway.common.mode_matrix import deprecate_mode, is_code_profile_mode
+    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    mode = current_runtime_mode()
+    sub_mode = current_runtime_sub_mode()
+    enterprise = is_enterprise()
+    if mode:
+        canonical = deprecate_mode(mode)
+        if is_code_profile_mode(canonical):
+            return "en"
+        if uses_work_runtime_language(
+            mode=canonical, sub_mode=sub_mode, enterprise=enterprise,
+        ):
+            return configured_work_runtime_language()
+        mapped = to_runtime_language(configured_preferred_language())
+        return mapped or "en"
+    if enterprise:
+        return configured_work_runtime_language()
+    mapped = to_runtime_language(configured_preferred_language())
     return mapped or "en"
 
 
@@ -518,10 +657,12 @@ async def resolve_model_response_language_async(user_id: str | None) -> str:
 
 from jiuwenswarm.common.i18n import (
     register_runtime_language_provider,
+    register_turn_language_provider,
     register_ui_language_provider,
 )
 
 register_runtime_language_provider(resolve_runtime_language)
+register_turn_language_provider(resolve_turn_runtime_language)
 register_ui_language_provider(configured_preferred_language)
 
 
@@ -530,10 +671,15 @@ __all__ = (
     "RequestLanguageContext",
     "bind_preferred_language",
     "bind_preferred_language_memo",
+    "bind_runtime_mode",
+    "bind_runtime_mode_from_request",
     "bind_turn_language",
     "configured_preferred_language",
+    "configured_work_runtime_language",
     "current_model_response_language",
     "current_preferred_language_user_id",
+    "current_runtime_mode",
+    "current_runtime_sub_mode",
     "current_turn_language",
     "persistable_session_language",
     "TurnLanguage",
@@ -543,5 +689,7 @@ __all__ = (
     "resolve_runtime_language",
     "resolve_team_notice_language",
     "resolve_turn_language_state",
+    "resolve_turn_runtime_language",
     "session_turn_language",
+    "uses_work_runtime_language",
 )

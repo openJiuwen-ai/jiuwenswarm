@@ -70,6 +70,76 @@ def test_work_runtime_language_is_independent_of_ui_language(monkeypatch, mode, 
     assert adapter._resolve_runtime_language() == expected
 
 
+@pytest.mark.parametrize("runtime, expected", [(None, "en"), ("zh", "cn"), ("invalid", "en")])
+def test_personal_work_runtime_language_ignores_bound_turn_language(monkeypatch, runtime, expected):
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+
+    config = {"preferred_language": "zh"}
+    if runtime is not None:
+        config["work_runtime_language"] = runtime
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = "agent.work.normal"
+    with bind_preferred_language_memo(user_id=None, language="zh"):
+        assert adapter._resolve_runtime_language() == expected
+        assert adapter._resolve_prompt_language() == expected
+
+
+@pytest.mark.parametrize("mode", ["agent.work.normal", "team.work.normal"])
+@pytest.mark.parametrize("runtime, expected", [(None, "en"), ("zh", "cn")])
+def test_enterprise_work_runtime_language_follows_config_not_turn(
+    monkeypatch, mode, runtime, expected,
+):
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+
+    config = {"preferred_language": "zh"}
+    if runtime is not None:
+        config["work_runtime_language"] = runtime
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise", lambda: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    with bind_preferred_language_memo(
+        user_id="alice", language="zh", preference_language="zh",
+    ):
+        assert adapter._is_personal_work_mode() is False
+        assert adapter._resolve_runtime_language() == expected
+        assert adapter._resolve_user_facing_runtime_language() == "cn"
+        assert adapter._resolve_cua_card_language() == "cn"
+
+
+@pytest.mark.parametrize("mode, sub_mode", [
+    ("team.work.normal", None),
+    ("agent", "auto_harness"),
+])
+def test_personal_team_and_auto_harness_keep_configured_runtime_language(
+    monkeypatch, mode, sub_mode,
+):
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+
+    config = {"preferred_language": "zh", "work_runtime_language": "en"}
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    adapter._session_instance_sub_mode = sub_mode
+    with bind_preferred_language_memo(user_id=None, language="en"):
+        assert adapter._resolve_runtime_language() == "cn"
+
+
 @pytest.mark.parametrize("mode", ["agent", "agent.plan", "agent.work.normal", "agent.work.plan"])
 @pytest.mark.parametrize("ui,runtime,normalized,busy", [
     ("zh", "en", "cn", "仍在处理"),

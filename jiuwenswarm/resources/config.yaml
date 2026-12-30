@@ -21,7 +21,7 @@ runtime_prewarm:
   max_cpu_seconds: 5
   max_rss_delta_mb: 256
 
-# 个人版 Work 的 Agent 运行语言：en（英文）/ zh（中文），独立于界面语言。
+# 个人版与企业版 Work（含企业版团队）的模型运行语言：en（英文）/ zh（中文），独立于界面语言。
 work_runtime_language: en
 
 # Agent 模式与集群模式（Leader / Teammate）是否启用渐进式工具暴露（tool_search + deferred 工具）

@@ -56,14 +56,16 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 - **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
 - **Web 业务 RPC / `chat.error` 等经前端渲染的报错**：异常携带 `detail_key`（可选 `detail_params`），在用户边界透传。不要在抛异常处调用 `t()`（无请求语言上下文）。`detail_params` 只作诊断，不把绝对路径或凭据拼进展示文案。前端细则见 `channels/web/frontend/AGENTS.md`。
 - **`chat.notice` 等前端原样展示的 `content`**：当前由 AgentServer 按正确语种拼句后再下发；配额 / 操作反馈跟界面语（`resolve_team_notice_language`），不要在回合 memo 重绑后仍读 `resolve_preferred_language()`。长期可迁 `detail_key` + 前端 i18n，未迁前勿当 `chat.error` 处理。
-- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`；`language=` 跟回合/会话锁，勿用 `resolve_team_notice_language`。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
-- **模型可见 prompt / rail / tool description / 上传头与引用块等协议展示句**：跟回合/会话锁，不跟界面语；catalog `t(language=)` 或模块内 cn/en 字典 + `resolved_runtime_language()`，同变更集双语。解析方与发出方同改；只约束本次触及，非全仓迁移。
+- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`；`language=` 跟回合/会话锁（`resolved_turn_language()`），勿用 `resolve_team_notice_language`。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **模型可见 prompt / rail / tool description**：个人 Work 与企业版 Work（含企业版团队）默认英语，读 `work_runtime_language`（`zh`/`cn` 切中文）；Code 固定 `en`；个人版团队与 `auto_harness` 读配置偏好。不跟界面语，也不跟回合/会话锁。catalog `t(language=)` 或模块内 cn/en 字典 + `resolved_runtime_language()`，同变更集双语。解析方与发出方同改；只约束本次触及，非全仓迁移。
+- **上传头与引用块等协议展示句**：仍跟回合/会话锁，不跟界面语。
 - **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
 
 ### 语言分轨（选错入口即串语）
 
 - **界面语**：驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。检测不出语言时，作为框架语的最后兜底。
-- **回合语言 + 团队会话锁**：`resolve_turn_language_state`（模型语言偏好 → 团队锁 → query 检测 → 界面语）。`session_language` 只在团队会话落盘。非团队每轮按检测结果换框架语，不读旧锁。供 lead-in、会话正文旁白、模型可见句。
+- **回合语言 + 团队会话锁**：`resolve_turn_language_state`（模型语言偏好 → 团队锁 → query 检测 → 界面语）。`session_language` 只在团队会话落盘。非团队每轮按检测结果换框架语，不读旧锁。供 lead-in、会话正文旁白、以及仍跟回合锁的用户可见 catalog 句。模型可见 prompt / rail / 工具说明不读这项。
+- **模型运行语言**：个人 Work 与企业版 Work（含企业版 `team.work.*`）读 `work_runtime_language`，缺省或非法值按 `en`。Code 固定 `en`。个人版团队与 `auto_harness` 读配置偏好。界面语、本轮检测、团队锁、模型回复偏好都不改这项。
 - **模型语言偏好**（企业版 `model_response_language`，`auto` / `zh` / `en`）：AgentServer 入口（`_request_language_context`）每个请求读一次：该用户保存过的值；没有则取管理面写下的集群默认（同一张表 `user_id` 为 `__default__` 的记录）；再没有为 `auto`。生效为 `zh` / `en` 时，无团队锁则本轮框架语与信封一起变成该语种；已有团队锁则只改最终回复。`auto` 不进入该分支。请求参数里没有对应字段，发送方不需要读取或携带它。个人版不读。
 - **系统类回合**（cron / heartbeat / 跨会话）：与用户回合共用决议函数和入口读取。模型语言偏好为 `zh` / `en` 时信封用该语种；否则信封跟随框架语（内容检测，检测不出用界面语）。
 - **码表**：界面 / 偏好 / catalog / 回合决议用 `zh`/`en`；harness / rail / agent-core 运行时用 `cn`/`en`。跨过去必须经 `to_runtime_language()`（`zh`→`cn`），禁止混写。

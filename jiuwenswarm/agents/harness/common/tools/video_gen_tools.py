@@ -188,13 +188,13 @@ async def _deliver_watch_result(job_id: str, result: str, context: RootDecisionC
                 "[generate_video] send_file_to_user failed delivering completed job %s to session %s: %s",
                 job_id, context.session_id, delivery,
             )
-            from jiuwenswarm.common.i18n import resolved_runtime_language, t
+            from jiuwenswarm.common.i18n import resolved_turn_language, t
 
             await _push_fallback_notice(
                 job_id, context,
                 t(
                     "tools.video.delivery_failed",
-                    language=resolved_runtime_language(),
+                    language=resolved_turn_language(),
                     delivery=delivery,
                     path=local_path,
                 ),
@@ -206,14 +206,14 @@ async def _deliver_watch_result(job_id: str, result: str, context: RootDecisionC
         )
         return
 
-    from jiuwenswarm.common.i18n import resolved_runtime_language, t
+    from jiuwenswarm.common.i18n import resolved_turn_language, t
 
     await _push_fallback_notice(
         job_id,
         context,
         t(
             "tools.video.generation_failed",
-            language=resolved_runtime_language(),
+            language=resolved_turn_language(),
             job_id=job_id,
             result=result,
         ),

@@ -971,6 +971,8 @@ class SendFileToolkit:
         """
         from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
 
+        # Tool descriptions follow the model runtime language. Result copy uses
+        # the user-facing language cached on the toolkit.
         language = to_runtime_language(language) or resolved_runtime_language()
 
         def make_tool(

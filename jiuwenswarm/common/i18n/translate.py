@@ -6,8 +6,12 @@ illegal values resolve to ``en``. This module does not look up preferred
 language from enterprise memo / yaml.
 
 ``resolved_runtime_language()`` returns harness ``cn`` / ``en`` for model-visible
-copy when a provider has been registered (enterprise registers the session-lock
-then preference chain). With no provider it falls back to ``en``.
+copy when a provider has been registered (Work reads ``work_runtime_language``,
+Code stays ``en``, personal team / ``auto_harness`` read configured preference).
+With no provider it falls back to ``en``.
+
+``resolved_turn_language()`` returns harness ``cn`` / ``en`` for user-visible
+copy that still follows the turn / session lock.
 
 ``resolved_ui_language()`` returns interface ``zh`` / ``en`` for user-facing
 copy. Enterprise registers ``configured_preferred_language``. With no provider
@@ -33,6 +37,7 @@ _CATALOG_DIR = Path(__file__).resolve().parent / "catalog"
 _LOCK = threading.Lock()
 _CATALOGS: dict[str, dict[str, str]] | None = None
 _runtime_language_provider: Callable[[], str] | None = None
+_turn_language_provider: Callable[[], str] | None = None
 _ui_language_provider: Callable[[], str] | None = None
 
 
@@ -72,6 +77,26 @@ def resolved_runtime_language() -> str:
     provider = _runtime_language_provider
     if provider is None:
         return "en"
+    mapped = to_runtime_language(provider())
+    return mapped or "en"
+
+
+def register_turn_language_provider(provider: Callable[[], str]) -> None:
+    """Let enterprise (or tests) supply harness ``cn`` / ``en`` for turn-locked copy."""
+
+    global _turn_language_provider
+    _turn_language_provider = provider
+
+
+def resolved_turn_language() -> str:
+    """Harness ``cn`` / ``en`` for user-visible copy that follows the turn lock.
+
+    Uses the registered turn provider when present. Falls back to
+    :func:`resolved_runtime_language` so unbound tests keep a harness code.
+    """
+    provider = _turn_language_provider
+    if provider is None:
+        return resolved_runtime_language()
     mapped = to_runtime_language(provider())
     return mapped or "en"
 

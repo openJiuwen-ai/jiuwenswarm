@@ -666,27 +666,32 @@ def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:
 
 
 def _resolve_team_runtime_language() -> str:
-    """Map UI preferred language to team harness ``cn`` / ``en``.
+    """Map team model runtime language to harness ``cn`` / ``en``.
 
-    Always ``resolve_preferred_language()`` (memo after bind, else yaml / ``en``),
-    then ``to_runtime_language``. Does not read ``config_base`` — that would
-    reintroduce yaml/dict overriding request memo. Never passes bare ``zh``
-    into harness ``resolve_language`` (``cn`` / ``en`` only).
+    Enterprise team Work reads ``work_runtime_language``. Personal team reads
+    the configured preference. Session lock stays on reply language and
+    narration, not on ``spec.language``.
     """
+    from agent_gateway.common.mode_matrix import is_code_profile_mode
     from jiuwenswarm.common.i18n import to_runtime_language
     from jiuwenswarm.enterprise.config.preferred_language import (
-        resolve_preferred_language,
+        configured_preferred_language,
+        configured_work_runtime_language,
+        current_runtime_mode,
+        uses_work_runtime_language,
     )
+    from jiuwenswarm.enterprise.edition import is_enterprise
 
-    # 团队语言是会话级属性：adapter 在首轮把回合语言写入会话级 memo，
-    # 这里优先读它，保证成员 rails / 工具描述不会在后续回合半途改语言。
-    from jiuwenswarm.enterprise.config.preferred_language import (
-        session_turn_language,
-    )
-
-    mapped = to_runtime_language(
-        session_turn_language() or resolve_preferred_language()
-    )
+    mode = current_runtime_mode()
+    if mode and is_code_profile_mode(mode):
+        return "en"
+    enterprise = is_enterprise()
+    if enterprise and (
+        mode is None
+        or uses_work_runtime_language(mode=mode, enterprise=True)
+    ):
+        return configured_work_runtime_language()
+    mapped = to_runtime_language(configured_preferred_language())
     return mapped if mapped is not None else "en"
 
 
