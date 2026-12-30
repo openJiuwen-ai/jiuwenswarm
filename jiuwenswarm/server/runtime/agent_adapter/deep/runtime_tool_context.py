@@ -14,11 +14,13 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
-from jiuwenswarm.gateway.cron import CronTargetChannel
+# 不在模块级导入 jiuwenswarm.gateway.cron（会拉起 gateway 包与渠道链）；
+# 默认渠道与 CronTargetChannel.WEB.value 保持一致（"web"）。
+_DEFAULT_CRON_CHANNEL_ID = "web"
 
 _CRON_TOOL_CHANNEL_ID: ContextVar[str] = ContextVar(
     "cron_tool_channel_id",
-    default=CronTargetChannel.WEB.value,
+    default=_DEFAULT_CRON_CHANNEL_ID,
 )
 _CRON_TOOL_SESSION_ID: ContextVar[str | None] = ContextVar(
     "cron_tool_session_id",
@@ -108,7 +110,7 @@ class _RuntimeCronToolContext:
 
     def __init__(self, tool_scope: str) -> None:
         self._tool_scope = tool_scope
-        self._fallback_channel_id = CronTargetChannel.WEB.value
+        self._fallback_channel_id = _DEFAULT_CRON_CHANNEL_ID
         self._fallback_session_id: str | None = None
         self._fallback_metadata: dict[str, Any] | None = None
         self._fallback_mode: str | None = None
