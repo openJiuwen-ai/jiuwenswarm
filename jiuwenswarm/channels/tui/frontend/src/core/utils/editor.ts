@@ -1,5 +1,5 @@
 import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
-import { basename } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { existsSync, mkdirSync } from "node:fs";
 import type { TUI } from "@mariozechner/pi-tui";
 
@@ -210,6 +210,23 @@ function spawnGuiEditorSync(tui: TUI, editor: string, filePath: string, onExit?:
 // Terminal editor: synchronous spawn (blocking)
 // ---------------------------------------------------------------------------
 
+const WIN32_START_BOOLEAN_SWITCHES = new Set([
+  "/wait",
+  "/b",
+  "/min",
+  "/max",
+  "/separate",
+  "/shared",
+  "/low",
+  "/normal",
+  "/high",
+  "/realtime",
+  "/abovenormal",
+  "/belownormal",
+  "/i",
+  "/unix",
+]);
+
 /**
  * Resolve the real executable + argv for a Windows launch.
  *
@@ -217,46 +234,217 @@ function spawnGuiEditorSync(tui: TUI, editor: string, filePath: string, onExit?:
  * (`start /wait "" notepad "<path>"`). Translate it into a direct executable
  * call instead: the file path then travels as a literal argv entry and shell
  * metacharacters such as `& | > ^ ( )` are never interpreted.
+ *
+ * `start` switches are matched case-insensitively (`/WAIT` == `/wait`), the
+ * common value-less switches (`/b`, `/min`, `/max`, ...) are skipped, and
+ * `/d <dir>` consumes its directory argument. Unknown `/xxx` switches keep
+ * the legacy behaviour (treated as the program name) — they simply fail to
+ * spawn, and because no shell is involved they cannot be interpreted.
  */
-function resolveWin32Launch(cmd: string, fullArgs: string[]): { program: string; args: string[] } {
-  if (cmd !== "start") {
+export function resolveWin32Launch(
+  cmd: string,
+  fullArgs: string[],
+): { program: string; args: string[] } {
+  if (cmd.toLowerCase() !== "start") {
     return { program: cmd, args: fullArgs };
   }
 
-  const rest = fullArgs[0] === "/wait" ? fullArgs.slice(1) : fullArgs;
-  // `start` reads a leading empty token ("") as the window title.
-  const target = rest[0] === "" ? rest.slice(1) : rest;
-  const [program, ...programArgs] = target;
+  let rest = fullArgs;
+  let titleConsumed = false;
+  while (rest.length > 0) {
+    const token = rest[0];
+    const lower = token.toLowerCase();
+    if (token === "" && !titleConsumed) {
+      // `start` reads a leading empty token ("") as the window title.
+      titleConsumed = true;
+      rest = rest.slice(1);
+      continue;
+    }
+    if (WIN32_START_BOOLEAN_SWITCHES.has(lower)) {
+      rest = rest.slice(1);
+      continue;
+    }
+    if (lower === "/d") {
+      // `/d <path>` sets the working directory and consumes one argument.
+      rest = rest.slice(2);
+      continue;
+    }
+    break;
+  }
+
+  const [program, ...programArgs] = rest;
   if (!program || programArgs.length === 0) {
     // Nothing launchable after `start` (e.g. EDITOR="start"): open the file
     // with notepad directly, which also needs no shell.
-    return { program: "notepad.exe", args: target };
+    return { program: "notepad.exe", args: rest };
   }
 
   return { program, args: programArgs };
 }
 
-function spawnEditorSync(cmd: string, args: string[], filePath: string): SpawnSyncReturns<string | Buffer> {
+// Executable extensions we know how to launch directly (`.exe`/`.com`) or via
+// cmd.exe (`.cmd`/`.bat`). Other PATHEXT entries (`.vbs`, `.js`, ...) are
+// ignored because spawnSync cannot run them without a host interpreter.
+const WIN32_EXECUTABLE_EXTENSIONS = [".com", ".exe", ".bat", ".cmd"];
+
+function getWin32ExecutableExtensions(): string[] {
+  const fromPathExt = (process.env.PATHEXT ?? "")
+    .split(";")
+    .map((ext) => ext.trim().toLowerCase())
+    .filter((ext) => WIN32_EXECUTABLE_EXTENSIONS.includes(ext));
+  return fromPathExt.length > 0 ? fromPathExt : WIN32_EXECUTABLE_EXTENSIONS;
+}
+
+/**
+ * Resolve a Windows program name to the real file on disk.
+ *
+ * On Windows, tools like `code`, `cursor` or `windsurf` are `.cmd` shims
+ * (e.g. `code.cmd`) found through `PATH`. Spawning the bare name with
+ * `shell: false` fails with ENOENT/EINVAL, which used to make every GUI
+ * editor silently fall back to notepad. Search `PATH` (or the directory of
+ * `program` when it contains a path) using `PATHEXT` order, falling back to
+ * `.COM;.EXE;.BAT;.CMD`. Matching is case-insensitive via the Windows
+ * filesystem. Returns `program` unchanged when nothing is found (the caller
+ * then fails over to the fallback editor).
+ */
+export function resolveWindowsExecutable(program: string): string {
+  if (!program) return program;
+
+  const hasPathSeparator = /[\\/]/.test(program);
+  const directories = hasPathSeparator
+    ? [dirname(program)]
+    : (process.env.PATH ?? process.env.Path ?? "")
+        .split(";")
+        .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
+        .filter((entry) => entry.length > 0);
+  if (directories.length === 0) return program;
+
+  const base = hasPathSeparator ? basename(program) : program;
+  if (!base) return program;
+
+  const candidates = [base];
+  const lowerBase = base.toLowerCase();
+  for (const ext of getWin32ExecutableExtensions()) {
+    if (!lowerBase.endsWith(ext)) {
+      candidates.push(`${base}${ext}`);
+    }
+  }
+
+  for (const directory of directories) {
+    for (const candidate of candidates) {
+      const fullPath = join(directory, candidate);
+      if (existsSync(fullPath)) {
+        return fullPath;
+      }
+    }
+  }
+
+  return program;
+}
+
+// Characters that cannot be passed safely through cmd.exe / a Windows path:
+// `"` cannot appear in a Windows filename, and CR/LF/NUL would break out of
+// the command line. Refuse to launch a shim with such arguments (the caller
+// falls back to the fallback editor) instead of trying to escape them.
+const WIN32_CMD_UNSAFE_ARG = /["\r\n\0]/;
+
+function failedSpawnResult(error: Error): SpawnSyncReturns<string | Buffer> {
+  return {
+    pid: 0,
+    output: [null, null, null],
+    stdout: null,
+    stderr: null,
+    status: 1,
+    signal: null,
+    error,
+  } as unknown as SpawnSyncReturns<string | Buffer>;
+}
+
+/**
+ * Launch a `.cmd`/`.bat` shim (e.g. `code.cmd`) through cmd.exe without ever
+ * letting an argument be parsed as shell syntax.
+ *
+ * `cmd /c` expands `%VAR%` even inside double quotes, and `^` does not escape
+ * `%` inside quotes, so arguments cannot be embedded literally in the command
+ * line. Instead each token is placed in its own environment variable and the
+ * command line only contains quoted references (`"%NAME%"`). cmd expands a
+ * `%NAME%` reference in a single pass, so `%`, `!`, `&`, `|`, `>`, `<`, `^`,
+ * `(`, `)` and spaces inside the value are delivered verbatim as one argv
+ * entry instead of being re-parsed as metacharacters or variable references.
+ * Delayed expansion is explicitly disabled (`/v:off`) so `!` stays literal.
+ */
+function spawnWin32CommandScriptSync(
+  scriptPath: string,
+  args: string[],
+): SpawnSyncReturns<string | Buffer> {
+  const tokens = [scriptPath, ...args];
+  if (tokens.some((token) => WIN32_CMD_UNSAFE_ARG.test(token))) {
+    return failedSpawnResult(new Error("Unsafe argument for Windows command script launch"));
+  }
+
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const references = tokens.map((token, index) => {
+    const name = `JIUWENSWARM_TUI_CMD_ARG_${index}`;
+    env[name] = token;
+    return `"%${name}%"`;
+  });
+  const commandLine = references.join(" ");
+  const comspec = process.env.ComSpec || "cmd.exe";
+
+  // windowsVerbatimArguments: Node must not re-quote the command line; cmd
+  // `/s` strips the outer pair of quotes added here and then parses the
+  // quoted `%VAR%` references as the command + its arguments.
+  return spawnSync(comspec, ["/d", "/v:off", "/s", "/c", `"${commandLine}"`], {
+    stdio: "inherit",
+    shell: false,
+    windowsVerbatimArguments: true,
+    env,
+  });
+}
+
+function spawnWin32ProgramSync(
+  program: string,
+  args: string[],
+): SpawnSyncReturns<string | Buffer> {
+  const resolved = resolveWindowsExecutable(program);
+  const extension = extname(resolved).toLowerCase();
+  if (extension === ".cmd" || extension === ".bat") {
+    return spawnWin32CommandScriptSync(resolved, args);
+  }
+  // .exe/.com (or an unresolved program): direct spawn, no shell involved.
+  return spawnSync(resolved, args, { stdio: "inherit", shell: false });
+}
+
+export function spawnEditorSync(
+  cmd: string,
+  args: string[],
+  filePath: string,
+): SpawnSyncReturns<string | Buffer> {
   const spawnOptions: SpawnSyncOptions = { stdio: "inherit", shell: false };
   const fullArgs = [...args, filePath];
 
   if (process.platform === "win32") {
     const launch = resolveWin32Launch(cmd, fullArgs);
-    return spawnSync(launch.program, launch.args, spawnOptions);
+    return spawnWin32ProgramSync(launch.program, launch.args);
   }
 
   return spawnSync(cmd, fullArgs, spawnOptions);
 }
 
-function spawnFallbackSync(filePath: string): SpawnSyncReturns<string | Buffer> {
-  const spawnOptions: SpawnSyncOptions = { stdio: "inherit", shell: false };
-
-  if (process.platform === "win32") {
+export function resolveFallbackLaunch(
+  platform: NodeJS.Platform,
+  filePath: string,
+): { program: string; args: string[] } {
+  if (platform === "win32") {
     // notepad.exe takes the path as a literal argv entry — no shell involved.
-    return spawnSync("notepad.exe", [filePath], spawnOptions);
+    return { program: "notepad.exe", args: [filePath] };
   }
+  return { program: "vi", args: [filePath] };
+}
 
-  return spawnSync("vi", [filePath], spawnOptions);
+function spawnFallbackSync(filePath: string): SpawnSyncReturns<string | Buffer> {
+  const launch = resolveFallbackLaunch(process.platform, filePath);
+  return spawnSync(launch.program, launch.args, { stdio: "inherit", shell: false });
 }
 
 // ---------------------------------------------------------------------------
@@ -273,8 +461,24 @@ function spawnFallbackSync(filePath: string): SpawnSyncReturns<string | Buffer> 
  * has no GUI explorer available (e.g. a headless Linux server). Callers can
  * use the false return to show a copyable path hint instead.
  */
+export function getExplorerLaunch(
+  folderPath: string,
+  platform: NodeJS.Platform = process.platform,
+): { program: string; args: string[] } {
+  if (platform === "win32") {
+    // explorer.exe takes the path as a literal argv entry — no shell involved,
+    // so `& | > ^ ( )` in the folder name are not interpreted.
+    return { program: "explorer.exe", args: [folderPath] };
+  }
+  if (platform === "darwin") {
+    return { program: "open", args: ["-R", folderPath] };
+  }
+  return { program: "xdg-open", args: [folderPath] };
+}
+
 export function openFolderInExplorer(folderPath: string): boolean {
   const spawnOptions: SpawnSyncOptions = { stdio: "inherit", shell: false };
+  const launch = getExplorerLaunch(folderPath);
 
   // Ensure folder exists before opening (explorer opens Documents if path doesn't exist)
   if (!existsSync(folderPath)) {
@@ -285,13 +489,8 @@ export function openFolderInExplorer(folderPath: string): boolean {
     }
   }
 
-  if (process.platform === "win32") {
-    // explorer.exe takes the path as a literal argv entry — no shell involved,
-    // so `& | > ^ ( )` in the folder name are not interpreted.
-    spawnSync("explorer.exe", [folderPath], spawnOptions);
-    return true;
-  } else if (process.platform === "darwin") {
-    spawnSync("open", ["-R", folderPath], spawnOptions);
+  if (process.platform === "win32" || process.platform === "darwin") {
+    spawnSync(launch.program, launch.args, spawnOptions);
     return true;
   } else {
     // Headless Linux server: no xdg-open, no DISPLAY → don't block on a
@@ -302,7 +501,7 @@ export function openFolderInExplorer(folderPath: string): boolean {
       return false;
     }
     try {
-      const res = spawnSync("xdg-open", [folderPath], spawnOptions);
+      const res = spawnSync(launch.program, launch.args, spawnOptions);
       return res.status === 0 || res.status === null;
     } catch {
       return false;
