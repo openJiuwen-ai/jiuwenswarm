@@ -457,8 +457,13 @@ def test_builtin_email_new_baseline_c_form_and_oversize_parts():
 
     ① C 形态（点分长跑 + 有效邮箱）：现行「整条消息 → ******」的过度掩
        码消失，只掩邮箱及其 ≤64 邻域，点分前缀保留（内容保真提升）；
-    ② local >64 / domain >255 的 email 形串不再掩码（超 RFC 上限，SMTP
-       本就不可投递，通常为 hash/ID 而非邮箱 PII）；
+    ② local >64 / domain >255 的 email 形串不再**整体**掩码（超 RFC 上限，
+       SMTP 本就不可投递，通常为 hash/ID 而非邮箱 PII）。按超长段内有无
+       词边界分两支：a) 纯字母数字段（无内部 \\b）整串透传；b) 含 ./- 的
+       段——分隔符在字符类内且为非词字符，段内产生新 \\b 起点，正则从
+       「能构成 ≤64/≤255 的最近词边界」起做**后缀部分掩码**：前缀明文
+       保留、@domain 后缀仍被掩码（① C 形态机制在超长段上的延展，方向
+       保守：@ 后缀不外泄）；
     ③ local == 64 / domain 标签 == 255 边界仍掩码。
     """
     engine = LogMaskingEngine.get_instance()
@@ -472,11 +477,22 @@ def test_builtin_email_new_baseline_c_form_and_oversize_parts():
     assert len(out) >= len(text) - 120
     assert out.startswith(prefix[: len(prefix) - 130])
 
-    # ② 超限 local / domain 不再掩码
+    # ②a 超限 local / domain（纯字母数字，段内无词边界）：整串透传不掩。
     oversize_local = "a" * 65 + "@example.com"
     assert engine.sanitize(oversize_local) == oversize_local
+    # domain 超 255 且唯一点距 @ 256（超出 {1,255} 可达范围）：同样透传。
     oversize_domain = "a" * 64 + "@" + "b" * 256 + ".com"
     assert engine.sanitize(oversize_domain) == oversize_domain
+
+    # ②b 含 ./- 超长段：后缀部分掩码（前缀明文保留 + @ 后缀掩码）。
+    # 机理：./- 属 local 字符类且为非词字符 → 段内产生新 \b 起点，从能
+    # 构成 ≤64 local 的最近起点子匹配（C 形态机制的延展）；@domain 仍掩。
+    assert engine.sanitize("a" * 100 + ".b@x.com") == "a" * 100 + "******"
+    assert engine.sanitize("a" * 80 + "-b@x.com") == "a" * 80 + "******"
+    # domain 超 255 且内部点在 {1,255} 可达范围内：匹配止于可达点，
+    # 尾部 .com 残留——仍是部分掩码而非漏掩（@local 已被掩）。
+    oversize_domain_dotted = "u@" + "b" * 200 + "." + "b" * 200 + ".com"
+    assert engine.sanitize(oversize_domain_dotted) == "******.com"
 
     # ③ 边界值仍掩码
     assert engine.sanitize("a" * 64 + "@example.com") == "******"
