@@ -1,3 +1,4 @@
+import { subagentAvatarState, subagentTurnAvatarState } from '../../features/subagent/subagentStatusPresentation';
 import { AlertCircle, CircleEllipsis, Lightbulb, ListTodo, Search, SquareTerminal, Wrench } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -369,6 +370,8 @@ function SubagentDetail({
                 <div className="subagent-identity" data-testid="subagent-turn-identity">
                   <TeamMemberAvatar
                     member={subagent.subagent_id}
+                    avatarRole="subagent"
+                    avatarState={subagentTurnAvatarState(subagent, turn.task_id === latestTurnId, Boolean(turnResult))}
                     avatarUrl={subagent.avatar}
                     alt={displayName}
                     className="h-8 w-8 rounded-xl"
@@ -577,6 +580,8 @@ const SubagentOverviewCard = memo(function SubagentOverviewCard({
     <MemberOverviewCard
       memberId={subagent.subagent_id}
       displayName={resolveSubagentDisplayName(subagent, i18n.language)}
+      avatarRole="subagent"
+      avatarState={subagentAvatarState(subagent)}
       avatarUrl={subagent.avatar}
       sequence={sequence}
       statusIcon={
@@ -656,6 +661,8 @@ export function SubagentExpandedPanel({
               >
                 <TeamMemberAvatar
                   member={subagent.subagent_id}
+                  avatarRole="subagent"
+                  avatarState={subagentAvatarState(subagent)}
                   avatarUrl={subagent.avatar}
                   alt={displayName}
                   className="h-8 w-8 rounded-xl"

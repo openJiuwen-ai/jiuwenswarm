@@ -10,6 +10,8 @@ import {
   WsResponse,
 } from '../types';
 import { getWebTransport, getWsBase } from '../utils/env';
+import { getDefaultRequestTimeoutMs } from '../utils/requestTimeout';
+import { isEnterprise } from '../edition';
 import { resolveUserId } from '../utils/userId';
 import { WebHttpClient } from './webHttpClient';
 import { readStoredSessionId } from './authClient';
@@ -22,7 +24,11 @@ import { createSessionEventGate } from './sessionEventGate';
 import { RuntimeResume } from './runtimeResume';
 import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
-import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
+import { clearRequestParams, requestParamBinder } from '../features/webui/client/requestParams';
+import {
+  classifyWorkerInterruption,
+  workerRecoveryStatusMessageId,
+} from '../features/interruptSettleGuard';
 import { connectionRetryDelay } from './connectionRetry';
 import { createRequestIdGenerator } from './requestId';
 
@@ -41,9 +47,9 @@ interface PendingRequest {
   timeoutId: number | undefined;
   awaitRuntimeAccepted: boolean;
   awaitUserAnswerResult: boolean;
+  permissionAnswer: boolean;
 }
 
-const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 const MAX_RECOVERY_ATTEMPTS = 3;
 const MIN_RECOVERY_RETRY_MS = 1000;
@@ -389,6 +395,7 @@ class WebClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {},
   ): Promise<T> {
+    const bindParams = requestParamBinder(method);
     await this.ensureReady();
     await this.waitForClientContext();
 
@@ -397,7 +404,7 @@ class WebClient {
     }
 
     const id = this.generateRequestId();
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const message: WsRequest = browserClientCapabilities.bindWebSocket({
       type: 'req',
       id,
@@ -427,6 +434,7 @@ class WebClient {
         timeoutId,
         awaitRuntimeAccepted: options.awaitRuntimeAccepted === true,
         awaitUserAnswerResult: method === 'chat.user_answer' && options.awaitUserAnswerResult === true,
+        permissionAnswer: method === 'chat.send' && params?.source === 'permission_interrupt' && isEnterprise(),
       };
       this.pending.set(id, pending);
 
@@ -461,7 +469,7 @@ class WebClient {
             intent: params?.intent,
           }));
         }
-        this.ws!.send(JSON.stringify(message));
+        this.ws!.send(JSON.stringify({ ...message, params: bindParams(message.params) }));
       } catch (error) {
         window.clearTimeout(timeoutId);
         this.finishPending(id);
@@ -512,6 +520,7 @@ class WebClient {
     params?: Record<string, unknown>,
     options: { isStream?: boolean; onRequestId?: (requestId: string) => void } = {},
   ): Promise<void> {
+    const bindParams = requestParamBinder(method);
     await this.ensureReady();
     await this.waitForClientContext();
 
@@ -537,7 +546,7 @@ class WebClient {
       data: message,
     });
     options.onRequestId?.(message.id);
-    this.ws.send(JSON.stringify(message));
+    this.ws.send(JSON.stringify({ ...message, params: bindParams(message.params) }));
   }
 
   private async ensureReady(): Promise<void> {
@@ -816,21 +825,49 @@ class WebClient {
         const localRuntime = useChatStore.getState().getRuntime(sessionId);
         const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
         // A worker-instance mismatch invalidates the resume cursor and requires
-        // a history reload, but an idle session was not interrupted. Treat the
-        // snapshot as an execution failure only while work is still active.
-        if (shouldReportWorkerInterruption(
+        // a history reload, but an idle session was not interrupted and an
+        // auto-recovering or already-recovered Team must not ask the user to
+        // re-submit the whole task.
+        const interruptionOutcome = classifyWorkerInterruption(
           runtime.interrupted === true,
           runtime.is_processing === true,
           localRuntime?.foregroundIsProcessing === true,
-        )) {
+          runtime.team_recovery,
+        );
+        if (interruptionOutcome === 'interrupted') {
           this.dispatchEvent({
             type: 'event',
             event: 'chat.error',
             payload: {
               session_id: query.session_id,
               code: 'WORKER_EXECUTION_INTERRUPTED',
+              message_id: workerRecoveryStatusMessageId(query.session_id),
               error: i18n.t('network.workerExecutionInterrupted'),
               recoverable: false,
+            },
+          });
+        } else if (interruptionOutcome === 'checking') {
+          this.dispatchEvent({
+            type: 'event',
+            event: 'chat.notice',
+            payload: {
+              session_id: query.session_id,
+              notice_type: 'worker_recovery',
+              message_id: workerRecoveryStatusMessageId(query.session_id),
+              recovery_status: 'checking',
+              content: i18n.t('network.workerRecoveryChecking'),
+            },
+          });
+        } else if (interruptionOutcome === 'recovered') {
+          this.dispatchEvent({
+            type: 'event',
+            event: 'chat.notice',
+            payload: {
+              session_id: query.session_id,
+              notice_type: 'worker_recovery',
+              message_id: workerRecoveryStatusMessageId(query.session_id),
+              recovery_status: 'recovered',
+              content: i18n.t('network.workerRecoveryContinued'),
             },
           });
         }
@@ -857,6 +894,9 @@ class WebClient {
             event: 'runtime.history_required',
             payload: { session_id: sessionId },
           });
+        }
+        if (interruptionOutcome === 'checking') {
+          retry(true);
         }
         return metadata;
       } catch (error) {
@@ -913,8 +953,11 @@ class WebClient {
       return;
     }
     const pending = this.pending.get(requestId);
-    if (!pending || (!pending.awaitRuntimeAccepted &&
-      !(message.event === 'chat.error' && pending.awaitUserAnswerResult))) {
+    if (!pending) return;
+    // A manual answer can be refused before the RPC response. It has no mandatory runtime ACK.
+    const expired = pending.permissionAnswer && message.payload.code === 'permission_card_expired';
+    const refused = message.event === 'chat.error' && (pending.awaitUserAnswerResult || expired);
+    if (!pending.awaitRuntimeAccepted && !refused) {
       return;
     }
     window.clearTimeout(pending.timeoutId);
@@ -997,7 +1040,10 @@ class WebClient {
     // CLIENT_DECLARATIONS_REQUIRED 拦截；断开期间不启动该计时。
     if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();
     else browserClientCapabilities.clearDeclarationTimeout();
-    if (state === 'closed' || state === 'reconnecting') browserClientCapabilities.suspendConnection();
+    if (state === 'closed' || state === 'reconnecting') {
+      clearRequestParams();
+      browserClientCapabilities.suspendConnection();
+    }
     this.stateHandlers.forEach((handler) => {
       handler(state);
     });
@@ -1050,6 +1096,11 @@ class WebClient {
     return code === 'REQUEST_TIMEOUT' || code === 'WS_DISCONNECTED' || code === 'WS_NOT_READY';
   }
 }
+
+// Page bindings follow the Gateway context even when this page never opens a WebSocket.
+browserClientCapabilities.subscribe(({ phase }) => {
+  if (phase === 'changing') clearRequestParams();
+});
 
 export const webClient =
   getWebTransport() === 'http' ? new WebHttpClient() : new WebClient();

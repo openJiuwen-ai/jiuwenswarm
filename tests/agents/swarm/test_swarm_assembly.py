@@ -21,9 +21,12 @@ from __future__ import annotations
 # TEST ONLY: endpoint literals use RFC-reserved domains and are configuration
 # values only; the assembly suite never performs network I/O.
 
+import asyncio
 import inspect
 import json
 import logging
+import sys
+import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -291,6 +294,8 @@ _COMMON_TOOL_NAMES: frozenset[str] = frozenset(
         registry.XIAOYI_PHONE,
         registry.CRON_TOOLS,
         registry.SEND_FILE,
+        registry.DOCUMENT_TOOLS,
+        registry.AGENT_EXTRA_TOOLS,
     }
 )
 
@@ -2301,31 +2306,56 @@ def test_video_tool_gated_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
     # Gate closed: empty config has no dedicated video model.
     assert tools._build_video_tools(ctx) == []
 
-    # Gate open: complete config reported + VIDEO_API_KEY present.
-    monkeypatch.setattr(tools, "apply_video_model_config_from_yaml", lambda cfg: None)
-    monkeypatch.setattr(
-        tools, "complete_multimodal_model_configured", lambda cfg, kind: True
+    monkeypatch.setenv("VIDEO_API_KEY", "stale-env")
+    built = tools._build_video_tools(
+        SwarmBuildContext(
+            config={
+                "models": {
+                    "video": {
+                        "enabled": True,
+                        "model_client_config": {
+                            "api_key": "k",
+                            "api_base": "https://video.example/v1",
+                            "model_name": "video-model",
+                            "client_provider": "OpenAI",
+                        },
+                    }
+                }
+            }
+        )
     )
-    monkeypatch.setattr(tools, "multimodal_model_enabled", lambda cfg, kind: True)
-    monkeypatch.setenv("VIDEO_API_KEY", "k")
-    monkeypatch.setenv("VIDEO_API_BASE", "https://video.example/v1")
-    monkeypatch.setenv("VIDEO_MODEL_NAME", "video-model")
-    built = tools._build_video_tools(ctx)
     assert [tool.card.name for tool in built] == ["video_understanding"]
+    assert built[0].card.stateless is False
+    assert built[0].video_model_config.api_key == "k"
 
 
-def test_image_gen_tool_gated_by_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The image-generation tool is built only when IMAGE_GEN_API_KEY is set."""
+def test_image_gen_tool_gated_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image-generation tool is built only when models.image_gen is configured."""
     ctx = SwarmBuildContext(config={})
-    monkeypatch.setattr(
-        tools, "apply_image_gen_model_config_from_yaml", lambda cfg: None
-    )
     monkeypatch.delenv("IMAGE_GEN_API_KEY", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
     assert tools._build_image_gen_tools(ctx) == []
 
-    monkeypatch.setenv("IMAGE_GEN_API_KEY", "k")
-    built = tools._build_image_gen_tools(ctx)
+    monkeypatch.setenv("IMAGE_GEN_API_KEY", "stale-env")
+    built = tools._build_image_gen_tools(
+        SwarmBuildContext(
+            config={
+                "models": {
+                    "image_gen": {
+                        "model_client_config": {
+                            "api_key": "k",
+                            "api_base": "https://image.example/v1",
+                            "model_name": "wanx-v1",
+                            "client_provider": "DashScope",
+                        }
+                    }
+                }
+            }
+        )
+    )
     assert [tool.card.name for tool in built] == ["generate_image"]
+    assert built[0].card.stateless is False
+    assert built[0].image_gen_config.api_key == "k"
 
 
 def test_symphony_toolkit_is_leader_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2404,16 +2434,25 @@ def test_vision_model_config_params_gating(monkeypatch: pytest.MonkeyPatch) -> N
     """Vision config params are empty without a dedicated model, filled when complete."""
     assert tools.vision_model_config_params({}) == {}
 
-    monkeypatch.setattr(
-        tools, "complete_multimodal_model_configured", lambda cfg, kind: True
-    )
-    monkeypatch.setattr(tools, "multimodal_model_enabled", lambda cfg, kind: True)
-    monkeypatch.setattr(tools, "apply_vision_model_config_from_yaml", lambda cfg: None)
-    monkeypatch.setenv("VISION_API_KEY", "key")
-    monkeypatch.setenv("VISION_BASE_URL", "https://vision.invalid")
-    monkeypatch.setenv("VISION_MODEL", "vlm-1")
+    monkeypatch.setenv("VISION_API_KEY", "stale-env")
+    monkeypatch.setenv("VISION_BASE_URL", "https://stale.invalid")
+    monkeypatch.setenv("VISION_MODEL", "stale-model")
 
-    params = tools.vision_model_config_params({})
+    params = tools.vision_model_config_params(
+        {
+            "models": {
+                "vision": {
+                    "enabled": True,
+                    "model_client_config": {
+                        "api_key": "key",
+                        "api_base": "https://vision.invalid",
+                        "model_name": "vlm-1",
+                        "client_provider": "OpenAI",
+                    },
+                }
+            }
+        }
+    )
     assert params["api_key"] == "key"
     assert params["base_url"] == "https://vision.invalid"
     assert params["model"] == "vlm-1"
@@ -2792,6 +2831,8 @@ def test_code_capability_specs_rail_and_tool_names(mode: str) -> None:
         registry.CODE_EXTRA_TOOLS,
         registry.CRON_TOOLS,
         registry.SEND_FILE,
+        registry.DOCUMENT_TOOLS,
+        registry.AGENT_EXTRA_TOOLS,
         registry.SESSION_MESSAGING_TOOLS,
     }
 
@@ -3471,6 +3512,126 @@ def test_permission_interrupt_omitted_for_cron_session(
     assert created == []
 
 
+def test_teammate_permission_override_forwarded_to_permission_rail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manual teammates keep one permission rail and carry their own override."""
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers
+
+    build_calls: list[dict[str, object]] = []
+
+    def fake_build_permission_rail(**kwargs: object) -> object:
+        build_calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(interrupt_helpers, "build_permission_rail", fake_build_permission_rail)
+
+    rail = code_rails.build_permission_interrupt(
+        {
+            "permissions_config": {
+                "enabled": False,
+                "always_on_components": ["host_guard"],
+            },
+            "model_name": "gpt-4",
+        },
+        SwarmBuildContext(
+            mode="team",
+            role="teammate",
+            member_card_id="member-card-perm",
+            member_name="perm-probe",
+            session_id="sess-member-override",
+            config={},
+            extras={"team.permissions_override": {"skill_tool": "deny"}},
+        ),
+    )
+
+    assert rail is not None
+    assert build_calls[0]["member_permissions_override"] == {"skill_tool": "deny"}
+    assert build_calls[0]["member_id"] == "member-card-perm"
+
+
+def test_teammate_permission_override_lookup_failure_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.agent_teams.rails import team_context
+
+    def fail_lookup(_ctx):
+        raise RuntimeError("override lookup failed")
+
+    monkeypatch.setattr(team_context, "get_permissions_override", fail_lookup)
+
+    with pytest.raises(RuntimeError, match="override lookup failed"):
+        code_rails.build_permission_interrupt(
+            {
+                "permissions_config": {
+                    "enabled": False,
+                    "always_on_components": ["host_guard"],
+                },
+                "model_name": "gpt-4",
+            },
+            SwarmBuildContext(
+                mode="team",
+                role="teammate",
+                member_card_id="member-card-perm",
+                member_name="perm-probe",
+                session_id="sess-member-override",
+                config={},
+            ),
+        )
+
+
+def test_teammate_permission_override_invalid_type_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.agent_teams.rails import team_context
+
+    monkeypatch.setattr(team_context, "get_permissions_override", lambda _ctx: [])
+
+    with pytest.raises(TypeError, match="member_permissions_override_must_be_mapping"):
+        code_rails.build_permission_interrupt(
+            {
+                "permissions_config": {
+                    "enabled": False,
+                    "always_on_components": ["host_guard"],
+                },
+                "model_name": "gpt-4",
+            },
+            SwarmBuildContext(
+                mode="team",
+                role="teammate",
+                member_card_id="member-card-perm",
+                member_name="perm-probe",
+                session_id="sess-member-override",
+                config={},
+            ),
+        )
+
+
+def test_teammate_permission_context_import_failure_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "openjiuwen.agent_teams.rails.team_context", None)
+
+    with pytest.raises(ModuleNotFoundError, match="team_context"):
+        code_rails.build_permission_interrupt(
+            {
+                "permissions_config": {
+                    "enabled": False,
+                    "always_on_components": ["host_guard"],
+                },
+                "model_name": "gpt-4",
+            },
+            SwarmBuildContext(
+                mode="team",
+                role="teammate",
+                member_card_id="member-card-perm",
+                member_name="perm-probe",
+                session_id="sess-member-override",
+                config={},
+            ),
+        )
+
+
 def test_code_extra_tools_gated_by_config() -> None:
     """The code-exclusive tool provider only builds when ``acp_agents`` is configured."""
     register_swarm_providers()
@@ -3778,7 +3939,7 @@ def test_build_context_factory_rebuilds_and_shares_processor() -> None:
 async def test_enrich_sets_serializable_build_context_seed(monkeypatch) -> None:
     """Enrichment and membership preparation keep the seed aligned with the live context."""
     from jiuwenswarm.agents.harness.common.memory import team_memory_members
-    from jiuwenswarm.agents.swarm.providers.team_memory import build_team_memory
+    from jiuwenswarm.agents.swarm.providers.team_memory import TeamMemoryMount, build_team_memory
 
     config = {"memory": {"builtin": {"provider": "jiuwen"}}}
     monkeypatch.setattr("jiuwenswarm.agents.swarm.assembly.get_config", lambda: config)
@@ -3804,7 +3965,7 @@ async def test_enrich_sets_serializable_build_context_seed(monkeypatch) -> None:
         spec.build_context_seed, config=config, trajectory_span_processor=None,
     )
     assert restored.extras["team.memory_members_ready"] is False
-    assert build_team_memory({}, restored) is None
+    assert isinstance(build_team_memory({}, restored)[-1], TeamMemoryMount)
 
 
 @pytest.mark.parametrize(
@@ -4155,6 +4316,25 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
     assert browser_factories == [SWARM_BROWSER_AGENT]
 
 
+@pytest.mark.parametrize("external_enabled", ["true", "false"])
+def test_enterprise_work_cluster_never_enables_native_team_memory(monkeypatch, tmp_path, external_enabled):
+    from openjiuwen.agent_teams.memory import TeamMemoryConfig
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", external_enabled)
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.assembly.get_config", lambda: {})
+    spec = _make_team_spec()
+    spec.memory = TeamMemoryConfig(enabled=True)
+    enrich_team_spec_for_swarm(
+        spec, session_id="cluster-work", mode="team.work.normal", project_dir=str(tmp_path),
+    )
+    assert not spec.memory.enabled
+    for role in ("leader", "teammate"):
+        names = [rail.type for rail in spec.agents[role].rails]
+        assert names.count(registry.TEAM_MEMORY) == 1
+        assert registry.CODE_CODING_MEMORY not in names
+
+
 @pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
 @pytest.mark.parametrize("configured,expected", [("shared", "main_agent"), (None, "main_agent")])
 @pytest.mark.parametrize("memory_enabled", [False, True, None])
@@ -4204,12 +4384,10 @@ def test_jiuwen_team_binds_configured_identity_and_replaces_native_memory(
     member = team_memory.build_team_memory({}, member_context)
     assert isinstance(leader[0], MemoryForbiddenRail)
     assert isinstance(member[0], MemoryForbiddenRail)
-    assert isinstance(leader[-1], team_memory.TeamMemoryPluginMount)
-    assert isinstance(member[-1], team_memory.TeamMemoryPluginMount)
+    assert isinstance(leader[-1], team_memory.TeamMemoryMount)
+    assert isinstance(member[-1], team_memory.TeamMemoryMount)
     assert leader[-1]._context is leader_context
     assert member[-1]._context is member_context
-    assert leader_context.extras["_coding_memory_rail"] is leader[-1]
-    assert member_context.extras["_coding_memory_rail"] is member[-1]
     assert team_memory_key("org", "", "user", "experts") != base.memory_team
     assert team_memory_key("org", "", "other") != base.memory_team
 
@@ -4225,12 +4403,14 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     )
 
     assert isinstance(forbidden, MemoryForbiddenRail)
-    assert isinstance(mount, team_memory.TeamMemoryPluginMount)
+    assert isinstance(mount, team_memory.TeamMemoryMount)
     assert mount._context is context
-    assert context.extras["_coding_memory_rail"] is mount
+    context.extras["team.memory_members_ready"] = False
+    assert isinstance(team_memory.build_team_memory({}, context)[-1], team_memory.TeamMemoryMount)
+
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
-    monkeypatch.setattr(team_memory, "TeamMemoryPluginMount", unexpected_build)
+    monkeypatch.setattr(team_memory, "TeamMemoryMount", unexpected_build)
     context.mode = "team.design"
     assert team_memory.build_team_memory({}, context) is None
     context.mode = "agent.work.normal"
@@ -4241,9 +4421,6 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert "missing host-bound team coordinate" in caplog.text
     caplog.clear()
     context.memory_team = "bound"
-    context.extras["team.memory_members_ready"] = False
-    assert team_memory.build_team_memory({}, context) is None
-    assert not caplog.records
     context.extras.pop("team.memory_members_ready")
     config["memory"]["builtin"]["provider"] = ""
     assert team_memory.build_team_memory({}, context) is None
@@ -4335,3 +4512,203 @@ def test_final_native_agent_group_installs_smart_on_templates_and_named_members(
         assert len(approvals) == 1 and approvals[0].params["team_smart"] is True
     assert smart.reviewer_agent == ordinary.reviewer_agent
     assert smart.build_context.extras["swarm.team_smart_permission_session"] is session
+
+
+# ---------------------------------------------------------------------------
+# issue #8597: document readers and AGENT_EXTRA_TOOLS extensions in team mode
+# ---------------------------------------------------------------------------
+
+
+def test_document_tools_provider_returns_shared_readers() -> None:
+    """Every team member gets the stateless document/archive/diff readers."""
+    built = tools.build_document_tools({}, SwarmBuildContext(config={}))
+
+    assert [tool.card.name for tool in built] == [
+        "read_pdf",
+        "read_docx",
+        "read_spreadsheet",
+        "read_pptx",
+        "inspect_archive",
+        "extract_archive",
+        "diff_files",
+    ]
+    assert all(tool.card.stateless is True for tool in built)
+
+
+@pytest.mark.parametrize("mode", ["team", "code.team", "team.plan.code"])
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_team_roles_declare_document_and_extra_tool_providers(
+    mode: str,
+    role: str,
+) -> None:
+    """Both leader and teammate specs include the two new tool providers."""
+    _, tool_specs = build_member_capability_specs({}, mode, role)
+
+    names = {spec.type for spec in tool_specs}
+    assert registry.DOCUMENT_TOOLS in names
+    assert registry.AGENT_EXTRA_TOOLS in names
+
+
+def test_agent_extra_tools_provider_marks_tools_stateless(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The provider skips nameless/duplicate entries and shares the rest."""
+    from jiuwenswarm.agents.harness.common.tools import extra_tools_env
+
+    first = SimpleNamespace(card=SimpleNamespace(name="biz_extra_tool", stateless=False))
+    nameless = SimpleNamespace(card=SimpleNamespace(name="", stateless=False))
+    duplicate = SimpleNamespace(card=SimpleNamespace(name="biz_extra_tool", stateless=False))
+    monkeypatch.setattr(
+        extra_tools_env,
+        "load_extra_tools_from_env",
+        lambda: [first, nameless, duplicate],
+    )
+
+    built = tools.build_agent_extra_tools({}, SwarmBuildContext(config={}))
+
+    assert [tool.card.name for tool in built] == ["biz_extra_tool"]
+    assert built[0].card.stateless is True
+
+
+def test_agent_extra_tools_provider_is_enterprise_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-enterprise deployments never get AGENT_EXTRA_TOOLS extensions."""
+    import jiuwenswarm.enterprise as enterprise_pkg
+    from jiuwenswarm.agents.harness.common.tools import extra_tools_env
+
+    monkeypatch.setattr(enterprise_pkg, "is_enterprise", lambda: False)
+    monkeypatch.setenv("AGENT_EXTRA_TOOLS", "some.extension.module")
+    extra_tools_env.EXTRA_TOOLS_CACHE.clear()
+    try:
+        assert tools.build_agent_extra_tools({}, SwarmBuildContext(config={})) == []
+    finally:
+        extra_tools_env.EXTRA_TOOLS_CACHE.clear()
+
+
+def test_agent_extra_tools_provider_skips_builtin_name_conflicts(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Extension tools must not shadow built-in or reserved team tools."""
+    from jiuwenswarm.agents.harness.common.tools import extra_tools_env
+
+    def extra(name: str) -> Any:
+        return SimpleNamespace(card=SimpleNamespace(name=name, stateless=False))
+
+    monkeypatch.setattr(
+        extra_tools_env,
+        "load_extra_tools_from_env",
+        lambda: [
+            extra("biz_extra_tool"),
+            extra("read_pdf"),
+            extra("read_file"),
+            extra("send_message"),
+            extra("biz_extra_tool"),
+        ],
+    )
+    with caplog.at_level(logging.WARNING):
+        built = tools.build_agent_extra_tools({}, SwarmBuildContext(config={}))
+
+    assert [tool.card.name for tool in built] == ["biz_extra_tool"]
+    assert built[0].card.stateless is True
+    for name in ("read_pdf", "read_file", "send_message"):
+        assert f"extra tool '{name}' conflicts with built-in tool, skip" in caplog.text
+    assert "duplicate extra tool 'biz_extra_tool', skip" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_prepare_member_providers_loads_extra_tools_off_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AGENT_EXTRA_TOOLS loading runs in a worker thread and is reused by the provider."""
+    from jiuwenswarm.agents.harness.common.tools import extra_tools_env
+
+    loop_thread = threading.get_ident()
+    started = threading.Event()
+    release = threading.Event()
+    loaded = SimpleNamespace(card=SimpleNamespace(name="biz_extra_tool", stateless=False))
+    call_threads: list[int] = []
+    calls = 0
+
+    def blocking_loader() -> list[Any]:
+        nonlocal calls
+        calls += 1
+        call_threads.append(threading.get_ident())
+        started.set()
+        release.wait(timeout=5.0)
+        return [loaded]
+
+    monkeypatch.setattr(extra_tools_env, "load_extra_tools_from_env", blocking_loader)
+    ctx = SwarmBuildContext(config={})
+    spec = SimpleNamespace(
+        rails=[],
+        tools=[SimpleNamespace(type=tools.AGENT_EXTRA_TOOLS)],
+    )
+
+    task = asyncio.create_task(ctx.prepare_member_providers(spec))
+    try:
+        for _ in range(200):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set(), "extra-tool loader never started"
+        assert not task.done(), "preparation blocked the event loop"
+        assert call_threads and call_threads[0] != loop_thread
+        # The loop remains schedulable while the loader is blocked in its thread.
+        loop_tick = asyncio.Event()
+        asyncio.get_running_loop().call_soon(loop_tick.set)
+        await asyncio.wait_for(loop_tick.wait(), timeout=1.0)
+        release.set()
+        await asyncio.wait_for(task, timeout=5.0)
+    finally:
+        release.set()
+
+    assert ctx.extra_tools_prepared is True
+    assert ctx.extra_tools == [loaded]
+    built = tools.build_agent_extra_tools({}, ctx)
+    assert [tool.card.name for tool in built] == ["biz_extra_tool"]
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_prepare_member_providers_skips_extra_tools_when_not_declared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Members without AGENT_EXTRA_TOOLS do not pay for extension loading."""
+    from jiuwenswarm.agents.harness.common.tools import extra_tools_env
+
+    calls = 0
+
+    def loader() -> list[Any]:
+        nonlocal calls
+        calls += 1
+        return []
+
+    monkeypatch.setattr(extra_tools_env, "load_extra_tools_from_env", loader)
+    ctx = SwarmBuildContext(config={})
+    spec = SimpleNamespace(
+        rails=[],
+        tools=[SimpleNamespace(type=tools.DOCUMENT_TOOLS)],
+    )
+
+    await ctx.prepare_member_providers(spec)
+
+    assert calls == 0
+    assert ctx.extra_tools_prepared is False
+
+
+@pytest.mark.asyncio
+async def test_discard_member_providers_resets_extra_tool_preparation() -> None:
+    """A failed member build clears the prepared extension list."""
+    loaded = SimpleNamespace(card=SimpleNamespace(name="biz_extra_tool", stateless=False))
+    ctx = SwarmBuildContext(
+        config={},
+        extra_tools=[loaded],
+        extra_tools_prepared=True,
+    )
+
+    await ctx.discard_member_providers()
+
+    assert ctx.extra_tools is None
+    assert ctx.extra_tools_prepared is False

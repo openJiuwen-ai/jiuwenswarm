@@ -751,6 +751,10 @@ function isTool(span: ProjectedSpan): boolean {
   return span.span.name.startsWith('tool.') || span.span.name.startsWith('execute_tool')
 }
 
+function isModelRequest(span: ProjectedSpan): boolean {
+  return recordKind(span) === 'model_request'
+}
+
 function isRoutedAskUserResult(
   span: ProjectedSpan,
   root: ProjectedSpan | undefined,
@@ -801,6 +805,63 @@ function spanCellBase(span: ProjectedSpan, suffix: string): Pick<
       ? {}
       : { requestRecordId: requestRecordIdentity(span) }),
   }
+}
+
+function modelRequestSummary(span: ProjectedSpan): string {
+  const sequence = positiveSafeInteger(span.attributes.modelRequestDispatchSequence)
+  const body = object(span.attributes.modelRequestBody)
+  const hint = object(body?.agent_hint)
+  const contextManagement = object(hint?.context_management)
+  const edits = Array.isArray(contextManagement?.edits) ? contextManagement.edits : []
+  const edit = object(edits[0])
+  const action = typeof edit?.type === 'string' ? edit.type : undefined
+  const target = typeof edit?.target === 'string' ? edit.target : undefined
+  const prefix = sequence === undefined ? 'Request' : `Request #${sequence}`
+  if (action === undefined) return `${prefix} · Affinity inference`
+  const actionLabel = action.charAt(0).toUpperCase() + action.slice(1)
+  const targetLabel = target === undefined
+    ? ''
+    : ` → ${target.charAt(0).toUpperCase() + target.slice(1)}`
+  const outcome = span.attributes.modelRequestOperationStatus
+  const elapsed = outcome === undefined ? null : durationSeconds(span)
+  const durationLabel = elapsed === null
+    ? undefined
+    : elapsed < 1
+      ? `${Math.max(1, Math.round(elapsed * 1000))} ms`
+      : `${elapsed.toFixed(elapsed < 10 ? 2 : 1)} s`
+  const resultLabel = outcome === undefined ? undefined : outcome ? 'Success' : 'Failed'
+  return [
+    `${prefix} · ${actionLabel}${targetLabel}`,
+    resultLabel,
+    durationLabel,
+  ].filter(Boolean).join(' · ')
+}
+
+function modelRequestCell(span: ProjectedSpan): TrajectoryCell {
+  const body = span.attributes.modelRequestBody
+  const dispatchSequence = positiveSafeInteger(span.attributes.modelRequestDispatchSequence)
+  return {
+    ...spanCellBase(span, 'model-request'),
+    kind: 'agent_hint',
+    requestless: true,
+    text: modelRequestSummary(span),
+    inputDetail: body === undefined ? undefined : JSON.stringify(body, null, 2),
+    messageSource: {
+      kind: 'agent_hint_request',
+      dispatchSequence,
+      inputRef: span.attributes.modelRequestInputRef,
+      management: span.attributes.modelRequestManagement === true,
+    },
+    ...(dispatchSequence === undefined ? {} : { sourceSeq: dispatchSequence }),
+    agentHintManagement: span.attributes.modelRequestManagement === true,
+    agentHintOperationStatus: span.attributes.modelRequestOperationStatus,
+    agentHintFailureReason: span.attributes.modelRequestFailureReason,
+  }
+}
+
+function modelRequestGroup(turn: MutableTurn, span: ProjectedSpan): MutableGroup {
+  const step = positiveSafeInteger(span.attributes.stepNumber) ?? 1
+  return group(turn, step, span.attributes.stepId, startedAt(span))
 }
 
 // How a turn that ended in failure is shown. A native run records the failure
@@ -998,13 +1059,13 @@ function assistantCell(span: ProjectedSpan): TrajectoryCell {
  *
  * Args:
  *   span: The tool span.
- *   toolSpanIds: Span ids of every tool span, to tell a nested call.
+ *   nested: Whether the parent is a tool in the same trace.
  *   schemaDetail: The tool's definition from its request, when recorded.
  *   modelResult: The tool message content the model read for this call.
  */
 function toolCell(
   span: ProjectedSpan,
-  toolSpanIds: ReadonlySet<string>,
+  nested: boolean,
   schemaDetail: string | undefined,
   modelResult: unknown,
 ): TrajectoryCell {
@@ -1016,7 +1077,6 @@ function toolCell(
   const modelResultText = modelResult === undefined ? undefined : formatted(modelResult)
   const rawResultText = rawResult === undefined ? undefined : formatted(rawResult)
   const resultText = modelResultText ?? rawResultText
-  const nested = span.parentSpanId !== undefined && toolSpanIds.has(span.parentSpanId)
   const error = statusError(span)
   const description = span.attributes.toolDescription
   const toolMetadata = nonEmpty({
@@ -1921,6 +1981,11 @@ function preModelPreparationOrder(cell: TrajectoryCell): number | undefined {
 }
 
 function compareTrajectoryCells(left: TrajectoryCell, right: TrajectoryCell): number {
+  if (left.kind === 'agent_hint' && right.kind === 'agent_hint'
+    && left.sourceSeq !== undefined && right.sourceSeq !== undefined) {
+    const dispatchOrder = left.sourceSeq - right.sourceSeq
+    if (dispatchOrder !== 0) return dispatchOrder
+  }
   const leftPreparationOrder = preModelPreparationOrder(left)
   const rightPreparationOrder = preModelPreparationOrder(right)
   if ((leftPreparationOrder === 2 || rightPreparationOrder === 2)
@@ -2007,8 +2072,7 @@ export function projectOtelTrajectory(
   const modelToolResultByCallId = new Map(v2Subjects.flatMap(subject => (
     [...subject.modelToolResults]
   )))
-  const toolSpanIds = new Set(spans.filter(isTool).map(span => span.span.spanId))
-  const toolBySpanId = new Map(spans.filter(isTool).map(span => [span.span.spanId, span]))
+  const toolByIdentity = new Map(spans.filter(isTool).map(span => [spanIdentity(span), span]))
   const authoritativeToolCallIds = new Set(spans
     .filter(span => isTool(span) && span.attributes.toolAuthoritative === true)
     .flatMap(span => span.attributes.toolCallId === undefined
@@ -2044,6 +2108,7 @@ export function projectOtelTrajectory(
   // made none of these ran outside every turn.
   const conversationTurnKeys = new Set<string>()
   const toolSchemaByTurnAndName = new Map<string, string>()
+  const lifecycleRequests: ProjectedSpan[] = []
   const inferenceById = new Map(spans.filter(isInference).flatMap((span): Array<[
     string,
     ProjectedSpan,
@@ -2065,9 +2130,17 @@ export function projectOtelTrajectory(
   }
 
   for (const span of spans) {
+    if (isModelRequest(span) && span.attributes.modelRequestManagement === true) {
+      lifecycleRequests.push(span)
+      continue
+    }
     const turn = mutableTurns.get(span.turnKey) ?? { turn: span.turn, groups: new Map() }
     mutableTurns.set(span.turnKey, turn)
     const step = positiveSafeInteger(span.attributes.stepNumber) ?? 1
+    if (isModelRequest(span)) {
+      modelRequestGroup(turn, span).cells.push(modelRequestCell(span))
+      continue
+    }
     if (isInference(span)) {
       const purpose = span.attributes.requestPurpose
       if (purpose === 'compaction') {
@@ -2111,7 +2184,7 @@ export function projectOtelTrajectory(
     if (isTool(span)) {
       const parentTool = span.parentSpanId === undefined
         ? undefined
-        : toolBySpanId.get(span.parentSpanId)
+        : toolByIdentity.get(`${span.traceId}\u0000${span.parentSpanId}`)
       const duplicateMcpLifecycle = span.attributes.toolAuthoritative !== true
         && parentTool?.attributes.toolAuthoritative === true
         && parentTool.attributes.toolProtocol === 'mcp'
@@ -2145,7 +2218,7 @@ export function projectOtelTrajectory(
           ?? inputProjection.toolResultById.get(`${span.traceId}\u0000${span.attributes.toolCallId}`)?.response
       group(turn, step, span.attributes.stepId, startedAt(span)).cells.push(toolCell(
         span,
-        toolSpanIds,
+        parentTool !== undefined,
         toolSchemaByTurnAndName.get(`${span.turnKey}\u0000${name}`),
         modelResult,
       ))
@@ -2236,6 +2309,15 @@ export function projectOtelTrajectory(
   const turns: TrajectoryTurnModel[] = []
   const turnEntries: TimedTurnEntry[] = []
   const betweenTurnEntries: TimedTurnEntry[] = []
+  for (const span of lifecycleRequests.sort(comparePhysicalInference)) {
+    betweenTurnEntries.push({
+      startedAt: span.startTimeUnixNano,
+      model: {
+        turn: null,
+        groups: [{ title: 'KVC Lifecycle', cells: [modelRequestCell(span)] }],
+      },
+    })
+  }
   const orderedTurns = [...mutableTurns.entries()]
     .sort((left, right) => left[1].turn - right[1].turn || left[0].localeCompare(right[0]))
   for (const [turnKey, turn] of orderedTurns) {

@@ -315,6 +315,7 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
         assert matched == 1
         assert contexts[0]["allow_local_skill_upload"] is (not expected_flag)
         assert contexts[0]["allow_skill_publish"] is expected_flag
+        assert contexts[0]["allow_local_expert_upload"] is False
     finally:
         await engine.dispose()
 
@@ -420,6 +421,7 @@ async def test_ready_probe_requires_upgraded_agent_view(tmp_path, monkeypatch):
 
             async with engine.begin() as db:
                 await db.execute(text("ALTER TABLE user_access_agent_resource ADD COLUMN allow_skill_publish BOOLEAN"))
+                await db.execute(text("ALTER TABLE user_access_agent_resource ADD COLUMN upload_local_expert BOOLEAN"))
             response = await client.get("/ready")
     await engine.dispose()
 
@@ -434,7 +436,6 @@ async def test_agent_catalog_names_context_from_resource():
     user = User("Alice", {"A": "Organization A"})
     config_id = "00000000-0000-0000-0000-000000000002"
     runtime_id = "00000000-0000-0000-0000-000000000001"
-    expected_id = "0000000000000000000007n42DGM5Tflk9n8mt7FhcA"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
@@ -466,10 +467,10 @@ async def test_agent_catalog_names_context_from_resource():
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
                 "cluster_id": "X", "runtime_template_id": runtime_id,
                 "agent_template_id": config_id, "agent_name": "Resource bot",
-                "agent_id": expected_id,
                 "allow_local_skill_upload": False,
                 "allow_skill_publish": False,
                 "allow_custom_connector": False,
+                "allow_local_expert_upload": False,
                 "group_name": "Organization A", "cluster_name": "Cluster X",
             }]
 

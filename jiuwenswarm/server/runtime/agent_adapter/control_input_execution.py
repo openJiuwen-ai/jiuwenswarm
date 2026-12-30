@@ -86,6 +86,7 @@ class ControlInputExecutionService:
                 execution_request=request, retain_moa_snapshot=True,
                 **({"model_selection": params["model_selection"]} if params.get("model_selection") is not None else {}),
                 **({"moa_enabled": params["moa_enabled"]} if "moa_enabled" in params else {}),
+                **({"moa_model_enabled": params["moa_model_enabled"]} if "moa_model_enabled" in params else {}),
                 **(adapter.moa_access_kwargs(request) if callable(getattr(adapter, "moa_access_kwargs", None)) else {}),
             )
             refresh_enterprise_a2ui(adapter)

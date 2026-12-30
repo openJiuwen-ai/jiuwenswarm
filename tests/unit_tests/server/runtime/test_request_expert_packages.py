@@ -14,7 +14,6 @@ from jiuwenswarm.common.schema.expert_packages import METADATA_KEY
 from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
     allows,
     bind_request_subject,
-    hidden_from_enterprise,
 )
 
 
@@ -120,7 +119,6 @@ def test_personal_allows_without_reading_request_packages(monkeypatch: pytest.Mo
     )
     assert allows("agent_template", "hub-expert") is True
     assert allows("agent_group", "finance") is True
-    assert hidden_from_enterprise("794db1bfe8884d6897d62d3584894a59") is False
 
 
 def test_enterprise_empty_packages_denies_controlled_and_allows_user_local(
@@ -128,7 +126,6 @@ def test_enterprise_empty_packages_denies_controlled_and_allows_user_local(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    assert hidden_from_enterprise("794db1bfe8884d6897d62d3584894a59") is True
     _bind_workspace(monkeypatch, tmp_path)
     _mkdir(tmp_path / "plugins" / "agent_templates" / "local" / "mine")
     _mkdir(tmp_path / "plugins" / "agent_templates" / "built_in" / "builtin-expert")

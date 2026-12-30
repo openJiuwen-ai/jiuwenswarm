@@ -15,11 +15,13 @@ from types import MappingProxyType
 from openjiuwen.core.events import Event, EventHandlerOps, ExtensionEventBus, SessionContext
 
 from jiuwenswarm.common import paths
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate
 from jiuwenswarm.extensions_v2.event_types.session_measure import (
     SESSION_MEASURE_EVENT, SessionMeasureError, SessionMeasureInput, SessionMeasureResult,
 )
+from jiuwenswarm.runtime.context import chat_params_scope, current_chat_params
 from jiuwenswarm.server.runtime.session.query_views import read_session_query
 from jiuwenswarm.server.runtime.session.session_statistics import SESSION_USAGE_INFO_KEY, read_session_usage
 
@@ -36,6 +38,7 @@ def _session_key(context: SessionContext) -> SessionKey:
 class _Measurement:
     context: SessionContext
     update: ContextUsageUpdate | None = None
+    snapshot: ChatParamsSnapshot | None = field(default_factory=current_chat_params.get)
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     owner: asyncio.Task | None = None
 
@@ -167,8 +170,9 @@ class SessionMeasurementService:
         if len(self._previous) > 256:
             self._previous.popitem(last=False)
         payload = MappingProxyType(_notification_input(window, context, update))
-        async with asyncio.timeout(5):
-            await self._bus.trigger(Event(SESSION_MEASURE_EVENT, payload), context)
+        with chat_params_scope(item.snapshot):
+            async with asyncio.timeout(5):
+                await self._bus.trigger(Event(SESSION_MEASURE_EVENT, payload), context)
         return {"changed": ["context"]}
 
     def publish(self, context: SessionContext, update: ContextUsageUpdate) -> None:
@@ -181,6 +185,8 @@ class SessionMeasurementService:
         if queue and len(queue) > 1 and queue[-1].update is not None:
             queue[-1].context = context
             queue[-1].update = update
+            # The waiting task inherited the previous request when it was scheduled.
+            queue[-1].snapshot = current_chat_params.get()
             return
         item = _Measurement(context, update)
         self._enqueue(key, item)

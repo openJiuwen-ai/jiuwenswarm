@@ -253,14 +253,16 @@ async def test_failed_probe_cools_down_before_retry(monkeypatch, capability_cach
         raise OSError("shell discovery unavailable")
 
     monkeypatch.setattr(shell_module, "_detect_shell_capabilities", detect)
-    monkeypatch.setattr(shell_module, "_PROBE_RETRY_SECONDS", 0.3)
+    # Keep the cooldown longer than a loaded CI scheduler stall; expire it
+    # explicitly instead of racing a 0.3s wall-clock window.
+    monkeypatch.setattr(shell_module, "_PROBE_RETRY_SECONDS", 30.0)
     first = await shell_module.get_shell_capabilities("win32")
     repeated = await asyncio.gather(*(shell_module.get_shell_capabilities("win32") for _ in range(10)))
     assert not first.detected
     assert all(not result.detected for result in repeated)
     assert calls == ["win32"]
 
-    await asyncio.sleep(0.35)
+    capability_cache._retry_at = 0.0
     assert not (await shell_module.get_shell_capabilities("win32")).detected
     assert calls == ["win32", "win32"]
 
@@ -273,6 +275,9 @@ async def test_failed_thread_start_cools_down_then_retries(monkeypatch, capabili
     expected = shell_module.ShellCapabilities(detected=True, powershell="powershell.exe")
 
     def start(thread):
+        if thread.name != "shell-capability-probe":
+            original_start(thread)
+            return
         starts.append(thread)
         if len(starts) == 1:
             raise RuntimeError("thread resources temporarily unavailable")
@@ -284,7 +289,7 @@ async def test_failed_thread_start_cools_down_then_retries(monkeypatch, capabili
 
     monkeypatch.setattr(threading.Thread, "start", start)
     monkeypatch.setattr(shell_module, "_detect_shell_capabilities", detect)
-    monkeypatch.setattr(shell_module, "_PROBE_RETRY_SECONDS", 0.3)
+    monkeypatch.setattr(shell_module, "_PROBE_RETRY_SECONDS", 30.0)
 
     assert not (await shell_module.get_shell_capabilities("win32")).detected
     repeated = await asyncio.gather(*(shell_module.get_shell_capabilities("win32") for _ in range(10)))
@@ -292,7 +297,7 @@ async def test_failed_thread_start_cools_down_then_retries(monkeypatch, capabili
     assert len(starts) == 1
     assert probes == []
 
-    await asyncio.sleep(0.35)
+    capability_cache._retry_at = 0.0
     assert await shell_module.get_shell_capabilities("win32") == expected
     assert len(starts) == 2
     assert probes == ["win32"]

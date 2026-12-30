@@ -9,8 +9,11 @@ elements and gated by the config source. Shared tool factories use
 * ``swarm.skill_toolkit`` — skill discovery / install / uninstall tools.
 * ``swarm.skill_retrieval`` — session capability search and Skill directory browsing.
 * ``swarm.user_todos`` — the personal todo tool.
+* ``swarm.document_tools`` — shared office document readers, archive tools and
+  ``diff_files`` (same stateless tools single-agent work mode mounts).
+* ``swarm.agent_extra_tools`` — enterprise ``AGENT_EXTRA_TOOLS`` extension tools.
 * ``swarm.video`` — the video-understanding tool (``models.video`` gated).
-* ``swarm.image_gen`` — the image-generation tool (``IMAGE_GEN_API_KEY`` gated).
+ * ``swarm.image_gen`` — the image-generation tool (``models.image_gen`` gated).
 * ``swarm.video_gen`` — the video-generation tools (``models.video`` gated).
 * ``swarm.visual_gen`` — the image-generation tool (Visual processing config gated).
 * ``swarm.xiaoyi_phone`` — the xiaoyi phone tools (channel-switch gated).
@@ -26,6 +29,7 @@ The generic web / vision / audio tools are provided by openjiuwen
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -45,14 +49,14 @@ from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorizatio
 from jiuwenswarm.agents.harness.common.tools.a4p_tools import (
     get_tools as get_a4p_tools,
 )
-from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image
+from jiuwenswarm.agents.harness.common.tools.image_tools import (
+    create_generate_image_tool,
+    resolve_image_gen_runtime_config,
+)
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
-    apply_audio_model_config_from_yaml,
-    apply_image_gen_model_config_from_yaml,
-    apply_video_model_config_from_yaml,
-    apply_vision_model_config_from_yaml,
     complete_multimodal_model_configured,
     multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
     SkillRetrievalToolkit,
@@ -61,8 +65,15 @@ from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
 )
 from jiuwenswarm.agents.harness.common.tools.skill_toolkits import SkillToolkit
 from jiuwenswarm.agents.harness.common.tools.symphony_toolkits import SymphonyToolkit
+from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import (
+    BUILTIN_TOOL_DISCOVERY,
+    apply_discovery_metadata,
+)
 from jiuwenswarm.agents.harness.common.tools.user_todo_tool import get_decorated_tools
-from jiuwenswarm.agents.harness.common.tools.video_tools import video_understanding
+from jiuwenswarm.agents.harness.common.tools.video_tools import (
+    create_video_understanding_tool,
+    resolve_video_runtime_config,
+)
 from jiuwenswarm.agents.harness.common.tools.video_gen_tools import (
     generate_video,
     check_video_status,
@@ -124,6 +135,124 @@ XIAOYI_PHONE = "swarm.xiaoyi_phone"
 SYMPHONY_TOOLKIT = "swarm.symphony_toolkit"
 A4P_INTENT_AUTHORIZATION = "swarm.a4p_intent_authorization"
 CODE_EXTRA_TOOLS = "swarm.code_extra_tools"
+DOCUMENT_TOOLS = "swarm.document_tools"
+AGENT_EXTRA_TOOLS = "swarm.agent_extra_tools"
+
+# Reserved built-in/team tool names an AGENT_EXTRA_TOOLS extension must never
+# shadow. This is a deny-list for collision filtering, not a capability list
+# describing what team mode exposes. Mirrors the single-agent adapter's
+# ``existing_names`` skip: the discovery catalog and TOOL_WHITELIST cover
+# provider tools, and the explicit names cover core/jiuwenswarm rails and team
+# tools registered outside that catalog.
+_RESERVED_EXTRA_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        *BUILTIN_TOOL_DISCOVERY,
+        *TOOL_WHITELIST,
+        # Filesystem / shell / memory / discovery / rail tools.
+        "read_file",
+        "write_file",
+        "edit_file",
+        "glob",
+        "list_files",
+        "list_dir",
+        "grep",
+        "bash",
+        "powershell",
+        "code",
+        "todo_write",
+        "edit_memory",
+        "memory_get",
+        "read_memory",
+        "write_memory",
+        "list_mcp_resources",
+        "read_mcp_resource",
+        "sessions_list",
+        "recall_compressed_context",
+        "list_skill",
+        "skill_tool",
+        "skill_complete",
+        "read_project_instructions",
+        "ask_user",
+        "structured_output",
+        "tool_search",
+        "tool_call",
+        "capability_search",
+        "spawn_sub_agent",
+        "task_tool",
+        "subagent_spawn",
+        "subagent_wait",
+        "subagent_list",
+        "subagent_send_input",
+        "subagent_close",
+        "subagent_resume",
+        # Team coordination tools (openjiuwen.agent_teams.tools.tool_permissions).
+        "build_team",
+        "clean_team",
+        "spawn_teammate",
+        "spawn_human_agent",
+        "spawn_passive_human",
+        "spawn_bridge_agent",
+        "set_member_model",
+        "spawn_expert",
+        "view_experts",
+        "view_expert_groups",
+        "shutdown_member",
+        "approve_plan",
+        "approve_tool",
+        "list_checkpoints",
+        "list_members",
+        "create_task",
+        "update_task",
+        "view_task",
+        "claim_task",
+        "submit_plan",
+        "verify_task",
+        "member_complete_task",
+        "send_message",
+        "workspace_meta",
+        "checkpoint",
+        "swarmflow",
+        "async_tasks_list",
+        "async_task_output",
+        "async_task_cancel",
+        "group_send_message",
+        # Team organization / swarm-owned runtime tools.
+        "org_create_organization",
+        "org_invite_team",
+        "org_dissolve_organization",
+        "org_list_available_teams",
+        "org_list_configured_teams",
+        "org_activate_and_invite_team",
+        "org_create_and_invite_expert_team",
+        "org_view_organization",
+        "org_view_tasks",
+        "org_create_task",
+        "org_claim_task",
+        "org_delegate_task",
+        "org_update_task",
+        "org_send_leader_message",
+        "org_get_leader_message",
+        "org_list_leader_messages",
+        "org_ack_leader_message",
+        "org_view_child_tasks",
+        "org_view_pending_reviews",
+        "org_review_task",
+        "org_create_summary_execution",
+        "org_summary_get_inputs",
+        "org_summary_complete",
+        "org_set_team_model",
+        "org_ack_owner_result",
+        "request_a4p_intent_authorization",
+        # Group-chat / Symphony / todo toolkits mounted by team rails.
+        "start_group_task",
+        "complete_team_run",
+        "run_team",
+        "symphony_read_graph",
+        "symphony_refresh_graph",
+        "symphony_compose_graph",
+        "symphony_submit_outputs",
+    }
+)
 
 # xiaoyi phone tool objects, gated by ``channels.xiaoyi.phone_tools_enabled``.
 _XIAOYI_PHONE_TOOLS = (
@@ -276,22 +405,17 @@ def _parse_int(value: Any, default: int) -> int:
 def vision_model_config_params(config: dict[str, Any]) -> dict[str, Any]:
     """Return ``VisionModelConfig`` constructor kwargs, or {} when unconfigured.
 
-    Requires a dedicated ``models.vision`` key and a complete ``VISION_*`` env
-    mapping after applying the yaml config (mirrors the single-agent build).
+    Requires a dedicated complete ``models.vision`` connection in resolved config.
     """
     if not (
         multimodal_model_enabled(config, "vision")
         and complete_multimodal_model_configured(config, "vision")
     ):
         return {}
-    apply_vision_model_config_from_yaml(config)
-    api_key = str(os.getenv("VISION_API_KEY", "")).strip()
-    base_url = str(
-        os.getenv("VISION_BASE_URL") or os.getenv("VISION_API_BASE") or ""
-    ).strip()
-    model_name = str(
-        os.getenv("VISION_MODEL") or os.getenv("VISION_MODEL_NAME") or ""
-    ).strip()
+    resolved = resolve_multimodal_connection(config, "vision")
+    api_key = resolved["api_key"]
+    base_url = resolved["api_base"]
+    model_name = resolved["model_name"]
     if not api_key or not base_url or not model_name:
         return {}
     return {
@@ -313,21 +437,14 @@ def audio_model_config_params(config: dict[str, Any]) -> dict[str, Any]:
     """Return ``AudioModelConfig`` constructor kwargs, or {} when incomplete."""
     if not audio_dedicated_configured(config):
         return {}
-    apply_audio_model_config_from_yaml(config)
-    api_key = str(os.getenv("AUDIO_API_KEY", "")).strip()
-    base_url = str(
-        os.getenv("AUDIO_BASE_URL") or os.getenv("AUDIO_API_BASE") or ""
-    ).strip()
+    resolved = resolve_multimodal_connection(config, "audio")
+    api_key = resolved["api_key"]
+    base_url = resolved["api_base"]
+    audio_model_name = resolved["model_name"]
     if not api_key or not base_url:
         return {}
-    transcription_model = str(
-        os.getenv("AUDIO_TRANSCRIPTION_MODEL") or os.getenv("AUDIO_MODEL_NAME") or "",
-    ).strip()
-    question_answering_model = str(
-        os.getenv("AUDIO_QUESTION_ANSWERING_MODEL")
-        or os.getenv("AUDIO_MODEL_NAME")
-        or "",
-    ).strip()
+    transcription_model = audio_model_name
+    question_answering_model = audio_model_name
     config_kwargs: dict[str, Any] = {
         "api_key": api_key,
         "base_url": base_url,
@@ -441,6 +558,46 @@ def _build_user_todo_tools() -> list[Any]:
         return []
 
 
+def _build_document_tools() -> list[Any]:
+    """Build the shared office document readers, archive tools and diff_files.
+
+    These are module-level ``@tool`` singletons (the same objects single-agent
+    work mode registers through ``_WORK_SHARED_TOOLS``), so they must be
+    marked stateless to keep their bare card ids shared across team members.
+    """
+    from jiuwenswarm.agents.harness.common.tools.archive_tools import (
+        extract_archive,
+        inspect_archive,
+    )
+    from jiuwenswarm.agents.harness.common.tools.diff_tools import diff_files
+    from jiuwenswarm.agents.harness.common.tools.docx_tools import read_docx
+    from jiuwenswarm.agents.harness.common.tools.pdf_tools import read_pdf
+    from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
+    from jiuwenswarm.agents.harness.common.tools.spreadsheet_tools import (
+        read_spreadsheet,
+    )
+
+    return _mark_stateless(
+        [
+            read_pdf,
+            read_docx,
+            read_spreadsheet,
+            read_pptx,
+            inspect_archive,
+            extract_archive,
+            diff_files,
+        ]
+    )
+
+
+def _swarm_tool_owner_id(ctx: SwarmBuildContext) -> str | None:
+    owner_id = (
+        getattr(ctx, "member_card_id", None)
+        or getattr(ctx, "session_id", None)
+    )
+    return str(owner_id) if owner_id else None
+
+
 def _build_video_tools(ctx: SwarmBuildContext) -> list[Any]:
     """Build the video understanding tool when ``models.video`` is complete."""
     config = ctx.config or {}
@@ -449,21 +606,25 @@ def _build_video_tools(ctx: SwarmBuildContext) -> list[Any]:
         and complete_multimodal_model_configured(config, "video")
     ):
         return []
-    apply_video_model_config_from_yaml(config)
-    video_api_key = str(os.getenv("VIDEO_API_KEY", "")).strip()
-    video_api_base = str(os.getenv("VIDEO_API_BASE", "")).strip()
-    video_model_name = str(os.getenv("VIDEO_MODEL_NAME", "")).strip()
-    if not video_api_key or not video_api_base or not video_model_name:
+    runtime_config = resolve_video_runtime_config(config)
+    if runtime_config is None:
         return []
-    return _mark_stateless([video_understanding])
+    return [create_video_understanding_tool(
+        runtime_config,
+        agent_id=_swarm_tool_owner_id(ctx),
+    )]
 
 
 def _build_image_gen_tools(ctx: SwarmBuildContext) -> list[Any]:
     """Build the image-generation tool when ``models.image_gen`` is configured."""
-    apply_image_gen_model_config_from_yaml(ctx.config or {})
-    if not os.getenv("IMAGE_GEN_API_KEY"):
+    config = ctx.config or {}
+    runtime_config = resolve_image_gen_runtime_config(config)
+    if runtime_config is None:
         return []
-    return _mark_stateless([generate_image])
+    return [create_generate_image_tool(
+        runtime_config,
+        agent_id=_swarm_tool_owner_id(ctx),
+    )]
 
 
 def _build_video_gen_tools(ctx: SwarmBuildContext) -> list[Any]:
@@ -587,6 +748,92 @@ def build_user_todos(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any
 
 @harness_element(
     kind=ElementKind.TOOL,
+    name=DOCUMENT_TOOLS,
+    description="Shared office document readers, archive tools and diff_files for every team member.",
+)
+def build_document_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
+    """Build the shared document/archive/diff readers (leader and teammate)."""
+    del params, ctx
+    tools = _filter_whitelist(_build_document_tools())
+    for tool in tools:
+        apply_discovery_metadata(tool.card)
+    return tools
+
+
+async def prepare_member_extra_tools(ctx: SwarmBuildContext) -> None:
+    """Load ``AGENT_EXTRA_TOOLS`` in a worker thread before member resolution.
+
+    Team assembly resolves synchronous tool providers on the event loop; the
+    loader imports customer extension modules and may block on the process-wide
+    cache lock. Prepare the list off-loop and cache it on ``ctx`` so the
+    provider only reads the prepared result.
+    """
+    from jiuwenswarm.agents.harness.common.tools.extra_tools_env import (
+        load_extra_tools_from_env,
+    )
+
+    try:
+        loaded = await asyncio.to_thread(load_extra_tools_from_env)
+    except Exception as exc:  # noqa: BLE001 - one bad extension must not block member build
+        logger.warning("[swarm.agent_extra_tools] preparation failed: %s", exc)
+        loaded = []
+    ctx.extra_tools = loaded
+    ctx.extra_tools_prepared = True
+
+
+@harness_element(
+    kind=ElementKind.TOOL,
+    name=AGENT_EXTRA_TOOLS,
+    description="Enterprise AGENT_EXTRA_TOOLS extension tools shared by every team member.",
+)
+def build_agent_extra_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
+    """Build process-shared AGENT_EXTRA_TOOLS extension tools (leader and teammate).
+
+    Only enterprise deployments with ``AGENT_EXTRA_TOOLS`` set yield tools; the
+    shared loader caches module instances process-wide. When team assembly
+    prepared the list asynchronously on ``ctx``, that list is reused without
+    reloading. Names reserved by built-in tools, nameless entries and
+    duplicates inside the batch are logged and skipped before registration.
+    """
+    del params
+    if getattr(ctx, "extra_tools_prepared", False):
+        loaded_tools = list(getattr(ctx, "extra_tools", None) or [])
+    else:
+        from jiuwenswarm.agents.harness.common.tools.extra_tools_env import (
+            load_extra_tools_from_env,
+        )
+
+        loaded_tools = load_extra_tools_from_env()
+
+    tools: list[Any] = []
+    seen_names: set[str] = set()
+    for tool in loaded_tools:
+        card = getattr(tool, "card", None)
+        name = getattr(card, "name", "")
+        if not name:
+            logger.warning(
+                "[swarm.agent_extra_tools] extra tool without card.name, skip"
+            )
+            continue
+        if name in _RESERVED_EXTRA_TOOL_NAMES:
+            logger.warning(
+                "[swarm.agent_extra_tools] extra tool '%s' conflicts with built-in tool, skip",
+                name,
+            )
+            continue
+        if name in seen_names:
+            logger.warning(
+                "[swarm.agent_extra_tools] duplicate extra tool '%s', skip", name
+            )
+            continue
+        seen_names.add(name)
+        apply_discovery_metadata(card)
+        tools.append(tool)
+    return _mark_stateless(tools)
+
+
+@harness_element(
+    kind=ElementKind.TOOL,
     name=VIDEO,
     description="Video-understanding tool (built only when models.video is configured).",
 )
@@ -598,7 +845,7 @@ def build_video_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[An
 @harness_element(
     kind=ElementKind.TOOL,
     name=IMAGE_GEN,
-    description="Image-generation tool (built only when IMAGE_GEN_API_KEY is set).",
+    description="Image-generation tool (built only when models.image_gen is configured).",
 )
 def build_image_gen_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
     """Build the whitelist-filtered image-generation tools."""
@@ -694,12 +941,17 @@ __all__ = [
     "SYMPHONY_TOOLKIT",
     "A4P_INTENT_AUTHORIZATION",
     "CODE_EXTRA_TOOLS",
+    "DOCUMENT_TOOLS",
+    "AGENT_EXTRA_TOOLS",
     "vision_model_config_params",
     "audio_dedicated_configured",
     "audio_model_config_params",
     "build_symphony_toolkit",
     "build_a4p_intent_authorization",
     "build_code_extra_tools",
+    "build_document_tools",
+    "build_agent_extra_tools",
+    "prepare_member_extra_tools",
     "skill_retrieval_toolkit_for_context",
     "visible_skill_names_for_list_skill",
 ]

@@ -13,6 +13,18 @@
 CONF=/etc/nginx/optional-upstreams/user-web-custom.conf
 : > "$CONF"
 
+# Never substitute raw environment text into nginx directives or inline JavaScript.
+timeout_seconds=$(printf '%s' "${WEB_REQUEST_TIMEOUT_SECONDS:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+case "$timeout_seconds" in
+    '') timeout_seconds=60 ;;
+    *[!0-9]*|????????*) timeout_seconds=0 ;;
+esac
+if [ "$timeout_seconds" -lt 1 ] || [ "$timeout_seconds" -gt 2147483 ]; then
+    echo 'Invalid WEB_REQUEST_TIMEOUT_SECONDS, using 60 seconds' >&2
+    timeout_seconds=60
+fi
+printf "sub_filter '__JIUWEN_WEB_REQUEST_TIMEOUT_SECONDS_VALUE__' '%s';\n" "$timeout_seconds" >> "$CONF"
+
 # Each edition has exactly one listener on the existing Web service port.
 port=${WEB_HTTP_PORT:-5173}
 case "$port" in ''|*[!0-9]*) echo "Invalid WEB_HTTP_PORT" >&2; exit 1;; esac
@@ -54,7 +66,7 @@ qualify_service_target() {
     esac
 }
 
-web_surface_header=
+idp_headers=
 idp_target=${USER_WEB_IDP_TARGET:-}
 if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
     dns_resolver=${USER_WEB_RESOLVER:-}
@@ -77,12 +89,20 @@ if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
         manager_target=$(qualify_service_target "$manager_target")
         backend_target=$(qualify_service_target "$backend_target")
     fi
+    # Location-level proxy_set_header replaces the server's entire header set.
+    idp_headers="proxy_set_header Host \$http_host;
+    proxy_set_header Accept-Encoding \"\";
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    proxy_set_header X-Forwarded-Host \$http_host;"
     if [ -n "$backend_target" ]; then
         printf 'set $web_server_target "%s";\n' "${backend_target%/}" >> "$CONF"
-        cat >> "$CONF" <<'EOF_BACKEND'
+        cat >> "$CONF" <<EOF_IDP
 location ^~ /idp/ {
-    proxy_pass $web_server_target;
+    ${idp_headers}
+    proxy_pass \$web_server_target;
 }
+EOF_IDP
+        cat >> "$CONF" <<'EOF_BACKEND'
 location ^~ /manager-api/v1/user-console/ {
     rewrite ^/manager-api/(.*)$ /api/$1 break;
     proxy_pass $web_server_target;
@@ -106,7 +126,6 @@ set \$user_manager_target "${manager_target%/}";
 EOF_TARGETS
     if [ -n "$idp_target" ]; then
         idp_target='$user_idp_target'
-        web_surface_header="proxy_set_header X-Jiuwen-Web-Surface user;"
     fi
 fi
 
@@ -114,12 +133,12 @@ if [ -n "$idp_target" ]; then
     cat >> "$CONF" <<EOF
 location = /idp {
     rewrite ^ / break;
-    ${web_surface_header}
+    ${idp_headers}
     proxy_pass ${idp_target};
 }
 location ^~ /idp/ {
     rewrite ^/idp/(.*)\$ /\$1 break;
-    ${web_surface_header}
+    ${idp_headers}
     proxy_pass ${idp_target};
 }
 EOF

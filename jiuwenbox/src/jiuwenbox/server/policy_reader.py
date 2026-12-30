@@ -62,9 +62,9 @@ class PolicyReader:
                 self._policy_source,
             )
         else:
-            logger.warning(
+            logger.error(
                 "Security policy file not found at %s (%s); "
-                "will fall back to SecurityPolicy defaults on load",
+                "server startup will fail until the file is restored",
                 resolved,
                 self._policy_source,
             )
@@ -80,11 +80,10 @@ class PolicyReader:
         if self.policy_path.exists():
             return self.policy_engine.load_policy_from_file(self.policy_path)
 
-        logger.warning(
-            "Default policy file not found at %s, falling back to SecurityPolicy defaults",
-            self.policy_path,
+        raise FileNotFoundError(
+            f"Security policy file not found at {self.policy_path} "
+            f"({self._policy_source}); refusing to start with empty defaults"
         )
-        return SecurityPolicy()
 
     def load_policy_from_file(self, path: Path) -> SecurityPolicy:
         return self.policy_engine.load_policy_from_file(path)

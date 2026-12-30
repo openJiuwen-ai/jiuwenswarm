@@ -1,6 +1,7 @@
 /** User-uploaded media nodes: build a canvas node from a file, or swap the file behind one. */
 
 import { buildManualDesignerNode, templateForAssetKind } from './designerCanvasNodes';
+import { uniqueAssetFilename } from './designerAssetLibraryStore';
 import { localPathToFileUri, uploadDesignerAsset } from './designerAssetUrl';
 import type { AssetRef, DesignerGraphNode } from './executionGraphTypes';
 import { isUploadedMediaNode } from './mediaNodeConfig';
@@ -93,16 +94,23 @@ export function buildUploadedDesignerNode(params: {
   position: { x: number; y: number };
 }): DesignerGraphNode {
   const template = templateForAssetKind(params.kind);
+  // Uploading straight onto the canvas (the dock's upload button) never goes
+  // through the asset library, so it needs its own dedupe against canvas labels --
+  // without it two direct uploads of "dog.png" would both get the generic
+  // "Image N" counter instead of a name matching what the assets panel shows.
+  const filename = uniqueAssetFilename(params.stored.filename, params.existing.map((node) => node.label));
+  const stored = { ...params.stored, filename };
   const node = buildManualDesignerNode({
     template,
     existing: params.existing,
     position: params.position,
-    upload: { filename: params.stored.filename, mime_type: params.stored.mime_type },
-    outputRef: uploadOutputRef(template.type, params.stored),
+    label: filename,
+    upload: { filename, mime_type: stored.mime_type },
+    outputRef: uploadOutputRef(template.type, stored),
   });
   node.config = uploadedNodeConfig(
     node.config as Record<string, unknown>,
-    params.stored,
+    stored,
   ) as DesignerGraphNode['config'];
   return node;
 }

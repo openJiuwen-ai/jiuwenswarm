@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +14,8 @@ from typing import Any
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.paths import get_user_workspace_dir
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_QUEUE_SIZE = 4096
 DEFAULT_BATCH_SIZE = 64
@@ -34,7 +38,14 @@ DEFAULT_DISCARD_FINAL_SPAN_FRAMES = True
 
 @dataclass(frozen=True, slots=True)
 class TrajectoryStoreSettings:
-    """Resolved writer/reader settings; zero retention days keeps data forever."""
+    """Resolved writer/reader settings; zero retention days keeps data forever.
+
+    ``enabled`` is always True since the trajectory data plane became
+    unconditional: the SQLite session records are written regardless of the
+    ``trajectory_ui`` switches, which only drive UI presentation. The field is
+    kept so the runtime keeps a defensive stop path for directly constructed
+    settings, and so settings-equality restarts keep working.
+    """
 
     enabled: bool
     database_path: Path
@@ -62,7 +73,11 @@ def _as_bool(value: Any, default: bool) -> bool:
 
 
 def _diagnosis_switch(section: Mapping[str, Any]) -> bool:
-    """Return the raw ``trajectory_ui.diagnosis_enabled`` switch."""
+    """Return the raw ``trajectory_ui.diagnosis_enabled`` switch.
+
+    The switch only drives the diagnosis UI entry and the diagnosis service;
+    it no longer influences whether the trajectory data plane records.
+    """
     return _as_bool(section.get("diagnosis_enabled"), False)
 
 
@@ -114,6 +129,37 @@ def database_files(database_path: Path) -> tuple[Path, Path, Path]:
     return path, path.with_name(f"{path.name}-wal"), path.with_name(f"{path.name}-shm")
 
 
+def database_archives(database_path: Path) -> tuple[Path, ...]:
+    """Return the schema-archive directories that belong to one session database.
+
+    Archives are written as sibling directories of the database they were
+    rebuilt from and share its lifecycle: deleting the session database
+    deletes its archives.
+    """
+    path = Path(database_path)
+    return tuple(sorted(path.parent.glob(f"{path.name}.schema-*.archive")))
+
+
+def remove_database_archives(database_path: Path) -> None:
+    """Remove the schema-archive directories that belong to one database.
+
+    Best effort: unlike the database files themselves, an archive directory
+    that cannot be removed is logged and left behind for the next sweep to
+    retry instead of failing the deletion.
+    """
+    for archive_dir in database_archives(database_path):
+        try:
+            shutil.rmtree(archive_dir)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning(
+                "Trajectory schema archive %s could not be removed: %s",
+                archive_dir,
+                exc,
+            )
+
+
 def load_trajectory_store_settings(
     config: Mapping[str, Any] | None = None,
     *,
@@ -133,11 +179,12 @@ def load_trajectory_store_settings(
     section = raw_section if isinstance(raw_section, Mapping) else {}
     resolved_workspace = workspace if workspace is not None else get_user_workspace_dir()
     return TrajectoryStoreSettings(
-        # The packaged config opts in explicitly. A caller supplying an older
-        # config without this section keeps the additive data plane disabled.
-        # Diagnosis analyses recorded trajectories, so turning it on also turns
-        # the data plane on even when the trajectory view itself is off.
-        enabled=_as_bool(section.get("enabled"), False) or _diagnosis_switch(section),
+        # Recording is unconditional: every session writes its SQLite records
+        # so the data is available whenever the diagnosis entry is opened. The
+        # legacy ``enabled`` / ``diagnosis_enabled`` keys no longer gate the
+        # data plane — the diagnosis switch only controls UI presentation and
+        # the diagnosis service. Retention days bound the disk footprint.
+        enabled=True,
         database_path=_resolve_database_path(section.get("db_path"), resolved_workspace),
         retention_days=_positive_int(
             section.get("retention_days"),
@@ -165,11 +212,10 @@ def load_trajectory_store_settings(
 def is_trajectory_diagnosis_enabled(config: Mapping[str, Any] | None = None) -> bool:
     """Return whether the trajectory diagnosis feature is switched on.
 
-    This is the user-facing experimental switch: it drives the diagnosis UI
-    and (via ``update_trajectory_diagnosis_in_config``) the data-plane
-    ``trajectory_ui.enabled`` flag. The standalone chat/trajectory tabs were
-    removed. ``load_trajectory_store_settings`` still ORs the two keys so older
-    configs that only set ``enabled`` keep recording.
+    This is the user-facing switch: it drives the diagnosis UI entry and the
+    diagnosis service only. Recording is unconditional, so the switch no
+    longer also turns the data plane on. ``load_trajectory_store_settings``
+    ignores both ``trajectory_ui`` switches for recording.
 
     Args:
         config: Optional complete JiuwenSwarm configuration mapping.
@@ -188,8 +234,10 @@ __all__ = [
     "DEFAULT_DISCARD_FINAL_SPAN_FRAMES",
     "DEFAULT_SESSION_DATABASE_DIRECTORY",
     "TrajectoryStoreSettings",
+    "database_archives",
     "database_files",
     "is_trajectory_diagnosis_enabled",
     "load_trajectory_store_settings",
+    "remove_database_archives",
     "session_database_path",
 ]

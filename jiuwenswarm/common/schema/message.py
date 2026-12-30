@@ -49,6 +49,7 @@ class ReqMethod(Enum):
     COMMAND_CHROME = "command.chrome"
     COMMAND_COMPACT = "command.compact"
     COMMAND_COMPACT_PARTIAL = "command.compact_partial"
+    COMMAND_COMPACT_STATUS = "command.compact.status"
     COMMAND_CONTEXT = "command.context"
     COMMAND_RECAP = "command.recap"
     COMMAND_DIFF = "command.diff"
@@ -118,6 +119,11 @@ class ReqMethod(Enum):
     SESSION_RESTORE_FILES = "session.restore_files"
     HISTORY_LIST_TURNS = "history.list_turns"
     HISTORY_APPEND_RECORD = "history.append_record"
+    # Tool revert of a web session (agent-core harness.revert, JIUWENSWARM_TOOL_REVERT=1).
+    REVERT_ROUNDS = "revert.rounds"
+    REVERT_PLAN = "revert.plan"
+    REVERT_APPLY = "revert.apply"
+    REVERT_DECLINE = "revert.decline"
     TEAM_TEMPLATES_LIST = "team.templates.list"
     TEAM_BINDINGS_LIST = "team.bindings.list"
     TEAM_BINDING_CREATE = "team.binding.create"
@@ -261,6 +267,7 @@ class ReqMethod(Enum):
     ASSETS_EXPORT = "assets.export"
     ASSETS_IMPORT = "assets.import"
     ASSETS_STAGE_LOCAL = "assets.stage_local"
+    ASSETS_STAGE_URL = "assets.stage_url"
     ASSETS_PUBLISH_PREPARE = "assets.publish.prepare"
     ASSETS_PUBLISH_COMMIT = "assets.publish.commit"
     ASSETS_PUBLISH_STATUS = "assets.publish.status"
@@ -447,12 +454,10 @@ class ReqMethod(Enum):
     WEBUI_RESOURCE_READ = "webui.resource.read"
     WEBUI_CONNECTION_CLOSED = "webui.connection.closed"
 
-    # Management-only Hub candidates for allowlist configuration: agent_template
-    # and agent_group packages, without local packages or user allowlist filtering.
-    # Excludes plugin/MCP packages and requires no user session.
-    # The existing package catalog/lifecycle family below also covers templates
-    # and plugins. The boundary is management authorization vs user-facing package
-    # discovery/lifecycle, not mutually exclusive package types.
+    # Retired: no sender or handler remains. Kept only because the pinned
+    # openjiuwen-e2a still declares it and local ReqMethod must stay a superset
+    # (tests/unit_tests/common/test_local_req_method.py). Remove together with
+    # the openjiuwen-e2a pin bump that drops it from the protocol.
     HUB_EXPERT_PACKAGES_CATALOG = "hub.expert_packages.catalog"
 
     # AgentGroup selection + agent_template / plugin package catalog RPCs.
@@ -461,6 +466,7 @@ class ReqMethod(Enum):
     AGENT_GROUPS_FILE_LIST = "agent_groups.file.list"
     AGENT_GROUPS_FILE_READ = "agent_groups.file.read"
     AGENT_GROUPS_CREATE = "agent_groups.create"
+    AGENT_GROUPS_UPDATE = "agent_groups.update"
     AGENT_GROUPS_IMPORT_LOCAL = "agent_groups.import_local"
     AGENT_GROUPS_INSTALL = "agent_groups.install"
     AGENT_GROUPS_UNINSTALL = "agent_groups.uninstall"
@@ -690,6 +696,7 @@ class ReqMethod(Enum):
     WORKSPACE_USAGE = "workspace.usage"
     WORKSPACE_ENTRIES_DELETE = "workspace.entries.delete"
     WORKSPACE_DOWNLOAD = "workspace.download"
+    WORKSPACE_QUOTA_POLICY_REFRESH = "workspace.quota_policy.refresh"
     SKILLS_SOURCE_PROVIDERS = "skills.source.providers"
     SKILLS_SOURCE_SEARCH = "skills.source.search"
     SKILLS_SOURCE_INSTALL = "skills.source.install"

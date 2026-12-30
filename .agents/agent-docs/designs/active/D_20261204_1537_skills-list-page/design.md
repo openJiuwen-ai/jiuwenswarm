@@ -344,4 +344,4 @@ flowchart TD
 
 - 关联设计、架构和 spec：无前置设计。邻近的批量卸载设计是 `D-20261204-1016-my-skills-batch-uninstall`，它不改变列表契约，本文也不改变卸载契约。内置目录补齐的现有行为见 `S_01_builtin-catalog`。
 - 开发交接：实现范围是第 6.1 节。契约以第 5.3 节和第 5.11 节为准。不要把「我的技能」改成调用新接口。验收场景是 `skills-list-page-V-01` 至 `V-09`。无待决问题。
-- 关联实施归档：[F_20261204_1551_skills-list-page](../../../features/F_20261204_1551_skills-list-page.md)。
+- 关联实施归档：[F_20261204_1551_skills-list-page](../../../feature-impl/F_20261204_1551_skills-list-page.md)。

@@ -44,7 +44,7 @@ await build({
           ].join('\n')
           : [
             `export { useHorizontalScrollEdges } from ${JSON.stringify(resolve('src/hooks/useHorizontalScrollEdges.ts'))};`,
-            'export const useDesktopLocalFilePickerReady = () => false;',
+            'export const useDesktopLocalFilePickerReady = () => Boolean(globalThis.pluginActionFilePick);',
           ].join('\n'),
         loader: 'js',
         resolveDir: process.cwd(),
@@ -72,6 +72,7 @@ await build({
       builder.onLoad({ filter: /.*/, namespace: 'action-api' }, ({ path }) => ({
         contents: path === 'extensionsV2Api'
           ? `export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+          export const CONFLICT_INSTALL_CANCELLED = 'CONFLICT_INSTALL_CANCELLED';
           export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
           export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
           export const systemPluginApi = {
@@ -170,6 +171,7 @@ const plugin = {
 
 function resetState({ installed = false, connected = false } = {}) {
   const calls = { install: [], connect: [], use: [], detail: [], systemInstall: [], systemToggle: [], systemUninstall: [], agentUninstall: [] };
+  delete globalThis.pluginActionFilePick;
   globalThis.connectorToastCalls = [];
   globalThis.pluginActionState = {
     packages: [plugin], localPackages: [plugin],
@@ -309,6 +311,83 @@ test('my installed disconnected MCP retains the connect action', async () => {
   });
 });
 
+function setEdition(edition) {
+  window.__JIUWENSWARM_EDITION__ = edition;
+}
+
+function conflictedMineConnector(connectionState = 'disconnected') {
+  return {
+    id: 'local__shared',
+    name: 'shared',
+    runtimePackageName: 'shared',
+    displayName: 'shared leftover',
+    description: '',
+    category: '',
+    installed: true,
+    connectionState,
+    source: 'customize',
+    conflictWithPreset: true,
+  };
+}
+
+test('enterprise conflicted leftover MCP hides the idle connect action', async () => {
+  await i18next.changeLanguage('zh');
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  setEdition('enterprise');
+  try {
+    const calls = resetState();
+    const leftover = conflictedMineConnector('disconnected');
+    globalThis.connectorActionState.connectors = [leftover];
+    globalThis.connectorActionState.myConnectors = [leftover];
+    await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+      assert.match(host.textContent, /已停用/);
+      assert.equal(host.querySelector('[data-testid="connector-market-card-install"]'), null);
+      assert.equal(host.querySelector('[data-testid="connector-market-card-use"]'), null);
+      assert.deepEqual(calls.connect, []);
+    });
+  } finally {
+    setEdition(previousEdition);
+  }
+});
+
+test('enterprise conflicted leftover MCP hides the error retry action', async () => {
+  await i18next.changeLanguage('zh');
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  setEdition('enterprise');
+  try {
+    const calls = resetState();
+    const leftover = conflictedMineConnector('error');
+    globalThis.connectorActionState.connectors = [leftover];
+    globalThis.connectorActionState.myConnectors = [leftover];
+    await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+      assert.equal(host.querySelector('[data-testid="connector-market-card-install"]'), null);
+      assert.deepEqual(calls.connect, []);
+    });
+  } finally {
+    setEdition(previousEdition);
+  }
+});
+
+test('personal edition still shows connect when a card is marked conflicted', async () => {
+  await i18next.changeLanguage('zh');
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  setEdition('personal');
+  try {
+    const calls = resetState();
+    const leftover = { ...conflictedMineConnector('disconnected'), id: 'shared' };
+    globalThis.connectorActionState.connectors = [leftover];
+    globalThis.connectorActionState.myConnectors = [leftover];
+    await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+      const connect = host.querySelector('[data-testid="connector-market-card-install"]');
+      assert.equal(connect.textContent, '连接');
+      await act(async () => connect.click());
+      assert.deepEqual(calls.connect, ['shared']);
+    });
+  } finally {
+    setEdition(previousEdition);
+  }
+});
+
 for (const [surface, props] of [
   ['my extensions', calls => marketProps(calls, 'my', 'plugin', 'system')],
   ['plugin marketplace', calls => marketProps(calls, 'plugin', 'plugin', 'system')],
@@ -333,6 +412,21 @@ for (const [surface, props] of [
     });
   });
 }
+
+test('only built-in plugins with toggle support show a switch', async () => {
+  const calls = resetState();
+  globalThis.systemPluginActionState.mine = ['agent-memory', 'fixed-plugin'].map(id => ({
+    id, packageId: id, version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: id, en: id }, displayDescription: { zh: id, en: id },
+    tags: [], avatar: null, installed: true, active: true, enabled: true,
+    source: 'builtin', origin: 'preset', canToggle: id === 'agent-memory',
+  }));
+  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
+    assert.match(host.textContent, /fixed-plugin/);
+    assert.match(host.textContent, /agent-memory/);
+    assert.equal(host.querySelectorAll('[data-testid="connector-market-system-plugin-enabled"]').length, 1);
+  });
+});
 
 test('my extension plugin tabs keep agent and system lists separate', async () => {
   await i18next.changeLanguage('zh');
@@ -640,6 +734,39 @@ test('plugin ZIP upload localizes the missing root manifest error in Chinese and
   });
 });
 
+test('browser ZIP upload retries after failure, imports the staged path and discards it', async (t) => {
+  resetState();
+  globalThis.systemPluginActionApi.inspectImportPath = async () => null;
+  const path = '/staged/demo.zip';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (String(url).endsWith('/upload-temp')) {
+      calls.push(['upload', body.get('file').name]);
+      return calls.length === 1 ? Response.json({}, { status: 500 }) : Response.json({ path });
+    }
+    calls.push([String(url).split('/').pop(), JSON.parse(body).path]);
+    return Response.json({});
+  });
+  const onConfirm = async (filePath) => { calls.push(['import', filePath]); };
+  await render(UploadFileCreateModal, { onCancel() {}, onConfirm }, async () => {
+    const element = (name) => document.querySelector(`[data-testid="connector-market-upload-${name}"]`);
+    const input = element('browser-file-input');
+    assert.ok(input, 'Browser uploads require a local file input');
+    const confirm = element('confirm');
+    const click = t.mock.method(input, 'click');
+    await act(async () => element('dropzone').click());
+    assert.equal(click.mock.callCount(), 1);
+    Object.defineProperty(input, 'files', { value: [new File(['zip'], 'demo.zip')] });
+    await act(async () => input.dispatchEvent(new window.Event('change', { bubbles: true })));
+    assert.deepEqual(calls, []);
+    await act(async () => confirm.click());
+    assert.ok(element('error'));
+    assert.equal(confirm.disabled, false);
+    await act(async () => confirm.click());
+    assert.deepEqual(calls, [['upload', 'demo.zip'], ['upload', 'demo.zip'], ['import', path], ['upload-discard', path]]);
+  });
+});
+
 for (const [preview, filename, shouldWarn] of [
   [{ packageId: 'target-plugin', enabled: true }, 'system-plugin.zip', true],
   [{ packageId: 'target-plugin', enabled: false }, 'disabled-system-plugin.zip', false],
@@ -804,64 +931,13 @@ for (const fromMy of [true, false]) {
   });
 }
 
-test('session creation preserves the selected memory plugin', async () => {
-  const equipment = { plugin_names: ['agent-memory-plugin'] };
+test('session creation preserves the selected plugin', async () => {
+  const equipment = { plugin_names: ['example-plugin'] };
   const created = await createConversationSession(
     async () => ({ sessionId: 'web_real', projectId: 'default', workMode: 'work', session_equipment: equipment }),
     { create_token: 'stable-token', mode: 'agent', persist_session: true },
   );
   assert.deepEqual(created.session_equipment, equipment);
-});
-
-test('memory plugin detail shows the managed HTTP listener without transport controls', async () => {
-  resetState({ installed: true, connected: true });
-  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = {
-    mode: 'http', managed_http: { running: true, base_url: 'http://127.0.0.1:8137' },
-  };
-
-  await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
-    assert.match(host.textContent, /内置 HTTP 服务/);
-    assert.match(host.textContent, /服务运行中/);
-    assert.match(host.textContent, /127\.0\.0\.1:8137/);
-    assert.equal(host.querySelector('input[type="url"], input[type="password"], [role="radiogroup"]'), null);
-  });
-});
-
-for (const configured of [false, true]) {
-  test(`memory plugin detail shows Local connection setup (configured=${configured})`, async () => {
-    resetState({ installed: true, connected: true });
-    globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = { mode: 'local', configured, supported: true };
-
-    await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
-      const card = host.querySelector('[data-testid="connector-market-memory-service"][data-variant="local"]');
-      assert.ok(card);
-      assert.match(card.textContent, /本机记忆服务/);
-      assert.match(card.textContent, configured ? /按需启动服务/ : /jiuwen-memory connect jiuwenswarm/);
-    });
-  });
-}
-
-test('memory plugin detail shows when the installed dependency cannot use Local memory', async () => {
-  resetState({ installed: true, connected: true });
-  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = {
-    mode: 'local', configured: true, supported: false,
-  };
-  await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
-    const card = host.querySelector('[data-testid="connector-market-memory-service"][data-variant="local"]');
-    assert.ok(card);
-    assert.match(card.textContent, /请安装支持 Swarm Local 记忆的 jiuwenmemory 版本/);
-  });
-});
-
-test('memory plugin detail remains usable without listener status', async () => {
-  resetState({ installed: true, connected: true });
-  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = { mode: 'http', managed_http: null };
-
-  await render(PluginDetailPage, { id: plugin.id, fromMy: true, onBack() {}, onUse() {} }, async host => {
-    const use = host.querySelector('[data-testid="connector-market-plugin-detail-use"]');
-    assert.ok(use);
-    assert.equal(use.disabled, false);
-  });
 });
 
 test('my ready plugin detail can use the installed package', async () => {
@@ -960,6 +1036,10 @@ for (const [choice, expected] of [
     resetState();
     const state = globalThis.systemPluginActionState;
     state.detailCache['target-asset'] = activeHandoverDetail();
+    globalThis.systemPluginActionApi.show = async packageId => {
+      assert.equal(packageId, 'target-plugin');
+      return { active: true, installedVersion: '1.0.0', versionStates: [{ version: '1.0.0', status: 'active' }] };
+    };
     const order = [];
     state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
     state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
@@ -972,6 +1052,31 @@ for (const [choice, expected] of [
       await act(async () => button.click());
     });
     assert.deepEqual(order, expected);
+  });
+}
+
+for (const status of ['disabled', 'standby', 'unavailable', 'active', 'partial']) {
+  test(`preserve the installed version when the fallback status is ${status} but no switch is confirmed`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['target-asset'] = activeHandoverDetail();
+    let removals = 0;
+    state.uninstall = async () => { removals += 1; return { ok: true, detail: 'updated' }; };
+    globalThis.systemPluginActionApi.show = async () => {
+      if (status === 'unavailable') throw new Error('unreachable');
+      // The local selection still points to 2.0.0, even if a version row disagrees.
+      return { ...activeHandoverDetail(), versionStates: [{ version: '1.0.0', status }] };
+    };
+    await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+      const uninstall = host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]');
+      await act(async () => uninstall.click());
+      await act(async () => document.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+      const button = document.querySelector('[data-testid="connector-market-system-plugin-uninstall-fallback-enable"]');
+      await act(async () => button.click());
+      assert.equal(removals, 0);
+      assert.match(globalThis.connectorToastCalls.at(-1).content, /保留.*2\.0\.0/);
+    });
   });
 }
 
@@ -1119,6 +1224,9 @@ test('system plugin bundle uninstall hands over to another installed version', a
     kind: 'bundle', overallStatus: 'enabled', systemPlugins: [], source: 'local', origin: 'user',
   };
   const order = [];
+  globalThis.systemPluginActionApi.show = async () => ({
+    active: true, installedVersion: '1.0.0', versionStates: [{ version: '1.0.0', status: 'partial' }],
+  });
   state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
   state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
   await render(SystemPluginDetailPage, { id: 'demo.suite', onBack() {} }, async host => {
@@ -1275,6 +1383,33 @@ for (const [language, question, effect] of [
   });
 }
 
+for (const cancelled of [true, false]) {
+  test(`a conflict choice keeps the running version selected (cancelled: ${cancelled})`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['theme.pkg'] = themeDetail([
+      { version: '2.0.0', status: 'disabled' },
+      { version: '2.2.2', status: 'active' },
+    ]);
+    state.install = async () => cancelled
+      ? { ok: false, code: 'CONFLICT_INSTALL_CANCELLED', error: 'cancelled' }
+      : { ok: true };
+    globalThis.systemPluginActionApi.show = async () => state.detailCache['theme.pkg'];
+    await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+      const trigger = host.querySelector('[data-testid="connector-market-system-plugin-detail-versions"]');
+      await act(async () => trigger.click());
+      await act(async () => document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]').click());
+      await act(async () => document.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+      assert.match(trigger.textContent, /2\.2\.2/);
+      const notice = globalThis.connectorToastCalls.at(-1);
+      assert.equal(notice.variant, 'info');
+      assert.match(notice.content, /保留.*2\.2\.2/);
+      assert.doesNotMatch(notice.content, /加载失败|CONFLICT_INSTALL_CANCELLED/);
+    });
+  });
+}
+
 test('system plugin detail returns to the installed version when a switch fails', async () => {
   await i18next.changeLanguage('zh');
   const attempts = [];
@@ -1337,4 +1472,172 @@ test('system plugin detail explains a busy package instead of showing the raw er
     assert.equal(error.textContent, '存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。');
     assert.doesNotMatch(host.textContent, /in-flight/);
   });
+});
+
+function plazaProps(overrides = {}) {
+  return {
+    ...marketProps({ install: [], connect: [], use: [], detail: [] }, 'mcp', 'mcp', 'agent'),
+    ...overrides,
+  };
+}
+
+test('enterprise connector plaza shows loading while sources are pending', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [],
+      selectedConnectorSourceId: '',
+      connectorSourcesLoading: true,
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /加载连接器中/);
+      assert.doesNotMatch(empty.textContent, /没有找到匹配的结果/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza keeps loading after sources resolve but catalog has not started', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.catalogSourceId = null;
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'east', display_name: '研发' }],
+      selectedConnectorSourceId: 'east',
+      connectorSourcesLoading: false,
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /加载连接器中/);
+      assert.doesNotMatch(empty.textContent, /没有找到匹配的结果/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza shows retry after catalog load failure', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    const retries = [];
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = true;
+    globalThis.connectorActionState.builtinConnectors = [];
+    globalThis.connectorActionState.loadList = async (...args) => {
+      retries.push(args);
+      return true;
+    };
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'east', display_name: '研发' }],
+      selectedConnectorSourceId: 'east',
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /该来源暂时无法加载/);
+      assert.doesNotMatch(empty.textContent, /没有找到匹配的结果/);
+      const retry = host.querySelector('[data-testid="connector-market-empty-retry"]');
+      assert.ok(retry);
+      const callsBeforeRetry = retries.length;
+      await act(async () => retry.click());
+      assert.equal(retries.length, callsBeforeRetry + 1);
+      const retryCall = retries.at(-1);
+      assert.equal(retryCall[1].sourceId, 'east');
+      assert.equal(retryCall[1].refresh, true);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza keeps search-empty copy after a successful empty query', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.catalogSourceId = 'west';
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'west', display_name: '财务' }],
+      selectedConnectorSourceId: 'west',
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /没有找到匹配的结果/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza keeps a sources retry when cached cards are still visible', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    const retries = [];
+    const refreshes = [];
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.builtinConnectors = [{
+      id: 'cached-mcp',
+      runtimePackageName: 'cached-mcp',
+      displayName: 'Cached MCP',
+      description: 'cached catalogue card',
+      category: '',
+      installed: false,
+      connectionState: 'disconnected',
+    }];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'east', display_name: '研发' }],
+      selectedConnectorSourceId: 'east',
+      connectorSourcesError: true,
+      onRetryConnectorSources: () => { retries.push('sources'); },
+      onRefresh: async () => { refreshes.push('list'); },
+    }), async host => {
+      assert.equal(host.querySelector('[data-testid="connector-market-empty"]'), null);
+      const banner = host.querySelector('[data-testid="connector-market-sources-error"]');
+      assert.ok(banner);
+      assert.match(banner.textContent, /该来源暂时无法加载/);
+      await act(async () => host.querySelector('[data-testid="connector-market-sources-retry"]').click());
+      assert.deepEqual(retries, ['sources']);
+      await act(async () => host.querySelector('[data-testid="connector-market-refresh"]').click());
+      assert.deepEqual(retries, ['sources', 'sources']);
+      assert.deepEqual(refreshes, []);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('personal connector plaza keeps the original empty copy while idle', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = true;
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps(), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /没有找到匹配的结果/);
+      assert.doesNotMatch(empty.textContent, /该来源暂时无法加载/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
 });

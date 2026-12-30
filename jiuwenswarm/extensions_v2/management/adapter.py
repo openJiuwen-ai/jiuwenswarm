@@ -9,7 +9,9 @@ import logging
 import shutil
 import tempfile
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, fields, is_dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -20,25 +22,33 @@ from agent_gateway.common.extension_packages import (
 from openjiuwen.core.extension import ActivationReport, ExtensionFailure
 from openjiuwen.core.extension.bundle import bundle_version_dir, is_bundle_document, read_bundle_spec
 from openjiuwen.core.extension.conflicts import EnableConflictPendingError, StartupConflictPendingError
+from openjiuwen.core.extension.data.files import run_file_operation
 from openjiuwen.core.extension.data.json_values import valid_package_id
 from openjiuwen.core.extension.errors import OperationError
 from openjiuwen.core.extension.install_report import PackageInstallState
 from openjiuwen.core.extension.management import QueryResult
 from openjiuwen.core.extension.manifest import load_manifest
 from openjiuwen.core.extension.package_manager import PackageManager
+from openjiuwen.core.extension.versions import parse_version
 
+from jiuwenswarm.common.memory_config import bundled_memory_enabled
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.assembly import get_extension_manager
+from jiuwenswarm.extensions_v2.builtin_packages import stage_package
+from jiuwenswarm.extensions_v2.management.readiness import wait_for_ready
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
 from jiuwenswarm.extensions_v2.management import containers
 from jiuwenswarm.extensions_v2.management.catalog import (
+    MarketEntry,
     PackageNotFound,
     StateIndex,
+    active_builtin_record,
     build_state_index,
     entry_from_root,
     find_entry,
     installed_version,
+    list_builtin_packages,
     list_catalog,
     list_mine,
     merge_versions,
@@ -62,6 +72,7 @@ from jiuwenswarm.extensions_v2.manifest_io import (
     package_domain,
     read_manifest_document,
 )
+from jiuwenswarm.extensions_v2.webui_loading import selected_webui_versions
 from jiuwenswarm.server.runtime.extension_package_manager import (
     list_package_files,
     read_package_file,
@@ -88,7 +99,14 @@ from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, buil
 
 logger = logging.getLogger(__name__)
 
+# Both packages and items carry the page, so inline avatars cost twice their encoded size.
+_INLINE_AVATAR_PAGE_BYTES = 512 * 1024
+
 _PACKAGE_NOT_FOUND = "PACKAGE_NOT_FOUND"
+
+
+class _InstallIdentityMismatch(ValueError):
+    """The selected ID or version does not match the install source."""
 
 
 def _require_all_members(request: AgentRequest) -> bool:
@@ -118,6 +136,8 @@ class _Request:
     order: str = "desc"
     installed: bool | None = None
     conflicts_only: bool = False
+    grouped: bool = False
+    uninstall_ids: tuple[str, ...] = ()
     issue_id: str = ""
     locale: str = "zh"
     conflict_action: str = "disable"
@@ -147,6 +167,23 @@ def _changed_packages(payload: Any) -> bool:
         (report.get("status") if isinstance(report, dict) else getattr(report, "status", None)) == "SUCCESS"
         for report in reports
     )
+
+
+#: Upper bound for a request that arrives while the assembly is activating.
+_MANAGER_READY_TIMEOUT_SECONDS = 10.0
+
+
+def _activated_manager() -> ExtensionManager | None:
+    """The manager only once its package activation finished."""
+    manager = get_extension_manager()
+    return manager if manager is not None and manager.initialized else None
+
+
+def _manager_wait_seconds() -> float:
+    """Wait only while an assembly is actually starting (#8411)."""
+    from jiuwenswarm.extensions_v2.assembly import assembly_starting
+
+    return _MANAGER_READY_TIMEOUT_SECONDS if assembly_starting() else 0.0
 
 
 class PackageManagementAdapter(GatewayAdapter):
@@ -179,8 +216,8 @@ class PackageManagementAdapter(GatewayAdapter):
         except ValueError as exc:
             return _error_response(request, str(exc), code="INVALID_PARAMS")
 
-        manager = get_extension_manager()
-        if manager is None or not manager.initialized:
+        manager = await wait_for_ready(_activated_manager, timeout=_manager_wait_seconds())
+        if manager is None:
             if parsed.conflicts_only or parsed.issue_id:
                 message = conflict_failure_message(parsed.locale, query=parsed.conflicts_only)
                 return _error_response(request, message, code=None)
@@ -230,6 +267,56 @@ class PackageManagementAdapter(GatewayAdapter):
             return _error_response(request, "Could not encode V2 package management result")
 
 
+BUNDLED_MEMORY_ID = "agent-memory"
+
+
+def _bundled_memory_entry(manager: ExtensionManager) -> MarketEntry:
+    roots = manager.prepared_packages.roots
+    root = next((path for path, row in roots if row["package_id"] == BUNDLED_MEMORY_ID), None)
+    entry = entry_from_root(root) if root is not None else None
+    if entry is None or entry.package_id != BUNDLED_MEMORY_ID or entry.is_bundle:
+        raise PackageNotFound(BUNDLED_MEMORY_ID)
+    return entry
+
+
+def _apply_memory_switch(card: dict[str, Any]) -> None:
+    """The memory handlers remain loaded when the application switch is off."""
+    active = card["active"] and bundled_memory_enabled()
+    card.update(active=active, enabled=active, canToggle=True, overallStatus="enabled" if active else "disabled")
+
+
+def _installed_system_packages(
+    manager: ExtensionManager, state: QueryResult, install_dir: Path,
+) -> list[dict[str, Any]]:
+    """Use the same installed and built-in cards for listing and batch actions."""
+    packages = list_mine(resolve_examples_dir(), state, install_dir=install_dir)
+    existing_ids = {card.get("packageId") or card.get("id") for card in packages}
+    # manager.query() excludes reserved packages, including agent-memory.
+    builtin_packages = list_builtin_packages(
+        manager.prepared_packages.roots, manager.active_packages(), install_dir=install_dir,
+    )
+    for card in builtin_packages:
+        if (card.get("packageId") or card.get("id")) not in existing_ids:
+            packages.append(card)
+    for card in packages:
+        if (card.get("packageId") or card.get("id")) == BUNDLED_MEMORY_ID:
+            _apply_memory_switch(card)
+    return packages
+
+
+def _in_use_message(error: Exception, locale: str) -> str | None:
+    """Name the live consumer so the user can release it before removal."""
+    if not isinstance(error, ExtensionFailure) or error.status.name != "EXTENSION_PACKAGE_IN_USE":
+        return None
+    dependent = error.params.get("dependent_name") or error.params.get("dependents")
+    if not dependent:
+        return None
+    if locale == "en":
+        name = error.params.get("dependent_name_en") or dependent
+        return f"Disable {name} first. It is using this plugin."
+    return f"请先关闭「{dependent}」，它正在使用此插件。"
+
+
 async def _dispatch_failure(
     request: AgentRequest,
     manager: ExtensionManager,
@@ -244,14 +331,14 @@ async def _dispatch_failure(
             extra={"detail_key": exc.detail_key, "detail_params": exc.detail_params},
         )
     disabling = method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value and parsed.enable is False
-    if disabling and isinstance(exc, ExtensionFailure) and exc.status.name == "EXTENSION_PACKAGE_IN_USE":
-        dependent = exc.params.get("dependents")
-        if dependent:
-            message = (
-                f"Disable {dependent} first. It is using this plugin." if parsed.locale == "en"
-                else f"请先关闭「{dependent}」，它正在使用此插件。"
-            )
-            return _error_response(request, message, code=None)
+    if disabling or method == ReqMethod.EXTENSIONS_V2_UNINSTALL.value:
+        message = _in_use_message(exc, parsed.locale)
+        if message:
+            if parsed.issue_id:
+                return _error_response(request, message, code=None)
+            # A rejected management operation still returns the selected copy's
+            # state. No write was attempted, so its outcome is already known.
+            return await _failed_request(request, manager, parsed.package_id, message, code=None, rejected=True)
     if parsed.conflicts_only or parsed.issue_id:
         logger.warning("[ExtensionsV2] conflict request failed: %s", method, exc_info=True)
         message = conflict_failure_message(parsed.locale, query=parsed.conflicts_only)
@@ -260,6 +347,18 @@ async def _dispatch_failure(
         return _error_response(request, f"package {exc} not found", code=_PACKAGE_NOT_FOUND)
     if isinstance(exc, HubNotFoundError):
         return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
+    if isinstance(exc, _InstallIdentityMismatch):
+        message = (
+            f"The package ID or version does not match the selection for “{exc}”. Nothing was installed."
+            if parsed.locale == "en" else f"插件“{exc}”的安装包与所选 ID 或版本不一致，本次未安装任何插件。"
+        )
+        return _error_response(
+            request, message, code="EXTENSION_MANIFEST_INVALID",
+            extra={
+                "detail_key": "connectorMarket.systemPlugin.installIdentityMismatch",
+                "detail_params": {"id": str(exc)},
+            },
+        )
     if isinstance(exc, ValueError):
         return _error_response(request, str(exc), code="INVALID_PARAMS")
     if isinstance(exc, ExtensionFailure):
@@ -275,7 +374,31 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if parsed.package_id == BUNDLED_MEMORY_ID:
+        if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+            if parsed.version:
+                raise ValueError("version is only supported for bundle packages")
+            from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
+            enabled = parsed.enable is True
+            if enabled and active_builtin_record(_bundled_memory_entry(manager), manager.active_packages()) is None:
+                raise PackageNotFound(BUNDLED_MEMORY_ID)
+            await bundled_memory_service.set_enabled(enabled)
+            return {"reports": [_success_report(BUNDLED_MEMORY_ID, "enable" if enabled else "disable")]}
+        if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
+            entry = _bundled_memory_entry(manager)
+            detail = project_detail(
+                entry, await manager.query(), install_dir=resolve_install_dir(),
+                builtin_roots=manager.prepared_packages.roots, active_records=manager.active_packages(),
+            )
+            _apply_memory_switch(detail)
+            return {"package": detail}
+        if method in (ReqMethod.EXTENSIONS_V2_UNINSTALL.value, ReqMethod.EXTENSIONS_V2_RELOAD.value,
+                      ReqMethod.EXTENSIONS_V2_INSTALL.value):
+            raise PackageNotFound(parsed.package_id)
     if parsed.conflicts_only:
+        if parsed.grouped:
+            return {"conflicts": await manager.grouped_conflicts(parsed.locale)}
         return {
             "conflicts": await manager.conflict_snapshot(parsed.locale),
             "cancelled_operations": manager.cancelled_conflict_operations(),
@@ -294,6 +417,8 @@ async def _dispatch(
         elif parsed.package_id in policy.reserved and method != ReqMethod.EXTENSIONS_V2_QUERY.value:
             raise PackageNotFound(parsed.package_id)
     if parsed.issue_id:
+        if parsed.grouped:
+            return await manager.resolve_cycle(parsed.issue_id, parsed.uninstall_ids, parsed.locale)
         return await manager.resolve_conflict(
             parsed.issue_id, parsed.package_id, parsed.locale, action=parsed.conflict_action,
         )
@@ -305,12 +430,11 @@ async def _dispatch(
         await _reconcile_missing_copies(manager)
     if method == ReqMethod.EXTENSIONS_V2_CATALOG.value:
         state = await manager.query()
-        examples_dir = resolve_examples_dir()
         install_dir = resolve_install_dir()
         packages = (
-            list_catalog(examples_dir, state, install_dir=install_dir)
+            list_catalog(resolve_examples_dir(), state, install_dir=install_dir)
             if parsed.scope == "catalog"
-            else list_mine(examples_dir, state, install_dir=install_dir)
+            else _installed_system_packages(manager, state, install_dir)
         )
         cache = None
         degraded = False
@@ -386,7 +510,13 @@ async def _dispatch(
                 return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
             if bundle_record is None and entry.is_bundle:
                 bundle_record = store.active_bundle(entry.package_id) or store.get_bundle(entry.package_id)
-        detail = project_detail(entry, state, install_dir=install_dir)
+        detail = project_detail(
+            entry,
+            state,
+            install_dir=install_dir,
+            builtin_roots=manager.prepared_packages.roots,
+            active_records=manager.active_packages(),
+        )
         if entry.is_bundle:
             if bundle_record is not None and bundle_record.asset_id:
                 try:
@@ -488,6 +618,10 @@ async def _dispatch(
                     manager, store, parsed, install_dir, require_all_members=require_all_members,
                 )
             )
+        for outcome in outcomes:
+            failure = containers.disabled_install_report(outcome, parsed.locale)
+            if failure is not None:
+                outcome.reports.append(failure)
         reports = [report for outcome in outcomes for report in outcome.reports]
         installed = _installed_packages(manager, reports)
         for outcome in outcomes:
@@ -497,6 +631,7 @@ async def _dispatch(
             if record is not None and record.domain == DOMAIN_WEBUI:
                 installed.append({
                     "package_id": record.package_id,
+                    "domain": record.domain,
                     "version": record.version,
                     "install_path": record.install_path,
                 })
@@ -553,12 +688,7 @@ async def _dispatch(
                 parsed.package_id, version=parsed.version, active=False, enabled=False,
                 status="uninstalling",
             )
-            if record.version:
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, record.version,
-                )
-            if store.active_instance(parsed.package_id) is None:
-                _disable_other_versions(store, parsed.package_id, record.version)
+            await containers.reconcile_standalone_removal(manager, store, parsed.package_id, record.version)
             return {"reports": [_success_report(parsed.package_id, "uninstall")]}
         report = await (
             manager.uninstall(parsed.package_id, parsed.version)
@@ -567,12 +697,9 @@ async def _dispatch(
         )
         if report.status == "SUCCESS":
             store.remove(parsed.package_id, parsed.version)
-            if record is not None and record.version:
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, record.version,
-                )
-            if store.active_instance(parsed.package_id) is None:
-                _disable_other_versions(store, parsed.package_id, record.version if record else "")
+            await containers.reconcile_standalone_removal(
+                manager, store, parsed.package_id, record.version if record else "",
+            )
         elif record is not None and record.domain != DOMAIN_GATEWAY:
             report = _reconcile_failed_uninstall(
                 store, record, report, parsed.package_id, resolve_install_dir(),
@@ -611,22 +738,28 @@ async def _dispatch(
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
         bundle = _selected_bundle(store, parsed)
         if bundle is not None:
-            return await containers.apply_container_action(
+            result = await containers.apply_container_action(
                 manager, store, bundle, "set_enabled", enable=parsed.enable is True,
                 require_all_members=require_all_members,
             )
+            if parsed.enable and not result["reports"] and result.get("bundle", {}).get("overallStatus") == "disabled":
+                result["reports"] = [containers.disabled_bundle_report(bundle.bundle_id, "enable", parsed.locale)]
+            return result
         if parsed.version and store.get_bundle(parsed.package_id) is not None:
             raise PackageNotFound(parsed.package_id)
         if parsed.version:
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
         if record is not None and record.domain == DOMAIN_WEBUI:
-            return await containers.apply_webui_action(
-                manager, store, parsed.package_id, "enable" if parsed.enable else "disable", "",
-            )
+            record = containers.webui_switch_target(store, parsed.package_id)
         if parsed.enable is True:
             if await manager.preflight_standalone(parsed.package_id, record):
                 return {"reports": [], "pending_conflict": True}
+        if record is not None and record.domain == DOMAIN_WEBUI:
+            return await containers.apply_webui_action(
+                manager, store, parsed.package_id, "enable" if parsed.enable else "disable",
+                record.version if parsed.enable else "",
+            )
         if record is not None and record.domain == DOMAIN_GATEWAY:
             if parsed.enable is True:
                 _ensure_gateway_host_requirement(record)
@@ -701,14 +834,41 @@ async def _dispatch(
         return {"reports": [report]}
     store = ExtensionInstallState.for_install_dir(resolve_install_dir())
     requested = store.get(parsed.package_id) if parsed.package_id else None
-    core = (
-        QueryResult() if requested is not None and requested.domain == DOMAIN_WEBUI
-        else await manager.query(parsed.package_id or None)
-    )
+    core = await _query_managed_packages(manager, parsed.package_id, requested)
     state = await asyncio.to_thread(
         _encode_query_state, _agentserver_query_result(core), store, parsed.package_id, parsed.locale,
     )
     return {"state": state}
+
+
+async def _query_managed_packages(
+    manager: ExtensionManager, package_id: str, requested: ExtensionInstallRecord | None,
+) -> QueryResult:
+    """Keep a loose copy in another domain from changing a read-only query."""
+    if requested is not None and requested.domain == DOMAIN_WEBUI:
+        return QueryResult()
+    try:
+        return await manager.query(package_id or None)
+    except ExtensionFailure as exc:
+        if not package_id or exc.status.name != "EXTENSION_DOMAIN_MISMATCH":
+            raise
+        if requested is not None and requested.domain != DOMAIN_AGENT_SERVER:
+            raise
+        # Core checks the domain of every matching directory before the host
+        # can filter out copies added after startup. Project the same accepted
+        # snapshot as the unfiltered query, retaining real owner mismatches.
+        state = await manager.query()
+        packages = tuple(item for item in state.packages if item.package_id == package_id)
+        if any(item.domain != DOMAIN_AGENT_SERVER for item in packages):
+            raise
+        roots = await asyncio.to_thread(manager.accepted_roots, package_id)
+        return QueryResult(
+            active=tuple(item for item in state.active if item.package_id == package_id),
+            installed=tuple(root for root in state.installed if root in roots),
+            packages=packages,
+            inflight={key: value for key, value in state.inflight.items() if key == package_id},
+            published={key: value for key, value in state.published.items() if key == package_id},
+        )
 
 
 def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -> None:
@@ -725,8 +885,9 @@ def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -
     )
     if not copies:
         raise PackageNotFound(package_id)
+    package_dir = policy.directory / package_id
     for selected, bundle in copies:
-        root = manager.require_managed_root(policy.directory / package_id / selected)
+        root = manager.require_managed_root(package_dir / selected)
         manifest = load_manifest(root)
         if (manifest.package_id, manifest.version, manifest.is_bundle) != (package_id, selected, bundle):
             raise PackageNotFound(package_id)
@@ -735,6 +896,7 @@ def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -
             store.remove_bundle(package_id, selected)
         else:
             store.remove(package_id, selected)
+    containers.remove_empty_package_dir(package_dir)
 
 
 def _encode_query_state(
@@ -746,7 +908,9 @@ def _encode_query_state(
     read is reported as ``requires: null`` in the response, while ``{}`` means
     the selected copy declares no dependency.
     """
-    blocked = masked_packages(store.shared.read())
+    store = containers.webui_snapshot(store)
+    data = store.shared.read()
+    blocked = masked_packages(data)
     records = []
     for record in store.packages():
         if package_id and record.package_id != package_id:
@@ -754,10 +918,13 @@ def _encode_query_state(
         if record.package_id in blocked or containers.matches_webui_copy(record, None):
             records.append(record)
     selected_ids = dict.fromkeys(record.package_id for record in records)
+    versions = {}
+    if records and data.get("schema_version") == STATE_VERSION:
+        versions = selected_webui_versions(resolve_install_dir(), data)
     packages = list(state.packages)
     unreadable: set[str] = set()
     for selected_id in selected_ids:
-        record = store.get(selected_id)
+        record = store.get(selected_id, versions.get(selected_id, ""))
         if record is None:
             continue
         if selected_id in blocked:
@@ -777,10 +944,11 @@ def _encode_query_state(
             requires = {}
             unreadable.add(selected_id)
             reason = {"message": f"{record.error}. {exc.message}" if record.error else exc.message}
+        active = containers.is_active_record(record)
         packages.append(PackageInstallState(
             package_id=record.package_id, domain=DOMAIN_WEBUI, process_id=None,
-            active_version=record.version if record.active else None, requires=requires,
-            status="success" if record.active else record.status, reason=reason,
+            active_version=record.version if active else None, requires=requires,
+            status="success" if active else record.status, reason=reason,
             pending={"version": record.version} if record.status == "pending" else None,
         ))
     # Derived fields must see the merged set, so encode once before replacing any value.
@@ -839,13 +1007,12 @@ async def _install_package_containers(
     """Resolve ``package_ids`` to sources, then install them as containers."""
 
     examples_dir = resolve_examples_dir()
-    outcomes: list[containers.ContainerOutcome] = []
-    temps: list[tempfile.TemporaryDirectory[str]] = []
+    resources = ExitStack()
     reenabled: dict[Path, list[Path]] = {}
     try:
         resolved = [
             await _resolve_container_source(
-                requested_id, parsed.version, install_dir, examples_dir, store, temps,
+                requested_id, parsed.version, install_dir, examples_dir, store, resources,
             )
             for requested_id in parsed.package_ids
         ]
@@ -867,37 +1034,51 @@ async def _install_package_containers(
                     if manifest.domain != DOMAIN_WEBUI and not manifest.enable:
                         reenabled.setdefault(source, []).append(root)
                         containers.set_manifest_enable(root, True)
+        sources = [item.source for item in resolved]
         pending = await containers.preflight_conflicts(
-            manager, [item.source for item in resolved], origin="user", asset_id="",
+            manager, sources, origin="user", asset_id="",
             version=parsed.version, preempt=False, reject_installed=False, discard_on_failure=True,
-            origins={item.source: (item.origin, item.asset_id) for item in resolved},
+            origins=[(item.origin, item.asset_id) for item in resolved],
         )
         if pending is not None:
             return pending
-        for item in resolved:
-            outcomes.extend(
-                await containers.install_sources(
-                    manager,
-                    store,
-                    [item.source],
-                    origin=item.origin,
-                    asset_id=item.asset_id,
-                    version=parsed.version,
-                    timeout=_dependency_timeout(),
-                    require_all_members=require_all_members,
-                    resume=True,
-                )
+        order: Sequence[int] = range(len(resolved))
+        if len(resolved) > 1:
+            order = await asyncio.to_thread(containers.batch_install_order, install_dir, store, sources)
+        # Paths can be shared by aliases, and installed IDs can span multiple versions.
+        results: list[list[containers.ContainerOutcome]] = [[] for _ in resolved]
+        for index in order:
+            item = resolved[index]
+            results[index] = await containers.install_sources(
+                manager,
+                store,
+                [item.source],
+                origin=item.origin,
+                asset_id=item.asset_id,
+                version=parsed.version,
+                timeout=_dependency_timeout(),
+                require_all_members=require_all_members,
+                resume=True,
             )
             _stamp_market_update_time(store, item)
-            if outcomes[-1].overall_status not in {"failed", "disabled"} and item.source in reenabled:
-                reenabled.pop(item.source)
+            if results[index][-1].overall_status not in {"failed", "disabled"}:
+                reenabled.pop(item.source, None)
+        return [outcome for group in results for outcome in group]
     finally:
-        for roots in reenabled.values():
-            for root in roots:
-                containers.set_manifest_enable(root, False)
-        for temporary in temps:
-            temporary.cleanup()
-    return outcomes
+        try:
+            for roots in reenabled.values():
+                for root in roots:
+                    containers.set_manifest_enable(root, False)
+        finally:
+            await run_file_operation(resources.close)
+
+
+def _verify_install_source(item: _ResolvedContainerSource, resources: ExitStack) -> _ResolvedContainerSource:
+    """Keep the verified container open so preflight and install use the same extracted bytes."""
+    opened = resources.enter_context(stage_package(item.source))
+    if (opened.manifest.package_id, opened.manifest.version) != (item.package_id, item.version):
+        raise _InstallIdentityMismatch(item.package_id)
+    return replace(item, source=opened.root)
 
 
 async def _resolve_container_source(
@@ -906,7 +1087,22 @@ async def _resolve_container_source(
     install_dir: Path,
     examples_dir: Path,
     store: ExtensionInstallState,
-    temps: list[tempfile.TemporaryDirectory[str]],
+    resources: ExitStack,
+) -> _ResolvedContainerSource:
+    """Check downloads and installed copies before the batch can change any enable flags."""
+    item = await _locate_container_source(requested_id, version, install_dir, examples_dir, store, resources)
+    if item.origin == "hub" or item.source.is_relative_to(install_dir):
+        return await run_file_operation(partial(_verify_install_source, item, resources))
+    return item
+
+
+async def _locate_container_source(
+    requested_id: str,
+    version: str,
+    install_dir: Path,
+    examples_dir: Path,
+    store: ExtensionInstallState,
+    resources: ExitStack,
 ) -> _ResolvedContainerSource:
     """Resolve one package id to a local directory, preset or Hub archive."""
 
@@ -970,23 +1166,23 @@ async def _resolve_container_source(
     detail = await get_hub_system_plugin(key, version)
     package_id = detail.package_name or requested_id
     target_version = detail.version
+    if not valid_package_id(package_id) or not isinstance(target_version, str):
+        raise _InstallIdentityMismatch(requested_id)
+    try:
+        parse_version(target_version)
+    except ValueError as exc:
+        raise _InstallIdentityMismatch(package_id) from exc
+    if version and target_version != version:
+        raise _InstallIdentityMismatch(package_id)
     stored = install_dir / package_id / target_version
     market_update_time = int(getattr(detail, "update_time", 0) or 0)
-    if stored.is_dir():
-        return _ResolvedContainerSource(
-            stored,
-            "hub",
-            detail.asset_id,
-            update_time=market_update_time,
-            package_id=package_id,
-            version=target_version,
-        )
-    temporary = tempfile.TemporaryDirectory(prefix="ojw_system_plugin_")
-    temps.append(temporary)
-    archive = Path(temporary.name) / f"{package_id}-{target_version}.zip"
-    await download_system_plugin_archive(detail, archive)
+    source = stored
+    if not stored.is_dir():
+        temporary = resources.enter_context(tempfile.TemporaryDirectory(prefix="ojw_system_plugin_"))
+        source = Path(temporary) / "package.zip"
+        await download_system_plugin_archive(detail, source)
     return _ResolvedContainerSource(
-        archive,
+        source,
         "hub",
         detail.asset_id,
         update_time=market_update_time,
@@ -1030,6 +1226,15 @@ def _finalize_system_catalog(
     result.page = page.page or 1
     result.page_size = page.page_size
     result.has_more = page.has_more
+    remaining = _INLINE_AVATAR_PAGE_BYTES
+    for index, card in enumerate(result):
+        avatar = card.get("avatar")
+        if not isinstance(avatar, str) or not avatar.startswith("data:image/svg+xml;base64,"):
+            continue
+        if len(avatar) > remaining:
+            result[index] = {**card, "avatar": None}
+        else:
+            remaining -= len(avatar)
     payload: dict[str, Any] = {
         "packages": list(result),
         "items": list(result),
@@ -1060,7 +1265,7 @@ async def _batch_uninstall(
     for package_id in parsed.package_ids:
         card = cards.get(package_id)
         try:
-            if card is None:
+            if card is None or package_id == BUNDLED_MEMORY_ID:
                 raise PackageNotFound(package_id)
             if bool(card.get("enabled")):
                 disable_payload = await _dispatch(
@@ -1087,7 +1292,7 @@ async def _batch_uninstall(
             reports.extend(item_reports)
             results.append(_batch_result(package_id, item_reports))
         except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
-            results.append(_batch_failure(package_id, exc))
+            results.append(_batch_failure(package_id, exc, parsed.locale))
     return {"reports": reports, "results": results}
 
 
@@ -1106,16 +1311,20 @@ async def _batch_set_enabled(
     for package_id in parsed.package_ids:
         card = cards.get(package_id)
         if card is None:
-            results.append(_batch_failure(package_id, PackageNotFound(package_id)))
+            results.append(_batch_failure(package_id, PackageNotFound(package_id), parsed.locale))
             continue
-        if bool(card.get("enabled")) == enable:
+        current = bool(card.get("enabled"))
+        if package_id == BUNDLED_MEMORY_ID and not enable and not current:
+            # A failed package load hides the switch but must not prevent cleanup.
+            current = await asyncio.to_thread(bundled_memory_enabled)
+        if current == enable:
             results.append({"package_id": package_id, "ok": True, "skipped": True})
             continue
         try:
             payload = await _dispatch(
                 manager,
                 ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
-                _Request(package_id=package_id, enable=enable),
+                _Request(package_id=package_id, enable=enable, locale=parsed.locale),
                 require_all_members=require_all_members,
             )
             item_reports = list(payload.get("reports") or ())
@@ -1125,17 +1334,12 @@ async def _batch_set_enabled(
             else:
                 results.append(_batch_result(package_id, item_reports))
         except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
-            results.append(_batch_failure(package_id, exc))
+            results.append(_batch_failure(package_id, exc, parsed.locale))
     return {"reports": reports, "results": results}
 
 
 async def _system_cards(manager: ExtensionManager) -> dict[str, dict[str, Any]]:
-    state = await manager.query()
-    cards = list_mine(
-        resolve_examples_dir(),
-        state,
-        install_dir=resolve_install_dir(),
-    )
+    cards = _installed_system_packages(manager, await manager.query(), resolve_install_dir())
     return {
         str(card.get("packageId") or card.get("id") or ""): card
         for card in cards
@@ -1156,7 +1360,7 @@ def _batch_result(package_id: str, reports: Sequence[Any]) -> dict[str, Any]:
     return {"package_id": package_id, "ok": True}
 
 
-def _batch_failure(package_id: str, error: Exception) -> dict[str, Any]:
+def _batch_failure(package_id: str, error: Exception, locale: str) -> dict[str, Any]:
     if isinstance(error, (PackageNotFound, HubNotFoundError)):
         code = _PACKAGE_NOT_FOUND
     elif isinstance(error, ExtensionFailure):
@@ -1172,7 +1376,7 @@ def _batch_failure(package_id: str, error: Exception) -> dict[str, Any]:
         "package_id": package_id,
         "ok": False,
         "code": code,
-        "error": getattr(error, "message", str(error)),
+        "error": _in_use_message(error, locale) or getattr(error, "message", str(error)),
     }
 
 
@@ -1470,13 +1674,30 @@ def _parse_request(method: object, params: object) -> _Request:
         )
 
     if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+        if "cycle_id" in params:
+            if set(params) - {"cycle_id", "uninstall_ids", "enable", "locale"} or params.get("enable") is not False:
+                raise ValueError("cycle resolution requires enable=false and a cycle_id")
+            identifier = params["cycle_id"]
+            if not isinstance(identifier, str) or not identifier:
+                raise ValueError("cycle_id must be a nonempty string")
+            requested = params.get("uninstall_ids", [])
+            if not isinstance(requested, list):
+                raise ValueError("uninstall_ids must be an array of package ids")
+            uninstall = tuple(_package_id(item) for item in requested)
+            if len(set(uninstall)) != len(uninstall):
+                raise ValueError("duplicate uninstall ids")
+            return _Request(
+                grouped=True, issue_id=identifier, enable=False, uninstall_ids=uninstall, locale=_locale(params),
+            )
         if "package_ids" in params:
-            if set(params) != {"package_ids", "enable"}:
+            if (set(params) - {"locale"}) != {"package_ids", "enable"}:
                 raise ValueError("batch set enabled requires package_ids and enable")
             enable = params.get("enable")
             if not isinstance(enable, bool):
                 raise ValueError("enable must be a boolean")
-            return _Request(package_ids=tuple(_package_ids(params["package_ids"])), enable=enable)
+            return _Request(
+                package_ids=tuple(_package_ids(params["package_ids"])), enable=enable, locale=_locale(params),
+            )
         allowed = {"package_id", "enable", "version", "issue_id", "locale", "conflict_action"}
         if set(params) - allowed or "package_id" not in params:
             raise ValueError("set enabled requires package_id, enable and an optional version")
@@ -1486,9 +1707,7 @@ def _parse_request(method: object, params: object) -> _Request:
         issue_id = params.get("issue_id", "")
         if issue_id and (enable or not isinstance(issue_id, str)):
             raise ValueError("conflict resolution requires enable=false and an issue_id")
-        locale = params.get("locale", "zh")
-        if locale not in {"zh", "en"}:
-            raise ValueError("locale must be zh or en")
+        locale = _locale(params)
         conflict_action = params.get("conflict_action", "disable")
         if conflict_action not in {"disable", "uninstall"} or ("conflict_action" in params and not issue_id):
             raise ValueError("conflict_action requires an issue_id and must be disable or uninstall")
@@ -1511,16 +1730,21 @@ def _parse_request(method: object, params: object) -> _Request:
 
     if method == ReqMethod.EXTENSIONS_V2_UNINSTALL.value:
         if "package_ids" in params:
-            if set(params) != {"package_ids"}:
-                raise ValueError("batch uninstall accepts package_ids only")
-            return _Request(package_ids=tuple(_package_ids(params["package_ids"])))
-        if set(params) - {"package_id", "version"} or "package_id" not in params:
+            if set(params) - {"package_ids", "locale"}:
+                raise ValueError("batch uninstall accepts package_ids and an optional locale")
+            return _Request(package_ids=tuple(_package_ids(params["package_ids"])), locale=_locale(params))
+        if set(params) - {"package_id", "version", "locale"} or "package_id" not in params:
             raise ValueError("uninstall requires package_id and an optional version")
         return _Request(
             package_id=_package_id(params["package_id"]),
             version=_version(params.get("version")),
+            locale=_locale(params),
         )
 
+    if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflict_groups") is True:
+        if set(params) - {"conflict_groups", "locale"}:
+            raise ValueError("grouped query accepts conflict_groups and locale only")
+        return _Request(conflicts_only=True, grouped=True, locale=_locale(params))
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflicts") is True:
         if set(params) - {"conflicts", "locale"}:
             raise ValueError("conflict query accepts conflicts and locale only")
@@ -1679,11 +1903,12 @@ async def _failed_request(
     package_id: str,
     error: str,
     *,
-    code: str = "INTERNAL_ERROR",
+    code: str | None = "INTERNAL_ERROR",
+    rejected: bool = False,
 ) -> AgentResponse:
     if request.req_method in (ReqMethod.EXTENSIONS_V2_QUERY, ReqMethod.EXTENSIONS_V2_QUERY.value):
         return _error_response(request, error, code=code)
-    extra: dict[str, Any] = {"outcome": "unknown"}
+    extra: dict[str, Any] = {} if rejected else {"outcome": "unknown"}
     store = ExtensionInstallState.for_install_dir(resolve_install_dir())
     requested = store.get(package_id) if package_id else None
     if requested is not None and requested.domain == DOMAIN_WEBUI:
@@ -1728,26 +1953,6 @@ def _encode(value: object) -> Any:
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     raise TypeError(f"unsupported management result type: {type(value).__name__}")
-
-
-def _disable_other_versions(
-    store: ExtensionInstallState, package_id: str, version: str,
-) -> None:
-    """Keep every remaining copy off when the active version leaves without a fallback.
-
-    The Gateway promotes an orphaned enabled standby on its next sync, so leaving
-    the other versions enabled would silently resurrect one after an uninstall.
-    """
-
-    for other in store.packages():
-        if other.package_id != package_id or other.version == version:
-            continue
-        if other.status in {"pending", "uninstalling", "failed"}:
-            # Keep a failed copy for the retry path, its error and disabled state.
-            continue
-        store.mark(
-            package_id, version=other.version, active=False, enabled=False, status="disabled",
-        )
 
 
 async def _reconcile_missing_copies(manager: ExtensionManager) -> None:

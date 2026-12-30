@@ -171,7 +171,44 @@ def _safe_result(value: dict | None, draft: sqlite3.Row) -> str:
     return json.dumps(value)
 
 
+def publish_record(op, draft) -> dict:
+    operation_fields = (
+        "operation_id", "draft_id", "execution_status", "created_at", "updated_at"
+    )
+    draft_fields = ("kind", "local_id", "package_name", "version", "target_asset_id")
+    result = {key: op[key] for key in operation_fields}
+    result.update({key: draft[key] for key in draft_fields})
+    result["result"] = (
+        json.loads(op["result_json"]) if op["result_json"] is not None else None
+    )
+    result["error"] = (
+        json.loads(op["error_json"]) if op["error_json"] is not None else None
+    )
+    return result
+
+
+def local_publish_status(rows) -> str:
+    completed = [
+        json.loads(row["result_json"])
+        for row in rows
+        if row["execution_status"] == "completed" and row["result_json"]
+    ]
+    states = [item.get("publish_result") for item in completed]
+    if any(state in ("published", "publish_success") for state in states):
+        return "published"
+    if "pending_moderation" in states:
+        return "pending"
+    all_completed = bool(rows) and all(
+        row["execution_status"] == "completed" for row in rows
+    )
+    if all_completed and states and all(state == "publish_failed" for state in states):
+        return "unpublished"
+    return "unknown"
+
+
 class PublishStore:
+    shared = False
+
     def __init__(self, path: Path, *, max_active_per_scope: int = 32):
         if type(max_active_per_scope) is not int or max_active_per_scope < 1:
             raise ValueError("max_active_per_scope must be positive")
@@ -410,19 +447,7 @@ class PublishStore:
 
     def _record(self, op: sqlite3.Row) -> dict:
         draft = self._draft(op["scope"], op["draft_id"])
-        operation_fields = (
-            "operation_id", "draft_id", "execution_status", "created_at", "updated_at"
-        )
-        draft_fields = ("kind", "local_id", "package_name", "version", "target_asset_id")
-        result = {key: op[key] for key in operation_fields}
-        result.update({key: draft[key] for key in draft_fields})
-        result["result"] = (
-            json.loads(op["result_json"]) if op["result_json"] is not None else None
-        )
-        result["error"] = (
-            json.loads(op["error_json"]) if op["error_json"] is not None else None
-        )
-        return result
+        return publish_record(op, draft)
 
     def status(self, scope: str, operation_id: str) -> dict:
         with self._lock:
@@ -464,22 +489,7 @@ class PublishStore:
                 ORDER BY o.created_at DESC, o.rowid DESC""",
                 (kind, local_id, scope, scope),
             ).fetchall()
-        completed = [
-            json.loads(row["result_json"])
-            for row in rows
-            if row["execution_status"] == "completed" and row["result_json"]
-        ]
-        states = [item.get("publish_result") for item in completed]
-        if any(state in ("published", "publish_success") for state in states):
-            return "published"
-        if "pending_moderation" in states:
-            return "pending"
-        all_completed = bool(rows) and all(
-            row["execution_status"] == "completed" for row in rows
-        )
-        if all_completed and states and all(state == "publish_failed" for state in states):
-            return "unpublished"
-        return "unknown"
+        return local_publish_status(rows)
 
     def recover_interrupted(self) -> int:
         with self._transaction():

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
-from openjiuwen.core.events import HandlerLevel
+from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, read_chat_params
@@ -20,6 +21,8 @@ from jiuwenswarm.extensions_v2.event_types.chat_params import ChatParamsResult
 from jiuwenswarm.runtime.hooks import ExtensionRequestHooks
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.server.runtime.agent_adapter import interface
+from jiuwenswarm.server.runtime.commands.adapter_commands import run_adapter_slash_command
+from tests.unit_tests.extensions_v2.management.support import write_package
 from tests.unit_tests.runtime.test_runtime_service import FakeAgentManager, FakePlanController
 
 
@@ -208,3 +211,121 @@ async def test_legacy_hook_edit_is_seen_by_new_event(host, monkeypatch):
     instance, probe = runtime()
     await instance.invoke(request(), trigger_hook=True)
     assert "at most 4 items" in probe.observed["report-a"]["query"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_preview_reads_final_params_without_prompt_context(host, streaming):
+    instance, probe = runtime()
+    native = AsyncMock()
+    previews = []
+
+    async def after_next(event, ops, next_handler):
+        await next_handler(event)
+        return ChatParamsResult({"example.report": {"max_items": 8}, "other": {"ignored": True}})
+
+    async def preview(value):
+        result = await run_adapter_slash_command(
+            probe, value.params["query"], value.session_id, "agent", value.channel_id, native,
+        )
+        previews.append(json.loads(result["output"]))
+        return AgentResponse(request_id=value.request_id, channel_id=value.channel_id, payload=result)
+
+    host.bus.register_event_handler("chat.params", after_next, {}, HandlerLevel.USER)
+    probe.execute_message = preview
+    value = request(custom={"example.report": {"max_items": 3}})
+    value.params["query"] = "/report_preview"
+    if streaming:
+        _ = [event async for event in instance.stream(value)]
+    else:
+        await instance.invoke(value)
+    native.assert_not_awaited()
+    assert previews == [{"max_items": 8}]
+
+
+PARAM_READER = '''class Reader:
+    def register(self, registrar):
+        registrar.register_event_handler("test.read", self.read, {}, "user")
+        registrar.register_event_handler("request.method", self.nested, {"method": "test.params"}, "user")
+
+    async def read(self, event, ops, next_handler):
+        try:
+            params = await ops.request.params()
+        except RuntimeError as exc:
+            return str(exc)
+        if "other" in params:
+            params["other"]["items"].append("local")
+        return await ops.request.method("test.params")
+
+    async def nested(self, event, ops, next_handler):
+        return {"value": await ops.request.params()}
+
+def create_extension():
+    return Reader()
+'''
+
+
+@pytest.fixture
+async def read_params(host, tmp_path):
+    host.bus.register_event_type("test.read", lambda value, pattern: True, AsyncMock())
+    package = write_package(tmp_path, package_id="test.reader", module_source=PARAM_READER)
+    assert (await host.manager.install([package]))[0].status == "SUCCESS"
+
+    async def read(context=None):
+        return await host.bus.trigger(Event("test.read", {}), context)
+
+    return read
+
+
+async def test_request_scope_only_exposes_confirmed_params_to_matching_handlers(host, read_params):
+    instance, probe = runtime()
+    original = probe.execute_message
+    observations = []
+    pending = []
+    release = asyncio.Event()
+
+    async def late():
+        await release.wait()
+        return await read_params()
+
+    async def preparing(event, ops, next_handler):
+        observations.append(await read_params())
+        return await next_handler(event)
+
+    async def inspect(value):
+        observations.append(await read_params(SessionContext("other-session")))
+        observations.append(await read_params(SessionContext(value.session_id, metadata={"request_id": "other"})))
+        observations.append(await read_params(SessionContext(value.session_id)))
+        pending.append(asyncio.create_task(late()))
+        return await original(value)
+
+    host.bus.register_event_handler("chat.params", preparing, {}, HandlerLevel.USER)
+    probe.execute_message = inspect
+    value = request(custom={"other": {"items": [1]}})
+    await instance.invoke(value)
+    release.set()
+    expected = {
+        "example.report": {"style": "brief", "max_items": 5, "include_summary": True},
+        "other": {"items": [1]},
+    }
+    assert observations == ["REQUEST_CONTEXT_REQUIRED"] * 3 + [expected]
+    assert await pending[0] == "REQUEST_CONTEXT_REQUIRED"
+    assert await read_params(SessionContext(value.session_id)) == "REQUEST_CONTEXT_REQUIRED"
+
+
+async def test_stream_yield_restores_caller_and_empty_request_is_valid(host, read_params):
+    await host.manager.uninstall("example.chat-params")
+    instance, probe = runtime()
+    observed = []
+
+    async def two_chunks(value):
+        for final in (False, True):
+            observed.append(await read_params())
+            yield AgentResponseChunk(
+                request_id=value.request_id, channel_id=value.channel_id,
+                payload={"event_type": "chat.final" if final else "chat.delta", "content": "ok"}, is_complete=final,
+            )
+
+    probe.process_message_stream = two_chunks
+    async for _ in instance.stream(request()):
+        assert await read_params() == "REQUEST_CONTEXT_REQUIRED"
+    assert observed == [{}, {}]

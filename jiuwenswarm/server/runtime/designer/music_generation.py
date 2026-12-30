@@ -139,7 +139,7 @@ def music_problem() -> str | None:
     """Why Design cannot generate BGM, or None when it can."""
     slot = music_slot()
     if not slot.enabled:
-        return "Music generation is switched off (MUSIC_GEN_ENABLED)."
+        return "Music generation is switched off. Enable Music Generation in Settings and try again."
     if slot.backend is None:
         return (
             "Music generation is not configured: set MUSIC_GEN_PROTOCOL "

@@ -322,14 +322,16 @@ async def test_reference_other_statuses_never_retry(events, status):
 async def test_reference_deadline_is_not_reset_between_attempts(events):
     calls = 0
 
+    # Same margin as the JEV deadline test: 15 ms was not enough for a loaded CI worker
+    # to finish the first attempt before the shared deadline.
     async def invoke(messages, *, tools, max_tokens, tracer_record_data):
         nonlocal calls
         calls += 1
-        await asyncio.sleep(0.025)
+        await asyncio.sleep(0.2)
         raise _http_error(429)
 
     with pytest.raises(TimeoutError):
-        await ReferenceProgressModel(_model(invoke), reference_timeout=0.04).invoke([])
+        await ReferenceProgressModel(_model(invoke), reference_timeout=0.3).invoke([])
     assert calls == 2
     terminal = [event for event in events if event["event"] == "terminal"]
     assert len(terminal) == 1 and terminal[0]["outcome"] == "deadline_exceeded"
@@ -464,9 +466,14 @@ async def test_jev_native_http_status_retries_are_not_multiplied(events, status)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
         client = ProgressJevSystemOneClient(api_key="mock-key", http_client=http_client)
-        await client.system_one({"state": "private"}, {"execution_quality": build_jev_question()}, request_timeout=0.2)
+        # Leave room for response handling and logging on loaded CI workers.
+        await client.system_one({"state": "private"}, {"execution_quality": build_jev_question()}, request_timeout=30)
     assert len(requests) == 3 and len(set(requests)) == 1
-    assert len([event for event in events if event["event"] == "terminal"]) == 1
+    retry_waits = [event for event in events if event["event"] == "retry_wait"]
+    assert [(event["retry_reason"], event["delay_source"], event["planned_delay_seconds"])
+            for event in retry_waits] == [(f"http_{status}", "retry_after", 0.0)] * 2
+    [terminal] = [event for event in events if event["event"] == "terminal"]
+    assert terminal["outcome"] == "success" and terminal["attempt_count"] == 3
 
 
 @pytest.mark.asyncio

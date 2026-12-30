@@ -17,6 +17,7 @@ import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { Switch } from '../Switch';
 import { usePersonalContextStore } from '../../stores';
 import {
+  type FetchItemError,
   type FetchProvider,
   type FetchRunProgress,
   type FetchRunRecord,
@@ -40,13 +41,31 @@ import feishuIcon from '../../assets/settings/channels/feishu.svg';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import bilibiliIcon from '../../assets/pcs-bilibili.svg';
+import { CardDetailsToggle, CategoryButton, CategoryHeader, MaintenanceIcon, ServiceCardFrame, StatusIcon } from './ServiceCardLayout';
+import { formatRunTimestamp } from './formatRunTimestamp';
+import { KnowledgeMaintenancePanel } from './KnowledgeMaintenancePanel';
 import './ServicesPanel.css';
 
 const POLL_INTERVAL_MS = 5000;
 /** 图谱节点数刷新间隔：stream_graph 为全量流式拉取，开销大于轻量状态轮询，独立用更长周期。 */
 const GRAPH_REFRESH_INTERVAL_MS = 15000;
 /** 后端 last_error_stage 的稳定标识，未知值统一回退到 unknown 文案。 */
-const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'publish', 'config', 'state', 'timeout', 'unknown']);
+const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'validation', 'publish', 'config', 'state', 'timeout', 'unknown']);
+
+function failureItemGroup(item: FetchItemError) {
+  if (item.kind === 'request') return 'request';
+  if (item.kind === 'source_reference' || item.kind === 'current_file') return 'current';
+  return 'retry';
+}
+
+function renderFailureItems(items: FetchItemError[]) {
+  return items.map((item) => (
+    <li key={`${item.item_ref}:${item.failed_at}:${item.code}`} className="pc-services__failure-item" data-testid="personal-context-service-failure-item">
+      <span className="pc-services__failure-item-ref">{item.item_ref}</span>
+      <span className="pc-services__failure-item-message">{item.message}</span>
+    </li>
+  ));
+}
 
 function runTimestampValue(value: string | null | undefined): number {
   const timestamp = value ? new Date(value).getTime() : Number.NEGATIVE_INFINITY;
@@ -59,14 +78,6 @@ function latestFetchRun(runs?: FetchRunRecord[]): FetchRunRecord | null {
     (latest, run) => (runTimestampValue(run.started_at) > runTimestampValue(latest.started_at) ? run : latest),
     runs[0],
   );
-}
-
-function formatRunTimestamp(value: string | null | undefined): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (part: number) => String(part).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 const PROVIDER_ICON: Record<FetchProvider, string> = {
@@ -102,6 +113,8 @@ export function PersonalContextServicesPanel({
     status,
     runHistories,
     loadingServices,
+    loadingConfig,
+    setKnowledgeMaintenance,
     pendingWrites,
     configNeedsReconciliation,
     batchRefresh,
@@ -118,6 +131,12 @@ export function PersonalContextServicesPanel({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<FetchServiceConfig | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<FetchProvider>(PROVIDER_ORDER[0]);
+  const refreshAfterMaintenance = useCallback(async () => {
+    if (usePersonalContextStore.getState().loadingGraph) return false;
+    await loadGraph();
+    return true;
+  }, [loadGraph]);
+  const [maintenanceSelected, setMaintenanceSelected] = useState(false);
   /** 用户是否手动点过分类；为 true 后不再自动切换默认分类。 */
   const [userTouched, setUserTouched] = useState(false);
   /** 上次轮询时是否有采集活动，用于运行→空闲边界补一次图谱刷新。 */
@@ -332,25 +351,18 @@ export function PersonalContextServicesPanel({
           </div>
         </div>
 
-                <div className="pc-services__layout">
+        <div className="pc-services__layout">
           {/* 左侧：内容源分类 */}
           <aside className="pc-services__categories">
             <div className="pc-services__categories-title">{t('personalContext.services.knowledgeSource')}</div>
             {PROVIDER_ORDER.map((p) => {
               const count = services.filter((s) => s.provider === p).length;
-              const active = p === selectedProvider;
+              const active = !maintenanceSelected && p === selectedProvider;
               const authorized = isProviderAuthorized(p);
               return (
-                <button
-                  key={p}
-                  type="button"
-                  className={`pc-services__cat${active ? ' is-active' : ''}${!authorized ? ' is-disabled' : ''}`}
-                  onClick={() => { setSelectedProvider(p); setUserTouched(true); }}
-                >
-                  <span className={'pc-services__cat-icon' + (p === 'gitcode' ? ' pc-services__cat-icon--gitcode' : '')}>
-                    <img src={PROVIDER_ICON[p]} alt="" />
-                  </span>
-                  <span className="pc-services__cat-name">{t(PROVIDER_LABEL_KEYS[p])}</span>
+                <CategoryButton key={p} active={active} unauthorized={!authorized} gitcode={p === 'gitcode'}
+                  icon={<img src={PROVIDER_ICON[p]} alt="" />} title={t(PROVIDER_LABEL_KEYS[p])}
+                  onClick={() => { setSelectedProvider(p); setMaintenanceSelected(false); setUserTouched(true); }}>
                   {authorized ? (
                     <span className="pc-services__cat-count">{count}</span>
                   ) : (
@@ -362,20 +374,29 @@ export function PersonalContextServicesPanel({
                       {t('personalContext.authorization.goAuthorize')}
                     </span>
                   )}
-                </button>
+                </CategoryButton>
               );
             })}
+            <CategoryButton active={maintenanceSelected} testId="personal-context-maintenance-category"
+              icon={<MaintenanceIcon />} title={t('personalContext.maintenance.title')}
+              onClick={() => { setMaintenanceSelected(true); setUserTouched(true); }} />
           </aside>
 
           {/* 右侧：当前分类内容 */}
           <section className="pc-services__list">
-            <div className="pc-services__list-head">
-              <div className="pc-services__list-head-left">
-                <span className={'pc-services__list-icon' + (selectedProvider === 'gitcode' ? ' pc-services__list-icon--gitcode' : '')}>
-                  <img src={PROVIDER_ICON[selectedProvider]} alt="" />
-                </span>
-                <h3 className="pc-services__list-title">{t(PROVIDER_LABEL_KEYS[selectedProvider])}</h3>
-              </div>
+            {maintenanceSelected ? <KnowledgeMaintenancePanel isConnected={isConnected} refreshKnowledge={refreshAfterMaintenance}
+              onSetAutomatic={(enabled) => setKnowledgeMaintenance({ maintenance_enabled: enabled })}
+              automaticWriteBlocked={loadingConfig || configNeedsReconciliation || status?.state === 'STOPPING' ||
+                !!pendingWrites.collection_enabled || !!pendingWrites.maintenance_enabled}
+              collectionSettled={(run) => !run.collection || !config?.fetch_services.some(
+                (service) => service.service_id === run.collection?.service_id,
+              ) || (runHistories[run.collection.service_id] ?? []).some(
+                (record) => !!record.finished_at && (record.run_id === run.collection?.run_id || (
+                  !!run.collection?.finished_at && runTimestampValue(record.finished_at) >= runTimestampValue(run.collection.finished_at)
+                )),
+              )} /> : <>
+            <CategoryHeader icon={<img src={PROVIDER_ICON[selectedProvider]} alt="" />}
+              title={t(PROVIDER_LABEL_KEYS[selectedProvider])} gitcode={selectedProvider === 'gitcode'}>
               {false && <button
                   type="button"
                   className="pc-services__collect-all"
@@ -386,7 +407,7 @@ export function PersonalContextServicesPanel({
                   {t('personalContext.services.collectAll')}
                 </button>
               }
-            </div>
+            </CategoryHeader>
 
             {categoryServices.length === 0 ? (
               <div className="pc-services__empty">
@@ -435,6 +456,7 @@ export function PersonalContextServicesPanel({
                 ))}
               </div>
             )}
+            </>}
           </section>
         </div>
         </div>
@@ -482,39 +504,6 @@ function NoDataIcon() {
       <path d="M39.9993 6C40.2773 6 40.5026 6.19725 40.5026 6.44058L40.5026 12.6086C40.5026 12.852 40.2773 13.0492 39.9993 13.0492C39.7214 13.0492 39.4961 12.852 39.4961 12.6086L39.4961 6.44058C39.4961 6.19725 39.7214 6 39.9993 6Z" fill="rgb(128,128,128)" fillRule="nonzero" />
       <path d="M0.503237 0C0.78117 0 1.00647 0.197253 1.00647 0.440575L1.00647 6.60863C1.00647 6.85195 0.78117 7.04921 0.503237 7.04921C0.225307 7.04921 0 6.85195 0 6.60863L0 0.440575C0 0.197253 0.225307 0 0.503237 0Z" fill="rgb(128,128,128)" fillRule="nonzero" transform="matrix(0.866025,0.5,-0.5,0.866025,56.1172,8.39185)" />
       <path d="M0.503238 0C0.781168 0 1.00648 0.197253 1.00648 0.440575L1.00648 6.60863C1.00648 6.85195 0.781168 7.0492 0.503238 7.0492C0.225307 7.0492 0 6.85195 0 6.60863L0 0.440575C0 0.197253 0.225307 0 0.503238 0Z" fill="rgb(128,128,128)" fillRule="nonzero" transform="matrix(0.866025,-0.5,0.5,0.866025,23.0117,8.89502)" />
-    </svg>
-  );
-}
-
-const STATUS_RING_PATH = 'M8 3C5.24 3 3 5.24 3 8C3 10.76 5.24 13 8 13C10.76 13 13 10.76 13 8C13 5.24 10.76 3 8 3ZM8 11C6.34 11 5 9.66 5 8C5 6.34 6.34 5 8 5C9.66 5 11 6.34 11 8C11 9.66 9.66 11 8 11Z';
-const STATUS_WAITING_PATHS = [
-  'M11 11L5 11L5 9.03003L3 9.03003L3 11C3 12.1 3.9 13 5 13L11 13C12.1 13 13 12.1 13 11L13 9.03003L11 9.03003L11 11Z',
-  'M11 3L5 3C3.9 3 3 3.9 3 5L3 7.03L5 7.03L5 5L11 5L11 7.03L13 7.03L13 5C13 3.9 12.1 3 11 3Z',
-];
-const STATUS_RING_COLORS: Record<string, string> = {
-  stateStopped: '#C2C2C2',
-  stateCompleted: '#5CB300',
-  statePartial: 'var(--color-feedback-warning)',
-  stateFailed: '#F23030',
-  stateCollecting: '#5CB300',
-  stateStopping: '#808080',
-  stateCancelled: 'var(--color-text-secondary)',
-};
-
-function StatusIcon({ statusKey }: { statusKey: string }) {
-  if (statusKey === 'stateWaiting') {
-    return (
-      <svg className="pc-services__status-svg" viewBox="0 0 16 16" width="14" height="14" fill="none">
-        <path d={STATUS_WAITING_PATHS[0]} fill="#0BB8B2" fillRule="nonzero" />
-        <path d={STATUS_WAITING_PATHS[1]} fill="#0BB8B2" fillRule="nonzero" />
-      </svg>
-    );
-  }
-  const color = STATUS_RING_COLORS[statusKey] ?? '#C2C2C2';
-  const pulse = statusKey === 'stateCollecting' ? ' pc-services__status-svg--pulse' : '';
-  return (
-    <svg className={`pc-services__status-svg${pulse}`} viewBox="0 0 16 16" width="14" height="14" fill="none">
-      <path d={STATUS_RING_PATH} fill={color} fillRule="nonzero" />
     </svg>
   );
 }
@@ -593,6 +582,18 @@ const ServiceCard = memo(function ServiceCard({
   const failureCode = resultRun?.last_error_code ?? '';
   const itemErrors = resultRun?.item_errors ?? [];
   const omittedItemErrors = resultRun?.omitted_item_errors ?? 0;
+  const currentFileErrors = itemErrors.filter((item) => failureItemGroup(item) === 'current');
+  const currentFileRefs = new Set(currentFileErrors.map((item) => item.item_ref));
+  const retryItems = itemErrors.filter((item) => failureItemGroup(item) === 'retry' && !currentFileRefs.has(item.item_ref));
+  const requestMessages = [...new Set(itemErrors.filter((item) => failureItemGroup(item) === 'request')
+    .map((item) => item.message))];
+  const validationFailed = lastRunFailed && failureStage === 'validation';
+  const blockedCount = validationFailed && resultRun
+    ? Math.max(0, resultRun.total_items - resultRun.completed_items - resultRun.failed_items)
+    : 0;
+  const showUnattributedStop = service.provider === 'local_files' && lastRunFailed && requestMessages.length === 0
+    && (failureStage === 'pipeline' || validationFailed)
+    && !currentFileErrors.some((item) => item.kind === 'source_reference');
   const showFailureDetail = !isStopping && !isCollecting
     && (lastRunPartial || (lastRunFailed && !!errorText) || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
   const failureDetailId = useId();
@@ -649,17 +650,16 @@ const ServiceCard = memo(function ServiceCard({
     const amount = total >= 1000 ? `${Number((total / 1000).toFixed(1))}K` : String(total);
     usageText = t('personalContext.services.tokenUsage', { amount });
   }
-  const capacity = terminalRun && resultRun.no_new_content !== true ? resultRun.capacity_maintenance : undefined;
   const resultText = [
     collectionResultText,
     resultRun?.collection_coverage?.pending_items ? t('personalContext.bilibili.pendingItems', { count: resultRun.collection_coverage.pending_items }) : '',
     resultRun?.collection_coverage?.incomplete_lanes?.length ? t('personalContext.bilibili.discoveryIncomplete') : '',
-    capacity?.removed_count ? t('personalContext.services.capacityRemoved', { count: capacity.removed_count }) : '',
-    capacity && capacity.status !== 'succeeded' ? t('personalContext.services.capacityIncomplete') : '',
     usageText,
   ].filter(Boolean).join(' · ');
 
   const percent = progress?.progress_percent;
+  const auditPhase = progress?.phase?.startsWith('reviewing') ? 'reviewing'
+    : progress?.phase?.startsWith('repairing') ? 'correcting' : progress?.phase === 'queued' ? 'queued' : null;
   const visionResultText = terminalRun
     ? visionRunResultMessages(resultRun).map((message) => t(message.key, { count: message.count })).join(' · ')
     : '';
@@ -685,10 +685,8 @@ const ServiceCard = memo(function ServiceCard({
     : undefined;
 
   return (
-    <div className="pc-services__card" data-testid="personal-context-service-card" data-variant={service.service_id}>
-      <div className="pc-services__card-head" title={service.service_id}>
-        {service.service_id}
-      </div>
+    <ServiceCardFrame title={service.service_id} tooltip={service.service_id}
+      testId="personal-context-service-card" variant={service.service_id}>
       <div className="pc-services__card-body">
         {/* 左：采样周期 + 上次采集时间 */}
         <div className="pc-services__card-schedule">
@@ -720,19 +718,10 @@ const ServiceCard = memo(function ServiceCard({
             {t(`personalContext.services.${statusKey}`)}
           </span>
           {showFailureDetail ? (
-            <button
-              type="button"
-              className="pc-services__details-toggle"
-              data-testid="personal-context-service-details-toggle"
-              aria-expanded={failureExpanded}
-              aria-controls={failureDetailId}
-              onClick={() => setExpandedFailureRun(failureExpanded ? null : failureRunKey)}
-            >
-              {t(failureExpanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
+            <CardDetailsToggle expanded={failureExpanded} detailsId={failureDetailId}
+              testId="personal-context-service-details-toggle"
+              label={t(failureExpanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
+              onClick={() => setExpandedFailureRun(failureExpanded ? null : failureRunKey)} />
           ) : null}
           {hasProgress && (
             <>
@@ -813,37 +802,51 @@ const ServiceCard = memo(function ServiceCard({
             </div>
           ) : null}
           <div className="pc-services__failure-counts" data-testid="personal-context-service-failure-counts">
-            {t('personalContext.services.failureCounts', {
+            {t(validationFailed ? 'personalContext.services.validationFailureCounts'
+              : 'personalContext.services.failureCounts', {
               total: resultRun?.total_items ?? 0,
               completed: resultRun?.completed_items ?? 0,
               failed: resultRun?.failed_items ?? 0,
             })}
           </div>
-          {service.provider === 'local_files' && lastRunFailed && failureStage === 'pipeline' && (
-            <div className="pc-services__failure-message">
-              {t('personalContext.services.failureFileUnknown')}
+          {showUnattributedStop && (
+            <div className="pc-services__failure-message" data-testid="personal-context-service-unattributed-stop">
+              {currentFileErrors.length > 0
+                ? t('personalContext.services.failureCauseSeparateFromFile')
+                : t('personalContext.services.failureFileUnknown')}
             </div>
           )}
-          {service.provider === 'local_files' && (itemErrors.length > 0 || omittedItemErrors > 0) && (
+          {requestMessages.map((message) => (
+            <div className="pc-services__failure-message" data-testid="personal-context-service-request-failure" key={message}>{message}</div>
+          ))}
+          {currentFileErrors.length > 0 && (
+            <>
+              <div data-testid="personal-context-service-current-failures-title">{t('personalContext.services.currentFileFailures')}</div>
+              <ul className="pc-services__failure-items" data-testid="personal-context-service-current-failures">{renderFailureItems(currentFileErrors)}</ul>
+            </>
+          )}
+          {blockedCount > 0 && (
+            <div data-testid="personal-context-service-failure-unpublished">
+              {t('personalContext.services.failureUnpublished', { count: blockedCount })}
+            </div>
+          )}
+          {service.provider === 'local_files' && retryItems.length > 0 && (
             <div>{t('personalContext.services.quarantinedFiles')}</div>
           )}
-          {(itemErrors.length > 0 || omittedItemErrors > 0) && (
+          {retryItems.length > 0 && (
             <ul className="pc-services__failure-items">
-              {itemErrors.map((item) => (
-                <li key={`${item.item_ref}:${item.failed_at}`} className="pc-services__failure-item">
-                  <span className="pc-services__failure-item-ref">{item.item_ref}</span>
-                  <span className="pc-services__failure-item-message">{item.message}</span>
-                </li>
-              ))}
-              {omittedItemErrors > 0 ? (
-                <li className="pc-services__failure-omitted" data-testid="personal-context-service-failure-omitted">
-                  {t('personalContext.services.failureOmitted', { count: omittedItemErrors })}
-                </li>
-              ) : null}
+              {renderFailureItems(retryItems)}
             </ul>
+          )}
+          {omittedItemErrors > 0 && (
+            <div className="pc-services__failure-omitted" data-testid="personal-context-service-failure-omitted">
+              {t('personalContext.services.failureOmitted', { count: omittedItemErrors })}
+            </div>
           )}
         </div>
       )}
+      {hasProgress && auditPhase && <div className="pc-services__result">{t(`personalContext.services.phases.${auditPhase}`)}</div>}
+      {terminalRun && resultRun.collection_audit === 'incomplete' && <div className="pc-services__result">{t('personalContext.services.auditIncomplete')}</div>}
       {visionResultText && (
         <div className="pc-services__result" data-testid="personal-context-service-vision-result">{visionResultText}</div>
       )}
@@ -856,6 +859,6 @@ const ServiceCard = memo(function ServiceCard({
           {manualRunBlockedReason}
         </div>
       )}
-    </div>
+    </ServiceCardFrame>
   );
 });

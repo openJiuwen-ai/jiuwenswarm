@@ -16,6 +16,10 @@
 用量通知也会在调度前复制同会话身份，无需把身份填写到命令参数中。
 Runtime 仍属于已被替换的管理器时返回 `STATE_UNAVAILABLE`，查询不会触发重建。
 
+查询抛出 `SessionQueryError` 时，`/session_state` 只返回错误码，例如
+`{"error":"STATE_ACCESS_DENIED"}`。插件主动拒绝查询时返回 `{"error":"DENIED"}`。
+两种情况下命令都在示例插件内结束，不返回会话状态或拒绝原因，也不调用原生命令。
+
 示例返回：
 
 ```json

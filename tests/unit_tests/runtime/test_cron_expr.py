@@ -6,6 +6,7 @@ import pytest
 from jiuwenswarm.runtime.cron.cron_expr import (
     clamp_wake_offset_for_delay_seconds,
     is_croniter_no_next_date,
+    is_one_shot_cron_expr,
     iso_to_one_shot_cron,
     next_cron_datetime,
     validate_cron_expression,
@@ -255,3 +256,32 @@ def test_next_cron_datetime_supports_far_future_fixed_year() -> None:
     assert next_cron_datetime("30 15 9 5 9 ? 2099", base) == datetime(
         2099, 9, 5, 9, 15, 30, tzinfo=timezone
     )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "0 30 17 29 4 ? 2027",  # 典型一次性：所有字段固定
+        "20 13 16 26 12 ? 2026",  # 秒/分都带值
+        "0 30 9 L 1 ? 2027",  # L 日 + 固定年月，仍只触发一次
+        "0 0 0 1 1 ? 2020",  # 过去年份的一次性：锚在表达式自己的年份上
+    ],
+)
+def test_is_one_shot_cron_expr_detects_single_occurrence(expression: str) -> None:
+    assert is_one_shot_cron_expr(expression, timezone="Asia/Shanghai") is True
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "0 0 9 * * ? *",  # 每天
+        "30 9 1 1 1",  # 5 段式：年份补 *，是周期
+        "0 30 9 1 * ? 2027",  # 固定年份但每月都跑
+        "0 30 9 1 1 ? 2027,2028",  # 多个年份
+        "0 0/30 * * * ? *",  # 步长
+        "0 30 9 31 2 ? 2027",  # 永不匹配：交给既有校验报错
+        "not a cron expression",  # 非法：交给既有校验报错
+    ],
+)
+def test_is_one_shot_cron_expr_ignores_recurring_or_invalid(expression: str) -> None:
+    assert is_one_shot_cron_expr(expression, timezone="Asia/Shanghai") is False

@@ -87,22 +87,22 @@ function StatusIcon({ status, className }: { status: WorkflowStatus; className?:
   const cls = className ?? 'w-4 h-4 shrink-0';
   switch (status) {
     case 'completed':
-      return <CircleCheck className={`${cls} text-emerald-500`} />;
+      return <CircleCheck className={`${cls} text-ok`} />;
     case 'failed':
-      return <CircleX className={`${cls} text-red-500`} />;
+      return <CircleX className={`${cls} text-danger`} />;
     case 'running':
-      return <Loader2 className={`${cls} text-blue-500 animate-spin`} />;
+      return <Loader2 className={`${cls} text-accent animate-spin`} />;
     case 'paused':
-      return <Pause className={`${cls} text-violet-500`} />;
+      return <Pause className={`${cls} text-team-paused`} />;
     case 'pending':
     case 'planned':
-      return <CircleDot className={`${cls} text-gray-400`} />;
+      return <CircleDot className={`${cls} text-text-meta`} />;
     case 'stopped':
-      return <Square className={`${cls} text-gray-400`} />;
+      return <Square className={`${cls} text-text-meta`} />;
     case 'waiting_for_human':
-      return <Smile className={`${cls} text-amber-500`} />;
+      return <Smile className={`${cls} text-warn`} />;
     default:
-      return <Circle className={`${cls} text-gray-400`} />;
+      return <Circle className={`${cls} text-text-meta`} />;
   }
 }
 
@@ -146,7 +146,7 @@ function ProgressBar({ completed, total, status, runStatus }: {
     <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
       <div className="swarmflow-run-progress-track w-16 h-1.5 shrink-0 rounded-full bg-secondary overflow-hidden">
         <div
-          className="h-full rounded-full bg-blue-500 transition-all"
+          className="h-full rounded-full bg-accent transition-all"
           style={{ width: `${pct}%` }}
         />
       </div>
@@ -161,15 +161,15 @@ function ProgressBar({ completed, total, status, runStatus }: {
 
 function statusDotColor(status: WorkflowStatus): string {
   switch (status) {
-    case 'completed': return 'bg-emerald-500';
-    case 'running': return 'bg-blue-500 animate-pulse';
-    case 'paused': return 'bg-violet-500';
-    case 'failed': return 'bg-red-500';
-    case 'waiting_for_human': return 'bg-amber-500';
+    case 'completed': return 'bg-ok';
+    case 'running': return 'bg-accent animate-pulse';
+    case 'paused': return 'bg-team-paused';
+    case 'failed': return 'bg-danger';
+    case 'waiting_for_human': return 'bg-warn';
     case 'pending':
-    case 'planned': return 'bg-gray-400';
-    case 'stopped': return 'bg-gray-600';
-    default: return 'bg-gray-400';
+    case 'planned': return 'bg-text-disabled';
+    case 'stopped': return 'bg-text-weak';
+    default: return 'bg-text-disabled';
   }
 }
 
@@ -190,7 +190,7 @@ function IterationStrip<T extends { status: WorkflowStatus }>({
           key={i}
           type="button"
           className={`w-2.5 h-2.5 rounded-full transition-all hover:scale-125 ${statusDotColor(member.status)} ${
-            i === selectedIndex ? 'ring-2 ring-blue-400 ring-offset-1 ring-offset-card' : ''
+            i === selectedIndex ? 'ring-2 ring-accent ring-offset-1 ring-offset-card' : ''
           }`}
           title={t('swarmflow.iterationDotTitle', { index: i + 1, status: member.status })}
           data-testid="team-area-swarmflow-iteration-dot"
@@ -243,7 +243,7 @@ function AgentLoopNode({
         ) : (
           <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
         )}
-        <RefreshCw className={`w-4 h-4 shrink-0 text-purple-500 ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
+        <RefreshCw className={`w-4 h-4 shrink-0 text-team-subworkflow ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
         <span className="text-sm font-medium text-text break-words" title={name}>{name}</span>
         <span className="text-xs text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: members.length })}</span>
         <span className="text-xs text-text-muted shrink-0">
@@ -343,7 +343,7 @@ function PhaseLoopNode({
         ) : (
           <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
         )}
-        <RefreshCw className={`w-4 h-4 shrink-0 text-purple-500 ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
+        <RefreshCw className={`w-4 h-4 shrink-0 text-team-subworkflow ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
         <span className="text-sm font-medium text-text break-words" title={baseName}>{baseName}</span>
         <span className="text-xs text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: members.length })}</span>
         <span className="text-xs text-text-muted shrink-0">
@@ -441,15 +441,15 @@ function detailChipBadge(
 function roleTagCls(status: WorkflowStatus): string {
   switch (status) {
     case 'completed':
-      return 'text-emerald-600 dark:text-emerald-300';
+      return 'text-ok';
     case 'failed':
-      return 'text-red-600 dark:text-red-300';
+      return 'text-danger';
     case 'running':
-      return 'text-blue-600 dark:text-blue-300';
+      return 'text-accent';
     case 'paused':
-      return 'text-violet-600 dark:text-violet-300';
+      return 'text-team-paused';
     case 'waiting_for_human':
-      return 'text-amber-600 dark:text-amber-300';
+      return 'text-warn';
     default:
       return 'text-text-muted';
   }
@@ -684,10 +684,10 @@ function AgentNode({
         {!hasSessionTree && <div className="w-[18px] shrink-0" />}
         {isFork ? (
           <>
-            <GitBranch className="w-4 h-4 shrink-0 text-purple-500" />
+            <GitBranch className="w-4 h-4 shrink-0 text-team-subworkflow" />
             {/* fork 徽章紧跟分叉图标之后、label 之前，与图标同紫色成组 */}
             <span
-              className="text-[10px] text-purple-500 shrink-0 bg-purple-500/10 px-1 rounded"
+              className="text-[10px] text-team-subworkflow shrink-0 bg-team-subworkflow/10 px-1 rounded"
               title={agent.parent_session_id ? t('swarmflow.forkFromSession', { name: forkParentDisplay(agent.parent_session_id) }) : t('swarmflow.forkChildSession')}
             >
               fork{agent.parent_session_id ? `(${forkParentDisplay(agent.parent_session_id)})` : ''}
@@ -752,12 +752,12 @@ function AgentNode({
           {agent.name}
         </span>
         {verdict && (
-          <span className={`shrink-0 text-[11px] font-medium px-1.5 py-0.5 rounded-full ${
+          <span data-testid="team-area-swarmflow-agent-verdict" data-variant={agent.id} className={`shrink-0 text-[11px] font-medium px-1.5 py-0.5 rounded-full ${
             verdict.type === 'pass'
-              ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300'
+              ? 'bg-ok-subtle text-tag-success'
               : verdict.type === 'fail'
-              ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300'
-              : 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300'
+              ? 'bg-danger-subtle text-tag-danger'
+              : 'bg-warn-subtle text-tag-warning'
           }`}>
             {verifyVoteText(t, verdict)}
           </span>
@@ -795,7 +795,7 @@ function AgentNode({
           </button>
         )}
         {agent.status === 'waiting_for_human' && (
-          <span className="text-xs text-amber-500 shrink-0 animate-pulse" data-testid="team-area-swarmflow-agent-waiting-hint">
+          <span className="text-xs text-warn shrink-0 animate-pulse" data-testid="team-area-swarmflow-agent-waiting-hint">
             {t('swarmflow.clickToReply')}
           </span>
         )}
@@ -837,12 +837,12 @@ function AgentNode({
               >
                 <span>{sec.icon} {sec.label}</span>
                 {badge.value && (
-                  <span className="ml-0.5 px-1 rounded bg-black/10 dark:bg-white/10 text-[9px] tabular-nums opacity-80">
+                  <span className="ml-0.5 px-1 rounded bg-text/10 text-[9px] tabular-nums opacity-80">
                     {badge.unit ? `${badge.value} ${badge.unit}` : badge.value}
                   </span>
                 )}
                 {badge.cache && (
-                  <span className="ml-0.5 px-1 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 text-[9px] tabular-nums">
+                  <span className="ml-0.5 px-1 rounded-full bg-team-verify/10 text-team-verify text-[9px] tabular-nums">
                     cache {badge.cache}
                   </span>
                 )}
@@ -878,11 +878,11 @@ function AgentNode({
       )}
       {((agent.error || agent.error_preview) && !showDetail) && (
         <div
-          className="flex items-start gap-1.5 px-2 pb-1 text-xs text-red-400/80"
+          className="flex items-start gap-1.5 px-2 pb-1 text-xs text-danger/80"
           style={{ paddingLeft: `${depth * 20 + 28}px` }}
           data-testid="team-area-swarmflow-agent-error-preview"
         >
-          <span className="shrink-0 text-red-400/40">└</span>
+          <span className="shrink-0 text-danger/40">└</span>
           <span className="min-w-0 flex-1 truncate">{agent.error ?? agent.error_preview}</span>
         </div>
       )}
@@ -932,10 +932,10 @@ function AgentNode({
 // ── verify 单层面板（一个 verify() = 一个面板；同 label 多轮靠圆点切换，无汇总层） ──
 
 function verifyRoundDotCls(group: WorkflowVerifyGroup): string {
-  if (group.status !== 'settled') return 'bg-blue-500 animate-pulse';
-  if (group.verdict === 'pass') return 'bg-emerald-500';
-  if (group.verdict === 'fail') return 'bg-red-500';
-  return 'bg-amber-500';
+  if (group.status !== 'settled') return 'bg-accent animate-pulse';
+  if (group.verdict === 'pass') return 'bg-ok';
+  if (group.verdict === 'fail') return 'bg-danger';
+  return 'bg-warn';
 }
 
 // 评审员行 role：优先 votes[].role（按 name 精确 join）；旧 run 无 votes 时回退
@@ -1033,12 +1033,12 @@ function VerifyPanel({
   // Border color encodes the round state; the panel body stays transparent
   // (no state tint) so only the outline distinguishes verify groups.
   const borderCls = !settled
-    ? 'border-cyan-500/40'
+    ? 'border-team-verify/40'
     : verdict === 'fail'
-      ? 'border-red-500/50'
+      ? 'border-danger/50'
       : verdict === 'pass'
-        ? 'border-violet-500/40'
-        : 'border-amber-500/50';
+        ? 'border-team-paused/40'
+        : 'border-warn/50';
   const openWhole = (key: 'prompt' | 'outcome') => {
     const text = key === 'prompt' ? wholeInputText : wholeOutputText;
     if (text) {
@@ -1100,7 +1100,7 @@ function VerifyPanel({
         ) : (
           <ChevronRight className="w-3.5 h-3.5 text-text-muted shrink-0" />
         )}
-        <span className="text-sm text-cyan-600 dark:text-cyan-300 shrink-0">▦</span>
+        <span className="text-sm text-team-verify shrink-0">▦</span>
         <span className="text-sm font-medium text-text" title={group.label}>{group.label}</span>
         {group.threshold != null && (
           <span className="text-xs text-text-muted shrink-0">{t('swarmflow.verifyThreshold', { count: group.threshold })}</span>
@@ -1108,20 +1108,20 @@ function VerifyPanel({
         {!settled ? (
           <span className="text-xs text-text-muted shrink-0">{t('swarmflow.verifyReviewing')}</span>
         ) : verdict === 'pass' ? (
-          <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 shrink-0" data-testid="team-area-swarmflow-verify-panel-verdict">
+          <span className="text-xs px-1.5 py-0.5 rounded bg-ok/15 text-tag-success shrink-0" data-testid="team-area-swarmflow-verify-panel-verdict" data-variant="pass">
             {t('swarmflow.verifyPass')}
           </span>
         ) : verdict === 'fail' ? (
-          <span className="text-xs px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-300 shrink-0" data-testid="team-area-swarmflow-verify-panel-verdict">
+          <span className="text-xs px-1.5 py-0.5 rounded bg-danger/15 text-tag-danger shrink-0" data-testid="team-area-swarmflow-verify-panel-verdict" data-variant="fail">
             {t('swarmflow.verifyFail')}
           </span>
         ) : (
-          <span className="text-xs px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0" data-testid="team-area-swarmflow-verify-panel-verdict">
+          <span className="text-xs px-1.5 py-0.5 rounded bg-warn/15 text-tag-warning shrink-0" data-testid="team-area-swarmflow-verify-panel-verdict" data-variant="undecided">
             {t('swarmflow.verifyUndecided')}
           </span>
         )}
         {settled && verdict == null && undecided > 0 && (
-          <span className="text-xs text-amber-500 shrink-0">
+          <span className="text-xs text-warn shrink-0">
             {t('swarmflow.verifyVotesMissing', { count: undecided })}
           </span>
         )}
@@ -1133,7 +1133,7 @@ function VerifyPanel({
                 key={r.group.id}
                 type="button"
                 className={`w-2.5 h-2.5 rounded-full transition-all hover:scale-125 ${verifyRoundDotCls(r.group)} ${
-                  i === selectedIdx ? 'ring-2 ring-cyan-400 ring-offset-1 ring-offset-card' : ''
+                  i === selectedIdx ? 'ring-2 ring-team-verify ring-offset-1 ring-offset-card' : ''
                 }`}
                 title={t('swarmflow.verifyRound', { count: i + 1, verdict: verifyRoundText(t, r.group) })}
                 data-testid="team-area-swarmflow-verify-panel-dot"
@@ -1150,31 +1150,31 @@ function VerifyPanel({
         <div className="flex items-center gap-1.5 shrink-0 ml-auto" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
-            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 transition-colors"
+            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/20 transition-colors"
             data-testid="team-area-swarmflow-verify-panel-input"
             onClick={() => openWhole('prompt')}
           >
             <span>▶ {t('swarmflow.sectionInput')}</span>
             {input > 0 && (
-              <span className="px-1 rounded bg-black/10 dark:bg-white/10 text-[9px] tabular-nums opacity-80">
+              <span className="px-1 rounded bg-text/10 text-[9px] tabular-nums opacity-80">
                 {compactTokenLabel(input)} tok
               </span>
             )}
             {cacheRate != null && (
-              <span className="ml-0.5 px-1 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 text-[9px] tabular-nums">
+              <span className="ml-0.5 px-1 rounded-full bg-team-verify/10 text-team-verify text-[9px] tabular-nums">
                 cache {cacheRate}%
               </span>
             )}
           </button>
           <button
             type="button"
-            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok-subtle px-2 py-0.5 text-[11px] font-medium text-tag-success hover:bg-ok/20 transition-colors"
             data-testid="team-area-swarmflow-verify-panel-output"
             onClick={() => openWhole('outcome')}
           >
             <span>◀ {t('swarmflow.sectionOutput')}</span>
             {output > 0 && (
-              <span className="px-1 rounded bg-black/10 dark:bg-white/10 text-[9px] tabular-nums opacity-80">
+              <span className="px-1 rounded bg-text/10 text-[9px] tabular-nums opacity-80">
                 {compactTokenLabel(output)} tok
               </span>
             )}
@@ -1212,7 +1212,7 @@ function VerifyPanel({
               data-testid="team-area-swarmflow-verify-panel-pending"
               data-variant={group.id}
             >
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
               <span>
                 {t('swarmflow.verifyReviewersPending', {
                   names: (group.reviewer_labels ?? []).join('、') || `${group.reviewers ?? '?'}`,
@@ -1349,7 +1349,7 @@ function PhaseNode({
         ts: firstTs,
         el: (
           <div key={`vpanel-${rounds[0].group.label}`} className="relative pl-4 py-0.5">
-            <div className="absolute left-0 top-1/2 -translate-y-1/2 w-3 border-t border-cyan-500/30" />
+            <div className="absolute left-0 top-1/2 -translate-y-1/2 w-3 border-t border-team-verify/30" />
             <VerifyPanel
               rounds={rounds}
               phaseAgents={phase.agents ?? []}
@@ -1409,7 +1409,7 @@ function PhaseNode({
           {phase.name}
         </span>
         {phase.phase_type === 'child' && (
-          <span className="text-xs px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-500 shrink-0" data-testid="team-area-swarmflow-phase-sub-workflow-badge">
+          <span className="text-xs px-1.5 py-0.5 rounded bg-team-subworkflow/10 text-team-subworkflow shrink-0" data-testid="team-area-swarmflow-phase-sub-workflow-badge">
             {t('swarmflow.subWorkflow')}
           </span>
         )}
@@ -1630,7 +1630,7 @@ function RunNode({
             grid 模板换到第二行、左沿对齐名称轨。 */}
         <div className="swarmflow-run-metrics flex min-w-0 items-center gap-x-2 gap-y-2" data-testid="team-area-swarmflow-run-metrics">
           {waitingCount > 0 && (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 shrink-0 animate-pulse" data-testid="team-area-swarmflow-run-waiting-badge" data-variant={run.id}>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-warn-subtle text-tag-warning shrink-0" data-testid="team-area-swarmflow-run-waiting-badge" data-variant={run.id}>
               {t('swarmflow.waitingForHuman', { count: waitingCount })}
             </span>
           )}
@@ -1641,8 +1641,8 @@ function RunNode({
               <span
                 className={`text-xs shrink-0 tabular-nums px-1.5 py-0.5 rounded-full ${
                   run.budget.exhausted
-                    ? 'bg-red-500/10 text-red-500'
-                    : 'bg-blue-500/10 text-blue-500'
+                    ? 'bg-danger-subtle text-tag-danger'
+                    : 'bg-tag-info text-tag-info'
                 }`}
                 title={t('swarmflow.sessionBudget')}
                 data-testid="team-area-swarmflow-run-budget"
@@ -1658,10 +1658,12 @@ function RunNode({
               <span
                 className={`text-xs shrink-0 tabular-nums px-1.5 py-0.5 rounded-full ${
                   run.workflow_budget.exhausted
-                    ? 'bg-red-500/10 text-red-500'
-                    : 'bg-green-500/10 text-green-500'
+                    ? 'bg-danger-subtle text-tag-danger'
+                    : 'bg-ok-subtle text-tag-success'
                 }`}
                 title={t('swarmflow.runBudget')}
+                data-testid="team-area-swarmflow-workflow-budget"
+                data-variant={run.id}
               >
                 {t('swarmflow.runBudgetShort')} {formatBudgetK(run.workflow_budget)}
                 {run.workflow_budget.total == null && (
@@ -1671,7 +1673,11 @@ function RunNode({
             )}
           </div>
           {budgetExhaustedScope && (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-red-500/10 text-red-500 shrink-0">
+            <span
+              className="text-xs px-2 py-0.5 rounded-full bg-danger-subtle text-tag-danger shrink-0"
+              data-testid="team-area-swarmflow-budget-exhausted"
+              data-variant={run.id}
+            >
               {t(
                 budgetExhaustedScope === 'session'
                   ? 'swarmflow.budgetExhaustedSession'
@@ -1687,7 +1693,7 @@ function RunNode({
               <button
                 type="button"
                 title={t(controlsDisabled ? 'swarmflow.controlsDisabledHint' : 'swarmflow.pauseResumeHint')}
-                className={`${controlBtnClass} hover:text-amber-500`}
+                className={`${controlBtnClass} hover:text-warn`}
                 disabled={controlsDisabled || pendingControl !== null}
                 data-testid="team-area-swarmflow-run-pause-btn"
                 data-variant={run.status === 'running' ? 'pause' : 'resume'}
@@ -1716,7 +1722,7 @@ function RunNode({
                 }}
               >
                 {pendingControl === 'pause' || pendingControl === 'resume' ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+                  <Loader2 className="w-4 h-4 animate-spin text-warn" />
                 ) : run.status === 'running' ? (
                   <Pause className="w-4 h-4" />
                 ) : (
@@ -1726,7 +1732,7 @@ function RunNode({
               <button
                 type="button"
                 title={t(controlsDisabled ? 'swarmflow.controlsDisabledHint' : 'swarmflow.stopHint')}
-                className={`${controlBtnClass} hover:text-red-500`}
+                className={`${controlBtnClass} hover:text-danger`}
                 disabled={controlsDisabled || pendingControl !== null}
                 data-testid="team-area-swarmflow-run-stop-btn"
                 onClick={() => {
@@ -1741,7 +1747,7 @@ function RunNode({
                 }}
               >
                 {pendingControl === 'stop' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-red-500" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-danger" />
                 ) : (
                   <Square className="w-3.5 h-3.5" />
                 )}
@@ -1765,10 +1771,10 @@ function RunNode({
               activeKey: 'error',
             })
           }
-          className="flex w-full items-start gap-1.5 px-3 py-1.5 text-left text-xs text-red-400/90 hover:bg-red-500/5"
+          className="flex w-full items-start gap-1.5 px-3 py-1.5 text-left text-xs text-danger/90 hover:bg-danger/5"
           data-testid="team-area-swarmflow-run-error"
         >
-          <CircleX className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-400/70" />
+          <CircleX className="w-3.5 h-3.5 shrink-0 mt-0.5 text-danger/70" />
           <span className="flex-1 min-w-0 truncate">{run.error}</span>
         </button>
       )}
@@ -1783,10 +1789,10 @@ function RunNode({
               activeKey: 'result',
             })
           }
-          className="flex w-full items-start gap-1.5 px-3 py-1.5 text-left text-xs text-text-muted hover:bg-emerald-500/5"
+          className="flex w-full items-start gap-1.5 px-3 py-1.5 text-left text-xs text-text-muted hover:bg-ok/5"
           data-testid="team-area-swarmflow-run-result"
         >
-          <CircleCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-500/70" />
+          <CircleCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-ok/70" />
           <span className="flex-1 min-w-0 truncate">{run.result}</span>
         </button>
       )}

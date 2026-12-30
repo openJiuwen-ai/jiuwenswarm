@@ -110,10 +110,13 @@ class AssetsManagement:
             payload = {"code": code, "error": code, "can_submit": False,
                        "errors": [{"code": code, "field": getattr(exc, "field", "")}]}
             ok = False
-        except Exception:
+        except Exception as exc:
             payload = {"code": "PUBLISH_UNAVAILABLE", "error": "PUBLISH_UNAVAILABLE", "can_submit": False}
             ok = False
-            logger.error("event=asset_publish.rpc_failed service=agentserver method=%s", method)
+            logger.error(
+                "event=asset_publish.rpc_failed service=agentserver method=%s error_type=%s",
+                method, type(exc).__name__,
+            )
         finally:
             trace_id = publish_trace_id()
             reset_publish_trace(trace)

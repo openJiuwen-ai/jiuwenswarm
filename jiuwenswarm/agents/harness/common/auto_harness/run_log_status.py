@@ -354,6 +354,16 @@ def read_key_events_reverse(log_path: Path, max_events: int = 20) -> list[dict[s
                     except json.JSONDecodeError:
                         continue
 
+            # The first line of the file (or the only line) remains in `buffer`
+            # after the loop exits at pos == 0 and must still be parsed.
+            if pos == 0 and len(events) < max_events and buffer.strip():
+                try:
+                    entry = json.loads(buffer)
+                    if entry.get("event_type") in KEY_EVENT_TYPES:
+                        events.append(entry)
+                except json.JSONDecodeError:
+                    pass
+
     except Exception as exc:
         logger.warning("[AutoHarnessRunLogStatus] Failed to reverse read %s: %s", log_path, exc)
 

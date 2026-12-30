@@ -195,6 +195,43 @@ async def test_handle_message_reports_json_error_when_peer_is_open() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw", ["[]", "123", '"x"', "null"])
+async def test_handle_message_reports_parse_error_for_non_object_frame(raw: str) -> None:
+    """顶层非对象的帧必须回单帧解析错误，而不是在旧载荷分支抛 AttributeError。"""
+    ws = FakeWebSocket()
+    await _AgentWsTestHarness.__new__(_AgentWsTestHarness).handle_message_for_test(
+        ws,
+        raw,
+        asyncio.Lock(),
+    )
+
+    assert len(ws.sent) == 1
+    assert ws.sent[0]["status"] == "failed"
+    assert ws.sent[0]["response_kind"] == "e2a.error"
+
+
+@pytest.mark.asyncio
+async def test_handle_message_ignores_reject_send_error_when_peer_is_closed(caplog) -> None:
+    """未知 method 的拒绝帧发送时若连接已关闭，应静默容忍而非抛 ConnectionClosed。"""
+    target_logger = logging.getLogger("jiuwenswarm.server.agent_ws_server")
+    target_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.INFO, logger=target_logger.name)
+    frame = json.dumps(
+        {"method": "__unsupported_method__", "request_id": "r1", "channel_id": "c1"}
+    )
+    try:
+        await _AgentWsTestHarness.__new__(_AgentWsTestHarness).handle_message_for_test(
+            ClosedFakeWebSocket(),
+            frame,
+            asyncio.Lock(),
+        )
+    finally:
+        target_logger.removeHandler(caplog.handler)
+
+    assert "method" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_handle_message_dispatches_registered_gateway_adapter() -> None:
     """Migrated project RPCs must not fall through to generic chat handling."""
     class ProjectListAdapter:

@@ -81,3 +81,18 @@ async def test_plain_token_parser_does_not_dispatch_a_thread():
         assert threading.get_ident() == loop_thread
         return chunk.payload
     assert await run_stream_parser(parse, SimpleNamespace(type="llm_output", payload="hello")) == "hello"
+
+
+@pytest.mark.asyncio
+async def test_eval_cancelled_usage_skips_history_record_preparation(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.session import history_io
+
+    monkeypatch.setattr(history_io, "_SKIP_EVAL_PROCESS_HISTORY", True)
+
+    class UnreadablePayload:
+        @property
+        def payload(self):
+            pytest.fail("Skipped usage must not prepare a transcript record")
+
+    await interface.persist_cancelled_llm_usage(UnreadablePayload(), request=None, session_id="s1")

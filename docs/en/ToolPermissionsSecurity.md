@@ -8,6 +8,13 @@ The main configuration file is typically `~/.jiuwenswarm/config/config.yaml`; yo
 
 ## 1. Overview
 
+**Windows administrator consent (UAC):** Allowing a tool in the app does not grant Windows
+administrator rights. Check the target first. Group only related changes explicitly authorized
+by the user. The local shell limits recognized elevated launches to one per request.
+Confirm only in the Windows dialog, never by sharing a password in chat. Stop on cancellation.
+If the result is uncertain, check the target read-only instead of retrying via other tools,
+registry edits or scheduled tasks. Each new request requires its own authorization.
+
 | Capability | Description |
 |-----------|-------------|
 | **Three-tier actions** | `allow` executes directly; `ask` requires user confirmation (Web/CLI, etc.); `deny` rejects. |

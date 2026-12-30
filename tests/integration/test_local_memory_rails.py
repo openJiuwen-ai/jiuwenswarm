@@ -145,7 +145,7 @@ async def test_swarm_local_ordinary_and_task_round_trip(scene, local_memory, tmp
     from jiuwenswarm.common.team_memory_binding import team_memory_user_context
 
     config, requests = local_memory
-    resolved = resolve_memory_plugin_options(config, {}, {})
+    resolved = resolve_memory_plugin_options(config)
     assert resolved["connection"] == "local"
     config["memory"]["builtin"]["jiuwen"] = resolved
     monkeypatch.setattr(

@@ -1,21 +1,23 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { yieldBrowserTask } from '../../utils/yieldBrowserTask';
 import { LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Message, ToolExecution } from '../../types';
-import { MessageItem } from './MessageItem';
+import { ContentAfterSlotHost, MessageItem } from './MessageItem';
 import { ToolGroupDisplay } from './ToolGroupDisplay';
 import { useNow, formatDurationPrecise } from './chatTimelineClock';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { useAppearancePart, useBrandImage } from '../../features/webui/react/appearanceBrand';
+import { TeamLeaderAvatar, TimelineAvatar, type ReplyState } from '../TeamMemberAvatar';
 import WaitingStatusIcon from '../../assets/work-mode/status-waiting.svg?react';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
 import { AgentAvatar } from '../AgentAvatar';
-import { useChatStore, useSessionStore } from '../../stores';
+import { parseConversationKey, useChatStore, useSessionStore } from '../../stores';
+import { WebUIHost } from '../../features/webui/react/WebUIHost';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useConversationLeaderIdentity } from '../../features/teamOrganization/leaderIdentity';
 import type { AgentGroupIdentity } from '../../features/agentManagement';
-import type { TeamLeaderIdentity } from '../../features/teamLeaderIdentity';
+import { resolveTeamLeaderDisplayName, type TeamLeaderIdentity } from '../../features/teamLeaderIdentity';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import type { ReasoningSegment } from '../../stores/chatStore';
 import { filterPublishedHistoryBatch } from '../../features/historyPagination';
@@ -149,14 +151,32 @@ function getExecutionList(executions: Map<string, ToolExecution>, order: string[
   return next;
 }
 
+/** A request without a reply row has no native portrait to show if the package image fails. */
+function EmptyReplyAvatar({ src, state }: { src: string; state: ReplyState }) {
+  const image = useBrandImage(src, '');
+  if (!image.src) return null;
+  return (
+    <img
+      {...image}
+      alt=""
+      className="h-7 w-7 object-contain"
+      data-testid="chat-panel-reply-avatar"
+      data-reply-state={state}
+    />
+  );
+}
+
 function TeamLeaderDisplay({ identity, className }: { identity?: TeamLeaderIdentity | null; className?: string }) {
-  if (identity) {
-    return <AgentAvatar identityOverride={identity} alt="" className={className} showName />;
-  }
+  const { i18n } = useTranslation();
   return (
     <>
-      <TeamMemberAvatar member="team_leader" className={className} />
-      <span className="chat-avatar-name">Jiuwen</span>
+      <TeamLeaderAvatar
+        className={className}
+        originalFace={identity ? <AgentAvatar identityOverride={identity} alt="" className={className} /> : undefined}
+      />
+      <span className="chat-avatar-name" data-testid={identity ? 'chat-panel-agent-avatar-name' : undefined}>
+        {identity ? resolveTeamLeaderDisplayName(identity, i18n.language) : 'Jiuwen'}
+      </span>
     </>
   );
 }
@@ -173,15 +193,13 @@ function TeamGroupDisplay({
   const { i18n } = useTranslation();
   if (identity) {
     return (
-      <AgentAvatar
-        identityOverride={{
+      <TeamLeaderDisplay
+        identity={{
           agentTemplateId: identity.id,
           displayName: resolveTeamGroupDisplayName(identity, i18n.language),
           ...(identity.avatarUrl ? { avatar: identity.avatarUrl } : {}),
         }}
-        alt=""
         className={className}
-        showName
       />
     );
   }
@@ -414,6 +432,103 @@ function CompletedWorkChip({
   );
 }
 
+const REASONING_FOLLOW_THRESHOLD_PX = 32;
+// Start a new text node once the tail grows past this size. No content is truncated.
+const REASONING_TEXT_NODE_SIZE = 8192;
+
+function ReasoningBody({ body, live }: { body: string; live: boolean }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const renderedText = useRef('');
+  const autoScrollRef = useRef(true);
+
+  useLayoutEffect(() => {
+    const text = textRef.current;
+    const previous = renderedText.current;
+    if (!text || previous === body) return;
+
+    const render = () => {
+      renderedText.current = body;
+      if (!body.startsWith(previous)) {
+        text.textContent = body;
+        return;
+      }
+      // This container owns only text nodes. Keep the laid-out prefix intact.
+      const tail = text.lastChild as Text | null;
+      const delta = body.slice(previous.length);
+      if (tail && tail.length < REASONING_TEXT_NODE_SIZE) tail.appendData(delta);
+      else text.append(delta);
+    };
+    if (!previous || !live || typeof requestAnimationFrame === 'undefined') {
+      render();
+      return;
+    }
+    // Multiple mutations before one layout can force a full paragraph reshape in Chromium.
+    const frame = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(frame);
+  }, [body, live]);
+
+  useEffect(() => {
+    const viewport = bodyRef.current;
+    const text = textRef.current;
+    if (!live || !viewport || !text || typeof ResizeObserver === 'undefined') return;
+
+    let lastTop = viewport.scrollTop;
+    let viewportHeight = 0;
+    let textHeight = 0;
+    const bottom = () => Math.max(0, textHeight - viewportHeight);
+    const updateFollow = () => {
+      const top = viewport.scrollTop;
+      if (top < lastTop) {
+        autoScrollRef.current = false;
+      } else if (top > lastTop && bottom() - top <= REASONING_FOLLOW_THRESHOLD_PX) {
+        autoScrollRef.current = true;
+      }
+      lastTop = top;
+    };
+    const handleWheel = (event: WheelEvent) => {
+      // The bottom can move between a wheel gesture and its scroll event.
+      if (event.defaultPrevented || event.ctrlKey || event.shiftKey || event.deltaMode !== event.DOM_DELTA_PIXEL) {
+        return;
+      }
+      if (event.deltaY > 0 && lastTop + event.deltaY >= bottom()) {
+        autoScrollRef.current = true;
+      }
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      // Compare user movement with the previous layout before accounting for newly wrapped lines.
+      const previousBottom = bottom();
+      updateFollow();
+      for (const entry of entries) {
+        if (entry.target === viewport) viewportHeight = entry.contentRect.height;
+        else textHeight = entry.contentRect.height;
+      }
+      // Reflow can clamp scrollTop to a smaller bottom without a user scroll.
+      if (bottom() < previousBottom && lastTop >= bottom() - 1) autoScrollRef.current = true;
+      if (autoScrollRef.current) {
+        viewport.scrollTop = textHeight;
+        lastTop = viewport.scrollTop;
+      }
+    });
+    viewport.addEventListener('scroll', updateFollow);
+    viewport.addEventListener('wheel', handleWheel, { passive: true });
+    observer.observe(viewport);
+    observer.observe(text);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', updateFollow);
+      viewport.removeEventListener('wheel', handleWheel);
+    };
+  }, [live]);
+
+  return (
+    <div ref={bodyRef} className="reasoning-panel__body" data-testid="chat-panel-reasoning-panel-body">
+      <div ref={textRef} data-testid="chat-panel-reasoning-panel-text" />
+    </div>
+  );
+}
+
 function ReasoningSegmentBlock({
   segment,
   agentTemplateName,
@@ -435,8 +550,6 @@ function ReasoningSegmentBlock({
   const userToggledRef = useRef(userToggled);
   userToggledRef.current = userToggled;
   const prevClosedRef = useRef(segment.closed);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const autoScrollRef = useRef(true);
 
   useEffect(() => {
     if (!prevClosedRef.current && segment.closed && !userToggledRef.current) {
@@ -453,17 +566,6 @@ function ReasoningSegmentBlock({
   }, [segment.closed, setOpen]);
 
   const body = segment.text.replace(/\n{3,}/g, '\n\n').trim();
-
-  useEffect(() => {
-    if (!open || segment.closed) {
-      return;
-    }
-    const el = bodyRef.current;
-    if (!el || !autoScrollRef.current) {
-      return;
-    }
-    el.scrollTop = el.scrollHeight;
-  }, [open, segment.closed, body]);
 
   if (!body) {
     return null;
@@ -513,20 +615,7 @@ function ReasoningSegmentBlock({
       </button>
       <div className={clsx('reasoning-panel__collapse', open && 'is-open')}>
         <div className="reasoning-panel__collapse-inner">
-          <div
-            ref={bodyRef}
-            className="reasoning-panel__body"
-            data-testid="chat-panel-reasoning-panel-body"
-            onScroll={() => {
-              const el = bodyRef.current;
-              if (!el) {
-                return;
-              }
-              autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-            }}
-          >
-            {body}
-          </div>
+          <ReasoningBody body={body} live={open && running} />
         </div>
       </div>
     </div>
@@ -585,8 +674,10 @@ export function ChatTimelineList({
   onForkFromMessage,
 }: ChatTimelineListProps) {
   const isTeamMode = mode === 'team';
-  const activeSessionId = useChatStore((s) => s.activeSessionId);
-  const conversationId = useOrganizationConversationKey(activeSessionId);
+  // A detached file preview has no live roster. Never borrow the currently open conversation.
+  const activeSessionId = useChatStore((s) => (staticTimeline ? null : s.activeSessionId));
+  const selectedConversation = useOrganizationConversationKey(activeSessionId);
+  const conversationId = staticTimeline ? (sessionId ?? '') : selectedConversation;
   const runtimeTeamLeaderIdentity = useConversationLeaderIdentity(activeSessionId);
   const teamLeaderIdentity = teamLeaderIdentityOverride ?? runtimeTeamLeaderIdentity;
   const teamGroupIdentity = teamGroupIdentityOverride;
@@ -627,6 +718,39 @@ export function ChatTimelineList({
     [sessionId, selectedMessages, selectedExecutions, reasoningSegments, isTeamMode, isProcessing],
   );
   const renderItems = useMemo(() => workItems ?? deriveTimelineItems(derivationInput), [workItems, derivationInput]);
+  const replies = useAppearancePart('replyAvatar');
+  const defaultReply = !isTeamMode && !teamLeaderIdentity && !teamGroupIdentity ? replies : null;
+  const awaitingAnswer = useChatStore(
+    (s) => !staticTimeline && Boolean(s.runtimes[conversationId]?.pendingQuestions?.length),
+  );
+  // Observe existing rows only. Appearance never controls whether a turn exists.
+  const replyStates = useMemo(() => {
+    const states = new Map<number, ReplyState>();
+    for (const item of renderItems) {
+      if (item.type !== 'turnSummary') continue;
+      const live = item.isLastTurn && !staticTimeline;
+      states.set(
+        item.turnId,
+        item.replyOutcome ?? (live && awaitingAnswer ? 'question' : live && isProcessing ? 'generating' : 'done'),
+      );
+    }
+    return states;
+  }, [renderItems, staticTimeline, awaitingAnswer, isProcessing]);
+  // A stopped request or a question may have no response row. Keep its portrait inside
+  // the existing request row, without manufacturing an active turn or a work timer.
+  const emptyReplyStates = useMemo(() => {
+    const states = new Map<string, ReplyState>();
+    if (!defaultReply) return states;
+    renderItems.forEach((item, index) => {
+      if (item.type !== 'message' || item.message.role !== 'user') return;
+      const next = renderItems[index + 1];
+      if (next && !(next.type === 'message' && next.message.role === 'user')) return;
+      if (item.message.inputOutcome === 'stopped') states.set(item.key, 'cancelled');
+      else if (item.message.inputOutcome === 'failed') states.set(item.key, 'error');
+      else if (!next && awaitingAnswer) states.set(item.key, 'question');
+    });
+    return states;
+  }, [renderItems, defaultReply, awaitingAnswer]);
   const agentTemplateNameByTurn = useMemo(() => {
     const names = new Map<number, string>();
     for (const item of renderItems) {
@@ -644,6 +768,64 @@ export function ChatTimelineList({
     }
     return names;
   }, [renderItems]);
+  const contentAfterSessionId =
+    staticTimeline || workItems
+      ? ''
+      : conversationId
+        ? parseConversationKey(conversationId).sessionId
+        : (sessionId ?? activeSessionId ?? '');
+  const contentAfterRequestIdByTurn = useMemo(() => {
+    const requestIdByTurn = new Map<number, string>();
+    if (!contentAfterSessionId) {
+      return requestIdByTurn;
+    }
+    for (const item of renderItems) {
+      if (
+        item.turnId < 0 ||
+        item.type === 'turnSummary' ||
+        (item.type === 'message' && item.message.isCommandOutput)
+      ) {
+        continue;
+      }
+      let requestId: string | undefined;
+      if (item.type === 'reasoning') {
+        requestId = item.segment.outputOrder?.requestId;
+      } else if (item.type === 'toolGroup') {
+        for (let i = item.executions.length - 1; i >= 0; i -= 1) {
+          const execRequestId = item.executions[i].outputOrder?.requestId;
+          if (execRequestId) {
+            requestId = execRequestId;
+            break;
+          }
+        }
+      } else if (
+        item.type === 'message' &&
+        (item.message.role === 'assistant' || item.message.role === 'system')
+      ) {
+        requestId = item.message.outputOrder?.requestId ?? item.message.teamStream?.requestId;
+      }
+      if (requestId) {
+        requestIdByTurn.set(item.turnId, requestId);
+      }
+    }
+    return requestIdByTurn;
+  }, [contentAfterSessionId, renderItems]);
+  // Keep only the latest turn's mountOnly owner outside VirtualTimeline (at most 1) so an active turn
+  // and its trailing chat.usage_summary survive viewport scrolling without mounting all historical turns.
+  const latestContentAfterRequestId = useMemo(() => {
+    if (!contentAfterSessionId || contentAfterRequestIdByTurn.size === 0) {
+      return undefined;
+    }
+    let latestTurnId = -1;
+    let latestRequestId: string | undefined;
+    for (const [turnId, requestId] of contentAfterRequestIdByTurn) {
+      if (turnId >= latestTurnId) {
+        latestTurnId = turnId;
+        latestRequestId = requestId;
+      }
+    }
+    return latestRequestId;
+  }, [contentAfterSessionId, contentAfterRequestIdByTurn]);
   const timelineScope = staticTimeline ? 'static' : (sessionId ?? 'interactive');
   const persistViewport = !staticTimeline && Boolean(sessionId);
   const resetSessionId = workItems ? timelineScope : activeSessionId;
@@ -711,6 +893,17 @@ export function ChatTimelineList({
       ),
     [renderItems, turnWorkMeta, turnFoldAnchorKeys, streaksForRender, expandedTurns, expandedStreaks],
   );
+  const lastVisibleKeyByTurn = useMemo(() => {
+    const lastKeys = new Map<number, string>();
+    for (const row of displayItems) {
+      if (row.item.turnId < 0) continue;
+      // Slash command outputs (including hidden isCompactTaskStatus records) are standalone
+      // timeline entries and must not steal a turn's trailing content.after slot.
+      if (row.item.type === 'message' && row.item.message.isCommandOutput) continue;
+      lastKeys.set(row.item.turnId, row.item.key);
+    }
+    return lastKeys;
+  }, [displayItems]);
   const incrementallyRenderItems = staticTimeline && incrementalStaticRendering;
   const [staticRenderItemCount, setStaticRenderItemCount] = useState(1);
   const visibleRenderItemCount = incrementallyRenderItems
@@ -814,6 +1007,12 @@ export function ChatTimelineList({
   const renderDisplayItem = (displayItem: TimelineDisplayItem) => {
     const { item, turnKey, turnFoldable, turnOpen, streak, streakOpen, contentOpen, deliverables } = displayItem;
     if (item.type === 'message') {
+      const state = emptyReplyStates.get(item.key);
+      const src = state && (defaultReply?.[state] ?? defaultReply?.default);
+      const messageContentAfterRequestId =
+        contentAfterSessionId && lastVisibleKeyByTurn.get(item.turnId) === item.key
+          ? contentAfterRequestIdByTurn.get(item.turnId)
+          : undefined;
       // 正文始终展示；hideMeta 只控制时间与操作栏，不参与思考/工具折叠。
       return (
         <Fragment key={`${timelineScope}/${item.key}`}>
@@ -821,6 +1020,10 @@ export function ChatTimelineList({
             message={item.message}
             showAvatar={item.showAvatar}
             hideMeta={item.hideMeta}
+            contentAfterRequestId={messageContentAfterRequestId}
+            contentAfterOwnedExternally={
+              Boolean(messageContentAfterRequestId) && messageContentAfterRequestId === latestContentAfterRequestId
+            }
             disableA2UIInteraction={disableA2UIInteraction}
             disableCollapse={disableCollapse}
             enableAssistantAvatar={!isTeamMode}
@@ -829,6 +1032,7 @@ export function ChatTimelineList({
             onForkFromMessage={onForkFromMessage}
           />
           {renderAfterMessage?.(item.message)}
+          {src && state && <EmptyReplyAvatar src={src} state={state} />}
         </Fragment>
       );
     }
@@ -932,6 +1136,12 @@ export function ChatTimelineList({
       if (meta?.completed && meta.hasWork) {
         return renderTurnChip(turnKey, meta);
       }
+      const state = replyStates.get(item.turnId);
+      const showStatusAvatar =
+        state &&
+        state !== 'done' &&
+        !agentTemplateNameByTurn.has(item.turnId) &&
+        Boolean(defaultReply?.[state] ?? defaultReply?.default);
       const range = meta
         ? turnElapsedRangeMs(meta)
         : { startMs: item.startMs, endMs: item.hasWork ? item.workEndMs : item.endMs };
@@ -944,7 +1154,7 @@ export function ChatTimelineList({
           isLastTurn={item.isLastTurn}
           isProcessing={isProcessing}
           taskClock={taskClocks.get(item.turnId)}
-          showAvatar={item.showAvatar}
+          showAvatar={item.showAvatar || showStatusAvatar}
           agentTemplateName={agentTemplateNameByTurn.get(item.turnId)}
           teamLayout={isTeamMode}
           teamLeaderIdentity={teamLeaderIdentity}
@@ -956,35 +1166,72 @@ export function ChatTimelineList({
     return null;
   };
 
+  const renderWithAvatar = (row: TimelineDisplayItem) => {
+    const state = replyStates.get(row.item.turnId) ?? 'done';
+    const turnId = row.item.turnId;
+    const turnRequestId = contentAfterSessionId ? contentAfterRequestIdByTurn.get(turnId) : undefined;
+    const isBottomDisplay =
+      Boolean(turnRequestId) &&
+      row.item.type !== 'message' &&
+      lastVisibleKeyByTurn.get(turnId) === row.item.key;
+    return (
+      <TimelineAvatar.Provider value={{ team: isTeamMode, state, conversationId }}>
+        {renderDisplayItem(row)}
+        {isBottomDisplay && turnRequestId ? (
+          <ContentAfterSlotHost
+            key={`${contentAfterSessionId}/${turnRequestId}`}
+            sessionId={contentAfterSessionId}
+            requestId={turnRequestId}
+            ownedExternally={turnRequestId === latestContentAfterRequestId}
+          />
+        ) : null}
+      </TimelineAvatar.Provider>
+    );
+  };
+
+  const contentAfterMountOwner =
+    latestContentAfterRequestId && contentAfterSessionId ? (
+      <WebUIHost
+        key={`content-after-owner/${contentAfterSessionId}/${latestContentAfterRequestId}`}
+        slotId="conversation.session.content.after"
+        sessionId={contentAfterSessionId}
+        instanceKey={latestContentAfterRequestId}
+        mountOnly
+      />
+    ) : null;
+
   if (virtualized) {
     return (
-      <VirtualTimeline
-        key={timelineScope}
-        items={displayItems}
-        renderItem={(item) => (
-          <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
-            {renderDisplayItem(item)}
-          </TimelineRowStateProvider>
-        )}
-        viewportSessionId={persistViewport ? timelineScope : null}
-        initialState={
-          persistViewport
-            ? getSessionTimelineViewport(timelineScope)
-            : viewportByScopeRef.current.get(timelineScope)
-        }
-        onSaveState={(state, token) => {
-          if (persistViewport) {
-            // This cleanup still sees the old session DOM; ChatPanel's shared ref may already show the next one.
-            saveSessionScrollTop(token, state.offset, state.atBottom ?? false);
-            saveSessionTimelineViewport(token, state);
-          } else {
-            viewportByScopeRef.current.set(timelineScope, state);
+      <>
+        {contentAfterMountOwner}
+        <VirtualTimeline
+          key={timelineScope}
+          items={displayItems}
+          renderItem={(item) => (
+            <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
+              {renderWithAvatar(item)}
+            </TimelineRowStateProvider>
+          )}
+          viewportSessionId={persistViewport ? timelineScope : null}
+          initialState={
+            persistViewport
+              ? getSessionTimelineViewport(timelineScope)
+              : viewportByScopeRef.current.get(timelineScope)
           }
-        }}
-        canLoadOlderHistory={canLoadOlderHistory}
-        onLoadOlderHistory={onLoadOlderHistory}
-        historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
-      />
+          onSaveState={(state, token) => {
+            if (persistViewport) {
+              // This cleanup still sees the old session DOM; ChatPanel's shared ref may already show the next one.
+              saveSessionScrollTop(token, state.offset, state.atBottom ?? false);
+              saveSessionTimelineViewport(token, state);
+            } else {
+              viewportByScopeRef.current.set(timelineScope, state);
+            }
+          }}
+          canLoadOlderHistory={canLoadOlderHistory}
+          onLoadOlderHistory={onLoadOlderHistory}
+          historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
+        />
+      </>
     );
   }
   return (
@@ -995,8 +1242,9 @@ export function ChatTimelineList({
         incrementallyRenderItems ? (staticRenderComplete ? 'complete' : 'pending') : undefined
       }
     >
+      {contentAfterMountOwner}
       {visibleRenderItems.map((item) => (
-        <Fragment key={`${timelineScope}/${item.key}`}>{renderDisplayItem(item)}</Fragment>
+        <Fragment key={`${timelineScope}/${item.key}`}>{renderWithAvatar(item)}</Fragment>
       ))}
     </div>
   );

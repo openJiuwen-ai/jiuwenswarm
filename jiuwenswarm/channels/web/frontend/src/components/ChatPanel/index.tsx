@@ -1,4 +1,4 @@
-import { humanMemberDeliveries, withArtifactReferences } from '../../features/humanMemberDeliveries';
+import { humanMemberDeliveries } from '../../features/humanMemberDeliveries';
 /**
  * ChatPanel 组件
  *
@@ -62,6 +62,7 @@ import {
   type SessionViewportToken,
 } from '../../features/chatTimeline/sessionViewportCache';
 import { ContextCompressionLines } from './MessageItem';
+import { resolveTailCommandOutputScroll } from './commandOutputScroll';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
@@ -341,14 +342,6 @@ function ActiveTeamGroupEntry({
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
   );
-  useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
-    const chat = useChatStore.getState();
-    for (const message of messages) {
-      const normalized = withArtifactReferences(message);
-      if (normalized !== message) chat.updateMessage(activeSessionId, message.id, normalized);
-    }
-  }, [activeSessionId, mode, messages]);
   const hasVisibleMembers = teamMembers.some(
     (m) => m.member_id && m.member_id !== 'user' && !isTeamLeaderMember(m.member_id),
   );
@@ -459,17 +452,22 @@ export function AgentActivityCard({
     if (sid) {
       const task = useChatStore.getState().getRuntime(sid)?.taskQueue.find((item) => item.id === taskId);
       if (!task || task.status === 'sending') return;
-      // Editing restores only the text into the input; attachments cannot follow
-      // and will be removed together with the task — confirm first.
+      // Attachments cannot follow the draft and will be removed with the task.
       if (mediaItemCount > 0 && !window.confirm(t('chat.editTaskDropAttachments', { count: mediaItemCount }))) {
         return;
       }
       // Queue rows store agent-facing 【上传文档】 blocks; restore only the query
       // text (do not invent a filename placeholder into the composer).
-      const editText = stripUploadDocumentBlocks(content);
-      setInputValue(sid, editText);
+      const draft = task.skillDraft;
+      const editText = draft?.text ?? stripUploadDocumentBlocks(content);
+      const session = useSessionStore.getState();
+      session.clearSelectedSkills(sid);
+      setInputValue(sid, editText, draft?.positions ?? []);
+      draft?.selectedSkills.forEach((name) => session.addSelectedSkill(sid, name));
       removeFromTaskQueue(sid, taskId);
-      window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId: sid, value: editText } }));
+      window.dispatchEvent(new CustomEvent('chat-input-sync', {
+        detail: { sessionId: sid, value: editText, skillPositions: draft?.positions ?? [] },
+      }));
     }
   };
 
@@ -1163,7 +1161,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   diagnosisActive = false,
   onToggleDiagnosis,
 }: ChatPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
   const workMode = useWorkspaceStore((state) => state.workMode);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
@@ -1237,10 +1235,35 @@ export const ChatPanel = React.memo(function ChatPanel({
   const hasConversation = Boolean(
     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
   );
-  const belowInputSlot = (
-    <div className="chat-input-webui-below mt-1 min-h-10 px-1" data-testid="chat-panel-input-below">
-      <WebUIHost slotId="conversation.input.below" instanceClassName="chat-input-webui-content"
-        workMode={workMode} />
+  const isDraft = activeSessionId === NEW_CONVERSATION_ID;
+  const draftProps = isDraft
+    ? {
+        scope: 'draft' as const,
+        setDraft: (text: string) => inputAreaRef.current?.replaceDraft(text),
+      }
+    : undefined;
+  const workContextActions = isDraft && (
+    <WebUIHost
+      key={workMode}
+      slotId="conversation.input.footer.actions"
+      layout="row"
+      className="ml-auto min-w-0"
+      workMode={workMode}
+      scope="draft"
+    />
+  );
+  const belowInputSlot = (!isDraft || !hasConversation) && (
+    <div
+      className={`chat-input-webui-below ${isDraft ? 'mt-6' : 'mt-1'} min-h-10 px-1`}
+      data-testid="chat-panel-input-below"
+    >
+      <WebUIHost
+        key={isDraft ? workMode : undefined}
+        slotId="conversation.input.below"
+        instanceClassName="chat-input-webui-content"
+        workMode={workMode}
+        {...draftProps}
+      />
     </div>
   );
   const isGroupCreateWelcome = welcomeVariant === 'group-create';
@@ -1291,11 +1314,13 @@ export const ChatPanel = React.memo(function ChatPanel({
   const [topicStarterErrorKey, setTopicStarterErrorKey] = useState<string | null>(null);
   // Personal: welcome topic shell stays on; personalized generation waits on the switch/RPC.
   // Enterprise: App forces this request on so a stale config.get cannot hide topics.
-  // Whether cards exist is still the topic_starters response.
+  // Cards still follow topic_starters; manager-off must not keep packaged stand-ins.
   const topicStartersEnabled = isEnterprise()
     ? Boolean(topicRecommendationEnabled)
     : true;
-  const visibleTopicSlate = topicStartersEnabled && dynamicSlate?.visitId === topicStarterVisitId
+  const enterpriseTopicsDisabled = isEnterprise() && recommendationState === 'disabled';
+  const visibleTopicSlate = topicStartersEnabled && !enterpriseTopicsDisabled
+    && dynamicSlate?.visitId === topicStarterVisitId
     ? dynamicSlate.slate : null;
   const visibleTopicSlateId = visibleTopicSlate?.slateId;
   const acceptingDynamicRef = useRef(false);
@@ -1553,6 +1578,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const userScrolledUpRef = useRef(false);
   // Track the previous session only after the viewport has been initialized.
   const lastSessionIdRef = useRef<string | null>(null);
+  const lastTailCommandOutputIdRef = useRef<string | null>(null);
   const sessionViewportTokenRef = useRef<SessionViewportToken | null>(null);
   // 记录 tab 从隐藏恢复为可见的时间，用于抑制恢复后的自动滚底
   const visibilityRestoredAtRef = useRef<number>(0);
@@ -1748,6 +1774,9 @@ export const ChatPanel = React.memo(function ChatPanel({
     const el = scrollContainerRef.current;
     if (!el) return;
 
+    const commandScroll = resolveTailCommandOutputScroll(lastTailCommandOutputIdRef.current, messages);
+    lastTailCommandOutputIdRef.current = commandScroll.nextTailCommandId;
+
     // 切换 session 时恢复记忆位置；第一次访问则默认滚到底部
     if (lastSessionIdRef.current !== currentSessionId) {
       // 位置已经在 handleScroll / render 阶段记录，这里只恢复目标 session 的位置
@@ -1761,6 +1790,15 @@ export const ChatPanel = React.memo(function ChatPanel({
       }
 
       lastSessionIdRef.current = currentSessionId;
+      return;
+    }
+
+    // 用户主动执行斜杠命令或点击命令卡片后，新追加的命令结果与普通发送一致地强制滚底。
+    if (commandScroll.forceScroll) {
+      userScrolledUpRef.current = false;
+      stickToBottomUntilStableRef.current = true;
+      scrollToBottom(el);
+      updateHistoryLayoutSnapshot(currentSessionId, el);
       return;
     }
 
@@ -1861,6 +1899,11 @@ export const ChatPanel = React.memo(function ChatPanel({
       ) return;
       receivedScopeState = true;
       setRecommendationState(payload.state);
+      // Enterprise manager-off retires the welcome cards; personal keeps packaged stand-ins.
+      if (isEnterprise() && payload.state === 'disabled') {
+        setDynamicSlate(null);
+        return;
+      }
       // Preparation that wrote no pool leaves the cards on screen as the pool still serves them.
       const poolUnchanged = payload.pool_written === false && Boolean(visibleTopicSlateRef.current);
       if (acceptingDynamicRef.current && payload.state === "ready" && !poolUnchanged) {
@@ -1884,8 +1927,14 @@ export const ChatPanel = React.memo(function ChatPanel({
         return;
       }
       acceptingDynamicRef.current = true;
-      // Keep whatever is on screen across the switch: presets while off, personalized while on.
-      if (visibleTopicSlateRef.current) keepSlateOnRefreshRef.current = true;
+      if (isEnterprise() && !payload.enabled) {
+        // Manager turned topics off: drop cards immediately instead of keeping presets.
+        keepSlateOnRefreshRef.current = false;
+        setDynamicSlate(null);
+      } else if (visibleTopicSlateRef.current) {
+        // Personal: keep whatever is on screen across the switch: presets while off, personalized while on.
+        keepSlateOnRefreshRef.current = true;
+      }
       recommendationSwitchStateRef.current = payload.enabled ? 'preparing' : 'disabled';
       setRecommendationState(recommendationSwitchStateRef.current);
       setRecommendationRefresh(value => value + 1);
@@ -1913,6 +1962,11 @@ export const ChatPanel = React.memo(function ChatPanel({
         }
         if (!receivedScopeState) {
           setRecommendationState(response.preparation_state || (response.available ? "ready" : response.reason === "disabled" ? "disabled" : response.reason === "v6_pool_miss" ? "preparing" : "missing_configuration"));
+        }
+        if (isEnterprise() && (response.preparation_state === 'disabled' || response.reason === 'disabled')) {
+          setRecommendationState('disabled');
+          setDynamicSlate(null);
+          return;
         }
         const slate = buildDynamicTopicStarterSlate(response, requestParams);
         if (!slate) {
@@ -1951,6 +2005,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     recommendationRefresh,
     workMode,
     topicStartersEnabled,
+    i18n.language,
   ]);
 
 
@@ -2333,7 +2388,6 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
             <WebUIHost
               slotId="conversation.header.title.after"
-              sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-title"
               workMode={workMode}
@@ -2359,7 +2413,6 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
             <WebUIHost
               slotId="conversation.header.actions"
-              sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-actions"
               workMode={workMode}
@@ -2617,6 +2670,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                 <InteractionSlot onSubmit={onUserAnswer} />
                 <InputArea
                   ref={inputAreaRef}
+                  workContextActions={workContextActions}
                   onSubmit={handleSendMessage}
                   onEnsureSession={onEnsureSession}
                   onForkSession={onForkSession}
@@ -2713,6 +2767,7 @@ export const ChatPanel = React.memo(function ChatPanel({
           )}
           <InputArea
             ref={inputAreaRef}
+            workContextActions={workContextActions}
             onSubmit={handleSendMessage}
             onEnsureSession={onEnsureSession}
             onForkSession={onForkSession}

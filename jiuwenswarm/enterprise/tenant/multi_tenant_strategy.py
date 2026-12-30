@@ -68,8 +68,6 @@ class MultiTenantStrategy:
             tenant_key, group_id=group_id, bot_id=bot_id, user_id=user_id
         )
         try:
-            # HTTP 入口不经过 Pool.tenant_scope，需在此补同一次落盘。
-            self._pool.persist_agent_identity(tenant_key, request)
             try:
                 yield
             finally:
@@ -79,6 +77,9 @@ class MultiTenantStrategy:
 
     def iter_managers_for_host_event(self) -> Iterable[AgentManager]:
         return self._pool.iter_agent_managers_nowait()
+
+    def set_heartbeat_service(self, service: object | None) -> None:
+        self._pool.set_heartbeat_service(service)
 
     async def cleanup(self) -> None:
         await self._pool.cleanup()

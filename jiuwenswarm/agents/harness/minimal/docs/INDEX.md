@@ -24,7 +24,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_01_minimal-mode](features/F_01_minimal-mode.md) | F | 独立 minimal 后端模式 | MengHan18 | 无独立 D：依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSwarm极简模式方案.md v2，未另分配仓内 D 编号。 |
-| [S_01_minimal-mode](specs/S_01_minimal-mode.md) | S | minimal 运行契约 | MengHan18 | — |
+| [S_01_minimal-mode](specs/S_01_minimal-mode.md) | S | normal 服务端评测运行契约 | MengHan18 | — |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -33,4 +33,4 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_01_minimal-mode](features/F_01_minimal-mode.md) | F | 独立 minimal 后端模式 | MengHan18 | 无独立 D：依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSwarm极简模式方案.md v2，未另分配仓内 D 编号。 |
-| [S_01_minimal-mode](specs/S_01_minimal-mode.md) | S | minimal 运行契约 | MengHan18 | — |
+| [S_01_minimal-mode](specs/S_01_minimal-mode.md) | S | normal 服务端评测运行契约 | MengHan18 | — |

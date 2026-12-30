@@ -566,6 +566,7 @@ class GroupService:
                 persist_session_supplied=True,
                 mode="team",
                 team_hint=True,
+                is_group_chat=True,
                 title=name,
                 user_id=user_id,
             )
@@ -1246,12 +1247,14 @@ class GroupService:
         return {"group_id": group_id, **_with_file_overrides(public_execution(record), state)}
 
     async def delete(self, group_id, *, user_id, channel_id):
-        async with group_lock(group_id):
-            state = self._authorized(group_id, user_id, channel_id)
-            if state["status"] != "deleting":
-                lifecycle.guard(group_id)
-                state["status"] = "deleting"
-                _save(state)
+        validate_session_id(group_id)
+        async with group_lock(f"delete-{group_id}"):
+            async with group_lock(group_id):
+                state = self._authorized(group_id, user_id, channel_id)
+                if state["status"] != "deleting":
+                    lifecycle.guard(group_id)
+                    state["status"] = "deleting"
+                    _save(state)
             try:
                 from jiuwenswarm.agents.swarm.group_chat import cancel_waiting_runs
                 from jiuwenswarm.server.runtime.group_execution import GroupExecutions
@@ -1318,18 +1321,20 @@ class GroupService:
                     )
                 # Run state lives outside the history directory that the session delete removes.
                 shutil.rmtree(runs_dir, ignore_errors=True)
-                group_path(group_id).unlink(missing_ok=True)
+                async with group_lock(group_id):
+                    group_path(group_id).unlink(missing_ok=True)
                 return dict(group_id=group_id, deleted=True)
             except BaseException:
-                if group_path(group_id).exists():
-                    state["status"] = "ready"
-                    try:
-                        _save(state)
-                    except lifecycle.LifecycleError:
-                        # A pending Runtime deletion owns the fence; retain its recovery marker.
-                        logger.info(
-                            "group deletion remains fenced for recovery: %s", group_id
-                        )
+                async with group_lock(group_id):
+                    if group_path(group_id).exists():
+                        state["status"] = "ready"
+                        try:
+                            _save(state)
+                        except lifecycle.LifecycleError:
+                            # A pending Runtime deletion owns the fence; retain its recovery marker.
+                            logger.info(
+                                "group deletion remains fenced for recovery: %s", group_id
+                            )
                 raise
 
 

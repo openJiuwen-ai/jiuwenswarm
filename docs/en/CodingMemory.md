@@ -1,18 +1,35 @@
 # Coding Memory
 
-The bundled **Agent Memory** plugin provides memory for single-agent Work and Code sessions. It is enabled by default for new sessions and can be turned off in the session’s extensions panel. Turning it off preserves stored memories and stops recall and writeback. The legacy route does not take over.
+The built-in AgentServer plugin `agent-memory` handles Work and Code turns and eligible Team member turns.
 
 ## Configuration
 
-The personal-edition plugin uses the published `JiuwenMemory==0.2.2` package through Swarm's managed HTTP listener, restoring the transport used before the Local integration. Run `uv sync` to install dependencies; a sibling agent-memory checkout is not required.
+Swarm registers the built-in package at startup and asynchronously warms an enabled Swarm-managed memory service without delaying Worker readiness. Toggle it under **Extensions → My Extensions → Plugins** (`memory.plugin.enabled`). Turning it on starts the service immediately. The first memory request and managed Portal reuse the background preparation. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
 
-The listener starts with AgentServer, binds to loopback on a dynamically allocated port, and uses a generated token. Plugin preflight resolves its live URL and credentials, overriding legacy `mode`, `base_url`, and `api_key` settings. The historical `mode: sdk` host setting does not switch the plugin to SDK.
+You can enable the memory plugin only when it has loaded from the built-in package directory. If enabling fails, check the package's load status. When saving the switch, Swarm creates missing or null `memory` and `memory.plugin` sections. If either section contains a string or list, change it to a mapping first.
 
-Legacy `connection: local`, `mode: local`, and installation IDs do not activate Local. Local implementation files are retained, but startup does not initialize or repair a Local home, register an installation, discover or start its service, synchronize its models, or execute Local task hooks. Local data is not automatically migrated or deleted.
+On the first upgrade, Swarm backs up legacy `sdk`, `http`, or template-placeholder configurations, logs the backup path, and switches to Worker-managed Local. It preserves the old connection fields. New and upgraded configurations include `memory.builtin.jiuwen.transport_migrated: true`. Keep this marker so later edits to `mode` and `managed` survive restarts.
 
-`memory.builtin.jiuwen.sdk` remains the managed HTTP server's model and storage configuration; `plugins.agent-memory-plugin.sdk` may override it. This historical configuration key does not enable SDK transport. The template uses hashing embeddings and inherits Swarm's default model when LLM credentials are empty. The managed listener retains its existing model update behavior.
+Local requires an agent-memory version providing `local.swarm.SwarmLocalService`. If support is missing, the Worker skips prewarming and the session logs a dependency error while the conversation continues. Deployments can enable external HTTP with `JIUWEN_MEMORY_EXTERNAL_ENABLED=true`.
 
-`memory.plugin.default_enabled` controls the default for new sessions; existing sessions keep their saved choice. Turning off the session plugin stops recall and writeback. Listener availability controls whether memory mounts on the current turn. `modes.code.memory.enabled` independently controls `ProjectMemoryRail`; Team session switches keep their current behavior. Enterprise and explicitly enabled external HTTP connections retain their existing configuration and credentials.
+```yaml
+memory:
+  builtin:
+    jiuwen:
+      mode: local
+      home: D:/JiuwenData/swarm-memory
+      managed: true
+```
+
+Set `home` to pin the service directory. If you omit it, a managed service uses `memory/agent-memory` under the workspace. An unmanaged connection uses `JIUWEN_MEMORY_HOME` if set, otherwise the JiuwenMemory default directory. Swarm leaves these automatically resolved paths out of the saved configuration.
+
+The same directory rules apply to team enrollment, membership revocation and document management. Before accessing Local documents, Swarm checks the installation owner, connection state and service instance. If verification fails, check that `install_id` identifies a connected Swarm installation in the selected directory.
+
+`managed: true` requires a dedicated home and allows Swarm to create or repair its installation binding. It also authorizes the plugin to save user prompts and final answers under the memory policy. Worker refuses to adopt an existing service or independent configuration. With `managed: false`, Swarm only releases its connection and lease at shutdown. Existing memory data is not migrated or deleted automatically. When enabled, the Worker prewarms Local in the background and does not wait for it before becoming ready; a failed prewarm is logged and can retry when memory is used.
+
+`turn.start` recalls once per turn and `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Turning off the plugin for the whole app or exiting the Worker drains accepted captures, removes owned tools and stops the managed service. Worker `server.end` completes before handlers are withdrawn. Local shutdown verifies both the instance acknowledgement and actual process exit. On timeout, the Worker can terminate its own surviving LocalServer through the original process handle. Forced termination can lose pending writes.
+
+`modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`; the Portal option only controls its management page.
 
 ## Tools and Call Flow
 
@@ -25,7 +42,7 @@ Legacy `connection: local`, `mode: local`, and installation IDs do not activate 
 
 Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction.
 
-When a Work, Code, or Team memory plugin closes, it waits up to 10 seconds for background writes. It then cancels local tasks and waits for them to exit before closing the provider. Writes accepted by the built-in HTTP service can still finish. New plugin writes to the same memory scope wait for them.
+Work and Code system-plugin shutdown waits for accepted background writes before closing Providers, within the Worker's total shutdown budget. The Team Rail retains its existing write-drain budget. An accepted but unconfirmed write is not reported as successful.
 
 Call write or edit tools only when the user explicitly asks to save or change memory. A write response of `{"success": true}` means the service completed the call, including when extraction found no new entries. Successful searches return a list of hits, which can be empty. Failed calls return `success: false` with a reason.
 
@@ -44,11 +61,11 @@ Work and Code use the same project key: the canonical path's directory name plus
 | Jiuwen project | `{root}/memory/{project_key}/MEMORY.md`, `daily_memory/YYYY-MM-DD.md` |
 | Jiuwen shadow index | `{root}/memory/.shadow/shadow.db` |
 
-`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP libraries are not automatically migrated or deleted.
+`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP data are not automatically migrated or deleted.
 
 ## Relationship to legacy memory
 
-Work and Code main agents no longer start the legacy Rail, AutoMemory extraction, or Dreaming. This avoids duplicate writes. If the built-in HTTP listener is offline, the turn continues and the session keeps its memory selection. Goal reattachment does not switch mounted plugins; memory can be reattached on the next ordinary turn. Other plugin load errors are reported. Team members use the same plugin settings and the Team Rail. Team membership operations are skipped while the built-in service is offline rather than using an older store. Turning the plugin off disables Team recall and writeback without starting the native Team memory manager. Independently enabled MCP connectors remain available.
+Disabling session memory stops recall and capture and removes memory tools on the next turn. Independent MCP connections are unaffected.
 
 - [Modes](Modes.md)
 - [Task Memory](TaskMemory.md)

@@ -249,7 +249,7 @@ class SubagentSkillAuthorizationRail(SkillAuthorizationRail):
         """子 Agent 生命周期短，审批始终落 local；不回写父或会话缓存。"""
         return False
 
-    async def _run_approval_flow(self, call: _SkillApprovalCall) -> None:
+    async def _request_skill_approval(self, call: _SkillApprovalCall) -> None:
         """子 Agent 审批：委托主会话 Future 等待答案，不能 checkpoint interrupt。"""
         ctx, tool_call, tool_name = call.ctx, call.tool_call, call.tool_name
         tool_call_id, session_id, agent_scope_id = call.tool_call_id, call.session_id, call.agent_scope_id

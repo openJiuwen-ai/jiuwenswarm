@@ -24,7 +24,6 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (
 )
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
-from jiuwenswarm.enterprise.tenant.memory import seed_tenant_memory_plugin
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -126,6 +125,7 @@ class TenantAgentPool:
         self._cache_max_size = resolved_max_size
         self._cache_ttl = resolved_ttl
         self._agent_wrappers = self._new_agent_wrappers()
+        self._heartbeat_service: Any | None = None
         self._locks: dict[Hashable, asyncio.Lock] = {}
         self._lock_loops: dict[Hashable, asyncio.AbstractEventLoop] = {}
         self._global_lock = asyncio.Lock()
@@ -160,6 +160,28 @@ class TenantAgentPool:
         """返回已初始化的单例；若尚未创建则返回 None（不触发构造）."""
         return cls._instance
 
+    def set_heartbeat_service(self, service: Any | None) -> None:
+        """Bind the process-owned Heartbeat service to every pooled Manager.
+
+        New, adopted and LRU-rebuilt Managers inherit the binding so
+        non-default tenants expose the same Team admission/round ownership as
+        the bootstrap default tenant.  Eviction/cleanup must not unbind the
+        process-level service: that would clear it for other live Managers.
+        """
+        self._heartbeat_service = service
+        for manager in list(self._agent_wrappers.snapshot_values_nowait()):
+            self._apply_heartbeat_service(manager, service)
+
+    @staticmethod
+    def _apply_heartbeat_service(manager: Any, service: Any | None) -> None:
+        setter = getattr(manager, "set_heartbeat_service", None)
+        if callable(setter):
+            setter(service)
+
+    def _bind_heartbeat_if_configured(self, manager: Any) -> None:
+        if self._heartbeat_service is not None:
+            self._apply_heartbeat_service(manager, self._heartbeat_service)
+
     def reset_runtime_state(self) -> None:
         """清空 LRU 与创建锁（测试 / 单例重置用公开入口）."""
         try:
@@ -178,6 +200,35 @@ class TenantAgentPool:
     ) -> bool:
         """若池中仍是同一 Manager，则续约 LRU 访问时间."""
         return await self._agent_wrappers.touch_if_same(tenant_key, manager)
+
+    async def touch_managers_hosting_team_runs(self, live_sessions: set[str]) -> int:
+        """续约宿主 ``live_sessions`` 会话的 Manager 槽位，返回续约数量.
+
+        后台 team run（swarmflow 执行 / 人工审批挂起）不经过
+        ``tenant_scope``，其 Manager 的滑动 TTL 会一直老化；下一个前台
+        请求的缓存探测命中过期槽后重建 Manager，淘汰回调随即清空旗下
+        全部 agent——挂起中的 run 执行上下文被进程内杀死
+        （B_20261221_2120 缺陷 B）。run 存活期由 run keepalive 扫描周期
+        传入存活会话集（流任务新鲜度过滤后的 targets，防止已完成工作流
+        的泄漏注册把 Manager 槽位永久钉住），只续约实际宿主；空闲
+        Manager 照常老化淘汰。
+        """
+        touched = 0
+        for cache_key in await self._agent_wrappers.keys():
+            manager = self._agent_wrappers.get_nowait(cache_key)
+            if manager is None:
+                continue
+            getter = getattr(manager, "managed_session_ids", None)
+            if not callable(getter) or not (getter() & live_sessions):
+                continue
+            if await self._agent_wrappers.touch_if_same(cache_key, manager):
+                touched += 1
+        if touched:
+            logger.debug(
+                "[TenantAgentPool] touched %d manager(s) hosting live team runs",
+                touched,
+            )
+        return touched
 
     @classmethod
     def reset_instance(cls) -> None:
@@ -312,6 +363,8 @@ class TenantAgentPool:
         async with lock:
             cached = await self._agent_wrappers.get(cache_key)
             if cached is not None:
+                if is_enterprise():
+                    await self._ensure_tenant_mcp_builtins(tenant_key)
                 return cached
 
             logger.info(
@@ -322,10 +375,10 @@ class TenantAgentPool:
             # 企业版：懒建 workspace_{tenant_key} 并补种模板；个人版路径不变，无需播种
             if is_enterprise():
                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
-                seed_tenant_agent_workspace(tenant_root)
-                await seed_tenant_memory_plugin(tenant_key)
+                await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
 
             manager = AgentManager()
+            self._bind_heartbeat_if_configured(manager)
             await self._agent_wrappers.put(cache_key, manager)
 
             # keys() 会触发过期淘汰和 cleanup，放在全局锁外，避免占住其它租户创建。
@@ -334,6 +387,21 @@ class TenantAgentPool:
                 self._drop_stale_locks(active_keys)
 
             return manager
+
+    async def _ensure_tenant_mcp_builtins(self, tenant_key: str) -> None:
+        """Keep an existing tenant's mcp_builtins copy aligned with the seed.
+
+        Manager creation already seeds the workspace. Cached managers skip
+        that path, so later requests still install or upgrade the tenant copy
+        when the bundled seed is missing or newer.
+        """
+        from jiuwenswarm.common.utils import mcp_builtins_seed_update_needed
+
+        tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
+        workspace = tenant_root / "agent" / "workspace"
+        if not mcp_builtins_seed_update_needed(workspace):
+            return
+        await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
 
     async def adopt_manager(
         self, tenant_key: str, manager: AgentManager
@@ -349,6 +417,7 @@ class TenantAgentPool:
             cached = await self._agent_wrappers.get(key)
             if cached is not None:
                 return cached
+            self._bind_heartbeat_if_configured(manager)
             await self._agent_wrappers.put(key, manager)
             return manager
 
@@ -365,6 +434,7 @@ class TenantAgentPool:
         # 接受 duck-typed Manager（单测 fake），不强制 isinstance(AgentManager)。
         if cached is not None:
             return cached
+        self._bind_heartbeat_if_configured(manager)
         evicted = self._agent_wrappers.put_nowait(key, manager)
         self._schedule_dispose_evicted(evicted)
         return manager
@@ -403,33 +473,12 @@ class TenantAgentPool:
         )
         try:
             manager = await self._ensure_agent_manager(tenant_key)
-            self.persist_agent_identity(tenant_key, request)
             try:
                 yield manager
             finally:
                 await self._agent_wrappers.touch_if_same(tenant_key, manager)
         finally:
             ctx.reset()
-
-    @staticmethod
-    def persist_agent_identity(tenant_key: str, request: Any) -> None:
-        """把本次请求携带的展示身份写入租户工作区（缺失则跳过）."""
-        from agent_gateway.common.request_identity import read_agent_identity
-        from jiuwenswarm.enterprise.tenant.agent_identity_store import (
-            persist_agent_identity,
-        )
-
-        identity = read_agent_identity(getattr(request, "metadata", None))
-        if not identity:
-            return
-        try:
-            persist_agent_identity(tenant_key, identity)
-        except Exception:  # noqa: BLE001 - 身份落盘不得影响对话主流程
-            logger.warning(
-                "[TenantAgentPool] persist agent identity failed: tenant_key=%s",
-                tenant_key,
-                exc_info=True,
-            )
 
     async def process_message(self, request: AgentRequest) -> AgentResponse:
         """处理非流式请求：进租户作用域后分发到对应 AgentManager.

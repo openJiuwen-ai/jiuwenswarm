@@ -12,7 +12,7 @@ from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.inmemory import InMemoryCheckpointer
 from openjiuwen.core.single_agent import AgentCard
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentCallbackEvent, InvokeInputs
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentCallbackEvent, InvokeInputs, ModelCallInputs
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
 from openjiuwen.harness_protocol.state import HarnessState
 
@@ -162,8 +162,48 @@ async def test_current_native_retains_its_recoverable_window_across_persistence_
         assert engine.get_context(session_id=sid) is context
         assert session.get_state("context")
         assert delegate.disk["context"]["default_context_id"]["messages"][0].content == "durable window"
-        saved = snapshots.load_checkpoint_snapshot(sid, session.get_state(snapshots.SNAPSHOT_KEY))
+        saved = snapshots.load_checkpoint_snapshot(sid, session.get_state(snapshots.SNAPSHOT_KEY), session.get_state("context"))
         assert saved.contexts["default_context_id"]["messages"][0].content == "durable window"
     finally:
         delegate.fail = False
+        await owner.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stream_rail_leaves_checkpoints_to_core(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("JIUWENSWARM_HOME", str(tmp_path))
+    monkeypatch.setattr(CheckpointerFactory, "_default_checkpointer", ContextCheckpointer(InMemoryCheckpointer()))
+    owner = harness()
+    try:
+        await owner.start()
+        native, session = owner.inner_agent, owner.current_session()
+        sid = session.get_session_id()
+        engine = native.react_agent.context_engine
+        context = await engine.create_context(session=session, history_messages=[UserMessage(content="question")])
+        rail = JiuSwarmStreamEventRail()
+        rail.init(native)
+        monkeypatch.setattr(rail, "_emit_llm_call_signal", AsyncMock())
+        save, commit = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(engine, "save_contexts", save)
+        monkeypatch.setattr(session, "commit", commit)
+        inputs = InvokeInputs(conversation_id=sid, query="question")
+        callback = AgentCallbackContext(agent=native, session=session, context=context, inputs=inputs)
+        await rail.before_invoke(callback)
+        try:
+            callback.inputs = ModelCallInputs(messages=context.get_messages())
+            await rail.before_model_call(callback)
+            iteration_hook = getattr(rail, "after_react_iteration", None)
+            if iteration_hook is not None:
+                await iteration_hook(callback)
+            await rail.before_model_call(callback)
+        finally:
+            callback.inputs = inputs
+            inputs.result = {"result_type": "answer"}
+            await rail.after_invoke(callback)
+        save.assert_not_awaited()
+        commit.assert_not_awaited()
+        assert not snapshots.snapshot_directory(sid).exists()
+    finally:
         await owner.dispose()

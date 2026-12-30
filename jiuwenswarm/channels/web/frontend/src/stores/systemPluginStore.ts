@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { normalizeAvatarUrl } from '../features/agentManagement/adapter';
 import { catalogScope, scheduleCatalogRefresh } from '../features/catalogCache';
 import type { CatalogListParams } from '../features/equipmentListParams';
 import { replaceCatalogPage } from '../features/equipmentListParams';
@@ -59,7 +60,11 @@ const PREVIEW_URL_TTL_MS = 20 * 60 * 1000;
 const PREVIEW_URL_LIMIT = 32;
 const previewUrls = new Map<string, { url: string; at: number }>();
 
-function reusePreviewUrl(detail: SystemPluginDetail): SystemPluginDetail {
+function resolveDetailPreview(detail: SystemPluginDetail): SystemPluginDetail {
+  // Local signed URLs belong to the current user and must bypass the Hub cache.
+  if (detail.preview?.startsWith('/file-api/download?')) {
+    return { ...detail, preview: normalizeAvatarUrl(detail.preview) };
+  }
   if (!detail.preview || !/^https?:\/\//i.test(detail.preview)) return detail;
   const key = `${detail.assetId || detail.packageId || detail.id}@${detail.version}`;
   const cached = previewUrls.get(key);
@@ -361,7 +366,7 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
       try {
         const detail = await systemPluginApi.show(id, version);
         if (!detail) return false;
-        const next = reusePreviewUrl(detail);
+        const next = resolveDetailPreview(detail);
         set((state) => ({ detailCache: { ...state.detailCache, [id]: next, [cacheId]: next } }));
         return true;
       } catch (error) {

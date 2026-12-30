@@ -46,6 +46,11 @@ class SingleTenantStrategy:
     def iter_managers_for_host_event(self) -> Iterable[AgentManager]:
         return (self._manager,)
 
+    def set_heartbeat_service(self, service: object | None) -> None:
+        setter = getattr(self._manager, "set_heartbeat_service", None)
+        if callable(setter):
+            setter(service)
+
     async def cleanup(self) -> None:
         cleanup = getattr(self._manager, "cleanup", None)
         if callable(cleanup):

@@ -451,7 +451,7 @@ export function FilePreview({
       break;
     case 'html':
       nativeContent = (
-        <iframe
+        <GatewayFrame
           title={artifact.name}
           src={url}
           sandbox={HTML_PREVIEW_SANDBOX}

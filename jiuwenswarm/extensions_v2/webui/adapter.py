@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from e2a.constants import E2A_AUTH_SESSION_PARAM_KEY
+
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.webui_resources import encode_resource_route
@@ -95,7 +97,10 @@ class WebUIDispatchAdapter(GatewayAdapter):
                 payload={"status": "closed"},
             )
 
-        params = request.params if isinstance(request.params, dict) else {}
+        params = dict(request.params) if isinstance(request.params, dict) else {}
+        # Consume Gateway-injected auth_session immediately so it never enters payloads, responses, or logs.
+        raw_auth_session = params.pop(E2A_AUTH_SESSION_PARAM_KEY, "")
+        auth_session = raw_auth_session.strip() if isinstance(raw_auth_session, str) else ""
         event_name = params.get("event")
         if event_name == WebUIEvent.ARTIFACT_PREVIEWERS_LIST.value:
             return AgentResponse(
@@ -194,6 +199,8 @@ class WebUIDispatchAdapter(GatewayAdapter):
         }
         if trusted_connection:
             dispatch_kwargs["connection_id"] = trusted_connection
+        if auth_session:
+            dispatch_kwargs["auth_session"] = auth_session
         if event_name == "ui.ready" and not target.package_id and spec.capacity == "list":
             contributions = []
             for item in catalog.items:

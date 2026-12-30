@@ -34,7 +34,7 @@ def _summarize_refs(record: Any) -> str:
     counts: dict[str, int] = {}
     for ref in record.refs:
         counts[ref.kind.value] = counts.get(ref.kind.value, 0) + 1
-    return ", ".join(f"{kind}={n}" for kind, n in sorted(counts.items())) or "无"
+    return ", ".join(f"{kind}={n}" for kind, n in sorted(counts.items())) or "none"
 
 
 def _result(
@@ -126,7 +126,7 @@ async def _smoke_rail_callbacks(
         except Exception as exc:
             errors.append(
                 [
-                    f"Rail callback 冒烟失败: {identity}.{event.value}: {exc}",
+                    f"Rail callback smoke test failed: {identity}.{event.value}: {exc}",
                     "",
                 ]
             )
@@ -150,8 +150,8 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
     except ImportError as exc:
         return _result(
             "skip",
-            skip_reason=f"当前 Python 环境未安装 openjiuwen（{exc}）",
-            skip_fix="改用 JiuwenSwarm 的 venv python 重跑；这不是包的问题",
+            skip_reason=f"Cannot import openjiuwen in this Python environment ({exc})",
+            skip_fix="Run again with the Python interpreter from the JiuwenSwarm virtual environment",
         )
 
     work_dir = Path(tempfile.mkdtemp(prefix="validate_agent_template_"))
@@ -161,7 +161,7 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
     notes: list[str] = []
 
     try:
-        # 第一段：搭最简 agent。这里失败属于校验环境问题，不是包的问题。
+        # Host setup failures indicate an environment problem.
         try:
             sys_op_id = f"validate_tpl_{uuid.uuid4().hex[:8]}"
             Runner.resource_mgr.add_sys_operation(
@@ -173,7 +173,7 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
             )
             sys_operation = Runner.resource_mgr.get_sys_operation(sys_op_id)
             if sys_operation is None:
-                raise RuntimeError(f"SysOperation 注册后取不回来: {sys_op_id}")
+                raise RuntimeError(f"Cannot retrieve the registered SysOperation: {sys_op_id}")
             agent = DeepAgent(
                 AgentCard(
                     id="template-validator",
@@ -189,7 +189,7 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
                     auto_create_workspace=True,
                     enable_task_loop=False,
                     enable_skill_discovery=True,
-                    # 热加载 skill 要求 host 上已存在 SkillUseRail，加载器不会自动创建
+                    # The host must provide SkillUseRail before loading skills.
                     rails=[
                         SkillUseRail(
                             skills_dir=[], skill_mode="all", include_tools=False
@@ -200,25 +200,25 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
             await agent.ensure_initialized()
             if not hasattr(agent, "load_agent_template"):
                 raise RuntimeError(
-                    "当前 openjiuwen 版本的 DeepAgent 没有 load_agent_template 方法"
+                    "DeepAgent in this version of openjiuwen does not implement load_agent_template"
                 )
         except Exception as exc:
             return _result(
                 "skip",
-                skip_reason=f"校验环境搭建失败: {exc}",
-                skip_fix="这不是包的问题，请检查 openjiuwen 运行环境",
+                skip_reason=f"Validation environment setup failed: {exc}",
+                skip_fix="Check the openjiuwen environment before changing the package",
             )
 
-        # 第二段：真实加载链。这里失败才是包的问题。
+        # Failures during actual loading indicate package problems.
         try:
             record = await agent.load_agent_template(str(pkg))
         except Exception as exc:
-            errors.append([f"load_agent_template 失败: {exc}", ""])
+            errors.append([f"load_agent_template failed: {exc}", ""])
             return _result("fail", errors=errors)
 
-        notes.append(f"已绑定 {len(record.refs)} 项：{_summarize_refs(record)}")
+        notes.append(f"Bound {len(record.refs)} components: {_summarize_refs(record)}")
 
-        # 第三段：对已绑定 Tool / Rail 做最小运行时冒烟。
+        # Smoke-test each bound tool and rail.
         test_session = create_agent_session(
             session_id=f"validate_template_{uuid.uuid4().hex[:8]}",
             card=agent.card,
@@ -233,20 +233,20 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
                     )
                     if tool is None:
                         errors.append(
-                            [f"Tool 已绑定但无法取得实例: {ref.identity}", ""]
+                            [f"Cannot retrieve bound tool: {ref.identity}", ""]
                         )
                         continue
                     try:
                         result = await tool.invoke({}, session=test_session)
                     except Exception as exc:
                         errors.append(
-                            [f"Tool.invoke 冒烟失败: {ref.identity}: {exc}", ""]
+                            [f"Tool.invoke smoke test failed: {ref.identity}: {exc}", ""]
                         )
                         continue
                     if not isinstance(result, dict):
                         errors.append(
                             [
-                                f"Tool.invoke 必须返回 dict: {ref.identity}，实际 {type(result).__name__}",
+                                f"Tool.invoke must return a dict: {ref.identity}, got {type(result).__name__}",
                                 "",
                             ]
                         )
@@ -254,20 +254,20 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
                     rail = agent.find_rail_by_name(ref.identity)
                     if rail is None:
                         errors.append(
-                            [f"Rail 已绑定但无法取得实例: {ref.identity}", ""]
+                            [f"Cannot retrieve bound rail: {ref.identity}", ""]
                         )
                         continue
                     callbacks = rail.get_callbacks()
                     if not callbacks:
                         errors.append(
-                            [f"Rail 未注册任何有效 callback: {ref.identity}", ""]
+                            [f"Rail registered no callbacks: {ref.identity}", ""]
                         )
                         continue
                     for event, callback in callbacks.items():
                         if not callable(callback):
                             errors.append(
                                 [
-                                    f"Rail callback 不可调用: {ref.identity}.{event.value}",
+                                    f"Rail callback is not callable: {ref.identity}.{event.value}",
                                     "",
                                 ]
                             )
@@ -280,7 +280,7 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
                     errors.extend(callback_errors)
                     if not callback_errors:
                         notes.append(
-                            f"Rail callback 冒烟通过: {ref.identity}（{len(callbacks)} 个）"
+                            f"Rail callback smoke tests passed: {ref.identity} ({len(callbacks)} callbacks)"
                         )
         finally:
             await test_session.post_run()
@@ -288,13 +288,13 @@ async def _hot_load(pkg: Path) -> dict[str, Any]:
         try:
             unloaded = await agent.unload_extension(record)
         except Exception as exc:
-            errors.append([f"unload_extension 失败: {exc}", ""])
+            errors.append([f"unload_extension failed: {exc}", ""])
             return _result("fail", errors=errors, notes=notes)
 
         if len(unloaded) != len(record.refs):
             errors.append(
                 [
-                    f"unload 不完整：绑定 {len(record.refs)} 项，卸载 {len(unloaded)} 项",
+                    f"Incomplete unload: bound {len(record.refs)} components, unloaded {len(unloaded)}",
                     "",
                 ]
             )
@@ -335,7 +335,7 @@ def main() -> int:
                 _result(
                     "skip",
                     skip_reason="Usage: validate_hot_load_worker.py <package-dir>",
-                    skip_fix="由 validate_template.py 以子进程方式调用",
+                    skip_fix="Run this worker as a subprocess of validate_template.py",
                 ),
                 ensure_ascii=False,
             )
@@ -349,8 +349,8 @@ def main() -> int:
             json.dumps(
                 _result(
                     "skip",
-                    skip_reason=f"包目录不存在: {pkg}",
-                    skip_fix="检查传入路径",
+                    skip_reason=f"Package directory does not exist: {pkg}",
+                    skip_fix="Check the package path",
                 ),
                 ensure_ascii=False,
             )
@@ -363,8 +363,8 @@ def main() -> int:
     except Exception as exc:
         result = _result(
             "skip",
-            skip_reason=f"热加载校验无法执行: {exc}",
-            skip_fix="这不是包的问题，请检查运行环境",
+            skip_reason=f"Hot-load validation could not run: {exc}",
+            skip_fix="Check the runtime environment before changing the package",
         )
 
     write_stdout(json.dumps(result, ensure_ascii=False) + "\n")

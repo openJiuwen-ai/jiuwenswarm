@@ -23,26 +23,21 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  WebUIHost,
+  useAppearancePart,
+  type UnifiedMenuItem,
+  type WebUIPageTarget,
+} from '../../features/webui';
+import { ApplicationSidebar } from '../ApplicationSidebar';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
-
-const pluginNavigationStyles: WebUIStyleOverrides = {
-  Button: {
-    unstyled: true,
-    className: 'icon-rail-nav-item disabled:cursor-not-allowed disabled:opacity-50',
-    activeClassName: 'icon-rail-nav-item--active',
-    icon: <PluginIcon aria-hidden />,
-    iconClassName: 'icon-rail-nav-item__icon',
-    labelClassName: 'icon-rail-nav-item__label',
-  },
-  Box: { unstyled: true, className: 'flex min-w-0 w-full flex-col items-center' },
-};
 
 type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPluginNavKey;
 
 interface SessionSidebarProps {
   webUIReady?: boolean;
   activeNav: MainNavKey;
+  openWebUIPage?: WebUIPageTarget | null;
   onNavigate: (nav: MainNavKey) => void;
   onNewSession?: () => void;
   showNewSession?: boolean;
@@ -59,6 +54,8 @@ interface NavItem {
   labelKey?: string;
   label?: string;
   icon: React.ReactNode;
+  position?: number;
+  legacyPlugin?: boolean;
 }
 
 // "扩展"（连接器市场：插件+MCP）导航图标——和 plugin.svg（Harness 插件管理，纯命名撞车、
@@ -166,6 +163,7 @@ const mainNavItems: NavItem[] = [
 export function SessionSidebar({
   webUIReady = true,
   activeNav,
+  openWebUIPage,
   onNavigate,
   onNewSession,
   showNewSession = true,
@@ -176,6 +174,7 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const footerMountOptions = useMemo(() => ({ notifyReady: webUIReady }), [webUIReady]);
 
   const handleNewSession = useCallback(() => {
@@ -185,107 +184,104 @@ export function SessionSidebar({
     }
   }, [onNavigate, onNewSession]);
 
-  const handleNavClick = (nav: MainNavKey) => {
+  const handleNavClick = useCallback((nav: MainNavKey) => {
     onNavigate(nav);
-  };
+  }, [onNavigate]);
 
-  const getNavItemLabel = (item: NavItem) => (item.labelKey ? t(item.labelKey) : item.label || item.key);
-  const applicationPluginItems: NavItem[] = applicationPlugins
-    .filter((plugin) => plugin.enabled !== false)
-    .map((plugin) => ({
-      key: plugin.nav_key as MainNavKey,
-      labelKey: plugin.title_i18n_key,
-      label: plugin.title,
-      icon: <PluginIcon aria-hidden />,
-    }));
-  const visibleMainNavItems = [...mainNavItems, ...applicationPluginItems].filter(
-    (item) => !hiddenNavItems.includes(item.key),
+  const getNavItemLabel = useCallback(
+    (item: NavItem) => (item.labelKey ? t(item.labelKey) : item.label || item.key),
+    [t],
   );
-  // 定时任务（cron）是"任务"区内与会话同级的视图，没有独立的导航图标，
-  // 因此进入定时任务时"任务"导航项也应保持选中态
-  const isNavItemActive = (item: NavItem) => activeNav === item.key || (item.key === 'chat' && activeNav === 'cron');
+  const builtinMenuItems = useMemo<UnifiedMenuItem[]>(() => {
+    const applicationPluginItems: NavItem[] = applicationPlugins
+      .filter((plugin) => plugin.enabled !== false)
+      .map((plugin, index) => ({
+        key: plugin.nav_key as MainNavKey,
+        labelKey: plugin.title_i18n_key,
+        label: plugin.title,
+        icon: <PluginIcon aria-hidden />,
+        position: plugin.position ?? mainNavItems.length + index,
+        legacyPlugin: true,
+      }));
+    const allNavItems: NavItem[] = [
+      ...mainNavItems.map((item, index) => ({ ...item, position: index })),
+      ...applicationPluginItems,
+      {
+        key: 'approvals',
+        labelKey: 'nav.approvals',
+        icon: approvalsNavIcon,
+        position: mainNavItems.length + applicationPluginItems.length,
+      },
+    ];
+    return allNavItems
+      .filter((item) => !hiddenNavItems.includes(item.key))
+      .map((item, index) => ({
+        id: item.key,
+        source: 'builtin' as const,
+        // Map builtin positions to a sparse scale so plugin MenuItem entries can sort between them.
+        order: ((item.position ?? (allNavItems.length + index)) + 1) * 100,
+        // 定时任务（cron）是"任务"区内与会话同级的视图，没有独立的导航图标，
+        // 因此进入定时任务时"任务"导航项也应保持选中态
+        active: activeNav === item.key || (item.key === 'chat' && activeNav === 'cron'),
+        label: getNavItemLabel(item),
+        icon: item.icon,
+        onSelect: () => handleNavClick(item.key),
+        meta: {
+          variant: item.key,
+          testId: 'session-sidebar-nav-item',
+          multilineLabel: item.key === 'personalContext',
+          guideTarget: item.key === 'settings' ? 'settings' : undefined,
+          legacyPlugin: item.legacyPlugin,
+          onPointerDownCapture: () => onNavItemPointerDownCapture?.(item.key),
+          onMouseEnter: () => onNavItemHover?.(item.key),
+          onMouseLeave: () => onNavItemHover?.(null),
+        },
+      }));
+  }, [
+    applicationPlugins,
+    hiddenNavItems,
+    activeNav,
+    getNavItemLabel,
+    handleNavClick,
+    onNavItemPointerDownCapture,
+    onNavItemHover,
+  ]);
 
   return (
-    <aside className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
-      <div className="icon-rail-logo" data-testid="session-sidebar-logo">
-        <SidebarBrandLogo />
-      </div>
-      <div className="icon-rail-scroll">
-        {showNewSession && (
-          <button
-            className="icon-rail-nav-item"
-            onClick={handleNewSession}
-            data-testid="session-sidebar-new-session-button"
-          >
-            <span className="icon-rail-nav-item__icon">
-              <PlusIcon aria-hidden width="16" height="16" />
-            </span>
-            <span className="icon-rail-nav-item__label">{t('chat.newSession')}</span>
-          </button>
-        )}
-
-        {visibleMainNavItems.map((item) => (
-          <button
-            key={item.key}
-            className={`icon-rail-nav-item${isNavItemActive(item) ? ' icon-rail-nav-item--active' : ''}`}
-            onClick={() => handleNavClick(item.key)}
-            onPointerDownCapture={() => onNavItemPointerDownCapture?.(item.key)}
-            onMouseEnter={() => onNavItemHover?.(item.key)}
-            onMouseLeave={() => onNavItemHover?.(null)}
-            data-testid="session-sidebar-nav-item"
-            data-variant={item.key}
-            data-model-setup-guide-target={item.key === 'settings' ? 'settings' : undefined}
-          >
-            <span className="icon-rail-nav-item__icon">{item.icon}</span>
-            <span
-              className={`icon-rail-nav-item__label${item.key === 'personalContext' ? ' icon-rail-nav-item__label--multiline' : ''}`}
-            >
-              {getNavItemLabel(item)}
-            </span>
-          </button>
-        ))}
-
-        <WebUINavigationHost
-          slotId="application.menu"
-          className="min-w-0 w-full items-center"
-          style={{ gap: 0 }}
-          instanceClassName="flex min-w-0 w-full flex-col items-center"
-          styles={pluginNavigationStyles}
-        />
-        <div className="icon-rail-spacer" />
-
-        {/* 与 7519 一致：申请入口在底部，文档图标，与上方主导航/工作空间分离 */}
-        {!hiddenNavItems.includes('approvals') && (
-          <button
-            type="button"
-            className={`icon-rail-nav-item${activeNav === 'approvals' ? ' icon-rail-nav-item--active' : ''}`}
-            onClick={() => handleNavClick('approvals')}
-            onPointerDownCapture={() => onNavItemPointerDownCapture?.('approvals')}
-            onMouseEnter={() => onNavItemHover?.('approvals')}
-            onMouseLeave={() => onNavItemHover?.(null)}
-            aria-label={t('nav.approvals')}
-            title={t('nav.approvals')}
-            data-testid="session-sidebar-nav-item"
-            data-variant="approvals"
-          >
-            <span className="icon-rail-nav-item__icon">{approvalsNavIcon}</span>
-            <span className="icon-rail-nav-item__label">{t('nav.approvals')}</span>
-          </button>
-        )}
-
-      </div>
-      {onToggleJiuwenMate ? (
-        <JiuwenMateModeSwitch
-          active={false}
-          label={t('jiuwenmate.mode.enter')}
-          onToggle={onToggleJiuwenMate}
-        />
+    <ApplicationSidebar
+      builtinItems={builtinMenuItems}
+      style={sidebarStyle}
+      openMenuPage={openWebUIPage}
+      testId="session-sidebar-rail"
+      logo={<SidebarBrandLogo />}
+      headerContent={showNewSession ? (
+        <button
+          className="icon-rail-nav-item"
+          onClick={handleNewSession}
+          data-testid="session-sidebar-new-session-button"
+        >
+          <span className="icon-rail-nav-item__icon">
+            <PlusIcon aria-hidden width="16" height="16" />
+          </span>
+          <span className="icon-rail-nav-item__label">{t('chat.newSession')}</span>
+        </button>
       ) : null}
-      <EnterpriseContextSwitcher />
-      <WebUIHost slotId="application.sidebar.footer" sessionId=""
-        mountOptions={footerMountOptions}
-        className="icon-rail-user-slot" instanceClassName="flex justify-center"
-      />
-    </aside>
+      footer={(
+        <>
+          {onToggleJiuwenMate ? (
+            <JiuwenMateModeSwitch
+              active={false}
+              label={t('jiuwenmate.mode.enter')}
+              onToggle={onToggleJiuwenMate}
+            />
+          ) : null}
+          <EnterpriseContextSwitcher />
+          <WebUIHost slotId="application.sidebar.footer" sessionId=""
+            mountOptions={footerMountOptions}
+            className="icon-rail-user-slot" instanceClassName="flex justify-center"
+          />
+        </>
+      )}
+    />
   );
 }

@@ -123,6 +123,22 @@ def test_t_param_braces_are_literal():
     assert "{error}" not in text
 
 
+def test_t_param_value_does_not_expand_other_placeholders(monkeypatch):
+    catalogs = {
+        "en": {"demo.two": "{first} / {second}"},
+        "zh": {},
+    }
+    monkeypatch.setattr(translate_mod, "_CATALOGS", catalogs)
+    assert (
+        t("demo.two", language="en", first="{second}", second="B")
+        == "{second} / B"
+    )
+    assert (
+        t("demo.two", language="en", first="A", second="{first}")
+        == "A / {first}"
+    )
+
+
 def test_t_missing_zh_falls_back_to_en(monkeypatch):
     catalogs = {
         "en": {"tools.send_file.none": "No files to send"},
@@ -141,6 +157,23 @@ def test_t_without_language_defaults_to_en():
     text = t("tools.send_file.none")
     assert text == "No files to send"
     assert not any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def test_resolved_ui_language_falls_back_to_yaml_then_en(monkeypatch):
+    from jiuwenswarm.common.i18n import resolved_ui_language
+
+    monkeypatch.setattr(translate_mod, "_ui_language_provider", None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "zh"},
+    )
+    assert resolved_ui_language() == "zh"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {},
+    )
+    assert resolved_ui_language() == "en"
 
 
 def test_t_with_resolved_preferred_language_follows_memo(monkeypatch):

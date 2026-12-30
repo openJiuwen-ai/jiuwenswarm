@@ -75,9 +75,9 @@ def proxy(monkeypatch):
 
 def test_enterprise_proxy_routes_and_preserves_query(proxy):
     client, requests = proxy
-    response = client.get("/idp/v1/auth/me", headers={"x-jiuwen-web-surface": "manager"})
+    response = client.get("/idp/v1/auth/me")
     assert response.text == "/v1/auth/me"
-    assert requests[-1][1].get_all("X-Jiuwen-Web-Surface") == ["user"]
+    assert requests[-1][1].get_all("X-Jiuwen-Web-Surface") is None
 
     assert client.get("/manager-api/v1/authz/me").status_code == 404
     response = client.get("/manager-api/v1/user-console/agent-contexts?next=/manager-api/")

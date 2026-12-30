@@ -1293,3 +1293,53 @@ async def test_nested_organization_progress_persists_without_changing_parent_cou
     restored = ge.GroupExecutions(group['group_id']).get('nested')
     assert restored['task_details']['chapter']['expert_tasks'][0]['status'] == 'completed'
     assert restored['tasks'] == {'chapter': 'in_progress'}
+
+
+@pytest.mark.asyncio
+async def test_delete_active_task_group_does_not_deadlock_when_after_invoke_runs(service):
+    from jiuwenswarm.agents.swarm.group_execution import GroupTaskPolicyRail
+
+    group = await make_group(service)
+    group_id = group["group_id"]
+    store = ge.GroupExecutions(group_id)
+    record = (await store.create(["advisor"], "Study plan", "req-1"))[0]
+    await store.update(record["execution_id"], status="running", phase="executing")
+
+    rail = GroupTaskPolicyRail(SimpleNamespace(session_id=group_id, member_name="advisor"))
+    ctx = SimpleNamespace(extra={})
+
+    async def stop_runtime(session_id, reason=""):
+        assert session_id == group_id
+        # Simulate member cancellation running after_invoke while group.delete awaits stop_session_runtime.
+        await rail.after_invoke(ctx)
+        # Also verify direct store.update sees GROUP_BUSY without deadlocking on group_lock.
+        with pytest.raises(gs.GroupError, match="unavailable"):
+            await store.update(record["execution_id"], status="interrupted", phase="result_not_submitted")
+
+    service.manager_factory("web").stop_session_runtime = AsyncMock(side_effect=stop_runtime)
+
+    result = await asyncio.wait_for(
+        service.delete(group_id, user_id="owner", channel_id="web"),
+        timeout=2,
+    )
+    assert result == {"group_id": group_id, "deleted": True}
+    assert gs.read_group(group_id) is None
+
+
+@pytest.mark.asyncio
+async def test_after_invoke_ignores_group_busy_race_during_delete(service, monkeypatch):
+    from jiuwenswarm.agents.swarm.group_execution import GroupTaskPolicyRail
+
+    group = await make_group(service)
+    group_id = group["group_id"]
+    store = ge.GroupExecutions(group_id)
+    record = (await store.create(["advisor"], "Study plan", "req-2"))[0]
+    await store.update(record["execution_id"], status="running", phase="executing")
+
+    rail = GroupTaskPolicyRail(SimpleNamespace(session_id=group_id, member_name="advisor"))
+    monkeypatch.setattr(
+        ge.GroupExecutions,
+        "update",
+        AsyncMock(side_effect=gs.GroupError("GROUP_BUSY", "group is unavailable")),
+    )
+    await rail.after_invoke(SimpleNamespace(extra={}))

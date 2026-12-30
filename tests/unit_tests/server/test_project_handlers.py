@@ -811,6 +811,36 @@ class TestProjectGetCronSessions:
 class TestProjectCreate:
     @staticmethod
     @pytest.mark.asyncio
+    async def test_validate_only_checks_directories_without_creating_projects(registered_channel, tmp_path, monkeypatch):
+        from jiuwenswarm.server.runtime.session import project_store
+
+        def unexpected_write(*args, **kwargs):
+            pytest.fail("validation must not create a directory or register a project")
+
+        monkeypatch.setattr(project_store, "resolve_default_project_dir", unexpected_write)
+        monkeypatch.setattr(project_store, "create_project_checked", unexpected_write)
+        file = tmp_path / "file.txt"
+        file.touch()
+        missing = tmp_path / "missing"
+        for path, available in [(tmp_path, True), (file, False), (missing, False)]:
+            response = await _call(registered_channel, "project.create", {
+                "project_dir": str(path), "validate_only": True,
+            })
+            assert response["ok"] is True
+            assert response["payload"] == {"available": available}
+        assert not missing.exists()
+        for path in ["", "relative", None, 12]:
+            response = await _call(registered_channel, "project.create", {
+                "name": "P", "project_dir": path, "validate_only": True,
+            })
+            assert not response["ok"] and response["code"] == "BAD_REQUEST"
+        response = await _call(registered_channel, "project.create", {
+            "name": "P", "project_dir": str(tmp_path), "validate_only": "true",
+        })
+        assert not response["ok"] and response["code"] == "BAD_REQUEST"
+
+    @staticmethod
+    @pytest.mark.asyncio
     async def test_create_new(registered_channel, tmp_path):
         pa = _abspath(tmp_path, "myapp")
         resp = await _call(

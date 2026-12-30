@@ -49,6 +49,7 @@ from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import (
     discovery_description,
 )
 from jiuwenswarm.common.config import is_tool_retrieval_enabled
+from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
 
 logger = logging.getLogger(__name__)
 
@@ -311,7 +312,7 @@ class ToolRetrievalPromptRail(DeepAgentRail):
                 error=f"Deferred tool '{target_name}' is no longer registered.",
             )
         if isinstance(card, ToolCard) and (
-            getattr(card, "exposure", ToolExposure.DIRECT) != ToolExposure.DEFERRED
+            resolve_tool_exposure(ability_manager, card) != ToolExposure.DEFERRED
         ):
             return ToolOutput(
                 success=False,
@@ -620,7 +621,7 @@ class ToolRetrievalPromptRail(DeepAgentRail):
         names: Set[str] = set()
         for card in abilities:
             name = str(getattr(card, "name", "") or "")
-            exposure = getattr(card, "exposure", ToolExposure.DIRECT)
+            exposure = resolve_tool_exposure(ability_manager, card)
             if name and exposure == ToolExposure.DIRECT:
                 names.add(name)
         return names

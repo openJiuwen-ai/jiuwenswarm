@@ -949,7 +949,7 @@ class BackgroundGenerationCoordinator:
             if not write_result:
                 writer_reason = str(getattr(write_result, "reason", "") or "")
                 reject_reason = result.failure_reason or writer_reason
-                # Events alone are easy to miss in full.log when diagnosing
+                # Events alone are easy to miss in agent_server.log when diagnosing
                 # "homepage stuck on cold corpus" — surface the write gate too.
                 logger.warning(
                     "[Topic] background pool write rejected attempt=%s reason=%s",

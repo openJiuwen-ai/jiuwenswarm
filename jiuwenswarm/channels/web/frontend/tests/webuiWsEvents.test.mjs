@@ -1137,7 +1137,7 @@ test('view Ops keep package storage and enforce host bindings and handler lifeti
       registrar.registerWsEventHandler('async', async (frame, ops) => {
         await ops.localStorage.set('key','value');
         state.value = await ops.localStorage.get('key');
-        state.draft = await ops.composer.setDraft('x').then(()=>true,()=>false);
+        state.draft = await ops.conversationInput.setDraft('x').then(()=>true,()=>false);
         state.appearance = await ops.appearance.apply(null).then(()=>true,()=>false);
         state.ops=ops;
       }, {viewId:'sample'});
@@ -1154,8 +1154,72 @@ test('view Ops keep package storage and enforce host bindings and handler lifeti
   assert.equal(await state.microtask, 'AbortError');
   assert.equal(mount.shown(), undefined);
   assert.equal(state.value, 'value');
+  assert.equal('composer' in state.ops, false);
   assert.equal(state.draft, false);
   assert.equal(state.appearance, false);
   await assert.rejects(state.ops.localStorage.set('key', 'late'), { name: 'AbortError' });
   mount.unmount();
+});
+
+test('message slots only receive session frames matching their instanceKey requestId', async (t) => {
+  const CONTENT_AFTER = 'conversation.session.content.after';
+  const page = await readPage(t, [
+    {
+      ...descriptor('pkg.turn', [view('counter', CONTENT_AFTER, 'session')]),
+      source: `
+        export const received = [];
+        export function register(registrar) {
+          ${READY('counter')}
+          registrar.registerWsEventHandler('chat.stream', (f, ops) => {
+            received.push([ops.page.sessionId, ops.page.instanceKey, f.payload.content]);
+          }, { viewId: 'counter' });
+          registrar.registerWsEventHandler('${USAGE}', (f, ops) => {
+            received.push([ops.page.sessionId, ops.page.instanceKey, 'usage:' + f.payload.request_id]);
+          }, { viewId: 'counter' });
+        }`,
+    },
+  ]);
+  const runtime = runtimeFor(t);
+  const client = fakeClient();
+  const registered = page.view('counter');
+  const mountReply = (sessionId, instanceKey) => {
+    const target = {
+      sessionId,
+      slotId: CONTENT_AFTER,
+      packageId: registered.activation.packageId,
+      instanceKey,
+      scope: 'session',
+      source: 'page',
+      viewId: registered.id,
+    };
+    const owner = runtime.mountSlot(sessionId, CONTENT_AFTER, { instanceKey, scope: 'session' });
+    const releaseAddress = retainViewAddress(page.registry, target);
+    const controller = new AbortController();
+    const caller = pageCaller({ registry: page.registry, runtime, view: registered }, target);
+    const unsubscribe = subscribeWsEvents(client, caller, controller.signal);
+    return () => {
+      controller.abort();
+      unsubscribe();
+      releaseAddress();
+      owner.release();
+    };
+  };
+
+  const unmountS1R1 = mountReply('s1', 'req-1');
+  const unmountS1R2 = mountReply('s1', 'req-2');
+  const unmountS2R1 = mountReply('s2', 'req-1');
+
+  client.send(frame('chat.stream', { session_id: 's1', output_order: { request_id: 'req-2', sequence: 1 }, content: 'hi' }));
+  client.send(frame('chat.stream', { session_id: 's1', content: 'no-request-id' }));
+  client.send(usage('s1', 'req-1'));
+  await settle();
+
+  assert.deepEqual(page.plugins['pkg.turn'].received, [
+    ['s1', 'req-2', 'hi'],
+    ['s1', 'req-1', 'usage:req-1'],
+  ]);
+
+  unmountS1R1();
+  unmountS1R2();
+  unmountS2R1();
 });

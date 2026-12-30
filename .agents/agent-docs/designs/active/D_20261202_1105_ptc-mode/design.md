@@ -66,7 +66,7 @@ legacy_blob: 9b4b41aa9e9e391b897e83be4e80d76d923da3e3
   - 要求 JS 脚本在主进程协程驱动下执行到 `await tools.<name>(args)` 时，经进程内零 IPC 桥接**直接触发调用预先注册的 Python `async` handler 接口**，并在 Python 协程完成后精准 `resolve`/`reject` 对应的 V8 `Promise`；
   - 继续遵循 `PTCScriptRuntime` / `PTCExecutionSession` 深模块接缝，确保上层 `ScriptRunHandler`、`PTCSubCallBridge`、`PTCRail` 与前端/网关零感知演进，并保留在多租户强隔离诉求下切回顾档子进程模式的扩展能力。
 
-管理字段（作者、状态、日期等）仅在上方 frontmatter 维护；本文属于开发前方案资产，不记录实际实施结果或验证证据，实施记录与偏差归档将在开发阶段由 `jw-dev` 沉淀至 `features/`。
+管理字段（作者、状态、日期等）仅在上方 frontmatter 维护；本文属于开发前方案资产，不记录实际实施结果或验证证据，开发阶段按 `jw-dev` 将实施记录与偏差归档至 `.agents/agent-docs/feature-impl/`。
 
 建议按角色阅读：
 
@@ -1494,7 +1494,7 @@ declare namespace tools {
 
 ### 8.1 验证设计与通过条件
 
-本章仅定义预期验证场景、构造方法与通过条件；实际执行与结果证据将在开发阶段记录于对应 `features/` 文档。
+本章仅定义预期验证场景、构造方法与通过条件；开发阶段的实际执行过程与结果证据记录在 `feature-impl/` 下对应的 F 文档中。
 
 | 验证 ID | 阶段 | 场景 / 前置状态与输入 | 操作或验证入口 | 预期结果 / 通过条件 | 验证层级与环境 |
 | --- | --- | --- | --- | --- | --- |
@@ -1570,3 +1570,5 @@ declare namespace tools {
   - **待核实/协同事项**：`OP-01`（三端 `packages/ptc-v8-native` `maturin` `abi3-py311` wheel 构建与 `librusty_v8` 预编译缓存镜像、PyInstaller `COLLECT` 与 `upx_exclude`、macOS 主 App `allow-jit` 公证或 `--jitless` 评估与 `rusty_v8`+`pyo3` SCA 合规冒烟，受阻时沿 `PTCScriptRuntime` 接缝切换 `PyO3 + rquickjs` 或归档子进程版）、`OP-02`（`openjiuwen-e2a` 枚举发版节奏与 `protocol_compat` 临时兜底）。
   - **验收基线**：第 8 章 `PTC-V-01` ～ `PTC-V-19`（按 P0 / P1 / P2 分层验收）。
 - **关联实施归档**：尚无。
+
+- [实施记录 F_20261202_1605_ptc-mode-p0](../../../feature-impl/F_20261202_1605_ptc-mode_ptc-mode-p0.md)

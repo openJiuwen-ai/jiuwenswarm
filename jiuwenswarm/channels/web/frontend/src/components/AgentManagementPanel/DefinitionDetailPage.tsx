@@ -13,6 +13,7 @@ import {
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
+import EditIcon from '../../assets/work-mode/edit.svg?react';
 import { DetailPromptChip, DetailSection, EntityHeader, MarkdownPane, PageToolbar, Tabs } from '../ui';
 import { AssetExportButton } from '../AssetTransfer/AssetExportButton';
 import { DefinitionFilePreview } from './DefinitionFilePreview';
@@ -204,6 +205,7 @@ export function DefinitionDetailPage({
                       onClick={() => onEdit(detail.id)}
                       data-testid="agent-management-detail-edit-btn"
                     >
+                      <EditIcon aria-hidden="true" />
                       {t('agentManagement.actions.edit')}
                     </button>
                   ) : null}

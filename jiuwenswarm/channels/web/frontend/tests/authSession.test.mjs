@@ -41,9 +41,9 @@ globalThis.window = {
   },
 };
 
-async function loadAuthSession(prefix = '') {
+async function loadAuthSession(prefix = '', module = 'authSession') {
   const { outputFiles } = await build({
-    entryPoints: ['src/auth/manager/authSession.ts'],
+    entryPoints: [`src/auth/manager/${module}.ts`],
     bundle: true,
     format: 'esm',
     platform: 'node',
@@ -82,7 +82,7 @@ test('concurrent 401 responses share one refresh and retry with the rotated acce
   let protectedCalls = 0;
 
   globalThis.fetch = async (input, init) => {
-    if (String(input) === '/idp/v1/auth/refresh?surface=user') {
+    if (String(input) === '/idp/v1/auth/refresh') {
       refreshCalls += 1;
       await new Promise((resolve) => setTimeout(resolve, 5));
       return new Response(
@@ -125,7 +125,7 @@ test('a failed refresh clears the session and redirects to the login page', asyn
   sessionStorage.setItem('oidc.user:issuer:portal', 'cached-external-session');
   let refreshCalls = 0;
   globalThis.fetch = async (input) => {
-    if (String(input) === '/idp/v1/auth/refresh?surface=user') {
+    if (String(input) === '/idp/v1/auth/refresh') {
       refreshCalls += 1;
       return new Response('{"detail":"auth_invalid_refresh"}', { status: 401 });
     }
@@ -150,7 +150,7 @@ test('the retried request is sent only once even when it also returns 401', asyn
   let refreshCalls = 0;
   let protectedCalls = 0;
   globalThis.fetch = async (input) => {
-    if (String(input) === '/idp/v1/auth/refresh?surface=user') {
+    if (String(input) === '/idp/v1/auth/refresh') {
       refreshCalls += 1;
       return new Response(
         JSON.stringify({
@@ -222,7 +222,7 @@ for (const prefix of ['', '/portal/']) {
     const session = await loadAuthSession(prefix);
     session.setManagerTokens('old-access', 'refresh');
     const calls = [];
-    const refreshPath = '/idp/v1/auth/refresh?surface=user';
+    const refreshPath = '/idp/v1/auth/refresh';
     globalThis.fetch = async (input, init) => {
       calls.push({ path: String(input), credentials: init.credentials });
       if (String(input) === refreshPath) {
@@ -280,4 +280,16 @@ test('a chat 401 cannot replay a user token that expired during platform refresh
   assert.deepEqual(sent, ['Bearer ' + token]);
   assert.deepEqual(redirects, ['/auth']);
   assert.equal(sessionValues.get('openjiuwen_login_expired'), '1');
+});
+
+test('the user login page filters buttons without sending a login entry marker', async (t) => {
+  const { AuthApi } = await loadAuthSession('', 'userLogin');
+  const previous = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previous; });
+  globalThis.fetch = async (url) => {
+    assert.equal(url, '/idp/v1/auth/federation/connections');
+    return Response.json({ connections: [{}, { surface: null }, { surface: 'user' }, { surface: 'manager' }, { surface: 'manager,user' }] });
+  };
+  const choices = await AuthApi.federationConnections();
+  assert.deepEqual(choices.map((c) => c.surface), [undefined, null, 'user', 'manager,user']);
 });

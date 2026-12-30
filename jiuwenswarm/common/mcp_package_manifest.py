@@ -49,7 +49,7 @@ class McpPackageManifest:
 
 def _read_json(path: Path, field: str) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise McpPackageError(f"{field} does not exist: {path}") from exc
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:

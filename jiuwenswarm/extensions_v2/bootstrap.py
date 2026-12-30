@@ -15,6 +15,7 @@ from jiuwenswarm.extensions_v2.event_types.package_events import register_packag
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
 from jiuwenswarm.extensions_v2.event_types.request_method import register_request_method_event
 from jiuwenswarm.extensions_v2.event_types.session_attach import register_session_attach_event
+from jiuwenswarm.extensions_v2.event_types.session_create import register_session_create_event
 from jiuwenswarm.extensions_v2.event_types.session_detach import register_session_detach_event
 from jiuwenswarm.extensions_v2.event_types.session_end import register_session_end_event
 from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events
@@ -26,10 +27,14 @@ from jiuwenswarm.extensions_v2.event_types.session_receive import register_sessi
 from jiuwenswarm.extensions_v2.event_types.session_compact import register_session_compact_event
 from jiuwenswarm.extensions_v2.event_types.session_authorize import register_session_authorize_event
 from jiuwenswarm.extensions_v2.event_types.session_tags import register_session_tag_events
+from jiuwenswarm.extensions_v2.event_types.session_turn_failure import register_session_turn_failure_event
 from jiuwenswarm.extensions_v2.event_types.server_run_command import register_server_run_command_event
+from jiuwenswarm.extensions_v2.event_types.server_start import register_server_start_event
 from jiuwenswarm.extensions_v2.event_types.session_send import register_session_send_event
 from jiuwenswarm.extensions_v2.event_handlers.session_queries import register_session_query_handlers
 from jiuwenswarm.extensions_v2.event_handlers.session_authorize import register_authorization_lifecycle_handlers
+from jiuwenswarm.extensions_v2.handler_ops.group import register_group_ops
+from jiuwenswarm.extensions_v2.handler_ops.model import register_model_ops
 from jiuwenswarm.extensions_v2.handler_ops.session_ops import SessionFileService, register_session_ops
 from jiuwenswarm.extensions_v2.handler_ops.request import register_request_ops
 
@@ -56,6 +61,7 @@ def register_event_types(
     register_prompt_context_events(bus)
     register_request_method_event(bus)
     register_session_history_events(bus)
+    register_session_create_event(bus)
     register_session_start_event(bus)
     register_session_end_event(bus)
     register_session_attach_event(bus)
@@ -67,7 +73,9 @@ def register_event_types(
     register_session_compact_event(bus)
     register_session_authorize_event(bus)
     register_session_tag_events(bus)
+    register_session_turn_failure_event(bus)
     register_server_run_command_event(bus)
+    register_server_start_event(bus)
     _register_team_event_types(bus)
 
 
@@ -76,6 +84,7 @@ def register_handlers(
     webui: WebUIRuntime,
     *,
     file_service: SessionFileService | None = None,
+    surface_reader: Callable[[str], list[str]] | None = None,
     compact_service=None,
     authorization_service=None,
     request_invocation_guard: Callable[[EventHandlerOps], bool],
@@ -84,14 +93,36 @@ def register_handlers(
 ) -> None:
     """Register BUILTIN handlers for existing event types."""
 
+    _attach_telemetry(bus)
     webui.register_handlers(bus)
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
                          authorization_service=authorization_service, tag_service=tag_service,
-                         measurement_service=measurement_service)
+                         invocation_guard=request_invocation_guard,
+                         measurement_service=measurement_service, surface_reader=surface_reader)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     register_request_ops(bus, invocation_guard=request_invocation_guard)
+    register_group_ops(bus)
+    register_model_ops(bus)
     _register_team_ops(bus)
+
+
+def _attach_telemetry(bus: ExtensionEventBus) -> None:
+    """Bind the shared telemetry logs sink and gate to this bus.
+
+    Must run before ``ops.build`` (it does: ``register_handlers`` runs inside
+    ``ExtensionManager.init``, which triggers the build last). The gate reads
+    the shared observability config on every ``ops.telemetry.log`` /
+    ``ops.telemetry.mark`` call, so with the logs signal off the Ops stay
+    callable no-ops. Same soft-gate as the team events: an agent-core
+    without the telemetry surface keeps the rest of the assembly alive.
+    """
+    try:
+        from openjiuwen.extensions.observability.setup import attach_telemetry_to_bus
+    except ImportError as exc:
+        logger.warning("[ExtensionsV2] telemetry ops unavailable (agent-core too old): %s", exc)
+        return
+    attach_telemetry_to_bus(bus)
 
 
 def _register_team_event_types(bus: ExtensionEventBus) -> None:

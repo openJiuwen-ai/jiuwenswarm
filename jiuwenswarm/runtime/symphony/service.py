@@ -432,17 +432,26 @@ class SwarmSymphonyService:
         progress: ProgressCallback | None = None,
         llm_config: LLMConfig | None = None,
         context: dict[str, Any] | None = None,
+        defer_planning: bool = False,
+        prepared_route: Any = None,
     ) -> dict[str, Any]:
         query = str(query or "").strip()
         if not query:
             return {"success": False, "detail": "query is required"}
         if capability_type not in {"auto", "skill", "expert"}:
             return {"success": False, "detail": "type must be auto, skill or expert"}
+        if defer_planning and (capability_type != "auto" or not hasattr(core_symphony, "PreparedRoute")):
+            return {"success": False, "reason": "experience_routing_unsupported"}
         if candidate_skill_ids is not None and (capability_type != "skill" or candidate_ids is not None):
             return {"success": False, "detail": "candidate_skill_ids is a Skill-only alias for candidate_ids"}
         candidate_ids = normalize_candidate_ids(candidate_ids if candidate_ids is not None else candidate_skill_ids)
         language = _resolve_orchestration_language(resolve_preferred_language())
         config = load_symphony_config()
+        if defer_planning and not config.orchestration.enabled:
+            return {"success": False, "reason": "orchestration_disabled"}
+        experiences = (context or {}).get("experiences")
+        if experiences and (not defer_planning or not config.orchestration.experience.enabled):
+            return {"success": False, "reason": "experience_routing_disabled"}
         requested_mode = str(mode or config.orchestration.plan.mode).strip()
         try:
             type(config.orchestration.plan).model_validate(
@@ -493,10 +502,29 @@ class SwarmSymphonyService:
             if capability_type in {"auto", "skill"}:
                 disabled = set()
                 for root in configured_skill_roots(config):
-                    disabled.update(load_execution_disabled_skills(skills_dir=root))
+                    disabled.update(await asyncio.to_thread(load_execution_disabled_skills, skills_dir=root))
+                    if capability_type == "auto" and context is None:
+                        # Without the session view, exclude Pack roots from the SDK's inventory fallback.
+                        disabled.update(pack.name for pack in await asyncio.to_thread(scan_skillpacks, root))
                 plan_options["disabled_capability_ids"] = disabled
             if capability_type == "auto":
+                if defer_planning and context and context.get("experiences"):
+                    # A member can be disabled between local recall and entering the runtime.
+                    # With no usable experience, leave ordinary planning on demand.
+                    eligible = []
+                    for item in context["experiences"]:
+                        experience = core_symphony.RoutingExperience.model_validate(item)
+                        if (experience.id not in disabled and disabled.isdisjoint(experience.members)
+                                and experience.fits_routing_budget()):
+                            eligible.append(experience)
+                    if not eligible:
+                        return {"success": False, "reason": "no_visible_experience"}
+                    context = {**context, "experiences": eligible}
                 plan_options.update(context=context, prepare_skill_graph=prepare_skill_graph)
+                if defer_planning:
+                    plan_options["defer_planning"] = True
+                elif prepared_route is not None and hasattr(core_symphony, "PreparedRoute"):
+                    plan_options["prepared_route"] = prepared_route
             if inputs:
                 plan_options["inputs"] = inputs
             public_payload = await runtime.orchestration.plan(
@@ -518,6 +546,13 @@ class SwarmSymphonyService:
             return payload
         route = payload.get("execution_route")
         planned_graph = payload.get("planned_graph")
+        if defer_planning:
+            if not isinstance(route, dict) or planned_graph is not None:
+                return {"success": False, "reason": "invalid_deferred_route"}
+            # Only the request-local Rail sees this object. It is never a public tool argument or result.
+            return {"success": True, "execution_route": route, "_prepared_route": public_payload.prepared_route}
+        if isinstance(route, dict) and route.get("strategy") == "compose_experience":
+            return {"success": False, "reason": "unexpected_experience_route"}
         if not isinstance(planned_graph, dict) and not (
             isinstance(route, dict) and route.get("requires_planning") is False
         ):
@@ -766,18 +801,24 @@ class SwarmSymphonyService:
         if not config.orchestration.experience_enabled or len(configured_skill_roots(config)) != 1:
             return
         runtime = self._runtime_for(config)
-        if isinstance(execution_graph.get("graph"), dict):
-            execution_graph = await asyncio.to_thread(
-                annotate_member_types, execution_graph, require_graph_skill_root(config),
+        # A first run can finish without a published graph. Never bind that
+        # execution to a later revision or claim an earlier trace's evidence.
+        trace_id = ""
+        if execution_graph.get("graph_snapshot") is None and (planned_graph or {}).get("graph_snapshot") is None:
+            logger.info("Skipping Symphony observation without an invoke-start graph snapshot")
+        else:
+            if isinstance(execution_graph.get("graph"), dict):
+                execution_graph = await asyncio.to_thread(
+                    annotate_member_types, execution_graph, require_graph_skill_root(config),
+                )
+            await runtime.submit_evolution(
+                planned_graph,
+                execution_graph,
+                session_id=session_id,
+                capture_mode=capture_mode,
             )
-        await runtime.submit_evolution(
-            planned_graph,
-            execution_graph,
-            session_id=session_id,
-            capture_mode=capture_mode,
-        )
+            trace_id = str(execution_graph.get("trace_id") or "")
         flow = runtime.flow
-        trace_id = str(execution_graph.get("trace_id") or "")
         evidence = flow.store.find_evidence(trace_id) if flow is not None and trace_id else None
         trace_recorded = False
         trace_user = ""

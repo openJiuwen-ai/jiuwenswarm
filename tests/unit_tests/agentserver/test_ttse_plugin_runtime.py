@@ -69,7 +69,7 @@ async def test_repeated_prepare_cancellation_reclaims_thread_results(environment
     env = environment
     adapter = await env.make_adapter()
     manager = plugin_runtime.get_plugin_runtime_manager(adapter)
-    candidate = manager._candidate("ttse", env.package, "2.0.0", {"mode": "code"}, "session-1")
+    candidate = manager._candidate("ttse", env.package, {"mode": "code"}, "session-1")
     entered, proceed = threading.Event(), threading.Event()
     snapshots = []
     original_temp = tempfile.TemporaryDirectory
@@ -118,7 +118,7 @@ async def test_recovery_retains_dependencies_until_repeated_detach_failure_clear
     env = environment
     adapter = await env.make_adapter()
     manager = plugin_runtime.get_plugin_runtime_manager(adapter)
-    candidate = manager._candidate("ttse", env.package, "2.0.0", {"mode": "code"}, "session-1")
+    candidate = manager._candidate("ttse", env.package, {"mode": "code"}, "session-1")
     binding = await manager.prepare(candidate)
     resource = SimpleNamespace(aclose=AsyncMock())
     binding.runtime.register_resource(resource)
@@ -305,7 +305,9 @@ async def test_registry_is_thread_safe_and_release_is_idempotent(environment):
         assert observability.plugin_trajectory_demand_count() == 32
         list(pool.map(lambda lease: lease.release(), leases + leases))
     assert observability.plugin_trajectory_demand_count() == 0
-    assert len(environment.released) == 1
+    # The always-on trajectory store keeps a capture demand after the last
+    # plugin lease is released, so the provider is not released here.
+    assert len(environment.released) == 0
 
 
 @pytest.mark.asyncio
@@ -348,6 +350,22 @@ async def test_team_modes_skip_equipment_and_runtime_rejects_direct_mount(enviro
             pytest.fail("Team mode must not enter the mount transaction")
     assert not env.acquired
     assert _rail(adapter) is None
+
+
+@pytest.mark.asyncio
+async def test_unchanged_runtime_plugin_skips_adapter_mount_passes(environment, monkeypatch):
+    adapter = await environment.make_adapter()
+    assert await environment.select(adapter, ["ttse"]) is None
+    rail = _rail(adapter)
+    assert rail is not None
+
+    async def unexpected_mount(_params):
+        pytest.fail("An unchanged active plugin should not run the generic mount passes")
+
+    monkeypatch.setattr(adapter, "_unload_plugins_for_request", unexpected_mount)
+    monkeypatch.setattr(adapter, "_load_plugins_for_request", unexpected_mount)
+    assert await environment.select(adapter, ["ttse"]) is None
+    assert _rail(adapter) is rail
 
 
 @pytest.mark.asyncio

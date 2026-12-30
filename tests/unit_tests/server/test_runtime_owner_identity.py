@@ -10,6 +10,39 @@ import pytest
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 
 
+def test_claim_reuses_locked_state_and_preserves_revision(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    path = lc.resource_path("session", "example")
+    lc.atomic_json(path, {"revision": 7, "generation": 3})
+    reads = []
+    read_json = lc.read_json
+
+    def record_read(target):
+        reads.append(target)
+        return read_json(target)
+
+    monkeypatch.setattr(lc, "read_json", record_read)
+    lc.claim_runtime("example")
+    assert reads.count(path) == 1
+    saved = read_json(path)
+    assert saved["revision"] == 8
+    assert saved["generation"] == 3
+    assert saved["runtime_owner"]["pid"] == lc.os.getpid()
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_claim_preserves_fence_and_live_owner_on_rejection(tmp_path, monkeypatch, blocked):
+    monkeypatch.setattr(lc, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(lc, "runtime_owner_alive", lambda owner: True)
+    path = lc.resource_path("session", "example")
+    record = {"blocked": blocked, "runtime_owner": {"pid": lc.os.getpid() + 1}}
+    lc.atomic_json(path, record)
+    reason = "session lifecycle operation" if blocked else "another live AgentServer"
+    with pytest.raises(lc.LifecycleError, match=reason):
+        lc.claim_runtime("example")
+    assert lc.read_json(path) == record
+
+
 @pytest.mark.parametrize("status", [psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD])
 @pytest.mark.parametrize("identity", [{"started_at": 100.0}, {"start_ticks": 4242}])
 def test_exited_owner_with_matching_identity_does_not_block_reclaim(monkeypatch, status, identity):

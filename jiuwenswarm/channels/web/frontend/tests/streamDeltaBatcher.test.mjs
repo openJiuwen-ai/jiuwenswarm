@@ -138,3 +138,27 @@ test('flushBefore applies a barrier action after pending delta content', () => {
 
   assert.deepEqual(events, ['delta:A', 'media']);
 });
+
+test('interleaved streams preserve repeated text and replace snapshots across flush boundaries', () => {
+  for (const split of [true, false]) {
+    const batcher = createStreamDeltaBatcher(fakeScheduler());
+    const expected = new Map();
+    const received = new Map();
+    for (const [content, snapshot] of [['人', false], ['人有责。', false], ['甲', true], ['甲乙', true], ['丙', false]]) {
+      for (let index = 0; index < 30; index++) {
+        const key = 'session-' + index;
+        const text = snapshot ? key + content : content;
+        expected.set(key, snapshot ? text : (expected.get(key) ?? '') + text);
+        batcher.enqueue(key, text, (value, replace) => {
+          received.set(key, replace ? value : (received.get(key) ?? '') + value);
+        }, snapshot);
+      }
+      if (split || content === '人有责。') {
+        batcher.flushAll();
+        assert.deepEqual(received, expected);
+      }
+    }
+    batcher.flushAll();
+    assert.deepEqual(received, expected);
+  }
+});

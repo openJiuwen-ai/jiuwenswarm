@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Tag } from '../components/ui/Tag/Tag';
 import { useChatStore, useSessionStore } from '../stores';
 import type { A4PAuthorizationRequest } from '../stores/chatStore';
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
@@ -17,6 +18,8 @@ const ACTION_DISPLAY_CONFIG: Record<string, { labelKey: string; primaryParam: st
     labelKey: 'a4pAuthorization.tools.createTerminal',
     primaryParam: 'cmd',
   },
+  list_files: { labelKey: 'a4pAuthorization.tools.listFiles', primaryParam: 'path' },
+  read_file: { labelKey: 'a4pAuthorization.tools.readFile', primaryParam: 'file_path' },
   write_file: { labelKey: 'a4pAuthorization.tools.writeFile', primaryParam: 'file_path' },
   edit_file: { labelKey: 'a4pAuthorization.tools.editFile', primaryParam: 'file_path' },
   acp_chat: { labelKey: 'a4pAuthorization.tools.acpChat', primaryParam: 'agent' },
@@ -31,6 +34,17 @@ function formatDisplayValue(value: unknown): string {
     return value;
   }
   return JSON.stringify(value) ?? String(value);
+}
+
+function recursiveScopePath(name: string, path: unknown): string | null {
+  if (typeof path !== 'string' || !['list_files', 'read_file', 'write_file', 'edit_file'].includes(name)) {
+    return null;
+  }
+  // Match the server's recursive path syntax for display only. Keep the original spelling on the card.
+  const normalized = path.replace(/\\/g, '/');
+  if (!/^(?:[a-z]:)?\//i.test(normalized)) return null;
+  const recursive = normalized.endsWith('/**') || (name !== 'list_files' && /\/\*\*\/[^/]+$/.test(normalized));
+  return recursive ? path : null;
 }
 
 export function A4PAuthorizationCard() {
@@ -304,6 +318,7 @@ export function A4PAuthorizationCard() {
                 const name = typeof action.name === 'string' && action.name ? action.name : 'unknown';
                 const config = ACTION_DISPLAY_CONFIG[name];
                 const params = asRecord(action.params);
+                const recursivePath = config ? recursiveScopePath(name, params[config.primaryParam]) : null;
                 const entries = Object.entries(params);
                 const primary = config ? entries.filter(([key]) => key === config.primaryParam) : [];
                 const remaining = entries.filter(([key]) => key !== config?.primaryParam);
@@ -343,6 +358,14 @@ export function A4PAuthorizationCard() {
                         ) : (
                           <code>{name}</code>
                         )}
+                        {recursivePath && (
+                          <>
+                            {' '}
+                            <Tag variant="warning" data-testid="a4p-authorization-recursive-scope" data-variant={index}>
+                              {t('a4pAuthorization.recursiveScope')}
+                            </Tag>
+                          </>
+                        )}
                       </span>
                     </label>
                     <button
@@ -366,6 +389,17 @@ export function A4PAuthorizationCard() {
                     >
                       <ChevronRight size={14} aria-hidden="true" />
                     </button>
+                    {recursivePath && !expanded && (
+                      <span className="a4p-permission-params">
+                        <code
+                          className="a4p-permission-param-value"
+                          data-testid="a4p-authorization-recursive-path"
+                          data-variant={index}
+                        >
+                          {recursivePath}
+                        </code>
+                      </span>
+                    )}
                     <span
                       hidden={!expanded}
                       id={detailsId}

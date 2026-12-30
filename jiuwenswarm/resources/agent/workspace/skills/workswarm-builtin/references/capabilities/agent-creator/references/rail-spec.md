@@ -1,8 +1,8 @@
-# Rail 规范（rails/<name>_rail.py）
+# Rails in `rails/<name>_rail.py`
 
-继承 `openjiuwen.harness.rails.base.DeepAgentRail`，通过生命周期钩子监听或修改执行过程。何时选用 Rail 见 `fill-package.md` §2。
+Subclass `openjiuwen.harness.rails.base.DeepAgentRail` to observe or modify execution through lifecycle hooks. See section 2 of `fill-package.md` for when to use a rail.
 
-## 基类骨架
+## Skeleton
 
 ```python
 from typing import Any
@@ -11,7 +11,7 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 
 
 class MyRail(DeepAgentRail):
-    """描述 Rail 的触发时机和效果。"""
+    """Describe when this rail runs and what it changes."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -24,104 +24,73 @@ class MyRail(DeepAgentRail):
         self._agent = None
 ```
 
-这是结构起点，不是完整 Rail。`init` 接收运行时 agent，钩子通过 `self._agent` 访问其 prompt builder 等能力；事件数据仍从 `ctx.inputs` 读取。根据场景添加状态和钩子，最终至少实现一个有效钩子。
+This skeleton needs at least one working hook. The runtime passes the agent to `init`. Use `self._agent` to access its prompt builder and `ctx.inputs` for event data.
 
-## 生命周期钩子
+## Lifecycle hooks
 
-回调统一使用 `AgentCallbackContext`，业务字段从 `ctx.inputs` 读取。
+Callbacks receive an `AgentCallbackContext`. Decide which hook you need, what to read, what should change and how to store or clean up state. Implement only the required hooks. Do not use nonexistent attributes such as `ctx.messages`, `ctx.prompt` or `ctx.prompt_assembler`.
 
-| 钩子 | `ctx.inputs` | 作用 |
+| Hook | `ctx.inputs` type | Purpose |
 | --- | --- | --- |
-| `before_invoke` | `InvokeInputs` | 整轮开始前读取 query、初始化本轮状态 |
-| `after_invoke` | `InvokeInputs` | 整轮结束后读取 result、汇总或落盘 |
-| `before_model_call` | `ModelCallInputs` | 读取 messages、动态注入 prompt |
-| `after_model_call` | `ModelCallInputs` | 审计或修改 response |
-| `before_tool_call` | `ToolCallInputs` | 校验或修改 tool_name、tool_args |
-| `after_tool_call` | `ToolCallInputs` | 审计或过滤 tool_result、累计状态 |
-| `before_task_iteration` | `TaskIterationInputs` | 每轮任务迭代前检查或调整 query |
-| `after_task_iteration` | `TaskIterationInputs` | 每轮后计数、提醒、纠偏或结束任务 |
+| `before_invoke` | `InvokeInputs` | Read the query and initialize turn state. |
+| `after_invoke` | `InvokeInputs` | Read the result, summarize, audit or persist it. |
+| `before_model_call` | `ModelCallInputs` | Read messages and inject prompt content. |
+| `after_model_call` | `ModelCallInputs` | Audit or modify the response. |
+| `before_tool_call` | `ToolCallInputs` | Validate or update the tool name and arguments. |
+| `after_tool_call` | `ToolCallInputs` | Audit or filter the result and update state. |
+| `before_task_iteration` | `TaskIterationInputs` | Check or adjust the query before an iteration. |
+| `after_task_iteration` | `TaskIterationInputs` | Count iterations, steer the task or end it. |
 
-只实现需求需要的钩子。不要使用不存在的 `ctx.messages`、`ctx.prompt` 或 `ctx.prompt_assembler`。
+## Dynamic prompts
 
-## 按场景实现
+Cache `agent.system_prompt_builder` in `init`. In `before_model_call`, pass a `PromptSection` with both `cn` and `en` content. Do not pass a plain dictionary to `add_section` or a single string as the content. Reuse a stable name to replace the prior section without duplicating it. Remove it when its condition no longer holds and in `uninit`.
 
-实现前确定四项：**钩子、读取字段、产生效果、清理或状态方式**。
+```python
+from openjiuwen.core.single_agent.prompts.builder import PromptSection
 
-### 动态 prompt 增强
+builder.add_section(PromptSection(
+    name="my_section",
+    content={"cn": "...", "en": "..."},
+))
+# Cleanup: builder.remove_section("my_section")
+```
 
-- 钩子：`before_model_call`
-- `init` 缓存 `agent.system_prompt_builder`；不要写 `ctx.prompt` / `ctx.messages`
-- `content` 必须是 `{"cn": "...", "en": "..."}`，不是单个 str
-- 使用固定 `name`：同名会覆盖。每轮换新 name 才会重复
-- 条件不满足或 `uninit` 时 `remove_section(同一 name)`
-- 必须传 `PromptSection`，禁止 `add_section({...})`：
+## Model responses and turn summaries
 
-  ```python
-  from openjiuwen.core.single_agent.prompts.builder import PromptSection
+In `after_model_call`, inspect `ctx.inputs.response` or make deterministic changes to `response.content`, which can be a string or a list. Tokens may already have been streamed. Neither this hook nor `after_invoke` can retract output already delivered to the user.
 
-  builder.add_section(PromptSection(
-      name="my_section",
-      content={"cn": "...", "en": "..."},
-  ))
-  # 清理：builder.remove_section("my_section")
-  ```
+## Tool calls
 
-### 模型输出审计或改写
+Read or change `tool_name` and `tool_args` before a call and `tool_result` afterward. Parse JSON strings such as `ToolCall.arguments` before checking whether arguments form a dictionary.
 
-- 钩子：`after_model_call`
-- 读取：`ctx.inputs.response`
-- 实现：只读检查，或确定性修改 `response.content`；content 可能是 `str` 或列表
-- 注意：流式 token 可能已发送，不能把该钩子当作流式内容撤回机制
+```python
+raw = ctx.inputs.tool_args
+args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+if not isinstance(args, dict):
+    args = {}
+# From here on, use only args.get(...)
+```
 
-### 工具调用校验或处理
+When rejecting a call, set `ctx.extra["_skip_tool"] = True` and fill in both `tool_result` and `tool_msg`. For a skipped or rewritten result, set `tool_result` explicitly. Use a `ToolMessage` with the current `tool_call_id` for `tool_msg`, never a string or dictionary.
 
-- 前置：`before_tool_call` 读取/修改 `tool_name`、`tool_args`
-- 后置：`after_tool_call` 读取/修改 `tool_result`
-- `ctx.inputs`（`ToolCallInputs`）：
-  - `tool_args`：可能是 `dict`，也可能是 JSON 字符串（`ToolCall.arguments`）；读字段前先解析成 dict，不要非 dict 就当空：
+## Periodic checks and termination
 
-    ```python
-    raw = ctx.inputs.tool_args
-    args = json.loads(raw) if isinstance(raw, str) else (raw or {})
-    if not isinstance(args, dict):
-        args = {}
-    # 之后只用 args.get(...)
-    ```
+In `after_task_iteration`, read `iteration` and `result`. Track counts, update state and steer with `ctx.push_steering(...)`. To end the task, call `ctx.request_force_finish({"output": "...", "result_type": "answer"})`.
 
-  - `tool_result`：跳过或改写时写这里
-  - `tool_msg`：必须是带当前 `tool_call_id` 的 `ToolMessage`，不能是 str / dict
-- 拒绝：`ctx.extra["_skip_tool"] = True`，并同时填 `tool_result` 和 `tool_msg`，不要只设跳过标志留下空结果
+## Working with a custom tool
 
-### 周期检查或强制结束
+When an expert has both components, let the rail observe, aggregate, audit and trigger behavior. Let the tool query state or perform explicit actions.
 
-- 钩子：`after_task_iteration`
-- 读取：`iteration`、`result`
-- 实现：累计次数、写状态、用 `ctx.push_steering(...)` 提醒纠偏
-- 必须结束时用 `ctx.request_force_finish({"output": "...", "result_type": "answer"})`
+- Share one state file per session. The rail gets the ID from `ctx.session.get_session_id()` and the tool from `kwargs["session"].get_session_id()`.
+- Use `get_workspace()` as the state root. Fail clearly if unavailable. Write atomically with a temporary file and `os.replace`. Follow the state rules in `tool-spec.md`.
+- Use package-relative imports such as `from ..tools.xxx import ...`. Never use `from tools.xxx import ...`, `import tools` or change `sys.path`.
+- Never have the tool scan `agent.rails` or accept a rail, agent, session or workspace through its constructor.
 
-### 整轮汇总
+## Implementation requirements
 
-- 钩子：`after_invoke`
-- 读取：`ctx.inputs.result`
-- 实现：审计、统计或持久化最终结果；不用于修改已经输出的流式 token
-
-### 与自定义 Tool 协作
-
-仅在模板同时包含 Rail 和 Tool 时使用：
-
-- Rail 负责监听、累计、审计和触发；Tool 负责主动查询或执行动作。
-- 双方以同一 session 状态文件为事实来源，不共享 Rail 实例字段。
-- Rail 从 `ctx.session.get_session_id()` 取 session；Tool 从 `kwargs["session"].get_session_id()` 取 session。
-- 状态根使用 `get_workspace()`，按 session 隔离；未配置 workspace 时明确报错。
-- 使用临时文件加 `os.replace` 原子写入；Tool 侧同时遵守 `tool-spec.md` 的「与 Rail 协作」。
-- 包内引用 Tool 用相对导入：`from ..tools.xxx import ...`。禁止 `from tools.xxx import ...`、`import tools`、修改 `sys.path`。
-- 禁止 Tool 扫描 `agent.rails`，或通过构造函数注入 Rail、agent、session、workspace。
-
-## 实现约束
-
-- 必须无参构造；类名 PascalCase，文件名 snake_case，manifest `rails[].class` 与类名一致。
-- 最终代码不保留只有 `pass` / `return` 的占位钩子；`get_callbacks()` 必须非空。
-- `__init__` / `init` 不创建目录、不写文件；`uninit` 清理 section 和运行时引用。
-- 模块级全局变量只能作可丢弃缓存，不能作为跨 session 状态来源。
-- 可恢复故障记录日志后降级；安全拒绝等策略结果不能被误吞。
-- 代码质量遵守 `@references/code-quality.md`。
+- Use a no-argument constructor, snake_case filenames and a PascalCase class name matching `rails[].class` in the manifest.
+- Remove placeholder hooks that only use `pass` or `return`. Ensure `get_callbacks()` is nonempty.
+- Never write files or create directories in `__init__` or `init`. Clear prompt sections and runtime references in `uninit`.
+- Use module globals only for disposable caches, never as authoritative cross-session state.
+- Log recoverable errors and degrade gracefully. Never swallow a policy decision such as a security denial.
+- Follow `@references/code-quality.md`.

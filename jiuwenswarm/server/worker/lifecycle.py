@@ -18,6 +18,7 @@ from jiuwenswarm.server.worker.runtime_host import WorkerRuntime
 from jiuwenswarm.server.worker.signals import RuntimeSignalSink
 
 if TYPE_CHECKING:
+    from jiuwenswarm.extensions_v2.management import ExtensionManager
     from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,28 @@ async def _cold_load_logging_levels() -> None:
         await reload_logging_levels_from_gateway_db()
     except Exception:  # noqa: BLE001
         logger.warning("[Worker] logging_config cold load skipped", exc_info=True)
+
+
+def _start_workspace_usage_reconciler() -> None:
+    """企业版：在持有真实工作区盘的 Worker 上启动用量校准。"""
+    try:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            is_workspace_quota_enabled,
+        )
+
+        if not is_workspace_quota_enabled():
+            return
+        from jiuwenswarm.enterprise.capabilities.workspace.usage_reconciler import (
+            start_usage_reconciler,
+        )
+
+        start_usage_reconciler()
+    except Exception:  # noqa: BLE001
+        logger.warning("[Worker] workspace usage reconciler start skipped", exc_info=True)
 
 
 async def _cold_load_audit_log_config() -> None:
@@ -280,7 +303,7 @@ async def _start_worker_runtime(
         raise RuntimeError("Runtime construction did not publish its cleanup owner")
     from jiuwenswarm.extensions_v2.assembly import install_extensions
 
-    await install_extensions(server)
+    assembly = await install_extensions(server)
     log_startup_stage("extensions_loaded")
     measurements.stage("extensions_v2_installed")
     runtime_bootstrap.bind_runtime_signals(server, signals)
@@ -299,11 +322,15 @@ async def _start_worker_runtime(
     log_startup_stage("runtime_started")
     measurements.stage("runtime_started")
     telemetry.install_runtime_observability(server)
+    from jiuwenswarm.agents.harness.common.rails.custom_subagent_tools_hook import (
+        install_custom_subagent_tools_hook,
+    )
     from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
         install_session_token_usage_subagent_hook,
     )
 
     install_session_token_usage_subagent_hook()
+    install_custom_subagent_tools_hook()
     log_startup_stage("observability_installed")
     measurements.stage("observability_installed")
     await capabilities.start_optional_preparation(runtime, signals, measurements)
@@ -316,8 +343,33 @@ async def _start_worker_runtime(
     from jiuwenswarm.agents.swarm.group_org_recovery import recovery_loop
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
+    _start_workspace_usage_reconciler()
     log_startup_stage("ready")
+    if assembly is not None:
+        # Start only after required Worker startup work is complete. A first
+        # memory request reuses BundledMemoryService's preparation lock.
+        runtime.spawn(_prepare_bundled_memory_service(assembly.manager), name="memory-service-warmup")
     return runtime
+
+
+async def _prepare_bundled_memory_service(manager: ExtensionManager) -> None:
+    """Warm an enabled bundled memory transport without delaying Worker readiness."""
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled, session_memory_default_enabled
+    from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
+    try:
+        if not any(record.package_id == "agent-memory" for record in manager.active_packages()):
+            return
+        if not await asyncio.to_thread(bundled_memory_enabled):
+            return
+        config = await asyncio.to_thread(get_config)
+        if not session_memory_default_enabled(config):
+            return
+        await bundled_memory_service.prepare(config)
+    except Exception as exc:  # noqa: BLE001 - optional memory must not fail Worker startup
+        if await asyncio.to_thread(bundled_memory_enabled):
+            logger.warning("[Worker] memory service warmup failed (%s)", type(exc).__name__)
 
 
 async def _forward_team_pushes(server: WorkerExecutionHost) -> None:

@@ -105,9 +105,18 @@ def emit(message, *, to_stderr=False):
 
 BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8323")
 RESULTS: list[tuple[str, str, str]] = []
-BACKING_ROOT = os.environ.get(
-    "JIUWENBOX_LITE_BACKING_ROOT",
-    os.path.join(tempfile.gettempdir(), f"jiuwenbox-lite-runs-{os.getuid()}"),
+
+
+def _default_backing_root() -> str:
+    # Reuse the production helper so the matrix observes the exact default
+    # backing root the server uses, including JIUWENBOX_HOME resolution.
+    from jiuwenbox.server.runtime.lite import _default_backing_root as server_default
+
+    return server_default()
+
+
+BACKING_ROOT = (
+    os.environ.get("JIUWENBOX_LITE_BACKING_ROOT") or _default_backing_root()
 )
 WS_ROOT = os.path.join(BACKING_ROOT, "workspaces")
 STATE_DIR = os.path.expanduser("~/.jiuwenbox/sandboxes")
@@ -930,7 +939,7 @@ def case_concurrency():
     delete(sa)
     delete(sb)
 
-    # CON-2 same-sandbox serialized
+    # CON-2 same-sandbox overlap
     sid = sid_for("con2")
     c = create(sid, policy())
     holder = {}
@@ -945,9 +954,9 @@ def case_concurrency():
     ta.join(20)
     tb.join(20)
     ia, ib = interval_of(holder.get("a")), interval_of(holder.get("b"))
-    serial = bool(ia and ib) and (ia[1] <= ib[0] + 0.05 or ib[1] <= ia[0] + 0.05)
-    ok = c[0] == 201 and ia and ib and serial
-    check("CON-2", ok, f"a={ia} b={ib} serial={serial} "
+    overlap = bool(ia and ib) and min(ia[1], ib[1]) > max(ia[0], ib[0]) + 0.05
+    ok = c[0] == 201 and overlap
+    check("CON-2", ok, f"a={ia} b={ib} overlap={overlap} "
                        f"codes=({holder.get('a',(-1,))[0]},{holder.get('b',(-1,))[0]})")
     delete(sid)
 

@@ -74,7 +74,7 @@ before(async () => {
   ({ TaskQueue, ChatTimelineList } = await load('TaskQueue'));
 });
 
-async function mount(context) {
+async function mount(context, browserApis = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', virtualConsole: new VirtualConsole() });
   const sockets = [];
   class Socket {
@@ -119,6 +119,7 @@ async function mount(context) {
     Event: dom.window.Event,
     WebSocket: Socket,
     IS_REACT_ACT_ENVIRONMENT: true,
+    ...browserApis,
   };
   const previous = new Map();
   for (const [key, value] of Object.entries(globals)) {
@@ -222,6 +223,56 @@ function addOriginalUser(c, content = 'original question') {
     timestamp: new Date(Date.now() - 1_000).toISOString(),
   }));
 }
+
+test('background output uses its own phase without taking over a newer user turn', async (context) => {
+  const c = await mount(context);
+  try {
+    addOriginalUser(c);
+    c.receive('chat.output_phase', { request_id: 'original', output_phase_id: 'user-phase' });
+    c.receive('chat.final', { request_id: 'original', output_phase_id: 'user-phase', content: 'original answer' });
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status', request_id: 'original', is_processing: false, is_complete: true,
+    });
+
+    const background = {
+      request_id: 'bg-turn-1', turn_request_id: 'bg-turn-1',
+      source: 'system', message_origin: 'background_tool_notification', output_phase_id: 'background-phase',
+    };
+    c.receive('chat.processing_status', { ...background, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', { ...background, applied_input_ids: [] });
+    c.receive('chat.delta', { ...background, content: 'background result' });
+    c.receive('chat.final', { ...background, content: 'background result' });
+    c.receive('chat.processing_status', {
+      ...background, event_type: 'chat.processing_status', is_processing: false, is_complete: true,
+    });
+    await c.flush();
+    assert.deepEqual(c.runtime().messages.map(message => [message.role, message.content]), [
+      ['assistant', 'original answer'],
+      ['user', 'original question'],
+      ['assistant', 'background result'],
+    ]);
+    assert.equal(c.runtime().outputPhaseId, 'background-phase');
+    assert.equal(c.runtime().isProcessing, false);
+
+    const newer = { request_id: 'new-user', output_phase_id: 'new-user-phase' };
+    c.receive('chat.processing_status', { ...newer, event_type: 'chat.processing_status', is_processing: true });
+    // The new foreground request owns the lifecycle even before its phase arrives.
+    c.receive('chat.final', { ...background, content: 'late background result' });
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.output_phase', newer);
+    const late = { ...background, request_id: 'bg-turn-late', turn_request_id: 'bg-turn-late', output_phase_id: 'late-phase' };
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', late);
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: false, is_complete: true });
+    assert.equal(c.runtime().outputPhaseId, 'new-user-phase');
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.final', { ...newer, content: 'new user result' });
+    assert.ok(c.runtime().messages.some(message => message.content === 'new user result'));
+    assert.ok(!c.runtime().messages.some(message => message.content === 'late background result'));
+  } finally {
+    await c.dispose();
+  }
+});
 
 test('committed status revision rejects stale live frames', async (context) => {
   const c = await mount(context);
@@ -356,6 +407,54 @@ test('a restored unanswered question renders only when no live prompt owns it', 
     await c.dispose();
   }
 });
+
+for (const newer of [false, true]) {
+  test(`unversioned cron idle checks the session and respects newer work (newer=${newer})`, async (context) => {
+    const c = await mount(context);
+    try {
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      const check = Promise.withResolvers();
+      const lookup = context.mock.method(webClient, 'request', () => check.promise);
+      c.receive('chat.processing_status', { is_processing: false, legacy_frame: true, cron_session_stream: true });
+      assert.equal(c.runtime().isProcessing, true);
+      assert.equal(lookup.mock.calls[0].arguments[0], 'session.get_metadata');
+      assert.equal(lookup.mock.calls[0].arguments[1].session_id, c.sid);
+      if (newer) {
+        c.receive('chat.processing_status', { is_processing: true, request_id: 'newer', runtime_state_revision: 3 });
+      }
+      await act(async () => check.resolve({ runtime: { is_processing: false, revision: 2 } }));
+      assert.equal(c.runtime().isProcessing, newer);
+      if (!newer) assert.equal(c.runtime().currentStreamId, null);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
+for (const timing of ['before', 'inflight', 'new-turn']) {
+  test(`cron idle waits for history restore and rechecks the same turn (${timing})`, async (context) => {
+    const c = await mount(context);
+    try {
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      const first = Promise.withResolvers();
+      const lookup = context.mock.method(webClient, 'request', () => first.promise);
+      const loading = (value) => act(() => useChatStore.getState().setLoadingHistory(c.sid, value));
+      if (timing !== 'inflight') loading(true);
+      c.receive('chat.processing_status', { is_processing: false, legacy_frame: true, cron_session_stream: true });
+      assert.equal(lookup.mock.calls.length, timing === 'inflight' ? 1 : 0);
+      if (timing === 'inflight') loading(true);
+      await act(async () => first.resolve({ runtime: { is_processing: false, revision: 2 } }));
+      assert.equal(c.runtime().isProcessing, true);
+      assert.ok(c.runtime().currentStreamId);
+      if (timing === 'new-turn') act(() => useChatStore.getState().setProcessing(c.sid, true, { newTurn: true }));
+      await act(async () => useChatStore.getState().setLoadingHistory(c.sid, false));
+      assert.equal(c.runtime().isProcessing, timing === 'new-turn');
+      assert.equal(lookup.mock.calls.length, { before: 1, inflight: 2, 'new-turn': 0 }[timing]);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
 
 test('terminal forwarding error keeps execution state until a committed terminal arrives', async (context) => {
   const c = await mount(context);
@@ -2058,6 +2157,117 @@ test('a connection failure before assigning a request ID stays associated with t
     assert.equal(c.requests().length, 0);
   } finally {
     webClient.request = originalRequest;
+    await c.dispose();
+  }
+});
+
+test('streaming reasoning follows layout changes without pulling a reader back to the bottom', async (context) => {
+  const observers = new Map();
+  class ResizeObserver {
+    constructor(notify) {
+      this.notify = notify;
+    }
+    observe(element) {
+      observers.set(element, this);
+    }
+    disconnect() {
+      for (const [element, observer] of observers) {
+        if (observer === this) observers.delete(element);
+      }
+    }
+  }
+  const c = await mount(context, { ResizeObserver });
+  try {
+    const append = (content) => c.receive('chat.reasoning', { request_id: 'original', content });
+    append('first');
+    const view = document.querySelector('[data-testid="chat-panel-reasoning-panel-body"]');
+    const text = view.querySelector('[data-testid="chat-panel-reasoning-panel-text"]');
+    const observer = observers.get(text);
+    assert.ok(observer);
+    let top = 0;
+    let height = 0;
+    const viewport = 200;
+    Object.defineProperties(view, {
+      scrollHeight: { get: () => assert.fail('should use the observed content size') },
+      scrollTop: {
+        get: () => top,
+        set: (value) => {
+          top = Math.min(value, height - viewport);
+        },
+      },
+    });
+    const resize = (next) => {
+      height = next;
+      observer.notify([
+        { target: view, contentRect: { height: viewport } },
+        { target: text, contentRect: { height } },
+      ]);
+    };
+    resize(500);
+    assert.equal(top, 300);
+    top -= 15;
+    view.dispatchEvent(new Event('scroll'));
+    append(' second');
+    resize(600);
+    assert.equal(top, 285);
+    assert.equal(view.textContent, 'first second');
+    assert.equal(observers.get(text), observer);
+    top = 400;
+    view.dispatchEvent(new Event('scroll'));
+    resize(700);
+    assert.equal(top, 500);
+
+    // The next layout may land before the scroll event for a wheel gesture that reached the old bottom.
+    top = 200;
+    view.dispatchEvent(new Event('scroll'));
+    view.dispatchEvent(new window.WheelEvent('wheel', { deltaY: 50 }));
+    resize(800);
+    assert.equal(top, 200);
+    view.dispatchEvent(new window.WheelEvent('wheel', { deltaY: 400 }));
+    resize(900);
+    assert.equal(top, 700);
+    top = 300;
+    resize(500);
+    resize(600);
+    assert.equal(top, 400);
+    c.receive('chat.delta', { request_id: 'original', content: 'answer' });
+    assert.equal(observers.has(text), false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('reasoning appends once per paint and flushes the last text when the segment closes', async (context) => {
+  const frames = new Map();
+  let id = 0;
+  const c = await mount(context, {
+    requestAnimationFrame(callback) {
+      frames.set(++id, callback);
+      return id;
+    },
+    cancelAnimationFrame: (handle) => frames.delete(handle),
+  });
+  try {
+    const append = (content) => c.receive('chat.reasoning', { request_id: 'original', content });
+    const prefix = '思'.repeat(9000);
+    append(prefix);
+    const text = document.querySelector('[data-testid="chat-panel-reasoning-panel-text"]');
+    const firstNode = text.firstChild;
+    append('考');
+    append('中');
+    assert.equal(text.textContent, prefix);
+    assert.equal(frames.size, 1);
+    for (const paint of frames.values()) paint();
+    frames.clear();
+    assert.equal(text.firstChild, firstNode);
+    assert.equal(firstNode.data, prefix);
+    assert.equal(text.textContent, prefix + '考中');
+
+    append('\n\n\n完成');
+    c.receive('chat.delta', { request_id: 'original', content: 'answer' });
+    assert.equal(text.textContent, prefix + '考中\n\n完成');
+    assert.equal(frames.size, 0);
+  } finally {
     await c.dispose();
   }
 });

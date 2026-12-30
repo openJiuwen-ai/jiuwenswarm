@@ -13,7 +13,9 @@ from pathlib import Path
 
 from agent_gateway.common.work_mode import is_default_project_id
 
+from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.cron_session import cron_session_matches_job
+from jiuwenswarm.runtime.session_delete import SessionDeleteResult
 from jiuwenswarm.server.runtime.session import lifecycle as lc, project_store
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 
@@ -367,6 +369,21 @@ class SessionArchiveService:
             session_id, action, channel_id, project_id
         )
 
+    async def delete_offline_and_wait(self, session_id: str, channel_id: str) -> SessionDeleteResult:
+        """Use the same durable delete journal while the offline gateway waits for completion."""
+        await self.session(session_id, "delete", channel_id)
+        task = self._finalizing.get(session_id)
+        if task is not None:
+            await asyncio.shield(task)
+        state = await _run_lifecycle_io(lc.state, "session", session_id)
+        operation = state.get("operation") or {}
+        if state.get("deleted") and operation.get("status") == "completed":
+            return SessionDeleteResult(ok=True, session_id=session_id, channel_id=channel_id, deleted=True)
+        return SessionDeleteResult.failure(
+            session_id, code="DELETE_COMMIT_PENDING", recovery_required=True,
+            message="; ".join(operation.get("errors") or ["session deletion is pending"]),
+        )
+
     def _session_message_service(self):
         """Return the Runtime-attached mailbox, or None when messaging is off."""
 
@@ -644,7 +661,7 @@ class SessionArchiveService:
             "session",
             session_id,
             status="running",
-            phase="cleanup_mailbox" if cleanup_only else "stop_sessions",
+            phase="cleanup_revert" if cleanup_only else "stop_sessions",
             stop_pending=not cleanup_only,
             cleanup_attempts=attempts,
             cleanup_next_at=0,
@@ -673,7 +690,7 @@ class SessionArchiveService:
         operation: dict,
     ) -> None:
         if action == "delete" and operation.get("runtime_deleted"):
-            await self._complete_session_delete(session_id, project_id)
+            await self._complete_session_delete(session_id, project_id, operation)
             return
         active, archived = await _run_lifecycle_io(lc.session_paths, session_id)
         meta = await _run_lifecycle_io(lc.raw_metadata, session_id)
@@ -756,11 +773,11 @@ class SessionArchiveService:
                 lc.update,
                 "session",
                 session_id,
-                phase="cleanup_mailbox",
+                phase="cleanup_revert",
                 runtime_deleted=True,
                 stop_pending=False,
             )
-            await self._complete_session_delete(session_id, project_id)
+            await self._complete_session_delete(session_id, project_id, operation)
             return
         await _run_lifecycle_io(lc.update, "session", session_id, phase="move_directory")
         archived_at = float(operation.get("archived_at") or time.time())
@@ -790,9 +807,16 @@ class SessionArchiveService:
         await _run_lifecycle_io(
             lc.complete, "session", session_id, archived=True, result=payload
         )
+        await self._drop_webui_session(session_id)
 
-    async def _complete_session_delete(self, session_id: str, project_id: str) -> None:
-        """Finish durable mailbox cleanup before publishing deletion completion."""
+    async def _complete_session_delete(self, session_id: str, project_id: str, operation: dict) -> None:
+        """Resume evaluation, snapshot and mailbox cleanup after runtime deletion."""
+        from jiuwenswarm.server.runtime import tool_revert_runtime
+
+        if operation.get("evaluation_workspace"):
+            await self._cleanup_evaluation_workspace(session_id)
+        await tool_revert_runtime.delete_session(session_id)
+        await _run_lifecycle_io(lc.update, "session", session_id, phase="cleanup_mailbox")
         mailbox = self._session_message_service()
         if mailbox is not None:
             await mailbox.on_target_deleted(session_id)
@@ -808,6 +832,7 @@ class SessionArchiveService:
             session_id,
             project_id,
         )
+        await self._drop_webui_session(session_id)
         from jiuwenswarm.server.runtime.recommendation_host import (
             active_recommendation_host,
         )
@@ -962,6 +987,42 @@ class SessionArchiveService:
         )
         return active, archived, previous, pending, meta
 
+    @staticmethod
+    async def _cleanup_evaluation_workspace(session_id: str) -> None:
+        from jiuwenswarm.common.projectless_workspace import delete_evaluation_workspace
+
+        try:
+            await _run_lifecycle_io(delete_evaluation_workspace, session_id)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.exception("Evaluation workspace cleanup failed: session_id=%s", session_id)
+            raise lc.LifecycleError("DELETE_FAILED", "evaluation workspace cleanup failed") from exc
+
+    @staticmethod
+    async def _drop_webui_session(session_id: str, *, permanent: bool = True) -> None:
+        from jiuwenswarm.extensions_v2.assembly import drop_webui_session
+
+        await drop_webui_session(session_id, permanent=permanent)
+
+    @staticmethod
+    async def _reopen_webui_session(session_id: str) -> None:
+        from jiuwenswarm.extensions_v2.assembly import reopen_webui_session
+
+        await reopen_webui_session(session_id)
+
+    async def _delete_evaluation(
+        self, session_id: str, channel_id: str, project_id: str, target: tuple[str, bool],
+    ) -> dict:
+        owner, stopped = target
+        if not stopped:
+            await self.stop(session_id, owner or channel_id)
+            eval_sessions.release(session_id, confirmed=True)
+        await self._cleanup_evaluation_workspace(session_id)
+        await self._drop_webui_session(session_id)
+        return dict(
+            session_id=session_id, project_id=project_id, ok=True, accepted=True,
+            finalizing=False, stop_pending=False,
+        )
+
     async def _session(
         self,
         session_id: str,
@@ -973,9 +1034,19 @@ class SessionArchiveService:
         recovery_operation_id: str | None = None,
     ) -> dict:
         async with self.lock("session", session_id):
-            snapshot = await _run_lifecycle_io(
-                self._load_session_for_action, session_id, action, recovery_operation_id, preloaded_meta
-            )
+            try:
+                snapshot = await _run_lifecycle_io(
+                    self._load_session_for_action, session_id, action, recovery_operation_id, preloaded_meta
+                )
+            except lc.LifecycleError as exc:
+                if action != "delete" or recovery_operation_id is not None or exc.code != "NOT_FOUND":
+                    raise
+                target = eval_sessions.delete_target(session_id)
+                if target is None:
+                    raise
+                return await _finish_before_unlock(
+                    self._delete_evaluation(session_id, channel_id, project_id, target)
+                )
             if snapshot is None:
                 return {}
             active, archived, previous, pending, meta = snapshot
@@ -1079,6 +1150,7 @@ class SessionArchiveService:
                 session_id, action, project_id, previous
             )
         if not pending and action == "archive" and await asyncio.to_thread(archived.exists):
+            await self._drop_webui_session(session_id)
             return dict(
                 session_id=session_id,
                 ok=True,
@@ -1110,10 +1182,18 @@ class SessionArchiveService:
             channel_id=owner_channel_id,
             stop_generation=generation,
             pin_reindex_required=pin_reindex_required,
+            evaluation_workspace=action == "delete" and (
+                bool((previous or {}).get("evaluation_workspace"))
+                or eval_sessions.delete_target(session_id) is not None
+            ),
         )
         operation = await asyncio.to_thread(
             lc.mark_finalizing, "session", session_id, deleted=(action == "delete")
         )
+        if action == "delete":
+            from jiuwenswarm.server.runtime import tool_revert_runtime
+
+            tool_revert_runtime.block_session(session_id)
         if mailbox is not None:
             # Fast, non-blocking barrier.  Waiting for the consumer to exit is
             # part of the background finalizer, so the response is not delayed.
@@ -1178,6 +1258,7 @@ class SessionArchiveService:
             # Already back in the active area: make sure a stale fence from an
             # earlier failure cannot keep it hidden from the workspace.
             await _run_lifecycle_io(lc.set_visibility, "session", session_id, blocked=False, deleted=False)
+            await self._reopen_webui_session(session_id)
             return dict(
                 session_id=session_id,
                 ok=True,
@@ -1229,6 +1310,7 @@ class SessionArchiveService:
                 project_id=project_id,
             )
             await _run_lifecycle_io(lc.complete, "session", session_id, result=payload)
+            await self._reopen_webui_session(session_id)
             return payload
         except BaseException as exc:
             retryable = getattr(exc, "code", "") not in {
@@ -1748,6 +1830,14 @@ class SessionArchiveService:
                         try:
                             results[sid] = await self._session(
                                 sid, "delete", channel_id, pid, preloaded_meta=meta
+                            )
+                        except PermissionError:
+                            logger.exception("Cron session deletion denied: session_id=%s", sid)
+                            results[sid] = dict(
+                                session_id=sid,
+                                ok=False,
+                                code="SESSION_ACCESS_DENIED",
+                                error="SESSION_ACCESS_DENIED",
                             )
                         except lc.LifecycleError as exc:
                             results[sid] = dict(

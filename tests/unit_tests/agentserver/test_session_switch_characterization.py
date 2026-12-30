@@ -248,6 +248,7 @@ async def test_success_preserves_complete_wire_metadata_and_order() -> None:
         "mode": "code.normal",
         "switched": True,
         "moa_enabled": False,
+        "moa_model_enabled": True,
     }
     assert response.metadata == metadata
 
@@ -324,6 +325,7 @@ async def test_server_crosses_real_runtime_and_provisioner_boundary(
             "mode": "code.normal",
             "switched": True,
         "moa_enabled": False,
+        "moa_model_enabled": True,
         }
     finally:
         await runtime.close()
@@ -389,6 +391,7 @@ async def test_target_precedence_fallback_and_default_channel(
         "mode": "agent.plan",
         "switched": True,
         "moa_enabled": False,
+        "moa_model_enabled": True,
     }
 
 
@@ -545,6 +548,7 @@ async def test_cancelled_prepare_releases_switch_lock_for_successor() -> None:
             "mode": "agent.plan",
             "switched": True,
         "moa_enabled": False,
+        "moa_model_enabled": True,
         }
     finally:
         never_release.set()

@@ -28,6 +28,7 @@ from jiuwenswarm.server.ipc.protocol import load_agent_request, request_scope
 
 logger = logging.getLogger(__name__)
 
+_INTERACTION_MARKERS = ("ask_user", "permission", "approval", "interrupted")
 _SESSION_INSPECTION_METHODS = frozenset({
     ReqMethod.HISTORY_GET,
     ReqMethod.TEAM_LIST,
@@ -308,7 +309,9 @@ class WorkerEventStore:
                     record.round_settled = True
                 interaction = str(body.get("interaction_id") or body.get("control_id")
                                   or (body.get("request_id") if "ask_user" in event else "") or "")
-                if interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
+                if event == "chat.ask_user_question_expired":
+                    record.interactions.pop(interaction, None)
+                elif interaction and any(kind in event for kind in _INTERACTION_MARKERS):
                     record.interactions[interaction] = copy.deepcopy(body)
                     record.is_processing = True
                 execution_terminal = "runtime.completed" in event or "chat.error" in event

@@ -139,26 +139,50 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     assert not any("bge" in name or "spacy" in name or "milvus" in name for name in modules)
 
 
-def test_spec_collects_http_memory_resources_without_local():
+@pytest.mark.parametrize("local_mode", ["http-only", "local", "missing-template"])
+def test_spec_collects_memory_resources(tmp_path, local_mode):
     hooks = pytest.importorskip("PyInstaller.utils.hooks", reason="Requires the dev packaging extra")
     spec = Path(__file__).resolve().parents[3] / "scripts" / "jiuwenswarm.spec"
     source = spec.read_text(encoding="utf-8")
     start = source.index("memory_prompt_datas = collect_data_files(")
     end = source.index("# Gateway reads the product version", start)
     packages = []
+    local_package = "jiuwen_memory_entry.local"
+    template = tmp_path / "service_template.yaml"
+    template.write_text("memory: {}\n", encoding="utf-8")
 
     def collect(package, **kwargs):
-        assert package != "jiuwen_memory_entry.local", "HTTP packaging must not require Local resources"
         packages.append(package)
+        if package == local_package:
+            assert kwargs["includes"] == ["service_template.yaml"]
+            if local_mode == "missing-template":
+                return []
+            return [(str(template), "jiuwen_memory_entry/local")]
         return hooks.collect_data_files(package, **kwargs)
 
-    namespace = {"datas": [], "collect_data_files": collect}
+    def find_spec(package):
+        assert package == local_package
+        return None if local_mode == "http-only" else object()
+
+    namespace = {
+        "datas": [],
+        "collect_data_files": collect,
+        "importlib": SimpleNamespace(util=SimpleNamespace(find_spec=find_spec)),
+    }
+    if local_mode == "missing-template":
+        with pytest.raises(SystemExit, match="service_template.yaml"):
+            exec(compile(source[start:end], str(spec), "exec"), namespace)
+        return
     exec(compile(source[start:end], str(spec), "exec"), namespace)
 
-    assert set(packages) == {
+    expected = {
         "jiuwen_memory.construction", "jiuwen_memory_entry.portal",
         "jiuwen_memory_adapter.continuity", "jiuwen_memory_entry.core",
     }
+    if local_mode == "local":
+        expected.add(local_package)
+        assert (str(template), "jiuwen_memory_entry/local") in namespace["datas"]
+    assert set(packages) == expected
     paths = [Path(path) for path, _ in namespace["datas"]]
     assert paths and all(path.is_file() for path in paths)
     assert {"index.html", "config_loader.py"} <= {path.name for path in paths}

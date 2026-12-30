@@ -11,7 +11,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AsyncExitStack, aclosing
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -504,6 +504,16 @@ _INTERACT_REASON_ERROR_MAP: dict[str, tuple[str, str]] = {
         "teams.errors.interact.agentUnavailable",
         "Target member not available, please check the member name",
     ),
+    "model_switch_busy": (
+        "teams.errors.interact.modelSwitchBusy",
+        "Members of the team are still executing, so the model cannot be switched yet. "
+        "Send the message again once the team has stopped.",
+    ),
+    "model_switch_failed": (
+        "teams.errors.interact.modelSwitchFailed",
+        "The model could not be switched. The team was left unchanged. "
+        "Pause the team, then send the message again.",
+    ),
 }
 _INTERACT_REASON_DEFAULT_DETAIL_KEY = "teams.errors.interact.sendFailed"
 _INTERACT_REASON_DEFAULT_ERROR = "Failed to send message, please try again later"
@@ -784,16 +794,22 @@ def _begin_team_manager_round(
     release_admission: Callable[[], Awaitable[None]] | None,
     defer_terminal_release: bool = False,
     terminal_armed: bool,
+    allow_reattributed_idle: bool = False,
     generation: int | None,
 ) -> None:
     """Begin round ownership with optional generation fencing."""
+    kwargs: dict[str, Any] = {
+        "release_admission": release_admission,
+        "defer_terminal_release": defer_terminal_release,
+        "terminal_armed": terminal_armed,
+        "generation": generation,
+    }
+    if allow_reattributed_idle:
+        kwargs["allow_reattributed_idle"] = True
     team_manager.begin_round(
         session_id,
         request_id,
-        release_admission=release_admission,
-        defer_terminal_release=defer_terminal_release,
-        terminal_armed=terminal_armed,
-        generation=generation,
+        **kwargs,
     )
 
 
@@ -810,6 +826,15 @@ def _register_team_stream_task(
         stream_task,
         generation=generation,
     )
+    # The registered stream task is the worker-side proof that a run is
+    # alive; the keepalive renews the session lease while the run stays
+    # suspended (e.g. human approval) with no traffic to warm it
+    # (B_20261219_1800).
+    from jiuwenswarm.extensions.runtime_management_extension.run_keepalive import (
+        ensure_run_keepalive,
+    )
+
+    ensure_run_keepalive()
 
 
 def _pop_team_stream_task(
@@ -983,6 +1008,54 @@ class _FirstTeamRequestPreparation:
     debug: bool
     interrupt_input: Any | None = None
     error_chunks: list[AgentResponseChunk] | None = None
+
+
+@asynccontextmanager
+async def _team_storage_context():
+    """Keep spawned members and recovered checkpoints under the request tenant."""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        yield
+        return
+    from openjiuwen.agent_teams.paths import (
+        reset_task_openjiuwen_home,
+        set_task_openjiuwen_home,
+    )
+
+    from jiuwenswarm.common.paths import get_workspace_root_dir
+
+    token = set_task_openjiuwen_home(get_workspace_root_dir())
+    try:
+        yield
+    finally:
+        reset_task_openjiuwen_home(token)
+
+
+def _pending_team_answer(session_id: str, params: dict) -> bool:
+    """Only the SDK can match the interrupt and consume its member-bound checkpoint."""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise() or params.get("source") != "permission_interrupt":
+        return False
+    call_id = params.get("request_id")
+    if not isinstance(call_id, str) or not call_id:
+        return False
+    if not params.get("interrupt_id") or not params.get("answers"):
+        return False
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+        existing_session_store,
+    )
+    from jiuwenswarm.server.runtime.team_recovery import pending_tool_cards
+
+    store = existing_session_store(session_id)
+    cards = pending_tool_cards(session_id)
+    if store is not None:
+        cards.extend(store.pending_team_cards(session_id))
+    for card in cards:
+        if card["request_id"] == call_id and card["interrupt_id"] == params["interrupt_id"]:
+            return True
+    return False
 
 
 async def _prepare_first_team_request(
@@ -2452,6 +2525,90 @@ async def _team_session_has_runtime(team_manager: TeamManager, session_id: str) 
         or team_manager.is_runtime_pending(session_id)
         or bool(team_manager.has_stream_task(session_id))
     )
+
+
+async def _switch_live_team_model(
+    team_manager: TeamManager,
+    session_id: str,
+    team_spec,
+) -> str | None:
+    """Switch the model of a team that is running when the request chose another one.
+
+    The session model is the model the request selects for the leader. When it
+    differs from the model the running team uses, the leader and every member
+    that follows that model are moved to the new one without a restart. A
+    round that is executing when the request arrives ends first: the model is
+    replaced between two rounds.
+    A team without a running runtime is left alone: the request builds it on
+    the requested model. The message is refused, and the team is left as it
+    is, when an agent is waiting for the user's answer, when a background
+    workflow is running, when the team cannot be switched in place, and when
+    the switch fails with an error.
+
+    Returns:
+        The reason the message is refused, or ``None`` when it may go on.
+        Nothing is changed when a reason is returned.
+    """
+    if not await _team_session_has_runtime(team_manager, session_id):
+        # Paused or stopped: the request rebuilds the team on the requested model.
+        return None
+    get_team_agent = getattr(team_manager, "get_team_agent", None)
+    leader = get_team_agent(session_id) if callable(get_team_agent) else None
+    if leader is None:
+        return None
+    from openjiuwen.agent_teams.agent.team_agent import (
+        agent_model,
+        requested_session_model,
+        session_model_identity,
+    )
+
+    live = session_model_identity(agent_model(leader))
+    requested = session_model_identity(requested_session_model(team_spec))
+    if live is None or requested is None or live == requested:
+        return None
+
+    workflow_handler = team_manager.get_workflow_handler(session_id)
+    if workflow_handler is not None and any(
+        _run_lamp_active(run) for run in workflow_handler.get_run_states().values()
+    ):
+        logger.info(
+            "[TeamHelpers] model switch refused, a workflow is still running: session_id=%s",
+            session_id,
+        )
+        return "model_switch_busy"
+
+    try:
+        result = await Runner.switch_agent_team_model(
+            team_name=team_spec.team_name,
+            session_id=session_id,
+            agent_team=team_spec,
+        )
+    except Exception:  # noqa: BLE001 - the user is told; the team is left as it is
+        logger.exception(
+            "[TeamHelpers] model switch failed, the team is left unchanged: session_id=%s",
+            session_id,
+        )
+        return "model_switch_failed"
+
+    logger.info(
+        "[TeamHelpers] model switch for live team: session_id=%s result=%s detail=%s",
+        session_id,
+        getattr(result, "kind", "failed"),
+        getattr(result, "detail", ""),
+    )
+    if result.kind == "switched":
+        return None
+    if result.kind == "busy":
+        return "model_switch_busy"
+    if result.kind == "failed" and not await _team_session_has_runtime(team_manager, session_id):
+        # The team stopped running while the switch waited for a round, so
+        # nothing was switched. The message is delivered like one for a team
+        # without a running runtime, which builds the team on the requested model.
+        return None
+    # The running team cannot be switched in place, for example because a
+    # member runs on a third-party runtime. Pausing it lets the next message
+    # rebuild the team on the requested model.
+    return "model_switch_failed"
 
 
 async def query_team_human_members_for_join(
@@ -4480,6 +4637,8 @@ async def _start_team_stream_round(
     config_base: dict[str, Any] | None = None,
     recovery_token: str | None = None,
     resume_only: bool = False,
+    silent: bool = False,
+    startup_future: asyncio.Future | None = None,
 ) -> asyncio.Queue | None:
     """Start a team stream round and register its waiter queue."""
     check_cutover = getattr(team_manager, "assert_smart_permission_cutover_ready", None)
@@ -4525,11 +4684,20 @@ async def _start_team_stream_round(
         stream_envs["hide_dm"] = True
     if debug:
         stream_envs[_STREAM_TRACE_ENV_KEY] = "1"
-    round_id = increment_session_round_count(session_id)
+    metadata = get_session_metadata(session_id, cache_bust=True)
+    round_id = (
+        int(metadata.get("round_id", 0) or 0)
+        if silent
+        else increment_session_round_count(session_id)
+    )
     stream_kwargs: dict[str, Any] = {
         "round_id": round_id,
         "envs": stream_envs or None,
     }
+    if silent:
+        stream_kwargs["silent"] = True
+    if startup_future is not None:
+        stream_kwargs["startup_future"] = startup_future
     if team_leader_identity is not None:
         stream_kwargs["team_leader_identity"] = team_leader_identity
     # The round identity lets the producer's unattended history writer
@@ -4542,7 +4710,6 @@ async def _start_team_stream_round(
 
     from jiuwenswarm.server.runtime import team_recovery
 
-    metadata = get_session_metadata(session_id, cache_bust=True)
     selection = read_permission_selection(metadata) if metadata.get("channel_id") == "web" else None
     if selection is not None:
         stream_kwargs["permission_selection"] = selection
@@ -4561,7 +4728,13 @@ async def _start_team_stream_round(
     # Leave its checkpoint to the same user-turn admission path used after Stop.
     smart_permission = _team_smart_state_from_spec(team_spec)
     persistent_normal_team = normal_conversation and persistent_team
-    if persistent_normal_team and not bounded_waiter and smart_permission is None:
+    begin_recovery = (
+        persistent_normal_team
+        and not bounded_waiter
+        and smart_permission is None
+        and not silent
+    )
+    if begin_recovery:
         recipe = {
             "team_name": team_name, "channel_id": channel_id or "web",
             "mode": metadata.get("mode") or "team.code.normal",
@@ -4653,6 +4826,232 @@ async def _recovery_swarmflow_config_base() -> dict:
     return config_base
 
 
+# Upper bound for the silent restore's runtime-ready gate, aligned with the
+# interrupt-resume budget. A safety net so a stalled-but-live stream cannot
+# hang the manual /compact task forever.
+_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS = 120.0
+
+
+_TEAM_LEADER_RESTORE_REASONS = frozenset({
+    "team_manager_unavailable",
+    "team_agent_unavailable",
+    "team_harness_unavailable",
+    "team_leader_native_unavailable",
+    "team_leader_react_agent_unavailable",
+    "team_leader_context_engine_unavailable",
+    "team_leader_session_mismatch",
+})
+
+
+def _team_leader_unavailable_reason(agent: Any, session_id: str) -> str:
+    """Return why compaction cannot reach the live Team leader context."""
+    resolver = getattr(agent, "_resolve_team_leader_context", None)
+    if not callable(resolver):
+        adapter = getattr(agent, "_adapter", None)
+        resolver = getattr(adapter, "_resolve_team_leader_context", None)
+    if not callable(resolver):
+        return ""
+    try:
+        resolved = resolver(session_id)
+    except Exception:  # noqa: BLE001 - compaction reports its own failure
+        logger.warning(
+            "[TeamHelpers] resolve team leader context failed before compaction: "
+            "session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+        return ""
+    if not isinstance(resolved, tuple) or len(resolved) != 2:
+        return ""
+    runtime, reason = resolved
+    if runtime is not None:
+        return ""
+    return str(reason or "").strip()
+
+
+async def ensure_team_agent_for_compaction(
+    agent: Any,
+    session_id: str,
+    *,
+    channel_id: str | None,
+    mode: str | None,
+    request_id: str | None,
+    request: Any = None,
+) -> Any | None:
+    """Return the live Team leader, silently restoring a cleared runtime."""
+    from jiuwenswarm.agents.harness.team import get_team_manager as _get_team_manager
+
+    team_agent = _get_team_manager(channel_id).get_team_agent(session_id)
+    reason = _team_leader_unavailable_reason(agent, session_id)
+    if team_agent is None or reason in _TEAM_LEADER_RESTORE_REASONS:
+        team_agent = await restore_team_runtime_silently(
+            session_id,
+            channel_id=channel_id,
+            mode=mode,
+            request_id=request_id,
+            request=request,
+        )
+    return team_agent
+
+
+async def restore_team_runtime_silently(
+    session_id: str,
+    *,
+    channel_id: str | None = None,
+    mode: str | None = None,
+    request_id: str | None = None,
+    request: Any = None,
+) -> Any | None:
+    """Silently cold-start a persisted Team runtime cleared by session switch.
+
+    Manual /compact runs outside a user turn. In distributed mode switching
+    sessions stops the paused runtime; rebuilding it for compaction must not
+    create a recovery record, notification, waiter, round increment, or model
+    wakeup. Returns the live TeamAgent, or None when there is no persisted
+    Team to restore. Raises RuntimeError when a paused round is pending resume
+    (continuing it would wake the model) or when the runtime does not become
+    ready within the startup timeout.
+    """
+    from openjiuwen.agent_teams.runtime.metadata import (
+        read_pending_resume,
+        read_team_namespace,
+    )
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from jiuwenswarm.agents.harness.team import get_team_manager as _get_team_manager
+
+    manager = _get_team_manager(channel_id)
+    async with manager.get_startup_lock(session_id):
+        if await manager.session_has_runtime(session_id):
+            return manager.get_team_agent(session_id)
+        metadata = get_session_metadata(session_id, cache_bust=True)
+        team_name = str(metadata.get("team_name") or "").strip()
+        if not team_name:
+            return None
+        session = create_agent_team_session(session_id=session_id)
+        if not await CheckpointerFactory.get_checkpointer().session_exists(session_id):
+            return None
+        await session.pre_run()
+        if read_team_namespace(session, team_name) is None:
+            return None
+        # A paused round left a pending-resume marker: a cold start would
+        # continue that round (model wakeup), which a manual /compact must not
+        # drive. Refuse the silent restore so compaction fails with a clear
+        # reason instead of silently executing team work. This guards the
+        # paused-round continuation; the initial mailbox/task polls are no-ops
+        # on an idle team and are not separately inspected here.
+        if read_pending_resume(session, team_name) is not None:
+            logger.info(
+                "[TeamHelpers] silent runtime restore skipped: paused round pending "
+                "resume: session_id=%s team_name=%s",
+                session_id,
+                team_name,
+            )
+            raise RuntimeError(
+                "Team has a paused round pending resume; resume the team before running /compact"
+            )
+        from jiuwenswarm.common.permission_mode import project_permission_profile
+        from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+
+        # Enterprise models are delivered through Gateway templates keyed by
+        # template id; resolving the request-scoped config applies them before
+        # restoring the persisted model selection.
+        resolved_config = await resolve_agent_config(get_config(), request=request)
+        config = resolved_config.config
+        selection = (
+            await resolve_team_permission_selection(session_id, manager, team_name)
+            if (channel_id or "") == "web"
+            else None
+        )
+        profile = selection["profile"] if selection else None
+        config = {
+            **config,
+            "permissions": project_permission_profile(config.get("permissions", {}), profile),
+        }
+        effective_mode = str(metadata.get("mode") or mode or "team.code.normal")
+        project_dir = metadata.get("project_dir")
+        stream_request_id = request_id or f"compact-{uuid4().hex}"
+        spec = await manager.get_swarm_enriched_team_spec(
+            session_id,
+            mode=effective_mode,
+            project_dir=project_dir,
+            config_base=config,
+            channel_id=channel_id,
+            request_id=stream_request_id,
+            request=request,
+            request_metadata={"mode": effective_mode, "supports_user_interaction": True},
+            agent_group_name=metadata.get("agent_group_name"),
+            dispatch_mode=metadata.get("session_team_dispatch_mode"),
+            bootstrap_mode=metadata.get("session_team_bootstrap_mode"),
+            enable_hitt=_coerce_team_enable_hitt(metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY)),
+            leader_harness=_coerce_team_leader_harness(
+                metadata.get(_SESSION_TEAM_LEADER_HARNESS_KEY)
+            ),
+            swarmflow_config=_resolve_session_swarmflow_config(
+                None,
+                await _recovery_swarmflow_config_base(),
+                session_id=session_id,
+                project_dir=project_dir,
+            ),
+        )
+        if spec.team_name != team_name:
+            logger.warning(
+                "[TeamHelpers] silent runtime restore resolved a different Team: "
+                "session_id=%s expected=%s resolved=%s",
+                session_id,
+                team_name,
+                spec.team_name,
+            )
+            return None
+        # Cold recovery never re-runs build_team, so edited package personas
+        # reach the restored leader only through its member_prompt lane.
+        from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+            sync_leader_prompt_lane,
+        )
+
+        await asyncio.to_thread(sync_leader_prompt_lane, spec)
+        startup_future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        try:
+            await _start_team_stream_round(
+                channel_id=channel_id,
+                session_id=session_id,
+                request_id=stream_request_id,
+                team_manager=manager,
+                team_name=spec.team_name,
+                team_spec=spec,
+                query=None,
+                source="silent runtime restore",
+                attach_waiter=False,
+                resume_only=True,
+                silent=True,
+                startup_future=startup_future,
+            )
+            try:
+                await asyncio.wait_for(
+                    startup_future,
+                    timeout=_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError(
+                    "Team silent runtime restore timed out before the runtime was "
+                    f"ready ({_TEAM_SILENT_RESTORE_STARTUP_TIMEOUT_SECONDS:.0f}s)"
+                ) from exc
+        except BaseException:
+            task = manager.get_stream_task(session_id)
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            release_current_round = getattr(manager, "release_current_round", None)
+            if callable(release_current_round):
+                await release_current_round(session_id)
+            manager.clear_pending_runtime(session_id)
+            clear_active_runtime = getattr(manager, "clear_active_runtime", None)
+            if callable(clear_active_runtime):
+                clear_active_runtime(session_id)
+            _pop_team_stream_task(manager, session_id, generation=None)
+            raise
+        return manager.get_team_agent(session_id)
+
+
 async def recover_interrupted_team(
     session_id: str, record: dict[str, Any], *, generation: int | None = None,
 ) -> asyncio.Task | None:
@@ -4703,6 +5102,13 @@ async def recover_interrupted_team(
         )
         if spec.team_name != recipe["team_name"]:
             raise team_recovery.RecoveryAdmissionError("Recovery resolved a different Team")
+        # Cold recovery never re-runs build_team, so edited package personas
+        # reach the restored leader only through its member_prompt lane.
+        from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+            sync_leader_prompt_lane,
+        )
+
+        await asyncio.to_thread(sync_leader_prompt_lane, spec)
         if generation is not None:
             manager.begin_round(session_id, f"recovery-{record['token']}", generation=generation, terminal_armed=True)
         await _start_team_stream_round(
@@ -5175,7 +5581,7 @@ async def process_team_message_stream(
         if state.runtime is None and isinstance(execution, TeamExecutionContext):
             state.runtime = get_current_runtime()
 
-    async with bind_design_voice_task(request, inputs):
+    async with _team_storage_context(), bind_design_voice_task(request, inputs):
         async with aclosing(_process_team_message_stream_with_design(request, inputs, deep_agent)) as stream:
             async for chunk in stream:
                 if isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.processing_status":
@@ -5529,11 +5935,6 @@ async def _process_team_message_stream(
             query = f"Player input:\n{query}"
             turn = turn.with_text(query)
         group_input = None if (private_group_heartbeat or npc_team) else _group_chat_input(request, query)
-        if not private_group_heartbeat and not npc_team and isinstance(request_params, dict):
-            from jiuwenswarm.agents.harness.common.memory.plugin import persist_team_memory_selection
-
-            mode = (request.metadata or {}).get("mode") or request_params.get("mode") or "team"
-            persist_team_memory_selection(session_id, {**request_params, "mode": mode})
     except ValueError as exc:
         yield AgentResponseChunk(
             request_id=rid, channel_id=channel_id,
@@ -5637,9 +6038,15 @@ async def _process_team_message_stream(
             cron_user_admitted = False
 
     async def _release_interactive_activity() -> None:
+        if team_manager.is_round_active(session_id):
+            return
         await admission.end_team_user(session_id)
 
-    def _ensure_interactive_round(*, terminal_armed: bool) -> None:
+    def _ensure_interactive_round(
+        *,
+        terminal_armed: bool,
+        allow_reattributed_idle: bool = False,
+    ) -> None:
         if team_manager.is_round_active(session_id):
             return
         _begin_team_manager_round(
@@ -5648,6 +6055,7 @@ async def _process_team_message_stream(
             rid,
             release_admission=_release_interactive_activity if admission is not None else None,
             terminal_armed=terminal_armed,
+            allow_reattributed_idle=allow_reattributed_idle,
             generation=generation,
         )
 
@@ -5686,12 +6094,12 @@ async def _process_team_message_stream(
                 await begin_team_user(session_id)
                 user_admitted = True
             # Interactive Team input keeps its original direct delivery path.
-            # Heartbeat admission tracks only the active-iteration fact; it
-            # must not use TeamManager round ownership as a steer admission gate.
+            # TeamManager round ownership is independent of Heartbeat admission
+            # or Team MCP auth: register it for every interactive request so
+            # round release always parks the persistent response owner.
             # Register before delivery: a fast resume (e.g. plan skip) may
             # emit its final before interact() acknowledges the submission.
-            if admission is not None or mcp_turn is not None:
-                _ensure_interactive_round(terminal_armed=is_first_request)
+            _ensure_interactive_round(terminal_armed=is_first_request)
             return
         if is_bounded_user_request and admission is not None:
             await admission.begin_bounded_team_user(session_id)
@@ -5741,10 +6149,6 @@ async def _process_team_message_stream(
                     generation=generation,
                 )
             return
-        if admission is None:
-            if not accepted and mcp_turn is not None:
-                await _release_team_round(team_manager, session_id, rid, generation=generation)
-            return
         if not accepted:
             await _complete_user_submission(accepted=False)
             await _release_team_round(
@@ -5768,6 +6172,10 @@ async def _process_team_message_stream(
         from .interface import _is_ask_user_answer_resume
 
         allow_cold_ask_user_resume = _is_ask_user_answer_resume(request_params)
+        if is_first_request and isinstance(query, InteractiveInput) and not allow_cold_ask_user_resume:
+            allow_cold_ask_user_resume = await asyncio.to_thread(
+                _pending_team_answer, session_id, request_params,
+            )
     else:
         allow_cold_ask_user_resume = False
     if is_first_request:
@@ -6099,6 +6507,15 @@ async def _process_team_message_stream(
             leader_harness=team_leader_harness,
         )
         smart_fallback = (getattr(team_spec, "metadata", None) or {}).pop("team_smart_permission_fallback", False)
+        # Spec assembly also runs on follow-up turns, so gate the lane sync on
+        # residency: live teams keep their in-memory config, cold starts get
+        # edited package personas, and a fresh launch no-ops (no lane yet).
+        if not await _team_session_has_runtime(team_manager, session_id):
+            from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+                sync_leader_prompt_lane,
+            )
+
+            await asyncio.to_thread(sync_leader_prompt_lane, team_spec)
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
             and _framework_bootstrap_will_build(session_id)
@@ -6491,6 +6908,37 @@ async def _process_team_message_stream(
             await _release_team_create_off_loop(enterprise_create_lease)
             return
 
+    if not is_first_request:
+        # The request may select another model for a team that is still
+        # running, for example after its model stopped working. The team is
+        # switched before this message is delivered.
+        refusal = await _switch_live_team_model(team_manager, session_id, team_spec)
+        if refusal is not None:
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=channel_id,
+                payload={
+                    "event_type": "chat.error",
+                    **_interact_chat_error_fields(refusal),
+                },
+                is_complete=False,
+            )
+            yield _team_processing_done_chunk(
+                rid,
+                channel_id,
+                session_id,
+                original_event="chat.error",
+                reason=refusal,
+            )
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=channel_id,
+                payload=None,
+                is_complete=True,
+            )
+            await _release_team_create_off_loop(enterprise_create_lease)
+            return
+
     try:
         first_request_source = "first"
         if not is_first_request:
@@ -6741,6 +7189,35 @@ async def _process_team_message_stream(
                         await _finish_round_submission(accepted=False)
 
                 if success:
+                    has_unsettled = getattr(
+                        team_manager,
+                        "has_unsettled_accepted_activity",
+                        None,
+                    )
+                    wakes_group_or_team = (
+                        group_input is None or bool(group_input["mentions"])
+                    )
+                    if not is_bounded_round and wakes_group_or_team:
+                        unsettled = callable(has_unsettled) and has_unsettled(
+                            session_id
+                        )
+                        if unsettled and not team_manager.is_round_active(session_id):
+                            # An older team.idle may have parked the persistent
+                            # execution while this follow-up awaited interact().
+                            # Re-open round ownership (committing RUNNING on the
+                            # persistent owner) before this short request exits so
+                            # the session does not drop to idle while work runs.
+                            # Fast output from the accepted follow-up may already
+                            # have been broadcast before this line runs, while any
+                            # older team.idle is blocked by is_stale_idle_epoch();
+                            # arm the re-opened round and allow it to claim its
+                            # matching idle close-up even if attributed to the
+                            # previously released round.
+                            with team_mcp_worker(lambda: mcp_turn):
+                                _ensure_interactive_round(
+                                    terminal_armed=True,
+                                    allow_reattributed_idle=True,
+                                )
                     await _finish_round_submission(accepted=True)
 
             if not is_first_request:
@@ -7446,6 +7923,35 @@ class _TeamLeaderRoundUsage:
         )
 
 
+async def _wait_for_approval_owner(team_name: str, session_id: str, answer: Any, deadline: float) -> bool:
+    """A recovered leader can report ready before the teammate restores its interrupt."""
+    params = getattr(_TEAM_STREAM_REQUEST.get(), "params", None) or {}
+    if not await asyncio.to_thread(_pending_team_answer, session_id, params):
+        return True
+    from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+    from jiuwenswarm.agents.harness.team.team_manager import (
+        _runner_team_runtime_manager,
+    )
+
+    pool = _runner_team_runtime_manager(GLOBAL_RUNNER).pool
+    while time.monotonic() < deadline:
+        team = await pool.get(team_name)
+        if team is None or team.current_session_id != session_id:
+            return False
+        leader = team.agent
+        if leader.owns_pending_interrupt_answer(answer):
+            return True
+        # A restored checkpoint can already match while the teammate is still
+        # RESTARTING. Dispatch only after the member has published READY.
+        for handle in leader.spawn_manager.spawned_handles.values():
+            agent = handle.agent_ref
+            if agent and agent.coordination.is_running and agent.owns_pending_interrupt_answer(answer):
+                return True
+        await asyncio.sleep(0.1)
+    return False
+
+
 async def _consume_stream_with_query(
     channel_id: str | None,
     session_id: str,
@@ -7464,9 +7970,13 @@ async def _consume_stream_with_query(
     recovery_token: str | None = None,
     resume_only: bool = False,
     permission_selection: dict[str, Any] | None = None,
+    silent: bool = False,
+    startup_future: asyncio.Future | None = None,
 ) -> None:
     """Consume the team stream in the background and broadcast parsed events."""
     _envs = envs or {}
+    silent_pending = bool(silent)
+    silent_ready = False
     hide_dm: bool = bool(_envs.get("hide_dm", False))
     received_chunks = 0
     team_manager = get_team_manager(channel_id)
@@ -7521,9 +8031,23 @@ async def _consume_stream_with_query(
         except Exception:
             logger.exception("[TeamRecovery] observation failed session=%s", session_id)
 
+    def _finish_silent_startup(exc: BaseException | None = None) -> None:
+        nonlocal silent_pending, silent_ready
+        if not silent_pending:
+            return
+        silent_pending = False
+        silent_ready = exc is None
+        if startup_future is not None and not startup_future.done():
+            if exc is None:
+                startup_future.set_result(None)
+            else:
+                startup_future.set_exception(exc)
+
     async def _deliver(event: dict[str, Any]) -> None:
         """Broadcast one event and persist it when no waiter received it."""
         nonlocal writer, npc_turn_id, leader_segment_id, recovery_busy
+        if silent and not silent_ready:
+            return
         context = _ACTIVE_ROUND_HISTORY_CONTEXT.get(session_id)
         if (
             event.get("event_type") == "chat.processing_status"
@@ -7546,6 +8070,17 @@ async def _consume_stream_with_query(
             if event.get("is_processing") is False:
                 event["npc_missing_members"] = sorted(npc_expected_speakers - npc_spoken)
         kind = event.get("event_type")
+        web_question = channel_id == "web" and kind == "chat.ask_user_question"
+        if (web_question and event.get("source") == "permission_interrupt"
+                and event.get("kind") == "skill_authorization"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                publish_team_skill_card,
+            )
+
+            try:
+                await asyncio.to_thread(publish_team_skill_card, session_id, event)
+            except Exception:
+                logger.warning("[TeamHelpers] skill approval snapshot unavailable", exc_info=True)
         activity = kind == "chat.tool_call" or (kind == "chat.delta" and not recovery_busy)
         boundary = kind in {"chat.ask_user_question", "chat.error"}
         host_event = (
@@ -7802,12 +8337,17 @@ async def _consume_stream_with_query(
                 # frontend but the stream keeps running -- the runtime is
                 # recovered either way and may re-ask on its own.
                 resume_pending = False
-                result = await Runner.interact_agent_team(
-                    interrupt_input,
-                    team_name=team_spec.team_name,
-                    session_id=session_id,
-                    run_context=run_context,
+                ready = await _wait_for_approval_owner(
+                    team_spec.team_name, session_id, interrupt_input, resume_deadline,
                 )
+                result = None
+                if ready:
+                    result = await Runner.interact_agent_team(
+                        interrupt_input,
+                        team_name=team_spec.team_name,
+                        session_id=session_id,
+                        run_context=run_context,
+                    )
                 if not result:
                     # Busy and unavailable mean this answer was not admitted.
                     # The runtime does not re-ask, so the frontend must see a
@@ -8000,21 +8540,22 @@ async def _consume_stream_with_query(
                         read_group, resolve_group_backend, sync_group_roster,
                     )
 
-                    group = read_group(session_id)
-                    if group is not None:
-                        backend = await resolve_group_backend(group)
-                        if backend is not None:
-                            await sync_group_roster(group, backend)
-                            try:
-                                from jiuwenswarm.server.runtime.group_auto_reply import recover_group
+                    if not silent_pending:
+                        group = read_group(session_id)
+                        if group is not None:
+                            backend = await resolve_group_backend(group)
+                            if backend is not None:
+                                await sync_group_roster(group, backend)
+                                try:
+                                    from jiuwenswarm.server.runtime.group_auto_reply import recover_group
 
-                                # Notifications decided while this runtime was away are delivered now.
-                                await recover_group(session_id)
-                            except Exception:
-                                logger.warning(
-                                    "[TeamHelpers] group auto reply recovery failed session_id=%s",
-                                    session_id, exc_info=True,
-                                )
+                                    # Notifications decided while this runtime was away are delivered now.
+                                    await recover_group(session_id)
+                                except Exception:
+                                    logger.warning(
+                                        "[TeamHelpers] group auto reply recovery failed session_id=%s",
+                                        session_id, exc_info=True,
+                                    )
                     await tm.attach_distributed_hooks_for_runner_runtime(
                         team_name=ready_team_name,
                         session_id=session_id,
@@ -8030,7 +8571,10 @@ async def _consume_stream_with_query(
                         hide_dm=hide_dm,
                         enable_swarmflow=bool(getattr(team_spec, "enable_swarmflow", False)),
                     )
-                    if activation_kind in {"cold_recover", "new_team_in_session"}:
+                    if (
+                        not silent_pending
+                        and activation_kind in {"cold_recover", "new_team_in_session"}
+                    ):
                         await _broadcast_cold_recovered_task_freeze(channel_id, session_id, ready_team_name)
                     ensure_team_evolution_watcher(
                         channel_id,
@@ -8048,12 +8592,24 @@ async def _consume_stream_with_query(
                     # emits no member event for anyone who is merely persisted,
                     # so announce here as well as after the roster tools.
                     roster_team_name = ready_team_name
-                    await _announce_team_roster(
-                        channel_id,
-                        session_id,
-                        roster_team_name,
-                        announced_members,
-                    )
+                    if not silent_pending:
+                        await _announce_team_roster(
+                            channel_id,
+                            session_id,
+                            roster_team_name,
+                            announced_members,
+                        )
+                    if silent_pending:
+                        # runtime_ready fires before stream_runtime starts the
+                        # leader harness; keep waiting for team.recovered.
+                        continue
+                elif parsed.get("event_type") == "team.recovered":
+                    if silent_pending:
+                        # team.recovered is emitted at the tail of
+                        # CoordinationKernel.start(), after the leader harness
+                        # has started and bound its native session.
+                        _finish_silent_startup()
+                        continue
                 elif parsed.get("event_type") == "team.interact.failed":
                     reason = str(parsed.get("reason") or "").strip()
                     error_fields = _interact_chat_error_fields(reason)
@@ -8171,6 +8727,27 @@ async def _consume_stream_with_query(
                     # A swarmflow workflow may still be running while the leader
                     # is idle; do not end the round until it reaches terminal.
                     tm = get_team_manager(channel_id)
+                    idle_stream_id = parsed.get("stream_id")
+                    idle_epoch = parsed.get("activity_epoch")
+                    if not isinstance(idle_stream_id, str) or not idle_stream_id:
+                        idle_stream_id = None
+                    if not isinstance(idle_epoch, int):
+                        idle_epoch = None
+                    is_stale_idle = getattr(tm, "is_stale_idle_epoch", None)
+                    if callable(is_stale_idle) and is_stale_idle(
+                        session_id,
+                        idle_stream_id,
+                        idle_epoch,
+                    ):
+                        logger.info(
+                            "[TeamHelpers] team idle ignored (stale activity epoch): "
+                            "channel_id=%s session_id=%s stream_id=%s idle_epoch=%s",
+                            _resolve_channel_id(channel_id),
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        )
+                        continue
                     wf_handler = tm.get_workflow_handler(session_id)
                     if wf_handler is not None and any(
                         _run_lamp_active(run) for run in wf_handler.get_run_states().values()
@@ -8190,6 +8767,14 @@ async def _consume_stream_with_query(
                         )
                         continue
                     tm.pop_held_idle(session_id)
+                    _capture_idle_release = getattr(
+                        tm, "capture_idle_release_candidate", None
+                    )
+                    idle_release_candidate = (
+                        _capture_idle_release(session_id)
+                        if callable(_capture_idle_release)
+                        else None
+                    )
                     recovery_busy = False
                     if recovery_token is not None:
                         await _observe_recovery(parsed)
@@ -8224,6 +8809,23 @@ async def _consume_stream_with_query(
                         session_id,
                         roster_team_name,
                     )
+                    if callable(is_stale_idle) and is_stale_idle(
+                        session_id,
+                        idle_stream_id,
+                        idle_epoch,
+                    ):
+                        logger.info(
+                            "[TeamHelpers] team idle ignored after snapshot (stale activity epoch): "
+                            "channel_id=%s session_id=%s stream_id=%s idle_epoch=%s",
+                            _resolve_channel_id(channel_id),
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        )
+                        continue
+                    record_idle = getattr(tm, "record_idle_epoch", None)
+                    if callable(record_idle):
+                        record_idle(session_id, idle_stream_id, idle_epoch)
                     # Attribute the close-up to the round that owns it: the
                     # synthesized terminal carries the same field and the
                     # TeamManager compares ownership to drop stale close-ups
@@ -8246,8 +8848,46 @@ async def _consume_stream_with_query(
                         ),
                     )
                     terminal_broadcasted = True
-                    # Do not finalize here: the leader stream stays open after
-                    # idle. The open stream still owns the team.
+                    # Do not finalize the team here: the leader stream stays open
+                    # after idle and still owns the team. The round itself is
+                    # finished though (#9035): release it so the persistent
+                    # response owner parks and the versioned projection goes idle
+                    # (page shows "done") instead of staying RUNNING until the
+                    # stream eventually ends. The next input begins a fresh round,
+                    # which resumes the parked owner.
+                    from jiuwenswarm.enterprise.edition import is_enterprise
+
+                    if is_enterprise() and idle_release_candidate is not None:
+                        if callable(is_stale_idle) and is_stale_idle(
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        ):
+                            logger.info(
+                                "[TeamHelpers] idle round release skipped "
+                                "(stale activity epoch): channel_id=%s session_id=%s "
+                                "stream_id=%s idle_epoch=%s",
+                                _resolve_channel_id(channel_id),
+                                session_id,
+                                idle_stream_id,
+                                idle_epoch,
+                            )
+                            continue
+                        _release_idle_round = getattr(tm, "release_idle_round", None)
+                        if callable(_release_idle_round):
+                            try:
+                                await _release_idle_round(
+                                    session_id,
+                                    expected_request_id=idle_release_candidate,
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "[TeamHelpers] idle round release failed: "
+                                    "channel_id=%s session_id=%s",
+                                    _resolve_channel_id(channel_id),
+                                    session_id,
+                                    exc_info=True,
+                                )
                     continue
                 elif (
                     is_leader
@@ -8366,6 +9006,8 @@ async def _consume_stream_with_query(
             )
     except asyncio.CancelledError:
         stream_cancelled = True
+        if silent_pending:
+            _finish_silent_startup(RuntimeError("Team runtime recovery was cancelled"))
         logger.info(
             "[TeamHelpers] stream cancelled: channel_id=%s session_id=%s",
             _resolve_channel_id(channel_id),
@@ -8373,6 +9015,8 @@ async def _consume_stream_with_query(
         )
         raise
     except Exception as exc:
+        if silent_pending:
+            _finish_silent_startup(RuntimeError(f"Team runtime recovery failed: {exc}"))
         logger.error(
             "[TeamHelpers] stream failed: channel_id=%s session_id=%s error=%s",
             _resolve_channel_id(channel_id),
@@ -8392,6 +9036,11 @@ async def _consume_stream_with_query(
             stream_cancelled = True
             raise
     finally:
+        suppress_silent_terminal = silent and not silent_ready
+        if silent_pending:
+            _finish_silent_startup(
+                RuntimeError("Team runtime recovery ended before runtime was ready")
+            )
         if recovery_token is not None and not stream_cancelled:
             from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
 
@@ -8412,7 +9061,7 @@ async def _consume_stream_with_query(
             except Exception as e:
                 logger.warning(f"TeamStreamLogger flush failed, error is {e}")
         try:
-            if not stream_cancelled and not terminal_broadcasted:
+            if not stream_cancelled and not terminal_broadcasted and not suppress_silent_terminal:
                 # Broadcast team.completed so cron round watchers (both the
                 # adapter's bounded round waiter and the cron
                 # scheduler's own round_state) can finalise when the stream

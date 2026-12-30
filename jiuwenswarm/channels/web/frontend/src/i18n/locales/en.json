@@ -7,9 +7,11 @@
     "invalidResult": "The custom chat parameter extension returned an invalid result."
   },
   "webuiExtensions": {
+    "entryCleared": "The entry page was cleared. Reload to continue.",
+    "entryTimeout": "The entry page did not respond. Try again.",
+    "entryUnavailable": "The current entry could not be verified. Reload to continue.",
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
-    "actionFailed": "The extension could not complete this action.",
     "retry": "Retry"
   },
   "pluginReplacement": {
@@ -34,6 +36,7 @@
     "back": "Back to sign in"
   },
   "enterpriseEntry": {
+    "chooseAgent": "Select the Agent for this conversation",
     "invalidIdentity": "Identity returned no user ID.",
     "emptyTitle": "No Agent Available",
     "backToLogin": "Back to Sign in",
@@ -155,8 +158,9 @@
     }
   },
   "a2ui": {
+    "submitting": "Submitting…",
+    "processing": "Processing…",
     "generating": "Generating A2UI interface...",
-    "unavailable": "The interface cannot be displayed right now. Please try again or regenerate the result.",
     "unavailableTitle": "The interface cannot be displayed right now",
     "retry": "Please try again later or regenerate the result",
     "unsupportedProtocol": "Unsupported A2UI protocol version: {{version}}",
@@ -186,6 +190,7 @@
     "rea": "Reverse engineering",
     "connectorMarket": "Extensions",
     "more": "More",
+    "restoreDefaultMenu": "Restore default menu",
     "settings": "Settings",
     "logs": "Logs",
     "update": "Updates",
@@ -196,6 +201,33 @@
     "memory": "Memory"
   },
   "appMarket": {
+    "accessFailed": "Could not confirm the permission change. Refresh to check the current settings.",
+    "serviceAccess": "MCP access",
+    "discoverMcp": "Allow this app to discover services",
+    "allowAppList": "Let this app list MCP services shared by other apps. You can still select services below when this is off.",
+    "shareMcp": "Share this app’s MCP",
+    "allowMcpAccess": "Let other apps and chat sessions call this app’s MCP service.",
+    "noMcpService": "This app does not provide an MCP service yet.",
+    "mcpSelection": "MCP services for app roles",
+    "mcpSelectionHint": "New role sessions use these services by default. Start the provider app before calling its services.",
+    "mcpSelected": "{{count}} selected",
+    "localMcp": "Local MCP",
+    "mcpUnavailable": "Unavailable",
+    "noMcpOptions": "Connect an MCP service or enable sharing in another app to see options here.",
+    "roleSelectionInvalid": "Select valid tools or MCP services when creating an agent role session.",
+    "roleToolPermission": "The current policy does not allow this role to run the tool directly.",
+    "roleToolFailed": "Could not use the selected tools. Check the tool arguments, file paths or service status.",
+    "checkEnv": "Check environment",
+    "envCheckHint": "Includes setup instructions. Check required.",
+    "envCheckTitle": "Environment check · {{name}}",
+    "envCheckRequired": "Check the environment in the app market before running this app.",
+    "envCheckFailed": "Could not open the environment check session. Refresh and retry.",
+    "envCheckSendFailed": "The check message could not be sent. Resend it in the chat.",
+    "installInstructionsInvalid": "Cannot read INSTALL.md. Check that it is a nonempty UTF-8 text file.",
+    "instructionApprovalRequired": "The operation requires additional permission and has stopped. Check the instructions and access rules.",
+    "instructionInterrupted": "The operation was interrupted or requires input. Check the instructions before retrying.",
+    "instructionWorkspaceFailed": "Could not bind the operation to its staging directory. Check directory access and retry.",
+    "instructionTimeout": "The packaging session timed out. Check the packaging steps and retry.",
     "resourceMemory": "RAM",
     "cardMemory": "RAM {{size}}",
     "localMachineResources": "This computer (total)",
@@ -250,7 +282,8 @@
     "installed": "Installed",
     "installedBadge": "Installed",
     "installConfirm": "Install {{name}} v{{version}}{{size}}?",
-    "updateConfirm": "Update {{name}} to v{{version}}{{size}}? Running instances will stop. The full current working directory, including local edits, will be backed up. data/ and the Git repository will be copied to the new version.",
+    "updateConfirm": "Update {{name}} to v{{version}}{{size}}?",
+    "updateNotice": "Updating stops running instances, keeps data/ and .git, and replaces other files. Back up uncommitted changes and untracked files first, as they may be lost.",
     "installServerWarning": "This app ships scripts/app_server.py and will start a local service process.",
     "installPermissions": "Declared permissions: {{list}}",
     "installProjectNote": "Installation creates or links an app project for runtime and editor sessions.",
@@ -265,7 +298,6 @@
     "installTimeout": "Install timed out; check the app list shortly",
     "installSuccess": "Installed {{name}}",
     "updateSuccess": "Updated {{name}}",
-    "updateBackupSuccess": "Updated {{name}}. The old working directory is backed up at {{path}}",
     "runDisabled": "This deployment does not allow server scripts from Hub apps.",
     "projectUnavailable": "Could not link an available project to this app. Check the project and retry.",
     "alreadyInstalled": "This version is already installed",
@@ -273,7 +305,9 @@
     "installCancelling": "Cancelling installation…",
     "installPhase": "Install progress: {{phase}}",
     "cancel": "Cancel",
+    "mcpShared": "MCP shared",
     "installPhases": {
+      "reconnecting": "Status unavailable. Retrying…",
       "resolving": "Resolving version",
       "downloading": "Downloading and verifying",
       "verifying": "Verifying checksum",
@@ -296,7 +330,6 @@
     "reinstall": "Reinstall",
     "reinstallConfirm": "The install directory for {{name}} is missing. Remove its registration and reinstall from the market?",
     "reinstallHint": "Stale registration removed; reinstall it from the market tab.",
-    "uninstallRemoveFiles": "Also delete program files? OK = delete files and archive data/ and .git; Cancel = keep files.",
     "gitHint": "Use Git for fine-grained versioning; the market never commits automatically.",
     "gitUnavailableHint": "Git is not available; editing still works, but fine-grained versioning is unavailable.",
     "start": "Start",
@@ -336,11 +369,9 @@
     "deleteCleanFiles": "Delete and clean files",
     "removeKeepSuccess": "Removed from App Market; local files kept",
     "deleteCleanSuccess": "App deleted and local files cleaned",
-    "deleteCleanArchived": "App deleted and local files cleaned. data and .git were archived to {{directory}}.",
-    "deleteCleanConfirm": "Delete “{{name}}” and clean its application directory? Files other than archived data and .git will be permanently deleted and cannot be restored.",
+    "deleteCleanConfirm": "Delete “{{name}}” and permanently remove all files in {{directory}}, including data/ and .git? This cannot be undone. Data the app stores outside this directory is not removed.",
     "cleanupFailed": "The app was removed from App Market. Could not fully clean up {{directory}}: {{error}}",
     "cleanupFilesystemBusy": "The app was removed from App Market. {{directory}} is in use and could not be fully cleaned up. Please check the directory.",
-    "cleanupWithArchive": "{{message}} Archive location: {{directory}}",
     "cleanupKeptUnverified": "Local files were kept because the application directory could not be verified: {{directory}}",
     "cleanupKeptProtected": "Local files were kept because the directory is protected: {{directory}}",
     "cleanupKeptInUse": "Local files were kept because the directory is still used by another application: {{directory}}",
@@ -503,6 +534,7 @@
       "updating": "Updating the workflow from your request…",
       "updateError": "Could not update the workflow. Please try again later.",
       "bootstrapError": "Failed to build the workflow. Please try again later.",
+      "sendInterrupted": "You switched canvases before the message was sent. Your draft is still here.",
       "notImplemented": "Not implemented",
       "send": "Send",
       "running": "The design leader is working…",
@@ -513,7 +545,6 @@
       "removeAttachment": "Remove reference",
       "attachHint": "Images, video, or audio. Up to 5 images, 1 video, and 1 audio file.",
       "limitImages": "You can attach at most 5 reference images.",
-      "multipleMentions": "Referencing several nodes with @ in one message is not supported yet. Reference one node at a time.",
       "limitVideo": "You can attach at most 1 reference video.",
       "limitAudio": "You can attach at most 1 reference audio file.",
       "tooLarge": "File is larger than 6MB. Use a smaller file or a local path.",
@@ -524,9 +555,12 @@
       "controlLabel": "Run controls",
       "execute": "Run",
       "continue": "Continue",
+      "musicDisabled": "Music generation is switched off. Enable Music Generation in Settings and try again.",
+      "musicFallback": "Music generation failed ({{reason}}). The film uses a silent track.",
       "retryFailed": "Retry failed nodes",
       "running": "Running…",
       "moreActions": "More run actions",
+      "referenceConflict": "Uploads changed in another session. Copy your unsaved edits, then reload the canvas to resume saving.",
       "restart": "Rerun workflow",
       "cancel": "Cancel"
     },
@@ -1216,6 +1250,31 @@
         "unknown": "The operation failed. Please retry."
       }
     },
+    "vector": {
+      "tab": "Vector model",
+      "tabHelp": "Configure the vector model used for memory retrieval, knowledge bases, and similar features. One model can be added.",
+      "configTitle": "Vector model configuration",
+      "add": "Add vector model",
+      "edit": "Edit vector model",
+      "empty": "No vector model configured",
+      "emptyDescription": "Add a vector model with its service URL, model name or deployment ID, and API key.",
+      "maxReached": "Only one vector model can be added",
+      "limitHint": "You can add up to {{count}} vector model.",
+      "deleteTitle": "Delete vector model?",
+      "deleteMessage": "Deleting removes the current vector model configuration and disables features that depend on it.",
+      "enabled": "Enable vector model",
+      "enabledDescription": "When off, features that depend on the vector model are unavailable.",
+      "enabledStatus": "Enabled",
+      "disabledStatus": "Disabled",
+      "baseUrl": "Base URL",
+      "baseUrlPlaceholder": "e.g. https://api.example.com/v1",
+      "baseUrlInvalid": "Enter a valid HTTP or HTTPS URL without credentials",
+      "model": "Model",
+      "modelPlaceholder": "Model name or deployment ID",
+      "apiKey": "API Key",
+      "apiKeyPlaceholder": "Enter API key",
+      "apiKeyKeepPlaceholder": "Configured; leave blank to keep unchanged"
+    },
     "affinity": {
       "noSupportingModel": "No configured model supports affinity. Configure one in Models first."
     },
@@ -1505,12 +1564,17 @@
       "fetchModelsFailedUsingPreset": "Failed to fetch the model list: {{error}}. Showing provider presets",
       "fetchModelsInvalidResponse": "The provider model-list response is invalid",
       "fetchModelsUnrecognizedResult": "The provider returned an unrecognized model-list source or reason",
+      "customModelsUnavailable": "Could not load the model list; enter the model ID manually",
+      "customModelsUnavailableWithReason": "Could not load the model list ({{reason}}); enter the model ID manually",
       "fetchReasons": {
         "noEndpoint": "This provider does not expose a model-list endpoint",
         "apiKeyRequired": "Enter an API key to fetch the latest models",
         "remoteFailed": "The remote request failed or returned no models",
         "remoteAuthFailed": "Invalid API key or auth mismatch (HTTP 401/403)",
-        "remoteRateLimited": "Rate limited (HTTP 429), retry later"
+        "remoteRateLimited": "Rate limited (HTTP 429), retry later",
+        "remoteHttpError": "The provider returned HTTP {{status}}",
+        "unexpectedBody": "The provider did not return a model list",
+        "empty": "The provider returned no models"
       },
       "vendorGroups": {
         "token_plan": "Token Plan",
@@ -1773,11 +1837,29 @@
         "description": "When a single send does not name a language, the model follows this preference. Auto follows this turn's content.",
         "auto": "Auto"
       },
+      "agent_use_enabled": {
+        "title": "Use personal context in conversations",
+        "description": "Allow conversation agents to use your collected personal knowledge without changing collection."
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",
         "placeholder": "10 to 10000, default 50",
         "invalid": "Enter a whole number from 10 to 10000 MB."
+      },
+      "maintenance_enabled": {
+        "title": "Automatic knowledge maintenance",
+        "description": "Schedule periodic maintenance and local maintenance after Agent collection when work is needed. Manual maintenance remains available when disabled."
+      },
+      "maintenance_max_directories": {
+        "title": "Folder limit per maintenance run",
+        "description": "Target folders processed per periodic or manual run. Local maintenance has a separate limit of 2 folders.",
+        "placeholder": "1 to 50, default 5"
+      },
+      "maintenance_max_documents": {
+        "title": "Document limit per maintenance run",
+        "description": "Documents reviewed or processed per periodic or manual run. Local maintenance has a separate limit of 10 documents.",
+        "placeholder": "1 to 500, default 50"
       },
       "chrome_path": {
         "title": "Browser path",
@@ -2013,7 +2095,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
-        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Trajectory data is always recorded automatically; this switch only controls whether the entry is shown. When off, trajectory pages are hidden, and recorded data can still be diagnosed after re-enabling."
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",
@@ -2472,9 +2554,10 @@
     "subtitle": "View existing teams, or stop and delete them",
     "teamList": "Existing teams",
     "count": "{{count}} team(s)",
-    "quota": "{{used}} used / {{limit}} limit (default {{default}})",
+    "quota": "{{used}} used / {{limit}} limit",
     "orgQuota": "Org {{used}} used / {{limit}} limit",
     "quotaUnavailable": "Quota status unavailable",
+    "unlimited": "unlimited",
     "createUserFull": "Create failed. A user can have at most {{limit}} teams",
     "createOrgFull": "Create failed. An organization can have at most {{limit}} teams",
     "sessionCount": "{{count}} session(s)",
@@ -2514,7 +2597,9 @@
         "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
         "noTeamBackend": "Team backend not ready, please try again later",
         "agentUnavailable": "Target member not available, please check the member name",
-        "sendFailed": "Failed to send message, please try again later"
+        "sendFailed": "Failed to send message, please try again later",
+        "modelSwitchBusy": "Members of the team are still executing, so the model cannot be switched yet. Send the message again once the team has stopped.",
+        "modelSwitchFailed": "The model could not be switched. The team was left unchanged. Pause the team, then send the message again."
       }
     }
   },
@@ -2540,6 +2625,7 @@
     "members": "Team Members",
     "quotaUsage": "Teams {{used}}/{{limit}}",
     "orgQuotaUsage": "Org {{used}}/{{limit}}",
+    "unlimited": "unlimited",
     "membersTab": "Team",
     "statusTab": "Status",
     "filesTab": "Files",
@@ -2846,6 +2932,12 @@
       "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
       "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
+      "uploadDisabled": "Expert package upload is not enabled for this Agent template",
+      "uploadUnauthorized": "Your session has expired. Sign in again before uploading",
+      "uploadForbidden": "You cannot access this Agent context",
+      "uploadPolicyUnavailable": "The upload policy could not be verified. Try again later",
+      "kindRequired": "Enterprise import requires an asset kind",
+      "kindNotAllowed": "Enterprise import only allows Experts or Expert Teams, and the kind must match the package",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
       "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
@@ -2984,10 +3076,19 @@
       "noMatchingSkills": "No matching skills",
       "noMatchingCommandsOrSkills": "No matching commands or skills"
     },
+    "slashArgs": {
+      "section": "Arguments · {{command}}",
+      "mcp": {
+        "list": "View MCP servers (including disabled)",
+        "show": "View enabled MCP servers, or enter a name for details and tools"
+      }
+    },
     "placeholder": "What can I do for you? Type \"/\" to quickly reference skills and commands",
     "placeholderCompacting": "Context compression in progress. Messages are temporarily disabled",
     "modelNotConfigured": "No model is configured yet. Configure one in Settings → Models, or sign in to get the limited-time free models.",
     "modelOutputLimit": "The model reached its output limit before completing the response. In Settings → Models, check and increase the model's maximum output per request, then try again.",
+    "modelEndpointMethodNotAllowed": "The model endpoint returned a webpage (HTTP 405). Check the API URL in Settings → Models or switch to another model.",
+    "sseOutboundOverflow": "The reply arrived too quickly to display completely. Refresh the page to view the saved full result.",
     "modelApiKeyRejected": "The model provider rejected the API key. Check it in Settings → Models, then try again.",
     "modelNameAmbiguousHint": "Multiple model entries share this name, so the target model cannot be determined. For a conversation, re-select a specific model in the model picker. For a scheduled task, edit the task and re-pick its model, or delete and recreate the task (changing the model inside the run session does not update the task).",
     "sessionArchived": "This session has been archived. Restore it or start a new session to continue.",
@@ -3374,6 +3475,9 @@
       "compactDoneWithoutStats": "✓ Context compacted",
       "compactIncomplete": "Compaction did not finish. Try again later.",
       "compactFailed": "Compaction failed: network error or request timeout.",
+      "compactFailedDetail": "Compaction failed: {{reason}}",
+      "compactForbidden": "This operation is not supported.",
+      "compactLost": "The compaction task was lost. Please try again.",
       "planTeamUnsupported": "Plan mode is only available for single agents, not team sessions.",
       "goalNone": "This session has no ongoing goal.",
       "goalCurrent": "Current goal ({{status}}): {{objective}}",
@@ -3390,7 +3494,41 @@
       "goalClearBusy": "The goal is running and cannot be cleared. Pause it or wait for it to finish.",
       "goalFailed": "The goal command failed. Try again later.",
       "persistExistingSession": "Persist Session can only be enabled when creating a new session, and it cannot be changed afterwards. Click \"New task\" and then use /persist <task>.",
-      "persistUsage": "Usage: /persist <task>"
+      "persistUsage": "Usage: /persist <task>",
+      "mcpBadRequest": "Invalid arguments. Check `/mcp` usage.",
+      "mcpNotFound": "No available MCP server found. Check whether it is enabled or installed.",
+      "mcpForbiddenAction": "This operation is not supported.",
+      "mcpConfigUnavailable": "MCP configuration is temporarily unavailable. Please try again later.",
+      "mcpInternal": "Failed to query MCP servers. Please try again later.",
+      "mcpMethodNotFound": "This version does not support the command. Please refresh the page.",
+      "mcpTimeout": "The request timed out. Please try again later.",
+      "mcpUnavailable": "Service temporarily unavailable. Please try again later.",
+      "mcpFailed": "Operation failed. Please try again later.",
+      "mcpUsage": "Usage: /mcp [list|show [name]]",
+      "mcpEmpty": "No MCP servers available.",
+      "mcpEmptySub": "Enable a connector in the Extensions panel, then run /mcp show to inspect it.",
+      "mcpListTitle": "MCP ({{total}})",
+      "mcpServicesTitle": "MCP servers",
+      "mcpEnabledCount": "{{count}} enabled",
+      "mcpDisabledCount": "{{count}} disabled",
+      "mcpEnabled": "enabled",
+      "mcpDisabled": "disabled",
+      "mcpFieldDescription": "Description",
+      "mcpFieldTransport": "Transport",
+      "mcpFieldTools": "Tool count",
+      "mcpFieldUrl": "Endpoint",
+      "mcpTransportSse": "SSE remote service",
+      "mcpTransportHttp": "HTTP remote service",
+      "mcpTransportStdio": "Local process (stdio)",
+      "mcpToolsCountAvailable": "{{count}} tools available",
+      "mcpLocalProcessMeta": "Local process · no endpoint",
+      "mcpToolsCardTitle": "Tools",
+      "mcpTransport": "transport",
+      "mcpTools": "tools",
+      "mcpToolsUnavailable": "Temporarily unavailable",
+      "mcpLoading": "Loading MCP info…",
+      "mcpViewDetail": "View details",
+      "mcpToolsEmpty": "No tools to display."
     },
     "sessionTaskCompleted": "Session task: [{{description}}] completed",
     "receiving": "Receiving...",
@@ -3467,6 +3605,10 @@
     "pending": "Pending",
     "completed": "Completed",
     "cancelled": "Cancelled"
+  },
+  "moaModel": {
+    "toggleLabel": "MoA",
+    "busyHint": "Cannot change MoA while a reply is in progress"
   },
   "plan": {
     "toolbarTag": "Plan",
@@ -4360,9 +4502,6 @@
       "feature3Title": "Task integration · awaken graph context",
       "feature3Desc": "When running complex AI tasks or conversations, directly mount and retrieve graph knowledge for more accurate output and richer context."
     },
-    "chat": {
-      "toggleLabel": "Personal Context"
-    },
     "settings": {
       "title": "Context",
       "subtitle": "Choose how personal context is collected, organized, and generated.",
@@ -4500,7 +4639,8 @@
       "failureStage": {
         "scan": "Failed at: directory scan",
         "fetch": "Failed at: data fetching",
-        "pipeline": "Failed at: content processing (chunking and embedding)",
+        "pipeline": "Failed at: content processing",
+        "validation": "Failed at: content validation",
         "publish": "Failed at: index writing",
         "config": "Failed at: configuration validation",
         "state": "Failed at: state check",
@@ -4508,7 +4648,11 @@
         "unknown": "Failed at: unknown stage"
       },
       "failureCode": "Error code {{code}}",
-      "failureFileUnknown": "The content processor did not identify a specific file for this failure.",
+      "validationFailureCounts": "Scanned {{total}} · Completed {{completed}} · Confirmed errors {{failed}}",
+      "failureFileUnknown": "No specific file was identified as the cause of this run stopping. Retry or check the run log if it fails again.",
+      "failureCauseSeparateFromFile": "The files below had read or conversion errors. No file was confirmed as the cause of this run stopping.",
+      "currentFileFailures": "Files with confirmed errors in this run",
+      "failureUnpublished": "{{count}} other item(s) were not published because this run stopped",
       "quarantinedFiles": "Files awaiting a retry (including earlier runs)",
       "failureCounts": "Scanned {{total}} · succeeded {{completed}} · failed {{failed}}",
       "failureOmitted": "The service did not return details for {{count}} other failed items",
@@ -4539,7 +4683,13 @@
       "statCollecting": "Active fetch tasks",
       "knowledgeSource": "Context Source",
       "lastRun": "Last Run",
-      "fetchTaskRunning": "A fetch task is running or stopping. Please wait for it to finish before changing settings."
+      "fetchTaskRunning": "A fetch task is running or stopping. Please wait for it to finish before changing settings.",
+      "phases": {
+        "reviewing": "Reviewing this batch",
+        "correcting": "Correcting review findings",
+        "queued": "Waiting for an execution slot"
+      },
+      "auditIncomplete": "Review incomplete. Content was saved according to this run’s validation results."
     },
     "addContent": {
       "title": "Add content",
@@ -4677,6 +4827,97 @@
       "STOPPING": "Stopping",
       "STOPPED": "Stopped",
       "FAILED": "Failed"
+    },
+    "maintenance": {
+      "title": "Knowledge maintenance",
+      "start": "Maintain now",
+      "stop": "Stop maintenance",
+      "directories": "Folders maintained: {{count}}",
+      "documents": "Documents reviewed or processed: {{count}}",
+      "remaining": "Remaining: {{directories}} folders and {{documents}} documents.",
+      "limitReached": "This run reached its workload limit.",
+      "unpublished": "Documents not published in this batch",
+      "capacity": {
+        "pages": "Direct documents: {{before}} → {{after}} (limit {{limit}})",
+        "subdirectories": "Direct subfolders: {{before}} → {{after}} (limit {{limit}})"
+      },
+      "tokensEstimated": "Estimated tokens used: {{count}}",
+      "tokensIncomplete": "(Usage missing for some requests)",
+      "tokens": "Tokens used: {{count}}",
+      "unconfirmedAction": "No confirmation was received for this action. Check the current status.",
+      "requestError": "The action could not finish. Try again later.",
+      "invalidSettings": "Check the maintenance workload limits.",
+      "validationDetails": "Validation details",
+      "issues": {
+        "capacity": "The document or subdirectory count still exceeds the allowed capacity.",
+        "sources": "Original source attribution was not fully preserved.",
+        "meaning": "Original facts or conditions have not been confirmed as fully retained.",
+        "length": "A long document was neither safely split nor given a valid length exception.",
+        "checklist": "The batch review checklist is incomplete.",
+        "scope": "Changes or level upgrades exceed the scope reviewed in this batch.",
+        "integrity": "Files, references or moves did not pass integrity validation."
+      },
+      "reasons": {
+        "maintenance_state_read_failed": "Could not read the maintenance record. No batch started.",
+        "maintenance_state_save_failed": "Could not save the maintenance record. Pending batches remain pending and published changes are kept.",
+        "maintenance_runtime_error": "Maintenance stopped unexpectedly. Published changes are kept.",
+        "maintenance_yielded": "Deferred this batch to let collection or a conversation continue.",
+        "maintenance_snapshot_changed": "Knowledge changed during maintenance. This batch was not published to protect the newer version.",
+        "maintenance_model_request_failed": "The model did not finish this batch. The original pages were kept.",
+        "collection_has_priority": "Collection has priority. This batch was not saved.",
+        "published_dependencies_changed": "Published knowledge changed. This batch was not saved.",
+        "snapshot_changed": "Published knowledge changed during preparation. This batch was not saved.",
+        "model_request_failed": "The model request exhausted its retries. This run has ended.",
+        "service_restarted": "The service restarted. This run has ended.",
+        "validation_failed": "Batch validation failed. Original content and levels were preserved."
+      },
+      "root": "Knowledge root",
+      "changed": "Updated",
+      "approved": "Approved",
+      "skipped": "Left untouched",
+      "moved": "Moved {{original}} to {{destination}}",
+      "states": {
+        "idle": "Ready",
+        "waiting": "Waiting",
+        "checking": "Checking organizing model",
+        "running": "Maintaining",
+        "stopping": "Stopping after the current batch",
+        "stopped": "Stopped",
+        "completed": "Maintenance complete",
+        "partial": "Partially complete",
+        "failed": "Maintenance failed",
+        "no_work": "No maintenance needed",
+        "model_unavailable": "Maintenance model unavailable",
+        "daily_limit": "Automatic run already used today",
+        "rejected": "Validation rejected",
+        "prepare_error": "Could not prepare the batch",
+        "model_error": "Organizing model failed",
+        "publish_error": "Batch not published",
+        "deferred": "Deferred to let collection run",
+        "queued": "Queued",
+        "not_saved": "Run not saved",
+        "conflict": "Batch not saved",
+        "interrupted": "Maintenance interrupted",
+        "automatic_unknown": "Automatic maintenance status unknown",
+        "disabled": "Automatic maintenance is off"
+      },
+      "unavailable": "Knowledge maintenance is unavailable in this version",
+      "statusLoading": "Loading maintenance status…",
+      "statusUnreadable": "Maintenance status is unavailable. It will refresh when the connection is restored.",
+      "showingLastStatus": "Cannot refresh right now. Showing the last known maintenance status.",
+      "recent": "Recent runs",
+      "automaticLabel": "Auto maintenance",
+      "enableAutomatic": "Enable automatic knowledge maintenance",
+      "disableAutomatic": "Disable automatic knowledge maintenance",
+      "registeredAt": "Registered",
+      "timeUnrecorded": "Time not recorded",
+      "contextRebuilt": "Context rebuilt",
+      "currentDirectory": "Processing {{path}}",
+      "kinds": {
+        "periodic": "Periodic maintenance",
+        "local": "Local maintenance",
+        "manual": "Manual maintenance"
+      }
     }
   },
   "skills": {
@@ -5479,6 +5720,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",
@@ -5813,9 +6055,11 @@
         "definitionUnavailable": "This Expert Team definition is incomplete and cannot be used.",
         "membersInvalid": "The Expert Team members are invalid. Choose a leader and distinct members.",
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
+        "memberDeleted": "Expert \"{{name}}\" has been deleted. Remove it and try again.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
         "createdPending": "Created \"{{name}}\". Connect {{connectors}} in Extensions, then install from team details.",
+        "updateSuccess": "Saved. Changes take effect the next time the team starts.",
         "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
         "connectorsPending": "Installation failed. Connect {{connectors}} in Extensions, then retry from team details.",
@@ -5841,6 +6085,7 @@
       },
       "form": {
         "title": "Create manually",
+        "editTitle": "Edit Expert Team",
         "createAgentTab": "Create Expert",
         "createGroupTab": "Create Expert Team",
         "basic": "Basic information",
@@ -5859,6 +6104,8 @@
         "changeLeader": "Change leader",
         "membersFieldLabel": "Members",
         "addMember": "Add member",
+        "leaderUnavailableHint": "The leader Expert has been deleted or is unavailable. Choose a new leader.",
+        "memberUnavailableHint": "This Expert has been deleted or is unavailable. Remove it before saving.",
         "removeMember": "Remove member {{name}}",
         "skillsLabel": "Expert Team skill configuration (optional)",
         "chooseSkills": "Choose skills",
@@ -5894,6 +6141,13 @@
         "install": "Install",
         "installing": "Installing…",
         "loading": "Loading Expert information…"
+      },
+      "memberSync": {
+        "title": "Members will be synced to the latest source experts",
+        "message": "These source experts have been updated since this team was created:",
+        "leaderItem": "{{name}} (Leader)",
+        "hint": "After you continue, the personas and settings of these members will be synced to the current versions of their source experts. Unchanged members are not affected.",
+        "confirm": "Confirm and save"
       }
     }
   },
@@ -5912,6 +6166,8 @@
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
     "skillApproval": {
+      "leader": "Leader · {{name}}",
+      "teammate": "Teammate · {{name}}",
       "title": "Skill load approval",
       "trustBuiltin": "builtin",
       "trustPrebuilt": "enterprise prebuilt",
@@ -6231,6 +6487,8 @@
     "connectionClosedWithCode": "Connection closed ({{code}})",
     "connectionClosed": "Connection closed",
     "workerExecutionInterrupted": "The runtime restarted and interrupted this task. Check its results before starting another run.",
+    "workerRecoveryChecking": "The runtime restarted and interrupted the foreground connection. Checking team recovery status...",
+    "workerRecoveryContinued": "The runtime restarted and interrupted the foreground connection. The team has recovered and is continuing execution.",
     "connectionUnavailable": "Connection unavailable",
     "requestTimeout": "Request timed out",
     "requestAborted": "Request aborted",
@@ -6242,6 +6500,7 @@
     "supplementFailed": "Supplement failed",
     "supplementAttachmentsUnsupported": "Messages with attachments cannot be sent immediately. Click \"Edit\" to remove the attachments, then send again.",
     "resumeFailed": "Resume failed",
+    "approvalTimeout": "Approval request timed out. Retry if the approval is still pending.",
     "submitAnswerFailed": "Failed to submit answer",
     "unknownError": "Unknown error",
     "errorPrefix": "Error: {{message}}"
@@ -6332,10 +6591,8 @@
     "errorTitle": "Application Error",
     "unknownError": "Unknown error",
     "reload": "Reload page",
-    "configError": "Failed to fetch config via WebSocket, using defaults",
-    "configErrorHint": "Please start the backend first (e.g.",
-    "configErrorDefault": ", default port 19000). If backend is remote, set",
-    "configErrorEnv": "in",
+    "configError": "Cannot reach the backend service, retrying...",
+    "configErrorHint": "Please wait; the app reconnects automatically. If the problem persists, restart WorkSwarm or check the logs.",
     "securityAlertTitle": "Security Alert",
     "noContent": "No details",
     "restarting": "Restarting service",
@@ -6594,7 +6851,15 @@
       "sourceFolders": "Source folders",
       "addDirectory": "Add folder",
       "waitingForFolder": "Choose a folder in the system window…",
-      "browseDirectory": "Browse for directory",
+      "browseDirectory": "Choose folder",
+      "enterPath": "Enter path manually",
+      "addPath": "Add",
+      "checkingDirectory": "Checking…",
+      "directoryUnavailable": "Folder not found or inaccessible. Check the path on the machine running the service.",
+      "directoryCheckFailed": "Unable to check the folder. Try again later.",
+      "collapsePath": "Collapse path input",
+      "pathHint": "Enter an absolute path on the machine running the service. Press Enter to add another folder.",
+      "duplicateDirectory": "This folder has already been added. Enter a different path.",
       "removeDirectory": "Remove directory",
       "chooseProjectDirectory": "Choose project directory",
       "directoryPickerUnsupported": "This environment cannot open the system directory picker. Enter the project name and path manually.",
@@ -6682,7 +6947,9 @@
       "create": "Failed to create conversation",
       "send": "Failed to send message",
       "quotaExceededTitle": "Workspace is full",
-      "quotaExceeded": "Unable to create a new conversation. Clean deletable files in <space>Workspace</space>, or <expand>request expansion</expand> and try again."
+      "quotaExceeded": "Unable to create a new conversation. Clean deletable files in <space>Workspace</space>, or <expand>request expansion</expand> and try again.",
+      "capacityTitle": "Concurrency limit reached",
+      "capacity": "Unable to create a new conversation. This agent is at its concurrency limit, or has no runtime instance available right now. Try again later; if this keeps happening, ask an administrator to adjust the concurrency settings."
     }
   },
   "subagent": {
@@ -6950,7 +7217,13 @@
       "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
-      "connectFailed": "Connection failed. Check the configuration and retry"
+      "connectFailed": "Connection failed. Check the configuration and retry",
+      "nameConflict": "This name is already in use. Choose a different name and retry",
+      "nameConflictNamed": "Connector \"{{name}}\" conflicts with an existing preset or local connector. Choose a different name and retry"
+    },
+    "presetConflict": {
+      "tag": "Disabled",
+      "notice": "An administrator has delivered a preset connector with the same name. The preset is in use. Uninstall or delete the local item before using another source."
     },
     "card": {
       "connect": "Connect",
@@ -6980,15 +7253,6 @@
         "hint": "Enter the full MCP service URL and API key, then save to reconnect to the memory service.",
         "url": "MCP service URL",
         "key": "API key"
-      },
-      "memoryAccess": {
-        "managedHttp": "Built-in HTTP service",
-        "serviceRunning": "Service running",
-        "serviceStopped": "Service not running",
-        "localService": "Local memory service",
-        "localConfigured": "Configured. The service starts when memory is used.",
-        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
-        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
       },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
@@ -7046,6 +7310,7 @@
       "mcp": "No connectors available",
       "plugin": "No plugins available",
       "searchNoResult": "No matches found",
+      "sourceUnavailable": "This source is temporarily unavailable",
       "loadingPlugin": "Loading plugins...",
       "loadingMcp": "Loading connectors...",
       "loadingMyPlugin": "Loading my plugins...",
@@ -7158,7 +7423,32 @@
       "builtinConflictTitle": "Built-in system plugin conflict",
       "builtinConflictHelp": "Ask the publisher to check the included plugins and exclusions. After the fix, quit the entire application and restart it.",
       "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
+      "installIdentityMismatch": "The package ID or version does not match the selection for “{{id}}”. Nothing was installed.",
       "conflictTitle": "System plugin conflict",
+      "cycleTitle": "System plugin dependency cycle",
+      "cycleAffected": "Also affected",
+      "cycleDepends": " · Requires {{names}}",
+      "cycleSeparator": ", ",
+      "cycleRetained": "Version {{version}} will keep running",
+      "cycleState": {
+        "enabled": "Enabled, not loaded",
+        "disabled": "Already off",
+        "running": "Running, unchanged",
+        "builtin": "Built-in",
+        "enabling": "Trying to enable",
+        "installing": "Pending installation"
+      },
+      "cycleWillRemove": "Will uninstall",
+      "cycleKeepOff": "Keep off",
+      "cycleDisableAll": "Disable all {{total}} plugins",
+      "cycleChoose": "Select to uninstall",
+      "cycleUninstallOne": "Uninstall plugin",
+      "cycleBack": "Back",
+      "cycleSelect": "Uninstall {{name}}",
+      "cycleSelectHint": "Select what to uninstall. The other affected plugins will be disabled. Already disabled or running versions stay unchanged.",
+      "cycleRemoveSome": "Uninstall {{total}} and disable {{remaining}}",
+      "cycleRemoveWithBundle": "Uninstall and disable {{remaining}} others",
+      "cycleRemoveSelected": "Uninstall selected",
       "conflictInvolved": "Plugins involved",
       "conflictChoose": "Choose a plugin to resolve",
       "conflictDisableHint": "Disable to keep the plugin, or uninstall to remove the conflicting version.",
@@ -7214,6 +7504,8 @@
       "switchVersion": "Switch version",
       "switchVersionConfirm": "Switch \"{{name}}\" from v{{installed}} to v{{target}}? The current version will stop running, but its files stay in the workspace and are not deleted, so you can switch back later.",
       "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
+      "versionNotSwitched": "The switch to v{{version}} was cancelled. v{{previous}} was kept.",
+      "versionNotConfirmed": "Could not confirm whether v{{version}} is active. v{{previous}} was kept. Refresh to check.",
       "versionUnavailable": "This version failed to load and cannot be selected",
       "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
       "hostVersionTooLow": "This WorkSwarm version is too low for the plugin. Upgrade WorkSwarm or install a compatible plugin version.",
@@ -7297,7 +7589,8 @@
       "modelError": {
         "loginRequired": "Your sign-in for the free models has expired. Sign in to your HUAWEI ID again and retry.",
         "rateLimited": "Too many requests to the free models. Please try again shortly.",
-        "unavailable": "The free model service is temporarily unavailable. Retry later, or switch to a configured model."
+        "unavailable": "The free model service is temporarily unavailable. Retry later, or switch to a configured model.",
+        "endpointError": "The free model endpoint is misconfigured. Switch to a configured model or contact support."
       },
       "quota": {
         "loading": "Checking…",
@@ -7310,11 +7603,15 @@
         "fetchFailedHint": "Credits are temporarily unavailable. Please try again later.",
         "meteringHint": "Credits are deducted by actual model usage.",
         "exhaustedHint": "Your free credits are used up. Switch to a configured model.",
-        "exhaustedUntil": "Your free credits are used up. They refresh {{date}}.",
+        "exhaustedUntil": "Your free credits are used up. They refresh {{date}}. Switch to a configured model or try again after the refresh.",
         "lowBalanceHint": "Running low",
         "resetDaily": "Credits refresh daily at {{time}}.",
+        "resetDailyPlain": "Credits refresh daily.",
         "resetWeekly": "Credits refresh every {{weekday}} at {{time}}.",
+        "resetWeeklyPlain": "Credits refresh weekly.",
         "resetMonthly": "Credits refresh monthly on day {{day}} at {{time}}.",
+        "resetMonthlyPlain": "Credits refresh monthly.",
+        "resetHourlyPlain": "Credits refresh hourly.",
         "resetEveryDays": "Credits refresh every {{count}} days. Next refresh: {{date}}.",
         "resetEveryDaysPlain": "Credits refresh every {{count}} days.",
         "resetEveryHours": "Credits refresh every {{count}} hours. Next refresh: {{date}}.",
@@ -8069,6 +8366,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8079,6 +8377,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"
@@ -9208,6 +9508,11 @@
     }
   },
   "assetPublish": {
+    "packFailed": "Packaging did not complete. Check PACK.md and the app entry, then return to editing and try again.",
+    "packRunning": "Packaging… Close to cancel",
+    "packRun": "Confirm and run packaging",
+    "packNotice": "An agent will follow these instructions in a new session. Review any file changes before continuing. Publishing requires a separate confirmation.",
+    "packTitle": "Review packaging instructions (PACK.md)",
     "hubErrors": {
       "validation_error": "Upload validation failed. Check the file and required publishing fields.",
       "missingConfig": "Add the missing plugin.yaml and rebuild the package.",
@@ -9373,8 +9678,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

@@ -8,6 +8,7 @@ import base64
 import ipaddress
 import json
 import logging
+import math
 import os
 import selectors
 import socket
@@ -24,6 +25,7 @@ from jiuwenbox.server.runtime.warm_pool import (
     boot_policy,
     warm_pool_compatible,
     warm_pool_mismatches,
+    warm_pool_park_fail_delay,
     warm_pool_size,
     warm_pool_workers,
 )
@@ -284,6 +286,24 @@ def test_create_logs_why_the_warm_pool_was_not_used(caplog, monkeypatch):
     assert "Warm pool not used for sb-empty: no parked sandbox available (depth=4)" in caplog.text
 
 
+def test_park_fail_delay_doubles_until_cap() -> None:
+    assert math.isclose(warm_pool_park_fail_delay(0), 0.0)
+    assert math.isclose(warm_pool_park_fail_delay(1), 1.0)
+    assert math.isclose(warm_pool_park_fail_delay(2), 2.0)
+    assert math.isclose(warm_pool_park_fail_delay(3), 4.0)
+    assert math.isclose(warm_pool_park_fail_delay(6), 30.0)
+    assert math.isclose(warm_pool_park_fail_delay(10), 30.0)
+
+
+def test_park_fail_streak_resets_after_success() -> None:
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 1)
+    assert math.isclose(pool._note_park_failure(), 1.0)
+    assert math.isclose(pool._note_park_failure(), 2.0)
+    pool._note_park_success()
+    assert pool._park_fail_streak == 0
+    assert math.isclose(pool._note_park_failure(), 1.0)
+
+
 def test_warm_pool_size_defaults_to_eight(monkeypatch):
     monkeypatch.delenv("JIUWENBOX_WARM_POOL", raising=False)
     assert warm_pool_size() == 8
@@ -449,3 +469,16 @@ def test_launcher_rebinds_stdio_from_commit(tmp_path):
     assert proc.wait(timeout=5) == 0
     assert stdout_path.read_bytes() == b"OUT\n"
     assert stderr_path.read_bytes() == b"ERR\n"
+
+
+def test_lite_policy_skips_process_warm_pool(caplog, monkeypatch):
+    """Lite skips the process warm pool and uses the enclio cold path."""
+    runtime = ProcessRuntime()
+    lite_policy = SecurityPolicy(runtime="lite")
+    # Use a positive pool size to verify that Lite itself disables warmup.
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL", "4")
+    with caplog.at_level(logging.INFO):
+        runtime.start_warm_pool(lite_policy)
+    assert runtime._warm_pool is None
+    assert runtime._warm_pool_skip_reason == "disabled (lite runtime)"
+    assert "disabled (lite runtime)" in caplog.text

@@ -413,3 +413,32 @@ test('chat.file different file sets in one request stay distinct', () => {
   });
   assert.notEqual(single, pair);
 });
+
+test('worker_recovery notices distinguish checking from recovered even when sharing a request_id', () => {
+  const checking = {
+    session_id: session,
+    notice_type: 'worker_recovery',
+    message_id: `worker-recovery-status-${session}`,
+    recovery_status: 'checking',
+    content: 'checking team recovery',
+  };
+  const recovered = {
+    session_id: session,
+    notice_type: 'worker_recovery',
+    message_id: `worker-recovery-status-${session}`,
+    recovery_status: 'recovered',
+    content: 'team recovered and continuing',
+  };
+  assert.notEqual(
+    makeEventDedupKey('chat.notice', checking),
+    makeEventDedupKey('chat.notice', recovered),
+  );
+  assert.notEqual(
+    makeEventDedupKey('chat.notice', { ...checking, request_id: requestId }),
+    makeEventDedupKey('chat.notice', { ...recovered, request_id: requestId }),
+  );
+  assert.equal(
+    makeEventDedupKey('chat.notice', recovered),
+    makeEventDedupKey('chat.notice', { ...recovered }),
+  );
+});
