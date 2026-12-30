@@ -141,6 +141,7 @@
     "test:qwen-barge-in": "node --test ../../../extensions/video_duplex/tests/frontend/disconnectNotice.test.mjs ../../../extensions/video_duplex/tests/frontend/replyLanguage.test.mjs ../../../extensions/video_duplex/tests/frontend/realtimeDuplex.test.mjs ../../../extensions/video_duplex/tests/frontend/speechDetection.test.mjs",
     "test:i18n-locales": "node --test tests/i18nLocales.test.mjs",
     "test:ptc-frontend": "esbuild src/features/planMode/wireMode.ts src/features/ptc/ptcState.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/ptc-frontend && node --test tests/ptcFrontend.test.mjs",
+    "test:ptc-run-card": "node --test tests/ptcRunCard.test.mjs",
     "test:auth-store": "node --test tests/authStore.test.mjs",
     "test:workspace-store": "node --test tests/workspaceStore.test.mjs",
     "test:front-query-responses": "node --test --test-concurrency=1 tests/workspaceStore.test.mjs tests/sessionsPanelQueries.test.mjs",
