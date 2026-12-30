@@ -8,7 +8,7 @@
 | 编号 / slug | S_21 / pause-checkpoints-and-context-repair |
 | 关联模块（agent-core 仓） | `openjiuwen/core/sys_operation/shell_process_registry.py`（`set_shell_session_id` / `kill_shell_processes_for_session_tree` / `reset_shell_session_id`）；`openjiuwen/core/single_agent/interrupt/`（`ToolInterruptException` / `ToolCallInterruptRequest` / `RESUME_USER_INPUT_KEY`） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（本 spec 本体：pause/resume/abort 原语 @808-927、早 checkpoint @1026-1080、call_goal 注入 @1082-1132 与提示词 @1134-1176、上下文修复 @1849-2021、占位检测 @641-786、HITL 改写 @1338-1437）；`jiuwenswarm/common/tool_display.py`（`inject_call_goal_schema` / `extract_call_goal`）；`server/runtime/skill_turbo/skill_turbo_tools.py`（`_SKILL_TURBO_HITL_*` 常量族 / TIC get/set）；`server/runtime/agent_adapter/interface_deep.py`（`rail.abort` @15248 / cleanup 调用 @3672）；`server/runtime/skill_turbo/context_binding.py`（skill_turbo 10 个 ContextVar 绑定） |
-| 最近一次修订日期 | 2026-12-04 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | F_08_checkpointer-jsonl-backend.md（checkpointer 后端可配置） |
 
 ## 范围 / 边界
@@ -140,7 +140,10 @@ tc.arguments = cleaned_args; ctx.inputs.tool_args = cleaned_args   # 无条件�
 不从不保存原请求的 Turbo 隔离会话恢复空视图；不同身份不得借用。绑定后仍经原 token 入口复位。
 任务归属、回执及完成判定的完整约束见 `server/runtime/skill_turbo/docs/specs/S_14_task-execution-contract.md`。
 
-- `after_tool_call` 入口（@1315）：`reset_skill_turbo_context(ctx)` —— token 循环复位，幂等
+- `after_tool_call` 在复位前将未被跳过且成功的 save_pptx 回执交给任务契约核对。
+  优先使用原始结构化结果或 JSON，ToolOutput 取归一结果的 data，关闭归一时取对象的 data。
+  普通与 Flash 共用此入口。无契约、无交接、身份不匹配时不记账。登记失败记录告警，
+  继续清理在途调用并发出原工具帧。中断与取消继续向上抛出，finally 始终复位工具上下文。
 - `after_invoke`（@986）：同上 + adapter 兜底 `clear_current_skill_turbo_adapter()`
 - `on_model_exception`（@1494）：同上
 - TIC（ToolInterruptException ContextVar）**不在** token 机制内（工具体直接 set）：session-is-None 早退路径（@1319-1328）单独 `set_skill_turbo_hitl_tic(None)` 清 stale TIC

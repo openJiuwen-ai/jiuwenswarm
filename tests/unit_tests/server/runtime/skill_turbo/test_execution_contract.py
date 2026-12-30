@@ -1,6 +1,7 @@
 """真实 SDK/PlanNode 入口验证阶段权限、交接和完成判定；仅替换语义模型边界。"""
 
 import copy
+import hashlib
 import json
 import sys
 from types import SimpleNamespace
@@ -151,6 +152,67 @@ async def test_full_entry_cannot_bypass_partial_scope(batch_fixture, policy_host
     value = batch_fixture.new()
     assert not hasattr(value, 'run_skill_stream')
     assert not batch_fixture.calls
+
+
+@pytest.mark.parametrize('case', [
+    'valid', 'binding_failed', 'ordinary_failure', 'wrong_stages', 'old_revision', 'wrong_doc',
+    'save_failed', 'dirty', 'unsynced', 'other_task', 'wrong_version', 'other_path', 'sent_before_save', 'repair',
+])
+async def test_live_handoff_requires_bound_new_revision_and_its_delivery(batch_fixture, policy_host, case):
+    """模拟复用历史 prep / outline 的失败批次；任何单项证据不足均保持阻断。"""
+    from jiuwenswarm.agents.harness.common.rails.task_execution_rail import _ACTIVE_TASK_ID
+    from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import SegmentInputError
+
+    workspace = batch_fixture.segment.workspace
+    session = policy_host.session
+    sid = session.get_session_id()
+    contract.remember_request(session, policy_host.turn.source, {})
+    policy = dict(policy_host.policy, source_id='ppt', source=policy_host.turn.source, task_id='',
+                  skill='pptx-craft', workspace=str(workspace), completed=[], delivery=[], extensions=['.pptx'],
+                  steps=[{'id': name, 'mode': 'turbo'} for name in ('prep', 'outline', 'generate', 'export')])
+    policy_host.turn.contracts['ppt'] = {'session': session, 'policy': policy}
+    stopped = {'status': 'failed', 'accelerator': 'generate', 'error': 'live_edit_handoff'}
+    if case != 'ordinary_failure':
+        stopped['standard_handoff'] = {
+            'kind': 'live_edit', 'binding_confirmed': case != 'binding_failed',
+            'document_id': 'doc-1', 'source_revision': 0,
+            'replaced_stages': ['generate'] if case == 'wrong_stages' else ['generate', 'export']}
+    if case == 'repair':
+        stopped['repair_request'] = {'id': 'generate', 'mode': 'turbo'}
+    await contract.finish_call({'stopped_result': stopped, 'skipped': [
+        {'accelerator': name, 'status': 'ok', 'reason': 'already_done'} for name in ('prep', 'outline')]}, policy)
+    assert policy['completed'] == ['prep', 'outline']
+    if case == 'valid':
+        with pytest.raises(SegmentInputError, match='execution_scope_violation'):
+            contract.check_scope({'execution_contract': policy}, ['export'])
+        assert contract.auto_selection({'execution_contract': policy}, ['outline', 'generate']) == ['outline']
+
+    path = workspace / 'final.pptx'
+    path.write_bytes(b'final presentation')
+    receipt = {'status': 'saved', 'saveStatus': 'failed' if case == 'save_failed' else 'saved',
+               'dirty': case == 'dirty',
+               'documentId': 'doc-2' if case == 'wrong_doc' else 'doc-1',
+               'revision': 0 if case == 'old_revision' else 14, 'deliveryStatus': 'delivered',
+               'deliveryOwnership': 'verified', 'deliverySyncRequired': case == 'unsynced',
+               'deliveryHash': hashlib.sha256(path.read_bytes()).hexdigest(),
+               'deliveryPath': str(workspace / 'copy.pptx') if case == 'other_path' else str(path)}
+    before = await contract.capture_delivery([str(path)], sid)
+    await contract.record_standard_save(session, receipt)
+    if case == 'wrong_version':
+        path.write_bytes(b'wrong version')
+    token = _ACTIVE_TASK_ID.set('todo:other' if case == 'other_task' else None)
+    try:
+        await contract.record_delivery([str(path)], sid, receipt=before if case == 'sent_before_save' else None)
+    finally:
+        _ACTIVE_TASK_ID.reset(token)
+    restored = await contract.restore_turn(session)
+    contract._turn.set(restored)
+    assert (await contract.task_progress())['task_complete'] is (case == 'valid')
+    if case == 'valid':
+        await contract.record_standard_save(session, receipt)
+        assert await contract.check_completion() is None
+        path.write_bytes(b'changed after delivery')
+        assert (await contract.task_progress())['task_complete'] is False
 
 
 async def test_task_requires_standard_continuation_and_versioned_delivery(batch_fixture, policy_host):

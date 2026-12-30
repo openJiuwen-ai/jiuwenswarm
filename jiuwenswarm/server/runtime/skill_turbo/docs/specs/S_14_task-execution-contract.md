@@ -3,7 +3,7 @@
 | 元信息 | 内容 |
 |---|---|
 | Spec ID | S_14 |
-| 修订日期 | 2026-12-23 |
+| 修订日期 | 2026-12-31 |
 | 关联 | [[S_09]]、[[S_11]]、[[S_12]]、[[S_13]] |
 
 ## 范围
@@ -34,7 +34,7 @@ bind_skill_turbo_context 的 execution_turn 通道绑定；成功、异常和 in
 
 ## 不变量
 
-缺少已保存请求/契约时沿用现有无契约行为，本轮不增加阻断；单段和批次范围函数规则保持原样。
+缺少已保存请求/契约时沿用现有无契约行为。显式交接只能收窄单段与批次允许的加速范围。
 finish_call 在当前工具视图为空或缺少对应 source_id 时记录 warning 并原样返回业务结果；
 不依赖恢复输入中的旧契约补造上下文、完成记录或任务完成状态。
 TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持；业务完成判定不在两个 Rail 中复制。
@@ -66,8 +66,20 @@ TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持�
 batch completed 只表示所选批次结束。工具返回 task_progress 和 next_action，标准阶段接续由外层原技能执行。
 Turbo 成功阶段与真实发送回执分别记录；未确认发送、发送失败、仅有磁盘文件均不能完成需要交付的任务。
 参数校验失败等静态拒绝会留下没有任何 Turbo 阶段成功记录的契约；需要交付的契约在标准流程完成
-覆盖全部扩展名的真实交付后即视为业务目标达成，不再阻断 todo 收口。有过 Turbo 成功记录的契约仍须
-满足 Turbo 阶段记录；仅本地保存（delivery_required=false）的契约没有交付回执，仍按阶段记录判定。
+覆盖全部扩展名的真实交付后即视为业务目标达成。部分成功的契约仍须满足 Turbo 阶段记录，
+仅下述显式交接可替代指定余段。仅本地保存（delivery_required=false）仍按阶段记录判定。
+
+### 已绑定文档的标准编辑交接
+
+PPT 制作段经 FallbackContractError 显式交接时，单段结果或批次 stopped_result 携带
+standard_handoff。宿主校验技能、交接起点、剩余阶段、文档绑定和初始版本后，在原契约下
+保存交接。保留 steps 和 completed，剩余工作按 standard 提示并从允许加速的列表移除，
+不将交接本身计作成功。交接后的保存记录带独立 ID，发送前捕获同一 ID，去重沿用原回执。
+保存结果可为字典或 JSON，兼容 data 和 result 信封，外层失败不采信内部回执。
+仅认可该任务的 save_pptx 成功回执，要求同一 documentId、更新的 revision、归属已确认、
+交付副本已同步。发送 owner 须确认对应 deliveryPath 与 deliveryHash 的文件版本。
+普通失败、旧版、跨任务、缺少保存或发送证据、有 repair_request 均不得以此路径完成。
+交接期间不使用空契约放行逻辑。重启后从隔离台账恢复，仍复核发送文件指纹。
 发送证据绑定实际文件版本；交付后文件改变使该证据失效。标准阶段完成不得凭模型布尔值伪造。
 普通 todo_modify 与 Flash todo(action=modify) 共用 CompatibleTodoModifyTool，在更新事务中、修改条目和保存前调用 check_completion。
 显式以阶段 ID 关联的 todo 仅检查该阶段已有成功记录，允许后续阶段继续；契约绑定的根任务优先按整项目标判定，不能因 ID 恰好等于阶段而绕过。
