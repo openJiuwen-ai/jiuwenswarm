@@ -155,7 +155,9 @@ In a single-agent Web session using the native DeepAgent, open **Background task
 
 The panel also shows jobs started in the background or moved automatically after a wait. Expand a row to inspect the command, start time, and available results. **Stop** terminates only the selected job. Closing the panel leaves jobs running. Select **Delete** next to a finished job to remove just that record. Other jobs, chat history, and pending notifications are preserved.
 
-The panel reloads the full list when tasks change. While expanded, it also checks every 20 seconds. Moving, stopping, or clearing tasks updates the list without a success pop-up. Errors still appear.
+Each session saves up to 128 recently finished tasks. Reopen the session after a service restart to see saved records. Deleted records stay deleted. Processes that were still running do not resume automatically.
+
+The panel reloads the full list when tasks change. While expanded, it also checks every 20 seconds. Moving, stopping, or deleting tasks updates the list without a success pop-up. Errors still appear.
 
 This feature uses the WebSocket connection enabled by default in the personal edition. Cluster sessions keep their own task panel. Task records belong to the live session instance. Restarting the service does not restore background processes.
 

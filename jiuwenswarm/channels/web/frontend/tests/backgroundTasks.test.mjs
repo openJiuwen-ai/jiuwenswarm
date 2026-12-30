@@ -36,6 +36,19 @@ async function connect(t, read, control) {
   return { requests, dispose };
 }
 
+test('a cold session shows saved tasks and can remove one before the agent starts', async t => {
+  let next = snapshot([done], { run_generation: 0 });
+  await connect(t, () => next, (method, params) => {
+    assert.equal(method, 'background_task.remove');
+    assert.deepEqual(params, { ...identity, run_generation: 0, task_id: done.task_id });
+    next = snapshot([], { run_generation: 0, agent_id: '' });
+    return { removed: true };
+  });
+  assert.equal(state().tasks[0].task_id, done.task_id);
+  await state().control('remove', done.task_id);
+  assert.deepEqual(state().tasks, []);
+});
+
 test('a burst during a read schedules one serial reread and the empty snapshot is authoritative', async t => {
   const first = Promise.withResolvers();
   let next = first.promise;

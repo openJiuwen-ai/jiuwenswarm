@@ -2,6 +2,7 @@
 
 """Unary shell controls. Never create an agent, submit a turn or read chat text."""
 
+import asyncio
 import logging
 from typing import Any
 
@@ -10,6 +11,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.request import resolve_agent_request_mode
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.agent_adapter.background_tasks import request_user, supports_task_panel
+from jiuwenswarm.server.runtime.session import background_task_history
 from jiuwenswarm.server.runtime.session.session_history import is_valid_session_id
 from jiuwenswarm.server.runtime.session.session_metadata import (
     get_session_metadata_async, mode_switch_session_visible_to,
@@ -40,25 +42,47 @@ async def _execute(ctx: RequestContext) -> dict[str, Any]:
     adapter = ctx.services.resolve_adapter(owner) if owner else None
     lookup = getattr(adapter, "get_background_task_session", None)
     binding = lookup(sid) if callable(lookup) else None
-    if binding is None:
-        if request.req_method == ReqMethod.BACKGROUND_TASK_LIST:
-            # A cold page must not construct a new DeepAgent to answer a read.
-            return {"session_id": sid, "agent_id": "", "run_generation": 0, "tasks": []}
-        raise PermissionError
-    if binding.user_id != user or params.get("agent_id", binding.agent_id) != binding.agent_id:
+    if binding is not None and (
+        binding.user_id != user or params.get("agent_id", binding.agent_id) != binding.agent_id
+    ):
         raise PermissionError
     if request.req_method == ReqMethod.BACKGROUND_TASK_LIST:
-        return binding.snapshot()
-    if params.get("agent_id") != binding.agent_id or params.get("run_generation") != binding.generation:
-        raise PermissionError
+        agent_id, history = await asyncio.to_thread(background_task_history.load, sid, user)
+        if binding is None:
+            if params.get("agent_id", agent_id) != agent_id:
+                raise PermissionError
+            return {"session_id": sid, "agent_id": agent_id, "run_generation": 0, "tasks": history}
+        snapshot = binding.snapshot()
+        if agent_id == binding.agent_id:
+            rows = {row["task_id"]: row for row in history}
+            rows.update((row["task_id"], row) for row in snapshot["tasks"])
+            snapshot["tasks"] = list(rows.values())
+        return snapshot
 
-    identity = binding.identity()
+    if binding is None:
+        if request.req_method != ReqMethod.BACKGROUND_TASK_REMOVE or params.get("run_generation") != 0:
+            raise PermissionError
+        agent_id = params.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            raise PermissionError
+        identity = {"session_id": sid, "agent_id": agent_id, "run_generation": 0}
+    elif params.get("agent_id") != binding.agent_id or params.get("run_generation") != binding.generation:
+        raise PermissionError
+    else:
+        identity = binding.identity()
+
     if request.req_method in (ReqMethod.BACKGROUND_TASK_CANCEL, ReqMethod.BACKGROUND_TASK_REMOVE):
         task_id = params.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValueError
         if request.req_method == ReqMethod.BACKGROUND_TASK_REMOVE:
-            return {**identity, "removed": binding.agent.remove_background_task(task_id)}
+            if binding is None:
+                removed = await asyncio.to_thread(
+                    background_task_history.update, sid, user, identity["agent_id"], remove=task_id,
+                )
+            else:
+                removed = await binding.remove_finished(task_id)
+            return {**identity, "removed": removed}
         status = await binding.agent.cancel_background_task(task_id)
         return {**identity, "status": status}
     if request.req_method == ReqMethod.BACKGROUND_TASK_MOVE:

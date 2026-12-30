@@ -49,7 +49,8 @@ export function bindBackgroundTasks(sessionId: string) {
     if (snapshot.session_id !== sessionId || !Number.isSafeInteger(snapshot.run_generation)) return;
     if (snapshot.run_generation && snapshot.run_generation < current.run_generation) return;
     const rebound = snapshot.run_generation !== current.run_generation;
-    if (!rebound && snapshot.agent_id !== current.agent_id) return;
+    // Generation zero can acquire the history owner before a live agent is bound.
+    if (!rebound && snapshot.run_generation !== 0 && snapshot.agent_id !== current.agent_id) return;
     const observedAt = performance.now();
     setState({
       agent_id: snapshot.agent_id,

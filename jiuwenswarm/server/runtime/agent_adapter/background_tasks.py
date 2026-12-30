@@ -18,6 +18,7 @@ from jiuwenswarm.common.host_services import send_runtime_push
 from jiuwenswarm.common.request_identity import apply_routing_metadata, web_routing_identity
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.utils import mask_sensitive
+from jiuwenswarm.server.runtime.session import background_task_history
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,8 @@ class BackgroundTaskSession:
         )
         self._route["user_id"] = self.user_id
         self._pushes: set[asyncio.Task] = set()
+        self._saves: set[asyncio.Task] = set()
+        self._history_lock = asyncio.Lock()
         agent.set_background_task_state_callback(self._on_change, allow_manual=True)
 
     def identity(self) -> dict[str, Any]:
@@ -106,9 +109,36 @@ class BackgroundTaskSession:
 
     def _on_change(self, change: Any) -> None:
         # Called on the execution loop. No network wait in the handoff or completion path.
+        if change.kind == "task":
+            save = asyncio.create_task(self._save_finished())
+            self._saves.add(save)
+            save.add_done_callback(self._saves.discard)
         push = asyncio.create_task(self._publish(change))
         self._pushes.add(push)
         push.add_done_callback(self._pushes.discard)
+
+    async def _save_finished(self) -> None:
+        try:
+            # Read inside the lock so a queued save cannot replay a removed row.
+            async with self._history_lock:
+                finished = tuple(
+                    _task(task) for task in self.agent.list_background_tasks().tasks
+                    if getattr(task, "status", "running") != "running"
+                )
+                if finished:
+                    await asyncio.to_thread(
+                        background_task_history.update, self.session_id, self.user_id, self.agent_id,
+                        finished=finished,
+                    )
+        except Exception:
+            logger.exception("Could not save finished background tasks")
+
+    async def remove_finished(self, task_id: str) -> bool:
+        async with self._history_lock:
+            removed = await asyncio.to_thread(
+                background_task_history.update, self.session_id, self.user_id, self.agent_id, remove=task_id,
+            )
+            return self.agent.remove_background_task(task_id) or removed
 
     async def _publish(self, change: Any) -> None:
         try:
@@ -132,6 +162,8 @@ class BackgroundTaskSession:
 
     async def close(self) -> None:
         self.agent.set_background_task_state_callback(None)
+        if self._saves:
+            await asyncio.gather(*self._saves)
         pending = tuple(self._pushes)
         for push in pending:
             push.cancel()

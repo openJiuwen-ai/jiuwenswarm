@@ -25,6 +25,7 @@ from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.handlers import background_tasks as handlers
 from jiuwenswarm.server.ipc.protocol import dump_agent_request, load_agent_request
 from jiuwenswarm.server.runtime.agent_adapter import background_tasks as tasks
+from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.worker.event_store import DispatchRecord
 
 
@@ -56,7 +57,10 @@ async def test_gateway_keeps_browser_identity_and_roundtrips_all_methods():
 
 
 @pytest.fixture
-def panel(monkeypatch):
+def panel(monkeypatch, tmp_path):
+    sessions = tmp_path / "sessions"
+    (sessions / "session-1").mkdir(parents=True)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
     request = AgentRequest("r", session_id="session-1", user_id="alice", channel_id="web",
                            agent_ref=AgentRef("agent", "native"), req_method=ReqMethod.BACKGROUND_TASK_LIST)
     metadata = {"channel_id": "web", "user_id": "alice", "mode": "agent.work.normal"}
@@ -221,3 +225,70 @@ async def test_cold_list_has_no_side_effects(panel):
     panel.manager.get_agent_for_session_nowait.return_value = None
     assert (await _send(panel)).payload["tasks"] == []
     panel.adapter.get_background_task_session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_restart_restores_only_finished_and_cold_delete_survives_reopen(panel):
+    running = SimpleNamespace(**{**vars(panel.job), "task_id": "running", "status": "running"})
+    panel.agent.list_background_tasks().tasks.append(running)
+    panel.agent.set_background_task_state_callback.call_args.args[0](SimpleNamespace(kind="task"))
+    await panel.binding.close()
+    panel.manager.get_agent_for_session_nowait.return_value = None
+    panel.agent.list_background_tasks().tasks.clear()
+    snapshot = (await _send(panel)).payload
+    [row] = snapshot["tasks"]
+    assert row["task_id"] == "bg_123" and row["status"] == "failed" and row["exit_code"] == 3
+    assert "secret123" not in str(row) and "privatebearer" not in str(row)
+    assert snapshot["run_generation"] == 0 and snapshot["agent_id"] == panel.binding.agent_id
+    request = panel.ctx.request
+    request.req_method = ReqMethod.BACKGROUND_TASK_REMOVE
+    request.params = {"agent_id": "foreign", "run_generation": 0, "task_id": "bg_123"}
+    assert (await _send(panel)).payload["code"] == "NOT_FOUND"
+    request.params["agent_id"] = snapshot["agent_id"]
+    assert (await _send(panel)).payload["removed"]
+    request.req_method = ReqMethod.BACKGROUND_TASK_LIST
+    request.params = {}
+    assert (await _send(panel)).payload["tasks"] == []
+    panel.adapter.get_background_task_session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_during_pending_save_cannot_be_undone_by_next_completion(panel):
+    callback = panel.agent.set_background_task_state_callback.call_args.args[0]
+    jobs = panel.agent.list_background_tasks().tasks
+    panel.agent.remove_background_task.side_effect = lambda task_id: jobs.pop().task_id == task_id
+    callback(SimpleNamespace(kind="task"))
+    request = panel.ctx.request
+    request.req_method = ReqMethod.BACKGROUND_TASK_REMOVE
+    request.params = {**panel.binding.identity(), "task_id": panel.job.task_id}
+    assert (await _send(panel)).payload["removed"]
+    jobs.append(SimpleNamespace(**{**vars(panel.job), "task_id": "second", "status": "cancelled"}))
+    callback(SimpleNamespace(kind="task"))
+    await panel.binding.close()
+    panel.manager.get_agent_for_session_nowait.return_value = None
+    request.req_method = ReqMethod.BACKGROUND_TASK_LIST
+    request.params = {}
+    assert [t["task_id"] for t in (await _send(panel)).payload["tasks"]] == ["second"]
+
+
+@pytest.mark.asyncio
+async def test_rebuilt_agent_merges_saved_and_live_tasks_and_removes_history_only_row(panel):
+    panel.agent.set_background_task_state_callback.call_args.args[0](SimpleNamespace(kind="task"))
+    await panel.binding.close()
+    jobs = panel.agent.list_background_tasks().tasks
+    jobs[:] = [SimpleNamespace(**{**vars(panel.job), "task_id": "new", "status": "completed"})]
+    binding = tasks.BackgroundTaskSession(panel.agent, panel.ctx.request)
+    panel.adapter.get_background_task_session.return_value = binding
+    panel.agent.set_background_task_state_callback.call_args.args[0](SimpleNamespace(kind="task"))
+    await asyncio.wait_for(panel.pushes.get(), 1)
+    assert sorted(t["task_id"] for t in (await _send(panel)).payload["tasks"]) == ["bg_123", "new"]
+    request = panel.ctx.request
+    request.req_method = ReqMethod.BACKGROUND_TASK_REMOVE
+    request.params = {**binding.identity(), "task_id": "bg_123"}
+    panel.agent.remove_background_task.return_value = False
+    assert (await _send(panel)).payload["removed"]
+    await binding.close()
+    panel.manager.get_agent_for_session_nowait.return_value = None
+    request.req_method = ReqMethod.BACKGROUND_TASK_LIST
+    request.params = {}
+    assert [t["task_id"] for t in (await _send(panel)).payload["tasks"]] == ["new"]
