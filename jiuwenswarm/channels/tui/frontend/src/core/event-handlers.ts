@@ -9,10 +9,12 @@ import { normalizeFinalContent } from "./final-content.js";
 import {
   formatCompressionStartedLine,
   formatCompressionUsage,
+  parseTuiCompressionProgress,
 } from "./compression-formatters.js";
 import type { EventFrame } from "./protocol.js";
 import {
   StreamingState,
+  type ActiveContextCompression,
   type ContextCompressionStats,
   type HistoryItem,
   type JsonObject,
@@ -160,6 +162,7 @@ export interface AppEventDelegate {
   setPendingHumanPrompts(prompts: Map<string, PendingHumanPrompt> | null): void;
   setEvolutionStatus(status: "idle" | "running"): void;
   setContextCompression(stats: ContextCompressionStats | null): void;
+  setActiveContextCompression?(active: ActiveContextCompression | null): void;
   setContextWindowLimit(n: number | null): void;
   setContextUsedPercentage(n: number | null): void;
   setSessionTitle(title: string): void;
@@ -857,6 +860,34 @@ function handleContextCompressionState(
   ].filter((part) => !part.startsWith("-"));
 
   const normalizedStatus = status.trim().toLowerCase();
+  const operationId = readString(payload.operation_id);
+  const isRunningStatus = normalizedStatus === "started" || normalizedStatus === "running";
+  if (isRunningStatus) {
+    const parsed = parseTuiCompressionProgress(payload.progress, processor);
+    delegate.setActiveContextCompression?.({
+      operationId,
+      stage: parsed.stage,
+      ...(processor && processor !== "unknown" ? { processor } : {}),
+      percent: parsed.percent,
+      ...(parsed.generatedChars !== undefined ? { generatedChars: parsed.generatedChars } : {}),
+      ...(parsed.expectedChars !== undefined ? { expectedChars: parsed.expectedChars } : {}),
+      startedAt: Date.now(),
+    });
+    if (normalizedStatus === "running") {
+      return true;
+    }
+  } else if (
+    normalizedStatus === "completed" ||
+    normalizedStatus === "compressed" ||
+    normalizedStatus === "noop" ||
+    normalizedStatus === "skipped" ||
+    normalizedStatus === "failed" ||
+    normalizedStatus === "error" ||
+    normalizedStatus === "cancelled" ||
+    normalizedStatus === "paused"
+  ) {
+    delegate.setActiveContextCompression?.(null);
+  }
   const hasAfterStats = readNumber(after.tokens) !== null;
   const savedTokens = readNumber(saved.tokens) ?? 0;
   const savedMessages = readNumber(saved.messages) ?? 0;
