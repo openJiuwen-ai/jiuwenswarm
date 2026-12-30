@@ -4416,7 +4416,8 @@ function AppContent({
   // 切换模式。Resolves true only when the current Session itself switched (a draft,
   // or a saved Session whose mode.set committed); opening a fresh conversation or a
   // refused switch leaves this Session, and its draft, as they were.
-  const handleSwitchMode = useCallback(async (targetMode: AgentMode): Promise<boolean> => {
+  // Notify the selector on acceptance, including navigation, before its previous item can unmount.
+  const handleSwitchMode = useCallback(async (targetMode: AgentMode, onAccepted?: () => void): Promise<boolean> => {
     const currentId = sessionIdRef.current;
     const chatRuntime = useChatStore.getState().getRuntime(currentId);
     // A prompt already sent (including one still being prepared) keeps the mode it was sent in.
@@ -4425,7 +4426,9 @@ function AppContent({
     const currentMode = currentSessionRuntime?.mode;
     if ((currentSessionRuntime?.agentGroupBinding || currentSessionRuntime?.agentGroupBindingPending) && targetMode !== 'team') return false;
     if (!(await ensurePtcPermissionForModeSwitch(currentId, currentMode, targetMode))) return false;
+    if (sessionIdRef.current !== currentId) return false;
     if (currentId === NEW_CONVERSATION_ID) {
+      onAccepted?.();
       setMode(NEW_CONVERSATION_ID, targetMode);
       return true;
     }
@@ -4435,8 +4438,11 @@ function AppContent({
       targetMode,
     );
     if (inPlace && currentMode) {
-      return switchSessionModeInPlace(currentId, currentMode, targetMode);
+      const switched = await switchSessionModeInPlace(currentId, currentMode, targetMode);
+      if (switched && sessionIdRef.current === currentId) onAccepted?.();
+      return switched;
     }
+    onAccepted?.();
     enterNewConversation(targetMode);
     return false;
   }, [ensurePtcPermissionForModeSwitch, enterNewConversation, setMode, switchSessionModeInPlace]);

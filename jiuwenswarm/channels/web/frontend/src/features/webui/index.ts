@@ -42,6 +42,8 @@ export { AnchoredMenu } from './react/AnchoredMenu.tsx';
 export type { AnchoredMenuProps } from './react/AnchoredMenu.tsx';
 export type { WebUIModeSelection, WebUIPageTarget } from './react/WebUISlotContext.ts';
 export { useWebUISlot } from './react/useWebUISlot.tsx';
+export type { SelectItemOption } from './catalog/components/selectItem.ts';
+export { resolveLocalizedText } from './renderer/useLocalizedText.ts';
 export type { UseWebUISlotOptions, UseWebUISlotResult, WebUISlotEntry } from './react/useWebUISlot.tsx';
 export {
   APPLICATION_MENU_MAIN_SLOT,

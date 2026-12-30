@@ -152,6 +152,7 @@ def test_session_slot_still_requires_a_chat_id(slot_id: str) -> None:
         "application.menu.main",
         "task.function",
         "task.function.main",
+        "conversation.input.mode.menu",
         "task.mode.menu",
         "task.mode.main",
     ],
@@ -640,6 +641,7 @@ async def test_gateway_forwards_the_socket_id(monkeypatch) -> None:
 @pytest.mark.parametrize("slot_id, expected_status, forwarded", [
     ("application.presentation", "unhandled", False),
     ("application.menu", "no_contribution", True),
+    ("conversation.input.mode.menu", "no_contribution", True),
 ])
 async def test_application_ready_without_providers_routes_to_its_owner(
     slot_id: str, expected_status: str, forwarded: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -692,6 +694,71 @@ async def test_application_ready_without_providers_routes_to_its_owner(
         assert response["payload"]["accepted"] is False
     finally:
         await gateway.shutdown()
+
+
+def test_chat_mode_menu_only_accepts_select_item_roots() -> None:
+    from jiuwenswarm.extensions_v2.webui.schema import validate_request
+
+    target = RenderTarget("", "conversation.input.mode.menu", "probe.options", "one", connection_id="sock-1")
+    task = RenderTarget("", "task.mode.menu", "probe.options", "one", connection_id="sock-1")
+    option = {"label": {"zh": "分析", "en": "Analyze"}, "value": 0, "order": 50, "icon": "database"}
+    item = RenderNode("SelectItem", option)
+    assert validate_request(UiRenderInput(target, item)).ok
+    assert not validate_request(UiRenderInput(task, item)).ok
+    assert not validate_request(UiRenderInput(target, RenderNode("ModeItem", {"title": "Mode"}))).ok
+    for invalid in (
+        RenderNode("SelectItem", {"label": "Missing value"}),
+        RenderNode("SelectItem", {"label": " ", "value": "one"}),
+        RenderNode("SelectItem", {**option, "order": "first"}),
+        RenderNode("SelectItem", {**option, "openPage": True}),
+        RenderNode("SelectItem", option, events={"ui.click": {"id": "pick"}}),
+        RenderNode("SelectItem", option, children=(RenderNode("Text", {"value": "nested"}),)),
+    ):
+        assert not validate_request(UiRenderInput(target, invalid)).ok
+    nested = RenderNode("Box", children=(item,))
+    assert not validate_request(UiRenderInput(RenderTarget("s", "conversation.input.above"), nested)).ok
+
+
+@pytest.mark.asyncio
+async def test_chat_mode_menu_dispatches_the_selected_option_on_its_owning_connection() -> None:
+    from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, ExtensionEventBus
+    from jiuwenswarm.extensions_v2.webui.models import UiActionInput
+
+    slot = "conversation.input.mode.menu"
+    target = RenderTarget("", slot, "probe.options", "one", connection_id="sock-1")
+    bus = ExtensionEventBus()
+    push = _Push()
+    runtime = WebUIRuntime(bus=bus, transport=RenderTransport(push=push))
+    runtime.register_events()
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    changes = []
+    own = {"label": {"zh": "分析", "en": "Analyze"}, "value": 7, "order": 0}
+    other = {"label": "Agent", "value": "agent", "order": 200}
+
+    async def on_ready(event, ops, next_handler):
+        await ops.ui.render(UiRenderInput(
+            target=RenderTarget("", slot, target.package_id, target.instance_key),
+            root=RenderNode("SelectItem", own, events={"ui.change": {"id": "pick"}}),
+        ))
+        return await next_handler(event)
+
+    async def on_change(event, ops, next_handler):
+        assert ops.session_context is None
+        changes.append(event.event_input.payload["data"])
+        return await next_handler(event)
+
+    bus.register_event_handler("ui.ready", on_ready, {"target.slot_id": slot})
+    bus.register_event_handler("ui.change", on_change, {"target.slot_id": slot})
+    ready = UiActionInput("ui.ready", RenderTarget("", slot, connection_id="sock-1"))
+    assert (await runtime.dispatch(ready, user_id="user-1")).accepted
+    assert push.messages[-1]["metadata"] == {"ws_id": "sock-1"}
+    valid = [{"value": option["value"], "option": option} for option in (own, other)]
+    invalid = [{"checked": True}, {"value": "7", "option": own}, {"value": 7, "option": {**own, "args": {}}}]
+    for data in valid + invalid:
+        payload = {"revision": 1, "node_key": "0", "action_id": "pick", "args": {}, "data": data}
+        result = await runtime.dispatch(UiActionInput("ui.change", target, payload), user_id="user-1")
+        assert result.accepted == (data in valid)
+    assert changes == valid
 
 
 def test_task_mode_menu_and_main_root_validation() -> None:

@@ -64,13 +64,8 @@ import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLi
 import { attachmentDraftsBySession, clearAttachmentDrafts, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
 import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
-import {
-  AGENT_MODE_OPTIONS,
-  DEFAULT_PTC_ENABLED,
-  getAgentModeOptions,
-  PERMISSION_OPTIONS,
-  PTC_MODE_OPTION,
-} from '../../config/chatConfig';
+import { DEFAULT_PTC_ENABLED, PERMISSION_OPTIONS } from '../../config/chatConfig';
+import { chatModeOptions, type ChatModeEntry, type ChatModeMenu, type SwitchChatMode } from './useChatModeMenu';
 import {
   effectivePermissionProfile,
   permissionOptionsForMode,
@@ -448,8 +443,8 @@ interface InputAreaProps {
   onDiscardMedia?: (sessionId: string, path: string) => Promise<unknown>;
   onInterrupt: (newInput?: string) => void;
   onCancel: () => void;
-  /** Resolves true only when the current Session itself switched to `mode`. */
-  onSwitchMode: (mode: AgentMode) => Promise<boolean>;
+  chatModeMenu?: ChatModeMenu;
+  onSwitchMode: SwitchChatMode;
   isProcessing: boolean;
   startingFirstConversation?: boolean;
   autoFocusKey?: string | null;
@@ -918,6 +913,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onInterrupt,
     onCancel,
     onSwitchMode,
+    chatModeMenu,
     isProcessing,
     startingFirstConversation = false,
     autoFocusKey = null,
@@ -1338,7 +1334,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !supportsChatModelSelection || isProcessing || composerDisabled || teamAgentsExecuting;
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
-  const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
+  const { choices: modeOptions, current: currentMode } = chatModeOptions(
+    mode,
+    ptcEnabled,
+    chatModeMenu,
+    t,
+    i18n.resolvedLanguage ?? i18n.language,
+  );
   const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
   const ptcNeedsFullAccess =
     isPtcMode && ptcEnabled && ptcRequiresFullAccess && permissionProfile !== 'full_access';
@@ -2827,15 +2829,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       if (!modeMenuRef.current) return;
       const rect = modeMenuRef.current.getBoundingClientRect();
       setModeMenuAnchor(rect);
-      setMenuDirection(resolveMenuDirection(rect.bottom, 160));
+      const height = modeMenuPortalRef.current?.scrollHeight ?? 0;
+      const below = window.innerHeight - rect.bottom;
+      setMenuDirection(below >= height + MENU_GAP || below >= rect.top ? 'down' : 'up');
     }
+    updateModeMenuPosition();
     window.addEventListener('resize', updateModeMenuPosition);
     window.addEventListener('scroll', updateModeMenuPosition, true);
     return () => {
       window.removeEventListener('resize', updateModeMenuPosition);
       window.removeEventListener('scroll', updateModeMenuPosition, true);
     };
-  }, [isModeMenuOpen]);
+  }, [isModeMenuOpen, modeOptions.length]);
 
   useEffect(() => {
     if (!attachMenuOpen) return;
@@ -4399,12 +4404,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // );
 
   const handleModeSwitch = useCallback(
-    async (targetMode: AgentMode) => {
-      if (modeLocked || mode === targetMode) return;
+    async (entry: ChatModeEntry) => {
+      if (modeLocked || entry.disabled) return;
       // Read the latest state too: a prompt sent or a switch started since the
       // last render must not lose the selected skills below to a refused switch.
       const current = activeSessionId ? useChatStore.getState().getRuntime(activeSessionId) : undefined;
       if (current?.isProcessing || current?.modeSwitchPending || isPromptSubmitInFlight(activeSessionId)) return;
+      const acceptSelection = chatModeMenu?.prepareSelection(entry);
+      if (!entry.native || mode === entry.native) {
+        acceptSelection?.();
+        return;
+      }
       const sid = activeSessionId;
       // Once this Session has switched in place (a draft, or a saved session
       // whose mode.set committed), skills picked for the previous mode no
@@ -4413,7 +4423,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       // a real session that cannot change in place enters a fresh conversation,
       // whose rebuilt runtime starts without skills, so the old session keeps
       // its picks.
-      if (!sid || !(await onSwitchMode(targetMode))) return;
+      if (!sid || !(await onSwitchMode(entry.native, acceptSelection))) return;
       clearSelectedSkills(sid);
       // mode.set can take a while; the editor may show another Session by now.
       if (useChatStore.getState().activeSessionId !== sid) return;
@@ -4430,22 +4440,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         useChatStore.getState().setInputValue(sid, extractPlainText());
       }
     },
-    [
-      activeSessionId,
-      clearSelectedSkills,
-      extractPlainText,
-      modeLocked,
-      mode,
-      onSwitchMode,
-    ],
+    [activeSessionId, clearSelectedSkills, extractPlainText, modeLocked, mode, chatModeMenu, onSwitchMode],
   );
 
   const handleModeSelect = useCallback(
-    async (targetMode: AgentMode) => {
+    async (entry: ChatModeEntry) => {
       setIsModeMenuOpen(false);
       setHoveredOptionDesc(null);
       setHoveredOptionRect(null);
-      await handleModeSwitch(targetMode);
+      await handleModeSwitch(entry);
     },
     [handleModeSwitch],
   );
@@ -4490,9 +4493,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   };
 
-  const currentMode =
-    modeOptions.find((item) => item.value === mode) ??
-    (isPtcMode ? PTC_MODE_OPTION : modeOptions[0] ?? AGENT_MODE_OPTIONS[0]);
   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
   const showSlashSuggestionBelow =
@@ -5776,12 +5776,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     type="button"
                     className="chat-mode-select__trigger"
                     data-testid="chat-panel-mode-select-trigger"
-                    data-variant={currentMode.value}
+                    data-variant={currentMode.key}
                     onClick={() => {
                       if (modeLocked) return;
                       if (!isModeMenuOpen && modeMenuRef.current) {
                         const rect = modeMenuRef.current.getBoundingClientRect();
-                        setMenuDirection(resolveMenuDirection(rect.bottom, 160));
                         setModeMenuAnchor(rect);
                       }
                       setIsModeMenuOpen((open) => !open);
@@ -5794,7 +5793,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                       <span className="chat-mode-select__icon" aria-hidden="true">
                         <currentMode.icon className="w-4 h-4" />
                       </span>
-                      <span className="chat-mode-select__label">{t(currentMode.i18nKey)}</span>
+                      <span className="chat-mode-select__label">{currentMode.label}</span>
                     </span>
                     {!modeLocked && (
                       <svg
@@ -5818,29 +5817,30 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                         className="chat-mode-select__menu chat-mode-select__menu--agent-modes"
                         role="menu"
                         data-testid="chat-panel-mode-select-menu"
-                        style={
-                          menuDirection === 'up'
+                        style={{
+                          position: 'fixed',
+                          left: modeMenuAnchor.left,
+                          maxWidth: window.innerWidth - modeMenuAnchor.left - MENU_GAP,
+                          zIndex: 9999,
+                          ...(menuDirection === 'up'
                             ? {
-                                position: 'fixed',
-                                bottom: window.innerHeight - modeMenuAnchor.top + 10,
-                                left: modeMenuAnchor.left,
-                                zIndex: 9999,
+                                bottom: window.innerHeight - modeMenuAnchor.top + MENU_GAP,
+                                maxHeight: modeMenuAnchor.top - MENU_GAP,
                               }
                             : {
-                                position: 'fixed',
-                                top: modeMenuAnchor.bottom + 10,
-                                left: modeMenuAnchor.left,
-                                zIndex: 9999,
-                              }
-                        }
+                                top: modeMenuAnchor.bottom + MENU_GAP,
+                                maxHeight: window.innerHeight - modeMenuAnchor.bottom - MENU_GAP,
+                              }),
+                        }}
                       >
                         {modeOptions.map((m) => (
                           <button
                             type="button"
-                            key={m.value}
-                            onClick={() => void handleModeSelect(m.value)}
+                            key={m.key}
+                            disabled={m.disabled}
+                            onClick={() => void handleModeSelect(m)}
                             onMouseEnter={(e) => {
-                              const desc = m.descriptionI18nKey ? t(m.descriptionI18nKey) : null;
+                              const desc = m.description ?? null;
                               setHoveredOptionDesc(desc);
                               setHoveredOptionRect(desc ? e.currentTarget.getBoundingClientRect() : null);
                             }}
@@ -5850,20 +5850,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             }}
                             className={clsx(
                               'chat-mode-select__option',
-                              mode === m.value && 'chat-mode-select__option--active',
+                              currentMode.key === m.key && 'chat-mode-select__option--active',
                             )}
                             role="menuitemradio"
-                            aria-checked={mode === m.value}
+                            aria-checked={currentMode.key === m.key}
                             data-testid="chat-panel-mode-select-option"
-                            data-variant={m.value}
+                            data-variant={m.key}
                           >
                             <span className="chat-mode-select__option-main">
                               <span className="chat-mode-select__icon" aria-hidden="true">
                                 <m.icon className="w-4 h-4" />
                               </span>
-                              <span className="chat-mode-select__label">{t(m.i18nKey)}</span>
+                              <span className="chat-mode-select__label">{m.label}</span>
                             </span>
-                            {mode === m.value && (
+                            {currentMode.key === m.key && (
                               <svg
                                 className="chat-mode-select__check"
                                 viewBox="0 0 20 20"

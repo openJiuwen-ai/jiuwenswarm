@@ -39,7 +39,6 @@ import {
   useWorkspaceStore,
 } from '../../stores';
 import {
-  AgentMode,
   MediaItem,
   type ChatInputProvenance,
   type ChatSendOptions,
@@ -65,6 +64,7 @@ import { ContextCompressionLines } from './MessageItem';
 import { resolveTailCommandOutputScroll } from './commandOutputScroll';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
+import { useChatModeMenu, type SwitchChatMode } from './useChatModeMenu';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
 import { WelcomeHeading, WelcomeMascot } from './WelcomeBrand';
 import ChatOverviewIcon from '../../assets/chat-overview.svg?react';
@@ -191,8 +191,7 @@ interface ChatPanelProps {
   onDiscardMedia?: (sessionId: string, path: string) => Promise<unknown>;
   onInterrupt: (newInput?: string) => void;
   onCancel: () => void;
-  /** Resolves true only when the current Session itself switched to `mode`. */
-  onSwitchMode: (mode: AgentMode) => Promise<boolean>;
+  onSwitchMode: SwitchChatMode;
   isProcessing: boolean;
   isConnected: boolean;
   onUserAnswer: (
@@ -1178,6 +1177,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const contextCompressionSummary = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.contextCompressionSummary);
   const moaPhase = useChatStore((s) => activeMoaPhase(s.runtimes[activeSessionId ?? '']?.moaOperations));
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
+  const chatModeMenu = useChatModeMenu(mode, workMode, npcSession);
   const storedTeamGroupIdentity = useSessionStore(
     (s) => s.runtimes[conversationId]?.teamGroupIdentity ?? null,
   );
@@ -2357,6 +2357,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       onDragOver={handleDesktopFileDragOver}
       onDrop={handleDesktopFileDrop}
     >
+      {chatModeMenu.localViews}
       {turnChangeNotice ? (
         <div
           className="code-turn-change-toast"
@@ -2670,6 +2671,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                 <InteractionSlot onSubmit={onUserAnswer} />
                 <InputArea
                   ref={inputAreaRef}
+                  chatModeMenu={chatModeMenu}
                   workContextActions={workContextActions}
                   onSubmit={handleSendMessage}
                   onEnsureSession={onEnsureSession}
@@ -2767,6 +2769,7 @@ export const ChatPanel = React.memo(function ChatPanel({
           )}
           <InputArea
             ref={inputAreaRef}
+            chatModeMenu={chatModeMenu}
             workContextActions={workContextActions}
             onSubmit={handleSendMessage}
             onEnsureSession={onEnsureSession}

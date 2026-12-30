@@ -56,6 +56,7 @@ test('catalog contains the supported components', () => {
       'Panel',
       'Popover',
       'Select',
+      'SelectItem',
       'Slider',
       'Switch',
       'Tabs',
@@ -134,6 +135,13 @@ test('catalog contains the supported components', () => {
     scopes: ['session', 'draft'],
     maxVisible: 3,
   });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.mode.menu'), {
+    id: 'conversation.input.mode.menu',
+    display: 'list',
+    scopes: ['application'],
+    rootComponents: ['SelectItem'],
+    strictRoot: true,
+  });
   assert.deepEqual(componentCatalog.getSlot('task.mode.menu'), {
     id: 'task.mode.menu',
     display: 'list',
@@ -170,6 +178,7 @@ test('Icon and icon-bearing components accept every whitelist icon and alias, an
     Panel: { title: 'Panel' },
     Iframe: { title: 'Preview', src: '/preview' },
     ModeItem: { title: 'Data Analysis' },
+    SelectItem: { label: 'Analysis', value: 0 },
   };
   for (const [component, props] of Object.entries(iconComponentProps)) {
     assert.deepEqual(componentCatalog.getComponent(component).props.icon.values, names);
@@ -242,7 +251,29 @@ test('TreeSelect accepts eight levels and rejects excessive depth and total opti
   assert.equal(typeof checkProps('TreeSelect', { treeData: large }).error, 'string');
 });
 
+test('SelectItem is a headless choice with a plugin value and only a selection change event', () => {
+  const rule = componentCatalog.getComponent('SelectItem');
+  assert.equal(rule.allowChildren, false);
+  assert.deepEqual(Object.keys(rule.events), ['ui.change']);
+  const option = { label: { zh: '分析', en: 'Analyze' }, value: 0, order: 20, disabled: false };
+  assert.deepEqual(checkProps('SelectItem', option).value, option);
+  for (const input of [
+    { label: 'only' },
+    { value: 1 },
+    { ...option, label: ' ' },
+    { ...option, value: {} },
+    { ...option, order: 'high' },
+    { ...option, openPage: true },
+    { ...option, requestParams: [] },
+  ]) {
+    assert.ok(checkProps('SelectItem', input).error);
+  }
+  assert.ok(rule.validateEvent('ui.change', { value: '0', option }, option));
+  assert.deepEqual(Object.keys(componentCatalog.getComponent('ModeItem').events), ['ui.click']);
+});
+
 const eventCases = [
+  ['SelectItem', 'ui.change', { value: 0, option: { value: 0, label: 'A' } }, { checked: true }],
   ['Button', 'ui.click', {}, { value: {} }],
   ['Input', 'ui.change', { value: '北京', isComposing: false }, { value: '北京' }],
   ['Input', 'ui.press_enter', { value: '' }, { value: null }],

@@ -291,6 +291,27 @@ Downstream frames use schema_version=1.
 `application.entry` uses application scope and the current Web connection, without a session. It mounts on first visit and stores a browser visit marker after ready is accepted; later refreshes skip it. Clear or failure closes the entry. `application.sidebar.footer`, `application.menu`, `application.menu.main`, `task.function` and `task.function.main` also use application scope. Menu and task navigation and their pages work in an empty conversation and retain their instances across session changes. `application.menu` accepts only the declarative `MenuItem` root and shares a single `ApplicationMenuProvider` subscription and `ApplicationSidebar` view across personal mode (`SessionSidebar`) and JiuwenMate team mode (`JiuwenMateRail`), so switching modes does not emit extra `ui.ready` events. `MenuItem` supports optional `appModes` (`"personal"` / `"team"`, defaults to both), `visible` (default `true`; when `false`, acts as a policy-only entry with no button or display receipt, allowing `title`/`icon` to be omitted while still validating any provided values, and requiring at least one effective `menuPolicy` field), `order`, `disabled`, `opensMainPage`, `menuPolicy`, `extra`, and `ui.click`. `menuPolicy` supports `enableOverflow`, `maxVisible`, `orderOverrides` (`[{ builtin, order }]`), `visibilityOverrides` (`[{ builtin, visible }]`), and `priority`; each override array enforces its own uniqueness and non-empty, trimmed, ≤ 200 UTF-8 byte `builtin` keys (excluding `__proto__`, `constructor`, `prototype`). Overflow folding is disabled by default (`enableOverflow=false`), conflicts resolve by descending `priority` (ties break by ascending `(packageId, instanceKey, entry.key)`), and disconnected instances only skip `visible: false` hide overrides while keeping `visible: true` overrides. Opening a main page checks host unsaved-change guards first (cancelling suppresses `ui.click`); when all items are hidden by policy, the rail offers a temporary "Restore default menu" action for the current mount. Handlers for application-scoped slots receive `ops.session_context = None` and should pass `session_id=""` (or reuse `request.target.session_id`) without `scope="session"`; legacy `application.menu` plugins that rely on `ops.session_context`, specify `scope="session"`, or send a `Button` tree must migrate and reload. Session slots require a real conversation. The settings slot also accepts explicit application scope.
 See [F_07](../docs/features/F_07_ui-contributions.md) for file components, request validation and acknowledgements.
 
+## Chat input mode menu
+
+Personal WebSocket sessions in Work and Code accept extra options in Cluster and Agent modes. Page and AgentServer plugins can declare a `web.slot.contribution` in `ui.items` with `slot: "conversation.input.mode.menu"`, `scope: "application"` and `renderer.kind: "webui-tree"`. On `ui.ready`, submit this root with `ops.ui.render` to place the option between Cluster and Agent.
+
+```json
+{
+  "component": "SelectItem",
+  "props": {
+    "label": { "zh": "分析", "en": "Analyze" },
+    "value": "analyze",
+    "icon": "database",
+    "order": 150
+  },
+  "events": { "ui.change": { "id": "analysis.selection" } }
+}
+```
+
+The host preserves the plugin's supplied `value`. Plugins that depend on unique values must coordinate them. On selection or preference restoration, read `{value, option}` from `event.input.data` on the page or `event.event_input.payload["data"]` on AgentServer. For Analyze, `value` is `"analyze"` and `option` contains the public properties above. When the user switches to Agent, the previous item receives `value: "agent"` and the native option. Choosing the current item again sends no notification.
+
+The native executor stays unchanged when a plugin item is selected. Page plugins may [set and remove dynamic parameters](#add-dynamic-parameters-to-native-rpcs). Application bindings can affect several sessions in the same page. Clear plugin state before hiding or disabling an option. Sending does not wait for asynchronous plugin handlers.
+
 ## Save a draft and submit a form in a modal
 
 Page and AgentServer plugins can combine Form, Button and Modal. Omit the Form event binding for submit-only flows.
