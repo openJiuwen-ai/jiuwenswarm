@@ -55,7 +55,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -724,13 +724,14 @@ def _coding_memory_spec(_settings: Mapping[str, Any], project: str) -> MemoryRai
 @dataclass
 class _PersonalDailyTurn:
     text: str
+    token: str
     requested: bool = False
-    token: str = field(default_factory=lambda: uuid4().hex)
 
 
 def _with_personal_daily(base: type) -> tuple[type, Callable[[], str]]:
     """Bind the user's own words to this Rail and invocation, including concurrent calls."""
     from openjiuwen.harness.rails import JiuwenMemoryRail
+    from jiuwenswarm.common.team_memory_binding import TEAM_MEMORY_TURN_ID
     from .forbidden import contains_forbidden_memory_content
 
     current = ContextVar[_PersonalDailyTurn | None]("personal_daily_turn", default=None)
@@ -769,15 +770,14 @@ def _with_personal_daily(base: type) -> tuple[type, Callable[[], str]]:
             if JiuwenMemoryRail.is_background_run(ctx) or not memory_access_allowed(write=True):
                 return
             extra = run_extra(ctx)
-            if extra.get("raw_query_origin") != "human":
+            token = extra.get(TEAM_MEMORY_TURN_ID)
+            if extra.get("raw_query_origin") != "human" or not isinstance(token, str) or not token or token in active:
                 return
             text = extra.get("raw_query")
             if isinstance(text, str) and text.strip() and not contains_forbidden_memory_content(text):
-                turn = _PersonalDailyTurn(text)
+                turn = _PersonalDailyTurn(text, token)
                 ctx.extra[key] = turn
-                if isinstance(extra, MutableMapping):
-                    extra[key] = turn.token
-                    active[turn.token] = turn
+                active[token] = turn
                 current.set(turn)
 
         async def before_task_iteration(self, ctx: Any) -> None:
@@ -786,7 +786,7 @@ def _with_personal_daily(base: type) -> tuple[type, Callable[[], str]]:
             current.set(None)
             await super().before_task_iteration(ctx)
             extra = run_extra(ctx)
-            token = extra.get(key)
+            token = extra.get(TEAM_MEMORY_TURN_ID)
             turn = active.get(token) if isinstance(token, str) else None
             if (turn and not JiuwenMemoryRail.is_background_run(ctx)
                     and extra.get("raw_query_origin") == "human" and extra.get("raw_query") == turn.text):
@@ -817,9 +817,6 @@ def _with_personal_daily(base: type) -> tuple[type, Callable[[], str]]:
                 if turn:
                     active.pop(turn.token, None)
                     turn.text = ""  # Revoke the source in inherited task contexts, too.
-                    extra = run_extra(ctx)
-                    if isinstance(extra, MutableMapping) and extra.get(key) == turn.token:
-                        extra.pop(key)
 
     return WorkTeamRail, source
 
