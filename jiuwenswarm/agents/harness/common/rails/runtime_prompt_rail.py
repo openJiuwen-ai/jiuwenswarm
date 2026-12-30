@@ -130,8 +130,9 @@ class RuntimePromptRail(DeepAgentRail):
         self._session_id: str | None = None
         self._force_english: bool = False
         self._request_metadata: dict[str, Any] = {}
-        # None means "not published by the adapter"; Team member rails keep
+        # None means "not published by the adapter". Team leader rails keep
         # this unset and resolve the live session authorizer on each turn.
+        # Teammate rails publish False because they do not own the A4P tool.
         self._a4p_authorizer_available: bool | None = None
         self._a4p_preauthorization_active: bool | None = None
         self._projectless_tasks_root: str | None = None
@@ -246,12 +247,25 @@ class RuntimePromptRail(DeepAgentRail):
         """Record whether A4P preauthorization is active for this request config."""
         self._a4p_preauthorization_active = bool(active)
 
-    def _has_interactive_a4p_authorizer(self) -> bool:
+    def _a4p_session_id(self, ctx: AgentCallbackContext | None = None) -> str | None:
+        """Prefer the callback session id, then the rail binding."""
+        if ctx is not None:
+            session = getattr(ctx, "session", None)
+            session_getter = getattr(session, "get_session_id", None)
+            session_id = session_getter() if callable(session_getter) else None
+            if session_id:
+                return str(session_id)
+        return self._session_id
+
+    def _has_interactive_a4p_authorizer(
+        self,
+        ctx: AgentCallbackContext | None = None,
+    ) -> bool:
         """Return whether this turn can ask a Web user to authorize A4P.
 
-        Single-agent adapters publish the flag on their own rail. Team members
-        keep a separate rail and never receive that publication, so an unset
-        flag falls back to the live session execution context.
+        Single-agent adapters publish the flag on their own rail. Team leader
+        rails never receive that publication, so an unset flag falls back to
+        the live session execution context. Teammate rails publish False.
         """
         if self._a4p_authorizer_available is not None:
             return bool(self._a4p_authorizer_available)
@@ -259,9 +273,10 @@ class RuntimePromptRail(DeepAgentRail):
             from jiuwenswarm.agents.harness.common.a4p.execution_context import (
                 AUTHORIZATION_EXECUTION_CONTEXTS,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to resolve A4P execution context: %s", exc)
             return False
-        execution = AUTHORIZATION_EXECUTION_CONTEXTS.get(self._session_id)
+        execution = AUTHORIZATION_EXECUTION_CONTEXTS.get(self._a4p_session_id(ctx))
         return execution is not None and execution.is_interactive_web
 
     def set_trusted_dirs(self, trusted_dirs: list[str] | None) -> None:
@@ -1090,9 +1105,7 @@ class RuntimePromptRail(DeepAgentRail):
             AUTHORIZATION_EXECUTION_CONTEXTS,
         )
 
-        session = getattr(ctx, "session", None)
-        session_getter = getattr(session, "get_session_id", None)
-        session_id = (session_getter() if callable(session_getter) else "") or self._session_id or ""
+        session_id = self._a4p_session_id(ctx) or ""
         execution = AUTHORIZATION_EXECUTION_CONTEXTS.get(session_id)
         extra = ctx.extra if isinstance(ctx.extra, dict) else {}
         event = {
@@ -1119,7 +1132,7 @@ class RuntimePromptRail(DeepAgentRail):
             await self._clear_prompt_attachment(ctx, section=section)
             self._log_a4p_prompt_injection(ctx, injected=False, reason="cron_execution")
             return False
-        if self._channel != "web" or not self._has_interactive_a4p_authorizer():
+        if self._channel != "web" or not self._has_interactive_a4p_authorizer(ctx):
             await self._clear_prompt_attachment(ctx, section=section)
             self._log_a4p_prompt_injection(
                 ctx, injected=False,
@@ -1137,14 +1150,15 @@ class RuntimePromptRail(DeepAgentRail):
             from jiuwenswarm.common.config import get_config
 
             # Prefer adapter-published flag (enterprise config_base). Team
-            # members leave the flag unset, so fall back to the session bind
-            # before process yaml, which enterprise deployments often keep off.
+            # leader rails leave the flag unset, so fall back to the session
+            # bind before process yaml, which enterprise deployments often keep
+            # off.
             if self._a4p_preauthorization_active is not None:
                 enabled = bool(self._a4p_preauthorization_active)
             else:
                 enabled = is_a4p_preauthorization_active(
                     get_config(),
-                    session_id=self._session_id,
+                    session_id=self._a4p_session_id(ctx),
                 )
             action_names = get_a4p_supported_action_names()
         except Exception as exc:

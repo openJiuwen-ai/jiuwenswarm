@@ -124,6 +124,27 @@ def test_member_runtime_prompt_rail_binds_request_identity(mode: str) -> None:
 
     assert rail._session_id == "session-123"
     assert rail._mode == mode
+    # Default build context has no leader role, so A4P stays unpublished-off.
+    assert rail._a4p_authorizer_available is False
+
+
+@pytest.mark.parametrize("mode", ["team", "team.plan.normal", "code.team", "team.plan.code"])
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_runtime_prompt_rail_a4p_authorizer_is_leader_only(
+    mode: str,
+    role: str,
+) -> None:
+    """Only the leader rail may fall back to the live A4P session authorizer."""
+    context = SwarmBuildContext(session_id="session-123", mode=mode, role=role)
+    if mode in {"code.team", "team.plan.code"}:
+        rail = code_rails.build_code_runtime_prompt({}, context)
+    else:
+        rail = member_rails._build_runtime_prompt_rail({}, context)
+
+    if role == "leader":
+        assert rail._a4p_authorizer_available is None
+    else:
+        assert rail._a4p_authorizer_available is False
 
 
 def test_code_member_runtime_prompt_uses_own_workspace_without_project(tmp_path: Path) -> None:

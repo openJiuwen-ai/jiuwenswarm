@@ -187,6 +187,15 @@ def test_build_member_rails_adds_structured_ask_user_rail_for_leader_only():
     assert any(type(rail).__name__ == "StructuredAskUserRail" for rail in leader_rails)
     assert all(type(rail).__name__ != "StructuredAskUserRail" for rail in teammate_rails)
 
+    leader_prompt = next(
+        rail for rail in leader_rails if type(rail).__name__ == "RuntimePromptRail"
+    )
+    teammate_prompt = next(
+        rail for rail in teammate_rails if type(rail).__name__ == "RuntimePromptRail"
+    )
+    assert leader_prompt._a4p_authorizer_available is None
+    assert teammate_prompt._a4p_authorizer_available is False
+
 
 def test_build_member_rails_omits_task_planning_for_leader_only():
     leader_rails = build_member_rails(

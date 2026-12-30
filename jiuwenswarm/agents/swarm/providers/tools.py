@@ -676,7 +676,9 @@ def _build_a4p_intent_authorization_tools(ctx: SwarmBuildContext) -> list[Any]:
         return []
     # Member seed rebuilds often carry process yaml, where enterprise A4P stays
     # off. The team turn already binds the effective session gate.
-    config = ctx.config if isinstance(ctx.config, dict) else None
+    # Empty dict keeps the no-bind path fail-closed. A missing config must not
+    # fall through to process-level defaults. Session bind still wins.
+    config = ctx.config if isinstance(ctx.config, dict) else {}
     session_id = getattr(ctx, "session_id", None)
     if not is_a4p_preauthorization_active(config, session_id=session_id):
         return []

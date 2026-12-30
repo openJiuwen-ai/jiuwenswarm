@@ -1706,6 +1706,15 @@ async def test_team_member_rail_injects_a4p_from_session_bind(monkeypatch):
             await agent.prompt_attachment_manager.collect_for_session(session_id)
         )
         assert "A4P Intent Authorization" not in cleared
+
+        # A later leader turn can republish the authorizer; a teammate rail
+        # stays False and must not inject the leader-only A4P tool prompt.
+        rail.set_a4p_authorizer_available(True)
+        await rail._sync_a4p_intent_authorization_attachment(ctx)
+        restored = agent.prompt_attachment_manager.render(
+            await agent.prompt_attachment_manager.collect_for_session(session_id)
+        )
+        assert "A4P Intent Authorization" in restored
     finally:
         unbind_session_a4p_config(session_id)
         AUTHORIZATION_EXECUTION_CONTEXTS.clear()
