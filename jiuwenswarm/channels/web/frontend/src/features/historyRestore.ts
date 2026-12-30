@@ -537,6 +537,7 @@ export interface HistoryCompactTaskReplay {
   stats?: Record<string, unknown> | null;
   reason?: string;
   error?: { code?: string; message?: string };
+  started_at?: number;
 }
 
 /** 解析 context.compact_task 记录，保留失败态的错误码/真实原因供恢复展示。 */
@@ -548,6 +549,10 @@ export function parseHistoryCompactTaskReplay(
   if (!operationId || !status) return null;
   const result = pickFirstString(record, ['result']);
   const reason = pickFirstString(record, ['reason']);
+  const startedAt =
+    typeof record.started_at === 'number' && Number.isFinite(record.started_at)
+      ? record.started_at
+      : undefined;
   const rawError = isRecord(record.error) ? record.error : null;
   const code = rawError ? pickFirstString(rawError, ['code']) : undefined;
   const message = rawError ? pickFirstString(rawError, ['message']) : undefined;
@@ -561,6 +566,7 @@ export function parseHistoryCompactTaskReplay(
     ...(isRecord(record.stats) ? { stats: record.stats } : {}),
     ...(reason ? { reason } : {}),
     ...(error ? { error } : {}),
+    ...(startedAt !== undefined ? { started_at: startedAt } : {}),
   };
 }
 

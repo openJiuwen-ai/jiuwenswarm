@@ -63,7 +63,12 @@ async def _construct_runtime_server(
     from openjiuwen.core.runner import Runner
     from agent_gateway.extensions.manager import ExtensionManager
     from agent_gateway.extensions.registry import ExtensionRegistry
+    from jiuwenswarm.server.runtime.session.compression_progress import (
+        ensure_compression_progress_bridge_installed,
+    )
     from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
+
+    ensure_compression_progress_bridge_installed(Runner.callback_framework)
 
     extension_registry = ExtensionRegistry.create_instance(
         callback_framework=Runner.callback_framework,

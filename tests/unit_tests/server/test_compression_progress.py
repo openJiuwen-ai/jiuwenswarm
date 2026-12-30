@@ -288,3 +288,149 @@ async def test_bridge_manual_compact_scope_isolates_sessions_and_tracks_stages()
 
     # After scope exits, sink is unregistered cleanly.
     assert "sess-a" not in bridge._manual_sinks
+
+
+@pytest.mark.asyncio
+async def test_handle_command_compact_streams_progress_and_enterprise_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from types import ModuleType
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.runner.callback.events import ContextEvents, LLMCallEvents
+
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.handlers import commands as commands_module
+
+    monkeypatch.setattr(commands_module, "is_enterprise", lambda: False)
+    monkeypatch.setattr(commands_module, "append_history_record", lambda **_: None)
+    monkeypatch.setattr(commands_module, "append_compact_history_records", lambda **_: None)
+    obs_sdk = ModuleType("openjiuwen.harness.observability")
+    obs_sdk.open_agent_run_span = lambda **_: None  # type: ignore[attr-defined]
+    obs_sdk.close_agent_run_span = lambda *args, **kwargs: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "openjiuwen.harness.observability", obs_sdk)
+    obs_swarm = ModuleType("jiuwenswarm.agents.harness.agent_observability")
+    obs_swarm.sync_agent_observability = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.agents.harness.agent_observability", obs_swarm)
+
+    pushes: list[dict[str, Any]] = []
+    send_response = AsyncMock()
+
+    async def fake_send_push(item: dict[str, Any]) -> None:
+        pushes.append(item)
+
+    async def fake_compress_context(**_: Any) -> dict[str, Any]:
+        fw = Runner.callback_framework
+        await fw.trigger(
+            ContextEvents.CONTEXT_COMPRESSION_STATE,
+            session_id="sess-stream-compact",
+            state={
+                "operation_id": "core-op-stream-1",
+                "status": "started",
+                "phase": "active_compress",
+                "processor": "RoundLevelCompressor",
+                "before": {"messages": 50, "tokens": 150_000, "context_percent": 82},
+                "summary": "Compressing 50 messages",
+            },
+        )
+        with context_compression_operation("core-op-stream-1"):
+            await fw.trigger(
+                LLMCallEvents.LLM_STREAM_OUTPUT,
+                result=SimpleNamespace(content="", reasoning_content="r" * 400),
+            )
+            await fw.trigger(
+                LLMCallEvents.LLM_STREAM_OUTPUT,
+                result=SimpleNamespace(content="s" * 1200, reasoning_content=""),
+            )
+        await fw.trigger(
+            ContextEvents.CONTEXT_COMPRESSION_STATE,
+            session_id="sess-stream-compact",
+            state={
+                "operation_id": "core-op-stream-1",
+                "status": "completed",
+                "phase": "active_compress",
+                "processor": "RoundLevelCompressor",
+            },
+        )
+        return {
+            "result": "compressed",
+            "stats": {"raw_total_tokens": 150_000, "total_tokens": 25_000},
+            "summary": "Compacted summary text",
+            "state": {
+                "processor": "RoundLevelCompressor",
+                "before": {"messages": 50, "tokens": 150_000},
+            },
+        }
+
+    agent = SimpleNamespace(
+        compress_context=fake_compress_context,
+        get_context_usage_event=AsyncMock(return_value=None),
+    )
+    request = AgentRequest(
+        request_id="req-stream-1",
+        channel_id="web",
+        session_id="sess-stream-compact",
+        req_method=ReqMethod.COMMAND_COMPACT,
+        params={"mode": "agent"},
+    )
+    ctx = SimpleNamespace(
+        request=request,
+        services=SimpleNamespace(
+            agent_manager=SimpleNamespace(
+                get_agent_for_session_nowait=lambda **_: agent,
+                get_agent=AsyncMock(return_value=agent),
+            ),
+            send_push=fake_send_push,
+        ),
+        sink=SimpleNamespace(send_response=send_response),
+    )
+
+    await commands_module.handle_command_compact(ctx)
+
+    compression_pushes = [
+        item["payload"]
+        for item in pushes
+        if item["payload"].get("event_type") == "context.compression_state"
+    ]
+    assert len(compression_pushes) >= 3
+    running_pushes = [p for p in compression_pushes if p.get("status") == "running"]
+    assert running_pushes
+    assert any(p["progress"]["generated_chars"] >= 1600 for p in running_pushes)
+    assert compression_pushes[-1]["status"] == "completed"
+    assert compression_pushes[-1]["progress"]["percent"] == 100
+    assert compression_pushes[-1]["progress"]["generated_chars"] == 1600
+
+    # Verify Enterprise status endpoint returns live progress & started_at.
+    op_key = commands_module._compact_operation_key(request)
+    op = commands_module._CompactOperation(
+        operation_id="cmp_status_1",
+        session_id="sess-stream-compact",
+        status="running",
+        started_at=1700000000.0,
+        progress={"stage": "summarizing", "percent": 62, "generated_chars": 1800},
+    )
+    commands_module._COMPACT_OPERATIONS[op_key] = op
+    try:
+        status_response = AsyncMock()
+        status_ctx = SimpleNamespace(
+            request=AgentRequest(
+                request_id="req-status-1",
+                channel_id="web",
+                session_id="sess-stream-compact",
+                req_method=ReqMethod.COMMAND_COMPACT_STATUS,
+                params={"operation_id": "cmp_status_1"},
+            ),
+            services=ctx.services,
+            sink=SimpleNamespace(send_response=status_response),
+        )
+        await commands_module.handle_command_compact_status(status_ctx)
+        status_resp = status_response.await_args.args[0]
+        assert status_resp.ok is True
+        assert status_resp.payload["status"] == "running"
+        assert status_resp.payload["started_at"] == 1700000000.0
+        assert status_resp.payload["progress"]["percent"] == 62
+    finally:
+        commands_module._COMPACT_OPERATIONS.pop(op_key, None)

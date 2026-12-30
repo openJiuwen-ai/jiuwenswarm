@@ -8,8 +8,9 @@ import asyncio
 import datetime as _dt
 import logging
 import os
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from agent_gateway.common.mode_matrix import deprecate_mode, is_team_mode
@@ -23,6 +24,10 @@ from jiuwenswarm.common.version import __version__
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.runtime.request import resolve_agent_request_mode, resolve_request_project_dir
 from jiuwenswarm.server.context import RequestContext
+from jiuwenswarm.server.runtime.session.compression_progress import (
+    build_compression_progress,
+    get_compression_progress_bridge,
+)
 from jiuwenswarm.server.runtime.session.session_history import (
     append_compact_history_records,
     append_history_record,
@@ -94,6 +99,8 @@ class _CompactOperation:
     result: str | None = None
     stats: dict[str, Any] | None = None
     error: str | None = None
+    started_at: float = field(default_factory=time.time)
+    progress: dict[str, Any] | None = None
 
 
 def _compact_operation_key(request: Any) -> tuple[str, str]:
@@ -590,6 +597,7 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
                 extra={
                     "operation_id": operation.operation_id,
                     "status": "running",
+                    "started_at": operation.started_at,
                     "tenant_key": operation_key[0],
                 },
                 mode=params.get("mode", "agent"),
@@ -633,7 +641,11 @@ async def _run_compact_operation(
     terminal_extra: dict[str, Any]
     cancelled = False
     try:
-        payload = await _run_compact_core(ctx, agent_manager)
+        payload = await _run_compact_core(
+            ctx,
+            agent_manager,
+            compact_operation=operation,
+        )
         operation.status = "succeeded"
         operation.result = payload.get("result")
         operation.stats = payload.get("stats")
@@ -785,7 +797,12 @@ async def handle_command_compact_status(ctx: RequestContext) -> None:
             "error": {"code": "INTERNAL_ERROR", "message": operation.error},
         }
     else:
-        payload = {"operation_id": operation.operation_id, "status": operation.status}
+        payload = {
+            "operation_id": operation.operation_id,
+            "status": operation.status,
+            "started_at": operation.started_at,
+            **({"progress": operation.progress} if operation.progress is not None else {}),
+        }
     resp = AgentResponse(
         request_id=request.request_id,
         channel_id=request.channel_id,
@@ -795,7 +812,12 @@ async def handle_command_compact_status(ctx: RequestContext) -> None:
     await ctx.sink.send_response(resp)
 
 
-async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str, Any]:
+async def _run_compact_core(
+    ctx: RequestContext,
+    agent_manager: Any,
+    *,
+    compact_operation: _CompactOperation | None = None,
+) -> dict[str, Any]:
     """手动压缩核心流程（同步响应与企业版后台任务共用），失败抛异常。"""
     request = ctx.request
     # 提前 import 观测 span 工具（同 interface_deep 处理）：原 import 若放 try 内，
@@ -879,42 +901,96 @@ async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str
         run_id=request.request_id,
         execution_subject=execution_subject,
     )
-    try:
-        result_data = await agent.compress_context(
-            session_id=session_id,
-            return_state=True,
-            processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
-            request=request,
-        )
+    compact_op_id = (
+        compact_operation.operation_id
+        if compact_operation is not None
+        else f"cmp_{uuid.uuid4().hex}"
+    )
 
-        result = result_data.get("result")
-        stats = result_data.get("stats")
-        state = result_data.get("state") if isinstance(result_data.get("state"), dict) else {}
-        if result != "compressed" and state.get("status") == "failed":
-            raise RuntimeError(str(state.get("error") or "Context compaction failed"))
-        summary = str(
-            result_data.get("compact_summary")
-            or state.get("compact_summary")
-            or result_data.get("summary")
-            or ""
-        ).strip()
-
-        if result == "compressed" and summary:
-            append_compact_history_records(
-                session_id=session_id,
-                request_id=request.request_id,
-                channel_id=channel_id,
-                summary=summary,
-                timestamp=_dt.datetime.now().timestamp(),
-                trigger="manual",
-                stats=stats,
-                mode=params.get("mode", "agent"),
-            )
+    async def _emit_manual_progress(progress_payload: dict[str, Any]) -> None:
+        if compact_operation is not None:
+            raw_progress = progress_payload.get("progress")
+            if isinstance(raw_progress, dict):
+                compact_operation.progress = dict(raw_progress)
+        try:
             await ctx.services.send_push({
                 "channel_id": channel_id,
                 "session_id": session_id,
-                "payload": build_manual_compact_state(state, summary, stats),
+                "payload": progress_payload,
             })
+        except Exception:  # noqa: BLE001 - progress push must not break /compact
+            logger.debug(
+                "[AgentWebSocketServer] manual compact progress push failed",
+                exc_info=True,
+            )
+
+    try:
+        async with get_compression_progress_bridge().manual_compact_scope(
+            session_id=session_id,
+            operation_id=compact_op_id,
+            on_emit=_emit_manual_progress,
+        ) as progress_sink:
+            if compact_operation is not None:
+                compact_operation.progress = build_compression_progress(
+                    stage="preparing",
+                    percent=5,
+                    step_index=1,
+                    total_steps=4,
+                    expected_chars=progress_sink.expected_chars,
+                    estimated=True,
+                )
+            result_data = await agent.compress_context(
+                session_id=session_id,
+                return_state=True,
+                processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
+                request=request,
+            )
+
+            result = result_data.get("result")
+            stats = result_data.get("stats")
+            state = result_data.get("state") if isinstance(result_data.get("state"), dict) else {}
+            if result != "compressed" and state.get("status") == "failed":
+                raise RuntimeError(str(state.get("error") or "Context compaction failed"))
+            summary = str(
+                result_data.get("compact_summary")
+                or state.get("compact_summary")
+                or result_data.get("summary")
+                or ""
+            ).strip()
+
+            if result == "compressed" and summary:
+                if compact_operation is not None:
+                    compact_operation.progress = build_compression_progress(
+                        stage="committing",
+                        percent=max(progress_sink.last_percent, 96),
+                        step_index=4,
+                        total_steps=4,
+                        generated_chars=progress_sink.generated_chars,
+                        expected_chars=progress_sink.expected_chars,
+                        estimated=True,
+                    )
+                append_compact_history_records(
+                    session_id=session_id,
+                    request_id=request.request_id,
+                    channel_id=channel_id,
+                    summary=summary,
+                    timestamp=_dt.datetime.now().timestamp(),
+                    trigger="manual",
+                    stats=stats,
+                    mode=params.get("mode", "agent"),
+                )
+                completed_payload = build_manual_compact_state(state, summary, stats)
+                completed_payload["operation_id"] = compact_op_id
+                completed_payload["progress"] = progress_sink.build_completed_progress(
+                    before=state.get("before") if isinstance(state.get("before"), dict) else None,
+                )
+                if compact_operation is not None:
+                    compact_operation.progress = dict(completed_payload["progress"])
+                await ctx.services.send_push({
+                    "channel_id": channel_id,
+                    "session_id": session_id,
+                    "payload": completed_payload,
+                })
 
         # /compact runs outside the normal model-call stream, so the
         # Core usage rail has no provider response from which to emit

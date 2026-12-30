@@ -405,6 +405,11 @@ async def _run(host: str, port: int) -> None:
     from jiuwenswarm.server.runtime.mcp.cli_env_patch import install_shell_patch
 
     install_shell_patch()
+    from jiuwenswarm.server.runtime.session.compression_progress import (
+        ensure_compression_progress_bridge_installed,
+    )
+
+    ensure_compression_progress_bridge_installed()
     _end_startup_phase(
         trace_recorder, "startup.phase.front_init", front_init_start_ns
     )

@@ -160,7 +160,10 @@ import {
   clearMemberCompressionEntriesForSession,
   memberCompressionKey,
   nextMemberCompressionSummary,
+  parseContextCompressionMetrics,
+  parseContextCompressionProgress,
 } from '../utils/contextCompression';
+import { useManualCompactStore } from '../stores/manualCompactStore';
 import { makeEventDedupKey } from '../utils/wsEventDedup';
 import {
   normalizeToolCallPayload,
@@ -968,6 +971,10 @@ interface ContextCompressionStatePayload extends Record<string, unknown> {
   processor?: string;
   reason?: string;
   error?: string;
+  progress?: unknown;
+  before?: unknown;
+  after?: unknown;
+  saved?: unknown;
 }
 
 interface PendingContextCompressionStart {
@@ -1933,12 +1940,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         payload.error?.trim() ||
         (payload.status?.trim() ? `Context compression ${payload.status.trim()}` : '');
       if (!summary) return null;
+      const progress = parseContextCompressionProgress(payload.progress);
+      const metrics = parseContextCompressionMetrics(payload);
       return {
         summary,
         operationId: payload.operation_id?.trim() || '',
         phase: payload.phase?.trim() || undefined,
         processor: payload.processor?.trim() || undefined,
         reason: payload.reason?.trim().toLowerCase() || undefined,
+        ...(progress ? { progress } : {}),
+        ...metrics,
       };
     },
     []
@@ -1950,8 +1961,22 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       const runtimeState = buildContextCompressionRuntimeState(payload);
       if (!status || !runtimeState) return;
 
+      const isManualCompactFrame =
+        runtimeState.phase === 'active_compress' &&
+        (useManualCompactStore.getState().runs.has(sessionId) ||
+          runtimeState.operationId.startsWith('cmp_'));
+
       if (status === 'completed') {
         clearPendingContextCompressionStart(sessionId);
+        if (isManualCompactFrame) {
+          useManualCompactStore.getState().updateProgress(sessionId, {
+            operationId: runtimeState.operationId || undefined,
+            processor: runtimeState.processor,
+            summary: runtimeState.summary,
+            progress: runtimeState.progress,
+            beforeTokens: runtimeState.beforeTokens,
+          });
+        }
         const current = contextCompressionSummaryRef.current.get(sessionId) ?? { count: 0, summaries: [] };
         const nextSummary = {
           count: current.count + 1,
@@ -1966,6 +1991,61 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
 
       if (status === 'started' || status === 'running') {
+        // 手动 /compact 期间的流式进度事件路由到 InputArea 的独立进度条，避免对话区重复显示。
+        if (isManualCompactFrame) {
+          useManualCompactStore.getState().updateProgress(sessionId, {
+            operationId: runtimeState.operationId || undefined,
+            processor: runtimeState.processor,
+            summary: runtimeState.summary,
+            progress: runtimeState.progress,
+            beforeTokens: runtimeState.beforeTokens,
+          });
+          return;
+        }
+
+        // 同 operationId 的中间流式进度更新：原地推进进度，保留 startedAt 与防抖计时。
+        const existingRuntime = useChatStore.getState().getRuntime(sessionId)?.contextCompressionRuntime;
+        if (
+          runtimeState.operationId &&
+          existingRuntime?.status === 'running' &&
+          existingRuntime.operationId === runtimeState.operationId
+        ) {
+          const mergedProgress =
+            runtimeState.progress && existingRuntime.progress
+              ? {
+                  ...runtimeState.progress,
+                  percent: Math.max(existingRuntime.progress.percent, runtimeState.progress.percent),
+                  generatedChars: Math.max(
+                    existingRuntime.progress.generatedChars ?? 0,
+                    runtimeState.progress.generatedChars ?? 0,
+                  ),
+                }
+              : runtimeState.progress ?? existingRuntime.progress;
+          useChatStore.getState().setContextCompressionStatus(sessionId, {
+            ...existingRuntime,
+            ...runtimeState,
+            startedAt: existingRuntime.startedAt,
+            ...(mergedProgress ? { progress: mergedProgress } : {}),
+            status: 'running',
+          });
+          return;
+        }
+
+        const existingPending = pendingContextCompressionStartRef.current.get(sessionId);
+        if (
+          runtimeState.operationId &&
+          existingPending &&
+          !existingPending.shown &&
+          existingPending.runtimeState.operationId === runtimeState.operationId
+        ) {
+          existingPending.runtimeState = {
+            ...existingPending.runtimeState,
+            ...runtimeState,
+            startedAt: existingPending.runtimeState.startedAt,
+          };
+          return;
+        }
+
         clearPendingContextCompressionStart(sessionId);
         // 计数不清：contextCompressionSummaryRef 的语义是「本 turn 内累计完成的
         // 压缩次数」，同一 turn 里 Leader/成员会连续多轮压缩，每轮 started 清零
@@ -2073,10 +2153,55 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
 
       if (status === 'started' || status === 'running') {
+        const key = memberCompressionKey(sessionId, memberId);
+        const existingMemberRuntime = useSessionStore
+          .getState()
+          .getRuntime(sessionId)
+          ?.teamMemberContextCompression[memberId]?.runtime;
+        if (
+          runtimeState.operationId &&
+          existingMemberRuntime?.status === 'running' &&
+          existingMemberRuntime.operationId === runtimeState.operationId
+        ) {
+          const mergedProgress =
+            runtimeState.progress && existingMemberRuntime.progress
+              ? {
+                  ...runtimeState.progress,
+                  percent: Math.max(existingMemberRuntime.progress.percent, runtimeState.progress.percent),
+                  generatedChars: Math.max(
+                    existingMemberRuntime.progress.generatedChars ?? 0,
+                    runtimeState.progress.generatedChars ?? 0,
+                  ),
+                }
+              : runtimeState.progress ?? existingMemberRuntime.progress;
+          setTeamMemberContextCompressionStatus(sessionId, memberId, {
+            ...existingMemberRuntime,
+            ...runtimeState,
+            startedAt: existingMemberRuntime.startedAt,
+            ...(mergedProgress ? { progress: mergedProgress } : {}),
+            status: 'running',
+          });
+          return;
+        }
+
+        const existingPending = pendingTeamMemberContextCompressionStartRef.current.get(key);
+        if (
+          runtimeState.operationId &&
+          existingPending &&
+          !existingPending.shown &&
+          existingPending.runtimeState.operationId === runtimeState.operationId
+        ) {
+          existingPending.runtimeState = {
+            ...existingPending.runtimeState,
+            ...runtimeState,
+            startedAt: existingPending.runtimeState.startedAt,
+          };
+          return;
+        }
+
         clearPendingTeamMemberContextCompressionStart(sessionId, memberId);
         // 计数保留：成员的「完成 N 次」与主会话同理按 turn 累计，
         // started 不清（理由同主会话分支）；中断轮由收尾抑制负责。
-        const key = memberCompressionKey(sessionId, memberId);
         const pending: PendingContextCompressionStart = {
           // 成员压缩与 leader 压缩各自独立计时，同样每轮 started 重新开始。
           runtimeState: { ...runtimeState, startedAt: Date.now() },

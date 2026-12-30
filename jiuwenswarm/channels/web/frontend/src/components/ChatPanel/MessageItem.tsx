@@ -30,10 +30,16 @@ import { useTranslation } from 'react-i18next';
 import {
   contextCompressionElapsedText,
   contextCompressionInterruptedText,
-  contextCompressionRunningText,
+  contextCompressionStageText,
   contextCompressionTerminalText,
+  formatCompressionResultMetric,
+  formatCompressionTokenCount,
 } from '../../utils/contextCompression';
-import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
+import {
+  useContextCompressionElapsed,
+  useMonotonicCompressionPercent,
+} from '../../hooks/useCompressionElapsed';
+import { ContextCompressionProgressBar } from './ContextCompressionProgressBar';
 import {
   Message,
   FileDownloadItem,
@@ -803,11 +809,20 @@ export function ContextCompressionLines({
 }) {
   const { t } = useTranslation();
   const runningElapsedSeconds = useContextCompressionElapsed(runtime);
+  const progressPercent = useMonotonicCompressionPercent({
+    runKey: runtime?.operationId || runtime?.startedAt,
+    status: runtime?.status,
+    progress: runtime?.progress,
+    processor: runtime?.processor,
+    elapsedSeconds: runningElapsedSeconds,
+    beforeTokens: runtime?.beforeTokens ?? runtime?.progress?.targetTokens,
+  });
   const showRuntime = Boolean(runtime?.summary);
   const finalSummary = !runtime && showSummary && summary && summary.count > 0 ? summary : null;
   if (!showRuntime && !finalSummary) return null;
 
   const isRunning = runtime?.status === 'running';
+  const isCompleted = runtime?.status === 'completed';
   const isFailed = runtime?.status === 'failed';
   // 用户暂停/取消的压缩：SDK 发 cancelled/paused（reason=user_cancel/user_pause），
   // 按中断呈现中性文案，不进 failed 红色态。
@@ -818,30 +833,43 @@ export function ContextCompressionLines({
     .map((item, index) => `${index + 1}. ${item}`)
     .join('\n');
 
+  const runtimeLabel = isRunning
+    ? contextCompressionStageText(t, {
+        stage: runtime?.progress?.stage,
+        processor: runtime?.processor,
+        fallback: runtime?.summary ?? '',
+      })
+    : terminalText ?? runtime?.summary ?? '';
+  const targetTokens = runtime?.beforeTokens ?? runtime?.progress?.targetTokens;
+  const runtimeMeta = isRunning
+    ? (targetTokens ? `~${formatCompressionTokenCount(targetTokens)} tokens` : null)
+    : isCompleted
+      ? formatCompressionResultMetric(runtime?.beforeTokens, runtime?.afterTokens, runtime?.savedPercent)
+      : null;
+
   return (
     <div className="context-compression-lines" data-testid="chat-panel-context-compression-lines">
-      {showRuntime && (
+      {showRuntime && runtime && (
         <div
-          className={clsx(
-            'mt-2 flex items-center gap-1.5 text-xs',
-            isFailed ? 'text-danger' : 'text-text-muted'
-          )}
+          className="mt-2"
           data-testid="chat-panel-context-compression-runtime"
           data-variant={isRunning ? 'running' : isFailed ? 'failed' : interruptedText ? 'cancelled' : 'done'}
         >
-          <span className={clsx(isRunning && 'context-compression-running-text')}>
-            {isRunning
-              ? contextCompressionRunningText(t, runtime?.processor, runtime?.summary ?? '')
-              : terminalText ?? runtime?.summary}
-          </span>
-          {isRunning && runningElapsedSeconds !== undefined && (
-            <span
-              className="context-compression-elapsed"
-              data-testid="chat-panel-context-compression-elapsed"
-            >
-              {contextCompressionElapsedText(t, runningElapsedSeconds)}
-            </span>
-          )}
+          <ContextCompressionProgressBar
+            status={runtime.status}
+            variant="standard"
+            label={runtimeLabel}
+            percent={progressPercent}
+            metaText={runtimeMeta}
+            elapsedText={
+              isRunning && runningElapsedSeconds !== undefined
+                ? contextCompressionElapsedText(t, runningElapsedSeconds)
+                : undefined
+            }
+            showPercent={isRunning || isCompleted}
+            showTrack={isRunning || isCompleted || Boolean(interruptedText)}
+            testIdPrefix="chat-panel-context-compression"
+          />
         </div>
       )}
       {finalSummary && (

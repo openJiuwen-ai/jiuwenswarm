@@ -25,7 +25,6 @@ import {
   type RefObject,
   type SVGProps,
 } from 'react';
-import { create } from 'zustand';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -262,8 +261,17 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { CodeBranchSelector } from '../../features/code-mode/CodeBranchSelector';
 import { generateUuidV4 } from '../../utils/uuid';
 import { buildInstalledSkillNames, filterEnabledMySkills } from '../../utils/mySkills';
-import { contextCompressionElapsedText, resolveCompactStartedAt } from '../../utils/contextCompression';
-import { useElapsedSeconds } from '../../hooks/useCompressionElapsed';
+import {
+  contextCompressionElapsedText,
+  contextCompressionStageText,
+  formatCompressionTokenCount,
+} from '../../utils/contextCompression';
+import {
+  useElapsedSeconds,
+  useMonotonicCompressionPercent,
+} from '../../hooks/useCompressionElapsed';
+import { useManualCompactStore } from '../../stores/manualCompactStore';
+import { ContextCompressionProgressBar } from './ContextCompressionProgressBar';
 import {
   createAgentManagementClient,
   createAgentGroupManagementClient,
@@ -898,8 +906,8 @@ function buildSubmitContent(
 }
 
 // Switching to the welcome page unmounts InputArea, but the command keeps running.
-// A single timestamp per session tracks both the input lock and elapsed time.
-const useCompactStarts = create<ReadonlyMap<string, number>>(() => new Map());
+// Shared per-session state lives in useManualCompactStore so WebSocket progress pushes,
+// Enterprise polling, and ContextUsageIndicator all stay in sync.
 
 export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function InputArea(
   {
@@ -1085,9 +1093,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
   const conversationId = useOrganizationConversationKey(activeSessionId);
   const hasPendingQuestion = Boolean(useQuestionConversation(activeSessionId, conversationId).pending);
-  const compactStartedAt = useCompactStarts((starts) => resolveCompactStartedAt(starts, activeSessionId));
+  const manualCompactRun = useManualCompactStore((state) =>
+    activeSessionId ? state.runs.get(activeSessionId) : undefined,
+  );
+  const compactStartedAt = manualCompactRun?.startedAt;
   const isCompactRunning = compactStartedAt !== undefined;
   const compactElapsedSeconds = useElapsedSeconds(compactStartedAt, isCompactRunning);
+  const compactProgressPercent = useMonotonicCompressionPercent({
+    runKey: manualCompactRun?.operationId ?? compactStartedAt,
+    status: isCompactRunning ? 'running' : undefined,
+    progress: manualCompactRun?.progress,
+    processor: manualCompactRun?.processor,
+    elapsedSeconds: compactElapsedSeconds,
+    beforeTokens: manualCompactRun?.beforeTokens ?? manualCompactRun?.progress?.targetTokens,
+  });
   // 并行场景：一个 agent 等人工、其它 agent 还在跑时开放输入以便 supplement，故要
   // pendingQuestion 且无 running agent 才锁（而不是有 pendingQuestion 即锁）。
   const hasRunningAgent = useSessionStore((s) => {
@@ -3186,17 +3205,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
 
       const sessionId = context.sessionId;
-      if (useCompactStarts.getState().has(sessionId)) return;
+      if (useManualCompactStore.getState().runs.has(sessionId)) return;
 
-      useCompactStarts.setState((starts) => new Map(starts).set(sessionId, Date.now()), true);
+      useManualCompactStore.getState().start(sessionId);
       try {
         await command.execute(context, args);
       } finally {
-        useCompactStarts.setState((starts) => {
-          const next = new Map(starts);
-          next.delete(sessionId);
-          return next;
-        }, true);
+        useManualCompactStore.getState().finish(sessionId);
       }
     },
     [activeSessionId, planActive, pushAttachmentAlert, t],
@@ -4571,20 +4586,35 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         {isCompactRunning && (
           <div
             className="chat-input-compact-progress"
-            role="status"
-            aria-live="polite"
             data-testid="chat-panel-input-compact-progress"
           >
-            <Loader2 className="chat-input-compact-progress__spinner" size={16} strokeWidth={1.8} aria-hidden="true" />
-            <span>{t('chat.contextCompressionCommandRunning')}</span>
-            {compactElapsedSeconds !== undefined && (
-              <span
-                className="chat-input-compact-progress__elapsed context-compression-elapsed"
-                data-testid="chat-panel-input-compact-elapsed"
-              >
-                {contextCompressionElapsedText(t, compactElapsedSeconds)}
-              </span>
-            )}
+            <ContextCompressionProgressBar
+              status="running"
+              variant="standard"
+              label={
+                manualCompactRun?.progress?.stage || manualCompactRun?.processor
+                  ? contextCompressionStageText(t, {
+                      stage: manualCompactRun?.progress?.stage,
+                      processor: manualCompactRun?.processor,
+                      fallback: t('chat.contextCompressionCommandRunning'),
+                    })
+                  : t('chat.contextCompressionCommandRunning')
+              }
+              percent={compactProgressPercent}
+              metaText={
+                manualCompactRun?.beforeTokens ?? manualCompactRun?.progress?.targetTokens
+                  ? `~${formatCompressionTokenCount(
+                      (manualCompactRun?.beforeTokens ?? manualCompactRun?.progress?.targetTokens)!,
+                    )} tokens`
+                  : undefined
+              }
+              elapsedText={
+                compactElapsedSeconds !== undefined
+                  ? contextCompressionElapsedText(t, compactElapsedSeconds)
+                  : undefined
+              }
+              testIdPrefix="chat-panel-input-compact"
+            />
           </div>
         )}
         <div
