@@ -22,7 +22,7 @@ from jiuwenswarm.agents.harness.common.multimodal.image_budget import (
 )
 from jiuwenswarm.agents.harness.common.rails import MultimodalImageRail
 from jiuwenswarm.common.model_config_validation import is_placeholder_api_base
-from jiuwenswarm.common.model_identity import normalize_model_client_config_for_identity
+from jiuwenswarm.common.model_client_normalize import normalize_model_client_config_for_identity
 from jiuwenswarm.common.local_env_config import read_env
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     apply_audio_model_config_from_yaml,

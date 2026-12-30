@@ -2102,8 +2102,9 @@ def _infer_is_default(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     规则：
     - 显式 ``is_default=True`` 的条目保留，不再按 model_name 折叠为仅首条；但同一
-      model_name 组内**完全相同的实例**（同 alias、同 identity 引用、同凭证指纹，
-      即共用同一 ``model_key``）只保留首个 True，其余置 False，避免重复行制造多个默认；
+      model_name 组内**完全相同的实例**（同 identity 引用、同凭证指纹，即共用同一
+      ``model_key``）只保留首个 True，其余置 False，避免重复行制造多个默认；alias
+      只是展示名/二级查找键，不参与实例身份判定（与 adapter 缓存去重口径一致）；
     - 同 model_name 组内没有显式 True 时，按配置顺序首条为 True，其余为 False。
     """
     from collections import OrderedDict
@@ -2124,13 +2125,28 @@ def _infer_is_default(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for j, idx in enumerate(indices):
                 result[idx]["is_default"] = j == 0
             continue
+        if len(explicit_true) == 1:
+            # 组内至多一个显式 True，无需判定重复实例（跳过归一/指纹计算）。
+            keep = explicit_true[0]
+            for idx in indices:
+                result[idx]["is_default"] = idx == keep
+            continue
 
-        seen_instances: set[tuple[str, str, str]] = set()
+        seen_instances: set[tuple[str, str]] = set()
         for idx in indices:
             if result[idx].get("is_default") is not True:
                 result[idx]["is_default"] = False
                 continue
-            signature = _model_instance_signature(result[idx])
+            try:
+                signature = _model_instance_signature(result[idx])
+            except Exception:
+                # 签名不可计算时视为不同实例（保留显式 True），不影响配置解析。
+                logger.debug(
+                    "_model_instance_signature unavailable; keep explicit default",
+                    exc_info=True,
+                )
+                result[idx]["is_default"] = True
+                continue
             if signature in seen_instances:
                 result[idx]["is_default"] = False
                 continue
@@ -2140,28 +2156,40 @@ def _infer_is_default(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def _model_instance_signature(entry: dict[str, Any]) -> tuple[str, str, str]:
-    """条目实例签名：``(alias 去空白, identity 引用, 凭证指纹)``。
+def _model_instance_signature(entry: dict[str, Any]) -> tuple[str, str]:
+    """条目实例签名：``(identity 引用, 凭证指纹)``。
 
-    凭证归一（MaaS 回填、tip headers 合并等）与 adapter 构建 ``Model`` 共用
-    ``normalize_model_client_config_for_identity``，使签名与 ``model_key`` 同源。
+    alias 只是展示名/二级查找键，不参与实例身份判定；口径与 ``compute_model_keys``
+    及 adapter 模型缓存去重一致（identity + 凭证指纹）。凭证归一（MaaS 回填、tip
+    headers 合并等）与 adapter 构建 ``Model`` 共用
+    ``normalize_model_client_config_for_identity``，使签名与 ``model_key`` 同源；
+    归一不输出日志（``emit_logs=False``）。
     """
     import copy
 
+    from jiuwenswarm.common.model_client_normalize import (
+        normalize_model_client_config_for_identity,
+    )
     from jiuwenswarm.common.model_identity import (
         build_model_credential_fingerprint,
         build_model_identity_reference,
-        normalize_model_client_config_for_identity,
     )
 
     mcc = entry.get("model_client_config")
     if not isinstance(mcc, dict):
         mcc = {}
     normalized_mcc = copy.deepcopy(mcc)
-    normalized_fields = normalize_model_client_config_for_identity(normalized_mcc)
+    try:
+        normalized_fields = normalize_model_client_config_for_identity(
+            normalized_mcc,
+            emit_logs=False,
+        )
+    except Exception:
+        # 归一失败不得让配置解析抛错：退回按原始字段计算签名。
+        normalized_mcc = copy.deepcopy(mcc)
+        normalized_fields = normalized_mcc
     model_name = normalized_mcc.get("model_name", "")
     return (
-        str(entry.get("alias") or "").strip(),
         build_model_identity_reference(model_name, normalized_mcc),
         build_model_credential_fingerprint(normalized_fields),
     )
@@ -2188,10 +2216,12 @@ def compute_model_keys(entries: list[dict[str, Any]]) -> list[str]:
     """
     import copy
 
+    from jiuwenswarm.common.model_client_normalize import (
+        normalize_model_client_config_for_identity,
+    )
     from jiuwenswarm.common.model_identity import (
         build_model_credential_fingerprint,
         build_model_identity_reference,
-        normalize_model_client_config_for_identity,
     )
 
     counters: dict[str, int] = {}

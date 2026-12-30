@@ -4,12 +4,14 @@
 
 覆盖 R1（解析归一：同名多条保留 alias 与显式 is_default）、
 R4（``model_key`` 与 adapter 缓存注册同源）、``_infer_is_default`` 保守化
-（同组重复的相同实例只保留首个 True，不同实例各自保留）。
+（同组重复的相同实例只保留首个 True，不同实例各自保留；实例身份 = identity
+引用 + 凭证指纹，alias 不参与）。
 """
 
 from __future__ import annotations
 
 import copy
+import logging
 
 import pytest
 
@@ -49,10 +51,11 @@ def _entry(
     is_default: bool | None = None,
     tenant: str | None = None,
     temperature: float = 0.6,
+    api_base: str = _API_BASE,
 ) -> dict:
     """构造一条 models.defaults 条目（alias/is_default 位于条目顶层）。"""
     entry: dict = {
-        "model_client_config": _mcc(model_name, tenant),
+        "model_client_config": _mcc(model_name, tenant, api_base=api_base),
         "model_config_obj": {"temperature": temperature, "max_tokens": 32768},
         "modalities": "text",
     }
@@ -120,7 +123,7 @@ class TestGetDefaultModelsNormalization:
         assert [m["is_default"] for m in models] == [True, True]
 
     def test_duplicate_identical_instances_keep_only_first_true(self):
-        # 历史模板重复行：同 model_name + 同 alias + 同凭证 → 只保留首个 True
+        # 历史模板重复行：同 model_name + 同凭证 → 只保留首个 True
         entries = [
             _entry("deepseek", alias="deepseek-v4-flash", is_default=True, tenant="a"),
             _entry("deepseek", alias="deepseek-v4-flash", is_default=True, tenant="a"),
@@ -130,23 +133,48 @@ class TestGetDefaultModelsNormalization:
 
         assert [m["is_default"] for m in models] == [True, False]
 
-    @pytest.mark.parametrize(
-        "first,second",
-        [
-            (
-                _entry("deepseek", alias="a", is_default=True, tenant="a"),
-                _entry("deepseek", alias="b", is_default=True, tenant="a"),
-            ),  # 同凭证不同 alias → 不同实例
-            (
-                _entry("deepseek", alias="a", is_default=True, tenant="a"),
-                _entry("deepseek", alias="a", is_default=True, tenant="b"),
-            ),  # 同 alias 不同凭证 → 不同实例
-        ],
-    )
-    def test_distinct_instances_both_keep_true(self, first, second):
-        models = get_default_models(_config([first, second]))
+    def test_same_credentials_different_alias_share_instance_identity(self):
+        # alias 只是展示名/二级查找键，不参与实例身份：同凭证不同 alias 共用同一
+        # model_key，只保留首个显式 True（与 adapter 缓存去重口径一致）。
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="b", is_default=True, tenant="a"),
+        ]
+
+        models = get_default_models(_config(entries))
+
+        assert [m["is_default"] for m in models] == [True, False]
+        assert compute_model_keys(models) == ["deepseek#0", "deepseek#0"]
+
+    def test_distinct_credentials_keep_both_true(self):
+        # 同 alias、不同凭证 → 不同实例（同 alias 不足以判等）
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="a", is_default=True, tenant="b"),
+        ]
+
+        models = get_default_models(_config(entries))
 
         assert [m["is_default"] for m in models] == [True, True]
+        assert compute_model_keys(models) == ["deepseek#0", "deepseek#1"]
+
+    def test_distinct_identity_keeps_both_true(self):
+        # 同凭证、不同 identity（api_base）→ 不同实例，各自保留 True
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry(
+                "deepseek",
+                alias="b",
+                is_default=True,
+                tenant="a",
+                api_base="http://other-gateway.example/v1",
+            ),
+        ]
+
+        models = get_default_models(_config(entries))
+
+        assert [m["is_default"] for m in models] == [True, True]
+        assert compute_model_keys(models) == ["deepseek#0", "deepseek#1"]
 
     def test_group_without_explicit_default_marks_first_only(self):
         entries = [
@@ -167,6 +195,114 @@ class TestGetDefaultModelsNormalization:
         get_default_models(config)
 
         assert config == snapshot
+
+
+class TestInferIsDefaultRobustness:
+    """``_infer_is_default`` 签名计算：省 I/O、不抛错、不产生日志噪声。"""
+
+    def test_single_explicit_true_skips_signature_computation(self, monkeypatch):
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            "jiuwenswarm.common.config._model_instance_signature",
+            lambda entry: calls.append(entry) or ("ref", "fp"),
+        )
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="b", tenant="b"),
+        ]
+
+        models = get_default_models(_config(entries))
+
+        assert [m["is_default"] for m in models] == [True, False]
+        assert calls == []
+
+    def test_no_explicit_true_skips_signature_computation(self, monkeypatch):
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            "jiuwenswarm.common.config._model_instance_signature",
+            lambda entry: calls.append(entry) or ("ref", "fp"),
+        )
+        entries = [
+            _entry("deepseek", alias="a", tenant="a"),
+            _entry("deepseek", alias="b", tenant="b"),
+        ]
+
+        models = get_default_models(_config(entries))
+
+        assert [m["is_default"] for m in models] == [True, False]
+        assert calls == []
+
+    def test_signature_normalization_emits_no_logs(self, monkeypatch):
+        import jiuwenswarm.common.model_client_normalize as norm
+
+        captured: dict = {}
+        real = norm.normalize_model_client_config_for_identity
+
+        def _spy(mcc, **kwargs):
+            captured.update(kwargs)
+            return real(mcc, **kwargs)
+
+        monkeypatch.setattr(norm, "normalize_model_client_config_for_identity", _spy)
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="b", is_default=True, tenant="a"),
+        ]
+
+        get_default_models(_config(entries))
+
+        assert captured.get("emit_logs") is False
+
+    def test_emit_logs_false_silences_normalize_logs(self, monkeypatch, caplog):
+        import jiuwenswarm.common.local_env_config as local_env_config
+        from jiuwenswarm.common.model_client_normalize import (
+            normalize_model_client_config_for_identity,
+        )
+
+        monkeypatch.setattr(
+            local_env_config,
+            "read_default_headers",
+            lambda: {"Authorization": "Basic tip-token"},
+        )
+        with caplog.at_level(logging.DEBUG):
+            normalize_model_client_config_for_identity(
+                _mcc("deepseek", "a"), emit_logs=False
+            )
+        assert not [
+            r
+            for r in caplog.records
+            if r.name.startswith("jiuwenswarm.common.model_client_normalize")
+        ]
+
+    def test_normalize_failure_falls_back_without_raising(self, monkeypatch):
+        import jiuwenswarm.common.model_client_normalize as norm
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("normalize failed")
+
+        monkeypatch.setattr(norm, "normalize_model_client_config_for_identity", _boom)
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="b", is_default=True, tenant="a"),
+        ]
+
+        models = get_default_models(_config(entries))
+
+        # 回退按原始字段计算签名：同凭证仍折叠为仅首个 True
+        assert [m["is_default"] for m in models] == [True, False]
+
+    def test_signature_failure_treats_entries_as_distinct(self, monkeypatch):
+        def _boom(entry):
+            raise RuntimeError("signature failed")
+
+        monkeypatch.setattr("jiuwenswarm.common.config._model_instance_signature", _boom)
+        entries = [
+            _entry("deepseek", alias="a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="b", is_default=True, tenant="a"),
+        ]
+
+        models = get_default_models(_config(entries))
+
+        assert [m["is_default"] for m in models] == [True, True]
 
 
 class TestComputeModelKeys:
