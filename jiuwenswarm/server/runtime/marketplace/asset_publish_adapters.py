@@ -7,6 +7,7 @@ reads user configuration, imports packaged code, or connects to an MCP server.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -275,7 +276,33 @@ def _check_config(value, key=""):
             )
 
 
-def _skill(root, identity, metadata, *, allow_pack=False):
+def _validate_swarm_script_expert_refs(root: Path) -> None:
+    """Reject direct expert options in Python scripts, without executing them."""
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.casefold() != ".py":
+            continue
+        relative = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_bytes(), filename=relative)
+        except (OSError, SyntaxError, ValueError):
+            _fail(field=relative, message="Invalid Python script")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.keyword):
+                found = node.arg == "agent_template"
+            elif isinstance(node, ast.Subscript):
+                found = isinstance(node.slice, ast.Constant) and node.slice.value == "agent_template"
+            elif isinstance(node, ast.Dict):
+                found = any(
+                    isinstance(key, ast.Constant) and key.value == "agent_template"
+                    for key in node.keys
+                )
+            else:
+                continue
+            if found:
+                _fail("SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED", relative)
+
+
+def _skill(root, identity, metadata, *, allow_pack=False, for_publish=True):
     path = _path(root, "SKILL.md", "SKILL.md")
     try:
         raw = path.read_text(encoding="utf-8-sig")
@@ -291,6 +318,8 @@ def _skill(root, identity, metadata, *, allow_pack=False):
         _fail("SKILLPACK_REQUIRES_COORDINATOR", "kind", "Use the SkillPack publishing plan")
     _text(front.get("name"), "name")
     _text(front.get("description"), "description")
+    if for_publish and str(front.get("kind") or "").strip().casefold() in {"swarm-skill", "team-skill"}:
+        _validate_swarm_script_expert_refs(root)
     if front.get("kind") == "team-skill" or metadata.get("skill_type") == "teamskills":
         roles = front.get("roles")
         if (
@@ -629,7 +658,7 @@ def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> 
 
 
 def normalize_and_validate(
-    snapshot: Path, identity: PublishIdentity, metadata: dict[str, object]
+    snapshot: Path, identity: PublishIdentity, metadata: dict[str, object], *, for_publish: bool = True,
 ) -> dict[str, object]:
     """Normalize identity only in an already private, bounded snapshot."""
     root = Path(snapshot)
@@ -645,7 +674,7 @@ def normalize_and_validate(
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", identity.package_name):
         _fail(field="package_name", message="Publish name must be a machine identifier")
     if identity.kind == "skill":
-        return _skill(root, identity, metadata)
+        return _skill(root, identity, metadata, for_publish=for_publish)
     if identity.kind == "skillpack":
         return _skillpack(root, identity, metadata)
     if identity.kind == "agent_group":

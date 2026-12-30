@@ -819,6 +819,8 @@ Use `swarmskill-creator`'s CONVERT mode to transform an existing single-Agent Sk
 
 After creation, you can share your Swarm Skill with the community to build the team skill ecosystem together. You can publish from the WorkSwarm desktop app (recommended), from the Hub website, or from the TUI command line.
 
+When publishing through WorkSwarm or the TUI, packages with `kind: swarm-skill` (or the legacy `team-skill`) are rejected if their Python scripts directly use `agent_template` as a dictionary key, subscript, or keyword argument: other users may not have the referenced expert. Mentions in documentation, comments, and prompt text do not trigger this restriction. Ordinary Skills, local packing, and execution are unaffected. The check neither follows dynamically constructed field names nor executes scripts.
+
 **Step 1: Validate completeness**
 
 ```bash

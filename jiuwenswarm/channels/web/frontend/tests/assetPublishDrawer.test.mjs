@@ -538,6 +538,42 @@ test('an oversized app entry head gives a specific way to retry', async () => {
   }
 });
 
+test('SwarmSkill expert reference errors are localized and prevent submission', async (t) => {
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  t.mock.method(webClient, 'getState', () => 'ready');
+  t.mock.method(assetPublishApi, 'authMode', async () => ({ auth_mode: 'gitcode' }));
+  t.mock.method(assetPublishApi, 'records', async () => ({ records: [] }));
+  const oldToken = sessionStorage.getItem('marketplace_oauth_access_token');
+  sessionStorage.setItem('marketplace_oauth_access_token', 'test-token');
+  const { describe, prepare, commit } = assetPublishApi;
+  let commits = 0;
+  assetPublishApi.describe = async () => description;
+  assetPublishApi.prepare = async () => { throw { code: 'SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED' }; };
+  assetPublishApi.commit = async () => { commits += 1; };
+  try {
+    await act(async () => root.render(React.createElement(AssetPublishHost)));
+    await act(async () => openAssetPublish({ kind: 'skill', local_id: 'swarm-expert-demo' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    await tick();
+    assert.match(find('asset-publish-error').textContent, /agent_template.*cannot be published/);
+    assert.equal(find('asset-publish-commit').disabled, true);
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.match(find('asset-publish-error').textContent, /agent_template.*暂不支持发布/);
+    assert.equal(commits, 0);
+  } finally {
+    assetPublishApi.describe = describe;
+    assetPublishApi.prepare = prepare;
+    assetPublishApi.commit = commit;
+    await act(async () => i18next.changeLanguage('en'));
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    if (oldToken === null) sessionStorage.removeItem('marketplace_oauth_access_token');
+    else sessionStorage.setItem('marketplace_oauth_access_token', oldToken);
+  }
+});
+
 test('an invalid registered app version points at re-registration, not the locked field', async () => {
   const describe = assetPublishApi.describe;
   assetPublishApi.describe = async () => ({ ...description, defaults: { ...defaults, version: 'v1' } });

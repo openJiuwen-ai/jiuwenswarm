@@ -74,6 +74,50 @@ def test_rejects_invalid_skill_frontmatter(tmp_path, header):
         run(tmp_path, "skill")
 
 
+@pytest.mark.parametrize("kind", ["swarm-skill", "team-skill"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+@pytest.mark.parametrize("script", [
+    'options = {"agent_template": "reviewer"}',
+    'options["agent_template"] = "reviewer"',
+    'expert = options["agent_template"]',
+    'options = dict(agent_template="reviewer")',
+    'options.update(agent_template="reviewer")',
+])
+def test_swarm_skill_rejects_direct_script_expert_references(tmp_path, kind, encoding, script):
+    (tmp_path / "SKILL.md").write_text(
+        f"---\nname: demo\ndescription: Demo\nkind: {kind}\nroles: [{{id: a}}, {{id: b}}]\n---\nbody",
+        encoding=encoding,
+    )
+    helper = tmp_path / "scripts" / "helpers" / "review.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(script, encoding="utf-8")
+    with pytest.raises(PublishValidationError) as error:
+        run(tmp_path, "skill")
+    assert error.value.code == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED"
+    assert error.value.field == "scripts/helpers/review.py"
+
+
+def test_swarm_skill_allows_expert_mentions_outside_script_fields(tmp_path):
+    (tmp_path / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo\nkind: swarm-skill\n---\n"
+        'Example: options={"agent_template": "reviewer"}', encoding="utf-8",
+    )
+    (tmp_path / "reference.md").write_text('options["agent_template"]', encoding="utf-8")
+    (tmp_path / "workflow.py").write_text(
+        '\"\"\"Documentation mentions agent_template.\"\"\"\n'
+        '# options = {"agent_template": "reviewer"}\n'
+        'prompt = \'Explain {"agent_template": "reviewer"}\'\n'
+        'options = {"model": "demo"}\n', encoding="utf-8",
+    )
+    assert run(tmp_path, "skill")["dependencies"] == []
+
+
+def test_ordinary_skill_does_not_apply_swarm_expert_restriction(tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\nname: demo\ndescription: Demo\n---\nbody", encoding="utf-8")
+    (tmp_path / "workflow.py").write_text('options = {"agent_template": "reviewer"}', encoding="utf-8")
+    assert run(tmp_path, "skill")["wrapper"]["runtime"] == {"type": "skill"}
+
+
 @pytest.mark.parametrize(
     "key", ["persona", "agent_card", "model", "subagents", "memories", "rubrics"]
 )

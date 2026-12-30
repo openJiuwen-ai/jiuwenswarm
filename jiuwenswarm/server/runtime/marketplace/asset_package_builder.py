@@ -65,6 +65,7 @@ def build_asset_package(
     *,
     limits: PackageLimits | None = None,
     exclude_paths: tuple[Path, ...] = (),
+    for_publish: bool = True,
 ) -> PreparedPackage:
     """发布场景打包：安全快照 → 归一化 → 布局组装 → 确定性 zip。"""
     from . import asset_publish_adapters
@@ -99,7 +100,7 @@ def build_asset_package(
             ):
                 validate_environment_template(template)
         details = asset_publish_adapters.normalize_and_validate(
-            snapshot, identity, metadata
+            snapshot, identity, metadata, for_publish=for_publish,
         )
         current_files, _ = collect_publish_files(
             source, limits=limits, exclude_paths=exclude_paths, app_payload=app_payload

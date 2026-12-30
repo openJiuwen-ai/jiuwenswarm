@@ -9587,6 +9587,7 @@
     },
     "errors": {
       "desktopNotReady": "Desktop browser support is not ready yet. Try again.",
+      "swarmSkillExpertReference": "This SwarmSkill script uses agent_template and cannot be published yet. Remove the expert reference and try again.",
       "popupBlocked": "The browser blocked the authorization window. Allow new tabs and try again.",
       "openBrowserFailed": "Could not open the system browser. Try again.",
       "oauthUnavailable": "OAuth sign-in is unavailable"

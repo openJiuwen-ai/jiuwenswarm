@@ -832,6 +832,8 @@ python3 /root/.jiuwenswarm/agent/workspace/skills/swarmskill-creator/scripts/val
 
 创建完成后，可以将 Swarm Skill 分享到社区，共建团队技能生态。可以通过 WorkSwarm 桌面端（推荐）、Hub 网站或 TUI 命令行发布。
 
+通过 WorkSwarm 或 TUI 发布时，若 `kind: swarm-skill`（兼容 `team-skill`）包内的 Python 脚本直接使用 `agent_template` 字典键、下标或关键字参数，将拒绝发布，避免其他使用者缺少对应专家。说明文档、注释和提示词中的文字不触发此限制；普通 Skill、本地打包及运行不受影响。检查不追踪动态拼接的字段名，也不执行脚本。
+
 **步骤一：验证完整性**
 
 ```bash

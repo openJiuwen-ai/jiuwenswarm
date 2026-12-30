@@ -108,7 +108,7 @@ export interface TeamMemberIdentity {
   mode?: string;
   /** 外部 CLI 后端名：claude / codex / ... */
   cliAgent?: string | null;
-  /** swarmflow 专家节点引用的专家团成员名；非空即认作专家 */
+  /** Expert template reference; independent of the runtime or group binding. */
   agentTemplate?: string | null;
   /** 是绑定专家团包里的成员（含专家节点与真实预定义成员）：带 ★ 的插画外观 */
   packageMember?: boolean;
@@ -150,6 +150,9 @@ export function resolveTeamMemberAvatar(
     };
   }
 
+  // Expert status applies to both native and external runtimes.
+  const isExpert = Boolean(identity?.agentTemplate || identity?.packageMember);
+
   // 外部 CLI 成员认后端的脸：同一队里可能同时有 Claude Code 和 Codex，用哈希插画
   // 就完全看不出谁是谁。品牌图标底色自带，套彩色底会脏，故给中性底。
   const cliKey = resolveCliAvatarKey(identity?.cliAgent);
@@ -159,14 +162,12 @@ export function resolveTeamMemberAvatar(
       kind: 'cli',
       normalizedId,
       backgroundColor: CLI_AGENT_AVATAR_BACKGROUND,
+      ...(isExpert ? { badge: 'expert' as const } : {}),
     };
   }
 
   const hashKey = normalizedId || 'unknown_member';
   const hash = hashMemberKey(hashKey);
-  // 专家团成员：swarmflow 点名的专家节点，或名册里来自同一个包的预定义成员。
-  const isExpert = Boolean(identity?.agentTemplate || identity?.packageMember);
-
   // 包内图片一律不用：多数包只有一张团级图，成员间会撞脸；专家统一带 ★ 的插画。
 
   // 人类成员单独一套：这一格背后是真人，和 AI 队友混用同一套插画会误导。
