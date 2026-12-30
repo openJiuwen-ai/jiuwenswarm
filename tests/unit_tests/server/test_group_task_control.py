@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -11,7 +12,8 @@ from openjiuwen.agent_teams.context import get_session_id
 from openjiuwen.agent_teams.schema.team import MemberOpResult
 from jiuwenswarm.agents.swarm import group_chat as gc
 from jiuwenswarm.agents.swarm import group_task_control as gtc
-from jiuwenswarm.agents.swarm.group_execution import GroupTaskPolicyRail, GroupTaskTool
+from jiuwenswarm.agents.swarm import group_turn
+from jiuwenswarm.agents.swarm.group_execution import GroupMessageTool, GroupTaskPolicyRail, GroupTaskTool
 from jiuwenswarm.server.runtime import group_execution as ge
 from jiuwenswarm.server.runtime import group_service as gs
 from tests.unit_tests.server.test_group_service import create, service
@@ -69,14 +71,9 @@ async def test_single_expert_stop_resume_and_retry_via_group_update(service, mon
         observed_sessions.append(get_session_id())
         return MemberOpResult.success()
 
-    async def _send_message(*, content: str, to_member_name: str):
-        observed_sessions.append(get_session_id())
-        return "msg-1"
-
     backend = SimpleNamespace(
         pause_member=AsyncMock(side_effect=_pause_member),
         resume_member=AsyncMock(side_effect=_resume_member),
-        message_manager=SimpleNamespace(send_message=AsyncMock(side_effect=_send_message)),
     )
     monkeypatch.setattr(gtc, "resolve_group_backend", AsyncMock(return_value=backend))
 
@@ -129,7 +126,9 @@ async def test_single_expert_stop_resume_and_retry_via_group_update(service, mon
         channel_id="web",
     )
     assert retried["execution"]["status"] == "running"
-    backend.message_manager.send_message.assert_awaited_once()
+    assert backend.resume_member.await_count == 2
+    retry_query = backend.resume_member.await_args.kwargs["query"]
+    assert record["execution_id"] in retry_query and "Draft summary" in retry_query
     assert observed_sessions == [group["group_id"], group["group_id"], group["group_id"]]
 
     # Completed execution rejects all actions.
@@ -329,6 +328,65 @@ async def test_old_single_expert_turn_cannot_deliver_after_resume(single_expert)
     await run.rail.before_tool_call(run.ctx)
     assert run.ctx.extra["_skip_tool"]
     assert "another round" in run.ctx.inputs.tool_result["error"]
+    assert run.read()["status"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["resume", "retry"])
+async def test_inner_tool_delivers_current_round_only(single_expert, action):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    if action == "resume":
+        await run.control("stop")
+    else:
+        await run.store.update(eid, status="interrupted", phase="owner_lost", owner={"pid": -1})
+    await run.control(action)
+    await run.store.reconcile()
+    assert run.read()["owner"] == ge.lifecycle.current_runtime_owner()
+    outer = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_invoke(outer)
+    # DeepAgent and its inner ReActAgent use distinct callback contexts.
+    args = {"execution_id": eid, "content": "Done", "attachments": [{"name": "report.md"}]}
+    inputs = SimpleNamespace(tool_name="group_send_message", tool_call=SimpleNamespace(id="result", arguments=args))
+    model = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_model_call(model)
+    inner = SimpleNamespace(inputs=inputs, extra=model.extra.copy())
+    await run.rail.before_tool_call(inner)
+    assert not inner.extra.get("_skip_tool")
+    posted = SimpleNamespace(message=SimpleNamespace(message_id="done"))
+    run.backend.append_group_message = AsyncMock(return_value=posted)
+    tool = GroupMessageTool(run.backend, run.rail.context, "Post")
+    result = await tool.invoke(args)
+    assert result.success
+    await run.rail.after_tool_call(inner)
+    await run.rail.after_invoke(outer)
+    assert run.read()["status"] == "completed"
+    assert run.read()["attachments"] == args["attachments"]
+    run.backend.append_group_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_inner_tool_rechecks_round_when_resumed_again_before_publish(single_expert):
+    run = single_expert
+    await run.control("stop")
+    await run.control("resume")
+    outer = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_invoke(outer)
+    args = {"execution_id": run.read()["execution_id"], "content": "Stale"}
+    inputs = SimpleNamespace(tool_name="group_send_message", tool_call=SimpleNamespace(id="late", arguments=args))
+    model = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_model_call(model)
+    inner = SimpleNamespace(inputs=inputs, extra=model.extra.copy())
+    await run.rail.before_tool_call(inner)
+    assert not inner.extra.get("_skip_tool")
+    await run.control("stop")
+    await run.control("resume")
+    run.backend.append_group_message = AsyncMock()
+    result = await GroupMessageTool(run.backend, run.rail.context, "Post").invoke(args)
+    assert not result.success
+    run.backend.append_group_message.assert_not_awaited()
+    await run.rail.after_tool_call(inner)
+    await run.rail.after_invoke(outer)
     assert run.read()["status"] == "running"
 
 
@@ -622,3 +680,95 @@ async def test_team_card_slow_stop_returns_pausing_then_settles_to_paused(servic
     await stop_task
     assert store.get(eid)["status"] == "paused"
     assert store.get(eid)["tasks"] == {"t1": "paused"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("callback", ["after_tool_call", "on_tool_exception"])
+async def test_cross_task_cleanup_revokes_turn_and_round(single_expert, callback):
+    run = single_expert
+    await run.control("stop")
+    await run.control("resume")
+    await run.rail.before_invoke(run.ctx)
+    model = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_model_call(model)
+    args = {"execution_id": run.read()["execution_id"], "content": "Late"}
+    inputs = SimpleNamespace(tool_name="group_send_message", tool_call=SimpleNamespace(id="late", arguments=args))
+    turn = group_turn.GroupTurn(run.store.group_id, "advisor", "test", "direct")
+    inner = SimpleNamespace(inputs=inputs, extra={**model.extra, group_turn.TURN_KEY: turn})
+    await run.rail.before_tool_call(inner)
+    assert not inner.extra.get("_skip_tool")
+    assert group_turn.current_group_turn(run.store.group_id, "advisor") == turn
+    await asyncio.create_task(getattr(run.rail, callback)(inner))
+    assert group_turn.current_group_turn(run.store.group_id, "advisor") is None
+    run.backend.append_group_message = AsyncMock()
+    result = await GroupMessageTool(run.backend, run.rail.context, "Post").invoke(args)
+    assert not result.success
+    run.backend.append_group_message.assert_not_awaited()
+    assert run.read()["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_parallel_group_turn_cleanup_preserves_sibling():
+    first_closed = asyncio.Event()
+    second_bound = asyncio.Event()
+
+    async def worker(name):
+        turn = group_turn.GroupTurn("group", "advisor", name, "direct")
+        binding = group_turn.bind_group_turn(turn)
+        if name == "second":
+            second_bound.set()
+            await first_closed.wait()
+        else:
+            await second_bound.wait()
+        try:
+            assert group_turn.current_group_turn("group", "advisor") == turn
+        finally:
+            group_turn.reset_group_turn(binding)
+            first_closed.set()
+
+    await asyncio.gather(worker("first"), worker("second"))
+
+
+@pytest.mark.asyncio
+async def test_retry_legacy_mailbox_only_when_native_missing(single_expert):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    await run.store.update(eid, status="failed", phase="failed", error_code="TASK_NOT_DELIVERED")
+    send = AsyncMock(return_value=True)
+    run.backend.message_manager = SimpleNamespace(send_message=send)
+    run.backend.resume_member.side_effect = RuntimeError("native failure")
+    with pytest.raises(RuntimeError, match="native failure"):
+        await run.control("retry")
+    send.assert_not_awaited()
+    assert run.read()["status"] == "failed"
+    del run.backend.resume_member
+    await run.control("retry")
+    send.assert_awaited_once()
+    assert send.await_args.kwargs["to_member_name"] == "advisor"
+    assert eid in send.await_args.kwargs["content"]
+    assert run.read()["status"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["missing", "rejected", "exception"])
+async def test_legacy_retry_failure_keeps_original_card(single_expert, failure):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    owner = {"pid": -1}
+    await run.store.update(
+        eid, status="interrupted", phase="owner_lost", owner=owner, error_code="EXECUTION_OWNER_LOST",
+    )
+    del run.backend.resume_member
+    if failure != "missing":
+        send = AsyncMock(return_value=False)
+        if failure == "exception":
+            send.side_effect = RuntimeError("offline")
+        run.backend.message_manager = SimpleNamespace(send_message=send)
+    with pytest.raises(gs.GroupError) as error:
+        await run.control("retry")
+    assert error.value.code == ("UNSUPPORTED_RUNTIME" if failure == "missing" else "GROUP_BUSY")
+    record = run.read()
+    assert record["status"] == "interrupted"
+    assert record["phase"] == "owner_lost"
+    assert record["owner"] == owner
+    assert record["error_code"] == "EXECUTION_OWNER_LOST"

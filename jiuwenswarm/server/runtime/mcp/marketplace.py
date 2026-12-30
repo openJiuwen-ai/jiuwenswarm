@@ -1495,7 +1495,7 @@ async def _install_via_provider(
             package_id = package_id_hint
         else:
             raw_manifest = json.loads(
-                (package_root / "manifest.json").read_text(encoding="utf-8")
+                (package_root / "manifest.json").read_text(encoding="utf-8-sig")
             )
             package_id = _validate_hub_package_name(
                 str(raw_manifest.get("id") or "").strip()
@@ -1650,12 +1650,15 @@ def _hub_mcp_record(
 
 def _remove_hub_mcp_package(package_id: str) -> bool:
     """Delete a Hub package's files; returns whether its directory is gone."""
+    from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+
+    # Disconnect also removes skills and state. Leave both intact if cleanup needs a retry.
+    CredentialStore(workspace_dir=resolve_mcp_workspace_dir(get_workspace_dir)).delete_mcp(package_id)
     try:
         registry.disconnect_mcp(package_id)
     except (KeyError, ValueError):
         pass
     shutil.rmtree(_mcp_root() / "skills" / package_id, ignore_errors=True)
-    (_mcp_root() / "credentials" / f"{package_id}.json").unlink(missing_ok=True)
     package_dir = _hub_root() / package_id
     shutil.rmtree(package_dir, ignore_errors=True)
     if package_dir.exists():

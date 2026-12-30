@@ -16,12 +16,13 @@ from openjiuwen.harness.rails.skills.skill_authorization_rail import (
 )
 
 from .permissions.skill_authorization.model_scope import (
-    bind_skill_history, ends_skill_step_batch, mark_step_tools, unscoped_call,
+    bind_skill_history, ends_skill_step_batch, mark_step_tools, step_alias, unscoped_call,
 )
 from .permissions.tool_permission_context import cron_approval_denial, is_unattended_cron_turn
 
 logger = logging.getLogger(__name__)
 _MODEL_SCOPE = "_swarm_skill_model_scope"
+_EMPTY_RETRY = "_swarm_skill_empty_retry"
 
 
 def _audit_skill_authorize(event: str, skill_name: str) -> None:
@@ -45,6 +46,11 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
     """Skill gate with a public scope resolver for host integration."""
 
     inherit_to_subagents = False
+    _unscoped_step_hint = (
+        "Tool was not executed. If this step is prescribed by the active skill, retry now with "
+        "{tool} and the same arguments. Do not end the skill for this naming error. "
+        "For independent work, call skill_complete first."
+    )
 
     def init(self, agent) -> None:
         existing = agent.ability_manager.get("skill_complete")
@@ -209,6 +215,28 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
             return min(ProgressiveToolRail.priority, ToolRetrievalPromptRail.priority) - 1
         return super().callback_priority(event)
 
+    def _finish_empty_retry(self, ctx: AgentCallbackContext) -> None:
+        pending = ctx.extra.pop(_EMPTY_RETRY, None)
+        if pending is None:
+            return
+        scope, active = pending
+        try:
+            self._bind_session_files(ctx, sync_policy=False)
+            if self.store.get_active(*scope) == active:
+                self.store.finish_active(*scope, active)
+        except Exception as exc:
+            raise AbortError("Unable to close skill retry scope") from exc
+
+    async def on_user_message(self, ctx: AgentCallbackContext) -> None:
+        # Core inserts its retry notice directly, without admitting a new user input.
+        self._finish_empty_retry(ctx)
+
+    async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        try:
+            self._finish_empty_retry(ctx)
+        finally:
+            await super().after_invoke(ctx)
+
     async def before_model_call(self, ctx):
         ctx.extra.pop(_MODEL_SCOPE, None)
         bind_skill_history(ctx, {})
@@ -236,8 +264,17 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
             return
         try:
             calls = getattr(ctx.inputs.response, "tool_calls", None)
-            if ends_skill_step_batch(calls, aliases, ctx.extra):
-                self._bind_session_files(ctx, sync_policy=False)
+            self._bind_session_files(ctx, sync_policy=False)
+            if calls and (self.resolve_scope(ctx) != scope or self.store.get_active(*scope) != active):
+                raise RuntimeError("Skill grant changed during model call")
+            # Core decides whether to retry an empty answer after this callback.
+            # Defer cleanup until the retry responds, new input arrives or the invoke ends.
+            content = getattr(ctx.inputs.response, "content", None)
+            if not calls and isinstance(content, str) and not content.strip():
+                ctx.extra[_EMPTY_RETRY] = (scope, active)
+                return
+            ctx.extra.pop(_EMPTY_RETRY, None)
+            if ends_skill_step_batch(calls, aliases, ctx.extra, tools=original_tools):
                 self.store.finish_active(*scope, active)
         except Exception as exc:
             raise AbortError("Unable to verify skill step scope") from exc
@@ -246,10 +283,7 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         self._approval_stream_session = ctx.session
         self._bind_session_files(ctx)
         if unscoped_call(ctx):
-            message = (
-                "Tool was not executed. For independent work, call skill_complete first. "
-                f"Only for a prescribed step of this skill, use skill_step__{ctx.inputs.tool_name}."
-            )
+            message = self._unscoped_step_hint.format(tool=step_alias(ctx.inputs.tool_name))
             self._apply_decision(ctx, ctx.inputs.tool_call, ctx.inputs.tool_name, self.reject(tool_result=message))
             return
         # The engine may still contain the last tool's overlay. Gate DENY checks

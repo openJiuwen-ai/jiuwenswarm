@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 
 FRAMEWORK = Path(__file__).resolve().parent
 EVIDENCE_BRANCH = "ut-evidence"
+PLATFORMS = ("linux/amd64", "linux/arm64")
+FRAMEWORK_FILES = ("proof.py", "run_tests.sh", "collection_record.py")
 ARTIFACTS = ("junit.xml", "collection.json", "dependencies.txt", "execution.log.gz", "report.html.gz")
 LOGGER = logging.getLogger(__name__)
 
@@ -71,12 +73,11 @@ def dump(path: Path, data: object) -> None:
 def policy_data(path: Path) -> dict:
     """Read the independently configured CI policy."""
     policy = json.loads(path.read_text(encoding="utf-8"))
-    if policy["schema"] != 2 or policy["scope"] != "tests/unit_tests":
+    if policy["schema"] != 3 or policy["scope"] != "tests/unit_tests":
         raise ValueError("Unsupported UT policy")
-    profiles = policy["profiles"]
-    if not profiles or set(profiles) - {"linux/amd64", "linux/arm64"}:
+    if not policy["platforms"] or set(policy["platforms"]) - set(PLATFORMS):
         raise ValueError("Unsupported runner platforms")
-    for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile"):
+    for name in FRAMEWORK_FILES:
         if policy["framework"][name] != digest(FRAMEWORK / name):
             raise ValueError(f"Framework differs from approved policy: {name}")
     return policy
@@ -134,6 +135,30 @@ def inputs(repo: Path, source: str, base: str, target: str, fork: str) -> dict:
     }
 
 
+def check_baseline(repo: Path, tested: str, current: str, source: str, max_lag: timedelta) -> None:
+    """Accept the current target tip, or an earlier tip that was superseded recently enough."""
+    if tested == current:
+        return
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tested) is None:
+        raise ValueError("Evidence baseline is not a commit SHA")
+    try:
+        later = git(repo, "rev-list", "--first-parent", "--parents", "--timestamp", f"{tested}..{current}")
+        superseding = later.splitlines()[-1].split() if later else []
+        # Only a tip that the target branch itself moved on from has its next commit parented on it.
+        if len(superseding) < 3 or superseding[2] != tested:
+            raise ValueError(f"Evidence baseline {tested} was never the target branch tip")
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"Evidence baseline {tested} is not in the target history") from exc
+    # Lag starts when the next change landed, so a quiet branch does not expire its own tip.
+    lag = datetime.now(timezone.utc) - datetime.fromtimestamp(int(superseding[0]), timezone.utc)
+    if lag > max_lag:
+        raise ValueError(f"Evidence baseline {tested} was superseded {lag} ago; the limit is {max_lag}")
+    try:
+        merge_tree(repo, current, source)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("PR source no longer merges cleanly into the current target") from exc
+
+
 def statistics(directory: Path) -> dict:
     """Check all JUnit suites and consistent nonempty worker collections."""
     root = ET.parse(directory / "junit.xml").getroot()
@@ -177,8 +202,11 @@ def run(args: argparse.Namespace) -> None:
     """Run full UT in a fresh repository and issue evidence only after success."""
     policy = policy_data(args.policy)
     runner_platform = runtime_platform()
-    if args.image != policy["profiles"].get(runner_platform):
-        raise ValueError("Runner image differs from approved policy")
+    if runner_platform not in policy["platforms"]:
+        raise ValueError(f"No approved native runner for {runner_platform}")
+    dockerfile = os.environ.get("UT_DOCKERFILE_SHA256", "")
+    if dockerfile != policy["framework"]["Dockerfile"]:
+        raise ValueError("Runner image was not built from the approved Dockerfile")
     directory = args.output.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     started = datetime.now(timezone.utc)
@@ -211,7 +239,7 @@ def run(args: argparse.Namespace) -> None:
         stats = statistics(directory)
         dump(directory / "manifest.json", {
             "schema": 1, "inputs": bound, "policy_sha256": digest(args.policy),
-            "image": args.image, "platform": runner_platform, "scope": policy["scope"],
+            "dockerfile": dockerfile, "platform": runner_platform, "scope": policy["scope"],
             "install_offline": env.get("UT_INSTALL_OFFLINE", "0") == "1",
             "run_id": str(uuid.uuid4()), "started": started.isoformat(),
             "finished": datetime.now(timezone.utc).isoformat(), "exit_code": 0,
@@ -224,13 +252,15 @@ def verify_directory(args: argparse.Namespace, directory: Path) -> dict:
     """Reject stale, damaged, failed, or differently scoped evidence."""
     policy = policy_data(args.policy)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    expected = inputs(args.repo, args.source, args.base, args.target, args.fork)
+    tested = manifest["inputs"]["base"]
+    current = git(args.repo, "rev-parse", "--verify", f"{args.base}^{{commit}}")
+    check_baseline(args.repo, tested, current, args.source, timedelta(hours=policy.get("max_base_lag_hours", 0)))
+    expected = inputs(args.repo, args.source, tested, args.target, args.fork)
     if manifest["schema"] != 1 or manifest["inputs"] != expected:
         raise ValueError("Evidence does not match the current PR inputs")
-    approved_image = policy["profiles"].get(manifest["platform"])
-    if manifest["policy_sha256"] != digest(args.policy) or manifest["image"] != approved_image:
-        raise ValueError("Evidence uses an unapproved policy or runner image")
-    if approved_image is None or manifest["scope"] != policy["scope"] or manifest["exit_code"] != 0:
+    if manifest["policy_sha256"] != digest(args.policy) or manifest["dockerfile"] != policy["framework"]["Dockerfile"]:
+        raise ValueError("Evidence uses an unapproved policy or runner Dockerfile")
+    if manifest["platform"] not in policy["platforms"] or manifest["scope"] != policy["scope"] or manifest["exit_code"] != 0:
         raise ValueError("Wrong platform, test scope, or unsuccessful execution")
     now = datetime.now(timezone.utc)
     started = datetime.fromisoformat(manifest["started"])
@@ -256,22 +286,21 @@ def verify(args: argparse.Namespace) -> None:
                 "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--depth=1",
                 "--single-branch", "--branch", EVIDENCE_BRANCH, args.fork, str(checkout),
             ])
-            git(checkout, "sparse-checkout", "set", f"proofs/{args.source}/{args.base}")
-            git(checkout, "checkout", "--quiet", EVIDENCE_BRANCH)
-            candidates = sorted((checkout / "proofs" / args.source / args.base).glob("*/manifest.json"), reverse=True)
+            git(checkout, "checkout", "--quiet", EVIDENCE_BRANCH, "--", f"proofs/{args.source}")
+            candidates = sorted((checkout / "proofs" / args.source).glob("*/*/manifest.json"), reverse=True)
             if not candidates:
-                raise ValueError("No evidence for this PR source and target baseline")
+                raise ValueError("No evidence for this PR source")
             failures = []
             for candidate in candidates:
                 try:
                     manifest = verify_directory(args, candidate.parent)
                     break
-                except (ValueError, KeyError, OSError, ET.ParseError) as exc:
+                except (ValueError, KeyError, OSError, ET.ParseError, subprocess.CalledProcessError) as exc:
                     failures.append(str(exc))
             else:
                 raise ValueError(f"No valid evidence: {failures}")
     LOGGER.info("%s", json.dumps({
-        "verified": True, "run_id": manifest["run_id"],
+        "verified": True, "run_id": manifest["run_id"], "base": manifest["inputs"]["base"],
         "identity": manifest["inputs"]["identity"], "statistics": manifest["statistics"],
     }, sort_keys=True))
 
@@ -320,11 +349,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     policy = commands.add_parser("policy", help="Bootstrap an explicitly reviewed runner policy")
-    policy.add_argument("--runner", action="append", required=True, help="Approved platform=image pair")
+    policy.add_argument("--dockerfile", type=Path, required=True)
     policy.add_argument("--output", type=Path, required=True)
-    image = commands.add_parser("image", help="Select an approved native runner image")
-    image.add_argument("--policy", type=Path, required=True)
-    image.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), required=True)
     for name in ("run", "verify", "publish"):
         child = commands.add_parser(name)
         child.add_argument("--policy", type=Path, required=True)
@@ -335,33 +361,16 @@ def main() -> None:
         if name == "run":
             child.add_argument("--bundle", type=Path, required=True)
             child.add_argument("--output", type=Path, required=True)
-            child.add_argument("--image", required=True)
         else:
             child.add_argument("--repo", type=Path, required=True)
             child.add_argument("--evidence", type=Path, required=name == "publish")
     args = parser.parse_args()
-    if args.command == "image":
-        selected = policy_data(args.policy)["profiles"].get(args.platform)
-        if not selected:
-            raise ValueError(f"No approved native runner for {args.platform}")
-        LOGGER.info("%s", selected)
-        return
     if args.command == "policy":
-        profiles = {}
-        for runner in args.runner:
-            runner_platform, image_id = runner.split("=", 1)
-            if runner_platform not in {"linux/amd64", "linux/arm64"} or not image_id.startswith("sha256:"):
-                raise ValueError("Expected an approved platform=sha256:image pair")
-            if runner_platform in profiles:
-                raise ValueError("Duplicate runner platform")
-            profiles[runner_platform] = image_id
+        framework = {name: digest(FRAMEWORK / name) for name in FRAMEWORK_FILES}
         dump(args.output, {
-            "schema": 2, "profiles": profiles,
-            "scope": "tests/unit_tests", "max_age_days": 90,
-            "framework": {
-                name: digest(FRAMEWORK / name)
-                for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")
-            },
+            "schema": 3, "platforms": list(PLATFORMS), "scope": "tests/unit_tests",
+            "max_age_days": 90, "max_base_lag_hours": 24,
+            "framework": {**framework, "Dockerfile": digest(args.dockerfile)},
         })
         return
     {"run": run, "verify": verify, "publish": publish}[args.command](args)

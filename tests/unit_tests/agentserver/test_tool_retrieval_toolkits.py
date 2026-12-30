@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ from jiuwenswarm.agents.harness.common.tools.tool_retrieval_toolkits import (
     _TOOL_CATEGORIES,
     ToolRetrievalToolkit,
 )
-from openjiuwen.core.foundation.tool import McpToolCard, ToolExposure, ToolInfo
+from openjiuwen.core.foundation.tool import McpToolCard, ToolCard, ToolExposure, ToolInfo
 
 
 def _deferred_tools() -> list[ToolInfo]:
@@ -702,6 +703,105 @@ def test_collect_deferred_tool_infos_skips_broken_mcp_projection() -> None:
     infos = adapter._collect_deferred_tool_infos(cards)
 
     assert [info.name for info in infos] == ["cron_create_job"]
+
+
+def test_stateless_exposure_uses_manager_lookup_without_card_mutation(monkeypatch) -> None:
+    from jiuwenswarm.agents.harness.common.rails.tool_retrieval_prompt_rail import (
+        ToolRetrievalPromptRail,
+    )
+    from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
+    from jiuwenswarm.runtime.symphony import capabilities
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    card = ToolCard(id="read_docx", name="read_docx", description="Read docs")
+    card.stateless = True
+
+    class _Manager:
+        def __init__(self, exposure: ToolExposure) -> None:
+            self._exposure = exposure
+
+        def list(self):
+            return [card]
+
+        def get(self, name: str):
+            return card if name == card.name else None
+
+        def get_tool_exposure(self, name: str):
+            return self._exposure if name == card.name else None
+
+        def registered_mcp_tool_cards(self):
+            return [("server", card)]
+
+    leader = _Manager(ToolExposure.DEFERRED)
+    normal = _Manager(ToolExposure.DIRECT)
+
+    assert card.exposure is ToolExposure.DIRECT
+    assert resolve_tool_exposure(leader, card) is ToolExposure.DEFERRED
+    assert resolve_tool_exposure(normal, card) is ToolExposure.DIRECT
+    assert ToolRetrievalPromptRail._get_direct_tool_names(
+        SimpleNamespace(ability_manager=leader)
+    ) == set()
+    assert ToolRetrievalPromptRail._get_direct_tool_names(
+        SimpleNamespace(ability_manager=normal)
+    ) == {"read_docx"}
+
+    adapter = object.__new__(interface_deep.JiuWenSwarmDeepAdapter)
+    adapter._instance = SimpleNamespace(ability_manager=leader)
+    assert [info.name for info in adapter._collect_deferred_tool_infos()] == ["read_docx"]
+    adapter._instance = SimpleNamespace(ability_manager=normal)
+    assert adapter._collect_deferred_tool_infos() == []
+
+    seen_mcp_tools = []
+
+    def fake_service_candidates(tools, _environment):
+        seen_mcp_tools.extend(tools)
+        return ()
+
+    monkeypatch.setattr(capabilities, "service_candidates", fake_service_candidates)
+    asyncio.run(capabilities.mcp_candidates(None, None, leader))
+    assert seen_mcp_tools == []
+    asyncio.run(capabilities.mcp_candidates(None, None, normal))
+    assert seen_mcp_tools == [("server", card)]
+    assert card.exposure is ToolExposure.DIRECT
+
+
+def test_tool_exposure_falls_back_when_manager_lookup_is_unavailable() -> None:
+    """Pinned SDKs without AbilityManager.get_tool_exposure keep card semantics."""
+    from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
+
+    card = ToolCard(
+        id="legacy_tool",
+        name="legacy_tool",
+        description="Legacy deferred tool",
+        exposure=ToolExposure.DEFERRED,
+    )
+
+    assert resolve_tool_exposure(SimpleNamespace(), card) is ToolExposure.DEFERRED
+
+
+def test_tool_exposure_lookup_failure_logs_and_falls_back(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
+
+    card = ToolCard(
+        id="broken_lookup_tool",
+        name="broken_lookup_tool",
+        description="Deferred tool with failing lookup",
+        exposure=ToolExposure.DEFERRED,
+    )
+
+    class _BrokenManager:
+        def get_tool_exposure(self, _name: str) -> ToolExposure:
+            raise RuntimeError("lookup unavailable")
+
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.common.tool_ownership"):
+        exposure = resolve_tool_exposure(_BrokenManager(), card)
+
+    assert exposure is ToolExposure.DEFERRED
+    assert "get_tool_exposure failed" in caplog.text
+    assert "broken_lookup_tool" in caplog.text
+    assert "_BrokenManager" in caplog.text
 
 
 def test_mcp_connector_groups_by_prefix() -> None:

@@ -575,6 +575,16 @@ def _runtime_web_transport() -> str:
     return "http" if is_enterprise() else "websocket"
 
 
+def _runtime_web_request_timeout_seconds() -> str:
+    """Only inject decimal seconds that fit in a browser timer."""
+    raw = os.getenv("WEB_REQUEST_TIMEOUT_SECONDS", "").strip()
+    if raw:
+        if re.fullmatch(r"[0-9]{1,7}", raw) and 0 < int(raw) <= 2_147_483:
+            return raw
+        logging.getLogger(__name__).warning("Invalid WEB_REQUEST_TIMEOUT_SECONDS, using 60 seconds")
+    return "60"
+
+
 def _inject_user_web_runtime_config(document: str) -> str:
     from jiuwenswarm.enterprise import is_enterprise
     from jiuwenswarm.enterprise.capabilities.workspace.quota import (
@@ -588,6 +598,7 @@ def _inject_user_web_runtime_config(document: str) -> str:
     return (
         document.replace("__JIUWENSWARM_EDITION_VALUE__", edition)
         .replace("__JIUWEN_WEB_TRANSPORT_VALUE__", _runtime_web_transport())
+        .replace("__JIUWEN_WEB_REQUEST_TIMEOUT_SECONDS_VALUE__", _runtime_web_request_timeout_seconds())
         .replace("__JIUWEN_LOGIN_AUTH_SIMULATE_VALUE__", login_auth_simulate)
         .replace("__JIUWEN_IFRAME_HOST_ISOLATION_VALUE__", str(edition == "personal").lower())
         .replace(
@@ -2733,6 +2744,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             from jiuwenswarm.agents.harness.common.tools.web_file_download import (
                 PURPOSE_ASSET_EXPORT,
                 PURPOSE_SKILL_CONTENT_IMAGE,
+                rejection_reason_for_deliverable,
                 validate_file_download_token,
             )
             from jiuwenswarm.server.runtime.skill.skill_content_images import (
@@ -2805,6 +2817,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             )
             if not file_path or (not has_target_bridge and not os.path.isfile(file_path)):
                 self._write_json(404, {"error": "file_not_found"})
+                return
+            rejection_reason = rejection_reason_for_deliverable(file_path)
+            if rejection_reason:
+                # A link or a system file must not reach the user through a download.
+                self.logger.warning("[file-api/download] 拒绝下载 path=%s reason=%s", file_path, rejection_reason)
+                self._write_json(403, {"error": "forbidden_path"})
                 return
 
             # Legacy Gateway and AgentServer deliberately share this verified
@@ -3897,6 +3915,15 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if req_path == "/webui/current.json":
             if self._check_desktop_access():
                 return None
+            if parsed.query == "view=first-paint":
+                from jiuwenswarm.channels.web.webui_startup import webui_startup_for_html
+
+                startup = webui_startup_for_html(
+                    _get_user_workspace_dir(),
+                    deployment_path=deployment_path,
+                    builtin_conflicts=self.builtin_conflicts,
+                )
+                return self._webui_descriptor_head(startup)
             return self._webui_current_head()
         if req_path.startswith("/webui/releases/"):
             return self._webui_resource_head(parsed.path)
@@ -4023,7 +4050,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return None
-        body = json.dumps(public_webui_startup(startup, webui_deployment_path()), ensure_ascii=False).encode("utf-8")
+        return self._webui_descriptor_head(public_webui_startup(startup, webui_deployment_path()))
+
+    def _webui_descriptor_head(self, descriptor: dict) -> io.BytesIO:
+        body = json.dumps(descriptor, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")

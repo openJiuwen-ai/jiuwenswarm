@@ -18,7 +18,10 @@ from openjiuwen.harness.rails.skills.skill_authorization_rail import (
     SkillAuthorizationRail as CoreSkillAuthorizationRail,
 )
 from openjiuwen.harness.security.skill_authorization.grant_store import (
+    SkillGrantStore,
     get_skill_authorization_generation,
+    peek_skill_grant_store,
+    set_skill_grant_store,
 )
 
 
@@ -40,6 +43,23 @@ def _isolate_skill_grant_store():
             set_skill_grant_store(previous)
         else:
             set_skill_grant_store(SkillGrantStore())
+
+
+@pytest.fixture
+def memory_skill_grant_store():
+    """Keep these EVT checks independent of a leaked FileSkillGrantStore.
+
+    File-backed stores require a bound session identity before they can
+    report an authorization generation. Other unit tests may install that
+    store process-wide, so pin an in-memory store for the duration of the
+    audit assertions and restore the previous process store afterwards.
+    """
+    original = peek_skill_grant_store()
+    set_skill_grant_store(SkillGrantStore())
+    try:
+        yield
+    finally:
+        set_skill_grant_store(original)
 
 
 class _Proc:
@@ -137,7 +157,9 @@ def _skill_rail() -> SkillAuthorizationRail:
 
 
 @pytest.mark.asyncio
-async def test_skill_check_and_decision_are_evt(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_skill_check_and_decision_are_evt(
+    monkeypatch: pytest.MonkeyPatch, memory_skill_grant_store,
+) -> None:
     events = []
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.rails.skill_authorization_rail._audit_skill_authorize",
@@ -170,7 +192,9 @@ async def test_skill_check_and_decision_are_evt(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
-async def test_skill_without_confirmation_is_not_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_skill_without_confirmation_is_not_logged(
+    monkeypatch: pytest.MonkeyPatch, memory_skill_grant_store,
+) -> None:
     events = []
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.rails.skill_authorization_rail._audit_skill_authorize",

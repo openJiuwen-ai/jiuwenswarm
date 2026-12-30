@@ -761,6 +761,9 @@ class ExtensionInstallState:
                 if record.package_id != claim.package_id:
                     continue
                 target = claim.kind == "standalone" and record.version == claim.version
+                # A handover must not cancel the Gateway's outstanding deletion.
+                if not target and record.status == "uninstalling":
+                    continue
                 packages[key] = replace(
                     record,
                     active=True if target else False,

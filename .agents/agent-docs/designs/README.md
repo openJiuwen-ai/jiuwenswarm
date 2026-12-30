@@ -36,6 +36,6 @@ python .agents/skills/jw-design/scripts/generate_index.py --root .agents/agent-d
 ```
 
 工具依赖 PyYAML，复用仓库环境。`validate_frontmatter.py` 作为可选文档工具保留，在本地禁止静态检查的约束下不执行。
-设计只记录开发前方案；当前契约维护在 `../specs/`，实施与决策归档在 `../features/`，故障证据在 `../bugfix/`。
+设计只记录开发前方案；当前契约维护在 `../specs/`，实施与决策归档在 [feature-impl](../feature-impl/INDEX.md)，故障证据在 `../bugfix/`。
 转测文档由 jw-testing 输出到被 Git 忽略的 `testing/`，独立于设计生命周期且不进入设计索引。
 core 底层设计继续在原仓库维护，位置见 [文档历史导航](../DOCUMENT_HISTORY_INDEX.md)，不要复制为 swarm 的当前契约。

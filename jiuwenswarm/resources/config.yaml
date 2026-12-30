@@ -136,6 +136,30 @@ symphony:
 # 启用 jiuwen 不跳过此任务；它仍写旧主题文件，与新文档记忆的 sync_turn 独立。
 auto_memory_enabled: false
 
+# Web 出站展示脱敏，不修改模型上下文或历史原文。默认关闭。
+# 企业管理端下发配置优先，否则只读共享 config.yaml。无引号密码建议单独成行。
+sensitive_mask:
+  enabled: false
+  # 可选，省略时沿用内置密码规则；自定义列表替换内置规则，[] 只关闭上下文脱敏。
+  # 关键词与分隔符按字面量匹配，不是正则。每条规则独立配对。
+  context_rules:
+    - title: 密码
+      keywords: [password, passsword, passwd, pwd, passphrase, 密码, 口令]
+      separators: [":", "：", "=", "是", "为", "is"]
+  rules:
+    - title: 手机号
+      pattern: '(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)'
+    - title: 身份证号
+      pattern: '(?<!\d)\d{17}[\dXx](?!\d)'
+    - title: 邮箱
+      pattern: '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
+    - title: API Key
+      pattern: '(?<![A-Za-z0-9])(?:sk|rk|pk|ak)-[A-Za-z0-9]{8,}'
+    - title: Token
+      pattern: 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+    - title: URL 密码
+      pattern: '(?<=://)[^@/\s]+:[^@/\s]+(?=@)'
+
 # 日志配置。修改后重启服务。文件级别按 files > 服务 level > 全局 level 解析。
 # 每个服务都可以设置 dir、level、max_bytes 和 backup_count。共写文件使用落盘目录所属服务的配置。
 # Runtime SDK 的 runtime.log 由各自的 gateway、server、worker 段配置。
@@ -192,6 +216,7 @@ logging:
 
 memory:
   plugin:
+    enabled: true
     default_enabled: true
   # ============================================================
   # 记忆系统配置
@@ -220,8 +245,8 @@ memory:
   # Work/Code 主 Agent 由 agent-memory 系统插件订阅 turn.start / prompt.compose / turn.complete。
   # 内置包自动加载，memory.plugin.default_enabled 默认开启，支持 TUI 会话开关。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
-  # 默认使用 JiuwenMemory 0.2.2，通过 Swarm 托管的 HTTP 服务接入，不启动 Local 服务。
-  # 遗留 local 配置按接入 Local 前的配置处理；插件始终连接托管 HTTP 服务。
+  # Migrate legacy sdk/http to Local once. Later explicit mode changes persist.
+  # managed: true means Worker owns a Swarm-specific Local home and service process.
   # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
@@ -233,11 +258,16 @@ memory:
   # modes.team.*.memory.enabled, single-agent memory switches and memory.mode/engine.
   # Same identity shares USER.md; project/team keys isolate facts/conclusions.
   # SDK reuses one runtime per root;
-  # first runtime config wins until all users release it. HTTP stays remote.
+  # Local is the default for new installs and migrated sdk/http configs.
   builtin:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
-      mode: ${JIUWEN_MEMORY_MODE:-sdk}     # 兼容旧宿主配置；主 Agent 插件仍使用 HTTP 接入
+      mode: local                          # Default to the Swarm-managed Local service.
+      transport_migrated: true             # Keep this marker when changing mode after upgrade.
+      # Local service requires the bundled agent-memory version with local.swarm support.
+      # home: D:/JiuwenData/swarm-memory  # Optional dedicated home override.
+      managed: true                       # Worker starts and owns the Local service.
+      # HTTP-only settings below are ignored by Local mode.
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer
@@ -683,8 +713,10 @@ telemetry:
 # 可观测性配置（OTel；Team 与单 Agent / Coding Agent 共用）
 # ============================================================
 # 与 Gateway 使用的 telemetry 不同，本段配置 Agent / Team / Code 共用的
-# OTel provider 与导出目标；enabled 只控制导出。轨迹 UI、演进和插件
-# 可以在 enabled=false 时独立申请 span 采集，不触发导出。
+# OTel provider 与导出目标；enabled 只控制导出（file jsonl / OTLP /
+# Langfuse）。轨迹 UI、演进和插件可以在 enabled=false 时独立申请 span
+# 采集，不触发导出；SQLite 轨迹数据面（见 trajectory_ui 段）恒记录，
+# 不依赖本开关。模板默认 false：只落 SQLite，不产 jsonl。
 # 其余字段是各路径共用的导出配置。OTel 一个进程只允许一个全局
 # TracerProvider，所以导出配置只有一份；Team 与 Agent 各自登记 demand，
 # 一方关闭不会拆掉另一方仍在使用的 provider。
@@ -699,7 +731,7 @@ telemetry:
 # 即使 enabled 为 false，也会自动 acquire 以采集演进所需轨迹 span。
 # ============================================================
 observability:
-  enabled: true                    # 导出开关（Team / Agent / Code 共用）
+  enabled: false                    # 导出开关（Team / Agent / Code 共用）；SQLite 轨迹记录不受此开关影响
   exporter: file                    # otlp_grpc / otlp_http / langfuse / console / file
   endpoint: http://localhost:4317   # OTLP endpoint（file 模式不需要）
   service_name: jiuwenswarm         # 服务名称（OTel resource service.name）
@@ -770,9 +802,12 @@ runtime_observability:
 # ============================================================
 # 单 Agent 轨迹观测 Web 数据面
 # ============================================================
-# enabled=true 只作为 provider 的采集需求：拉起 Agent / Team OTel provider
-# 供 record processor 把数据写入本地 SQLite，本身不触发 observability 段的导出
-# （file jsonl / OTLP / Langfuse）。
+# SQLite 轨迹数据面恒记录：每个会话都写入本地 SQLite，不再由本段开关
+# 控制。diagnosis_enabled 只控制「诊断与归因」入口与诊断服务是否展示/
+# 可用；enabled 为兼容保留的旧键，不影响录制。
+# enabled=true 曾经作为 provider 的采集需求：拉起 Agent / Team OTel
+# provider 供 record processor 把数据写入本地 SQLite；现在该需求恒在，
+# 本段不再触发 observability 段的导出（file jsonl / OTLP / Langfuse）。
 # 注意：导出开关目前按进程生效，Agent 与 Team 共用同一个 exporter。只要
 # observability.enabled 或 debug 追踪任一项要求导出，进程内所有 span
 # （含仅为轨迹诊断采集的另一方）都会被导出。
@@ -781,8 +816,8 @@ runtime_observability:
 # auto_harness 不向 Web 暴露轨迹。
 # ============================================================
 trajectory_ui:
-  enabled: false                     # 数据面开关；由 diagnosis_enabled 同步写入，勿单独依赖实验设置
-  diagnosis_enabled: false           # 启用「诊断与归因」入口并记录轨迹数据；关闭后隐藏轨迹相关页面
+  enabled: false                     # 兼容保留的旧键：数据面已恒记录，此值不影响录制
+  diagnosis_enabled: false           # 仅控制「诊断与归因」入口展示与诊断服务；轨迹数据始终记录
   db_path: ""                       # Session database root; defaults to ~/.jiuwenswarm/.trace/sessions
   retention_days: 7                 # SQLite retention in days; 0 disables record expiry and database sweeping.
   queue_size: 4096                  # Agent 主线程非阻塞写入队列上限

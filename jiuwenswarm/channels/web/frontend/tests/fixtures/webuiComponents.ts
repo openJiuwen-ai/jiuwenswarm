@@ -47,8 +47,14 @@ export { acquireSlotOwner, serializeSlotMountOptions } from '../../src/features/
 export { classifySlotInstances, classifyShownInstances, selectSlotInstances } from '../../src/features/webui/react/slotSelection.ts';
 export { useWebUISlot } from '../../src/features/webui/react/useWebUISlot.tsx';
 export { computeMenuLayout, DEFAULT_MENU_MAX_VISIBLE } from '../../src/features/webui/react/menuLayout.ts';
-export { useApplicationMenu, APPLICATION_MENU_SLOT, APPLICATION_MENU_MAIN_SLOT } from '../../src/features/webui/react/useApplicationMenu.tsx';
+export {
+  ApplicationMenuProvider,
+  useApplicationMenu,
+  APPLICATION_MENU_SLOT,
+  APPLICATION_MENU_MAIN_SLOT,
+} from '../../src/features/webui/react/useApplicationMenu.tsx';
 export { SessionSidebar } from '../../src/components/SessionSidebar/index.tsx';
+export { JiuwenMateRail } from '../../src/features/jiuwenmate/components/JiuwenMateRail.tsx';
 export { WebUIExtensionRoot } from '../../src/features/webuiExtensionsV2/WebUIExtensionRoot';
 export { AnchoredMenu } from '../../src/features/webui/react/AnchoredMenu.tsx';
 export { WebUIThemeProvider, resolveWebUITheme } from '../../src/features/webui/react/WebUIThemeProvider.tsx';

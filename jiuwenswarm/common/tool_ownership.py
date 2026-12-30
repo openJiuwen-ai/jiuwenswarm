@@ -22,10 +22,13 @@ ahead of ``create_deep_agent``) have no AbilityManager to route through yet;
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
-from openjiuwen.core.foundation.tool import ToolCard
+from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
 from openjiuwen.core.runner import Runner
+
+logger = logging.getLogger(__name__)
 
 # Ownership is read off ``ToolCard.stateless``; a card that predates the flag
 # (or a test double standing in for one) is treated as agent-owned, the safe
@@ -104,9 +107,31 @@ def unregister_tool(tool: Any) -> None:
     Runner.resource_mgr.remove_tool(card.id)
 
 
+def resolve_tool_exposure(ability_manager: Any, card: Any) -> ToolExposure:
+    """Return a manager's resolved exposure for *card*, with legacy fallback."""
+    name = str(getattr(card, "name", "") or "").strip()
+    get_tool_exposure = getattr(ability_manager, "get_tool_exposure", None)
+    if name and callable(get_tool_exposure):
+        try:
+            exposure = get_tool_exposure(name)
+        except Exception:
+            logger.warning(
+                "[tool_ownership] get_tool_exposure failed; falling back to card exposure "
+                "tool=%s manager=%s",
+                name,
+                type(ability_manager).__name__,
+                exc_info=True,
+            )
+            exposure = None
+        if isinstance(exposure, ToolExposure):
+            return exposure
+    return getattr(card, "exposure", ToolExposure.DIRECT)
+
+
 __all__ = [
     "mark_stateless",
     "qualify_tool_id",
     "register_tool",
+    "resolve_tool_exposure",
     "unregister_tool",
 ]

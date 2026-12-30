@@ -286,7 +286,7 @@ export function MarketplacePage({
   const setSystemPluginEnabledMany = useSystemPluginStore((s) => s.setEnabledMany);
 
   const systemPluginHeaderAction = (pkg: SystemPluginSummary) => {
-    if (!pkg.installed) return undefined;
+    if (!pkg.installed || (pkg.source === 'builtin' && pkg.canToggle !== true)) return undefined;
     const packageId = pkg.packageId || pkg.id;
     const action = pkg.enabled
       ? t('connectorMarket.systemPlugin.disable')
@@ -811,7 +811,7 @@ export function MarketplacePage({
       }
     } else {
       for (const pkg of filteredSystemPlugins) {
-        if (pkg.installed) ids.add(systemSelectId(pkg));
+        if (pkg.installed && pkg.source !== 'builtin') ids.add(systemSelectId(pkg));
       }
     }
     return ids;
@@ -1604,7 +1604,7 @@ export function MarketplacePage({
           className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center"
           data-testid="connector-market-batch-bar"
         >
-          <div className="pointer-events-auto flex items-center gap-2 rounded-[20px] border border-border bg-card px-4 py-2 shadow-lg">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-[20px] border border-border bg-popover px-4 py-2 shadow-lg">
             <span className="text-xs text-text-muted" data-testid="connector-market-batch-count">
               {t('connectorMarket.batch.selected', { count: selectedIds.size })}
             </span>

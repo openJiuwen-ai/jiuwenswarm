@@ -38,6 +38,7 @@ from jiuwenswarm.server.runtime.session.session_history import (
     read_history_cursor_page,
     wait_for_history_receipt,
 )
+from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_message_service import (
     SessionMessagingError,
 )
@@ -581,7 +582,8 @@ async def handle_session_list(ctx: RequestContext) -> None:
         channel_id=request.channel_id,
         ok=True,
         payload={
-            "sessions": sessions,
+            # This legacy endpoint retains the same full metadata as TUI.
+            "sessions": [to_session_info(item, for_tui=True) for item in sessions],
             "total": total,
             "limit": limit,
             "offset": offset,

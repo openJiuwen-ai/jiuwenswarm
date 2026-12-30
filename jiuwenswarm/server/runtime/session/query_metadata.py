@@ -7,7 +7,7 @@ from openjiuwen.core.events import SessionContext
 from jiuwenswarm.extensions_v2.event_types.session_queries import METADATA_FIELDS, SessionQueryError
 from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
 from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
-from jiuwenswarm.server.runtime.session.session_info import to_session_info
+from jiuwenswarm.server.runtime.session.session_info import base_session_info
 
 
 def read_session_metadata_view(context: SessionContext) -> dict | None:
@@ -39,7 +39,8 @@ def read_session_metadata_view(context: SessionContext) -> dict | None:
         if expected and actual and expected != actual:
             raise SessionQueryError("METADATA_ACCESS_DENIED")
 
-    info = to_session_info(metadata)
+    # Plugin queries validate the stored tags and omit empty extension data.
+    info = base_session_info(metadata)
     info.update(
         session_id=session_id,
         channel_id=metadata.get("channel_id", ""),
@@ -50,4 +51,8 @@ def read_session_metadata_view(context: SessionContext) -> dict | None:
         persist_session=metadata.get("persist_session", False),
         tags=metadata.get("tags", []),
     )
-    return {name: info[name] for name in METADATA_FIELDS}
+    view = {name: info[name] for name in METADATA_FIELDS}
+    extension_data = metadata.get("extension_data")
+    if isinstance(extension_data, dict) and extension_data:
+        view["extension_data"] = extension_data
+    return view

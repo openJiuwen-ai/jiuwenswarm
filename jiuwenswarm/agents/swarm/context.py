@@ -141,21 +141,33 @@ class SwarmBuildContext(BuildContext):
     config_is_enterprise_snapshot: bool = False
     skill_retrieval_toolkit: Any = None
     skill_retrieval_prepare_error: str | None = None
+    extra_tools: list[Any] | None = None
+    extra_tools_prepared: bool = False
 
     async def prepare_member_providers(self, spec: Any) -> None:
-        """Prepare discovery only on the derived context of a member that uses it."""
+        """Prepare providers that need async setup on the derived member context."""
         from jiuwenswarm.agents.swarm.providers.member_rails import SKILL_RETRIEVAL_PROMPT
-        from jiuwenswarm.agents.swarm.providers.tools import SKILL_RETRIEVAL, prepare_member_toolkit
+        from jiuwenswarm.agents.swarm.providers.tools import (
+            AGENT_EXTRA_TOOLS,
+            SKILL_RETRIEVAL,
+            prepare_member_extra_tools,
+            prepare_member_toolkit,
+        )
 
         providers = [*(spec.rails or ()), *(spec.tools or ())]
-        if any(getattr(item, "type", None) in {SKILL_RETRIEVAL, SKILL_RETRIEVAL_PROMPT} for item in providers):
+        provider_types = {getattr(item, "type", None) for item in providers}
+        if provider_types & {SKILL_RETRIEVAL, SKILL_RETRIEVAL_PROMPT}:
             await prepare_member_toolkit(self)
+        if AGENT_EXTRA_TOOLS in provider_types:
+            await prepare_member_extra_tools(self)
 
     async def discard_member_providers(self) -> None:
         """Release a prepared binding if provider assembly fails."""
         if self.skill_retrieval_toolkit is not None:
             await self.skill_retrieval_toolkit.aclose()
             self.skill_retrieval_toolkit = None
+        self.extra_tools = None
+        self.extra_tools_prepared = False
 
     def __post_init__(self) -> None:
         """Bridge the cron signal into the SDK's ``BuildContext.extras`` slot.

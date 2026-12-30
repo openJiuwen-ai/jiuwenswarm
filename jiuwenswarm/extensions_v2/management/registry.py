@@ -60,16 +60,25 @@ from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartOutput
 from jiuwenswarm.extensions_v2.event_types.session_surface import RenderSurface
+from jiuwenswarm.extensions_v2.management.dependency_cycles import CycleContext, CyclePlan, cycle_plans
 from jiuwenswarm.extensions_v2.management.session_start import SessionStartGate
 from jiuwenswarm.extensions_v2.management.webui_conflicts import (
     WebUISelection, installed_webui_manifest, select_webui,
 )
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI
-from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallRecord, ExtensionInstallState
+from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+    ExtensionBundleRecord, ExtensionInstallRecord, ExtensionInstallState,
+)
 
 logger = logging.getLogger(__name__)
 
 CODE_MANAGER_NOT_INITIALIZED = "EXTENSION_MANAGER_NOT_INITIALIZED"
+
+
+def _changed_conflict(locale: str) -> ConflictChoiceError:
+    return ConflictChoiceError(
+        "This conflict changed. Choose again." if locale.startswith("en") else "冲突内容已变化，请重新选择。"
+    )
 
 
 class ExtensionManager:
@@ -458,20 +467,49 @@ class ExtensionManager:
             starting=starting, candidates=candidates, enabling=enabling,
         )
 
+    def _cycle_context(
+        self, starting: bool, packages: Sequence[ExtensionInstallRecord], bundles: Sequence[ExtensionBundleRecord],
+    ) -> CycleContext:
+        """Protect running providers when a failed upgrade would otherwise form a cycle with them."""
+        running = {}
+        pending = {}
+        staged = {}
+        if not starting:
+            for row in packages:
+                if row.active and row.enabled and row.status == "active":
+                    running[row.package_id] = (row.version, Path(row.install_path))
+            for bundle in bundles:
+                if not bundle.active:
+                    continue
+                for member in bundle.member_records:
+                    if member.active and member.enabled and member.status == "active":
+                        root = self.install_dir / bundle.bundle_id / bundle.version / "plugins" / member.package_id
+                        running[member.package_id] = (member.version, Path(member.root or root))
+            pending = {row["package_id"]: row["version"] for row in self._diagnostics.pending_enables().values()}
+            for domain in (DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY):
+                staged.update({root: domain for _, root in self._diagnostics.candidates(domain)})
+            for _, row in self._diagnostics.candidate_containers(DOMAIN_AGENT_SERVER):
+                if row.get("workflow") == "enable_webui":
+                    pending[row["package_id"]] = row["version"]
+        for active in self.active_packages():
+            running[active.package_id] = (active.version, Path(active.root).resolve())
+        return CycleContext(self._conflict_roots, self.prepared_packages.reserved, running, pending, staged)
+
     async def _scan_conflicts(
         self, extra_roots: Sequence[Path] = (), *, enabling: tuple[str, str] | None = None,
-        resolved_issue_id: str | None = None,
+        resolved_issue_id: str | None = None, plans: list[CyclePlan] | None = None,
     ) -> tuple[ConflictIssue, ...]:
         """Run Core's preflight against accepted roots and durable candidates."""
         starting = self.startup_pending or self._diagnostics.startup_pending()
         ledger = ExtensionInstallState.for_install_dir(self.install_dir)
         packages = ledger.packages()
+        bundles = ledger.bundles()
         selection = select_conflict_packages(
             self._registry.package_manager, self._diagnostics, accepted=self._accepted_roots,
-            active=self.active_packages(), packages=packages, bundles=ledger.bundles(),
+            active=self.active_packages(), packages=packages, bundles=bundles,
             starting=starting, extra_roots=extra_roots, enabling=enabling,
         )
-        self._conflict_roots = selection.roots
+        self._conflict_roots = dict(selection.roots)
         versions = self._diagnostics.host_versions()
         versions[DOMAIN_AGENT_SERVER] = self._host_version
         if DOMAIN_GATEWAY not in versions:
@@ -479,6 +517,10 @@ class ExtensionManager:
         issues = detect_conflicts(selection.manifests, versions, bundles=selection.bundles)
         webui = await asyncio.to_thread(self._select_webui, ledger, packages, starting, extra_roots, enabling)
         self._conflict_roots.update(webui.roots)
+        if plans is not None and (issues or webui.issues):
+            context = self._cycle_context(starting, packages, bundles)
+            plans.extend(cycle_plans(context, selection.manifests, issues, selection.bundles))
+            plans.extend(cycle_plans(context, webui.manifests, webui.issues, {}))
         # A trial scan is private until its candidate or enable request is durable.
         if not extra_roots and enabling is None:
             self._diagnostics.replace_domain(DOMAIN_AGENT_SERVER, issues, resolved_issue_id=resolved_issue_id)
@@ -618,112 +660,198 @@ class ExtensionManager:
                     await self._resume_conflicts_locked()
         return self._diagnostics.public_issues(locale)
 
+    async def grouped_conflicts(self, locale: str = "zh") -> list[dict[str, object]]:
+        """Project the current dialog without changing the shared Core/Gateway snapshot format."""
+        self._require_ready()
+        async with self._operation_lock:
+            plans: list[CyclePlan] = []
+            await self._scan_conflicts(plans=plans)
+            handled = {key for plan in plans for key in plan.issue.options}
+            sources = {source for plan in plans for source in plan.sources}
+            result = [plan.public(locale) for plan in plans]
+            for issue in self._diagnostics.issues():
+                if issue.issue_id in sources or handled.issuperset(issue.options):
+                    continue
+                result.append(issue.public(locale))
+            return result
+
+    async def resolve_cycle(
+        self, cycle_id: str, uninstall: Sequence[str], locale: str = "zh",
+    ) -> dict[str, object]:
+        """Apply a whole decision under the management lock. Only the server determines its scope."""
+        self._require_ready()
+        async with self._operation_lock:
+            plans: list[CyclePlan] = []
+            await self._scan_conflicts(plans=plans)
+            plan = next((item for item in plans if item.issue.issue_id == cycle_id), None)
+            if plan is None or not set(uninstall).issubset(plan.issue.options):
+                raise _changed_conflict(locale)
+            check_ids(plan.issue.options, self.prepared_packages.reserved)
+            choices = plan.actions(uninstall)
+            # Validate all copies before the first write, including the version of each optional removal.
+            targets = []
+            for key, action in choices:
+                root, manifest = self._conflict_target(plan.issue, key, locale)
+                if manifest.version != plan.versions[key]:
+                    raise _changed_conflict(locale)
+                targets.append((root, manifest, action))
+            starting = self.startup_pending or self._diagnostics.startup_pending()
+            cancelled = []
+            for root, manifest, action in targets:
+                cancelled.extend(await self._apply_conflict_choice(
+                    plan.issue, root, manifest, action, starting, locale,
+                ))
+            remaining = await self._scan_conflicts(resolved_issue_id=plan.sources[0])
+            result = await self._resolution_result(remaining, locale)
+            result["cancelled_packages"] = cancelled
+            return result
+
+    async def _resolution_result(self, remaining: Sequence[ConflictIssue], locale: str) -> dict[str, object]:
+        """A resolved conflict does not guarantee that the requested activation succeeded."""
+        result: dict[str, object] = {"resolved": True}
+        if self._can_resume(remaining):
+            reports = await self._resume_conflicts_locked(locale)
+            # Include successful installs in a mixed batch so the adapter reloads live agents.
+            if any(report.status == "FAILED" for report in reports):
+                result["reports"] = reports
+        return result
+
+    def _conflict_target(self, issue: ConflictIssue, key: str, locale: str) -> tuple[Path, Manifest]:
+        root = self._conflict_roots.get(key)
+        if root is None or key not in issue.options:
+            raise _changed_conflict(locale)
+        manifest = self._registry.package_manager.read_manifest(root, require_domain=True)
+        if manifest.package_id != key:
+            raise _changed_conflict(locale)
+        return root, manifest
+
     async def resolve_conflict(
         self, issue_id: str, package_id: str, locale: str = "zh", *, action: str = "disable",
     ) -> dict[str, object]:
-        """Disable one offered package, then recheck and resume the paused batch."""
+        """Keep the single-choice contract for ordinary conflicts and older clients."""
         check_ids((package_id,), self.prepared_packages.reserved)
         async with self._operation_lock:
             issues = await self._scan_conflicts()
             issue = next((item for item in issues if item.issue_id == issue_id), None)
-            root = self._conflict_roots.get(package_id)
-            if issue is None or package_id not in issue.options or root is None:
-                raise ConflictChoiceError(
-                    "This conflict changed. Choose again."
-                    if locale.startswith("en") else "冲突内容已变化，请重新选择。"
-                )
+            if issue is None:
+                raise _changed_conflict(locale)
             if action not in {"disable", "uninstall"}:
                 raise ConflictChoiceError(
                     "Invalid conflict action."
                     if locale.startswith("en") else "冲突处理方式无效。"
                 )
-            resolving_startup = self.startup_pending or self._diagnostics.startup_pending()
-            manifest = self._registry.package_manager.read_manifest(root, require_domain=True)
-            if manifest.package_id != package_id:
-                raise ConflictChoiceError(
-                    "This conflict changed. Choose again."
-                    if locale.startswith("en") else "冲突内容已变化，请重新选择。"
-                )
-            candidate = None if resolving_startup else self._diagnostics.candidate_container(
-                DOMAIN_AGENT_SERVER, package_id,
-            )
-            if manifest.domain == DOMAIN_WEBUI and root == self.install_dir / package_id / manifest.version:
-                await self._resolve_installed_webui(manifest, action, resolving_startup, locale)
-                if self._can_resume(await self._scan_conflicts()):
-                    await self._resume_conflicts_locked()
-                return {"resolved": True, "conflicts": self._diagnostics.public_issues(locale)}
-            if candidate is not None and not root.is_relative_to(candidate):
-                candidate = None
-            if action == "uninstall":
-                cancelled_packages = []
-                bundle = issue.bundles.get(package_id)
-                if bundle and not bundle["staged"]:
-                    await self._uninstall_conflicting_bundle(
-                        package_id, str(bundle["id"]), str(bundle["version"]), candidate, locale,
-                    )
-                elif candidate is not None:
-                    from openjiuwen.core.extension.bundle import read_bundle_json
-
-                    document = read_bundle_json(candidate) or {}
-                    package = document.get("package") or {}
-                    if isinstance(package, dict) and package.get("id") and package.get("version"):
-                        cancelled_packages.append({"package_id": package["id"], "version": package["version"]})
-                    self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[candidate], cancelled=True)
-                else:
-                    if (root not in self._accepted_roots or manifest.domain != DOMAIN_AGENT_SERVER
-                            or root != self.install_dir / package_id / manifest.version):
-                        raise ConflictChoiceError(
-                            "This plugin is no longer available."
-                            if locale.startswith("en") else "这个插件已不存在，请重新选择。"
-                        )
-                    report = await self._uninstall_version(package_id, manifest.version)
-                    if report.status != "SUCCESS":
-                        raise ConflictChoiceError(
-                            "Could not uninstall this plugin. Please try again."
-                            if locale.startswith("en") else "未能卸载这个插件，请重试。"
-                        )
-                    ExtensionInstallState.for_install_dir(self.install_dir).remove(package_id, manifest.version)
-                    existing_pending = self._diagnostics.pending_enables().get(DOMAIN_AGENT_SERVER, {})
-                    if not resolving_startup or existing_pending.get("version") == manifest.version:
-                        self._diagnostics.clear_pending_enable(DOMAIN_AGENT_SERVER, package_id)
-                    if self._registry.runtime.get_active(package_id) is None:
-                        await self._notify_inactive(package_id)
-                    _record_recovery_change(self.install_dir, self.report_path.parent, "uninstall", (report,))
-                remaining = await self._scan_conflicts(resolved_issue_id=issue_id)
-                if self._can_resume(remaining):
-                    await self._resume_conflicts_locked()
-                return {"resolved": True, "conflicts": self._diagnostics.public_issues(locale),
-                        "cancelled_packages": cancelled_packages}
-            cancelled_enable = (not resolving_startup and
-                                self._diagnostics.clear_pending_enable(DOMAIN_AGENT_SERVER, package_id))
-            if not cancelled_enable and candidate is not None:
-                cancelled_enable = self._diagnostics.disable_candidate(DOMAIN_AGENT_SERVER, package_id)
-            if not cancelled_enable:
-                if (root not in self._accepted_roots or manifest.domain != DOMAIN_AGENT_SERVER
-                        or self._registry.package_manager.version_dir(package_id, manifest.version) != root):
-                    raise ConflictChoiceError(
-                        "This plugin is no longer available."
-                        if locale.startswith("en") else "这个插件已不存在，请重新选择。"
-                    )
-                report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
-                if report.status != "SUCCESS":
-                    raise ConflictChoiceError(
-                        "Could not disable this plugin. Please try again."
-                        if locale.startswith("en") else "未能关闭这个插件，请重试。"
-                    )
-                store = ExtensionInstallState.for_install_dir(self.install_dir)
-                claim = store.active_instance(package_id)
-                if claim is not None and claim.version == manifest.version:
-                    store.disable_instance(
-                        package_id, kind=claim.kind, version=claim.version,
-                        bundle_id=claim.bundle_id, bundle_version=claim.bundle_version,
-                    )
-                await self._notify_inactive(package_id)
-                _record_recovery_change(self.install_dir, self.report_path.parent, "disable", (report,))
+            root, manifest = self._conflict_target(issue, package_id, locale)
+            starting = self.startup_pending or self._diagnostics.startup_pending()
+            cancelled = await self._apply_conflict_choice(issue, root, manifest, action, starting, locale)
             remaining = await self._scan_conflicts(resolved_issue_id=issue_id)
-            if self._can_resume(remaining):
-                await self._resume_conflicts_locked()
-            return {"resolved": True, "conflicts": self._diagnostics.public_issues(locale)}
+            result = await self._resolution_result(remaining, locale)
+            result["conflicts"] = self._diagnostics.public_issues(locale)
+            if action == "uninstall":
+                result["cancelled_packages"] = cancelled
+            return result
+
+    async def _apply_conflict_choice(
+        self, issue: ConflictIssue, root: Path, manifest: Manifest, action: str, starting: bool, locale: str,
+    ) -> list[dict[str, str]]:
+        """Operate on a verified copy without resuming other members in the middle of a group."""
+        key = manifest.package_id
+        if manifest.domain == DOMAIN_WEBUI and root == self.install_dir / key / manifest.version:
+            await self._resolve_installed_webui(manifest, action, starting, locale)
+            return []
+        owner = DOMAIN_AGENT_SERVER
+        candidate = None
+        if not starting:
+            for domain in (DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY):
+                container = self._diagnostics.candidate_container(domain, key)
+                if container is not None and root.is_relative_to(container):
+                    owner, candidate = domain, container
+                    break
+        bundle = issue.bundles.get(key)
+        if action == "uninstall" and bundle and not bundle["staged"]:
+            await self._uninstall_conflicting_bundle(
+                key, str(bundle["id"]), str(bundle["version"]), candidate, locale,
+            )
+            return []
+        if candidate is not None:
+            if action == "uninstall":
+                container = load_manifest(candidate, require_domain=False)
+                self._diagnostics.clear_candidates(owner, roots=[candidate], cancelled=True)
+                return [{"package_id": container.package_id, "version": container.version}]
+            if not self._diagnostics.disable_candidate(owner, key):
+                raise _changed_conflict(locale)
+            return []
+        if manifest.domain not in {DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY}:
+            raise _changed_conflict(locale)
+        pending = self._diagnostics.pending_enables().get(manifest.domain, {})
+        requested = pending.get("package_id") == key and pending.get("version") == manifest.version
+        if action == "disable" and requested and not starting:
+            self._diagnostics.clear_pending_enable(manifest.domain, key)
+            return []
+        if manifest.domain == DOMAIN_GATEWAY:
+            await self._resolve_gateway_copy(root, manifest, action, bundle, locale)
+        else:
+            await self._resolve_server_copy(root, manifest, action, locale)
+        if action == "uninstall" and requested:
+            self._diagnostics.clear_pending_enable(manifest.domain, key)
+        return []
+
+    async def _resolve_gateway_copy(
+        self, root: Path, manifest: Manifest, action: str, bundle: Mapping[str, str | bool] | None, locale: str,
+    ) -> None:
+        """Gateway owns its runtime and deletes tombstones during post-response reconciliation."""
+        from jiuwenswarm.extensions_v2.management import containers
+
+        store = ExtensionInstallState.for_install_dir(self.install_dir)
+        key, version = manifest.package_id, manifest.version
+        if bundle:
+            store.disable_instance(
+                key, kind="bundle", version=version, bundle_id=str(bundle["id"]), bundle_version=str(bundle["version"]),
+            )
+            return
+        record = store.get(key, version)
+        if root != self.install_dir / key / version or not record or record.domain != DOMAIN_GATEWAY:
+            raise _changed_conflict(locale)
+        if record.active:
+            await self.registry.context.install_report.check_disable(key, version)
+        store.mark(
+            key, version=version, active=False, enabled=False,
+            status="uninstalling" if action == "uninstall" else "disabled",
+        )
+        await containers.reconcile_standalone_removal(self, store, key, version)
+
+    async def _resolve_server_copy(self, root: Path, manifest: Manifest, action: str, locale: str) -> None:
+        key, version = manifest.package_id, manifest.version
+        store = ExtensionInstallState.for_install_dir(self.install_dir)
+        if root not in self._accepted_roots:
+            raise _changed_conflict(locale)
+        if action == "uninstall":
+            if root != self.install_dir / key / version:
+                raise _changed_conflict(locale)
+            report = await self._uninstall_version(key, version)
+            if report.status != "SUCCESS":
+                raise ConflictChoiceError(
+                    "Could not uninstall this plugin. Please try again."
+                    if locale.startswith("en") else "未能卸载这个插件，请重试。"
+                )
+            store.remove(key, version)
+        else:
+            if self._registry.package_manager.version_dir(key, version) != root:
+                raise _changed_conflict(locale)
+            report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
+            if report.status != "SUCCESS":
+                raise ConflictChoiceError(
+                    "Could not disable this plugin. Please try again."
+                    if locale.startswith("en") else "未能关闭这个插件，请重试。"
+                )
+            claim = store.active_instance(key)
+            if claim is not None and claim.version == version:
+                store.disable_instance(
+                    key, kind=claim.kind, version=claim.version,
+                    bundle_id=claim.bundle_id, bundle_version=claim.bundle_version,
+                )
+        if self._registry.runtime.get_active(key) is None:
+            await self._notify_inactive(key)
+        _record_recovery_change(self.install_dir, self.report_path.parent, action, (report,))
 
     async def _resolve_installed_webui(
         self, manifest: Manifest, action: str, starting: bool, locale: str,
@@ -774,7 +902,9 @@ class ExtensionManager:
         if candidate is not None:
             self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[candidate])
 
-    async def _resume_conflicts_locked(self) -> None:
+    async def _resume_conflicts_locked(self, locale: str = "zh") -> list[ActivationReport]:
+        """Resume staged operations and collect bundle failures and successful activations."""
+        resumed_reports: list[ActivationReport] = []
         if self._startup_roots is not None and not self._startup_loaded:
             await self._load_startup_packages(tuple(
                 root for root in self._startup_roots if root in self._accepted_roots and has_manifest(root)
@@ -789,18 +919,18 @@ class ExtensionManager:
                 SystemPluginRecovery(self.install_dir, self.report_path.parent).settle_startup,
             )
         if self._diagnostics.startup_pending():
-            return
+            return resumed_reports
         # Persisted candidates are a separate batch. They must not satisfy a
         # startup dependency before their own installation has completed.
         if await self._scan_conflicts():
-            return
+            return resumed_reports
         pending = self._diagnostics.pending_enables().get(DOMAIN_AGENT_SERVER)
         if pending and self._standalone_target(pending["package_id"], pending["version"]) is None:
             # A deleted request must not block all subsequent snapshot queries.
             self._diagnostics.clear_pending_enable(DOMAIN_AGENT_SERVER, pending["package_id"])
             pending = None
             if await self._scan_conflicts():
-                return
+                return resumed_reports
         if pending:
             package_id, version = pending["package_id"], pending["version"]
             report = await self.enable_version(package_id, version, resume=True)
@@ -838,9 +968,12 @@ class ExtensionManager:
                     self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root], cancelled=not resumed)
                     continue
                 if row.get("workflow") == "enable_bundle":
-                    member_ids = await container_management.resume_bundle_enable(self, store, root)
+                    reports = await container_management.resume_bundle_enable(self, store, root, locale=locale)
                     self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root])
-                    await container_management.notify_ui(member_ids)
+                    resumed_reports.extend(reports)
+                    activated = [report.package_id for report in reports if report.status == "SUCCESS"]
+                    if activated:
+                        await container_management.notify_ui(activated)
                     continue
                 if row.get("workflow") != "container":
                     continue
@@ -854,15 +987,20 @@ class ExtensionManager:
                 )
                 self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root])
                 for outcome in outcomes:
-                    installed = [report.package_id for report in outcome.reports if report.status == "SUCCESS"]
+                    failure = container_management.disabled_install_report(outcome, locale)
+                    if failure is not None:
+                        resumed_reports.append(failure)
+                        continue
+                    installed = [report for report in outcome.reports if report.status == "SUCCESS"]
                     if not installed:
                         continue
+                    resumed_reports.extend(installed)
                     member = outcome.members[0] if outcome.kind == "package" and outcome.members else {}
                     if member.get("domain") != DOMAIN_WEBUI:
-                        await container_management.notify_ui(installed)
+                        await container_management.notify_ui([report.package_id for report in installed])
 
         if is_enterprise():
-            return
+            return resumed_reports
         pending_webui = self._diagnostics.pending_enables().get(DOMAIN_WEBUI)
         if pending_webui:
             package_id, version = pending_webui["package_id"], pending_webui["version"]
@@ -870,6 +1008,7 @@ class ExtensionManager:
             self._diagnostics.clear_pending_enable(DOMAIN_WEBUI, package_id)
             self._next_webui_upgrade()
             await self._scan_conflicts()
+        return resumed_reports
 
     async def _resume_webui_enable(self, package_id: str, version: str) -> bool:
         from jiuwenswarm.extensions_v2.management import containers

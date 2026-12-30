@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 from weakref import WeakValueDictionary
 
 import pytest
+from openjiuwen.harness.rails.interrupt.interrupt_base import InterruptResult, RejectResult
 
 from jiuwenswarm.agents.harness.common.a4p import preflight
 from jiuwenswarm.agents.harness.common.a4p.execution_context import (
@@ -103,6 +104,51 @@ async def _request(actions, cron_job_id=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("edition", ["enterprise", "personal"])
+@pytest.mark.parametrize("mistaken_request", [False, True])
+@pytest.mark.parametrize("prior_rejection", [False, True])
+async def test_cron_write_grant_leaves_toggle_to_web_approval(
+    authorization_session, monkeypatch, edition, mistaken_request, prior_rejection,
+):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", a4p_tools.get_config)
+    monkeypatch.setattr("jiuwenswarm.agents.harness.common.a4p.runtime.get_a4p_runtime", lambda: authorization_session)
+    monkeypatch.setattr(
+        a4p_tools, "_resolve_cron_authorization_target",
+        AsyncMock(return_value={"cronJobId": "job-1", "enabled": False}),
+    )
+    rail = _rail({"defaults": {"*": "ask"}, "tools": {"write_file": "ask", "cron_toggle_job": "ask"}})
+    ctx = SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "preflight-session"), extra={})
+    write = _action("write_file", file_path="1.txt")
+    if prior_rejection:
+        with monkeypatch.context() as patch:
+            rejected = AsyncMock(return_value={"approved": False, "rejectReason": "User rejected"})
+            patch.setattr(authorization_session.request_intent_authorization, "side_effect", rejected)
+            assert not (await _request([write]))["ok"]
+        authorization_session.request_intent_authorization.reset_mock()
+    previous = AUTHORIZATION_EXECUTION_CONTEXTS.get_attempt("preflight-session")
+    assert previous.status == ("rejected" if prior_rejection else "not_requested")
+    grant = await _request([write], cron_job_id="job-1")
+    assert grant["permittedActions"] == [write]
+    step = grant["nextAction"]
+    assert step == {"tool": "cron_toggle_job", "arguments": {"job_id": "job-1", "enabled": True}}
+    if mistaken_request:
+        unsupported = await _request([_action(step["tool"], **step["arguments"])])
+        assert unsupported["code"] == "A4P_ACTION_SCOPE_UNSUPPORTED"
+    assert AUTHORIZATION_EXECUTION_CONTEXTS.get_attempt("preflight-session") == previous
+    authorization_session.request_intent_authorization.assert_awaited_once()
+
+    toggle = SimpleNamespace(name=step["tool"], arguments=step["arguments"], id="toggle")
+    result = await rail.resolve_interrupt(ctx=ctx, tool_call=toggle, user_input=None)
+    assert isinstance(result, InterruptResult)
+    if prior_rejection:
+        call = SimpleNamespace(name="write_file", arguments={"file_path": "1.txt", "content": "11"}, id="write")
+        denied = await rail.resolve_interrupt(ctx=ctx, tool_call=call, user_input=None)
+        assert isinstance(denied, RejectResult)
+        assert "A4P_AUTHORIZATION_UNAVAILABLE" in str(denied.tool_result)
+
+
+@pytest.mark.asyncio
 async def test_mixed_commands_only_request_policy_ask(authorization_session):
     rail = _rail({
         "tools": {"bash": "allow"},
@@ -149,10 +195,14 @@ async def test_path_guard_overrides_allow_baseline(authorization_session, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_all_allowed_returns_success_without_card_or_token(authorization_session):
+@pytest.mark.parametrize("status", ["not_requested", "rejected"])
+async def test_all_allowed_returns_success_without_card_or_token(authorization_session, status):
     rail = _rail({})
     assert rail is not None
     action = _action(command="pwd")
+    AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
+        "preflight-session", request_id="request-preflight", status=status,
+    )
 
     result = await _request([action])
 
@@ -162,6 +212,7 @@ async def test_all_allowed_returns_success_without_card_or_token(authorization_s
     assert result["token"] is None
     assert result["permittedActions"] == [action]
     assert result["unapprovedActions"] == []
+    assert AUTHORIZATION_EXECUTION_CONTEXTS.get_attempt("preflight-session").status == status
     authorization_session.request_intent_authorization.assert_not_awaited()
 
 

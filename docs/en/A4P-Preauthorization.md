@@ -25,20 +25,20 @@ a4p:
 Session task workflow:
 
 1. Describe the task to the Agent, specifying the files, directories, or operation targets involved.
-2. After planning, the Agent requests authorization. The card shows the authorization reason, tools, and parameter scopes.
+2. The Agent requests preauthorization only for tools that A4P supports. The card shows the reason, tools, and parameter scopes. The Agent calls other tools directly under the ordinary permission guardrail.
 3. The user can approve all or selected operations, or reject the request; unselected operations do not gain authorization from this confirmation.
 4. After approval, the Agent continues execution, and subsequent matching calls are verified automatically.
 
 Cron job workflow:
 
 1. Describe the task to the Agent, specifying the schedule, recurrence, duration, and operation targets.
-2. The Agent creates a disabled cron job and requests authorization covering the scope needed for future runs. The card shows the job information, authorization reason, tools, and parameter scopes.
-3. The user confirms the authorization scope, approving all or selected operations or rejecting the request; the Agent enables the job only after obtaining authorization that covers the operations the job requires.
+2. The Agent creates a disabled cron job and uses the returned job ID as `cronJobId` to request A4P authorization for all operations needed in future runs.
+3. You can approve all or selected operations or reject the request. Only after all future operations are approved does the Agent proceed to enable the job under ordinary session permissions. With partial approval, the job stays disabled and the response omits the activation `nextAction`.
 4. When the cron job runs, the permission rules are evaluated first: `allow` passes directly, `deny` is rejected directly, and `ask` automatically looks up the authorization bound to the job and verifies the tool call, without popping up an interactive approval card.
 
 ## Authorization Flow
 
-In the following flows, tool-call sequencing assumes the permission rule evaluates to `ask` and the call enters the A4P confirmation stage; the earlier `allow` pass-through and `deny` rejection decisions are omitted.
+The following flows assume the permission rule evaluates to `ask`. They omit the direct `allow` and `deny` branches.
 
 ### Session Preauthorization
 
@@ -52,7 +52,7 @@ The Agent-facing response contains three action lists:
 - `unapprovedActions`: actions still lacking authorization, including unselected, rejected, failed, or not-yet-requested actions when policy denial blocks the request.
 - `deniedActions`: actions explicitly prohibited by current policy, which A4P approval cannot override.
 
-The Agent may only attempt actions in `permittedActions`; cron jobs must stay disabled while any planned action is unapproved or denied. When all actions already satisfy permissions, the result is `ok=true`, `authorizationRequired=false`, and `approved=false`, without issuing a new token. Preflight reflects the state at check time; execution always rechecks policy and token coverage using actual arguments. Cron requests retain their complete future scope and are not filtered using interactive session permissions or tokens. SDK, Runtime, and Web card authorization protocol fields remain unchanged.
+Of the actions submitted to A4P, the Agent may only attempt those in `permittedActions`. When all actions already satisfy permissions, the result is `ok=true`, `authorizationRequired=false`, and `approved=false`, without issuing a new token. Preflight reflects the state at check time. Execution always rechecks policy and token coverage using actual arguments. Cron requests retain their complete future scope and are not filtered using interactive session permissions or tokens. SDK, Runtime, and Web card authorization protocol fields remain unchanged.
 
 
 ```mermaid
@@ -105,14 +105,14 @@ sequenceDiagram
         Server-->>Runtime: valid=True
         Runtime-->>Rail: approved=True
         Rail-->>Agent: tool executes normally
-    else No valid token and no A4P request this turn
+    else No valid token and no session authorization request this turn
         Runtime-->>Rail: no matching token
         Rail->>Front: fall back to existing tool guardrail permission interrupt
         Front->>User: show regular tool approval card
         User-->>Front: approve/reject
         Front-->>Rail: return result
         Rail-->>Agent: allow or reject
-    else No valid token and A4P already rejected/failed this turn or scope mismatch
+    else No valid token after session authorization rejection, failure or scope mismatch this turn
         Runtime-->>Rail: authorization status and failure reason
         Rail-->>Agent: reject directly with A4P error
     end
@@ -122,12 +122,18 @@ sequenceDiagram
 
 #### Stage 1: Create the job and authorize in advance
 
-Create a disabled job first, and request the complete future operation scope while the user is online. The credential is bound to the job and persisted; once the required authorization is obtained, the job is enabled.
+Suppose you schedule a job to write `11` to `1.txt` with all tools set to `ask`. First, approve `cron_create_job(enabled=false)` through ordinary tool approval. The Agent then uses `cronJobId` to request authorization for future `write_file` calls targeting `1.txt`. The system persists the credential for that job. After approval, the Agent requests ordinary tool approval for `cron_toggle_job` to enable the job. Neither creation nor activation goes through A4P. If you decline activation, the job stays disabled.
+
+**You can also authorize an existing job from a new session.** If you only know the name, the Agent uses `cron_list_jobs` to find the ID, then calls `cron_get_job` to check the target job’s mode and project binding. For new jobs, the Agent uses the job details returned at creation. Make sure the job is disabled before authorization.
+
+A single-agent job without a project can run in a different directory each time. If you specify only `1.txt`, the Agent can use `runtime.paths.projectless_tasks_root` to request a recursive scope for `write_file` or `edit_file`. This directory covers projectless tasks across sessions. It remains available even if you authorize the job from a different project. The separate `task_root` field describes a single session. For example, with a root of `/projects`, the Agent can submit `/projects/**/1.txt`. **Approval lets the job perform the selected operation on files named `1.txt` in other sessions under that root.** The backend never expands `1.txt` into a recursive grant automatically.
+
+To restrict access to one fixed file, provide its absolute path. For a job bound to a project, the Agent uses that project's directory. If the directory is unknown, the Agent should ask you to confirm the location before proceeding.
 
 ```mermaid
 sequenceDiagram
     participant Agent as LLM Agent
-    participant Cron as cron_create_job
+    participant Cron as Cron tools
     participant Tool as Intent Authorization Tool
     participant Runtime as A4P Runtime
     participant Server as A4P Server
@@ -135,7 +141,7 @@ sequenceDiagram
     participant User as User
     participant Store as A4P cron token store
 
-    Agent->>Cron: create disabled cron job(enabled=false)
+    Agent->>Cron: Call cron_create_job(..., enabled=false) after ordinary approval
     Cron-->>Agent: job.id
     Agent->>Tool: request_a4p_intent_authorization(cronJobId=job.id, actions=...)
     Tool->>Runtime: request_intent_authorization(session_id, identity, actions, cron_job_id)
@@ -154,7 +160,7 @@ sequenceDiagram
         Runtime-->>Agent: {ok, approved=false, rejectReason}
     end
     alt Authorization succeeded and scope covers the job's operations
-        Agent->>Cron: cron_toggle_job(job.id, enabled=true)
+        Agent->>Cron: Call cron_toggle_job(job_id=job.id, enabled=true) after ordinary approval
         Cron-->>Agent: job enabled
     else Authorization rejected/failed/timed out or scope insufficient
         Note over Agent,Cron: job stays disabled and must not be enabled
@@ -162,6 +168,8 @@ sequenceDiagram
 ```
 
 #### Stage 2: Verification at scheduled execution
+
+At execution time, the Agent resolves the target to a concrete absolute path in the current workspace, such as `/projects/2026-12-29/chat-30/work/1.txt`. The `**` wildcard is only for scope matching.
 
 The current request’s `metadata.cron` identifies unattended execution, regardless of the Web channel or whether a browser is connected. Cron runs do not create an A4P authorizer route, expose the authorization request tool, or inject ordinary session authorization guidance. They retain the cron scope guidance and token verification. A later ordinary user message in the same session can use interactive authorization again.
 
@@ -209,7 +217,23 @@ Authorization is bounded by the specific tool and security-critical parameters; 
 | Create a terminal | `create_terminal` | command `cmd` |
 | Call another Agent | `acp_chat` | target `agent` |
 
-File scopes can be a specific file or a file-name pattern under a fixed directory. File-name patterns for `read_file` do not cover subdirectories. Directory browsing and searching use explicit paths without directory wildcards; approving browsing or file-name search does not imply approving reading file contents.
+### File and directory authorization
+
+In interactive sessions, request recursive access only when the task explicitly includes subdirectories. The approval card identifies operations that include subdirectories. Browsing, reading, writing, and editing require separate grants. You can review them together on one card.
+
+| Tool and parameter | Example scope | What it covers |
+|---|---|---|
+| `list_files.path` | `/project` | Browse the specified directory only |
+| `list_files.path` | `/project/**` | Browse the specified directory and all subdirectories |
+| `file_path` for `read_file`, `write_file`, or `edit_file` | `/project/a.md` or `/project/*.md` | The specified file or matching files directly under the directory |
+| Same file tools | `/project/**` | Files in the specified directory and all subdirectories |
+| Same file tools | `/project/**/a.md` or `/project/**/*.md` | Files matching the name or pattern in the specified directory and all subdirectories |
+
+For example, if the working directory is `/project` and you ask for a summary of Markdown files in the current directory, the Agent can request `list_files` for `/project` and `read_file` for `/project/*.md` together. If no files match, the Agent should report this result without exploring parent or sibling directories. If you explicitly include subdirectories, the corresponding scopes are `/project/**` and `/project/**/*.md`. After approval, the Agent uses concrete paths without requesting approval for each file.
+
+The directory before `**` must be a fixed absolute path below the filesystem root. Paths containing `..` segments or symlinks that lead outside the approved directory are disallowed. Existing grants do not gain recursive access automatically. Request a new grant if needed. File patterns can also match hidden files and files created during the grant's lifetime, so review the directory and operation before approving.
+
+Nonrecursive writes and edits still support relative file paths. Search tools `glob` and `grep` continue to require explicit search paths. Approval to browse or search file names does not grant permission to read file contents.
 
 `read_file`, `list_files`, `glob`, and `grep` require explicit absolute paths both when requesting and when executing; omitted paths, relative paths, `~`, or `..` path segments are not accepted. Ordinary parameters not listed as authorization constraints, such as search keywords and result limits, may vary within the approved scope.
 
@@ -235,4 +259,5 @@ If you refresh while authorization is pending, return to the original session to
 ## Usage Boundaries
 
 - A4P cooperates with the existing permission guardrail: `allow` passes without verifying an A4P token, `deny` is rejected and cannot be overridden by a token, and only `ask` calls go through A4P verification. **Enterprise:** when A4P is disabled, cron still keeps the permission guardrail and rejects `ask` directly. **Personal:** when A4P is disabled, cron restores the default of skipping that rail. When the permission guardrail is disabled, A4P does not enable it on its own. ACP, TUI, and CLI permission behavior is unchanged.
-- In a Web session, if no A4P request was made this turn and no matching credential exists, the regular approval flow still applies; if a request was made but no usable authorization is available, the regular approval flow does not automatically bypass the failure.
+- For A4P-supported tools, ordinary Web approval remains available when no session authorization was requested this turn and no matching credential exists. Do not repeat an unchanged request after rejection or failure. Do not use ordinary approval to bypass rejection, failure, or a scope mismatch. Cron authorization is independent of session authorization.
+- Submitting an unsupported tool returns `A4P_ACTION_SCOPE_UNSUPPORTED` and preserves existing session authorization decisions for the turn. These tools still follow ordinary Web session permissions. If future runs depend on `ask` approval for such a tool, keep the job disabled because unattended runs cannot request interactive approval.

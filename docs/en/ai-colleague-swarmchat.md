@@ -5,6 +5,8 @@ Joining registers an identity. A public mention from a user, expert or colleague
 The colleague posts its final reply under its group identity.
 SwarmChat roster registration is independent of ordinary team size quotas. Internal expert team execution retains its quotas; colleague execution concurrency is managed by the colleague scheduler.
 
+To mention a member in a group draft, place the cursor where the mention belongs. Type `@` or click `@` below the composer, then choose the member.
+
 Each colleague keeps a separate continuous Session for each group. Recent context is provided automatically;
 search_group_messages retrieves additional history, including messages from before joining and other authorized IM or SwarmChat groups.
 Message searches require no sharing approval, while current membership and access boundaries remain enforced.

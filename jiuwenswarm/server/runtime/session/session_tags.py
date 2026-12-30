@@ -1,18 +1,36 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Lifecycle-fenced current-session labels, stored only in existing metadata."""
+"""Current-session labels for a creation attempt or an existing session."""
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Iterator
 
 from openjiuwen.core.events import SessionContext
 
 from jiuwenswarm.extensions_v2.event_types.session_tags import (
-    MAX_SESSION_TAGS, SessionTagError, SessionTagResult, TagAction, normalize_tag_input, valid_tags,
+    MAX_SESSION_TAGS, SessionTagError, SessionTagInput, SessionTagResult, TagAction, normalize_tag_input, valid_tags,
 )
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
 from jiuwenswarm.server.runtime.session.session_history_ops import require_session_id
+
+
+def _check_identity(context: SessionContext, metadata: Mapping[str, object]) -> None:
+    for key in ("channel_id", "user_id"):
+        if (context.metadata.get(key) or None) != (metadata.get(key) or None):
+            raise SessionTagError("TAG_ACCESS_DENIED")
+
+
+def pending_tags(context: SessionContext) -> list[str] | None:
+    """Resolve the host-owned label list for this creation, if any."""
+    from jiuwenswarm.server.runtime.session.create_events import pending_metadata
+
+    pending = pending_metadata(context.session_id)
+    if pending is None:
+        return None
+    _check_identity(context, pending.context.metadata)
+    return pending.tags
 
 
 def _metadata(context: SessionContext) -> tuple:
@@ -32,9 +50,7 @@ def _metadata(context: SessionContext) -> tuple:
     value = lifecycle.read_json(path)
     if not value or value.get("session_id", session_id) != session_id:
         raise SessionTagError("TAG_BINDING_MISMATCH")
-    for key in ("channel_id", "user_id"):
-        if (context.metadata.get(key) or None) != (value.get(key) or None):
-            raise SessionTagError("TAG_ACCESS_DENIED")
+    _check_identity(context, value)
     return path, value
 
 
@@ -76,6 +92,32 @@ def read_session_tags(context: SessionContext) -> list[str]:
     return session_tag_snapshot(context)[0]
 
 
+def apply_session_tag(tags: list[str], arguments: SessionTagInput) -> SessionTagResult:
+    """Apply one validated operation in place and return an independent view."""
+    tag = arguments["tag"]
+    action = arguments["action"]
+    if action == "rename":
+        if tag not in tags:
+            raise SessionTagError("TAG_NOT_FOUND")
+        target = arguments["new_tag"]
+        changed = tag != target
+        if changed:
+            if target in tags:
+                raise SessionTagError("TAG_ALREADY_EXISTS")
+            tags[tags.index(tag)] = target
+    elif action == "add":
+        changed = tag not in tags
+        if changed:
+            if len(tags) >= MAX_SESSION_TAGS:
+                raise SessionTagError("TAG_LIMIT_EXCEEDED")
+            tags.append(tag)
+    else:
+        changed = tag in tags
+        if changed:
+            tags.remove(tag)
+    return {"tags": list(tags), "changed": changed}
+
+
 def update_session_tag(
     context: SessionContext, tag: str, action: TagAction, generation: int | None = None,
     *, new_tag: str | None = None,
@@ -86,30 +128,12 @@ def update_session_tag(
     )
 
     arguments = normalize_tag_input(tag, action, new_tag=new_tag)
-    normalized = arguments["tag"]
     try:
         with _locked_metadata(context) as (_, metadata):
             lifecycle.write_guard(context.session_id, generation)
             tags = _labels(metadata)
-            if action == "rename":
-                if normalized not in tags:
-                    raise SessionTagError("TAG_NOT_FOUND")
-                target = arguments["new_tag"]
-                changed = normalized != target
-                if changed:
-                    if target in tags:
-                        raise SessionTagError("TAG_ALREADY_EXISTS")
-                    tags[tags.index(normalized)] = target
-            else:
-                changed = (normalized not in tags) if action == "add" else (normalized in tags)
-            if changed and action != "rename":
-                if action == "add":
-                    if len(tags) >= MAX_SESSION_TAGS:
-                        raise SessionTagError("TAG_LIMIT_EXCEEDED")
-                    tags.append(normalized)
-                else:
-                    tags.remove(normalized)
-            if changed:
+            result = apply_session_tag(tags, arguments)
+            if result["changed"]:
                 # Only labels change; activity, counters and all other fields retain their values.
                 # Reuse the metadata writer's partial merge and bounded Windows
                 # replacement retry; lifecycle.atomic_json alone has no such retry.
@@ -118,7 +142,7 @@ def update_session_tag(
                     _MetadataWriteOptions(merge_fields=frozenset({"tags"}), owns_tags=True),
                 )
                 invalidate_session_metadata_view(context.session_id)
-            return {"tags": list(tags), "changed": changed}
+            return result
     except SessionTagError:
         raise
     except lifecycle.LifecycleError:

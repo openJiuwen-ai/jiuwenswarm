@@ -293,7 +293,7 @@ RenderNode(
 Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 action 声明。
 下行帧的 schema_version 为 1。
 
-`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。`application.menu` 仅接受无 UI 声明根 `MenuItem`（`title`、`icon`，可选 `order`、`disabled`、`opensMainPage`、`menuPolicy`、`extra` 与 `ui.click`），由宿主侧栏按 `order` 与原生导航项统一排序并管理溢出折叠；`menuPolicy` 支持 `enableOverflow`、`maxVisible`、`orderOverrides`（`[{ builtin, order }]`，其中 `builtin` 须唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`）与 `priority`，无插件或未显式声明时默认关闭“更多”溢出（`enableOverflow=false`），仅插件主动开启后折叠，冲突时按 `priority` 降序裁决，同优先级各自按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域或 `Button` 树编写的 `application.menu` 插件需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
+`application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。`application.menu` 仅接受无 UI 声明根 `MenuItem`，在个人版（`SessionSidebar`）和 JiuwenMate 团队版（`JiuwenMateRail`）共用同一个 `ApplicationMenuProvider` 订阅与 `ApplicationSidebar` 视图；切模式不重新触发 `ui.ready`。`MenuItem` 支持可选 `appModes`（`["personal"]` / `["team"]`，缺省两端生效）、`visible`（默认 `true`；为 `false` 时仅合并策略，不占位置、不发送展示回执，可省略 `title` 与 `icon` 但已提供值仍照常校验，且 `menuPolicy` 须含至少一项有效策略字段）、`order`、`disabled`、`opensMainPage`、`menuPolicy`、`extra` 与 `ui.click`。`menuPolicy` 支持 `enableOverflow`、`maxVisible`、`orderOverrides`（`[{ builtin, order }]`）、`visibilityOverrides`（`[{ builtin, visible }]`）与 `priority`；两类数组中的 `builtin` 须各自内部唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`。默认关闭“更多”溢出（`enableOverflow=false`），冲突时按 `priority` 降序、同优先级按 `(packageId, instanceKey, entry.key)` 字典升序裁决；断连实例仅跳过 `visible: false` 的隐藏声明，保留 `visible: true` 覆盖。点击打开主页面时先执行宿主未保存守卫，取消不发 `ui.click`；个人版与团队版内置键及全隐藏临时“恢复默认菜单”行为见 S_17 规约。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域或 `Button` 树编写的 `application.menu` 插件需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
 [F_07](../docs/features/F_07_ui-contributions.md)。
 
 ## 在弹窗里保存草稿和提交表单
@@ -592,7 +592,7 @@ registrar.registerEventHandler('ui.ready', ({ input }, ops) => {
 
 ### 在新会话中填写草稿
 
-在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
+在 `ui.items` 中声明草稿视图。输入框下方使用 `conversation.input.below`，模型选择器左侧使用 `conversation.input.model.before`，新会话工作栏右端使用 `conversation.input.footer.actions`。工作栏没有显示时，底部操作槽位也不挂载。
 
 ```json
 {
@@ -620,7 +620,7 @@ registrar.registerEventHandler('ui.click', (_, ops) =>
 ```
 
 草稿视图的 `ops.page.scope` 为 `draft`，没有会话 ID，也不能订阅会话事件。工作模式切换后，视图可在新的 `ui.ready` 中读取 `ops.page.workMode`。
-仅 `conversation.input.below` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
+仅 `conversation.input.below` 和 `conversation.input.model.before` 的草稿视图可调用 `setDraft`。它用纯文本替换全部输入内容，清空已选技能并保留附件。输入框不存在时调用不产生效果，旧视图的调用失效后会被拒绝。发送期间写入的文字仍会在该次发送成功后被清空。
 
 ### 订阅当前会话的 WebSocket 事件
 
@@ -706,6 +706,29 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 插件自己的记录只保存在当前页面内存中，刷新页面后需要重新添加。删除会话或停用所属包时，宿主释放对应的实例。
 
 页内插件应自行展示业务错误。除取消操作外，未捕获的处理器异常由事件总线记录到浏览器控制台。组件操作失败时保留当前画面，宿主不追加通用错误提示。`ui.ready` 失败时，宿主移除该视图在当前挂载位置绘制的内容，不保留错误占位。
+
+### 为原生 RPC 提供动态参数
+
+普通页内插件可以在会话视图的 `ui.ready`、交互或会话帧处理函数中设置业务参数。无需声明服务、保存凭据或自行发送消息。以下示例与[服务端周报插件](../../../examples/extensions_v2/chat_params/README.md)配合使用。用这段代码替换上文 `register` 里 `conversation` 视图的 `ui.ready` 注册。
+
+```js
+const report = ['extension_params', 'example.report'];
+registrar.registerEventHandler('ui.ready', async (_, ops) => {
+  await ops.requestParams.set('chat.send', report, { max_items: 3, include_summary: false });
+}, { viewId: 'conversation' });
+```
+
+发出原生消息时，`params.extension_params['example.report']` 包含这两个字段。后续交互中可对同一路径再次调用 `set` 替换整个对象，或用 `await ops.requestParams.delete('chat.send', report)` 清除。服务端仍可补默认值、改写或拒绝请求。
+
+| 写入路径 | 对应的请求字段 |
+| --- | --- |
+| `'a'` | `params.a` |
+| `'a.b'` 或 `['a', 'b']` | `params.a.b` |
+| `['a.b']` | `params['a.b']` |
+
+例如 `await ops.requestParams.set('topic_starters.get', 'a.b', 1)` 只影响该方法。Web Client 在真正发送时读取有效值，包括排队后发送的消息。WS 保留 JSON 类型，HTTP 按原有路由放入请求体或查询串。GET 的对象编码为 JSON 字符串，空值 `null` 省略。接收端是否支持自定义字段需逐个接口核对。参数可能出现在 URL 或被其他插件读取，请勿写入密钥。
+
+会话视图仅影响本会话，应用视图对指定方法跨会话生效。写入的视图或实例卸载、包失活、断连和客户端上下文切换时清除。需要恢复时，由插件在新的有效处理函数中重新设置。不能覆盖原生字段。其他插件已占用的路径和父子重叠路径会被拒绝。路径和大小限制详见[宿主契约](../../../.agents/agent-docs/specs/jiuwenswarm/channels/web/S_01_webui_plugin_host.md#原生-rpc-的动态参数)。
 
 ### 单次 HTTP 服务请求
 

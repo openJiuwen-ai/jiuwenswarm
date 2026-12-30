@@ -389,13 +389,11 @@ def _startup_identities(root: Path, value: dict, deployment_path: str) -> list[d
     return identities
 
 
-def inject_webui_startup(
-    document: str, root: Path, locale: str = "zh", *, deployment_path: str = "",
+def webui_startup_for_html(
+    root: Path, *, deployment_path: str = "",
     builtin_conflicts: tuple[dict[str, str], ...] = (),
-) -> str:
-    """Insert the same descriptor used by the browser Registry into the first HTML."""
-    if _STARTUP_MARKER not in document:
-        return document
+) -> dict:
+    """Provide the first-paint descriptor for both the static server and Vite."""
     try:
         value = read_webui_startup(root)
     except (OSError, ValueError):
@@ -414,6 +412,17 @@ def inject_webui_startup(
     value = public_webui_startup(value, deployment_path)
     if builtin_conflicts:
         value = {"schemaVersion": 1, "indexUrl": None, **value, "builtin_conflicts": builtin_conflicts}
+    return value
+
+
+def inject_webui_startup(
+    document: str, root: Path, locale: str = "zh", *, deployment_path: str = "",
+    builtin_conflicts: tuple[dict[str, str], ...] = (),
+) -> str:
+    """Insert the same descriptor used by the browser Registry into the first HTML."""
+    if _STARTUP_MARKER not in document:
+        return document
+    value = webui_startup_for_html(root, deployment_path=deployment_path, builtin_conflicts=builtin_conflicts)
     safe_json = json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     script = f'<script id="{_STARTUP_ELEMENT}" type="application/json">{safe_json}</script>'
     return document.replace(_STARTUP_MARKER, script, 1)

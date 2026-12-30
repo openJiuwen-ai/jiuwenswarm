@@ -755,6 +755,60 @@ test('enterprise permission resumes retire only the matching stream after tool e
   );
 });
 
+test('team live results release only the completed member approval reader', async () => {
+  const sources = [];
+  await withMockedChatSse(
+    () => new ReadableStream({ start(controller) { sources.push(controller); } }),
+    async (client) => {
+      const send = async (callId, extra = {}, teamApprovalOwner) => {
+        let id;
+        await client.request('chat.send', {
+          session_id: 's1', mode: 'team.work.normal', query: '', request_id: callId,
+          source: 'permission_interrupt', interrupt_id: 'i-' + callId, ...extra,
+        }, { teamApprovalOwner, onRequestId: (rid) => { id = rid; } });
+        return client.sseInflight.get(id).controller.signal;
+      };
+      const emit = (callId, event = 'chat.tool_result', sessionId = 's1') =>
+        client.releaseTeamApprovalReader('s1', {
+          event, payload: { session_id: sessionId, tool_call_id: callId },
+        });
+      const other = await send('a', { session_id: 's2' });
+      const single = await send('a', { mode: 'agent' });
+      const sibling = await send('b');
+      const first = await send('a');
+      emit('a', 'chat.tool_call');
+      emit('a', 'chat.tool_result', 's2');
+      emit(undefined);
+      assert.equal(first.aborted, false);
+      emit('a');
+      assert.equal(first.aborted, true);
+      const alice = await send('load', { interrupt_id: 'one' }, 'alice');
+      const bob = await send('load', { interrupt_id: 'two' }, 'bob');
+      const done = (fields) => client.releaseTeamApprovalReader('s1', {
+        event: 'chat.tool_result', payload: { session_id: 's1', tool_call_id: 'load', ...fields },
+      });
+      done({});
+      done({ member_name: 'alice', interrupt_id: 'two' });
+      assert.equal(alice.aborted, false);
+      assert.equal(bob.aborted, false);
+      done({ member_name: 'alice' });
+      done({ member_name: 'alice' });
+      assert.equal(alice.aborted, true);
+      assert.equal(bob.aborted, false);
+      done({ interrupt_id: 'two' });
+      assert.equal(bob.aborted, true);
+      for (let i = 0; i < 8; i++) {
+        const next = await send('c' + i);
+        emit('c' + i);
+        assert.equal(next.aborted, true);
+      }
+      assert.equal(client.sseInflight.size, 3);
+      for (const signal of [other, single, sibling]) assert.equal(signal.aborted, false);
+      for (const source of sources) source.enqueue(new TextEncoder().encode(end));
+    },
+  );
+});
+
 test('repeated enterprise approvals leave only the current stream', async () => {
   const sources = [];
   await withMockedChatSse(

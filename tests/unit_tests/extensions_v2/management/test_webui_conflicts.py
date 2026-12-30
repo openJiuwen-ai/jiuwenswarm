@@ -95,6 +95,15 @@ class Workspace:
         result = await self.request(ReqMethod.EXTENSIONS_V2_QUERY, {"conflicts": True, "locale": locale})
         return result["conflicts"]
 
+    async def groups(self, locale: str = "zh") -> list[dict[str, Any]]:
+        result = await self.request(ReqMethod.EXTENSIONS_V2_QUERY, {"conflict_groups": True, "locale": locale})
+        return result["conflicts"]
+
+    async def resolve_group(self, group: dict[str, Any], *uninstall: str, ok: bool = True) -> dict[str, Any]:
+        return await self.request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {
+            "cycle_id": group["id"], "enable": False, "uninstall_ids": list(uninstall),
+        }, ok=ok)
+
     async def choose(self, issue: dict[str, Any], key: str, action: str, *, ok: bool = True) -> dict[str, Any]:
         return await self.request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {
             "package_id": key, "issue_id": issue["id"], "enable": False, "conflict_action": action,
@@ -435,7 +444,7 @@ async def test_marketplace_checks_bundle_identity_at_the_root(
 
 
 @pytest.mark.asyncio
-async def test_cycle_has_one_issue_then_rechecks_the_remaining_plugin(workspace: Workspace) -> None:
+async def test_legacy_single_choice_rechecks_the_remaining_plugin(workspace: Workspace) -> None:
     w = workspace
     await w.start()
     sources = [browser_zip(w.root, "left", dependency="right"), browser_zip(w.root, "right", dependency="left")]
@@ -449,6 +458,173 @@ async def test_cycle_has_one_issue_then_rechecks_the_remaining_plugin(workspace:
     await w.choose(remaining, "left", "uninstall")
     assert not w.store.get("left") and w.store.get("right").status == "disabled"
     assert not await w.issues()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("web_first", [True, False])
+async def test_cycle_closes_once_and_explains_a_single_switch_without_touching_its_peer(
+    workspace: Workspace, web_first: bool,
+) -> None:
+    w = workspace
+    for key, peer in (("chart", "stats"), ("stats", "chart"), ("healthy", "")):
+        source = browser_zip(w.root, key, dependency=peer)
+        shutil.unpack_archive(source, w.install / key / "1.0.0")
+    await w.start(web_first=web_first)
+    group, = await w.groups()
+    assert group["options"] == ["chart", "stats"]
+    assert group["cycle"]["members"] == ["chart", "stats"]
+    assert group["cycle"]["states"] == {"chart": "enabled", "stats": "enabled"}
+    assert group["cycle"]["dependencies"] == {"chart": ["stats"], "stats": ["chart"]}
+    english, = await w.groups("en")
+    assert "dependency cycle" in english["message"] and english["id"] == group["id"]
+    assert w.published("healthy")
+    await w.resolve_group(group)
+    assert not await w.issues() and not await w.groups()
+    assert all(w.store.get(key).status == "disabled" for key in ("chart", "stats"))
+    assert w.published("healthy") and not w.published("chart") and not w.published("stats")
+    await w.resolve_group(group, "chart", ok=False)
+    for key, peer in (("chart", "stats"), ("stats", "chart")):
+        result = await w.request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": key, "enable": True})
+        assert result["pending_conflict"]
+        current, = await w.groups()
+        assert current["options"] == [key] and current["id"] != group["id"]
+        assert current["cycle"]["states"] == {key: "enabling", peer: "disabled"}
+        assert "循环依赖" in current["message"]
+        await w.resolve_group(current, peer, ok=False)
+        await w.resolve_group(current, "healthy", ok=False)
+        assert await w.groups() == [current]
+        await w.resolve_group(current)
+        assert not await w.groups()
+        assert w.store.get(peer).status == w.store.get(key).status == "disabled"
+    assert w.published("healthy")
+
+
+@pytest.mark.asyncio
+async def test_group_uninstall_discards_only_selected_upload_and_closes_transitive_consumers(
+    workspace: Workspace,
+) -> None:
+    w = workspace
+    await w.start()
+    dependencies = {"a": "c", "c": "b", "b": "a", "report": "b", "panel": "report", "ok": ""}
+    sources = [str(browser_zip(w.root, key, dependency=peer)) for key, peer in dependencies.items()]
+    result = await w.request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": sources})
+    group, = await w.groups()
+    assert group["cycle"]["members"] == ["a", "b", "c"]
+    assert group["cycle"]["dependencies"]["a"] == ["c"]
+    assert group["options"] == ["a", "b", "c", "report", "panel"]
+    assert all(state == "installing" for state in group["cycle"]["states"].values())
+    await w.resolve_group(group, "b", "b", ok=False)
+    await w.resolve_group(group, "ok", ok=False)
+    assert not w.manager.cancelled_conflict_operations()
+    await w.resolve_group(group, "b")
+    removed = next(item for item in result["pending_packages"] if item["package_id"] == "b")
+    assert removed["operation_id"] in w.manager.cancelled_conflict_operations()
+    assert not w.store.get("b") and w.published("ok")
+    assert all(w.store.get(key).status == "disabled" for key in ("a", "c", "report", "panel"))
+    assert not await w.issues()
+
+
+@pytest.mark.asyncio
+async def test_distinct_cycles_do_not_close_each_other_or_change_one_way_diagnostics(workspace: Workspace) -> None:
+    w = workspace
+    await w.start()
+    dependencies = {"a": "b", "b": "a", "c": "d", "d": "c"}
+    sources = [str(browser_zip(w.root, key, dependency=peer)) for key, peer in dependencies.items()]
+    await w.request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": sources})
+    first, second = await w.groups()
+    assert set(first["options"]).isdisjoint(second["options"])
+    await w.resolve_group(first)
+    assert await w.groups() == [second]
+    await w.resolve_group(second)
+    assert not await w.groups()
+    await w.upload(browser_zip(w.root, "single", dependency="a"))
+    issue, = await w.groups()
+    assert "cycle" not in issue and "尚未开启" in issue["message"]
+    assert issue["options"] == ["single"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [True, False])
+async def test_cycle_from_upgrade_keeps_running_provider_and_old_version(workspace: Workspace, remove: bool) -> None:
+    w = workspace
+    await w.start()
+    await w.upload(browser_zip(w.root, "a"))
+    await w.upload(browser_zip(w.root, "b", dependency="a"))
+    upgrade = browser_zip(w.root, "a", "2.0.0", dependency="b")
+    consumer = browser_zip(w.root, "report", dependency="a")
+    await w.request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": [str(upgrade), str(consumer)]})
+    group, = await w.groups()
+    assert group["options"] == ["a"] and group["cycle"]["states"]["b"] == "running"
+    assert group["cycle"]["retained"] == {"a": "1.0.0"}
+    await w.resolve_group(group, "b", ok=False)
+    await w.resolve_group(group, *(["a"] if remove else []))
+    assert w.published("a") and w.published("b") and not w.published("a", "2.0.0")
+    assert w.published("report")
+    assert not await w.issues()
+
+
+@pytest.mark.asyncio
+async def test_mixed_switches_and_a_replaced_group_never_authorize_old_removals(workspace: Workspace) -> None:
+    w = workspace
+    for key, peer in (("a", "b"), ("b", "c"), ("c", "a"), ("panel", "a"), ("off", "a")):
+        source = browser_zip(w.root, key, dependency=peer)
+        shutil.unpack_archive(source, w.install / key / "1.0.0")
+    await installation.prepare_packages()
+    for key in ("b", "off"):
+        w.store.mark(key, version="1.0.0", active=False, enabled=False, status="disabled")
+    await w.start()
+    group, = await w.groups()
+    assert group["options"] == ["a", "c", "panel"]
+    assert group["cycle"]["states"]["b"] == "disabled"
+    assert "off" not in group["packages"]
+    w.store.mark("panel", version="1.0.0", active=False, enabled=False, status="disabled")
+    await w.resolve_group(group, "a", ok=False)
+    assert w.store.get("a").enabled and w.store.get("c").enabled
+    changed, = await w.groups()
+    assert changed["id"] != group["id"] and changed["options"] == ["a", "c"]
+    await w.resolve_group(changed, "a")
+    assert not w.store.get("a") and not await w.groups()
+    assert all(not w.store.get(key).enabled for key in ("b", "c", "panel", "off"))
+
+
+@pytest.mark.asyncio
+async def test_new_upload_of_same_cycle_requires_a_new_decision(workspace: Workspace) -> None:
+    w = workspace
+    await w.start()
+    files = [browser_zip(w.root, "a", dependency="b"), browser_zip(w.root, "b", dependency="a")]
+    params = {"paths": list(map(str, files))}
+    await w.request(ReqMethod.EXTENSIONS_V2_INSTALL, params)
+    first, = await w.groups()
+    await w.resolve_group(first, "a", "b")
+    assert not await w.issues() and not w.store.get("a") and not w.store.get("b")
+    await w.request(ReqMethod.EXTENSIONS_V2_INSTALL, params)
+    second, = await w.groups()
+    assert first["id"] != second["id"]
+    await w.resolve_group(first, "a", "b", ok=False)
+    assert await w.groups() == [second]
+    await w.resolve_group(second)
+    assert not await w.issues()
+
+
+@pytest.mark.asyncio
+async def test_incompatible_return_edge_does_not_turn_a_disabled_provider_into_a_cycle(
+    workspace: Workspace,
+) -> None:
+    w = workspace
+    for key, peer in (("a", "b"), ("b", "a")):
+        target = w.install / key / "1.0.0"
+        shutil.unpack_archive(browser_zip(w.root, key, dependency=peer), target)
+    path = w.install / "b" / "1.0.0" / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["requires"]["packages"][0]["version"] = ">=2.0.0"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    await installation.prepare_packages()
+    w.store.mark("b", version="1.0.0", active=False, enabled=False, status="disabled")
+    await w.start()
+    issue, = await w.groups()
+    assert "cycle" not in issue and "尚未开启" in issue["message"]
+    await w.choose(issue, "a", "disable")
+    assert not await w.groups()
 
 
 @pytest.mark.asyncio

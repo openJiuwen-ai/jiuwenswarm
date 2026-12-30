@@ -1999,10 +1999,33 @@ const serviceRequest = /^\/ws\/webui-service\/requests(?:\?|$)/;
 /** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
 function devWebAccess(): Plugin {
   let stop: (() => Promise<void>) | undefined
+  let startupUrl: string | undefined;
+  let exited = false;
 
   return {
     name: 'dev-web-access',
     apply: 'serve',
+    async transformIndexHtml(html, { server }) {
+      const marker = '<!-- workswarm-webui-startup -->';
+      if (!startupUrl || exited || !html.includes(marker)) return;
+
+      // The Web server resolves the current package assets. Never reuse a previous page's publication.
+      try {
+        const response = await fetch(startupUrl, { redirect: 'error', signal: AbortSignal.timeout(1500) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const descriptor = await response.json();
+        // An older external server can report a pending index as null. Only a conflict may block discovery.
+        if (exited || (descriptor?.indexUrl === null && !descriptor.builtin_conflicts?.length)) return;
+        const json = JSON.stringify(descriptor).replaceAll('<', '\\u003c');
+        return html.replace(
+          marker,
+          () => `<script id="workswarm-webui-startup" type="application/json">${json}</script>`,
+        );
+      } catch (error) {
+        // Leave discovery to main.tsx. A failed read cannot establish that there is no entry.
+        server?.config.logger.warnOnce(`[dev-web-access] WebUI first paint unavailable: ${(error as Error).name}`);
+      }
+    },
     async configureServer(server) {
       const httpServer = server.httpServer
       if (!httpServer) return
@@ -2011,7 +2034,6 @@ function devWebAccess(): Plugin {
       const recovery = /^\/system-plugin-recovery(?:\/|\?|$)/
       const configured = process.env.WORKSWARM_WEB_ACCESS_PORT?.trim()
       let port: number | undefined
-      let exited = false
 
       if (configured) {
         port = Number(configured)
@@ -2093,6 +2115,7 @@ function devWebAccess(): Plugin {
         res.end()
       })
       const resources = { target: `http://127.0.0.1:${port}` }
+      startupUrl = resources.target + '/webui/current.json?view=first-paint';
       const proxy = server.config.server.proxy ??= {}
       proxy[webuiPrefix] = resources
       proxy[serviceRequest.source] = { ...resources, changeOrigin: false, xfwd: true };

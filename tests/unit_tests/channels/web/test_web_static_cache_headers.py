@@ -137,6 +137,45 @@ def test_webui_release_checks_package_resources_on_each_request(static_server, t
     assert not (workspace / beta.lstrip("/")).exists()
 
 
+def test_first_paint_matches_the_spa_and_keeps_pending_and_blocked_distinct(
+    static_server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager
+
+    workspace = tmp_path / "workspace"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(workspace))
+    monkeypatch.setattr(paths, "_workspace_base_dir", None)
+    monkeypatch.setenv("JIUWENSWARM_WEBUI_BASE_PATH", "/demo")
+    (tmp_path / "index.html").write_text("<!-- workswarm-webui-startup -->", encoding="utf-8")
+    endpoint = "/webui/current.json?view=first-paint"
+    assert json.loads(_request(static_server, endpoint)[2]) == {"deploymentPath": "/demo"}
+    package = tmp_path / "brand"
+    (package / "assets").mkdir(parents=True)
+    (package / "assets/boot.svg").write_bytes(b"<svg/>")
+    manifest = {
+        "schemaVersion": 1,
+        "package_type": "extension",
+        "package": {"id": "demo.brand", "version": "1.0.0", "domain": "webui"},
+        "appearance": {"identity": {"splash": {"kind": "image", "src": "assets/boot.svg"}}},
+    }
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    WebUIPackageManager(workspace).publish_managed({"demo.brand": package}, commit=lambda: None)
+    status, headers, data = _request(static_server, endpoint)
+    assert (status, headers["cache-control"]) == (200, "no-store")
+    descriptor = json.loads(data)
+    document = _request(static_server, "/demo/chat/new")[2].decode()
+    assert descriptor == json.loads(document.split(">", 1)[1].split("<", 1)[0])
+    assert descriptor["identities"][0]["identity"]["splash"]["src"].startswith("/demo/webui/releases/")
+    conflicts = ({"zh": "内置插件冲突", "en": "Built-in conflict"},)
+    monkeypatch.setattr(_QuietSpaHandler, "builtin_conflicts", conflicts)
+    blocked = json.loads(_request(static_server, endpoint)[2])
+    assert blocked["builtin_conflicts"] == list(conflicts)
+    assert "identities" not in blocked
+    monkeypatch.setattr(_QuietSpaHandler, "desktop_token", "locked")
+    assert _request(static_server, endpoint)[0] == 403
+
+
 def test_webui_startup_wait_returns_only_after_publication_commit(static_server, tmp_path, monkeypatch):
     from watchdog import observers
 

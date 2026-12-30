@@ -45,7 +45,7 @@ def _text(value, field):
 
 def _json(path):
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         _fail(field=path.name, message="A required JSON file is missing or invalid")
     if not isinstance(value, dict):
@@ -278,7 +278,7 @@ def _check_config(value, key=""):
 def _skill(root, identity, metadata, *, allow_pack=False):
     path = _path(root, "SKILL.md", "SKILL.md")
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
         match = re.match(r"\A---\r?\n(.*?)\r?\n---(?=\r?\n|$)", raw, re.S)
         if not match:
             _fail(field="SKILL.md", message="SKILL.md requires YAML frontmatter")
