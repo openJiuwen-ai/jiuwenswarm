@@ -347,7 +347,10 @@ class JiuwenSwarmChatClient:
             response=response,
             operation=error_context,
         )
-        return safe_repair_json(content, return_objects=False)
+        repaired = safe_repair_json(content, return_objects=False)
+        if not repaired:
+            raise RuntimeError(f"{error_context} response JSON repair failed.")
+        return repaired
 
     async def _invoke(
         self,

@@ -4012,7 +4012,11 @@ def fix_json_arguments(arguments: str | dict) -> str | dict:
         stage="json_repair",
         before_raw=s,
         outcome="failed",
-        error=f"repaired_not_object:{type(repaired).__name__}",
+        error=(
+            "json_repair_failed_or_null"
+            if repaired is None
+            else f"repaired_not_object:{type(repaired).__name__}"
+        ),
     )
 
     fixed = _fix_missing_quotes(s)

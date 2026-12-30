@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from jiuwenswarm.common.safe_json_repair import (
     DEFAULT_MAX_CHARS,
     DEFAULT_TIMEOUT_SECONDS,
     MAX_CHARS_ENV,
+    MAX_CONCURRENT_REPAIRS,
     TIMEOUT_ENV,
     safe_repair_json,
     safe_repair_loads,
@@ -203,3 +205,153 @@ def test_import_safe_json_repair_is_lazy() -> None:
         timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_default_max_chars_is_256_kib_and_boundary_is_inclusive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_env(monkeypatch)
+    assert DEFAULT_MAX_CHARS == 256 * 1024
+    assert MAX_CONCURRENT_REPAIRS == 4
+
+    calls: list[int] = []
+
+    def _fake_loads(content: str) -> dict:
+        calls.append(len(content))
+        return {"ok": True}
+
+    fake_module = SimpleNamespace(loads=_fake_loads, repair_json=lambda *a, **k: '{"ok":true}')
+    monkeypatch.setattr(safe_json_repair, "_load_json_repair", lambda: fake_module)
+
+    at_limit = "{" + ("x" * (DEFAULT_MAX_CHARS - 1))
+    over_limit = at_limit + "x"
+    assert len(at_limit) == DEFAULT_MAX_CHARS
+
+    assert safe_repair_loads(at_limit) == {"ok": True}
+    assert safe_repair_loads(over_limit) is None
+    assert calls == [DEFAULT_MAX_CHARS]
+
+
+@pytest.mark.parametrize("raw", ["inf", "+inf", "-inf", "Infinity", "nan", "-nan"])
+def test_env_non_finite_values_fall_back_to_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    raw: str,
+) -> None:
+    monkeypatch.setenv(TIMEOUT_ENV, raw)
+    monkeypatch.setenv(MAX_CHARS_ENV, raw)
+
+    assert safe_json_repair._resolve_timeout(None) == DEFAULT_TIMEOUT_SECONDS
+    assert safe_json_repair._resolve_max_chars(None) == DEFAULT_MAX_CHARS
+    assert safe_json_repair._resolve_timeout(float(raw)) == DEFAULT_TIMEOUT_SECONDS
+
+
+def test_semaphore_saturation_fails_fast_without_spawning_thread(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _clear_env(monkeypatch)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(safe_json_repair, "_repair_slots", slots)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocking(_content: str) -> dict:
+        started.set()
+        release.wait(timeout=10)
+        return {"ok": True}
+
+    fake_module = SimpleNamespace(
+        loads=_blocking,
+        repair_json=lambda *a, **k: _blocking(None),
+    )
+    monkeypatch.setattr(safe_json_repair, "_load_json_repair", lambda: fake_module)
+
+    first_outcome: dict[str, object] = {}
+
+    def _first_call() -> None:
+        first_outcome["value"] = safe_repair_loads("{}", timeout=10.0)
+
+    first = threading.Thread(target=_first_call)
+    first.start()
+    try:
+        assert started.wait(timeout=5)
+        logging.getLogger(safe_json_repair.__name__).warning("warmup")
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            began = time.perf_counter()
+            assert safe_repair_loads("{}") is None
+            elapsed = time.perf_counter() - began
+        assert elapsed < 0.5, f"busy reject took {elapsed:.3f}s; expected fail-fast"
+        assert any(
+            "busy: in-flight repairs reached max_concurrency=" in record.getMessage()
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        first.join(timeout=5)
+
+    assert first_outcome["value"] == {"ok": True}
+    # 阻塞线程结束后槽位应被释放，后续修复恢复正常。
+    assert safe_repair_loads("{}") == {"ok": True}
+
+
+def test_thread_start_failure_releases_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _clear_env(monkeypatch)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(safe_json_repair, "_repair_slots", slots)
+
+    class _FailingThread:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("cannot start thread")
+
+    monkeypatch.setattr(
+        safe_json_repair,
+        "threading",
+        SimpleNamespace(Thread=_FailingThread),
+    )
+    monkeypatch.setattr(
+        safe_json_repair,
+        "_load_json_repair",
+        lambda: SimpleNamespace(loads=lambda _content: {"ok": True}),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert safe_repair_loads("{}") is None
+
+    assert any("failed: RuntimeError" in record.getMessage() for record in caplog.records)
+    assert slots.acquire(blocking=False)
+    slots.release()
+
+
+def test_fix_json_arguments_logs_guard_failure_distinctly(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from jiuwenswarm.common import utils as utils_module
+
+    _clear_env(monkeypatch)
+    malformed = '{"a": "unterminated}'
+
+    monkeypatch.setattr(utils_module, "safe_repair_loads", lambda _content: None)
+    with caplog.at_level(logging.WARNING):
+        assert utils_module.fix_json_arguments(malformed) == malformed
+    assert any(
+        "error=json_repair_failed_or_null" in record.getMessage()
+        for record in caplog.records
+    )
+    assert not any("repaired_not_object:NoneType" in record.getMessage() for record in caplog.records)
+
+    caplog.clear()
+    monkeypatch.setattr(utils_module, "safe_repair_loads", lambda _content: ["not", "dict"])
+    with caplog.at_level(logging.WARNING):
+        assert utils_module.fix_json_arguments(malformed) == malformed
+    assert any(
+        "error=repaired_not_object:list" in record.getMessage()
+        for record in caplog.records
+    )
