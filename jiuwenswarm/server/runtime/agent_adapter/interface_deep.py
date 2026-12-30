@@ -96,8 +96,6 @@ from openjiuwen.harness.image_modality_probe import get_cached_image_support
 from openjiuwen.harness.prompts import resolve_language
 from openjiuwen.harness.rails import (
     ModelAnomalyDetectionRail,
-    SkillUseRail,
-    TaskPlanningRail,
     SecurityRail,
     SubagentRail,
     SysOperationRail,
@@ -126,7 +124,6 @@ try:
 except ImportError:
     TTSEConfig = None  # type: ignore[misc, assignment]
     TTSERail = None  # type: ignore[misc, assignment]
-from openjiuwen.harness.rails.context_engineer.context_assemble_rail import ContextAssembleRail
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import ContextProcessorRail
 from openjiuwen.harness.subagents.browser_agent import build_browser_agent_config
 from openjiuwen.harness.subagents.code_agent import build_code_agent_config
@@ -185,6 +182,11 @@ from jiuwenswarm.server.runtime.session.history_io import (
 )
 from jiuwenswarm.server.runtime.session.recovery_budget import LegacyGroupLimit, serialize_adapter_assembly
 
+from jiuwenswarm.server.runtime.agent_adapter.mounted_workspace import (
+    ContextAssembleRail,
+    SkillUseRail,
+    TaskPlanningRail,
+)
 from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import (
     PERMISSION_GROUP_TYPES, PERMISSION_RAIL_TYPES, PermissionRailGroup, build_permission_group,
 )
@@ -14043,6 +14045,7 @@ class JiuWenSwarmDeepAdapter:
             add_general_purpose_agent=False,
             tools=normalized_tool_cards,
             workspace=workspace_obj,
+            auto_create_workspace=False,
             skills=None,
             backend=None,
             sys_operation=self._sys_operation,
