@@ -625,6 +625,32 @@ def test_profile_reads_each_source_session_once(tmp_path, settings, monkeypatch)
     assert reads == ["session"]
     assert len(profile["units"]) == 2
 
+
+def test_profile_keeps_a_unit_whose_source_is_outside_the_scan_window(
+    tmp_path, settings, monkeypatch,
+):
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    controls.save_recommendation_controls(enabled=True, include_history=True, now=2.0)
+    records = history._pad_scan_prefix(1, _records()[1:])
+    state = history.empty_history_state()
+    state["history_ledger"] = history.rescan_history(None, {"session": records}, {}).ledger
+    state["memory"]["units"] = [{
+        "core": {"preference_summary": "保留窗口外证据"},
+        "companion": {"unit_id": "unit-1", "canonical_source_locators": [["session", 0]]},
+    }]
+    store = TopicStarterStore(tmp_path / "profile.db")
+    history.save_history_state(store, state, now=4.0)
+    monkeypatch.setattr(history, "load_recommendation_source_records", lambda sid: records)
+
+    profile = controls.inspect_recommendation_profile(store, now=5.0)
+
+    assert profile["units"] == [{
+        "unit_id": "unit-1",
+        "summary": "保留窗口外证据",
+        "sources": [],
+    }]
+
 # --- test_topic_configuration.py ---
 
 import json
@@ -3925,9 +3951,9 @@ def test_v6_max_tokens_matches_designer_structured_budgets() -> None:
         _v6_max_tokens,
     )
 
-    assert _v6_max_tokens("v6_session_summarizer") == 65536
-    assert _v6_max_tokens("v6_utility_scorer") == 32768
-    assert _v6_max_tokens("v6_hot_news_matcher") == 16384
+    assert _v6_max_tokens("v6_session_summarizer") == 8192
+    assert _v6_max_tokens("v6_utility_scorer") == 4096
+    assert _v6_max_tokens("v6_hot_news_matcher") == 1024
 
 
 def test_clamp_topic_max_tokens_respects_context_window() -> None:
@@ -3942,13 +3968,13 @@ def test_clamp_topic_max_tokens_respects_context_window() -> None:
     # Half-window room keeps prompt fit from collapsing on small windows.
     assert _clamp_topic_max_tokens(32768, context_window_tokens=8192) == 4096
     assert _clamp_topic_max_tokens(16384, context_window_tokens=131072) == 16384
-    assert _output_budget_for_stage("rid_interest_distiller", 32768) == 16384
+    assert _output_budget_for_stage("rid_interest_distiller", 32768) == 4096
     assert _output_budget_for_stage(
         "v6_session_summarizer", 262144,
     ) == _v6_max_tokens("v6_session_summarizer")
 
 
-def test_load_all_session_records_caps_to_newest_fifty(monkeypatch) -> None:
+def test_load_all_session_records_caps_to_newest_window(monkeypatch) -> None:
     from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
 
     history.clear_session_window_cache()
@@ -3958,21 +3984,23 @@ def test_load_all_session_records_caps_to_newest_fifty(monkeypatch) -> None:
         for index in range(history._ALL_SESSIONS_LIMIT + 12)
     ]
 
-    def fake_metadata(*, limit: int, offset: int):
-        requested["limit"] = limit
-        requested["offset"] = offset
-        return metadata[offset: offset + limit], len(metadata)
+    def fake_newest(cap: int):
+        requested["limit"] = cap
+        return tuple(item["session_id"] for item in metadata[:cap])
 
-    def fake_load(session_id: str):
+    def fake_load(session_id: str, _path=None, _size=0):
         return [{"id": session_id}]
 
-    monkeypatch.setattr(history, "get_all_sessions_metadata", fake_metadata)
-    monkeypatch.setattr(history, "load_session_records", fake_load)
+    monkeypatch.setattr(history, "_newest_session_ids", fake_newest)
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
 
     loaded = history.load_all_session_records()
-    assert requested == {"limit": history._ALL_SESSIONS_LIMIT, "offset": 0}
-    assert history._ALL_SESSIONS_LIMIT == 50
-    assert list(loaded) == [f"s-{index}" for index in range(50)]
+    assert requested == {"limit": history._ALL_SESSIONS_LIMIT}
+    assert history._ALL_SESSIONS_LIMIT == 30
+    assert history._MIN_SCAN_SESSIONS == 4
+    assert history._MAX_SCAN_PROJECTED_BYTES == 8 * 1024 * 1024
+    assert history._MAX_SESSION_FILE_BYTES == 64 * 1024 * 1024
+    assert list(loaded) == [f"s-{index}" for index in range(30)]
     assert history.load_all_session_records(limit=5) == {
         f"s-{index}": [{"id": f"s-{index}"}] for index in range(5)
     }
@@ -4085,6 +4113,123 @@ def test_recommendation_history_stream_keeps_unicode_separators(
     assert records[0]["content"] == "before after"
 
 
+def test_recommendation_jsonl_does_not_decode_a_huge_transcript_body(
+    monkeypatch, tmp_path,
+) -> None:
+    """A long tool row keeps its ordinal without building the unused body."""
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    rows = [
+        {
+            "id": "r1:user",
+            "role": "user",
+            "request_id": "r1",
+            "timestamp": 1.0,
+            "content": "ask",
+            "input_origin": "manual_free_text",
+            "assistance_origin": "none",
+        },
+        {
+            "id": "r1:tool",
+            "role": "tool",
+            "request_id": "r1",
+            "timestamp": 1.1,
+            "event_type": "chat.tool_result",
+            "content": "tool-body-marker-" + ("x" * 20_000),
+        },
+        {
+            "id": "r1:final",
+            "role": "assistant",
+            "request_id": "r1",
+            "timestamp": 1.2,
+            "event_type": "chat.final",
+            "content": "done",
+        },
+    ]
+    path = tmp_path / "history.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    real_loads = json.loads
+
+    def guarded(value, *args, **kwargs):
+        if isinstance(value, str) and "tool-body-marker-" in value and len(value) > 20_000:
+            raise AssertionError("decoded unused transcript body")
+        return real_loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(history.json, "loads", guarded)
+    projected = history.load_session_records("s-tool")
+
+    assert len(projected) == 3
+    assert projected[0]["content"] == "ask"
+    assert "content" not in projected[1]
+    assert projected[1]["event_type"] == "chat.tool_result"
+    assert projected[2]["content"] == "done"
+
+
+def test_recommendation_jsonl_skips_an_invalid_huge_line(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "history.jsonl"
+    path.write_text(
+        json.dumps({
+            "id": "r1:user",
+            "role": "user",
+            "request_id": "r1",
+            "timestamp": 1.0,
+            "content": "ask",
+        }, ensure_ascii=False)
+        + "\n{not-json-"
+        + ("x" * 20_000)
+        + "\n"
+        + json.dumps({
+            "id": "r1:final",
+            "role": "assistant",
+            "request_id": "r1",
+            "timestamp": 1.2,
+            "event_type": "chat.final",
+            "content": "done",
+        }, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+
+    projected = history.load_session_records("s-bad")
+
+    assert [row.get("id") for row in projected] == ["r1:user", "r1:final"]
+
+
+def test_recommendation_jsonl_keeps_a_huge_legacy_assistant_answer(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "history.jsonl"
+    path.write_text(
+        json.dumps({
+            "id": "r1:assistant",
+            "role": "assistant",
+            "request_id": "r1",
+            "timestamp": 1.2,
+            "content": "a" * 40_000,
+        }, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+
+    projected = history.load_session_records("s-legacy")
+
+    assert len(projected) == 1
+    assert len(projected[0]["content"]) == history._MAX_RETAINED_CONTENT_CHARS
+
+
 def test_rescan_accepts_a_clipped_witness_for_a_long_user_turn() -> None:
     """Old ledgers store the full text; clipping both sides avoids a false rewrite."""
 
@@ -4149,21 +4294,20 @@ def test_record_witness_stores_a_digest_not_the_text() -> None:
 
 
 def test_history_scan_budget_keeps_newest_sessions(monkeypatch, tmp_path) -> None:
-    """Newest-first: the first session is read, later ones stop at the budget."""
+    """Newest-first: after the minimum window, later sessions stop at the budget."""
 
     from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
 
     history.clear_session_window_cache()
+    history.clear_session_file_cache()
     sizes = {"newest": 60, "middle": 60, "oldest": 60}
     monkeypatch.setattr(
         history,
-        "get_all_sessions_metadata",
-        lambda **_kwargs: (
-            [{"session_id": sid} for sid in sizes],
-            len(sizes),
-        ),
+        "_newest_session_ids",
+        lambda cap: tuple(sizes)[:cap],
     )
-    monkeypatch.setattr(history, "_MAX_SCAN_BYTES", 100)
+    monkeypatch.setattr(history, "_MIN_SCAN_SESSIONS", 1)
+    monkeypatch.setattr(history, "_MAX_SCAN_PROJECTED_BYTES", 50)
 
     def fake_path(session_id):
         path = tmp_path / f"{session_id}.jsonl"
@@ -4173,16 +4317,95 @@ def test_history_scan_budget_keeps_newest_sessions(monkeypatch, tmp_path) -> Non
     monkeypatch.setattr(history, "get_read_history_path", fake_path)
     read: list[str] = []
 
-    def fake_load(session_id):
+    def fake_load(session_id, _path=None, _size=0):
         read.append(session_id)
-        return []
+        return [{"id": session_id, "content": "x" * 40}]
 
-    monkeypatch.setattr(history, "load_session_records", fake_load)
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
 
-    result = history.load_all_session_records()
+    try:
+        result = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
 
     assert read == ["newest"]
-    assert result == {"newest": []}
+    assert list(result) == ["newest"]
+
+
+def test_history_scan_keeps_minimum_newest_sessions(monkeypatch, tmp_path) -> None:
+    """One large projected session must not collapse the newest window to itself."""
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    sizes = {"newest": 200, "middle": 200, "oldest": 200}
+    monkeypatch.setattr(
+        history,
+        "_newest_session_ids",
+        lambda cap: tuple(sizes)[:cap],
+    )
+    monkeypatch.setattr(history, "_MIN_SCAN_SESSIONS", 2)
+    monkeypatch.setattr(history, "_MAX_SCAN_PROJECTED_BYTES", 50)
+
+    def fake_path(session_id):
+        path = tmp_path / f"{session_id}.jsonl"
+        path.write_text("x" * sizes[session_id], encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(history, "get_read_history_path", fake_path)
+    read: list[str] = []
+
+    def fake_load(session_id, _path=None, _size=0):
+        read.append(session_id)
+        return [{"id": session_id, "content": "x" * 40}]
+
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
+    try:
+        result = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+    assert read == ["newest", "middle"]
+    assert list(result) == ["newest", "middle"]
+
+
+def test_history_scan_budget_charges_projected_rows(monkeypatch, tmp_path) -> None:
+    """Raw file size does not spend the scan budget; retained rows do."""
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    sizes = {"newest": 200, "middle": 200, "oldest": 200}
+    monkeypatch.setattr(
+        history,
+        "_newest_session_ids",
+        lambda cap: tuple(sizes)[:cap],
+    )
+    monkeypatch.setattr(history, "_MIN_SCAN_SESSIONS", 1)
+    monkeypatch.setattr(history, "_MAX_SCAN_PROJECTED_BYTES", 10_000)
+
+    def fake_path(session_id):
+        path = tmp_path / f"{session_id}.jsonl"
+        path.write_text("x" * sizes[session_id], encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(history, "get_read_history_path", fake_path)
+
+    def fake_load(session_id, _path=None, _size=0):
+        return [{"id": session_id, "content": "ok"}]
+
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
+    try:
+        result = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+    assert list(result) == ["newest", "middle", "oldest"]
 
 
 def test_run_snapshot_serves_one_history_across_the_run(monkeypatch) -> None:
@@ -4190,7 +4413,7 @@ def test_run_snapshot_serves_one_history_across_the_run(monkeypatch) -> None:
 
     reads: list[str] = []
     monkeypatch.setattr(
-        history, "load_session_records", lambda sid: reads.append(sid) or [],
+        history, "_load_session_scan_records", lambda sid, _path=None, _size=0: reads.append(sid) or [],
     )
     token = history.set_run_records_snapshot({"s1": [{"id": "s1"}]})
     try:
@@ -4215,16 +4438,16 @@ def test_session_records_are_read_once_per_burst(monkeypatch, tmp_path) -> None:
     path = tmp_path / "s1.jsonl"
     path.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
-        lambda **_kwargs: ([{"session_id": "s1"}], 1),
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
 
-    def fake_load(session_id):
+    def fake_load(session_id, _path=None, _size=0):
         reads.append(session_id)
         return [{"id": session_id}]
 
-    monkeypatch.setattr(history, "load_session_records", fake_load)
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
     history.clear_session_window_cache()
     try:
         first = history.load_all_session_records()
@@ -4248,27 +4471,40 @@ def test_clear_during_a_scan_does_not_repopulate_the_cache(monkeypatch, tmp_path
     path = tmp_path / "s1.jsonl"
     path.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
-        lambda **_kwargs: ([{"session_id": "s1"}], 1),
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
 
-    def fake_load(session_id):
+    def fake_load(session_id, _path=None, _size=0):
         reads.append(session_id)
         if len(reads) == 1:
             history.clear_session_window_cache()
         return [{"id": session_id}]
 
-    monkeypatch.setattr(history, "load_session_records", fake_load)
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
     history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    metadata_calls: list[int] = []
+
+    def counted_newest(cap: int):
+        metadata_calls.append(cap)
+        return ("s1",)
+
+    monkeypatch.setattr(history, "_newest_session_ids", counted_newest)
     try:
         first = history.load_all_session_records()
         second = history.load_all_session_records()
 
-        assert reads == ["s1", "s1"]
-        assert first == second == {"s1": [{"id": "s1"}]}
+        # The window and records caches must re-enumerate after the mid-scan
+        # clear. The unchanged file parse itself can be reused.
+        assert reads == ["s1"]
+        assert len(metadata_calls) == 2
+        assert [row.get("id") for row in first["s1"]] == ["s1"]
+        assert [row.get("id") for row in second["s1"]] == ["s1"]
     finally:
         history.clear_session_window_cache()
+        history.clear_session_file_cache()
 
 
 def test_clear_does_not_wait_for_an_in_flight_scan(monkeypatch, tmp_path) -> None:
@@ -4284,17 +4520,17 @@ def test_clear_does_not_wait_for_an_in_flight_scan(monkeypatch, tmp_path) -> Non
     path = tmp_path / "s1.jsonl"
     path.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
-        lambda **_kwargs: ([{"session_id": "s1"}], 1),
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
 
-    def slow_load(_session_id):
+    def slow_load(_session_id, _path=None, _size=0):
         started.set()
         release.wait(0.75)
         return [{"id": "s1"}]
 
-    monkeypatch.setattr(history, "load_session_records", slow_load)
+    monkeypatch.setattr(history, "_load_session_scan_records", slow_load)
     history.clear_session_window_cache()
     scan = threading.Thread(target=history.load_all_session_records, daemon=True)
     try:
@@ -4311,24 +4547,77 @@ def test_clear_does_not_wait_for_an_in_flight_scan(monkeypatch, tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_queued_run_is_the_candidate_input_signal(tmp_path) -> None:
-    """The event loop must not compute a revision to notice a queued request."""
+async def test_a_later_completion_does_not_cancel_in_flight_generation(tmp_path) -> None:
+    """A new completed chat queues a successor and lets the current run finish."""
 
-    from types import SimpleNamespace
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pool import (
+        BackgroundGenerationResult,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
 
-    service = _topic_service(tmp_path)
-    calls: list[tuple] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+    visits: list[str] = []
+    revision = {"n": 1}
+    holder: dict[str, TopicService] = {}
 
-    def fail(*args):
-        calls.append(args)
-        raise AssertionError("revision must not be computed on the event loop")
+    async def prepare(_config):
+        return ""
 
-    service._input_revision_loader = fail
+    async def generate(trigger, _config, scope, _project_id, visit_id):
+        visits.append(visit_id)
+        holder["service"].candidate_generation_ready(scope)
+        if visit_id == "chat-1":
+            started.set()
+            await release.wait()
+        return BackgroundGenerationResult(
+            cards=[],
+            manifest={"generation_trigger_key": trigger.trigger_key},
+            failure_reason="test",
+        )
+
+    service = TopicService(
+        TopicStarterStore(tmp_path / "recommendation-no-cancel.db"),
+        generate=generate,
+        search_provider_id="test",
+        prepare_state=prepare,
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072,
+        ),
+        enabled=True,
+        input_revision_loader=lambda _scope, _mode: revision["n"],
+    )
+    holder["service"] = service
     try:
-        slot = SimpleNamespace(queued=object(), receipt={"revision_digest": "x"})
-        assert service._candidate_input_changed("global_new_chat", slot) is True
-        assert calls == []
+        first = service.schedule_successor(
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            project_id=None,
+            visit_id="chat-1",
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        revision["n"] = 2
+        second = service.schedule_successor(
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            project_id=None,
+            visit_id="chat-2",
+        )
+        await asyncio.sleep(0.05)
+        assert visits == ["chat-1"]
+        assert first.done() is False
+        release.set()
+        first_result = await asyncio.wait_for(first, 2)
+        second_result = await asyncio.wait_for(second, 2)
+        assert first_result != "background_generation_cancelled"
+        assert second_result != "background_generation_cancelled"
+        assert visits == ["chat-1", "chat-2"]
+        assert service.store.query_events(
+            event_type="background_generation_cancelled", limit=5,
+        ) == []
     finally:
+        release.set()
         await service.shutdown()
 
 
@@ -4339,12 +4628,12 @@ def test_newest_session_window_is_shared_within_ttl(monkeypatch, tmp_path) -> No
 
     calls: list[dict] = []
 
-    def fake_metadata(**kwargs):
-        calls.append(kwargs)
-        return [{"session_id": "s1"}], 1
+    def fake_newest(cap: int):
+        calls.append(cap)
+        return ("s1",)
 
-    monkeypatch.setattr(history, "get_all_sessions_metadata", fake_metadata)
-    monkeypatch.setattr(history, "load_session_records", lambda _sid: [])
+    monkeypatch.setattr(history, "_newest_session_ids", fake_newest)
+    monkeypatch.setattr(history, "_load_session_scan_records", lambda _sid, _path=None, _size=0: [])
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: tmp_path / "none.jsonl")
     history.clear_session_window_cache()
     try:
@@ -5321,61 +5610,178 @@ def test_session_file_cache_drops_superseded_versions(monkeypatch, tmp_path) -> 
     from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
 
     history.clear_session_window_cache()
+    history.clear_session_file_cache()
     path = tmp_path / "s1.jsonl"
     path.write_text("x" * 20, encoding="utf-8")
     reads: list[str] = []
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
-        lambda **_kwargs: ([{"session_id": "s1"}], 1),
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
     )
     monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
 
-    def fake_load(session_id):
+    def fake_load(session_id, _path=None, _size=0):
         reads.append(session_id)
         return [{"id": session_id}]
 
-    monkeypatch.setattr(history, "load_session_records", fake_load)
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
     try:
         history.load_all_session_records(limit=1)
-        path.write_text("x" * 30, encoding="utf-8")
+        path.write_text("y" * 30, encoding="utf-8")
         history.load_all_session_records(limit=2)
 
         assert reads == ["s1", "s1"]
         assert len(history._SESSION_FILE_CACHE) == 1
         assert next(iter(history._SESSION_FILE_CACHE))[0] == str(path)
-        assert history._SESSION_FILE_CACHE_BYTES == 30
+        assert history._SESSION_FILE_CACHE_BYTES == history.projected_scan_bytes(
+            [{"id": "s1"}],
+        )
     finally:
         history.clear_session_window_cache()
+        history.clear_session_file_cache()
 
 
 def test_session_file_cache_evicts_oldest_past_byte_budget(monkeypatch, tmp_path) -> None:
     from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
 
     history.clear_session_window_cache()
+    history.clear_session_file_cache()
     paths = {}
     for session_id in ("s1", "s2"):
         path = tmp_path / f"{session_id}.jsonl"
         path.write_text("x" * 20, encoding="utf-8")
         paths[session_id] = path
     monkeypatch.setattr(
-        history, "get_all_sessions_metadata",
-        lambda **_kwargs: ([{"session_id": "s1"}, {"session_id": "s2"}], 2),
+        history, "_newest_session_ids",
+        lambda cap: ("s1", "s2")[:cap],
     )
     monkeypatch.setattr(
         history, "get_read_history_path", lambda sid: paths[sid],
     )
     monkeypatch.setattr(
-        history, "load_session_records", lambda sid: [{"id": sid}],
+        history, "_load_session_scan_records", lambda sid, _path=None, _size=0: [{"id": sid}],
     )
-    monkeypatch.setattr(history, "_SESSION_FILE_CACHE_BYTE_LIMIT", 25)
+    one_session = history.projected_scan_bytes([{"id": "s1"}])
+    monkeypatch.setattr(history, "_SESSION_FILE_CACHE_BYTE_LIMIT", one_session + 1)
     try:
         history.load_all_session_records()
 
         assert len(history._SESSION_FILE_CACHE) == 1
         assert next(iter(history._SESSION_FILE_CACHE))[0] == str(paths["s2"])
-        assert history._SESSION_FILE_CACHE_BYTES == 20
+        assert history._SESSION_FILE_CACHE_BYTES == one_session
     finally:
         history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+
+def test_grown_history_appends_without_reparsing_the_prefix(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    first = {
+        "id": "1",
+        "role": "user",
+        "content": "hello",
+        "timestamp": 1.0,
+    }
+    path.write_text(json.dumps(first, ensure_ascii=False) + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    full_reads: list[str] = []
+    real_load = history._load_session_scan_records
+
+    def counting_load(session_id, path, size):
+        full_reads.append(session_id)
+        return real_load(session_id, path, size)
+
+    monkeypatch.setattr(history, "_load_session_scan_records", counting_load)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        first_loaded = history.load_all_session_records()
+        second = {
+            "id": "2",
+            "role": "assistant",
+            "event_type": "chat.final",
+            "content": "world",
+            "timestamp": 2.0,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(second, ensure_ascii=False) + "\n")
+        history.clear_session_window_cache()
+        grown = history.load_all_session_records()
+
+        assert full_reads == ["s1"]
+        assert [row["id"] for row in first_loaded["s1"]] == ["1"]
+        assert [row["id"] for row in grown["s1"]] == ["1", "2"]
+        assert grown["s1"][1]["content"] == "world"
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+
+def test_rewritten_history_prefix_forces_a_full_reparse(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    original = {
+        "id": "1",
+        "role": "user",
+        "content": "hello",
+        "timestamp": 1.0,
+    }
+    path.write_text(json.dumps(original, ensure_ascii=False) + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    full_reads: list[str] = []
+    real_load = history._load_session_scan_records
+
+    def counting_load(session_id, path, size):
+        full_reads.append(session_id)
+        return real_load(session_id, path, size)
+
+    monkeypatch.setattr(history, "_load_session_scan_records", counting_load)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        history.load_all_session_records()
+        rewritten = {
+            "id": "1",
+            "role": "user",
+            "content": "changed-prefix",
+            "timestamp": 1.0,
+        }
+        extra = {
+            "id": "2",
+            "role": "assistant",
+            "event_type": "chat.final",
+            "content": "world",
+            "timestamp": 2.0,
+        }
+        path.write_text(
+            json.dumps(rewritten, ensure_ascii=False)
+            + "\n"
+            + json.dumps(extra, ensure_ascii=False)
+            + "\n",
+            encoding="utf-8",
+        )
+        history.clear_session_window_cache()
+        loaded = history.load_all_session_records()
+
+        assert full_reads == ["s1", "s1"]
+        assert loaded["s1"][0]["content"] == "changed-prefix"
+        assert [row["id"] for row in loaded["s1"]] == ["1", "2"]
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
 
 
 def test_load_history_state_at_does_not_classify_bounded_row(tmp_path) -> None:
@@ -5440,4 +5846,1384 @@ def test_selection_candidates_no_longer_need_dismissal_flags():
     )
 
     assert candidates[0].candidate_id == "candidate-1"
+
+
+def _ledger_with_user_turn(session_id: str, content: str, behavior_index: int = 1) -> dict:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    record = {
+        "id": f"{session_id}:0",
+        "role": "user",
+        "request_id": f"{session_id}:0",
+        "timestamp": 1.0,
+        "content": content,
+        "input_origin": "manual_free_text",
+        "assistance_origin": "none",
+    }
+    return {
+        "history_revision": 1,
+        "next_behavior_index": behavior_index + 1,
+        "sessions": {
+            session_id: {
+                "entries": [{
+                    "ordinal": 0,
+                    "behavior_index": behavior_index,
+                    "retracted": False,
+                    "witness": history.record_witness(record, True),
+                }],
+                "registered_upto": [],
+            },
+        },
+    }, record
+
+
+def test_rescan_keeps_a_session_omitted_from_the_scan_window(monkeypatch, tmp_path) -> None:
+    """Budget omission is not a history rewrite while the session file remains."""
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    kept_path = tmp_path / "kept.jsonl"
+    kept_path.write_text("{}\n", encoding="utf-8")
+    omitted_path = tmp_path / "omitted.jsonl"
+    omitted_path.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        history,
+        "get_read_history_path",
+        lambda session_id: kept_path if session_id == "kept" else omitted_path,
+    )
+    ledger, kept_record = _ledger_with_user_turn("kept", "keep this turn")
+    omitted_ledger, _ = _ledger_with_user_turn("omitted", "still on disk", behavior_index=2)
+    ledger["sessions"]["omitted"] = omitted_ledger["sessions"]["omitted"]
+    ledger["next_behavior_index"] = 3
+
+    rescan = history.rescan_history(ledger, {"kept": [kept_record]}, {})
+
+    assert rescan.rewrite_detected is False
+    assert rescan.retracted_indices == []
+    assert rescan.new_behaviors == []
+    omitted_entries = rescan.ledger["sessions"]["omitted"]["entries"]
+    assert omitted_entries[0]["behavior_index"] == 2
+    assert omitted_entries[0]["retracted"] is False
+
+
+def test_rescan_does_not_rebuild_behaviors_when_an_omitted_session_returns(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "session.jsonl"
+    path.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(history, "get_read_history_path", lambda _session_id: path)
+    ledger, record = _ledger_with_user_turn("s", "original turn")
+
+    omitted = history.rescan_history(ledger, {}, {})
+    restored = history.rescan_history(omitted.ledger, {"s": [record]}, {})
+
+    assert omitted.rewrite_detected is False
+    assert restored.rewrite_detected is False
+    assert restored.new_behaviors == []
+    assert restored.ledger["sessions"]["s"]["entries"][0]["behavior_index"] == 1
+    assert restored.ledger["next_behavior_index"] == 2
+
+
+def test_rescan_retracts_a_session_whose_history_file_is_gone(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    missing = tmp_path / "gone.jsonl"
+    monkeypatch.setattr(history, "get_read_history_path", lambda _session_id: missing)
+    ledger, _ = _ledger_with_user_turn("gone", "deleted turn")
+
+    rescan = history.rescan_history(ledger, {}, {})
+
+    assert rescan.rewrite_detected is True
+    assert rescan.retracted_indices == [1]
+
+
+class _LenCounter:
+    def count_text(self, text: str) -> int:
+        return len(text)
+
+    def framed_tokens(self, system_prompt: str, user_payload: str) -> int:
+        return len(system_prompt) + len(user_payload) + 3
+
+    def estimate_stage_tokens(
+        self, system_prompt: str, user_payload: str, reserved_output: int,
+    ) -> int:
+        return self.framed_tokens(system_prompt, user_payload) + int(reserved_output)
+
+
+def test_plan_mapping_batches_counts_each_record_once() -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    counted: list[str] = []
+
+    class _CountingCounter(_LenCounter):
+        def count_text(self, text: str) -> int:
+            counted.append(text)
+            return super().count_text(text)
+
+        def estimate_stage_tokens(
+            self, system_prompt: str, user_payload: str, reserved_output: int,
+        ) -> int:
+            counted.append(user_payload)
+            return super().estimate_stage_tokens(
+                system_prompt, user_payload, reserved_output,
+            )
+
+    records = [f"record-{index}-" + ("x" * 20) for index in range(12)]
+    batches, preflight = history.plan_mapping_batches(
+        _CountingCounter(),
+        history.ContextLimitInfo(value=12000, source="test"),
+        records,
+    )
+
+    assert preflight.status == "fit"
+    assert batches
+    assert sum(len(batch) for batch in batches) == len(records)
+    # Prefix re-encoding would count far more payload strings than records.
+    assert len(counted) < len(records) * 4
+
+
+def test_completion_clear_keeps_an_unchanged_file_parse(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    path.write_text("", encoding="utf-8")
+    reads: list[str] = []
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+
+    def fake_load(session_id, _path=None, _size=0):
+        reads.append(session_id)
+        return [{"id": session_id}]
+
+    monkeypatch.setattr(history, "_load_session_scan_records", fake_load)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        history.load_all_session_records()
+        history.clear_session_window_cache()
+        history.load_all_session_records()
+        assert reads == ["s1"]
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+
+def test_refresh_fingerprint_changes_when_a_middle_row_is_rewritten() -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    original = {
+        "s": [
+            {"id": "1", "role": "user", "content": "first", "timestamp": 1.0},
+            {"id": "2", "role": "user", "content": "second", "timestamp": 2.0},
+        ]
+    }
+    rewritten = {
+        "s": [
+            {"id": "1", "role": "user", "content": "changed", "timestamp": 1.0},
+            {"id": "2", "role": "user", "content": "second", "timestamp": 2.0},
+        ]
+    }
+    controls = {"history_after": 0.0, "include_history": True}
+    assert history.history_refresh_fingerprint(original, {}, set(), controls) != (
+        history.history_refresh_fingerprint(rewritten, {}, set(), controls)
+    )
+
+
+def test_history_state_covers_scan_requires_every_active_mapping() -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    ledger, record = _ledger_with_user_turn("s", "mapped turn")
+    state = {"history_ledger": ledger, "behavior_mapping": {"entries": {}}}
+    assert history.history_state_covers_scan(state, {"s": [record]}) is False
+    state["behavior_mapping"]["entries"]["1"] = {"behavior_index": 1}
+    assert history.history_state_covers_scan(state, {"s": [record]}) is True
+
+
+@pytest.mark.asyncio
+async def test_refresh_skips_rescan_when_the_loaded_history_is_unchanged(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    records = {
+        "s": [{
+            "id": "s:0",
+            "role": "assistant",
+            "content": "hello",
+            "timestamp": 1.0,
+        }]
+    }
+    calls = {"rescan": 0}
+    real_rescan = history.rescan_history
+
+    def counting_rescan(*args, **kwargs):
+        calls["rescan"] += 1
+        return real_rescan(*args, **kwargs)
+
+    monkeypatch.setattr(history, "rescan_history", counting_rescan)
+    monkeypatch.setattr(
+        history,
+        "_load_refresh_controls",
+        lambda: {"history_after": 0.0, "include_history": True},
+    )
+    history._REFRESH_REUSE.clear()
+    held: dict[str, dict] = {}
+
+    def load_state(_self):
+        if held.get("state") is not None:
+            return json.loads(json.dumps(held["state"]))
+        return history.empty_history_state()
+
+    monkeypatch.setattr(history.TopicHistoryEngine, "_load_state_copy", load_state)
+
+    async def invoke_stage(_stage, _prompt, _payload):
+        raise AssertionError("unchanged assistant history needs no mapping")
+
+    engine = history.TopicHistoryEngine(
+        store=store,
+        invoke_stage=invoke_stage,
+        model_name="test",
+        context_limit=history.ContextLimitInfo(value=12000, source="test"),
+        records_loader=lambda: records,
+    )
+    first = await engine.refresh(state_only_for_v5=True)
+    held["state"] = first.state
+    second = await engine.refresh(state_only_for_v5=True)
+
+    assert first.status == "ok"
+    assert second.status == "ok"
+    assert calls["rescan"] == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_maps_an_already_registered_unmapped_behavior(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    ledger, record = _ledger_with_user_turn("s", "need mapping")
+    held = history.empty_history_state()
+    held["history_ledger"] = ledger
+    calls = {"map": 0}
+
+    monkeypatch.setattr(
+        history,
+        "_load_refresh_controls",
+        lambda: {"history_after": 0.0, "include_history": True},
+    )
+    monkeypatch.setattr(
+        history.TopicHistoryEngine,
+        "_load_state_copy",
+        lambda _self: json.loads(json.dumps(held)),
+    )
+    monkeypatch.setattr(
+        history,
+        "evaluate_v5_memory_update_gate",
+        lambda *_args, **_kwargs: history.GateDecision(
+            triggered=False, mode="", sources=(),
+        ),
+    )
+    history._REFRESH_REUSE.clear()
+
+    async def invoke_stage(stage, _prompt, payload):
+        calls["map"] += 1
+        assert stage == "behavior_map_batch"
+        assert "need mapping" in payload
+        return {
+            "mappings": [{
+                "behavior_index": 1,
+                "tag": "tech-software-dev",
+                "action_type": "natural_question",
+                "literal_focus_span": None,
+            }]
+        }
+
+    engine = history.TopicHistoryEngine(
+        store=store,
+        invoke_stage=invoke_stage,
+        model_name="test",
+        context_limit=history.ContextLimitInfo(value=12000, source="test"),
+        records_loader=lambda: {"s": [record]},
+    )
+    outcome = await engine.refresh(state_only_for_v5=True)
+
+    assert outcome.status == "ok"
+    assert calls["map"] == 1
+    assert outcome.state["behavior_mapping"]["entries"]["1"]["tag"] == "tech-software-dev"
+    assert (
+        outcome.state["behavior_mapping"]["entries"]["1"]["prompt_version"]
+        == history._MAPPING_PROMPT_VERSION
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_keeps_summary_rid_search_and_score_path(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        TopicPipeline,
+        V6ContextSnapshot,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pool import (
+        BackgroundGenerationResult,
+        GenerationTrigger,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_search import (
+        UNCONFIGURED_SEARCH_PROVIDER_ID,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_short_intent import (
+        ShortIntentState,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    snapshot = V6ContextSnapshot(
+        state={},
+        context_scope=GLOBAL_NEW_CHAT_SCOPE,
+        project_id=None,
+        work_mode="work",
+        messages=(),
+        delta_event_ids=(),
+        short_intent_state=ShortIntentState(
+            short_intent_version=0,
+            input_snapshot_id="short:0",
+            evaluated_at=10.0,
+            trigger_reasons=(),
+            reason_evidence_lineage=(),
+            dominant_intent_clusters=(),
+        ),
+        input_snapshot_id="snap-1",
+        profile_projection={"profile_semantic_version": 1},
+        long_term_profile_interests=(),
+        state_maintenance_receipt={"negative_preference_version": 0},
+    )
+    calls = {"summarize": 0, "prepared": 0}
+
+    async def fake_summarize(self, snapshot, *, config, invoke_stage):
+        calls["summarize"] += 1
+        return object()
+
+    async def fake_prepared(self, **kwargs):
+        calls["prepared"] += 1
+        assert kwargs["summary_batch"] is not None
+        return BackgroundGenerationResult(
+            cards=[],
+            manifest={"generation_trigger_key": kwargs["trigger_key"]},
+            failure_reason="",
+        )
+
+    async def invoke_stage(_stage, _prompt, _payload):
+        return {}
+
+    invoke_stage.invocation_receipts = [{"lineage": {"stage": "v6_session_summarizer"}}]
+
+    monkeypatch.setattr(TopicPipeline, "_summarize_sessions", fake_summarize)
+    monkeypatch.setattr(TopicPipeline, "_generate_prepared", fake_prepared)
+    monkeypatch.setattr(
+        TopicPipeline,
+        "_persist_session_summary_batch",
+        lambda self, _batch: None,
+    )
+
+    pipeline = TopicPipeline(
+        TopicStarterStore(tmp_path / "generate-stages.db"),
+        context_loader=lambda *_args: snapshot,
+        stage_invoker_factory=lambda _config: invoke_stage,
+        search_provider_id=UNCONFIGURED_SEARCH_PROVIDER_ID,
+        now=lambda: 100.0,
+    )
+    result = await pipeline.generate(
+        GenerationTrigger(
+            {
+                "work_mode": "work",
+                "profile_semantic_version": 1,
+                "short_intent_version": 0,
+                "negative_preference_version": 0,
+                "search_provider_id": UNCONFIGURED_SEARCH_PROVIDER_ID,
+            },
+            "lazy_seed",
+        ),
+        ArkBackgroundConfig(api_key="test", model="test", context_window_tokens=131072),
+        GLOBAL_NEW_CHAT_SCOPE,
+        None,
+        "visit-1",
+    )
+
+    assert calls == {"summarize": 1, "prepared": 1}
+    assert result.failure_reason == ""
+
+
+@pytest.mark.asyncio
+async def test_refresh_initializes_memory_units_from_mapped_behaviors(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    ledger, record = _ledger_with_user_turn("s", "how do I write a unit test")
+    held = history.empty_history_state()
+    held["history_ledger"] = ledger
+    calls = {"map": 0, "memory": 0}
+
+    monkeypatch.setattr(
+        history,
+        "_load_refresh_controls",
+        lambda: {"history_after": 0.0, "include_history": True},
+    )
+    monkeypatch.setattr(
+        history.TopicHistoryEngine,
+        "_load_state_copy",
+        lambda _self: json.loads(json.dumps(held)),
+    )
+    history._REFRESH_REUSE.clear()
+
+    async def invoke_stage(stage, _prompt, _payload):
+        if stage == "behavior_map_batch":
+            calls["map"] += 1
+            return {
+                "mappings": [{
+                    "behavior_index": 1,
+                    "tag": "tech-software-dev",
+                    "action_type": "natural_question",
+                    "literal_focus_span": None,
+                }]
+            }
+        if stage == "memory_init":
+            calls["memory"] += 1
+            assert "how do I write a unit test" in _payload
+            return {
+                "units": [{
+                    "behavior_pattern": "tech-software-dev",
+                    "preference_summary": "想学会写单元测试",
+                    "representative_behavior_indices": [1],
+                    "preferred_entities": ["单元测试"],
+                    "temporal_activity": "",
+                }]
+            }
+        raise AssertionError(stage)
+
+    engine = history.TopicHistoryEngine(
+        store=store,
+        invoke_stage=invoke_stage,
+        model_name="test",
+        context_limit=history.ContextLimitInfo(value=12000, source="test"),
+        records_loader=lambda: {"s": [record]},
+    )
+    outcome = await engine.refresh(state_only_for_v5=True)
+
+    assert outcome.status == "ok"
+    assert calls == {"map": 1, "memory": 1}
+    assert outcome.memory_outcome == "success"
+    assert outcome.state["memory"]["initialized"] is True
+    assert outcome.state["memory"]["units"]
+    assert (
+        outcome.state["memory"]["units"][0]["core"]["behavior_pattern"]
+        == "tech-software-dev"
+    )
+
+
+def _write_turn_history(path, turns: int) -> None:
+    rows = []
+    for index in range(turns):
+        rows.append({
+            "id": f"u{index}",
+            "role": "user",
+            "request_id": f"r{index}",
+            "timestamp": float(index),
+            "content": f"turn-{index}",
+            "input_origin": "manual_free_text",
+            "assistance_origin": "none",
+        })
+        rows.append({
+            "id": f"a{index}",
+            "role": "assistant",
+            "request_id": f"r{index}",
+            "timestamp": float(index) + 0.1,
+            "event_type": "chat.final",
+            "content": f"ans-{index}",
+        })
+    path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+
+
+def test_large_history_scan_keeps_recent_turns_only(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    _write_turn_history(path, 6)
+    monkeypatch.setattr(history, "_MAX_FULL_SESSION_SCAN_BYTES", 10)
+    monkeypatch.setattr(history, "_TAIL_SCAN_USER_TURNS", 2)
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        loaded = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+    rows = loaded["s1"]
+    assert [row.get("content") for row in rows] == [
+        "turn-4", "ans-4", "turn-5", "ans-5",
+    ]
+    assert not any(history.is_scan_omitted(row) for row in rows)
+
+
+def test_small_history_scan_keeps_recent_turns_only(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    _write_turn_history(path, 30)
+    monkeypatch.setattr(history, "_TAIL_SCAN_USER_TURNS", 2)
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        loaded = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+    rows = loaded["s1"]
+    assert [row.get("content") for row in rows] == [
+        "turn-28", "ans-28", "turn-29", "ans-29",
+    ]
+    assert not any(history.is_scan_omitted(row) for row in rows)
+
+
+def test_large_history_tail_stops_after_the_recent_byte_window(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    filler = {
+        "id": "tool",
+        "role": "assistant",
+        "request_id": "pad",
+        "timestamp": 0.0,
+        "event_type": "chat.tool_result",
+        "content": "x" * 200,
+    }
+    rows = [dict(filler, id=f"tool-{index}") for index in range(40)]
+    rows.extend([
+        {
+            "id": "u1",
+            "role": "user",
+            "request_id": "r1",
+            "timestamp": 1.0,
+            "content": "recent-turn",
+            "input_origin": "manual_free_text",
+            "assistance_origin": "none",
+        },
+        {
+            "id": "a1",
+            "role": "assistant",
+            "request_id": "r1",
+            "timestamp": 1.1,
+            "event_type": "chat.final",
+            "content": "recent-answer",
+        },
+    ])
+    path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(history, "_MAX_FULL_SESSION_SCAN_BYTES", 800)
+    monkeypatch.setattr(history, "_TAIL_SCAN_MAX_BYTES", 800)
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        loaded = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+    kept = [row.get("content") for row in loaded["s1"]]
+    assert "recent-turn" in kept
+    assert not any(history.is_scan_omitted(row) for row in loaded["s1"])
+    assert len(loaded["s1"]) < 42
+
+
+def test_rescan_keeps_unread_prefix_of_a_large_history(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    _write_turn_history(path, 4)
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+    ledger = {
+        "history_revision": 1,
+        "next_behavior_index": 5,
+        "sessions": {
+            "s1": {
+                "entries": [
+                    {
+                        "ordinal": 0,
+                        "behavior_index": 1,
+                        "retracted": False,
+                        "witness": history.record_witness(
+                            {
+                                "role": "user",
+                                "timestamp": 0.0,
+                                "content": "turn-0",
+                                "input_origin": "manual_free_text",
+                                "assistance_origin": "none",
+                            },
+                            True,
+                        ),
+                    },
+                    {
+                        "ordinal": 4,
+                        "behavior_index": 2,
+                        "retracted": False,
+                        "witness": history.record_witness(
+                            {
+                                "role": "user",
+                                "timestamp": 2.0,
+                                "content": "turn-2",
+                                "input_origin": "manual_free_text",
+                                "assistance_origin": "none",
+                            },
+                            True,
+                        ),
+                    },
+                ],
+                "registered_upto": [],
+            },
+        },
+    }
+    tail = history._read_session_tail_records(path)
+    records = history.prepare_scan_records(
+        {"s1": tail[4:]},
+        ledger,
+    )["s1"]
+
+    rescan = history.rescan_history(ledger, {"s1": records}, {})
+
+    assert rescan.rewrite_detected is False
+    assert rescan.retracted_indices == []
+    active = [
+        entry["ordinal"]
+        for entry in rescan.ledger["sessions"]["s1"]["entries"]
+        if not entry.get("retracted")
+    ]
+    assert 0 in active
+    assert 4 in active
+
+
+@pytest.mark.asyncio
+async def test_mapping_batches_run_together(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    first = {
+        "id": "s:0",
+        "role": "user",
+        "request_id": "s:0",
+        "timestamp": 1.0,
+        "content": "first mapping turn",
+        "input_origin": "manual_free_text",
+        "assistance_origin": "none",
+    }
+    second = {
+        "id": "s:2",
+        "role": "user",
+        "request_id": "s:2",
+        "timestamp": 2.0,
+        "content": "second mapping turn",
+        "input_origin": "manual_free_text",
+        "assistance_origin": "none",
+    }
+    held = history.empty_history_state()
+    held["history_ledger"] = {
+        "history_revision": 1,
+        "next_behavior_index": 3,
+        "sessions": {
+            "s": {
+                "entries": [
+                    {
+                        "ordinal": 0,
+                        "behavior_index": 1,
+                        "retracted": False,
+                        "witness": history.record_witness(first, True),
+                    },
+                    {
+                        "ordinal": 1,
+                        "behavior_index": 2,
+                        "retracted": False,
+                        "witness": history.record_witness(second, True),
+                    },
+                ],
+                "registered_upto": [],
+            },
+        },
+    }
+    active = {"now": 0, "max": 0}
+
+    monkeypatch.setattr(
+        history,
+        "_load_refresh_controls",
+        lambda: {"history_after": 0.0, "include_history": True},
+    )
+    monkeypatch.setattr(
+        history.TopicHistoryEngine,
+        "_load_state_copy",
+        lambda _self: json.loads(json.dumps(held)),
+    )
+    monkeypatch.setattr(
+        history,
+        "evaluate_v5_memory_update_gate",
+        lambda *_args, **_kwargs: history.GateDecision(
+            triggered=False, mode="", sources=(),
+        ),
+    )
+    monkeypatch.setattr(
+        history,
+        "plan_mapping_batches",
+        lambda *_args, **_kwargs: ([[0], [1]], history.StagePreflight(status="fit")),
+    )
+    history._REFRESH_REUSE.clear()
+
+    async def invoke_stage(stage, _prompt, payload):
+        assert stage == "behavior_map_batch"
+        active["now"] += 1
+        active["max"] = max(active["max"], active["now"])
+        await asyncio.sleep(0.05)
+        active["now"] -= 1
+        index = 1 if "first mapping turn" in payload else 2
+        return {
+            "mappings": [{
+                "behavior_index": index,
+                "tag": "tech-software-dev",
+                "action_type": "natural_question",
+                "literal_focus_span": None,
+            }]
+        }
+
+    engine = history.TopicHistoryEngine(
+        store=store,
+        invoke_stage=invoke_stage,
+        model_name="test",
+        context_limit=history.ContextLimitInfo(value=12000, source="test"),
+        records_loader=lambda: {"s": [first, second]},
+    )
+    outcome = await engine.refresh(state_only_for_v5=True)
+
+    assert outcome.status == "ok"
+    assert active["max"] == 2
+    assert set(outcome.state["behavior_mapping"]["entries"]) == {"1", "2"}
+
+
+@pytest.mark.asyncio
+async def test_refresh_runs_after_mapping_beside_memory(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    ledger, record = _ledger_with_user_turn("s", "overlap summary with memory")
+    held = history.empty_history_state()
+    held["history_ledger"] = ledger
+    order: list[str] = []
+
+    monkeypatch.setattr(
+        history,
+        "_load_refresh_controls",
+        lambda: {"history_after": 0.0, "include_history": True},
+    )
+    monkeypatch.setattr(
+        history.TopicHistoryEngine,
+        "_load_state_copy",
+        lambda _self: json.loads(json.dumps(held)),
+    )
+    history._REFRESH_REUSE.clear()
+
+    async def invoke_stage(stage, _prompt, payload):
+        if stage == "behavior_map_batch":
+            return {
+                "mappings": [{
+                    "behavior_index": 1,
+                    "tag": "tech-software-dev",
+                    "action_type": "natural_question",
+                    "literal_focus_span": None,
+                }]
+            }
+        if stage == "memory_init":
+            order.append("memory_start")
+            await asyncio.sleep(0.05)
+            order.append("memory_end")
+            return {
+                "units": [{
+                    "behavior_pattern": "tech-software-dev",
+                    "preference_summary": "想重叠摘要和记忆",
+                    "representative_behavior_indices": [1],
+                    "preferred_entities": ["记忆"],
+                    "temporal_activity": "",
+                }]
+            }
+        raise AssertionError(stage)
+
+    async def after_mapping() -> None:
+        order.append("summary_start")
+        await asyncio.sleep(0.05)
+        order.append("summary_end")
+
+    engine = history.TopicHistoryEngine(
+        store=store,
+        invoke_stage=invoke_stage,
+        model_name="test",
+        context_limit=history.ContextLimitInfo(value=12000, source="test"),
+        records_loader=lambda: {"s": [record]},
+    )
+    outcome = await engine.refresh(
+        state_only_for_v5=True,
+        after_mapping=after_mapping,
+    )
+
+    assert outcome.status == "ok"
+    assert "summary_start" in order
+    assert "memory_start" in order
+    assert order.index("summary_start") < order.index("memory_end")
+    assert order.index("memory_start") < order.index("summary_end")
+
+
+@pytest.mark.asyncio
+async def test_pipeline_refresh_summarizes_beside_memory(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        TopicPipeline,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_prepare import (
+        TopicPreparePipeline,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    seen = {"hook": False, "summarized": False}
+
+    async def fake_refresh(_self, _config, *, after_mapping=None):
+        seen["hook"] = after_mapping is not None
+        if after_mapping is not None:
+            await after_mapping()
+        return ""
+
+    async def fake_summarize(_config) -> None:
+        seen["summarized"] = True
+
+    monkeypatch.setattr(TopicPreparePipeline, "refresh_state", fake_refresh)
+    pipeline = TopicPipeline(
+        TopicStarterStore(tmp_path / "recommendation.db"),
+        records_loader=lambda: {},
+    )
+    pipeline._summarize_completed_sessions = fake_summarize
+    reason = await pipeline.refresh_state(
+        ArkBackgroundConfig(api_key="test", model="test", context_window_tokens=131072),
+    )
+
+    assert reason == ""
+    assert seen == {"hook": True, "summarized": True}
+
+
+def test_attached_user_statements_keep_distinct_text_once() -> None:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        _unique_user_statements,
+    )
+
+    assert _unique_user_statements(
+        [
+            "继续核对推荐扫描窗口。",
+            "继续核对推荐扫描窗口。",
+            "补测试时怎么避免整份读内存？",
+            "  继续核对推荐扫描窗口。 ",
+            "先别改发送路径。",
+        ]
+    ) == [
+        "继续核对推荐扫描窗口。",
+        "补测试时怎么避免整份读内存？",
+        "先别改发送路径。",
+    ]
+
+
+def test_newest_session_ids_come_from_the_sessions_index(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    class _Snapshot:
+        shards = [
+            {
+                "s-old": {"session_id": "s-old", "last_message_at": 1.0},
+                "s-mid": {"session_id": "s-mid", "last_message_at": 2.0},
+                "s-new": {"session_id": "s-new", "last_message_at": 3.0},
+                "s-newer": {"session_id": "s-newer", "last_message_at": 4.0},
+                "heartbeat_skip": {"session_id": "heartbeat_skip", "last_message_at": 9.0},
+            }
+        ]
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(history, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(history, "_session_index_snapshot", lambda: _Snapshot())
+    monkeypatch.setattr(history, "_session_is_visible", lambda sid: sid.startswith("s-"))
+    history.clear_session_window_cache()
+    try:
+        assert history._newest_session_ids(2) == ("s-newer", "s-new")
+        assert history._indexed_newest_session_ids(3) == ("s-newer", "s-new", "s-mid")
+        assert not hasattr(history, "_walked_newest_session_ids")
+    finally:
+        history.clear_session_window_cache()
+
+
+def test_newest_session_ids_fall_back_when_the_index_is_unavailable(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    import os
+
+    stamps = {"s-old": 1.0, "s-new": 3.0, "s-newer": 4.0}
+    paths = {}
+    for session_id, stamp in stamps.items():
+        session_dir = sessions / session_id
+        session_dir.mkdir()
+        path = session_dir / "history.jsonl"
+        path.write_text("{}\n", encoding="utf-8")
+        paths[session_id] = path
+        os.utime(path, (stamp, stamp))
+    monkeypatch.setattr(history, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(history, "_session_index_snapshot", lambda: None)
+    monkeypatch.setattr(history, "get_read_history_path", lambda sid: paths[sid])
+    monkeypatch.setattr(history, "_session_is_visible", lambda sid: sid.startswith("s-"))
+    history.clear_session_window_cache()
+    try:
+        assert history._newest_session_ids(2) == ("s-newer", "s-new")
+    finally:
+        history.clear_session_window_cache()
+
+
+def test_small_history_scan_does_not_full_parse(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    _write_turn_history(path, 6)
+    monkeypatch.setattr(history, "_TAIL_SCAN_USER_TURNS", 2)
+    monkeypatch.setattr(
+        history, "_newest_session_ids",
+        lambda cap: ("s1",)[:cap],
+    )
+    monkeypatch.setattr(history, "get_read_history_path", lambda _sid: path)
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("scan must tail-read instead of fully parsing")
+
+    monkeypatch.setattr(history, "load_session_records", boom)
+    history.clear_session_window_cache()
+    history.clear_session_file_cache()
+    try:
+        loaded = history.load_all_session_records()
+    finally:
+        history.clear_session_window_cache()
+        history.clear_session_file_cache()
+
+    assert [row.get("content") for row in loaded["s1"]] == [
+        "turn-4", "ans-4", "turn-5", "ans-5",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_generate_does_not_construct_free_search_when_engines_are_off(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+        ArkBackgroundConfig,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        TopicPipeline,
+        V6ContextSnapshot,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pool import (
+        BackgroundGenerationResult,
+        GenerationTrigger,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_search import (
+        OPENJIUWEN_NATIVE_SEARCH_PROVIDER_ID,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_short_intent import (
+        ShortIntentState,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    monkeypatch.setenv("FREE_SEARCH_DDG_ENABLED", "false")
+    monkeypatch.setenv("FREE_SEARCH_BING_ENABLED", "false")
+    snapshot = V6ContextSnapshot(
+        state={},
+        context_scope=GLOBAL_NEW_CHAT_SCOPE,
+        project_id=None,
+        work_mode="work",
+        messages=(),
+        delta_event_ids=(),
+        short_intent_state=ShortIntentState(
+            short_intent_version=0,
+            input_snapshot_id="short:0",
+            evaluated_at=10.0,
+            trigger_reasons=(),
+            reason_evidence_lineage=(),
+            dominant_intent_clusters=(),
+        ),
+        input_snapshot_id="snap-1",
+        profile_projection={"profile_semantic_version": 1},
+        long_term_profile_interests=(),
+        state_maintenance_receipt={"negative_preference_version": 0},
+    )
+    constructed: list[int] = []
+    prepared_search: list[object] = []
+
+    async def fake_summarize(self, snapshot, *, config, invoke_stage):
+        return object()
+
+    async def fake_prepared(self, **kwargs):
+        prepared_search.append(kwargs["search_provider"])
+        return BackgroundGenerationResult(
+            cards=[],
+            manifest={"generation_trigger_key": kwargs["trigger_key"]},
+            failure_reason="",
+        )
+
+    async def invoke_stage(_stage, _prompt, _payload):
+        return {}
+
+    invoke_stage.invocation_receipts = [{"lineage": {"stage": "v6_session_summarizer"}}]
+
+    def boom_factory(_config):
+        constructed.append(1)
+        raise AssertionError("engines off must not construct free search")
+
+    monkeypatch.setattr(TopicPipeline, "_summarize_sessions", fake_summarize)
+    monkeypatch.setattr(TopicPipeline, "_generate_prepared", fake_prepared)
+    monkeypatch.setattr(
+        TopicPipeline,
+        "_persist_session_summary_batch",
+        lambda self, _batch: None,
+    )
+    pipeline = TopicPipeline(
+        TopicStarterStore(tmp_path / "engines-off.db"),
+        context_loader=lambda *_args: snapshot,
+        stage_invoker_factory=lambda _config: invoke_stage,
+        web_search_provider_factory=boom_factory,
+        search_provider_id=OPENJIUWEN_NATIVE_SEARCH_PROVIDER_ID,
+        now=lambda: 100.0,
+    )
+    result = await pipeline.generate(
+        GenerationTrigger(
+            {
+                "work_mode": "work",
+                "profile_semantic_version": 1,
+                "short_intent_version": 0,
+                "negative_preference_version": 0,
+                "search_provider_id": OPENJIUWEN_NATIVE_SEARCH_PROVIDER_ID,
+            },
+            "lazy_seed",
+        ),
+        ArkBackgroundConfig(api_key="test", model="test", context_window_tokens=131072),
+        GLOBAL_NEW_CHAT_SCOPE,
+        None,
+        "visit-1",
+    )
+
+    assert constructed == []
+    assert prepared_search == [None]
+    assert result.failure_reason == ""
+    assert pipeline._web_candidates_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_web_freeze_does_not_call_search_when_engines_are_off(
+    monkeypatch,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        TopicPipeline,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    monkeypatch.setenv("FREE_SEARCH_DDG_ENABLED", "false")
+    monkeypatch.setenv("FREE_SEARCH_BING_ENABLED", "false")
+
+    class BoomSearch:
+        provider_id = "openjiuwen-native-free-search"
+
+        async def __call__(self, *_args, **_kwargs):
+            raise AssertionError("engines off must not call free search")
+
+    pipeline = TopicPipeline(TopicStarterStore(":memory:"))
+    rejected = await pipeline._freeze_documents(
+        [{"candidate_id": "web-1", "title": "t"}],
+        snapshot=object(),
+        trigger_key={"local_date": "2026-11-07", "document_snapshot_version": "docs:v1"},
+        external_audit=object(),
+        search_provider=BoomSearch(),
+    )
+    assert rejected.rejections["web-1"] == (
+        "search",
+        "web_search_provider_unavailable",
+    )
+    host_only = await pipeline._freeze_documents(
+        [
+            {
+                "candidate_id": "host-1",
+                "profile_evidence": {
+                    "source_gate_mode": "profile_interest_exact_summary",
+                },
+            }
+        ],
+        snapshot=object(),
+        trigger_key={"local_date": "2026-11-07", "document_snapshot_version": "docs:v1"},
+        external_audit=object(),
+        search_provider=BoomSearch(),
+    )
+    assert host_only.rejections == {}
+
+
+def test_tail_scan_does_not_count_unread_prefix_rows(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    _write_turn_history(path, 6)
+    monkeypatch.setattr(history, "_TAIL_SCAN_USER_TURNS", 2)
+    rows = history._read_session_tail_records(path)
+
+    assert [row.get("content") for row in rows] == [
+        "turn-4", "ans-4", "turn-5", "ans-5",
+    ]
+    assert not hasattr(history, "_count_parsed_records_before")
+
+
+def test_prepare_scan_records_restores_ledger_ordinals(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    path = tmp_path / "s1.jsonl"
+    _write_turn_history(path, 4)
+    full = history._read_recommendation_jsonl(path)
+    ledger = history.rescan_history(None, {"s1": full}, {}).ledger
+    monkeypatch.setattr(history, "_TAIL_SCAN_USER_TURNS", 2)
+    tail = history._read_session_tail_records(path)
+    prepared = history.prepare_scan_records({"s1": tail}, ledger)["s1"]
+
+    assert history.is_scan_omitted(prepared[0])
+    assert prepared[4]["content"] == "turn-2"
+    rescan = history.rescan_history(ledger, {"s1": prepared}, {})
+    assert rescan.rewrite_detected is False
+    assert [row.get("content") for row in tail] == [
+        "turn-2", "ans-2", "turn-3", "ans-3",
+    ]
+
+
+def test_history_state_covers_scan_skips_unmapped_sessions_outside_the_window(
+    monkeypatch,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    ledger, _record = _ledger_with_user_turn("old", "outside window")
+    state = {"history_ledger": ledger, "behavior_mapping": {"entries": {}}}
+    monkeypatch.setattr(history, "session_history_present", lambda _sid: True)
+    assert history.history_state_covers_scan(state, {}) is True
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_reread_unmapped_sessions_outside_the_window(
+    monkeypatch, tmp_path,
+) -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+    from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+        TopicStarterStore,
+    )
+
+    store = TopicStarterStore(tmp_path / "recommendation.db")
+    ledger, _record = _ledger_with_user_turn("old", "outside window")
+    held = history.empty_history_state()
+    held["history_ledger"] = ledger
+    held["memory"]["initialized"] = True
+    monkeypatch.setattr(
+        history,
+        "_load_refresh_controls",
+        lambda: {"history_after": 0.0, "include_history": True},
+    )
+    monkeypatch.setattr(
+        history.TopicHistoryEngine,
+        "_load_state_copy",
+        lambda _self: json.loads(json.dumps(held)),
+    )
+    monkeypatch.setattr(history, "session_history_present", lambda _sid: True)
+    monkeypatch.setattr(
+        history,
+        "evaluate_v5_memory_update_gate",
+        lambda *_args, **_kwargs: history.GateDecision(
+            triggered=False, mode="", sources=(),
+        ),
+    )
+
+    def boom(_sid):
+        raise AssertionError("off-window sessions must not be re-read for mapping")
+
+    monkeypatch.setattr(history, "load_recommendation_source_records", boom)
+    history._REFRESH_REUSE.clear()
+
+    async def invoke_stage(_stage, _prompt, _payload):
+        raise AssertionError("off-window unmapped rows wait until the session returns")
+
+    engine = history.TopicHistoryEngine(
+        store=store,
+        invoke_stage=invoke_stage,
+        model_name="test",
+        context_limit=history.ContextLimitInfo(value=12000, source="test"),
+        records_loader=lambda: {
+            "new": [{
+                "id": "n1",
+                "role": "assistant",
+                "content": "hello",
+                "timestamp": 1.0,
+            }]
+        },
+    )
+    outcome = await engine.refresh(state_only_for_v5=True)
+
+    assert outcome.status == "ok"
+    assert outcome.state["history_ledger"]["sessions"]["old"]["entries"][0]["retracted"] is False
+
+
+def test_prepare_scan_records_keeps_ledger_when_leading_rows_grow() -> None:
+    from jiuwenswarm.agents.harness.common.recommendation import topic_history as history
+
+    first = [
+        {
+            "id": "a0-lead",
+            "role": "assistant",
+            "request_id": "r0",
+            "timestamp": 0.1,
+            "event_type": "chat.final",
+            "content": "ans-0-lead",
+        },
+        {
+            "id": "u0",
+            "role": "user",
+            "request_id": "r0",
+            "timestamp": 0.0,
+            "content": "turn-0",
+            "input_origin": "manual_free_text",
+            "assistance_origin": "none",
+        },
+        {
+            "id": "a0",
+            "role": "assistant",
+            "request_id": "r0",
+            "timestamp": 0.2,
+            "event_type": "chat.final",
+            "content": "ans-0",
+        },
+    ]
+    ledger = history.rescan_history(
+        None,
+        {"s1": history.prepare_scan_records({"s1": first}, None)["s1"]},
+        {},
+    ).ledger
+    shifted = [
+        {
+            "id": "a0-a",
+            "role": "assistant",
+            "request_id": "r0",
+            "timestamp": 0.05,
+            "event_type": "chat.final",
+            "content": "ans-0-a",
+        },
+        {
+            "id": "a0-b",
+            "role": "assistant",
+            "request_id": "r0",
+            "timestamp": 0.06,
+            "event_type": "chat.final",
+            "content": "ans-0-b",
+        },
+        {
+            "id": "a0-c",
+            "role": "assistant",
+            "request_id": "r0",
+            "timestamp": 0.07,
+            "event_type": "chat.final",
+            "content": "ans-0-c",
+        },
+        first[1],
+        first[2],
+        {
+            "id": "u1",
+            "role": "user",
+            "request_id": "r1",
+            "timestamp": 1.0,
+            "content": "turn-1",
+            "input_origin": "manual_free_text",
+            "assistance_origin": "none",
+        },
+        {
+            "id": "a1",
+            "role": "assistant",
+            "request_id": "r1",
+            "timestamp": 1.1,
+            "event_type": "chat.final",
+            "content": "ans-1",
+        },
+    ]
+    prepared = history.prepare_scan_records({"s1": shifted}, ledger)["s1"]
+    rescan = history.rescan_history(ledger, {"s1": prepared}, {})
+
+    assert rescan.rewrite_detected is False
+    assert rescan.retracted_indices == []
+    assert prepared[1]["content"] == "turn-0"
+    assert [item.content for item in rescan.new_behaviors] == ["turn-1"]
+
 
