@@ -6,10 +6,13 @@ import hashlib
 import json
 from dataclasses import replace
 from urllib.parse import quote
+from uuid import uuid4
 
 from openjiuwen.core.common.run_context import RunContext, RunContextInput
 
 from jiuwenswarm.common.memory_config import team_memory_route
+
+TEAM_MEMORY_TURN_ID = "team_memory_turn_id"
 
 
 def uses_jiuwen_team_memory(config: dict, mode: str) -> bool:
@@ -47,12 +50,10 @@ def resolve_expert_memory_subject(group, names, member, reference, role: str = "
 
 def team_memory_user_context(run_context: RunContextInput | None, text: str) -> RunContextInput:
     """Attach a user statement to the invocation context at the trusted host boundary."""
+    # Bind before orchestration copies the context. The scheduler receives the original.
+    fields = {"raw_query": text, "raw_query_origin": "human", TEAM_MEMORY_TURN_ID: uuid4().hex}
     if isinstance(run_context, RunContext):
-        return replace(run_context, extra={
-            **run_context.extra, "raw_query": text, "raw_query_origin": "human",
-        })
+        return replace(run_context, extra={**run_context.extra, **fields})
     context = dict(run_context or {})
-    extra = dict(context.get("extra") or {})
-    extra.update(raw_query=text, raw_query_origin="human")
-    context["extra"] = extra
+    context["extra"] = {**(context.get("extra") or {}), **fields}
     return context

@@ -26,6 +26,7 @@ from jiuwenswarm.agents.harness.common.memory import plugin
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import build_jiuwen_memory_rail
 from jiuwenswarm.agents.harness.common.memory.team_memory_members import prepare_team_memory
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
+from jiuwenswarm.agents.harness.common.rails.symphony.orchestration_rail import SymphonyOrchestrationRail
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.agents.swarm.providers.team_memory import _team_identity, build_team_memory
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
@@ -108,7 +109,8 @@ async def _cluster_invoker(native, tmp_path, rails):
         model=model, workspace=WorkspaceSpec(root_path=str(tmp_path)), auto_create_workspace=False,
         enable_task_loop=True, enable_read_image_multimodal=False,
     )
-    agent = NativeHarness(spec, extra_rails=rails)
+    # Work's orchestration rail copies run_context before the memory rail runs.
+    agent = NativeHarness(spec, extra_rails=[SymphonyOrchestrationRail(), *rails])
     idle = asyncio.Event()
 
     async def on_state(new):
@@ -117,11 +119,12 @@ async def _cluster_invoker(native, tmp_path, rails):
 
     async def send(text, _conversation, *, human=False):
         context = team_memory_user_context(RunContext(), text) if human else None
+        original_extra = dict(context.extra) if context is not None else None
         idle.clear()
         await agent.send(text, run_context=context)
         await asyncio.wait_for(idle.wait(), timeout=15)
         if context is not None:
-            assert context.extra == {"raw_query": text, "raw_query_origin": "human"}
+            assert context.extra == original_extra
 
     try:
         await agent.subscribe(on_state=on_state)
