@@ -2101,9 +2101,10 @@ def _infer_is_default(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """为模型条目列表推断 is_default 字段。
 
     规则：
-    - 同 model_name 组内仅一个条目 → is_default = True
-    - 同 model_name 组内多个条目 → 第一个为 True，其余为 False
-    - 已有 is_default 字段且为 True 的条目保留，同组内其余置 False
+    - 显式 ``is_default=True`` 的条目保留，不再按 model_name 折叠为仅首条；但同一
+      model_name 组内**完全相同的实例**（同 alias、同 identity 引用、同凭证指纹，
+      即共用同一 ``model_key``）只保留首个 True，其余置 False，避免重复行制造多个默认；
+    - 同 model_name 组内没有显式 True 时，按配置顺序首条为 True，其余为 False。
     """
     from collections import OrderedDict
     import copy
@@ -2117,30 +2118,117 @@ def _infer_is_default(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             groups[name] = []
         groups[name].append(i)
 
-    for name, indices in groups.items():
-        if len(indices) == 1:
-            result[indices[0]]["is_default"] = True
-            continue
-
-        has_explicit = False
-        for idx in indices:
-            if result[idx].get("is_default") is True:
-                has_explicit = True
-                break
-
-        if has_explicit:
-            first_true = True
-            for idx in indices:
-                if result[idx].get("is_default") is True and first_true:
-                    result[idx]["is_default"] = True
-                    first_true = False
-                else:
-                    result[idx]["is_default"] = False
-        else:
+    for _name, indices in groups.items():
+        explicit_true = [idx for idx in indices if result[idx].get("is_default") is True]
+        if not explicit_true:
             for j, idx in enumerate(indices):
                 result[idx]["is_default"] = j == 0
+            continue
+
+        seen_instances: set[tuple[str, str, str]] = set()
+        for idx in indices:
+            if result[idx].get("is_default") is not True:
+                result[idx]["is_default"] = False
+                continue
+            signature = _model_instance_signature(result[idx])
+            if signature in seen_instances:
+                result[idx]["is_default"] = False
+                continue
+            seen_instances.add(signature)
+            result[idx]["is_default"] = True
 
     return result
+
+
+def _model_instance_signature(entry: dict[str, Any]) -> tuple[str, str, str]:
+    """条目实例签名：``(alias 去空白, identity 引用, 凭证指纹)``。
+
+    凭证归一（MaaS 回填、tip headers 合并等）与 adapter 构建 ``Model`` 共用
+    ``normalize_model_client_config_for_identity``，使签名与 ``model_key`` 同源。
+    """
+    import copy
+
+    from jiuwenswarm.common.model_identity import (
+        build_model_credential_fingerprint,
+        build_model_identity_reference,
+        normalize_model_client_config_for_identity,
+    )
+
+    mcc = entry.get("model_client_config")
+    if not isinstance(mcc, dict):
+        mcc = {}
+    normalized_mcc = copy.deepcopy(mcc)
+    normalized_fields = normalize_model_client_config_for_identity(normalized_mcc)
+    model_name = normalized_mcc.get("model_name", "")
+    return (
+        str(entry.get("alias") or "").strip(),
+        build_model_identity_reference(model_name, normalized_mcc),
+        build_model_credential_fingerprint(normalized_fields),
+    )
+
+
+def build_model_key(model_name: str, group_ordinal: int) -> str:
+    """构造模型实例键：``{model_name}#{组内序号}``。"""
+    return f"{model_name}#{group_ordinal}"
+
+
+def compute_model_keys(entries: list[dict[str, Any]]) -> list[str]:
+    """为模型条目列表生成与 adapter 模型缓存同源的实例键 ``model_key``。
+
+    组内序号按 identity 引用（``api_base`` / ``model_name`` / ``provider``）+ 凭证
+    指纹（``api_key`` / ``custom_headers``）去重计数，与
+    ``JiuWenSwarmDeepAdapter._register_model_cache_entry()`` 的 ``{model_name}#{idx}``
+    规则一致：凭证等价条目复用同一序号（不会产生指向不存在缓存键的空 ``#idx``），
+    凭证不同的同名条目依次递增；无 ``model_name`` 的条目返回空串（adapter 不会为
+    其登记缓存键）。
+
+    凭证指纹基于 ``normalize_model_client_config_for_identity`` 归一后的配置
+    （MaaS 回填、tip ``default_headers`` 合并等），与 adapter 从
+    ``model.model_client_config`` 取指纹同源，避免 tip headers 场景序号漂移。
+    """
+    import copy
+
+    from jiuwenswarm.common.model_identity import (
+        build_model_credential_fingerprint,
+        build_model_identity_reference,
+        normalize_model_client_config_for_identity,
+    )
+
+    counters: dict[str, int] = {}
+    owners: dict[str, dict[str, str]] = {}
+    keys: list[str] = []
+    for entry in entries:
+        mcc = entry.get("model_client_config") if isinstance(entry, dict) else None
+        if not isinstance(mcc, dict):
+            mcc = {}
+        model_name = mcc.get("model_name")
+        if not model_name:
+            keys.append("")
+            continue
+        normalized_mcc = copy.deepcopy(mcc)
+        normalized_fields = normalize_model_client_config_for_identity(normalized_mcc)
+        model_ref = build_model_identity_reference(model_name, normalized_mcc)
+        fingerprint = build_model_credential_fingerprint(normalized_fields)
+        owners_by_fp = owners.setdefault(model_ref, {})
+        cache_key = owners_by_fp.get(fingerprint)
+        if cache_key is None:
+            idx = counters.get(model_name, 0)
+            counters[model_name] = idx + 1
+            cache_key = build_model_key(model_name, idx)
+            owners_by_fp[fingerprint] = cache_key
+        keys.append(cache_key)
+    return keys
+
+
+def build_model_display_name(model_name: Any, alias: Any, group_ordinal: int) -> str:
+    """模型列表展示名：优先 alias，缺失时退化为 ``{model_name} #{组内序号}``。"""
+    alias_text = str(alias or "").strip()
+    if alias_text:
+        return alias_text
+    name_text = str(model_name or "").strip()
+    if not name_text:
+        return ""
+    return f"{name_text} #{group_ordinal}"
 
 
 def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
