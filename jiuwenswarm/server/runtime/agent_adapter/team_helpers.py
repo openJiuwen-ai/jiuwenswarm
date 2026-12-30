@@ -5549,6 +5549,8 @@ async def _process_team_message_stream(
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
     npc_team = (getattr(request, "trusted_runtime_binding", None) or {}).get("app_role_team") is True
+    # npc_team drops chat.notice before the unified history writer, so the
+    # quota-notice early returns below persist explicitly only for npc_team.
     _a2ui_turn = None
     try:
         if npc_team:
@@ -5863,13 +5865,14 @@ async def _process_team_message_stream(
                 "code": QUOTA_EXCEEDED,
                 "quota": quota,
             }
-            _persist_team_notice(
-                channel_id,
-                session_id,
-                request_id=f"team-size-{rid}",
-                content=content,
-                event=event,
-            )
+            if npc_team:
+                _persist_team_notice(
+                    channel_id,
+                    session_id,
+                    request_id=f"team-size-{rid}",
+                    content=content,
+                    event=event,
+                )
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=channel_id,
@@ -5903,13 +5906,14 @@ async def _process_team_message_stream(
                         "message": notice,
                         "code": QUOTA_EXCEEDED,
                     }
-                    _persist_team_notice(
-                        channel_id,
-                        session_id,
-                        request_id=f"team-quota-{rid}",
-                        content=notice,
-                        event=event,
-                    )
+                    if npc_team:
+                        _persist_team_notice(
+                            channel_id,
+                            session_id,
+                            request_id=f"team-quota-{rid}",
+                            content=notice,
+                            event=event,
+                        )
                     yield AgentResponseChunk(
                         request_id=rid,
                         channel_id=channel_id,
@@ -6168,13 +6172,14 @@ async def _process_team_message_stream(
                             "default": default,
                         },
                     }
-                    _persist_team_notice(
-                        channel_id,
-                        session_id,
-                        request_id=f"team-predefined-size-{rid}",
-                        content=content,
-                        event=event,
-                    )
+                    if npc_team:
+                        _persist_team_notice(
+                            channel_id,
+                            session_id,
+                            request_id=f"team-predefined-size-{rid}",
+                            content=content,
+                            event=event,
+                        )
                     yield AgentResponseChunk(
                         request_id=rid,
                         channel_id=channel_id,
