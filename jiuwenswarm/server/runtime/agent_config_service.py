@@ -20,7 +20,7 @@ from typing import Literal
 
 import yaml
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.utils import get_agent_workspace_dir, get_user_workspace_dir
 from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
     DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS,
     STATUSLINE_SETUP_AGENT_DESCRIPTION,
@@ -201,7 +201,12 @@ class AgentConfigService:
     """
 
     def __init__(self, workspace_dir: Path | str | None = None):
-        self._workspace_dir = Path(workspace_dir) if workspace_dir else Path.cwd()
+        # 缺省不得回退到 Path.cwd()：project/local 桶会在进程当前目录下建
+        # ``.jiuwenswarm/agents``，TUI/Web 不传 workspace_dir 时会把定义写到
+        # 代码区或容器临时层。回退到 agent 工作区，与 adapter 侧读取同源。
+        self._workspace_dir = (
+            Path(workspace_dir) if workspace_dir else get_agent_workspace_dir()
+        )
 
     # ---- 路径 ----
 

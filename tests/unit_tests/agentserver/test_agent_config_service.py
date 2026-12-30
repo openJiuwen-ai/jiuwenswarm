@@ -363,6 +363,35 @@ class TestAgentConfigService:
         names = [a.name for a in BUILTIN_AGENTS]
         assert len(names) == len(set(names))
 
+    # ---- 缺省 workspace ----
+
+    @staticmethod
+    def test_missing_workspace_writes_into_agent_workspace(tmp_workspace, monkeypatch):
+        """缺参不得回退 cwd：否则 project/local agent 会写进进程当前目录。"""
+        import jiuwenswarm.server.runtime.agent_config_service as svc_mod
+
+        monkeypatch.setattr(
+            svc_mod, "get_agent_workspace_dir", lambda: tmp_workspace, raising=True
+        )
+        monkeypatch.setattr(
+            svc_mod, "get_user_workspace_dir", lambda: tmp_workspace, raising=True
+        )
+
+        service = AgentConfigService()
+        agent = service.create_agent(
+            CreateAgentParams(
+                name="cwd-guard-agent",
+                description="demo",
+                prompt="demo",
+                location="project",
+            )
+        )
+
+        expected = tmp_workspace / ".jiuwenswarm" / "agents" / "cwd-guard-agent.md"
+        assert Path(agent.file_path) == expected
+        assert expected.is_file()
+        assert not (Path.cwd() / ".jiuwenswarm" / "agents" / "cwd-guard-agent.md").exists()
+
 
 class TestSubagentConfigMutation:
     """upsert_subagent_in_config / remove_subagent_from_config 测试."""
