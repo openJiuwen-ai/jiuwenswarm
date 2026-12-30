@@ -53,6 +53,60 @@ class NetworkSetupError(RuntimeError):
     """Raised when required network isolation setup fails."""
 
 
+_THREAD_NETNS_PATH = "/proc/thread-self/ns/net"
+
+
+def _read_thread_netns_id() -> str:
+    """Return the calling thread's network namespace inode, e.g. ``net:[402653xxxx]``."""
+    return os.readlink(_THREAD_NETNS_PATH)
+
+
+def _capture_startup_netns_id() -> str:
+    try:
+        return _read_thread_netns_id()
+    except OSError:
+        return ""
+
+
+# Recorded on the importing thread, which for the server is the process
+# main thread still in the host (or container) netns. Sandbox filter writes
+# with ``namespace=None`` must not land here.
+_STARTUP_NETNS_ID = _capture_startup_netns_id()
+
+
+def _filter_target_label(namespace: str | None) -> str:
+    if namespace:
+        return namespace
+    try:
+        return f"ns={_read_thread_netns_id()}"
+    except OSError:
+        return "current"
+
+
+def _assert_sandbox_filter_netns(namespace: str | None) -> None:
+    """Refuse sandbox INPUT/OUTPUT programming in the process startup netns.
+
+    ``namespace=None`` means "write the current thread's netns". Create and
+    hot-update join the sandbox first, then call in with ``None``. If that
+    join did not happen, the write would hit the host filter table.
+    Named namespaces go through ``ip netns exec`` and skip this check.
+    """
+    if namespace:
+        return
+    try:
+        current = _read_thread_netns_id()
+    except OSError as exc:
+        raise NetworkSetupError(
+            "Cannot identify current thread network namespace; "
+            "refusing to install sandbox filter rules"
+        ) from exc
+    if not _STARTUP_NETNS_ID or current == _STARTUP_NETNS_ID:
+        raise NetworkSetupError(
+            "Refusing to install sandbox filter rules in the host network "
+            f"namespace ({current})"
+        )
+
+
 def _format_command_error(cmd: list[str], result: subprocess.CompletedProcess) -> str:
     details = [
         f"Command '{' '.join(cmd)}' failed with exit code {result.returncode}.",
@@ -73,6 +127,9 @@ class ResolvedNetworkRules:
     allowed_ports: list[int] = field(default_factory=list)
     blocked_ports: list[int] = field(default_factory=list)
     default_deny: bool = True
+    # Only needed when domains must be resolved; an IP-only default-deny
+    # policy should not get an implicit UDP/TCP 53 egress channel.
+    allow_dns: bool = True
 
 
 _domain_ip_cache: dict[str, tuple[str, ...]] = {}
@@ -203,8 +260,9 @@ def policy_has_network_rules(policy: NetworkPolicy) -> bool:
 
     A policy that only sets ``mode`` (and leaves both ``egress`` and
     ``ingress`` empty) is considered to have no rules. In that case the
-    server runtime can skip iptables programming entirely, so hosts that
-    do not ship ``iptables``/``iptables-nft`` still work.
+    server runtime can skip egress/ingress iptables programming entirely,
+    so hosts that do not ship ``iptables``/``iptables-nft`` still work when
+    no host-network management-port protection is required.
     """
     return not (_rule_policy_is_empty(policy.egress) and _rule_policy_is_empty(policy.ingress))
 
@@ -223,6 +281,7 @@ def build_network_rules(
         default_deny=(policy.default == "deny"),
         allowed_ports=list(policy.allowed_ports),
         blocked_ports=list(policy.blocked_ports),
+        allow_dns=bool(policy.allowed_domains),
     )
 
     rules.blocked_ips = [
@@ -1852,9 +1911,16 @@ def _apply_egress_rules(rules: ResolvedNetworkRules, namespace: str | None = Non
             _run_iptables_for_ip(["-A", "OUTPUT", "-d", ip, "-j", "DROP"], ip, namespace=namespace)
         return
 
-    # Allow DNS (needed for domain resolution within the sandbox)
-    _run_iptables_both(["-A", "OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"], namespace=namespace)
-    _run_iptables_both(["-A", "OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"], namespace=namespace)
+    if rules.allow_dns:
+        # Allow DNS (needed for domain resolution within the sandbox)
+        _run_iptables_both(
+            ["-A", "OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"],
+            namespace=namespace,
+        )
+        _run_iptables_both(
+            ["-A", "OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"],
+            namespace=namespace,
+        )
 
     # Block explicitly blocked IPs first (higher priority)
     for ip in rules.blocked_ips:
@@ -1882,6 +1948,9 @@ def _apply_egress_rules(rules: ResolvedNetworkRules, namespace: str | None = Non
 
 def _apply_ingress_rules(rules: ResolvedNetworkRules, namespace: str | None = None) -> None:
     """Apply inbound network rules inside the current namespace."""
+    # Loopback traffic never crosses the isolation boundary and matches the
+    # symmetric egress ``-o lo ACCEPT`` rule above.
+    _run_iptables_both(["-A", "INPUT", "-i", "lo", "-j", "ACCEPT"], namespace=namespace)
     _run_iptables_both(["-A", "INPUT", "-m", "state", "--state",
                         "ESTABLISHED,RELATED", "-j", "ACCEPT"], namespace=namespace)
 
@@ -1963,8 +2032,9 @@ def _render_direction_rules(
         for ip in egress.blocked_ips:
             _append_family(v4, v6, ["OUTPUT", "-d", ip, "-j", "DROP"], ip)
     else:
-        _append_family(v4, v6, ["OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"])
-        _append_family(v4, v6, ["OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"])
+        if egress.allow_dns:
+            _append_family(v4, v6, ["OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"])
+            _append_family(v4, v6, ["OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"])
         for ip in egress.blocked_ips:
             _append_family(v4, v6, ["OUTPUT", "-d", ip, "-j", "DROP"], ip)
         for ip in egress.allowed_ips:
@@ -1982,6 +2052,7 @@ def _render_direction_rules(
                 _append_family(v4, v6, ["OUTPUT", "-d", ip, "-j", "ACCEPT"], ip)
         _append_family(v4, v6, ["OUTPUT", "-j", "DROP"])
 
+    _append_family(v4, v6, ["INPUT", "-i", "lo", "-j", "ACCEPT"])
     _append_family(
         v4, v6,
         ["INPUT", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
@@ -2047,6 +2118,7 @@ def apply_iptables_rules(
     bring_up_loopback: bool = True,
 ) -> None:
     """Apply iptables rules inside the current (unshared) network namespace."""
+    _assert_sandbox_filter_netns(namespace)
     if bring_up_loopback:
         setup_loopback(namespace=namespace)
     use_restore = _can_iptables_restore(4) and (
@@ -2074,7 +2146,7 @@ def apply_iptables_rules(
         )
     logger.info(
         "Network filter rules restored in %s: egress blocked=%d ingress blocked=%d",
-        namespace or "current",
+        _filter_target_label(namespace),
         len(egress_rules.blocked_ips),
         len(ingress_rules.blocked_ips),
     )
@@ -2087,10 +2159,14 @@ def flush_filter_rules(namespace: str | None = None) -> None:
     :func:`setup_network_isolation` can rebuild rules from scratch.
     Does not touch NAT/FORWARD or host-side uplink rules.
     """
+    _assert_sandbox_filter_netns(namespace)
     for chain in ("INPUT", "OUTPUT"):
         _run_iptables_both(["-F", chain], namespace=namespace)
         _run_iptables_both(["-P", chain, "ACCEPT"], namespace=namespace)
-    logger.info("Flushed filter INPUT/OUTPUT rules in namespace %s", namespace or "current")
+    logger.info(
+        "Flushed filter INPUT/OUTPUT rules in namespace %s",
+        _filter_target_label(namespace),
+    )
 
 
 def setup_network_isolation(

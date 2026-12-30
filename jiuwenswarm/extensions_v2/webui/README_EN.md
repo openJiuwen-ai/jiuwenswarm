@@ -288,7 +288,7 @@ nodes only accept catalog components. Declare interactions through `events`. See
 Handlers read event data from `payload["data"]`; action declarations are no longer supported.
 Downstream frames use schema_version=1.
 
-`application.entry` uses application scope and the current Web connection, without a session. It mounts on first visit and stores a browser visit marker after ready is accepted; later refreshes skip it. Clear or failure closes the entry. `application.sidebar.footer`, `application.menu`, `application.menu.main`, `task.function` and `task.function.main` also use application scope. Menu and task navigation and their pages work in an empty conversation and retain their instances across session changes. `application.menu` accepts only the declarative `MenuItem` root (`title`, `icon`, optional `order`, `disabled`, `opensMainPage`, `menuPolicy`, `extra`, and `ui.click`); the host sidebar orders items together with built-in navigation and manages overflow folding. `menuPolicy` supports `enableOverflow`, `maxVisible`, `orderOverrides` (`[{ builtin, order }]`, where each `builtin` must be unique, non-empty without leading/trailing whitespace, ≤ 200 UTF-8 bytes, and not `__proto__`, `constructor`, or `prototype`), and `priority`; overflow folding is disabled by default (`enableOverflow=false`) unless a plugin explicitly enables it, resolving conflicts by descending `priority` (ties break deterministically by ascending `(packageId, instanceKey, entry.key)`). Handlers for application-scoped slots receive `ops.session_context = None` and should pass `session_id=""` (or reuse `request.target.session_id`) without `scope="session"`; legacy `application.menu` plugins that rely on `ops.session_context`, specify `scope="session"`, or send a `Button` tree must migrate and reload. Session slots require a real conversation. The settings slot also accepts explicit application scope.
+`application.entry` uses application scope and the current Web connection, without a session. It mounts on first visit and stores a browser visit marker after ready is accepted; later refreshes skip it. Clear or failure closes the entry. `application.sidebar.footer`, `application.menu`, `application.menu.main`, `task.function` and `task.function.main` also use application scope. Menu and task navigation and their pages work in an empty conversation and retain their instances across session changes. `application.menu` accepts only the declarative `MenuItem` root and shares a single `ApplicationMenuProvider` subscription and `ApplicationSidebar` view across personal mode (`SessionSidebar`) and JiuwenMate team mode (`JiuwenMateRail`), so switching modes does not emit extra `ui.ready` events. `MenuItem` supports optional `appModes` (`"personal"` / `"team"`, defaults to both), `visible` (default `true`; when `false`, acts as a policy-only entry with no button or display receipt, allowing `title`/`icon` to be omitted while still validating any provided values, and requiring at least one effective `menuPolicy` field), `order`, `disabled`, `opensMainPage`, `menuPolicy`, `extra`, and `ui.click`. `menuPolicy` supports `enableOverflow`, `maxVisible`, `orderOverrides` (`[{ builtin, order }]`), `visibilityOverrides` (`[{ builtin, visible }]`), and `priority`; each override array enforces its own uniqueness and non-empty, trimmed, ≤ 200 UTF-8 byte `builtin` keys (excluding `__proto__`, `constructor`, `prototype`). Overflow folding is disabled by default (`enableOverflow=false`), conflicts resolve by descending `priority` (ties break by ascending `(packageId, instanceKey, entry.key)`), and disconnected instances only skip `visible: false` hide overrides while keeping `visible: true` overrides. Opening a main page checks host unsaved-change guards first (cancelling suppresses `ui.click`); when all items are hidden by policy, the rail offers a temporary "Restore default menu" action for the current mount. Handlers for application-scoped slots receive `ops.session_context = None` and should pass `session_id=""` (or reuse `request.target.session_id`) without `scope="session"`; legacy `application.menu` plugins that rely on `ops.session_context`, specify `scope="session"`, or send a `Button` tree must migrate and reload. Session slots require a real conversation. The settings slot also accepts explicit application scope.
 See [F_07](../docs/features/F_07_ui-contributions.md) for file components, request validation and acknowledgements.
 
 ## Save a draft and submit a form in a modal
@@ -590,7 +590,7 @@ Bundle `assets/leader.svg` with the plugin and resolve it through `ops.assets.ur
 
 ### Fill the message input in a new conversation
 
-Declare a draft view in `ui.items`. Use `conversation.input.below` below the composer or `conversation.input.footer.actions` at the end of the work context bar. The latter mounts only when the bar is shown.
+Declare a draft view in `ui.items`. Use `conversation.input.below` below the composer, `conversation.input.model.before` left of the model selector, or `conversation.input.footer.actions` at the end of the work context bar. The latter mounts only when the bar is shown.
 
 ```json
 {
@@ -618,7 +618,7 @@ registrar.registerEventHandler('ui.click', (_, ops) =>
 ```
 
 Draft views have `ops.page.scope` set to `draft`, no session ID and no session event subscriptions. After a work mode change, read `ops.page.workMode` in the new `ui.ready` handler.
-Only a draft view in `conversation.input.below` can call `setDraft`. It replaces all input with plain text, clears the selected skills and keeps attachments. The call has no effect if the editor is absent. Expired calls are rejected. A successful send clears any text written while that send was pending.
+Only a draft view in `conversation.input.below` or `conversation.input.model.before` can call `setDraft`. It replaces all input with plain text, clears the selected skills and keeps attachments. The call has no effect if the editor is absent. Expired calls are rejected. A successful send clears any text written while that send was pending.
 
 ### Subscribe to WebSocket events for the current session
 
@@ -704,6 +704,29 @@ An instance leaves with its place, as a backend instance does. When the host of 
 The records a plugin keeps live in the memory of the current page only, so its instances have to be added again after a reload. The host releases them when their conversation is deleted or their package is deactivated.
 
 Page plugins handle their own business error messages. The event bus logs uncaught handler errors to the browser console, except for cancellations. A failed component action leaves the current view in place without a generic alert. If `ui.ready` fails, the host removes any content drawn at that view’s mounted address and leaves no error placeholder.
+
+### Add dynamic parameters to native RPCs
+
+An ordinary page plugin can set business values in a mounted session view's `ui.ready`, interaction or session frame handler. No service declaration, stored credentials or separate send action is required. This example works with the [server report plugin](../../../examples/extensions_v2/chat_params/README_EN.md). Replace the `ui.ready` registration for the `conversation` view inside the earlier example's `register` function.
+
+```js
+const report = ['extension_params', 'example.report'];
+registrar.registerEventHandler('ui.ready', async (_, ops) => {
+  await ops.requestParams.set('chat.send', report, { max_items: 3, include_summary: false });
+}, { viewId: 'conversation' });
+```
+
+The next native message carries both fields in `params.extension_params['example.report']`. In a later interaction, use `set` on the same path to replace the object or `await ops.requestParams.delete('chat.send', report)` to clear it. The server may still supply defaults, change the values or deny the request.
+
+| Path | Request field |
+| --- | --- |
+| `'a'` | `params.a` |
+| `'a.b'` or `['a', 'b']` | `params.a.b` |
+| `['a.b']` | `params['a.b']` |
+
+For example, `await ops.requestParams.set('topic_starters.get', 'a.b', 1)` affects only that method. The Web Client reads the values at dispatch, including when it sends a queued message. WS preserves JSON types. HTTP uses the existing body or query mapping. GET encodes objects as JSON strings and omits `null`. Check each receiving method for support. Keep secrets out of these parameters because they may appear in URLs or be read by other plugins.
+
+A session view affects only its session. An application view applies across sessions for the specified method. Bindings expire on unmount of the writing view or instance, package deactivation, disconnection or client context change. Reapply them from a new active handler if needed. Native fields take precedence. Paths owned by another plugin and overlapping parent and child paths are rejected. See the [host contract](../../../.agents/agent-docs/specs/jiuwenswarm/channels/web/S_01_webui_plugin_host.md#原生-rpc-的动态参数) for path and size limits.
 
 ### One-shot HTTP service requests
 

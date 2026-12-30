@@ -268,7 +268,7 @@ class ManagementRequests:
             if payload.get("confirmation_required"):
                 _reload_after_skills = False
             if _reload_after_skills:
-                await self._host.create_instance()
+                await self._host._rebuild_root_after_change()
                 if (
                     handler_name == "handle_skills_toggle"
                     and payload.get("success")
@@ -312,7 +312,7 @@ class ManagementRequests:
                         request, payload
                     )
                     if payload.get("success"):
-                        await self._host.create_instance()
+                        await self._host._rebuild_root_after_change()
                         await self._host._reload_team_skill_rails(request.session_id)
         except Exception as exc:
             logger.error("[JiuWenSwarm] skills 请求处理失败: %s", exc)
@@ -682,7 +682,7 @@ class ManagementRequests:
                 "handle_plugins_reload",
             ]
             if _reload_after:
-                await self._host.create_instance()
+                await self._host._rebuild_root_after_change()
         except Exception as exc:
             logger.error("[JiuWenSwarm] plugins 请求处理失败: %s", exc)
             return AgentResponse(
@@ -1019,6 +1019,8 @@ class ManagementRequests:
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
             ReqMethod.ASSETS_STAGE_URL,
+            ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL,
+            ReqMethod.AGENT_GROUPS_EXPORT_LOCAL,
         ):
             return None
         from jiuwenswarm.server.runtime.assets import service
@@ -1033,6 +1035,17 @@ class ManagementRequests:
             if request.req_method == ReqMethod.ASSETS_EXPORT:
                 payload = await asyncio.to_thread(
                     service.export_asset,
+                    params,
+                    session_id=str(request.session_id or ""),
+                    user_id=str(request.user_id or ""),
+                )
+            elif request.req_method in (
+                ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL,
+                ReqMethod.AGENT_GROUPS_EXPORT_LOCAL,
+            ):
+                payload = await asyncio.to_thread(
+                    service.export_asset_alias,
+                    request.req_method.value,
                     params,
                     session_id=str(request.session_id or ""),
                     user_id=str(request.user_id or ""),

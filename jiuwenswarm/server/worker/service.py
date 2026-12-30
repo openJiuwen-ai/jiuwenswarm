@@ -79,11 +79,25 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
+    loaded: dict[str, Any] = {"runtime": None}
+    start_notified = False
 
     async def mark_ready() -> None:
+        nonlocal start_notified
         if before_admission is not None:
             dispatcher.idle_maintenance = before_admission()
         await dispatcher.mark_ready()
+        if start_notified or dispatcher.shutdown_requested:
+            return
+
+        from jiuwenswarm.server.worker.runtime_host import WorkerRuntime
+
+        runtime = loaded["runtime"]
+        if isinstance(runtime, WorkerRuntime) and not runtime.stop_event.is_set():
+            from jiuwenswarm.extensions_v2.assembly import notify_server_start
+
+            start_notified = True
+            runtime.spawn(notify_server_start(), name="server-start")
 
     signals = RuntimeSignalSink(holder, on_ready=mark_ready)
     server = session_source
@@ -99,7 +113,6 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         clock = trace_state.get("clock")
         if clock is not None:
             clock.mark("ipc_listening")
-    loaded: dict[str, Any] = {"runtime": None}
     runtime_task: asyncio.Task | None = None
     beat_task = asyncio.create_task(_beat_loop(beat), name="worker-loop-beat")
     instance = bridge.events.instance
@@ -198,15 +211,16 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         # capped at the short drain limit.
         shutdown_started = time.monotonic()
         business_deadline = shutdown_started + 20.0
-        beat_task.cancel()
-        await asyncio.gather(beat_task, return_exceptions=True)
-        lifecycle = _trace_lifecycle(trace_state)
-        if lifecycle is not None:
-            # A startup root still open means startup never completed; close it
-            # before opening the shutdown root (the two never overlap).
-            lifecycle.close_open_startup_root()
-            lifecycle.start_shutdown_root()
+        lifecycle = None
         try:
+            beat_task.cancel()
+            await asyncio.gather(beat_task, return_exceptions=True)
+            lifecycle = _trace_lifecycle(trace_state)
+            if lifecycle is not None:
+                # A startup root still open means startup never completed; close it
+                # before opening the shutdown root (the two never overlap).
+                lifecycle.close_open_startup_root()
+                lifecycle.start_shutdown_root()
             try:
                 if fatal is None:
                     await _close_worker(
@@ -230,6 +244,14 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if shutdown_conn is not None and fatal is None:
                 await shutdown_conn.send({"kind": KIND_SHUTDOWN_DONE, "ok": True})
         finally:
+            # Drain, load or cancellation can bypass runtime.shutdown. A graceful
+            # shutdown already released the owner, so no child is stopped twice.
+            try:
+                from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+                local_memory_service.force_stop()
+            except Exception:
+                logger.exception("[Worker] failed to stop owned LocalServer before exit")
             beat.close_tracking()
             if conn is not None:
                 await conn.close()

@@ -54,14 +54,11 @@ def _section(config: dict[str, Any] | None = None) -> dict[str, Any]:
     if isinstance(config, dict):
         source = config
     else:
-        # 企业本轮快照（resolve_agent_config 合并结果）优先于进程 yaml。
+        # 有快照读管理面合并结果；企业版无快照 fail closed，个人版读 yaml。
         from jiuwenswarm.common.recommendation_config_source import (
-            get_current_recommendation_config,
+            get_recommendation_config,
         )
-        source = get_current_recommendation_config()
-        if source is None:
-            from jiuwenswarm.common.config import get_config
-            source = get_config()
+        source = get_recommendation_config()
     section = source.get("recommendation")
     return section if isinstance(section, dict) else {}
 

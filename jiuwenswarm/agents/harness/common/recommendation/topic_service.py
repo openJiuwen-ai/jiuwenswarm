@@ -128,6 +128,32 @@ _QUIET_OUTCOMES = frozenset({"unchanged", "news_unchanged"})
 _WRITTEN_OUTCOMES = frozenset({"written", "already_written"})
 
 
+def _spawn_recommendation_task(coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+    """Keep the enterprise manager snapshot alive after the request closes it."""
+
+    from jiuwenswarm.common.edition import is_enterprise
+
+    captured = None
+    if is_enterprise():
+        from jiuwenswarm.common.recommendation_config_source import (
+            copy_current_recommendation_config,
+        )
+
+        captured = copy_current_recommendation_config()
+
+    async def runner() -> Any:
+        if captured is None:
+            return await coro
+        from jiuwenswarm.common.recommendation_config_source import (
+            recommendation_config_source,
+        )
+
+        with recommendation_config_source(captured):
+            return await coro
+
+    return asyncio.create_task(runner())
+
+
 def _issued_slate_in_scope(
     payload: Any,
     *,
@@ -280,6 +306,7 @@ class TopicService:
             if persist:
                 save_recommendation_controls(
                     enabled=enabled, include_history=include_history, now=self._now(),
+                    store=self.store,
                 )
             if not enabled:
                 await self.shutdown()
@@ -1041,7 +1068,7 @@ class TopicService:
         context_scope: str,
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
     ) -> asyncio.Task[str]:
-        task = asyncio.create_task(run)
+        task = _spawn_recommendation_task(run)
         slot_key = self._slot_key(context_scope, work_mode)
 
         def report(done: asyncio.Task[str]) -> None:
@@ -1231,7 +1258,7 @@ class TopicService:
             return "unchanged"
         if manifest_id is None:
             return "unchanged"
-        refresh = asyncio.create_task(self._refresh_news(config, manifest_id, visit_id))
+        refresh = _spawn_recommendation_task(self._refresh_news(config, manifest_id, visit_id))
         self._news_refresh_task = refresh
         result = None
         cancellation_reason = None
@@ -1402,35 +1429,21 @@ class TopicService:
             ) for pid in project_ids)
             results = await asyncio.gather(*tasks)
             return results[0]
-        return self._track(asyncio.create_task(prepare_history()))
-
-    @staticmethod
-    def _candidate_input_changed(
-        context_scope: str,
-        slot: _ScopeRun,
-        *,
-        work_mode: str = DEFAULT_TOPIC_WORK_MODE,
-    ) -> bool:
-        """Whether a queued request makes the in-flight candidate work stale.
-
-        A queued run means another request arrived after this one started; that
-        run judges the input afresh. Comparing revisions here would scan history
-        synchronously on the event loop, so the queued run is the signal.
-        """
-
-        del context_scope, work_mode
-        if slot.queued is None:
-            return False
-        if slot.receipt is None:
-            return False
-        return True
+        return self._track(_spawn_recommendation_task(prepare_history()))
 
     def candidate_generation_ready(
         self,
         context_scope: str,
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
     ) -> None:
-        """Register candidate work after the scope's state and summaries are durable."""
+        """Register candidate work after the scope's state and summaries are durable.
+
+        A later completion queues one successor and leaves this run alone. The
+        run already pinned its history snapshot, so finishing it writes a pool;
+        the queued run then consumes the newer input. Cancelling here restarted
+        the expensive candidate stages on every new completion and could keep
+        the welcome page without a pool.
+        """
 
         normalized_work_mode = normalize_topic_work_mode(work_mode)
         slot = self._runs.get(self._slot_key(context_scope, normalized_work_mode))
@@ -1441,9 +1454,7 @@ class TopicService:
         if slot.current.done():
             return
         slot.candidate_task = asyncio.current_task()
-        if slot.feedback_changed_before_candidates or self._candidate_input_changed(
-            context_scope, slot, work_mode=normalized_work_mode,
-        ):
+        if slot.feedback_changed_before_candidates:
             slot.feedback_changed_before_candidates = False
             slot.candidate_task = None
             raise asyncio.CancelledError
@@ -1459,31 +1470,21 @@ class TopicService:
         """Request one scoped successor from the durable completed discussion boundary.
 
         Chat completion and enable-seed call this with whatever completed history
-        already exists; a later completion schedules another run if needed.
+        already exists. A later completion queues one successor behind the run
+        already in flight; that run finishes and writes before the successor
+        judges the newer input.
         """
 
         if project_id_for_scope(context_scope) != project_id:
             raise ValueError("project mismatch")
         normalized_work_mode = normalize_topic_work_mode(work_mode)
-        task = self._request(
+        return self._request(
             origin="lazy_seed",
             context_scope=context_scope,
             project_id=project_id,
             work_mode=normalized_work_mode,
             visit_id=visit_id,
         )
-        slot = self._runs.get(self._slot_key(context_scope, normalized_work_mode))
-        _condition = (
-            slot is not None and slot.candidate_task is not None
-            and not slot.candidate_task.done()
-            and not slot.candidate_task.cancelling()
-            and self._candidate_input_changed(
-                context_scope, slot, work_mode=normalized_work_mode,
-            )
-        )
-        if (_condition):
-            slot.candidate_task.cancel()
-        return task
 
     def _record_issued_slate(
         self,

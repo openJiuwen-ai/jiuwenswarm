@@ -7,6 +7,7 @@ author_email: chengshuo5@huawei.com
 modules: []
 files:
   - scripts/local_ut/
+  - .agents/skills/local-ut/
   - tests/unit_tests/scripts/test_local_ut_proof.py
   - tests/unit_tests/common/test_rea_setup.py
   - tests/unit_tests/deploy/test_refresh_user_config.py
@@ -30,11 +31,11 @@ migration_sha256: e37ee66958f9568a7a710d11db868a15012b33f23c77a4701e08aaf09b12b6
 
 信任团队成员不主动造假，以源提交 Author/Committer 标记责任身份，不另设身份系统或强制签名。普通本地证明不提供对抗恶意提交者的执行认证。
 
-本地框架使用固定 Python 3.12 容器，按 Docker 服务端原生架构选择策略认可的 Linux amd64/arm64 镜像，从 Git bundle 构造干净合并代码，运行原 swarm-ut.sh full 模式的全量 tests/unit_tests。绑定源 SHA、目标基线、合并代码树、锁文件 blob、架构与镜像 ID 配对、框架和策略摘要、报告及完整 worker 收集；源/基线变化必须重跑。细节与命令以 scripts/local_ut/README.md 为维护位置。
+本地框架使用固定 Python 3.12 容器，按 Docker 服务端原生架构运行 Linux amd64/arm64 镜像，从 Git bundle 构造干净合并代码，运行原 swarm-ut.sh full 模式的全量 tests/unit_tests。绑定源 SHA、目标基线、合并代码树、锁文件 blob、架构、Dockerfile 摘要、框架和策略摘要、报告及完整 worker 收集；源提交变化必须重跑，基线允许在策略时限内落后（见下）。细节与命令以 scripts/local_ut/README.md 为维护位置。
 
 证据推送到来源 fork 的 ut-evidence 独立历史，只追加且不强推；产品分支不写入证明。CI 验证器从受保护制品加载，使用平台 PR 事件取得来源和输入，读取证明并验明，不安装产品依赖、不重跑 UT。真实合入仍由平台最新提交门禁负责。
 
-原子 skill 位于 local.md 仓库唯一的 .agents/skills/local-ut/，避免在产品仓库重复维护实体。用户调用授权本次证据提交和推送，不授权产品提交、创建真实 PR 或合入。
+原子 skill 随框架在本仓 .agents/skills/local-ut/ 唯一维护，2026-12-29 由 local.md 仓库迁入，不再保留副本。用户调用授权本次证据提交和推送，不授权产品提交、创建真实 PR 或合入。
 
 更新已有 PR 时，提前推送代码会使 CI 早于证明启动。原子指令采用本地提交后测试、先推证据分支、再推被测 feature SHA 的顺序；不新建产品提交、不自动强推。若代码已经提前推送，证明发布后需要重试原失败 CI。流水线应排除证据分支的产品构建触发。
 
@@ -62,7 +63,14 @@ pytest 9 的 JUnit 汇总包含 subtest 数量，但复用父 testcase；控制�
 
 PR 流水线（451ae75bb）的 git 低于 2.38，不支持 `merge-tree --write-tree`，框架测试 15 项在夹具阶段报错；ci.sh 正式校验走同一路径，会同样失败。合并树计算改为按 git 版本选择：旧版在临时 worktree 中合并并 write-tree，冲突仍拒绝，结束后移除 worktree。同时处理静态检查 33 条：print 改为 logging（普通结果仍走 stdout，供脚本捕获），外部命令解析为绝对路径，拆分超长行；policy.json 的框架摘要随之更新。
 
+2026-12-29 起放宽基线规则：develop 合入间隔中位数约 10 分钟，要求证明对应最新基线会使约 25 分钟的全量结果几乎总是失效。策略新增 `max_base_lag_hours: 24`，从所测基线被下一个 first-parent 提交取代时起算；基线必须曾是目标分支最新提交，且源提交与当前目标合并无冲突。未配置该字段时仍要求最新基线。时间取目标分支的提交时间，抽查最近 300 个提交均由合入机器人生成且单调递增。代价是不能发现与窗口内其他合入之间的语义冲突，需由定时全量 UT 兜底。policy.json 更新 proof.py 摘要并新增该字段。
+
+同日取消认可镜像 ID：分发镜像需要额外的存放和维护，且开发者拿不到镜像就无法签发证明。Dockerfile 移入 local-ut skill 的 assets，由开发者本机构建，标签取自文件摘要，内容不变即复用。摘要在构建时写入镜像并记入证明，策略升级为 v3，绑定 Dockerfile 摘要，不再绑定镜像 ID；`proof.py image` 子命令和 skill 的 `--image` 诊断参数随之删除。代价是 apt 系统包未锁版本，不同时间构建的镜像可能有小版本差异。上文策略 v2 与固定镜像的描述为历史过程。
+
 ## 验证记录
+
+- 本地构建镜像：protocol_smoke.sh 在真实 Docker（arm64）中跑通首次构建和复用两种情形，均签发、发布证明，再由第二个容器验证、拒绝 11 类无效证明并模拟合入。夹具只含 1 个 UT，不代表 swarm 全量通过。
+- 基线落后规则：框架测试 39 项、local-ut skill 测试 12 项通过。覆盖时限内外、多次合入、合并冲突、非主线基线、未配置时限及发布/拉取路径。ci_simulate.py 经正式 ci.sh 验证通过、拒绝 11 类无效证明并模拟合入；使用构造的证明，未在 Docker 中执行 UT，也未在真实流水线运行。
 
 - 旧版 git 兼容：git 2.34.1 / Python 3.11 容器中框架测试 28 项通过。跨版本协议夹具（基线与源分支分叉且含重命名，真实执行 1 个 UT，不代表 swarm 全量）：git 2.54.1 生成证明，git 2.34.1 经 ci.sh 验证通过、拒绝 11 类无效证明并模拟合入。使用临时策略和本机已有镜像，未使用 policy.json 认可的 runner 镜像。
 - 原生架构与策略 v2：框架定向行为测试 20 项通过（含资源前置校验和 subtest 兼容）。ARM64 双容器夹具真实执行 1 个 UT，证明发布、11 类拒绝场景与模拟合入全部通过；门禁耗时 0.070 秒，CI 总计 0.369 秒。记录位于 outputs/local-ut-protocol/20261221T074044Z-44440/e2e-result.json；此项仍不代表 swarm 全量 UT 验收。
@@ -87,4 +95,4 @@ PR 流水线（451ae75bb）的 git 低于 2.38，不支持 `merge-tree --write-t
 
 ## 上线边界
 
-上述验证只操作本地临时 fork / upstream。变更通过 PR #12929 供检视；定向验证和最终协议链路通过，最终候选的完整全量验收尚未完成，真实远端流水线及保护规则尚未配置。实际平台需采用当前 source/base 的必需检查、批准框架/策略及镜像分发；本地模拟只覆盖 Git、容器与验证入口，不代表 GitCode API/权限配置已验收。
+上述验证只操作本地临时 fork / upstream。变更通过 PR #12929 供检视；定向验证和最终协议链路通过，最终候选的完整全量验收尚未完成，真实远端流水线及保护规则尚未配置。实际平台需采用当前 source 的必需检查、批准框架/策略及镜像分发；本地模拟只覆盖 Git、容器与验证入口，不代表 GitCode API/权限配置已验收。

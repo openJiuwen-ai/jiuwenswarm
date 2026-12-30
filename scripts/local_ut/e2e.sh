@@ -9,7 +9,8 @@ export PYTHONPATH=.:${PYTHONPATH:-}
 source "$framework/runner.sh"
 ut_runner_check_resources
 platform=$(ut_runner_platform)
-image=$(ut_runner_image "$framework" "$platform")
+dockerfile="$root/.agents/skills/local-ut/assets/Dockerfile"
+image=$(ut_runner_image "$dockerfile" "$platform")
 exchange="$root/outputs/local-ut-e2e/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$exchange"
 echo "Simulation artifacts: $exchange"
@@ -19,7 +20,7 @@ index_dir=$(mktemp -d)
 trap 'rm -rf "$index_dir"' EXIT
 cp "$(git rev-parse --git-path index)" "$index_dir/index"
 GIT_INDEX_FILE="$index_dir/index" git add -u
-GIT_INDEX_FILE="$index_dir/index" git add -- scripts/local_ut tests/unit_tests/scripts/test_local_ut_proof.py
+GIT_INDEX_FILE="$index_dir/index" git add -- scripts/local_ut .agents/skills/local-ut tests/unit_tests/scripts/test_local_ut_proof.py
 candidate_tree=$(GIT_INDEX_FILE="$index_dir/index" git write-tree)
 rm -rf "$index_dir"
 trap - EXIT
@@ -45,7 +46,7 @@ docker run --rm --name "swarm-ut-local-$$" --platform "$platform" \
     --mount "type=bind,source=$framework,target=/framework,readonly" \
     --mount "type=bind,source=$exchange,target=/exchange" \
     --mount type=volume,source=swarm-ut-uv-cache,target=/root/.cache/uv \
-    "$image" bash -c 'uv venv .venv && source .venv/bin/activate && export PYTHONPATH=.:${PYTHONPATH:-} && python /framework/proof.py run --policy /framework/policy.json --image "$1" --bundle /exchange/source.bundle --source "$2" --base "$3" --fork /exchange/fork.git --output /exchange/proof && git clone --quiet /exchange/source.bundle /exchange/publisher && python /framework/proof.py publish --policy /framework/policy.json --repo /exchange/publisher --source "$2" --base "$3" --fork /exchange/fork.git --evidence /exchange/proof && git -c core.hooksPath=/dev/null -C /exchange/publisher push /exchange/fork.git "$2:refs/heads/feature/local-ut"' _ "$image" "$source_sha" "$base"
+    "$image" bash -c 'uv venv .venv && source .venv/bin/activate && export PYTHONPATH=.:${PYTHONPATH:-} && python /framework/proof.py run --policy /framework/policy.json --bundle /exchange/source.bundle --source "$1" --base "$2" --fork /exchange/fork.git --output /exchange/proof && git clone --quiet /exchange/source.bundle /exchange/publisher && python /framework/proof.py publish --policy /framework/policy.json --repo /exchange/publisher --source "$1" --base "$2" --fork /exchange/fork.git --evidence /exchange/proof && git -c core.hooksPath=/dev/null -C /exchange/publisher push /exchange/fork.git "$1:refs/heads/feature/local-ut"' _ "$source_sha" "$base"
 local_status=$?
 set -e
 set --

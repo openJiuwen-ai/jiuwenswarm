@@ -778,6 +778,12 @@ class TeamsManagement:
                 persisted = await host._load_persisted_organization(session_id, team_id)
                 if persisted is None:
                     error = "target expert team does not belong to the owner's organization"
+                elif persisted[0] is None:
+                    logger.warning(
+                        "Cannot restore expert without a Team database: session=%s team=%s", session_id, team_id,
+                    )
+                    error = "target expert team is unavailable or busy"
+                    error_code = "TEAM_DATABASE_UNAVAILABLE"
                 else:
                     from jiuwenswarm.agents.harness.team.expert_org.launcher import (
                         JiuwenExpertTeamLauncher,
@@ -946,6 +952,24 @@ class TeamsManagement:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+        if channel_id == "web" and session_id and not params.get("message_ids"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                pending_team_skill_cards,
+            )
+            from jiuwenswarm.server.runtime.team_recovery import pending_tool_cards
+
+            try:
+                tools = await asyncio.to_thread(pending_tool_cards, session_id)
+                if tools:
+                    payload["pending_tool_approvals"] = tools
+            except Exception:
+                logger.warning("Team tool approval snapshot unavailable", exc_info=True)
+            try:
+                cards = await asyncio.to_thread(pending_team_skill_cards, session_id)
+                if cards:
+                    payload["pending_skill_approvals"] = cards
+            except Exception:
+                logger.warning("Team skill approval snapshot unavailable", exc_info=True)
         if session_id:
             from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
             from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
@@ -1154,7 +1178,8 @@ class TeamsManagement:
                 team = None
                 identity = {}
                 try:
-                    team = await db.team.get_team(leader.team_id)
+                    if db is not None:
+                        team = await db.team.get_team(leader.team_id)
                 except Exception:
                     logger.warning(
                         "[AgentWebSocketServer] historical Team details unavailable: session=%s team=%s",

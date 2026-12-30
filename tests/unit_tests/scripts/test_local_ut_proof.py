@@ -6,15 +6,18 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 
 test_logger = logging.getLogger(__name__)
 _ROOT = Path(__file__).resolve().parents[3]
+_DOCKERFILE = _ROOT / ".agents/skills/local-ut/assets/Dockerfile"
 _SPEC = importlib.util.spec_from_file_location("local_ut_proof", _ROOT / "scripts/local_ut/proof.py")
 proof = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(proof)
@@ -56,9 +59,12 @@ def evidence_case(tmp_path: Path) -> tuple:
     source = proof.git(repo, "rev-parse", "HEAD")
     policy = tmp_path / "policy.json"
     proof.dump(policy, {
-        "schema": 2, "scope": "tests/unit_tests",
-        "max_age_days": 90, "profiles": {"linux/amd64": "sha256:approved"},
-        "framework": {name: proof.digest(proof.FRAMEWORK / name) for name in ("proof.py", "run_tests.sh", "collection_record.py", "Dockerfile")},
+        "schema": 3, "scope": "tests/unit_tests",
+        "max_age_days": 90, "platforms": ["linux/amd64"],
+        "framework": {
+            "Dockerfile": "approved-dockerfile",
+            **{name: proof.digest(proof.FRAMEWORK / name) for name in proof.FRAMEWORK_FILES},
+        },
     })
     evidence = tmp_path / "evidence"
     evidence.mkdir()
@@ -70,7 +76,7 @@ def evidence_case(tmp_path: Path) -> tuple:
     now = datetime.now(timezone.utc).isoformat()
     manifest = {
         "schema": 1, "inputs": proof.inputs(repo, source, base, "develop", args.fork),
-        "policy_sha256": proof.digest(policy), "image": "sha256:approved", "platform": "linux/amd64",
+        "policy_sha256": proof.digest(policy), "dockerfile": "approved-dockerfile", "platform": "linux/amd64",
         "scope": "tests/unit_tests", "run_id": "run-one", "started": now, "finished": now,
         "exit_code": 0, "statistics": proof.statistics(evidence),
         "artifacts": {name: proof.digest(evidence / name) for name in proof.ARTIFACTS},
@@ -161,45 +167,183 @@ def test_matching_evidence_is_accepted(evidence_case: tuple) -> None:
     test_logger.info("Verified evidence against real Git merge inputs")
 
 
-@pytest.mark.parametrize("runner_platform", ["linux/amd64", "linux/arm64"])
-def test_approved_architecture_is_bound_to_its_image(evidence_case: tuple, runner_platform: str) -> None:
-    """CI accepts an approved runner without requiring the same CI architecture."""
+def test_evidence_from_another_dockerfile_is_rejected(evidence_case: tuple) -> None:
+    """Locally built images are trusted through the Dockerfile they came from."""
     args, evidence, manifest = evidence_case
-    policy = json.loads(args.policy.read_text())
-    policy["profiles"]["linux/arm64"] = "sha256:approved-arm64"
-    proof.dump(args.policy, policy)
-    manifest.update(
-        platform=runner_platform, image=policy["profiles"][runner_platform],
-        policy_sha256=proof.digest(args.policy),
-    )
+    manifest["dockerfile"] = "edited-dockerfile"
     proof.dump(evidence / "manifest.json", manifest)
-    assert proof.verify_directory(args, evidence)["platform"] == runner_platform
-    test_logger.info("Verified an explicitly approved %s runner", runner_platform)
-
-
-@pytest.mark.parametrize("runner_platform", ["linux/arm64", "linux/ppc64le"])
-def test_image_cannot_be_reused_for_another_architecture(evidence_case: tuple, runner_platform: str) -> None:
-    """An approved amd64 image does not authorize a different platform."""
-    args, evidence, manifest = evidence_case
-    manifest["platform"] = runner_platform
-    proof.dump(evidence / "manifest.json", manifest)
-    with pytest.raises(ValueError, match="unapproved policy or runner image"):
+    with pytest.raises(ValueError, match="unapproved policy or runner Dockerfile"):
         proof.verify_directory(args, evidence)
-    test_logger.info("Rejected an unapproved platform/image pair")
 
 
-@pytest.mark.parametrize("field", ["source", "base", "fork"])
+def test_unapproved_platform_is_rejected(evidence_case: tuple) -> None:
+    """The shared Dockerfile does not authorize a platform the policy leaves out."""
+    args, evidence, manifest = evidence_case
+    manifest["platform"] = "linux/arm64"
+    proof.dump(evidence / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="Wrong platform"):
+        proof.verify_directory(args, evidence)
+
+
+def test_committed_policy_matches_the_committed_files() -> None:
+    """A framework or Dockerfile edit without a policy update would block every developer."""
+    policy = proof.policy_data(proof.FRAMEWORK / "policy.json")
+    assert policy["framework"]["Dockerfile"] == proof.digest(_DOCKERFILE)
+
+
+@pytest.mark.parametrize("already_built", [True, False])
+def test_runner_image_is_built_once_per_dockerfile(tmp_path: Path, already_built: bool) -> None:
+    """An unchanged Dockerfile reuses its image; an edited one gets a new tag."""
+    if shutil.which("bash") is None:
+        pytest.skip("The Docker runner requires Bash or WSL2")
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM one\n")
+
+    def image() -> tuple[str, str]:
+        result = subprocess.run(
+            [
+                "bash", "-c",
+                'source "$1"; docker() { case "$1" in image) return "$BUILT" ;; build) echo "build $*" ;; esac; }; '
+                'ut_runner_image "$2" linux/arm64',
+                "_", str(_ROOT / "scripts/local_ut/runner.sh"), str(dockerfile),
+            ],
+            capture_output=True, text=True, check=True,
+            env={
+                **os.environ, "BUILT": "0" if already_built else "1",
+                "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            },
+        )
+        return result.stdout.strip(), result.stderr
+
+    tag, log = image()
+    digest = proof.digest(dockerfile)
+    assert tag == f"swarm-ut-runner:{digest[:16]}"
+    assert (f"UT_DOCKERFILE_SHA256={digest}" in log) is not already_built
+    dockerfile.write_text("FROM two\n")
+    assert image()[0] != tag
+
+
+@pytest.mark.parametrize("field", ["source", "fork"])
 def test_different_pr_inputs_are_rejected(evidence_case: tuple, field: str) -> None:
-    """A proof cannot be reused for another source, baseline, or fork."""
+    """A proof cannot be reused for another source or fork."""
     args, evidence, _ = evidence_case
     if field == "source":
         args.source = args.base
-    elif field == "base":
-        args.base = args.source
     else:
         args.fork = "https://example.com/other/swarm.git"
     with pytest.raises(ValueError, match="PR inputs"):
         proof.verify_directory(args, evidence)
+
+
+def _advance_target(args: argparse.Namespace, hours_ago: list[float], files: dict[str, str] | None = None) -> None:
+    """Land one commit per entry on the target branch and make the last one the current tip."""
+    policy = json.loads(args.policy.read_text())
+    policy["max_base_lag_hours"] = 24
+    proof.dump(args.policy, policy)
+    manifest_path = args.evidence / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["policy_sha256"] = proof.digest(args.policy)
+    proof.dump(manifest_path, manifest)
+    proof.git(args.repo, "checkout", "--quiet", "--detach", args.base)
+    for number, hours in enumerate(hours_ago):
+        for name, content in (files or {f"landed-{number}.txt": "landed\n"}).items():
+            (args.repo / name).write_text(content)
+        proof.git(args.repo, "add", ".")
+        landed = int(datetime.now(timezone.utc).timestamp() - hours * 3600)
+        subprocess.run(
+            ["git", "-C", str(args.repo), "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "landed"],
+            check=True, env={**os.environ, "GIT_COMMITTER_DATE": f"{landed} +0000"},
+        )
+    args.base = proof.git(args.repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("hours_ago,accepted", [
+    ([1], True), ([23.9, 5, 0], True), ([24.1], False), ([30, 1], False),
+])
+def test_baseline_lag_counts_from_the_change_that_superseded_it(
+    evidence_case: tuple, hours_ago: list[float], accepted: bool,
+) -> None:
+    """The first later change starts the clock, no matter how recent the current tip is."""
+    args, evidence, _ = evidence_case
+    _advance_target(args, hours_ago)
+    if accepted:
+        assert proof.verify_directory(args, evidence)["inputs"]["base"] != args.base
+    else:
+        with pytest.raises(ValueError, match="superseded"):
+            proof.verify_directory(args, evidence)
+    test_logger.info("Baseline superseded %s hours ago, accepted=%s", hours_ago[0], accepted)
+
+
+def test_policy_without_a_lag_limit_requires_the_current_target(evidence_case: tuple) -> None:
+    """Relaxing the baseline is an explicit policy decision, not a default."""
+    args, evidence, manifest = evidence_case
+    original = args.policy.read_text()
+    _advance_target(args, [0])
+    args.policy.write_text(original)
+    proof.dump(evidence / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="superseded"):
+        proof.verify_directory(args, evidence)
+
+
+def test_lagging_baseline_must_still_merge_cleanly(evidence_case: tuple) -> None:
+    """A conflict with the current target needs a new source commit and new evidence."""
+    args, evidence, _ = evidence_case
+    _advance_target(args, [1], {"feature.txt": "conflicting\n"})
+    with pytest.raises(ValueError, match="merges cleanly"):
+        proof.verify_directory(args, evidence)
+
+
+@pytest.mark.parametrize("kind,message", [
+    ("side", "never the target branch tip"), ("source", "never the target branch tip"),
+    ("unknown", "not in the target history"), ("option", "not a commit SHA"),
+])
+def test_baseline_outside_the_target_line_is_rejected(evidence_case: tuple, kind: str, message: str) -> None:
+    """Merged side commits, foreign commits, and malformed values never were a target tip."""
+    args, evidence, _ = evidence_case
+    _advance_target(args, [1])
+    baseline = {"source": args.source, "unknown": "0" * 40, "option": "--all"}.get(kind)
+    if kind == "side":
+        tip = args.base
+        _advance_target(args, [1], {"side.txt": "side\n"})
+        baseline = args.base
+        proof.git(args.repo, "checkout", "--quiet", "--detach", tip)
+        proof.git(args.repo, "-c", "commit.gpgsign=false", "merge", "--quiet", "--no-ff", "--no-edit", baseline)
+        args.base = proof.git(args.repo, "rev-parse", "HEAD")
+    manifest = json.loads((evidence / "manifest.json").read_text())
+    manifest["inputs"]["base"] = baseline
+    proof.dump(evidence / "manifest.json", manifest)
+    with pytest.raises(ValueError, match=message):
+        proof.verify_directory(args, evidence)
+
+
+@pytest.mark.parametrize("hours,accepted", [(1, True), (25, False)])
+def test_gate_finds_published_evidence_after_the_target_moves(
+    evidence_case: tuple, tmp_path: Path, hours: int, accepted: bool,
+) -> None:
+    """Publishing and fetching both apply the lag rule and keep the tested baseline's path."""
+    args, evidence, manifest = evidence_case
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(fork)], check=True)
+    args.fork = manifest["inputs"]["fork"] = str(fork)
+    proof.dump(evidence / "manifest.json", manifest)
+    tested = args.base
+    _advance_target(args, [hours])
+    if not accepted:
+        with pytest.raises(ValueError, match="superseded"):
+            proof.publish(args)
+        args.base, current = tested, args.base
+        proof.publish(args)
+        args.base = current
+    else:
+        proof.publish(args)
+    paths = proof.git(fork, "ls-tree", "-r", "--name-only", "ut-evidence")
+    assert f"proofs/{args.source}/{tested}/run-one/manifest.json" in paths
+    args.evidence = None
+    if accepted:
+        proof.verify(args)
+    else:
+        with pytest.raises(ValueError, match="superseded"):
+            proof.verify(args)
 
 
 def test_artifact_damage_is_rejected(evidence_case: tuple) -> None:

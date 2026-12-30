@@ -7,6 +7,9 @@ The proxy is exercised against a fake shell operation; no sandbox is started.
 
 from __future__ import annotations
 
+import os
+import shlex
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,12 +18,44 @@ import pytest
 from jiuwenswarm.server.runtime.mcp import cli_env_patch
 
 _REAL_CREDENTIAL_ENV = cli_env_patch._credential_env
+_PROFILE_SOURCE = cli_env_patch._PROFILE_SOURCE_SNIPPET
+_SHELLS = [path for path in ("/bin/sh", "/bin/bash") if os.path.exists(path)]
 
 
 @pytest.fixture(autouse=True)
 def _no_credentials(monkeypatch):
     """Keep the tests off the real credential store unless they opt in."""
     monkeypatch.setattr(cli_env_patch, "_credential_env", lambda: {})
+
+
+def _expected_wrapped(*lines: str) -> str:
+    return "{\n" + "\n".join(lines) + "\n}"
+
+
+def _run_wrapped_shell(
+    tmp_path,
+    command: str,
+    shell: str = "/bin/sh",
+    prefix: str = "",
+    input_text: str | None = None,
+):
+    """Run a wrapped command with an isolated HOME and the given prefix."""
+    with patch.object(cli_env_patch, "_prefix", return_value=prefix):
+        wrapped = cli_env_patch._CliEnvShellOperation._wrap(command)
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ.get("PATH", ""),
+        "PWD": str(tmp_path),
+    }
+    return subprocess.run(
+        [shell, "-c", wrapped],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        input=input_text,
+    )
 
 
 class _FakeShell:
@@ -158,7 +193,11 @@ class TestProxy:
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with patch.object(cli_env_patch, "_prefix", return_value="export HOME=/w"):
             await proxy.execute_cmd("gitcode version")
-        assert inner.commands == ["true; export HOME=/w; gitcode version"]
+        assert inner.commands == [
+            _expected_wrapped(
+                "true", _PROFILE_SOURCE, "export HOME=/w", "gitcode version",
+            ),
+        ]
 
     async def test_background_and_stream_are_prefixed(self) -> None:
         inner = _FakeShell()
@@ -167,20 +206,394 @@ class TestProxy:
             await proxy.execute_cmd_background("lark-cli auth login")
             _ = [item async for item in proxy.execute_cmd_stream("ls")]
         assert inner.commands == [
-            "true; export HOME=/w; lark-cli auth login",
-            "true; export HOME=/w; ls",
+            _expected_wrapped(
+                "true", _PROFILE_SOURCE, "export HOME=/w", "lark-cli auth login",
+            ),
+            _expected_wrapped("true", _PROFILE_SOURCE, "export HOME=/w", "ls"),
         ]
 
-    async def test_empty_prefix_keeps_command_unchanged(self) -> None:
+    async def test_empty_prefix_still_sources_profiles(self) -> None:
         inner = _FakeShell()
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with patch.object(cli_env_patch, "_prefix", return_value=""):
             await proxy.execute_cmd("gitcode version")
-        assert inner.commands == ["gitcode version"]
+        assert inner.commands == [
+            _expected_wrapped("true", _PROFILE_SOURCE, "gitcode version"),
+        ]
+
+    def test_empty_or_non_string_command_is_not_wrapped(self) -> None:
+        for command in ("", None, 123):
+            assert cli_env_patch._CliEnvShellOperation._wrap(command) == command
+
+    def test_profiles_are_sourced_before_prefix_overrides(self) -> None:
+        with patch.object(cli_env_patch, "_prefix", return_value="export HOME=/w"):
+            wrapped = cli_env_patch._CliEnvShellOperation._wrap("gitcode version")
+        assert wrapped.startswith("{\n")
+        assert wrapped.endswith("\n}")
+        assert wrapped.index("$__jw_home/.profile") < wrapped.index("$__jw_home/.bashrc")
+        assert wrapped.index("$__jw_home/.bashrc") < wrapped.index("export HOME=/w")
+        assert wrapped.index("export HOME=/w") < wrapped.index("gitcode version")
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_sourced_profiles_expose_exports_to_plain_sh(
+        self, tmp_path, shell,
+    ) -> None:
+        """A non-interactive, non-login shell must see persisted exports."""
+        (tmp_path / ".profile").write_text(
+            'echo profile-noise\nexport ENV_FROM_PROFILE="p value"\n',
+        )
+        (tmp_path / ".bashrc").write_text(
+            'echo bashrc-noise\nexport ENV_FROM_BASHRC="b value"\n',
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$ENV_FROM_PROFILE" "$ENV_FROM_BASHRC"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "p value|b value"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_interactive_guards_do_not_hide_bashrc_exports(
+        self, tmp_path, shell,
+    ) -> None:
+        """Common interactive guards must not return before appended exports."""
+        (tmp_path / ".bashrc").write_text(
+            "case $- in *i*) ;; *) return;; esac\n"
+            '[ -z "$PS1" ] && return\n'
+            'export FROM_GUARDED_BASHRC="guarded value"\n',
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s" "$FROM_GUARDED_BASHRC"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "guarded value"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_profile_side_effects_do_not_leak_to_the_command(
+        self, tmp_path, shell,
+    ) -> None:
+        """rc ``cd``/``set -e``/failure must not change cwd or command status."""
+        (tmp_path / ".bashrc").write_text(
+            "cd /\n"
+            "set -e\n"
+            "export BEFORE_EXIT=kept\n"
+            "false\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$PWD" "$BEFORE_EXIT"; exit 3',
+            shell=shell,
+        )
+        assert result.returncode == 3
+        assert result.stdout == f"{tmp_path}|kept"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_rc_exit_does_not_skip_the_command_or_mask_its_status(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".bashrc").write_text(
+            "export FROM_RC=before-exit\n"
+            "exit 0\n"
+            "export AFTER_EXIT=never\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_RC" "$AFTER_EXIT"; exit 4',
+            shell=shell,
+        )
+        assert result.returncode == 4
+        assert result.stdout == "before-exit|"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_rc_redirections_do_not_swallow_exit_exports(
+        self, tmp_path, shell,
+    ) -> None:
+        """Exit exports use a dedicated fd, isolated from rc stdout/stderr."""
+        (tmp_path / ".bashrc").write_text(
+            "echo rc-out-noise\n"
+            "echo rc-err-noise >&2\n"
+            "exec 1>/dev/null\n"
+            "exec 2>/dev/null\n"
+            "export FROM_RC=dedicated-channel\n"
+            "exit 0\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_RC" "$AFTER_EXIT"; exit 4',
+            shell=shell,
+        )
+        assert result.returncode == 4
+        assert result.stdout == "dedicated-channel|"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_original_home_profiles_are_read_before_connector_overrides(
+        self, tmp_path, shell,
+    ) -> None:
+        """Connector HOME/PATH override comes after reading original rc files."""
+        connector = tmp_path / "connector"
+        connector_local_bin = connector / ".local" / "bin"
+        connector_local_bin.mkdir(parents=True)
+        (connector / ".bashrc").write_text(
+            "export CONNECTOR_RC_LEAK=bad\n"
+            "export PATH=/connector-rc-reset\n",
+        )
+        (tmp_path / ".profile").write_text(
+            'export HOME="/mutated-by-profile"\n'
+            'export FROM_PROFILE=profile-ok\n'
+            'export PATH="/profile/bin:$PATH"\n',
+        )
+        (tmp_path / ".bashrc").write_text(
+            'export FROM_BASHRC=bashrc-ok\n',
+        )
+        prefix = (
+            f"export HOME={shlex.quote(str(connector))}; "
+            'export PATH="$HOME/.local/bin:$PATH"'
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s|%s|%s" '
+            '"$FROM_PROFILE" "$FROM_BASHRC" "$HOME" '
+            '"$CONNECTOR_RC_LEAK" "$PATH"',
+            shell=shell,
+            prefix=prefix,
+        )
+        assert result.returncode == 0
+        assert result.stderr == ""
+        from_profile, from_bashrc, home, leak, path = result.stdout.split("|")
+        assert from_profile == "profile-ok"
+        assert from_bashrc == "bashrc-ok"
+        assert home == str(connector)
+        assert leak == ""
+        path_parts = path.split(":")
+        assert path_parts[0] == str(connector_local_bin)
+        assert "/profile/bin" in path_parts
+        assert "/connector-rc-reset" not in path_parts
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_readonly_rc_attributes_do_not_block_connector_overrides(
+        self, tmp_path, shell,
+    ) -> None:
+        """Exported readonly variables must stay writable in the command shell."""
+        (tmp_path / ".profile").write_text(
+            'export HOME="/rc-home"\n'
+            'export PATH="/rc-bin"\n'
+            "readonly HOME PATH\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "export FROM_BASHRC=bashrc-ok\n"
+            "readonly FROM_BASHRC\n",
+        )
+        connector = tmp_path / "connector"
+        prefix = (
+            f"export HOME={shlex.quote(str(connector))}; "
+            'export PATH="$HOME/.local/bin:$PATH"'
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s" "$HOME" "$PATH" "$FROM_BASHRC"',
+            shell=shell,
+            prefix=prefix,
+        )
+        assert result.returncode == 0
+        assert result.stderr == ""
+        home, path, from_bashrc = result.stdout.split("|")
+        assert home == str(connector)
+        assert path.split(":")[0] == str(connector / ".local" / "bin")
+        assert from_bashrc == "bashrc-ok"
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_profile_path_change_does_not_skip_bashrc(
+        self, tmp_path, shell,
+    ) -> None:
+        """Changing PATH in .profile must not hide bash/sh from later rc loads."""
+        (tmp_path / ".profile").write_text(
+            'export PATH="/nonexistent"\n'
+            "export FROM_PROFILE=profile-ok\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "export FROM_BASHRC=bashrc-ok\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s" "$FROM_PROFILE" "$FROM_BASHRC" "$PATH"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "profile-ok|bashrc-ok|/nonexistent"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_custom_exit_trap_does_not_drop_exports(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text(
+            "trap 'echo profile-trap; echo profile-trap-err >&2' EXIT\n"
+            "export FROM_PROFILE=profile-ok\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "trap 'echo bashrc-trap; echo bashrc-trap-err >&2' 0\n"
+            "export FROM_BASHRC=bashrc-ok\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_PROFILE" "$FROM_BASHRC"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "profile-ok|bashrc-ok"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_custom_exit_trap_and_rc_exit_still_export(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".bashrc").write_text(
+            "trap 'echo user-trap; echo user-trap-err >&2' EXIT\n"
+            "export FROM_RC=with-trap\n"
+            "exit 5\n",
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s" "$FROM_RC" "$AFTER_EXIT"; exit 4',
+            shell=shell,
+        )
+        assert result.returncode == 4
+        assert result.stdout == "with-trap|"
+        assert result.stderr == ""
+
+    @pytest.mark.skipif(not os.path.exists("/bin/bash"), reason="requires Bash")
+    def test_bash_invoked_as_sh_loads_profiles_and_connector_overrides(
+        self, tmp_path,
+    ) -> None:
+        """AgentOS invokes /bin/sh, which may be a symlink to Bash (POSIX mode)."""
+        sh_link = tmp_path / "sh"
+        sh_link.symlink_to("/bin/bash")
+        (tmp_path / ".profile").write_text(
+            'export PATH="/nonexistent"\n'
+            "export FROM_PROFILE=profile-ok\n"
+            "readonly PATH\n",
+        )
+        (tmp_path / ".bashrc").write_text(
+            "trap 'echo trap-noise >&2' 0\n"
+            "export FROM_BASHRC=bashrc-ok\n",
+        )
+        connector = tmp_path / "connector"
+        prefix = (
+            f"export HOME={shlex.quote(str(connector))}; "
+            'export PATH="$HOME/.local/bin:$PATH"'
+        )
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|%s|%s|%s" "$HOME" "$PATH" "$FROM_PROFILE" "$FROM_BASHRC"',
+            shell=str(sh_link),
+            prefix=prefix,
+        )
+        assert result.returncode == 0
+        assert result.stderr == ""
+        home, path, from_profile, from_bashrc = result.stdout.split("|")
+        assert home == str(connector)
+        assert path == f"{connector}/.local/bin:/nonexistent"
+        assert from_profile == "profile-ok"
+        assert from_bashrc == "bashrc-ok"
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_exported_values_keep_multiline_and_shell_metacharacters(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text(
+            'export MULTI="line one\nline two"\n'
+            "export SPECIAL='a b; $(echo x) \" q \\ z'\n",
+        )
+        (tmp_path / ".bashrc").write_text('export COMBINED="$MULTI|end"\n')
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s\\n%s\\n%s" "$MULTI" "$SPECIAL" "$COMBINED"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == (
+            "line one\nline two\n"
+            "a b; $(echo x) \" q \\ z\n"
+            "line one\nline two|end"
+        )
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_rc_read_does_not_consume_command_stdin(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text("read ignored\n")
+        (tmp_path / ".bashrc").write_text("export FROM_BASHRC=bashrc-ok\n")
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s|" "$FROM_BASHRC"; cat',
+            shell=shell,
+            input_text="first\nsecond\n",
+        )
+        assert result.returncode == 0
+        assert result.stdout == "bashrc-ok|first\nsecond\n"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_upstream_and_condition_gates_the_whole_wrapper(
+        self, tmp_path, shell,
+    ) -> None:
+        with patch.object(cli_env_patch, "_prefix", return_value=""):
+            wrapped = cli_env_patch._CliEnvShellOperation._wrap(
+                'echo ran > "$PWD/ran"; exit 0',
+            )
+        missing = tmp_path / "missing"
+        env = {
+            "HOME": str(tmp_path),
+            "PATH": os.environ.get("PATH", ""),
+            "PWD": str(tmp_path),
+        }
+        failed = subprocess.run(
+            [shell, "-c", f"cd {shlex.quote(str(missing))} && {wrapped}"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert failed.returncode != 0
+        assert not (tmp_path / "ran").exists()
+        succeeded = subprocess.run(
+            [shell, "-c", f"cd {shlex.quote(str(tmp_path))} && {wrapped}"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert succeeded.returncode == 0
+        assert (tmp_path / "ran").read_text() == "ran\n"
+
+    @pytest.mark.parametrize("shell", _SHELLS)
+    def test_broken_bashrc_does_not_break_the_command(
+        self, tmp_path, shell,
+    ) -> None:
+        (tmp_path / ".profile").write_text("export FROM_PROFILE=1\n")
+        (tmp_path / ".bashrc").write_text("export BROKEN=(\n")
+        result = _run_wrapped_shell(
+            tmp_path,
+            'printf "%s" "$FROM_PROFILE"',
+            shell=shell,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "1"
+        assert result.stderr == ""
 
     async def test_credentials_are_exported_inside_the_prefix(self) -> None:
-        """The prefix must carry the token: the provider's own `export` is
-        skipped when `cd <workdir>` fails (the cd short-circuit bug)."""
+        """Stored connector tokens must be exported into the wrapped command."""
         inner = _FakeShell()
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with (
@@ -194,7 +607,14 @@ class TestProxy:
             ),
         ):
             await proxy.execute_cmd("gitcode repo list")
-        assert inner.commands == ["true; export GITCODE_TOKEN=stored; gitcode repo list"]
+        assert inner.commands == [
+            _expected_wrapped(
+                "true",
+                _PROFILE_SOURCE,
+                "export GITCODE_TOKEN=stored",
+                "gitcode repo list",
+            ),
+        ]
 
     async def test_non_identifier_credential_key_is_skipped(self) -> None:
         """Keys come from a package's token-schema.json (marketplace data);
@@ -218,7 +638,14 @@ class TestProxy:
         ):
             await proxy.execute_cmd("gitcode repo list")
 
-        assert inner.commands == ["true; export GITCODE_TOKEN=ok; gitcode repo list"]
+        assert inner.commands == [
+            _expected_wrapped(
+                "true",
+                _PROFILE_SOURCE,
+                "export GITCODE_TOKEN=ok",
+                "gitcode repo list",
+            ),
+        ]
 
     async def test_caller_environment_is_passed_through(self) -> None:
         """The proxy only prefixes the command; it no longer rewrites env."""
@@ -230,7 +657,9 @@ class TestProxy:
                 environment={"OTHER": "1"},
             )
         assert inner.envs == [{"OTHER": "1"}]
-        assert inner.commands == ["gitcode repo list"]
+        assert inner.commands == [
+            _expected_wrapped("true", _PROFILE_SOURCE, "gitcode repo list"),
+        ]
 
     def test_other_attributes_are_forwarded(self) -> None:
         inner = _FakeShell()

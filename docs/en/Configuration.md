@@ -22,6 +22,12 @@ The configuration panel is organized into three tabs:
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
 
+### Default request timeout for User Web
+
+HTTP and WebSocket requests default to 60 seconds. Set `WEB_REQUEST_TIMEOUT_SECONDS=90` in the deployment tool’s `.env.custom` or in the Web server environment. Redeploy Web and refresh the page. Valid values are integers from 1 to 2147483 in seconds. Missing, blank, or invalid values fall back to 60 seconds.
+
+A timeout specified by an individual request takes precedence. For ordinary HTTP chat requests, the timer stops when the SSE response headers arrive. Streaming can continue beyond 60 seconds. This setting leaves WebSocket connection, proxy, and model timeouts unchanged.
+
 ### Project instructions
 
 Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
@@ -647,6 +653,15 @@ Generally, from highest to lowest: **values you save in the web Configuration UI
 
 In an enterprise `full` deployment, `JIUWENSWARM_LINK_MTLS_MODE=enforce` uses mutual TLS for internal HTTP/SSE traffic. The user and management planes share Gateway port `19000`. When `enforce` is set, AgentServer requires an explicit edition. For the enterprise edition, AgentServer requires its TLS identity, and the user Web backend rejects WebSocket upgrades. Enterprise `off` and the personal edition follow their existing transport settings.
 
+### Enterprise built-in skill auto-install
+
+When the enterprise AgentServer starts, it copies the whitelisted built-in skills into the tenant workspace by default. The copy runs while a new tenant workspace is first initialized and adds seconds to that user's first request. To skip it, set `JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL=1` in the AgentServer process environment.
+
+- `true`, `yes`, `on` and `enabled` behave the same as `1`.
+- Unset, empty, or any other value (such as `0` or `false`) keeps the existing behavior: the skills are copied.
+- Only the startup copy is affected. Built-in skills already in a workspace stay as they are.
+- Restart AgentServer after changing the variable. The personal edition is not affected.
+
 ## 11. Skill Sync Configuration (Split Server / Client Deployment)
 
 When the Server and the Client are deployed separately, each side keeps its own skill library (`~/.jiuwenswarm/agent/workspace/skills/`). The skill sync API (`/skill-sync/*`: diff / package / apply) lets a client synchronize its local skills with the server. The capability is **off by default** and must be enabled explicitly.
@@ -739,13 +754,15 @@ demand. Turning it off preserves capture needed by evolution or plugins.
 Explicit debug force and externally initialized providers retain their own
 export intent.
 
-The SQLite writer is enabled when either `trajectory_ui.enabled` or
-`trajectory_ui.diagnosis_enabled` is true. Disable both to stop new writes on
-the next request, including writes previously enabled by another mode. Existing
-files remain available on disk and queued records may drain during shutdown.
-Re-enabling the switch starts the writer again. Saving the file alone does not
-synchronously stop an idle process's provider or writer. Code shares the Agent
-lifecycle; it does not introduce a separate observability switch.
+The SQLite trajectory data plane records unconditionally: neither
+`trajectory_ui` switch controls recording. `diagnosis_enabled` toggles the
+Diagnosis and Attribution entry, the diagnosis service and the trajectory
+read API (queries answer 503 `TRAJECTORY_DISABLED` while it is off); `enabled`
+is a legacy key kept for compatibility. The writer follows process/owner
+lifecycle and stops only on shutdown; recorded files are unaffected by the
+switches. Saving the file alone does not synchronously change an idle
+process's provider or writer state. Code shares the Agent lifecycle; it does
+not introduce a separate observability switch.
 
 ## Starting local JiuwenBox from configuration
 

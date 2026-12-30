@@ -88,6 +88,8 @@ export interface AgentGroupListOptions {
   filter?: 'builtin' | 'builtin+hub' | 'local' | 'all';
   cache_mode?: 'prefer_cache';
   query?: string;
+  purpose?: 'organization';
+  session_id?: string;
 }
 
 export interface AgentGroupUpdateOptions {
@@ -207,6 +209,12 @@ export function resolveSelectedSkillsForRequest(
   pendingGroupId?: string | null,
 ): string[] {
   return isAgentGroupSelected(mode, intent, boundGroupId, pendingGroupId) ? [] : selectedSkills;
+}
+
+/** Enterprise uses standalone creator skills; personal edition uses the builtin catalog. */
+export function resolveChatCreateSkill(kind: 'agent' | 'group', enterprise: boolean): string {
+  if (!enterprise) return 'workswarm-builtin';
+  return kind === 'group' ? 'agent-group-creator' : 'agent-creator';
 }
 
 export function buildAgentGroupSelectionPayloadForMode(

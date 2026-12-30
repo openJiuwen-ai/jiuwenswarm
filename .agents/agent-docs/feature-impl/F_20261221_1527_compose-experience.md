@@ -36,7 +36,7 @@ migration_sha256: cf4b51ba2a5d5fb3d6c88d505875f6d27ed69969531b4e5244f274072f2831
 
 ## 实施与取舍
 
-依据 agent-core 的 D-20261221-1454-compose-experience 和本仓 S_01_compose-experience。保留 SkillPack 本地召回与版本快照，移除独立模型匹配和自动复用问答。由 Rail 把服务端预判与本轮会话绑定，工具层组装会话能力、按需传回普通决策，运行时对接 Core。没有改变包格式、安装、沉淀和工具权限策略。
+依据 agent-core 的 [D-20261221-1454-compose-experience](https://gitcode.com/openJiuwen/agent-core/blob/d9b35d900264495db0c601b8b82a5255ada13c99/.agents/agent-docs/designs/active/D-20261221-1454-compose-experience/design.md) 和本仓 [S_01_compose-experience](../specs/jiuwenswarm/agents/harness/common/rails/symphony/S_01_compose-experience.md)。保留 SkillPack 本地召回与版本快照，移除独立模型匹配和自动复用问答。由 Rail 把服务端预判与本轮会话绑定，工具层组装会话能力、按需传回普通决策，运行时对接 Core。没有改变包格式、安装、沉淀和工具权限策略。
 
 独立检视后补齐中断时请求身份保持、普通编排避免重复传入候选限制、自动候选预算预检、最后一次调用后的版本校验，以及命令包装器失败判定。停止时只展示可安全摘取的已写入文件、调用名称和原因，保留原工具回执。
 

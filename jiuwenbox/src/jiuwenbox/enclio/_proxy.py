@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """One-run HTTP, CONNECT and SOCKS5 proxy using an isolated listener FD."""
 
+from __future__ import annotations
+
 import errno
 import ipaddress
 import os
@@ -18,7 +20,7 @@ from ._filters import install_proxy_filter
 from ._linux import (
     PROXY_PORT, PR_SET_DUMPABLE, close_extra, parent_death, prctl, receive_fd,
 )
-from ._policy import EgressRules
+from ._protocol import EgressRules
 
 _MAX_CONNECTIONS = 32
 _MAX_HEAD = 8192
@@ -218,8 +220,8 @@ def _egress_allows(ip: str, port: int, rules: EgressRules) -> bool:
     # Step 1: blocked ports.
     if port in rules.blocked_ports:
         return False
-    # Step 2: TCP 53 exception under default_deny.
-    if rules.default_deny and port == 53:
+    # Step 2: TCP 53 exception under default_deny when domain resolution is allowed.
+    if rules.default_deny and rules.allow_dns and port == 53:
         return True
     # Step 3: blocked IPs / blocked_domains resolved IPs.
     if _ip_matches(ip, rules.blocked_ips):

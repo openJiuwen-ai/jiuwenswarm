@@ -36,12 +36,18 @@
     "back": "返回登录"
   },
   "enterpriseEntry": {
-    "chooseAgent": "请选择此会话所属的 Agent",
+    "workspace": "企业工作空间",
+    "chooseAgent": "为此会话选择 Agent",
+    "unavailable": "原会话的 Agent 当前不可用，请选择其他 Agent。",
+    "ambiguous": "此链接与多个 Agent 匹配，请选择原会话使用的 Agent。",
+    "search": "搜索 Agent 名称",
+    "clearSearch": "清空搜索",
+    "noResults": "未找到匹配的 Agent，请尝试其他名称。",
     "invalidIdentity": "Identity 未返回用户标识。",
     "emptyTitle": "暂无可用 Agent",
     "backToLogin": "返回登录页",
     "language": "界面语言",
-    "noContext": "当前账号没有可用的Agent，请先在管理面完成授权。",
+    "noContext": "当前账号没有可用的 Agent，请先在管理面完成授权。",
     "loadFailed": "加载 Agent 上下文失败。",
     "switchFailed": "切换身份失败。",
     "noOrganization": "无组织",
@@ -190,6 +196,7 @@
     "rea": "逆向工程",
     "connectorMarket": "扩展",
     "more": "更多",
+    "restoreDefaultMenu": "恢复默认菜单",
     "settings": "设置",
     "logs": "日志",
     "update": "更新",
@@ -368,7 +375,7 @@
     "deleteCleanFiles": "删除并清理文件",
     "removeKeepSuccess": "已下架，本地文件已保留",
     "deleteCleanSuccess": "应用已删除并清理本地文件",
-    "deleteCleanConfirm": "确定删除应用“{{name}}”及目录 {{directory}} 中的全部文件（包括 data/ 和 .git）？文件将永久删除，无法恢复。",
+    "deleteCleanConfirm": "确定删除应用“{{name}}”及目录 {{directory}} 中的全部文件（包括 data/ 和 .git）？文件将永久删除，无法恢复。应用存放在该目录之外的数据不会被删除。",
     "cleanupFailed": "应用已下架，目录 {{directory}} 未能完全清理：{{error}}",
     "cleanupFilesystemBusy": "应用已下架，目录 {{directory}} 被占用，未能完全清理，请确认。",
     "cleanupKeptUnverified": "本地文件未删除：应用目录无法核验，已保留：{{directory}}",
@@ -2094,7 +2101,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "启用轨迹诊断",
-        "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。开启后会自动记录轨迹数据；仅能诊断开启之后产生的记录。关闭后不再显示轨迹相关页面。"
+        "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。轨迹数据始终自动记录，此开关只控制入口是否展示；关闭后不再显示轨迹相关页面，已记录的数据仍可在重新开启后诊断。"
       },
       "team_message_delivery_enabled": {
         "title": "启用团队消息投递模式",
@@ -3068,6 +3075,9 @@
     "sessionArchived": "该会话已归档，无法继续对话。请恢复会话或新建会话。",
     "sessionDeleted": "该会话已被删除，无法继续对话。",
     "sessionOperationInProgress": "该会话正在执行归档或删除操作，请稍后再试。",
+    "expertBusy": "该专家团仍在处理上一条消息，请等它回复后再发送。",
+    "expertInteractionExpired": "该问题已失效，请刷新页面查看专家团的最新回复。",
+    "expertUnavailable": "暂时无法访问该专家团，请检查节点连接后重试。",
     "placeholderAwaitingApproval": "请先处理上方待确认项",
     "placeholderProcessing": "处理中，输入新指令可中断...",
     "placeholderProcessingQueue": "处理中，输入新指令将加入等待队列...",
@@ -5691,6 +5701,7 @@
     "download": "下载",
     "emptyDeletable": "暂无可删除内容（清理区为空）",
     "filterDeletable": "仅可删除",
+    "loadMoreSessions": "加载更多会话",
     "meta": {
       "zone": "分区",
       "size": "大小",
@@ -6136,6 +6147,8 @@
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
     "skillApproval": {
+      "leader": "队长 · {{name}}",
+      "teammate": "成员 · {{name}}",
       "title": "Skill 加载审批",
       "trustBuiltin": "内置",
       "trustPrebuilt": "企业预置",
@@ -6455,6 +6468,8 @@
     "connectionClosedWithCode": "连接已关闭 ({{code}})",
     "connectionClosed": "连接已关闭",
     "workerExecutionInterrupted": "运行进程已重启，原任务已中断。请检查执行结果后重新发起。",
+    "workerRecoveryChecking": "运行进程已重启，原前台连接中断，正在核对团队自动恢复状态…",
+    "workerRecoveryContinued": "运行进程已重启，原前台连接中断；团队已自动恢复，正在继续执行。",
     "connectionUnavailable": "连接不可用",
     "requestTimeout": "请求超时",
     "requestAborted": "请求已取消",
@@ -7220,15 +7235,6 @@
         "url": "MCP 服务 URL",
         "key": "API Key"
       },
-      "memoryAccess": {
-        "managedHttp": "内置 HTTP 服务",
-        "serviceRunning": "服务运行中",
-        "serviceStopped": "服务未启动",
-        "localService": "本机记忆服务",
-        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
-        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
-        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
-      },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",
       "mcpDisconnectedBannerSelf": "尚未连接，连接后即可使用",
@@ -7400,6 +7406,30 @@
       "builtinId": "插件 ID “{{id}}” 已被内置系统插件使用，请修改 manifest.json 中的 package.id 后重新安装。",
       "installIdentityMismatch": "插件“{{id}}”的安装包与所选 ID 或版本不一致，本次未安装任何插件。",
       "conflictTitle": "检测到系统插件冲突",
+      "cycleTitle": "检测到系统插件循环依赖",
+      "cycleAffected": "同时受影响的插件",
+      "cycleDepends": " · 依赖{{names}}",
+      "cycleSeparator": "、",
+      "cycleRetained": "继续使用当前版本 {{version}}",
+      "cycleState": {
+        "enabled": "已开启，未加载",
+        "disabled": "已关闭",
+        "running": "运行中，保持不变",
+        "builtin": "内置插件",
+        "enabling": "本次尝试开启",
+        "installing": "待安装"
+      },
+      "cycleWillRemove": "将卸载",
+      "cycleKeepOff": "保持关闭",
+      "cycleDisableAll": "关闭这 {{total}} 个插件",
+      "cycleChoose": "选择卸载",
+      "cycleUninstallOne": "卸载该插件",
+      "cycleBack": "返回",
+      "cycleSelect": "卸载{{name}}",
+      "cycleSelectHint": "勾选要卸载的插件。其余受影响的插件将关闭，已关闭或正在运行的版本保持不变。",
+      "cycleRemoveSome": "卸载 {{total}} 个插件并关闭其余 {{remaining}} 个",
+      "cycleRemoveWithBundle": "确认卸载并关闭其余 {{remaining}} 个插件",
+      "cycleRemoveSelected": "确认卸载所选项",
       "conflictInvolved": "涉及插件",
       "conflictChoose": "选择要处理的插件",
       "conflictDisableHint": "关闭会保留插件，卸载会移除冲突版本。",
@@ -8319,6 +8349,7 @@
     "expandParams": "展开 {{name}} 的参数",
     "collapseParams": "收起 {{name}} 的参数",
     "permissionScope": "授权范围",
+    "recursiveScope": "含所有子目录",
     "selectedCount": "已选 {{selected}} / {{total}} 项",
     "readyRange": "将按所选权限授权",
     "emptySelection": "请至少选择一项权限，或拒绝本次授权",
@@ -8329,6 +8360,8 @@
       "bash": "执行 Shell 命令",
       "mcpExecCommand": "执行命令",
       "createTerminal": "创建终端",
+      "listFiles": "浏览目录",
+      "readFile": "读取文件",
       "writeFile": "写入文件",
       "editFile": "编辑文件",
       "acpChat": "与 Agent 对话"
@@ -9628,8 +9661,11 @@
       "cancelled": "已撤回"
     },
     "business": {
-      "workspace_quota_expand": "工作区扩容"
+      "workspace_quota_expand": "工作区扩容",
+      "skill_upload": "技能上传"
     },
+    "workspaceExpandTitle": "工作区扩容",
+    "skillUploadTitle": "上传技能 {{name}}",
     "summary": {
       "quotaExpand": "申请配额 {{size}}"
     }

@@ -57,8 +57,9 @@ from jiuwenswarm.common.paths import (
     get_runtime_state_path,
     logger,
 )
+from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
-A4P_PROMPT_VERSION = "2026-10-19.1"
+A4P_PROMPT_VERSION = "2026-12-29.3"
 # The model name a Team model-group pool gives every member; the router picks
 # the real model per call (openjiuwen ``INTELLI_ROUTER_UNIFIED_MODEL``).
 _MODEL_GROUP_LOGICAL_MODEL = "*"
@@ -131,6 +132,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._request_metadata: dict[str, Any] = {}
         self._a4p_authorizer_available: bool = False
         self._a4p_preauthorization_active: bool | None = None
+        self._projectless_tasks_root: str | None = None
 
     def init(self, agent) -> None:
         """从 agent 获取 system_prompt_builder 引用。"""
@@ -173,6 +175,8 @@ class RuntimePromptRail(DeepAgentRail):
         rail.set_force_english(self._force_english)
         rail.set_request_metadata(self._request_metadata)
         rail.set_a4p_authorizer_available(self._a4p_authorizer_available)
+        if self._a4p_preauthorization_active is not None:
+            rail.set_a4p_preauthorization_active(self._a4p_preauthorization_active)
         rail.set_runtime_paths(
             cwd=self._cwd,
             project_dir=self._project_dir,
@@ -370,6 +374,8 @@ class RuntimePromptRail(DeepAgentRail):
     def set_request_metadata(self, metadata: dict[str, Any] | None) -> None:
         """Store request metadata used by channel-specific attachments."""
         self._request_metadata = dict(metadata or {})
+        # The tenant and the configured tasks directory can change between requests.
+        self._projectless_tasks_root = None
 
     def set_force_english(self, force: bool) -> None:
         """Force English for runtime scaffolding in code mode."""
@@ -775,6 +781,20 @@ class RuntimePromptRail(DeepAgentRail):
             "has_distinct_cwd": bool(has_project and not self._same_path(project_dir or "", runtime_cwd)),
         }
 
+    @staticmethod
+    def _resolve_projectless_tasks_root() -> str:
+        """Return a fixed base for projectless file scopes without allocating a task."""
+        from jiuwenswarm.agents.harness.common.a4p.file_scope import is_valid_recursive_root
+
+        try:
+            root = get_projectless_tasks_dir()
+            if not is_valid_recursive_root(root) or any(c in str(root) for c in "`\r\n"):
+                return ""
+            return str(root)
+        except (OSError, RuntimeError, ValueError):
+            logger.warning("[RuntimePromptRail] Unable to resolve the projectless tasks directory")
+            return ""
+
     def _has_web_project_roots(self) -> bool:
         return self._channel == "web" and bool(self._project_dir) and self._trusted_dirs is not None
 
@@ -949,6 +969,7 @@ class RuntimePromptRail(DeepAgentRail):
             kind=PromptAttachmentKind.RUNTIME,
             priority=95,
         )
+        a4p_injected = await self._sync_a4p_intent_authorization_attachment(ctx)
         if self._channel in ("tui", "web", "ws_client", "process_cli"):
             dirs = self._conversation_dirs()
             cwd = dirs["runtime_cwd"]
@@ -976,6 +997,12 @@ class RuntimePromptRail(DeepAgentRail):
             elif self._same_path(cwd, internal_workspace):
                 label = "仅内部目录" if chinese else "internal data only"
                 path_lines[0] = f"- cwd ({label}): `{cwd}`"
+            if a4p_injected:
+                # Resolving the platform default can probe writability. Do it once per request.
+                if self._projectless_tasks_root is None:
+                    self._projectless_tasks_root = await asyncio.to_thread(self._resolve_projectless_tasks_root)
+                if self._projectless_tasks_root:
+                    path_lines.append(f"- projectless_tasks_root: `{self._projectless_tasks_root}`")
             internal_label = "Agent 内部数据" if chinese else "Agent internal data"
             config_label = "启动配置" if chinese else "Startup configuration"
             installed_label = "全局安装目录" if chinese else "Global installation root"
@@ -1025,7 +1052,6 @@ class RuntimePromptRail(DeepAgentRail):
                 kind=PromptAttachmentKind.RUNTIME,
                 priority=95,
             )
-        await self._sync_a4p_intent_authorization_attachment(ctx)
         await self._sync_a4p_cron_authorization_scope_attachment(ctx)
 
         return runtime_state
@@ -1066,19 +1092,19 @@ class RuntimePromptRail(DeepAgentRail):
     async def _sync_a4p_intent_authorization_attachment(
         self,
         ctx: AgentCallbackContext,
-    ) -> None:
+    ) -> bool:
         section = "a4p.intent_authorization"
         if self._request_metadata.get("cron"):
             await self._clear_prompt_attachment(ctx, section=section)
             self._log_a4p_prompt_injection(ctx, injected=False, reason="cron_execution")
-            return
+            return False
         if self._channel != "web" or not self._a4p_authorizer_available:
             await self._clear_prompt_attachment(ctx, section=section)
             self._log_a4p_prompt_injection(
                 ctx, injected=False,
                 reason="non_web_channel" if self._channel != "web" else "authorizer_unavailable",
             )
-            return
+            return False
         resolution_error = False
         try:
             from jiuwenswarm.agents.harness.common.a4p.runtime import (
@@ -1105,48 +1131,65 @@ class RuntimePromptRail(DeepAgentRail):
             self._log_a4p_prompt_injection(
                 ctx, injected=False, reason="config_error" if resolution_error else "a4p_disabled",
             )
-            return
+            return False
 
         actions = "、".join(f"`{name}`" for name in action_names)
         if self._prompt_runtime_language() != "cn":
             actions = ", ".join(f"`{name}`" for name in action_names)
             content = (
                 "# A4P Intent Authorization\n\n"
-                "- FIRST: before reading, listing, searching, writing, or running Shell commands with "
-                f"{actions}, call `request_a4p_intent_authorization` with the known candidate scopes. "
-                "Read-only operations also require this preparation. Do not read or explore first to prepare "
-                "authorization. A user-supplied path is not permission. Only tools outside this list may be "
-                "used first to discover necessary information.\n"
-                "- Submit multiple actions together when input/output paths are known. The backend filters "
-                "policy-allowed and valid-token-covered concrete calls; do not guess which calls need approval. "
-                "Inspect permittedActions, unapprovedActions and deniedActions. Execute only permittedActions; "
-                "unapprovedActions still lack approval and deniedActions require revising the plan. "
-                "ok=true with authorizationRequired=false means no new approval was needed. Authorization "
-                "does not execute actions; actual calls still recheck permissions.\n"
-                "- Session authorization may be staged: authorize discovery first when needed, then newly "
-                "discovered read/write scopes. Reuse approved scopes; resolved runtime values alone do not "
-                "require another request. Do not repeat rejected or failed requests unchanged.\n"
+                "- Before using "
+                f"{actions}, call `request_a4p_intent_authorization` with known scopes. "
+                "Read-only operations also require this preparation. A supplied path grants no permission. "
+                "Only tools outside this list may be used first to gather information.\n"
+                "- Submit only listed tools to A4P. In interactive sessions call unlisted tools such as "
+                "`cron_create_job` and `cron_toggle_job` directly under normal permission checks. "
+                "`ask` still requires approval. A4P_ACTION_SCOPE_UNSUPPORTED means the tool is outside A4P "
+                "and no approval decision was made. Use the same interactive route for that tool only. "
+                "Never bypass rejection, failure or scope mismatch for a listed tool via ordinary approval.\n"
+                "- Submit multiple actions together for known paths. Let the backend filter concrete calls "
+                "covered by policy or valid tokens. Execute only permittedActions. unapprovedActions still lack "
+                "approval. Revise the plan for deniedActions. ok=true with authorizationRequired=false means no new "
+                "approval was needed. "
+                "Authorization does not execute actions and actual calls still recheck permissions.\n"
+                "- Stage session grants as needed. Discover, then request new targets. "
+                "Reuse approved scopes directly with concrete values. "
+                "Do not repeat rejected or failed requests unchanged.\n"
                 "- Use real tool names and security-critical parameters. Shell scopes default to complete exact "
                 "commands; a narrow wildcard for one unknown argument must not absorb whitespace, Shell "
-                "operators, redirections, or extra arguments. File scopes use a concrete file or a filename "
-                "glob under a fixed directory; never a bare * or a directory in place of a file. Use dedicated "
-                "file tools for writes. Unknown/pattern scopes remain in the approval request.\n"
-                "- read_file/list_files/glob/grep require explicit absolute paths without '..' in requests and "
-                "execution. list_files/glob authorize an exact directory; grep an exact file or directory. "
-                "Filename discovery does not authorize read_file; reading does not authorize writing. "
-                "Search keywords and result limits may vary within the root.\n"
-                "- Choose a feasible plan once and proceed; revise only for new facts, changed requirements, "
-                "or actual errors. Ordinary parameters need not be known for authorization; express dynamic "
-                "values through bounded scopes, then execute with resolved values, never placeholders. "
-                "Do not broaden scopes or guess missing information.\n"
-                "- Cron: use the system-designated default creation tool: create disabled -> authorize the "
-                "complete future scope using the returned cronJobId -> enable after ok=true only if every "
-                "planned action is permitted. Keep the job disabled on failure, rejection, or insufficient "
-                "scope. Cron authorization cannot be staged or rely on interactive approval during execution; "
-                "current session permissions/tokens do not filter cron requests. Generate description and "
-                "actions from the same plan, including dynamic argument resolution. When only scheduling is "
-                "requested, put execution/preparation in the future plan; do not trial-run now unless setup "
-                "depends on its results or the user requests immediate execution.\n"
+                "operators, redirections, or extra arguments. Use dedicated file tools for writes. "
+                "Keep pattern scopes.\n"
+                "- Authorize each tool separately. read_file/list_files/glob/grep require absolute paths without "
+                "'..' at request and execution. glob takes an exact directory, grep an exact file or directory. "
+                "Keywords and limits may vary.\n"
+                "- The current directory is `runtime.paths.cwd`. "
+                "For summaries submit list_files and read_file together. "
+                "Report no matches without expanding to parents or siblings. Default to one directory for list_files "
+                "and a file or a filename glob under a fixed directory (`/dir/*`, one level), "
+                "never a bare * or directory.\n"
+                "- In ordinary sessions use `/dir/**` only on request for list_files (base and subdirectories) "
+                "or read_file/write_file/edit_file (files at every level, e.g. `/dir/**/*.md`). "
+                "Use a fixed absolute base below the filesystem root. No '..' or escaping symlinks.\n"
+                "- Choose a feasible plan once and proceed, "
+                "and revise only for new facts, changed requirements or errors. "
+                "Ordinary parameters need not be known. Bound dynamic values and execute with resolved values, never "
+                "placeholders. Do not broaden scopes or guess missing information.\n"
+                "- New cron: use the system-designated default creation tool: "
+                "create disabled -> authorize the complete "
+                "future scope using the returned cronJobId -> enable after ok=true only if every planned action is "
+                "permitted. Keep the job disabled on failure, rejection, partial approval, insufficient scope or any "
+                "unlisted future `ask` call. "
+                "Cron authorization cannot be staged or rely on interactive approval during "
+                "execution. Session permissions and tokens do not filter it. Generate description and actions from the "
+                "same plan, including dynamic values. "
+                "For scheduling alone, put execution/preparation in the future plan. "
+                "Run now only if required for setup or explicitly requested.\n"
+                "- For existing jobs across sessions, find the ID via `cron_list_jobs` if needed, then call "
+                "`cron_get_job(job_id)`. Check the job's `mode` and `project_id`. For a projectless single-agent "
+                "job with only a filename, build the write_file/edit_file scope from "
+                "`runtime.paths.projectless_tasks_root` "
+                "(e.g. `/projects/**/1.txt` across sessions). Keep explicit paths. Ask if the root or fixed project "
+                "path is unknown. Never infer it from this session.\n"
             )
         else:
             content = (
@@ -1154,25 +1197,41 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- 第一步：使用 {actions} 读取、浏览、搜索、写入或执行命令前，必须先调用 "
                 "`request_a4p_intent_authorization` 提交已知候选范围。只读操作也必须先提交；"
                 "不得先读取或搜索文件来准备授权。用户提供路径不等于已授权。只有列表外的工具可先用于获取必要信息。\n"
+                "- 仅向 A4P 提交列表内工具。交互会话中直接调用列表外工具（如 `cron_create_job`、`cron_toggle_job`），"
+                "遵守宿主普通权限护栏，`ask` 仍需审批。A4P_ACTION_SCOPE_UNSUPPORTED 表示工具超出支持范围，"
+                "尚未作出审批决定，仅对该列表外工具按上述交互流程处理。列表内工具授权被拒绝、失败或范围不匹配时，"
+                "不得改走普通审批绕过限制。\n"
                 "- 输入输出路径已知时，合并提交多个 actions。后端过滤规则允许或已有有效 token 覆盖的具体操作，"
                 "不要自行猜测哪些操作需要审批。检查 permittedActions、unapprovedActions 和 deniedActions；"
-                "只能执行 permittedActions 中的操作，unapprovedActions 仍缺授权，deniedActions 需要调整计划。"
+                "对已提交的操作，只能执行 permittedActions 中的操作，unapprovedActions 仍缺授权，deniedActions 需要调整计划。"
                 "ok=true 且 authorizationRequired=false 表示无需新增授权。授权不执行操作，实际调用仍重新校验权限。\n"
-                "- 会话允许分阶段授权：必要时先授权浏览或搜索，再补充发现的读取和写入范围。复用已批准范围；"
-                "运行时值变为已知本身不要求重新授权。拒绝或失败后不要原样重复请求。\n"
+                "- 会话允许分阶段授权，必要时先授权浏览或搜索，再补充新发现的目标。复用已批准范围，"
+                "直接用具体参数执行。拒绝或失败后不要原样重复请求。\n"
                 "- 使用真实工具名和安全关键参数。Shell 默认授权完整精确命令；单个未知参数仅允许窄范围通配，"
-                "不得覆盖空白、Shell 运算符、重定向或额外参数。文件使用具体文件或固定目录下的文件名 glob，"
-                "不得使用裸 * 或用目录代替文件范围。使用专用文件工具写入。通配范围或无法预检的操作仍保留申请。\n"
-                "- read_file/list_files/glob/grep 在申请和执行时必须显式使用绝对路径且不含 '..'。"
-                "list_files/glob 授权具体目录，grep 授权具体文件或目录；文件名搜索不包含 read_file 权限，"
-                "读取不包含写入权限。范围内搜索词和结果条数可变化。\n"
+                "不得覆盖空白、Shell 运算符、重定向或额外参数。使用专用文件工具写入。通配范围或无法预检的操作仍保留申请。\n"
+                "- 每个工具分别授权。read_file/list_files/glob/grep 在申请和执行时必须显式使用绝对路径且不含 '..'。"
+                "glob 授权具体目录，grep 授权具体文件或目录。范围内搜索词和结果条数可变化。\n"
+                "- 当前目录以 `runtime.paths.cwd` 为准。汇总目录文件时合并申请 list_files 和 read_file。"
+                "没有匹配文件时如实告知，不自行扩大到父目录或兄弟目录。"
+                "默认给 list_files 指定具体目录，文件操作使用具体文件或固定目录下的文件名 glob（`/dir/*` 仅限同层），"
+                "不得使用裸 * 或用目录代替文件范围。\n"
+                "- 普通会话仅当用户要求包含子目录时申请 `/dir/**`。list_files 覆盖该目录及所有子目录，"
+                "read_file/write_file/edit_file 覆盖各层文件，可追加文件名或文件名模式，如 `/dir/**/*.md`。"
+                "递归起点须为文件系统根目录之下的固定绝对路径，禁止 '..' 或通过符号链接越界。\n"
                 "- 选定可行计划后执行，仅因新事实、需求变化或实际错误调整。无需提前确定普通参数；"
                 "动态参数用有界范围表达，实际执行使用真实值而非占位符。不扩大范围或猜测缺失信息。\n"
-                "- 定时任务：使用系统指定的默认创建工具，create disabled -> 使用返回的 cronJobId "
-                "一次性授权完整未来范围 -> ok=true 且计划内全部操作获准后 enable。失败、拒绝或范围不足时保持禁用。"
+                "- 新建定时任务：使用系统指定的默认创建工具，create disabled -> 使用返回的 cronJobId "
+                "一次性授权完整未来范围 -> ok=true 且计划内全部操作获准后 enable。失败、拒绝、部分批准或范围不足时保持禁用。"
+                "未来执行需要列表外的 `ask` 工具时也保持禁用。"
                 "Cron 不能分阶段授权或依赖执行时交互审批，也不按当前会话权限/token 过滤。"
                 "同一计划生成 description 和 actions，包含动态参数解析方式。用户仅要求定时时，准备和执行放入未来计划；"
                 "只有设置依赖当前执行结果或用户要求立即执行时才现在执行，不额外试运行。\n"
+                "- 为已有任务授权时，若不知 ID，先用 `cron_list_jobs` 定位。"
+                "即使在新会话中，也用 `cron_get_job(job_id)` 查询目标任务，沿用其 ID。"
+                "按目标任务的 `mode` 和 `project_id` 判断。无项目单 Agent 任务仅指定文件名时，"
+                "按 `runtime.paths.projectless_tasks_root` 构造 write_file/edit_file 范围。"
+                "例如根为 `/projects`、文件名为 `1.txt` 时申请 `/projects/**/1.txt`，覆盖其他会话的同名文件。"
+                "保留用户指定的路径。任务根目录或固定项目路径未知时先确认，不从当前会话推测。\n"
             )
         try:
             injected = await self._upsert_prompt_attachment(
@@ -1192,6 +1251,7 @@ class RuntimePromptRail(DeepAgentRail):
             reason="attachment_registered" if injected else "attachment_unavailable",
             content=content,
         )
+        return injected
 
     async def _sync_a4p_cron_authorization_scope_attachment(
         self,
@@ -1245,11 +1305,23 @@ class RuntimePromptRail(DeepAgentRail):
                 if isinstance(action, dict)
             ]
             actions_json = json.dumps(display_actions, ensure_ascii=False, indent=2, sort_keys=True)
+            # The scheduler channel can lack the ordinary runtime.paths attachment.
+            cwd = self._execution_cwd or self._cwd
+            if self._bound_execution_paths_revision.get() == self._execution_paths_revision:
+                cwd = self._existing_dir(get_cwd()) or cwd
+            run_paths = f"- cwd: `{cwd}`\n" if cwd else ""
+            if self._task_outputs_dir:
+                run_paths += f"- outputs: `{self._task_outputs_dir}`\n"
             if english:
                 content = (
                     f"# A4P Cron Authorization Scope\n\n- Current cron job: `{job_id}`.\n"
                     f"- Expires at: `{summary.get('expireAt') or 'unknown'}`.\n"
                     f"- Authorized actions:\n```json\n{actions_json}\n```\n"
+                    f"{run_paths}"
+                    "Use concrete paths for file and directory calls within approved patterns. "
+                    "For recursive `path` or `file_path` scopes (`**`), pass a concrete absolute path for this run. "
+                    "Resolve relative targets from cwd. For deliverables with no specified destination, use outputs "
+                    "if available. Choose one location. Keep explicitly approved relative paths unchanged. "
                     "Only invoke protected tools inside this scope; out-of-scope, expired, or identity-mismatched "
                     "calls fail closed."
                 )
@@ -1258,6 +1330,10 @@ class RuntimePromptRail(DeepAgentRail):
                     f"# A4P 定时任务授权范围\n\n- 当前定时任务：`{job_id}`。\n"
                     f"- 到期时间：`{summary.get('expireAt') or 'unknown'}`。\n"
                     f"- 已授权 actions：\n```json\n{actions_json}\n```\n"
+                    f"{run_paths}"
+                    "文件和目录操作使用已批准模式内的具体路径。`path` 或 `file_path` 是递归范围（`**`）时，"
+                    "传本次运行的具体绝对路径。相对目标按 cwd 解析，未指定位置的成品优先放在本次 outputs，"
+                    "选择一处写入。已按相对路径精确授权的文件沿用原路径。"
                     "仅调用 scope 内的受保护工具；scope 外、过期或 identity 不匹配时 fail-closed。"
                 )
         await self._upsert_prompt_attachment(

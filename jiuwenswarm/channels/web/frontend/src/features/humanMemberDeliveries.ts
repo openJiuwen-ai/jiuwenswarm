@@ -1,5 +1,4 @@
-import type { Message, FileDownloadItem, ToolResult } from '../types';
-import { isEnterprise } from '../edition';
+import type { Message, ToolResult } from '../types';
 
 interface Execution {
   member_id: string;
@@ -77,25 +76,4 @@ export function humanMemberDeliveries(events: Execution[], members: Member[]): M
       };
     });
   });
-}
-
-/** Enterprise-only path cards; personal edition keeps text and existing file messages unchanged. */
-export function withArtifactReferences(message: Message): Message {
-  if (!isEnterprise() || message.role === 'user') return message;
-  let content = message.content;
-  let event: { event?: { content?: string } } | undefined;
-  if (content.startsWith('team.event:')) {
-    try { event = JSON.parse(content.slice(11)); content = event?.event?.content || ''; } catch { return message; }
-  }
-  const files: FileDownloadItem[] = [...(message.fileItems || [])];
-  // Keep prose boundaries and list separators out of paths without rejecting punctuation in filenames.
-  // Truncated paths, relative paths and URL suffixes must still stay as text.
-  const next = content.replace(/(?:\*\*|`)?(?<![^\s`*<>"'\[({：:，,；;、。！？（）【】「」『』!?=)\]}])(\/(?!\/)(?:(?:(?![、。！？]\/)[^\s`*<>"])+\/)?team-workspace\/artifacts\/(?:(?![、。！？]\/)[^\s`*<>"])+\.[a-zA-Z0-9]+)(?:\*\*|`)?/g, (_match, path: string) => {
-    const name = path.split('/').pop()!;
-    if (!files.some(f => f.path === path)) files.push({ name, path, size: 0, mime_type: '', download_url: '', download_token: '' });
-    return name;
-  });
-  if (next === content) return message;
-  if (event?.event) { event.event.content = next; return { ...message, content: `team.event:${JSON.stringify(event)}`, fileItems: files }; }
-  return { ...message, content: next, fileItems: files };
 }

@@ -215,7 +215,7 @@
     </tr>
     <tr>
       <td width="22%"><strong>Agent Team</strong></td>
-      <td width="28%"><a href="zh/AgentTeam.md">Agent Teams</a> / <a href="zh/TeamOrganization使用指南.md">Team Organization</a> / <a href="zh/SwarmChat群聊专家团组织.md">SwarmChat 群聊组织</a> / <a href="zh/SwarmSkills.md">Swarm Skills</a> / <a href="zh/分布式Team.md">分布式 Team</a></td>
+      <td width="28%"><a href="zh/AgentTeam.md">Agent Teams</a> / <a href="zh/SwarmOrganization使用指南.md">Swarm Organization</a> / <a href="zh/SwarmChat群聊专家团组织.md">SwarmChat 群聊组织</a> / <a href="zh/SwarmSkills.md">Swarm Skills</a> / <a href="zh/分布式Team.md">分布式 Team</a></td>
       <td width="50%">支持多智能体团队协作、团队级技能编排与复用，以及多进程分布式 Team 的运行模式。</td>
     </tr>
     <tr>
@@ -250,6 +250,11 @@
       <td width="22%"><strong>开发者文档</strong></td>
       <td width="28%"><a href="zh/developer_guide.md">开发者文档</a></td>
       <td width="50%">源码搭建、调试流程与二次开发资料。</td>
+    </tr>
+    <tr>
+      <td width="22%"><strong>提交 PR</strong></td>
+      <td width="28%"><a href="zh/本地UT与PR提交流程.md">本地 UT 与 PR 提交流程</a></td>
+      <td width="50%">提交 PR 前的环境准备、本地全量 UT、失败修复、证明上传与 CI 校验。</td>
     </tr>
     <tr>
       <th colspan="3" align="left" bgcolor="#f3f4f6"><h3>🛠️ 开发实践</h3></th>

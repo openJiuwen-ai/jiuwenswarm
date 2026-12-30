@@ -228,7 +228,7 @@ import { resolveOrganizationTeamIdentity } from '../../features/teamOrganization
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
-import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+import { useOrganizationConversationKey, useQuestionConversation } from '../../features/teamOrganization/conversation';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import {
   resolveTeamBootstrapMode,
@@ -1084,7 +1084,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const agentGroupUnavailable = useChatStore(
     (s) => s.runtimes[activeSessionId ?? '']?.agentGroupUnavailable ?? false,
   );
-  const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]));
+  const conversationId = useOrganizationConversationKey(activeSessionId);
+  const hasPendingQuestion = Boolean(useQuestionConversation(activeSessionId, conversationId).pending);
   const compactStartedAt = useCompactStarts((starts) => resolveCompactStartedAt(starts, activeSessionId));
   const isCompactRunning = compactStartedAt !== undefined;
   const compactElapsedSeconds = useElapsedSeconds(compactStartedAt, isCompactRunning);
@@ -1161,7 +1162,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const agentGroupLocked = Boolean(agentGroupBinding || agentGroupBindingPending);
   const selectedGroup = groupOptions.find((item) => item.name === selectedGroupId || item.id === selectedGroupId) ?? null;
   const displayedGroupId = organizationTeam ? organizationTeam.agent_group_name?.trim() || null : selectedGroupId;
-  const conversationId = useOrganizationConversationKey(activeSessionId);
   const groupSnapshot = useSessionStore((s) => s.runtimes[conversationId]?.teamGroupIdentity ?? null);
   const catalogGroup = useMemo(
     () => (organizationTeam ? resolveOrganizationTeamIdentity(organizationTeam, groupOptions) : selectedGroup),
@@ -1251,7 +1251,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     let cancelled = false;
     setGroupOptionsStatus('loading');
     void groupManagementClient
-      .listGroups({ filter: 'local' })
+      .listGroups(organizationUiEnabled && mode === 'team'
+        ? { filter: 'local', purpose: 'organization', session_id: activeSessionId }
+        : { filter: 'local' })
       .then((items) => {
         if (cancelled) return;
         setGroupOptions(items);
@@ -1263,7 +1265,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, agentPickerOpen, groupManagementClient, pickerTab, selectedGroupId, organizationGroupCatalogNeeded]);
+  }, [activeSessionId, agentPickerOpen, groupManagementClient, pickerTab, selectedGroupId,
+    organizationGroupCatalogNeeded, organizationUiEnabled, mode]);
 
   useEffect(() => {
     if (attachMenuOpen) return;
@@ -2779,25 +2782,27 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [appendLocalFilePicks, imageInputDisabled, pushAttachmentAlert, t],
   );
 
+  const replaceDraftText = useCallback((text: string) => {
+    const editor = inputRef.current;
+    if (!editor) return;
+    replaceComposerDraftText(editor, text);
+    clearSelectedSkills(NEW_CONVERSATION_ID);
+    useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
+    setComposerSuggestion(null);
+    savedRangeRef.current = null;
+    editor.focus();
+    const selection = editor.ownerDocument.getSelection();
+    selection?.selectAllChildren(editor);
+    selection?.collapseToEnd();
+  }, [clearSelectedSkills]);
+
   useImperativeHandle(
     ref,
     () => ({
       appendLocalFilePicks: acceptExternalLocalFilePicks,
-      replaceDraft(text) {
-        const editor = inputRef.current;
-        if (!editor) return;
-        replaceComposerDraftText(editor, text);
-        clearSelectedSkills(NEW_CONVERSATION_ID);
-        useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
-        setComposerSuggestion(null);
-        savedRangeRef.current = null;
-        editor.focus();
-        const selection = editor.ownerDocument.getSelection();
-        selection?.selectAllChildren(editor);
-        selection?.collapseToEnd();
-      },
+      replaceDraft: replaceDraftText,
     }),
-    [acceptExternalLocalFilePicks, clearSelectedSkills],
+    [acceptExternalLocalFilePicks, replaceDraftText],
   );
 
   useEffect(() => {
@@ -5373,7 +5378,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           )}
                         </div>
-                        {(!isTeamMode || (workMode !== 'design' && !enterprise)) && (
+                        {!isTeamMode && (
                           <div className="chat-attach-menu-item-anchor">
                             <button
                               type="button"
@@ -5404,7 +5409,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             </button>
                             {extensionPanelOpen && (
                               <ExtensionPickerPanel
-                                teamMemoryOnly={isTeamMode}
                                 panelRef={extensionPanelRef}
                                 direction={attachMenuDirection}
                                 onClose={() => setExtensionPanelOpen(false)}
@@ -6185,11 +6189,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {(isAgentMode || isTeamMode) && <ContextUsageIndicator />}
 
                 <WebUIHost
+                  key={activeSessionId === NEW_CONVERSATION_ID ? workMode : undefined}
                   slotId="conversation.input.model.before"
                   layout="row"
                   className={cx('chat-input-actions__plugin-slot', isListening && 'chat-input-actions__plugin-slot--hidden')}
                   instanceClassName="flex min-w-0 items-center gap-1.5"
                   styles={pluginModelBeforeStyles}
+                  workMode={workMode}
+                  {...(activeSessionId === NEW_CONVERSATION_ID
+                    ? { scope: 'draft' as const, setDraft: replaceDraftText }
+                    : undefined)}
                 />
 
                 {isListening ? <RecordingWaveform level={audioLevel} /> : workMode === 'design' ? (
@@ -6259,6 +6268,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
                         data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        aria-label={showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
                         data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}

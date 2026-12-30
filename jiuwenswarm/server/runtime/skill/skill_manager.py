@@ -758,7 +758,8 @@ _BUILTIN_SKILL_UI_WHITELIST = frozenset(
     }
 )
 # 企业场景内置技能范围（个人版 UI 白名单不变）：对应 builtin_skills_catalog 第 1/2/3 类。
-# 企业版不再自动安装内置技能，这份名单只用于启动清理时保留对应的 builtin 记录。
+# 企业版启动时按这份名单自动安装内置技能；设置了下方的跳过开关后不再安装，
+# 名单只用于启动清理时保留对应的 builtin 记录。
 _ENTERPRISE_CREATOR_BUILTIN_SKILLS = frozenset(
     {
         "skill-creator",
@@ -796,6 +797,8 @@ _ENTERPRISE_BUILTIN_AUTO_INSTALL = (
     | _ENTERPRISE_OFFICE_BUILTIN_SKILLS
     | _ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS
 )
+# 企业版启动时是否跳过自动安装内置技能：不设置（默认）照旧安装，取肯定值才跳过。
+_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV = "JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL"
 _SKILL_DISPLAY_KEYS = (
     "display_name_zh",
     "description_zh",
@@ -1797,11 +1800,15 @@ class SkillManager:
         except Exception:  # noqa: BLE001
             logger.debug("[SkillManager] builtin skill source registration skipped", exc_info=True)
         if is_enterprise():
-            # 企业版不自动安装内置技能：逐个拷进共享卷上的租户工作区会让新用户的
-            # 首条请求多等数秒。已装的不动，非白名单旧 builtin 账本仍清理。
-            self._remove_enterprise_builtin_skills(
-                keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
-            )
+            if _env_bool(_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV, default=False):
+                # 企业版不自动安装内置技能：逐个拷进共享卷上的租户工作区会让新用户的
+                # 首条请求多等数秒。已装的不动，非白名单旧 builtin 账本仍清理。
+                self._remove_enterprise_builtin_skills(
+                    keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
+                )
+            else:
+                # 白名单内置自动装进租户工作区；非白名单旧 builtin 账本仍清理。
+                self._sync_enterprise_builtin_skills()
             self._register_unmanaged_local_skills()
         # SkillNet 异步安装：install 立即返回 install_id，后台下载；完成后调用 hook 重载 Agent
         self._skillnet_install_complete_hook: Callable[[], Awaitable[None]] | None = None
@@ -3586,7 +3593,8 @@ class SkillManager:
             return {"success": False, "detail": str(exc)}
 
         # 内置安装只能安装总目录或其顶层内置技能。总目录成员必须通过
-        # workswarm-builtin 使用，不能复制成独立技能。
+        # workswarm-builtin 使用，不能复制成独立技能；企业版自动安装直接
+        # 调用 _install_builtin_skill_sync，不受此入口限制。
         ready = self._catalog_capability_ready(self._skills_dir, name)
         if ready is not None:
             return ready
@@ -14212,6 +14220,47 @@ class SkillManager:
         self._save_state()
         self._refresh_agent_data_indexes()
         return {"success": True}
+
+    @_state_transactional
+    def _sync_enterprise_builtin_skills(self) -> None:
+        """企业版：清理非自动安装名单的旧 builtin，并装进租户工作区。
+
+        自动安装范围 = 创作者/资产脚手架 ∪ 办公文档 ∪ 知识检索记忆。
+        不覆盖已存在的 prebuilt/user/本地目录；仅补齐缺失副本。
+        """
+        if not is_enterprise():
+            return
+
+        self._remove_enterprise_builtin_skills(
+            keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
+        )
+
+        builtin_dir = get_builtin_skills_dir()
+        if not _is_dir_long(builtin_dir):
+            return
+
+        claimed_names = {
+            str(record.get("name") or "").strip()
+            for record in self.list_skill_installations()
+            if isinstance(record, dict) and str(record.get("name") or "").strip()
+        }
+        for name in sorted(_ENTERPRISE_BUILTIN_AUTO_INSTALL):
+            if name in claimed_names:
+                continue
+            # 源可能在扁平目录，也可能在 workswarm-builtin/capabilities。
+            if self._resolve_builtin_skill_source_dir(name) is None:
+                continue
+            dest = _safe_child_path(self._skills_dir, name, "skill")
+            if _is_dir_long(dest):
+                # 目录已被其它来源或手工拷贝占用，不覆盖。
+                continue
+            result = self._install_builtin_skill_sync(name)
+            if not result.get("success"):
+                logger.warning(
+                    "[SkillManager] 企业版白名单内置安装跳过: name=%s detail=%s",
+                    name,
+                    result.get("detail"),
+                )
 
     @_state_transactional
     def _remove_enterprise_builtin_skills(

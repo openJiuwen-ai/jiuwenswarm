@@ -32,7 +32,6 @@ def _calls(*names):
 
 @pytest.fixture
 def group(tmp_path, monkeypatch):
-    monkeypatch.setattr(auto, "AUTO_REPLY_FEATURE_ENABLED", True)
     monkeypatch.setattr(gs, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
     monkeypatch.setattr(gs.lifecycle, "guard", Mock())
     state = {

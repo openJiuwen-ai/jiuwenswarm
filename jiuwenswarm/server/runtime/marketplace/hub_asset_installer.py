@@ -101,7 +101,7 @@ def _find_package_root(
 
 def _is_group_manifest(path: Path) -> bool:
     try:
-        return json.loads(path.read_text(encoding="utf-8")).get("package_type") == "agent_group"
+        return json.loads(path.read_text(encoding="utf-8-sig")).get("package_type") == "agent_group"
     except (OSError, ValueError, AttributeError):
         return False
 

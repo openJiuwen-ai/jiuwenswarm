@@ -91,6 +91,26 @@ _BOOL_SYNC_FIELDS = ("verify_ssl", "supports_vision")
 _MODEL_SYNC_CLIENT_FIELDS = (*MODEL_TIMEOUT_FIELDS, *_BOOL_SYNC_FIELDS)
 
 
+def _models_list_api_key(
+    *,
+    login_model: bool,
+    mcc: dict[str, Any],
+    credential_refs: dict[str, Any],
+) -> str:
+    if login_model:
+        return ""
+    raw_api_key = credential_refs.get("api_key")
+    resolved_api_key = str(mcc.get("api_key") or "")
+    if is_secret_reference(raw_api_key):
+        # get_config()/get_default_models() 已按 model_id + api_base 绑定校验解析；
+        # 解析失败时回空串，绝不把无法验证的 sg:// 引用或错误明文交给调用方。
+        # 默认即返回明文，供 Client 本机 replace_all 重新加密进本机 vault；
+        # 设置页同样会拿到明文 key。
+        return resolved_api_key
+    # exec: 等其他引用保持现状：回显引用原文，避免设置页保存时改写引用或泄露明文。
+    return raw_api_key if raw_api_key is not None else resolved_api_key
+
+
 class ConfigPanelBadRequest(ValueError):
     """models/config 域参数校验失败（HTTP 语义 400）。"""
 
@@ -1300,6 +1320,11 @@ async def models_list_handler(
     不传的话 ``get_available_models`` 只能退回「当前唯一登录会话」的假设——
     一旦机器上存在两个活跃会话（换个浏览器再登一次就够了），那个假设会拒绝
     猜是谁，于是登录了却一个免费模型都列不出来。
+
+    对非登录条目的 ``sg://`` api_key 默认返回读取配置时已按 model_id/api_base
+    绑定校验的明文（解析失败回空串），供本机 replace_all 重新加密进本机 vault；
+    设置页也会收到明文 key。登录模型凭据始终为空，``exec:`` 等其他引用仍回显
+    引用原文。
     """
     try:
         config = get_config()
@@ -1339,13 +1364,13 @@ async def models_list_handler(
                 "model_name": model_name,
                 "api_base": str(mcc.get("api_base") or ""),
                 # 保持旧设置页的编辑/测试/保存协议；登录模型凭据不可下发。
-                # get_config() 已把 exec: 引用替换为解析后明文，引用条目回显
-                # raw 原文（否则明文进浏览器且一次保存就把引用改写成明文）；
+                # sg:// 引用默认下发读取配置时已按绑定校验解析的明文；
+                # exec: 引用仍回显 raw 原文（避免一次保存就把引用改写成明文）；
                 # 其余形态回落解析值（与现状一致）。
-                "api_key": (
-                    ""
-                    if login_model
-                    else credential_refs.get("api_key", str(mcc.get("api_key") or ""))
+                "api_key": _models_list_api_key(
+                    login_model=login_model,
+                    mcc=mcc,
+                    credential_refs=credential_refs,
                 ),
                 "has_api_key": bool(mcc.get("api_key")),
                 "model_provider": str(mcc.get("client_provider") or ""),

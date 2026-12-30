@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,14 +36,9 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionInstallState,
     record_copy_exists,
 )
+from jiuwenswarm.server.runtime.package_avatars import resolve_package_avatar_url
 
-_AVATAR_MIME = {
-    ".png": "image/png",
-    ".svg": "image/svg+xml",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-}
+_AVATAR_SUFFIXES = {".png", ".svg", ".jpg", ".jpeg", ".webp"}
 _AVATAR_LIMIT = 1024 * 1024
 _PREVIEW_IMAGE = "assets/preview.png"
 _PREVIEW_IMAGE_LIMIT = 5 * 1024 * 1024
@@ -319,6 +313,56 @@ def list_mine(
     return packages
 
 
+def list_builtin_packages(
+    roots: Sequence[tuple[Path, Mapping[str, Any]]],
+    active_records: Sequence[Any],
+    *,
+    install_dir: Path,
+) -> list[dict[str, Any]]:
+    """Project application-managed system packages into the installed list."""
+
+    store = _install_state(install_dir)
+    packages = []
+    seen: set[str] = set()
+    for root, _ in roots:
+        entry = entry_from_root(root)
+        if entry is None or entry.is_bundle or entry.package_id in seen:
+            continue
+        seen.add(entry.package_id)
+        packages.append(
+            _summary(
+                entry,
+                _builtin_state_index(entry, roots, active_records),
+                origin="preset",
+                store=store,
+                install_dir=install_dir,
+            )
+        )
+    return packages
+
+
+def active_builtin_record(entry: MarketEntry, active_records: Sequence[Any]) -> Any | None:
+    """Only the runtime loaded from this built-in root represents the package."""
+    record = next((item for item in active_records if item.package_id == entry.package_id), None)
+    if record is None or Path(record.root).resolve() != entry.root.resolve():
+        return None
+    return record
+
+
+def _builtin_state_index(
+    entry: MarketEntry,
+    roots: Sequence[tuple[Path, Mapping[str, Any]]],
+    active_records: Sequence[Any],
+) -> StateIndex:
+    root = next((root for root, _ in roots if root.resolve() == entry.root.resolve()), entry.root)
+    record = active_builtin_record(entry, active_records)
+    return StateIndex(
+        active={entry.package_id: record} if record is not None else {},
+        installed={entry.package_id: root},
+        roots={entry.package_id: (root,)},
+    )
+
+
 def find_entry(
     package_id: str,
     examples_dir: Path,
@@ -443,6 +487,8 @@ def project_detail(
     state: Any,
     *,
     install_dir: Path | None = None,
+    builtin_roots: Sequence[tuple[Path, Mapping[str, Any]]] = (),
+    active_records: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Return the detail payload for one package."""
 
@@ -450,6 +496,8 @@ def project_detail(
     if store is None:
         store = _install_state(_entry_install_dir(entry, build_state_index(state)))
     index = build_state_index(state, store)
+    if any(root.resolve() == entry.root.resolve() for root, _ in builtin_roots):
+        index = _builtin_state_index(entry, builtin_roots, active_records)
     display = _display(entry.document)
     installed = installed_version(index, entry.package_id)
     record = _record(store, entry.package_id, installed)
@@ -1023,21 +1071,24 @@ def _read_limited(root: Path, name: str) -> str:
         return ""
 
 
-def _data_url(root: Path, path: Path, limit: int) -> str | None:
-    """Return a package file as a data URL, or None when unusable."""
-
-    mime = _AVATAR_MIME.get(path.suffix.lower())
-    if mime is None or path.is_symlink() or not path.is_file():
-        return None
-    if not path.resolve().is_relative_to(root.resolve()) or path.stat().st_size > limit:
-        return None
-    return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+def _is_package_image(root: Path, path: Path, limit: int) -> bool:
+    """Keep the package boundary and size checks for both avatars and previews."""
+    try:
+        return (
+            not path.is_symlink() and path.is_file()
+            and path.resolve().is_relative_to(root.resolve()) and path.stat().st_size <= limit
+        )
+    except OSError:
+        return False
 
 
 def _preview_image(root: Path) -> str | None:
-    """Return the fixed package preview image as a data URL."""
+    """Keep preview bytes out of the WebSocket detail response."""
 
-    return _data_url(root, root / _PREVIEW_IMAGE, _PREVIEW_IMAGE_LIMIT)
+    path = root / _PREVIEW_IMAGE
+    if not _is_package_image(root, path, _PREVIEW_IMAGE_LIMIT):
+        return None
+    return resolve_package_avatar_url(_PREVIEW_IMAGE, package_dir=root) or None
 
 
 def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1079,10 +1130,12 @@ def _avatar(root: Path, display: Mapping[str, Any]) -> str | None:
     raw = display.get("avatar")
     if not isinstance(raw, str) or not raw.strip():
         return None
-    relative = Path(raw.strip())
+    relative = Path(raw.strip().replace("\\", "/"))
     if relative.is_absolute() or ".." in relative.parts:
         return None
-    return _data_url(root, root / relative, _AVATAR_LIMIT)
+    if relative.suffix.lower() not in _AVATAR_SUFFIXES or not _is_package_image(root, root / relative, _AVATAR_LIMIT):
+        return None
+    return resolve_package_avatar_url(relative.as_posix(), package_dir=root) or None
 
 
 def _version_key(root: Path) -> tuple[int, int, int]:

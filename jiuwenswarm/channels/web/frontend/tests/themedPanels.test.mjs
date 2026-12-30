@@ -23,6 +23,12 @@ after(async () => {
   if (output) await rm(output, { recursive: true, force: true });
 });
 
+// The same call the app makes for a theme with a background image.
+const applyTheme = (page, tokens) => page.evaluate((value) => {
+  Object.assign(document.documentElement.dataset, { theme: 'default', colorMode: 'light', webuiBackground: 'active' });
+  window.applyAppearance(document, { surface: 'translucent', surfaceOpacity: 0.3, tokens: value });
+}, tokens);
+
 const selectors = {
   market: '[data-testid="connector-market-confirm-dialog"] > div',
   common: '[data-testid="common-confirm-dialog"] > div',
@@ -31,6 +37,7 @@ const selectors = {
   token: '[data-testid="connector-market-token-modal"] > div',
   upload: '[data-testid="connector-market-upload-modal"] > div',
   drawer: '[data-testid="cron-drawer"]',
+  member: '[data-testid="team-area-swarmflow-detail-modal"] > div',
 };
 
 for (const [name, selector] of Object.entries(selectors)) {
@@ -38,10 +45,7 @@ for (const [name, selector] of Object.entries(selectors)) {
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, reducedMotion: 'reduce' });
     t.after(() => page.close());
     await page.goto(`${url}?panel=${name}`);
-    await page.evaluate(() => {
-      document.documentElement.style.setProperty('--color-surface-card-rgb', '153, 174, 191');
-      document.documentElement.style.setProperty('--color-surface-card', 'rgba(153, 174, 191, 0.2)');
-    });
+    await applyTheme(page, { '--color-surface-popover': '#99aebf80' });
     const panel = page.locator(selector);
     await panel.waitFor();
     await panel.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
@@ -57,6 +61,36 @@ for (const [name, selector] of Object.entries(selectors)) {
     const [lightPanel, lightOverlay] = await sample('white');
     assert.ok(darkPanel.equals(lightPanel), 'wallpaper shows through the panel');
     assert.ok(!darkOverlay.equals(lightOverlay), 'the overlay hides the wallpaper');
-    assert.equal(await panel.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(153, 174, 191)');
+    // #99aebf80 without its alpha, lightened until the host text is readable on it.
+    assert.equal(await panel.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(206, 216, 224)');
   });
 }
+
+test('popups inside the conversation keep the host text colour when a theme recolours the conversation', async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.goto(`${url}?panel=timeline`);
+  await applyTheme(page, { '--color-chat-message-text': '#fff1d6', '--color-surface-popover': '#fff1d6' });
+  await page.getByTestId('chat-panel-msg-file-more-btn').click();
+  for (const selector of ['.chat-msg-file-more__item', '.diagram-menu__item', '.mcp-app-view__approval']) {
+    const color = await page.locator(selector).first().evaluate((el) => getComputedStyle(el).color);
+    assert.equal(color, 'rgb(25, 25, 25)', selector);
+  }
+});
+
+test('the keyboard choice keeps its own mark when the popup takes the highlight colour', async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.goto(`${url}?panel=menus`);
+  await applyTheme(page, { '--color-surface-popover': '#f0f0f0' });
+  // The first record is the open one; the arrow key moves on to the second.
+  await page.getByTestId('trajectory-diagnosis-record-trigger').click();
+  await page.keyboard.press('ArrowDown');
+  for (const selector of ['.group-chat-mention-menu button', '.designer-chat-panel__at-menu button',
+    '.chat-composer-suggestion__item', '[data-testid="trajectory-diagnosis-record-item"]']) {
+    const marked = await page.locator(selector).evaluateAll((items) => (
+      items.map((el) => getComputedStyle(el).boxShadow !== 'none')
+    ));
+    assert.deepEqual(marked, [false, true], selector);
+  }
+});

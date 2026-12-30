@@ -182,13 +182,13 @@ def test_recommendation_lane_stays_ready_without_free_engine(env):
 async def test_recommendation_without_free_engine_does_not_send_search_requests(search_settings, monkeypatch):
     from openjiuwen.harness.tools.web import _http
     from jiuwenswarm.agents.harness.common.recommendation.topic_search import (
-        OpenJiuwenNativeSearchProviderError, build_openjiuwen_native_search,
+        OpenJiuwenNativeSearchContractError, build_openjiuwen_native_search,
     )
 
     runner = AsyncMock(side_effect=AssertionError("disabled source dispatched"))
     monkeypatch.setattr(_http, "request", runner)
     search = build_openjiuwen_native_search()
-    with pytest.raises(OpenJiuwenNativeSearchProviderError):
+    with pytest.raises(OpenJiuwenNativeSearchContractError, match="search_engines_disabled"):
         await search("Python", 3, 10)
     runner.assert_not_awaited()
     assert search.invocation_receipts == []

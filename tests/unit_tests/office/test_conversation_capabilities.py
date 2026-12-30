@@ -24,7 +24,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.agents.harness.common.rails import runtime_prompt_rail
 from jiuwenswarm.runtime import checkpointer
-from jiuwenswarm.server.runtime import managed_memory_http
+from jiuwenswarm.server.runtime import managed_memory_http, memory_service as bundled_memory
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
@@ -83,6 +83,8 @@ class PromptModel(ScriptedModel):
 async def server(sessions, tmp_path, monkeypatch, memory_service):
     """The root adapter of AgentServer's agent; its session children use one model that remembers prompts."""
     url, _requests = memory_service
+    # A Worker shutdown test can close the process-wide service before this test runs.
+    monkeypatch.setattr(bundled_memory, "bundled_memory_service", bundled_memory.BundledMemoryService())
     listener = managed_memory_http.managed_memory_http
     monkeypatch.setattr(listener, "connection_options", lambda: {"base_url": url})
     monkeypatch.setattr(listener, "coordinate_writes", lambda base_url, client: client)

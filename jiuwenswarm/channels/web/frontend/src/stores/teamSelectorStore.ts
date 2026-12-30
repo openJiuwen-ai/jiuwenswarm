@@ -5,8 +5,9 @@
  */
 
 import { create } from 'zustand';
+import { enqueueQuestionEvent } from './questionEvent';
 import { webClient } from '../services/webClient';
-import { useChatStore } from './chatStore';
+import { conversationKey, useChatStore } from './chatStore';
 import { useSessionStore } from './sessionStore';
 import type { TeamRosterSnapshot } from '../features/teamMemberDeparture';
 import {
@@ -33,6 +34,7 @@ export interface RuntimeTeamInfo {
   is_owner?: boolean;
   capabilities?: string[];
   source?: string;
+  pending_question?: Record<string, unknown>;
   execution_model_name?: string;
   execution_model_selection?: { type: 'model'; id: string };
 }
@@ -199,7 +201,7 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
     }));
 
     try {
-      const processingRevision = organizationProcessingRevision();
+      const processingRevision = organizationProcessingRevision(sessionId);
       const response = await webClient.request<TeamListResponse>(
         'team.list',
         { session_id: sessionId },
@@ -207,6 +209,14 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
       );
       const teams = Array.isArray(response?.teams) ? response.teams : [];
       const defaultTeamId = response?.default_team_id ?? null;
+      if (isTeamOrganizationUiEnabled() && processingRevision === organizationProcessingRevision(sessionId)) {
+        for (const team of teams) {
+          const question = team.pending_question;
+          if (!question || team.is_owner) continue;
+          useChatStore.getState().ensureTeamRuntime(sessionId, team.team_id);
+          enqueueQuestionEvent(conversationKey(sessionId, team.team_id), question);
+        }
+      }
       if (isTeamOrganizationUiEnabled() && Array.isArray(response?.organization_requests)) {
         reconcileOrganizationRequests(
           sessionId, teams.find((team) => team.is_owner)?.team_id || ownerTeamId(sessionId),

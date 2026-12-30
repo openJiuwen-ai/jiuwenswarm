@@ -1059,13 +1059,13 @@ function assistantCell(span: ProjectedSpan): TrajectoryCell {
  *
  * Args:
  *   span: The tool span.
- *   toolSpanIds: Span ids of every tool span, to tell a nested call.
+ *   nested: Whether the parent is a tool in the same trace.
  *   schemaDetail: The tool's definition from its request, when recorded.
  *   modelResult: The tool message content the model read for this call.
  */
 function toolCell(
   span: ProjectedSpan,
-  toolSpanIds: ReadonlySet<string>,
+  nested: boolean,
   schemaDetail: string | undefined,
   modelResult: unknown,
 ): TrajectoryCell {
@@ -1077,7 +1077,6 @@ function toolCell(
   const modelResultText = modelResult === undefined ? undefined : formatted(modelResult)
   const rawResultText = rawResult === undefined ? undefined : formatted(rawResult)
   const resultText = modelResultText ?? rawResultText
-  const nested = span.parentSpanId !== undefined && toolSpanIds.has(span.parentSpanId)
   const error = statusError(span)
   const description = span.attributes.toolDescription
   const toolMetadata = nonEmpty({
@@ -2073,8 +2072,7 @@ export function projectOtelTrajectory(
   const modelToolResultByCallId = new Map(v2Subjects.flatMap(subject => (
     [...subject.modelToolResults]
   )))
-  const toolSpanIds = new Set(spans.filter(isTool).map(span => span.span.spanId))
-  const toolBySpanId = new Map(spans.filter(isTool).map(span => [span.span.spanId, span]))
+  const toolByIdentity = new Map(spans.filter(isTool).map(span => [spanIdentity(span), span]))
   const authoritativeToolCallIds = new Set(spans
     .filter(span => isTool(span) && span.attributes.toolAuthoritative === true)
     .flatMap(span => span.attributes.toolCallId === undefined
@@ -2186,7 +2184,7 @@ export function projectOtelTrajectory(
     if (isTool(span)) {
       const parentTool = span.parentSpanId === undefined
         ? undefined
-        : toolBySpanId.get(span.parentSpanId)
+        : toolByIdentity.get(`${span.traceId}\u0000${span.parentSpanId}`)
       const duplicateMcpLifecycle = span.attributes.toolAuthoritative !== true
         && parentTool?.attributes.toolAuthoritative === true
         && parentTool.attributes.toolProtocol === 'mcp'
@@ -2220,7 +2218,7 @@ export function projectOtelTrajectory(
           ?? inputProjection.toolResultById.get(`${span.traceId}\u0000${span.attributes.toolCallId}`)?.response
       group(turn, step, span.attributes.stepId, startedAt(span)).cells.push(toolCell(
         span,
-        toolSpanIds,
+        parentTool !== undefined,
         toolSchemaByTurnAndName.get(`${span.turnKey}\u0000${name}`),
         modelResult,
       ))

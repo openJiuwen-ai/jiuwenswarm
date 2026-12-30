@@ -1,4 +1,4 @@
-"""session.list 失败语义的回归测试。"""
+"""Response and failure behavior of the legacy session.list handlers."""
 
 from __future__ import annotations
 
@@ -96,6 +96,34 @@ class _RecordingServices:
 class _FakeHost:
     def __init__(self) -> None:
         self.services = _RecordingServices()
+
+
+@pytest.mark.parametrize("route", ["handler", "management"])
+async def test_session_list_legacy_routes_preserve_metadata_and_extension_fields(monkeypatch, route):
+    items = [
+        {
+            "session_id": "one",
+            "channel_metadata": {"git_branch": "main"},
+            "tags": ["Work"],
+            "extension_data": {"tags": ["custom"]},
+        },
+        {"session_id": "two"},
+    ]
+    target = session_handler if route == "handler" else sessions_management
+    monkeypatch.setattr(target, "get_all_sessions_metadata", lambda **_: (items, len(items)))
+
+    if route == "handler":
+        ctx, sink = _make_ctx("tui")
+        await session_handler.handle_session_list(ctx)
+        response = sink.responses[0]
+    else:
+        host = _FakeHost()
+        await SessionsManagement(host)._handle_session_list(None, _make_request("tui"), asyncio.Lock())
+        response = host.services.sent[0]
+
+    assert response.ok
+    assert response.payload["sessions"] == [items[0], {"session_id": "two", "tags": [], "extension_data": {}}]
+    assert items[1] == {"session_id": "two"}
 
 
 async def test_management_session_list_failure_returns_error_for_web(monkeypatch):

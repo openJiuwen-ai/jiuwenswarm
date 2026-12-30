@@ -230,15 +230,63 @@ def test_legacy_static_scripts_are_upgraded_without_overwriting_custom_scripts(t
     assert "WORKSWARM_STATIC_SERVER" in path.read_text()
     if pk == "windows":
         updated = path.read_text(encoding="utf-8")
-        assert "[System.Diagnostics.Process]::Start($info)" in updated
-        assert "$server.WaitForExit()" in updated
-        assert "exit $server.ExitCode" in updated
-        path.write_text(adapter._previous_windows_static_start(), encoding="utf-8-sig")
-        adapter.upgrade_static_scripts(manifest)
-        assert path.read_text(encoding="utf-8-sig") == updated
+        # The wrapper must keep the application's own stdout/stderr in app.log.
+        assert "& $env:WORKSWARM_PYTHON $appServer" in updated
+        assert "exit $LASTEXITCODE" in updated
+        for template in (
+            adapter._previous_windows_static_start(),
+            adapter._processinfo_windows_static_start(),
+        ):
+            path.write_text(template, encoding="utf-8-sig")
+            adapter.upgrade_static_scripts(manifest)
+            assert path.read_text(encoding="utf-8-sig") == updated
     path.write_text("custom-server")
     adapter.upgrade_static_scripts(manifest)
     assert path.read_text() == "custom-server"
+
+
+def test_hub_start_script_accepts_known_wrappers_only(tmp_path):
+    adapter = SkillAdapter()
+    pk = platform_key()
+    suffix = "ps1" if pk == "windows" else "sh"
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    path = scripts / f"start.{suffix}"
+    manifest = AppManifest(app_id="hub", name="hub", version="1", run_type="static", work_dir=str(tmp_path),
+        start_script={pk: f"scripts/start.{suffix}"})
+    current = adapter._generate_windows_start if pk == "windows" else adapter._generate_unix_start
+    path.write_text(current("static", "pull"), encoding="utf-8")
+    assert adapter.has_generated_static_start(manifest)
+    if pk == "windows":
+        # Installed wrappers stay startable until the next start migrates them.
+        for template in (
+            adapter._processinfo_windows_static_start(),
+            adapter._previous_windows_static_start(),
+        ):
+            path.write_text(template, encoding="utf-8")
+            assert adapter.has_generated_static_start(manifest)
+    path.write_text(current("static", "pull") + "Start-Process calc.exe\n", encoding="utf-8")
+    assert not adapter.has_generated_static_start(manifest)
+
+
+def test_invalid_hub_configuration_maps_to_a_market_error(monkeypatch):
+    monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "http://hub.example.com")
+    monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
+    with pytest.raises(AppMarketError) as error:
+        AppMarketManager._hub_port()
+    assert error.value.code == "hub_unavailable"
+
+
+def test_unknown_instance_and_application_report_not_found(tmp_path):
+    async def scenario():
+        manager = AppMarketManager(str(tmp_path / "market"))
+        with pytest.raises(AppMarketError) as stop_error:
+            await manager.stop_app("00000000-0000-0000-0000-000000000000", "")
+        assert stop_error.value.code == "not_found"
+        with pytest.raises(AppMarketError) as delete_error:
+            await manager.delete_app("local-missing", "")
+        assert delete_error.value.code == "not_found"
+    asyncio.run(scenario())
 
 
 def test_unconfirmed_readiness_is_failure_and_releases_resources(tmp_path, monkeypatch):

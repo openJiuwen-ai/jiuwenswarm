@@ -11,6 +11,7 @@
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStore } from '../../stores';
+import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { UserAnswer, QuestionOption, Question } from '../../types';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -61,7 +62,7 @@ function PlanApprovalActions({
         type="button"
         disabled={disabled}
         onClick={() => onAct('plan_execute', '')}
-        className="w-full px-4 py-2.5 text-sm font-medium rounded-lg text-white"
+        className="w-full px-4 py-2.5 text-sm font-medium rounded-lg text-text-inverse"
         data-testid="chat-panel-plan-approval-execute"
         style={{
           background: 'linear-gradient(135deg, var(--color-feedback-success), var(--color-action-primary))',
@@ -130,7 +131,8 @@ function PlanApprovalActions({
 export function InlineQuestionCard({ onSubmit }: InlineQuestionCardProps) {
   const { t } = useTranslation();
   const activeSessionId = useChatStore((s) => s.activeSessionId);
-  const pendingQuestion = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.pendingQuestions[0] ?? null);
+  const conversationId = useOrganizationConversationKey(activeSessionId);
+  const pendingQuestion = useChatStore((s) => s.runtimes[conversationId]?.pendingQuestions[0] ?? null);
   const [selections, setSelections] = useState<Map<number, string>>(new Map());
   const [customInputs, setCustomInputs] = useState<Map<number, string>>(new Map());
   const [submitted, setSubmitted] = useState(false);
@@ -529,7 +531,7 @@ export function InlineQuestionCard({ onSubmit }: InlineQuestionCardProps) {
                           <button
                             onClick={() => handleSubmitOther(qIndex)}
                             disabled={submitted || !hasText}
-                            className="self-end px-4 py-1.5 text-xs font-medium text-white rounded-lg transition-opacity"
+                            className="self-end px-4 py-1.5 text-xs font-medium text-text-inverse rounded-lg transition-opacity"
                             data-testid="chat-panel-inline-question-item-custom-submit"
                             style={{
                               background: hasText

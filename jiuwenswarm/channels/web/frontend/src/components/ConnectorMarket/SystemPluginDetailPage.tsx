@@ -271,6 +271,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       .map((state) => state.version),
   );
   const installedVersion = detail.installedVersion || (detail.installed ? detail.version : '');
+  const applicationManaged = detail.installed && detail.source === 'builtin';
   const initialVersion = installedVersion && versions.includes(installedVersion)
     ? installedVersion
     : detail.version;
@@ -568,7 +569,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.statusNotEffective')}
                 </span>
               )}
-              {detail.installed && (
+              {detail.installed && !applicationManaged && (
                 <button
                   type="button"
                   className="detail-action"
@@ -579,7 +580,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.reload')}
                 </button>
               )}
-              {detail.installed && (
+              {detail.installed && !applicationManaged && (
                 <button
                   type="button"
                   className="detail-action"
@@ -603,7 +604,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.publish')}
                 </button>
               )}
-              {detail.installed && (
+              {detail.installed && (!applicationManaged || detail.canToggle === true) && (
                 <span
                   data-testid="connector-market-system-plugin-detail-enabled"
                   title={t(effectiveEnabled ? 'connectorMarket.systemPlugin.disable' : 'connectorMarket.systemPlugin.enable')}
@@ -914,7 +915,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   setUninstallFallback(null);
                   void handleUninstall(target, next);
                 }}
-                className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-white hover:opacity-90"
+                className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-text-inverse hover:opacity-90"
                 data-testid="connector-market-system-plugin-uninstall-fallback-enable"
               >
                 {t('connectorMarket.systemPlugin.uninstallFallbackEnable', {

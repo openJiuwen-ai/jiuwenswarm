@@ -6,6 +6,12 @@ import { ColleagueDeleteDialog } from './components/ColleagueDeleteDialog';
 import { ImAuthorizeDialog } from './components/ImAuthorizeDialog';
 import { WelinkOauthDialog } from './components/WelinkOauthDialog';
 import { JiuwenMateConfirmDialog, JiuwenMateDialog } from './components/JiuwenMateDialog';
+import {
+  APPLICATION_MENU_MAIN_SLOT,
+  WebUIPageHost,
+  WebUISlotProvider,
+  type WebUIPageTarget,
+} from '../webui';
 import { JiuwenMateRail, type JiuwenMateRailView } from './components/JiuwenMateRail';
 import { MAX_STARTER_PROMPTS } from './components/StarterPromptsEditor';
 import {
@@ -170,6 +176,7 @@ export function JiuwenMateApp({
   const [modelCatalog, setModelCatalog] = useState<JiuwenMateModelCatalog>(EMPTY_MODEL_CATALOG);
   const [activeRailView, setActiveRailView] = useState<JiuwenMateRailView>('office');
   const [existingPage, setExistingPage] = useState<JiuwenMateExistingPage | null>(null);
+  const [menuPage, setMenuPage] = useState<WebUIPageTarget | null>(null);
   const [requestedSettingsNavigation, setRequestedSettingsNavigation] = useState<SettingsNavigationTarget>();
   const [installedExperts, setInstalledExperts] = useState<readonly JiuwenMateTemplate[]>([]);
   const visibleInstalledExperts = useMemo(
@@ -320,6 +327,7 @@ export function JiuwenMateApp({
     }
     if (loadStatus !== 'ready' || activatedGroupIdRef.current === groupId) return;
     activatedGroupIdRef.current = groupId;
+    setMenuPage(null);
     setExistingPage(null);
     setPublicLabel(null);
     setActiveRailView('messages');
@@ -331,6 +339,7 @@ export function JiuwenMateApp({
   if (useInstalledExpertRef) {
     useInstalledExpertRef.current = (packageName) => {
       const name = packageName.trim();
+      setMenuPage(null);
       setExistingPage(null);
       setPublicLabel(null);
       setActiveRailView('office');
@@ -427,7 +436,9 @@ export function JiuwenMateApp({
   }, [api, connectionEpoch, existingPage, modelRefreshStatus]);
 
   const openModelSettings = () => {
+    setMenuPage(null);
     setExistingPage('settings');
+    setPublicLabel('jiuwenmate.nav.settings');
     requestSettingsModule('models');
   };
 
@@ -436,8 +447,27 @@ export function JiuwenMateApp({
     return confirmDiscardSettings?.() ?? true;
   }, [confirmDiscardSettings, existingPage]);
 
+  const closeMenuPage = useCallback(() => {
+    setMenuPage(null);
+  }, []);
+
+  const handleOpenMenuPage = useCallback((target: WebUIPageTarget) => {
+    if (target.slotId !== APPLICATION_MENU_MAIN_SLOT) return false;
+    if (!canLeaveSettings(null)) return false;
+    setExistingPage(null);
+    setPublicLabel(null);
+    setMenuPage(target);
+    return true;
+  }, [canLeaveSettings]);
+
+  const handleExit = useCallback(() => {
+    if (!canLeaveSettings(null)) return;
+    onExit();
+  }, [canLeaveSettings, onExit]);
+
   const showFeature = (railView: JiuwenMateRailView, update: (current: JiuwenMateState) => JiuwenMateState) => {
     if (!canLeaveSettings(null)) return;
+    setMenuPage(null);
     setExistingPage(null);
     setPublicLabel(null);
     setActiveRailView(railView);
@@ -453,6 +483,7 @@ export function JiuwenMateApp({
   const handleOpenExistingPage = useCallback(
     (nav: JiuwenMateExistingPage, labelKey: string, settingsTarget?: SettingsModuleTarget | SettingsNavigationTarget) => {
       if (!canLeaveSettings(nav)) return;
+      setMenuPage(null);
       setExistingPage(nav);
       setPublicLabel(labelKey);
       setRequestedSettingsNavigation(typeof settingsTarget === 'string' ? { moduleId: settingsTarget } : settingsTarget);
@@ -1083,24 +1114,39 @@ export function JiuwenMateApp({
     }
   };
 
-  const flush = !existingPage && (state.view === 'colleague-workspace' || state.view === 'colleague-empty');
+  const hasOverlayPage = Boolean(existingPage || menuPage);
+  const flush = !hasOverlayPage && (state.view === 'colleague-workspace' || state.view === 'colleague-empty');
 
   return (
+    <WebUISlotProvider
+      sessionId={null}
+      activePage={menuPage}
+      onOpenPage={handleOpenMenuPage}
+      onClosePage={closeMenuPage}
+    >
     <div className="jiuwenmate-shell" data-testid="jiuwenmate-shell" data-variant={state.view}>
       <JiuwenMateRail
-        activeView={activeRailView}
+        activeView={menuPage ? null : activeRailView}
         activePublicLabel={publicLabel}
         hiddenPages={hiddenExistingPages}
         onViewChange={handleRailViewChange}
         onOpenExistingPage={handleOpenExistingPage}
-        onExit={onExit}
+        onExit={handleExit}
       />
       <main
-        className={`jiuwenmate-shell__content${existingPage ? ' jiuwenmate-shell__content--reused' : ''}${flush ? ' jiuwenmate-shell__content--flush' : ''}`}
+        className={`jiuwenmate-shell__content${hasOverlayPage ? ' jiuwenmate-shell__content--reused' : ''}${flush ? ' jiuwenmate-shell__content--flush' : ''}`}
         data-testid="jiuwenmate-content"
         aria-label={t('jiuwenmate.title')}
       >
-        {existingPage ? (
+        {menuPage ? (
+          <div
+            className="jiuwenmate-menu-page"
+            data-testid="jiuwenmate-menu-page"
+            data-variant={`${menuPage.packageId}:${menuPage.instanceKey}`}
+          >
+            <WebUIPageHost target={menuPage} />
+          </div>
+        ) : existingPage ? (
           <div className="jiuwenmate-reused-page" data-testid="jiuwenmate-reused-page" data-variant={existingPage}>
             {renderExistingPage(existingPage, requestedSettingsNavigation)}
           </div>
@@ -1109,7 +1155,7 @@ export function JiuwenMateApp({
         )}
       </main>
       {groupDirectory.dialogs}
-      {actionError && !existingPage ? (
+      {actionError && !hasOverlayPage ? (
         <div className="jiuwenmate-action-error" role="alert" data-testid="jiuwenmate-action-error">
           <span>{actionError}</span>
           <button type="button" className="jiuwenmate-outline-button" onClick={() => setActionError('')}>
@@ -1117,7 +1163,7 @@ export function JiuwenMateApp({
           </button>
         </div>
       ) : null}
-      {authorizeColleague && state.authorizePlatform !== 'welink' && !existingPage ? (
+      {authorizeColleague && state.authorizePlatform !== 'welink' && !hasOverlayPage ? (
         <ImAuthorizeDialog
           key={authorizeConnection?.agentId ?? `new-${authorizeInitialPlatform}`}
           created={!authorizeColleague.imConfigured && !authorizeConnection}
@@ -1155,7 +1201,7 @@ export function JiuwenMateApp({
           <p className="jiuwenmate-dialog__message">{t('jiuwenmate.create.employeeExists')}</p>
         </JiuwenMateDialog>
       ) : null}
-      {authorizeColleague && state.authorizePlatform === 'welink' && !existingPage ? (
+      {authorizeColleague && state.authorizePlatform === 'welink' && !hasOverlayPage ? (
         <WelinkOauthDialog
           configId={authorizeColleague.configId}
           onSkip={() => setState((current) => finishColleagueAuthorization(current, false))}
@@ -1196,5 +1242,6 @@ export function JiuwenMateApp({
         />
       ) : null}
     </div>
+    </WebUISlotProvider>
   );
 }

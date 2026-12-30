@@ -788,7 +788,7 @@ WebUI 服务同时适配交互输入和渲染输出，两条路径分别校验�
 
 绑定失效由 AgentServer WebUI 服务根据连接、会话与包的生命周期维护，不能依赖扩展一定继续到 `ui.unmount` 的 Core Handler。退出范围与顺序见第 5.2.4 节。
 全局连接关闭时，Gateway 发送内部生命周期通知，AgentServer 清理对应实例，并阻止等待中的旧调用重新创建全局视图。
-聊天会话删除入口尚未接入自动清理，实际限制见 [F_06 第 9 节](../features/F_06_render-service.md#9-风险与遗留)。
+聊天会话删除/归档完成（含评测会话删除）及 `session.end` 显式永久关闭原因（`clear`/`logout`）已接入 `drop_webui_session` 清理；`resume`/`prompt_input_exit`/`other` 不发 `session_closed`，实际范围与限制见 [F_06 第 9 节](../features/F_06_render-service.md#9-风险与遗留)。
 
 ### 4.5 Gateway、WebClient 与 Front 传输适配
 

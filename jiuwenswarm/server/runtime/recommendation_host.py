@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,19 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_search import (
 )
 
 _ACTIVE_HOST: "RecommendationHost | None" = None
+_CURRENT_TOPIC_BUNDLE: ContextVar[tuple[int, "_TopicBundle"] | None] = ContextVar(
+    "recommendation_topic_bundle",
+    default=None,
+)
+
+
+class _TopicBundle:
+    """One tenant's recommendation store and topic service."""
+
+    def __init__(self, store: Any, topic_service: Any, topic_outcome_queue: Any) -> None:
+        self.store = store
+        self.topic_service = topic_service
+        self.topic_outcome_queue = topic_outcome_queue
 
 
 def active_recommendation_host() -> "RecommendationHost | None":
@@ -154,16 +168,52 @@ class RecommendationHost:
     """Owns the topic pipeline and answers recommendation.job for one AgentServer."""
 
     def __init__(self) -> None:
-        self.store: Any = None
+        self._store: Any = None
         self.prompt_store: Any = None
-        self.topic_service: Any = None
-        self.topic_outcome_queue: Any = None
+        self._topic_service: Any = None
+        self._topic_outcome_queue: Any = None
         self.legacy_topic_service: Any = None
         self.legacy_tasks: set[asyncio.Task] = set()
         self._services_built = False
         self._push: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
         # Enterprise AgentServer is shared; remember each tenant's last UI language.
         self._ui_language_by_tenant: dict[str, str] = {}
+        self._topic_bundles: dict[str, _TopicBundle] = {}
+
+    def _bound_bundle(self) -> _TopicBundle | None:
+        current = _CURRENT_TOPIC_BUNDLE.get()
+        if current is None or current[0] != id(self):
+            return None
+        return current[1]
+
+    @property
+    def store(self) -> Any:
+        bundle = self._bound_bundle()
+        return bundle.store if bundle is not None else self._store
+
+    @store.setter
+    def store(self, value: Any) -> None:
+        self._store = value
+
+    @property
+    def topic_service(self) -> Any:
+        bundle = self._bound_bundle()
+        return bundle.topic_service if bundle is not None else self._topic_service
+
+    @topic_service.setter
+    def topic_service(self, value: Any) -> None:
+        self._topic_service = value
+
+    @property
+    def topic_outcome_queue(self) -> Any:
+        bundle = self._bound_bundle()
+        if bundle is not None:
+            return bundle.topic_outcome_queue
+        return self._topic_outcome_queue
+
+    @topic_outcome_queue.setter
+    def topic_outcome_queue(self, value: Any) -> None:
+        self._topic_outcome_queue = value
 
     def bind_push(self, push: Callable[[str, dict[str, Any]], Awaitable[None]]) -> None:
         self._push = push
@@ -173,7 +223,78 @@ class RecommendationHost:
         if push is not None:
             await push(event_type, payload)
 
+    def _attach_prepared_callback(self, service: Any) -> None:
+        from jiuwenswarm.common.schema.message import TOPIC_STARTERS_READY_EVENT
+
+        def _on_prepared(
+            context_scope: str,
+            state: str,
+            pool_written: bool,
+            *,
+            work_mode: str = "work",
+        ) -> None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            loop.create_task(self.emit(
+                TOPIC_STARTERS_READY_EVENT,
+                {
+                    "context_scope": context_scope,
+                    "work_mode": work_mode,
+                    "state": state,
+                    "pool_written": pool_written,
+                },
+            ))
+
+        service.on_prepared = _on_prepared
+
+    def _ensure_enterprise_services(self) -> None:
+        from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
+            TopicStarterStore,
+        )
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
+
+        path = get_agent_workspace_dir() / "recommendation.db"
+        key = str(path)
+        bundle = self._topic_bundles.get(key)
+        if bundle is not None and bundle.topic_service is None:
+            from jiuwenswarm.agents.harness.common.recommendation.topic_search import (
+                OpenJiuwenNativeSearchContractError,
+                selected_topic_search_provider_id,
+            )
+
+            try:
+                selected_topic_search_provider_id()
+            except OpenJiuwenNativeSearchContractError:
+                _CURRENT_TOPIC_BUNDLE.set((id(self), bundle))
+                self._store = bundle.store
+                self._topic_service = bundle.topic_service
+                self._topic_outcome_queue = bundle.topic_outcome_queue
+                self._services_built = True
+                return
+        if bundle is None or bundle.topic_service is None:
+            store = bundle.store if bundle is not None else TopicStarterStore(path)
+            service, queue = _build_topic_starter_services(
+                store,
+                outcome_queue=bundle.topic_outcome_queue if bundle is not None else None,
+            )
+            if service is not None:
+                self._attach_prepared_callback(service)
+            bundle = _TopicBundle(store, service, queue)
+            self._topic_bundles[key] = bundle
+        _CURRENT_TOPIC_BUNDLE.set((id(self), bundle))
+        self._store = bundle.store
+        self._topic_service = bundle.topic_service
+        self._topic_outcome_queue = bundle.topic_outcome_queue
+        self._services_built = True
+
     def ensure_services(self) -> None:
+        from jiuwenswarm.common.edition import is_enterprise
+
+        if is_enterprise():
+            self._ensure_enterprise_services()
+            return
         if self._services_built:
             if self.topic_service is not None:
                 return
@@ -189,7 +310,6 @@ class RecommendationHost:
         from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
             TopicStarterStore,
         )
-        from jiuwenswarm.common.schema.message import TOPIC_STARTERS_READY_EVENT
         from jiuwenswarm.common.paths import get_agent_workspace_dir
 
         if self.store is None:
@@ -201,28 +321,7 @@ class RecommendationHost:
         self.topic_service = service
         self.topic_outcome_queue = queue
         if service is not None:
-            def _on_prepared(
-                context_scope: str,
-                state: str,
-                pool_written: bool,
-                *,
-                work_mode: str = "work",
-            ) -> None:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    return
-                loop.create_task(self.emit(
-                    TOPIC_STARTERS_READY_EVENT,
-                    {
-                        "context_scope": context_scope,
-                        "work_mode": work_mode,
-                        "state": state,
-                        "pool_written": pool_written,
-                    },
-                ))
-
-            service.on_prepared = _on_prepared
+            self._attach_prepared_callback(service)
         self._services_built = True
 
     async def start(self) -> None:
@@ -236,8 +335,15 @@ class RecommendationHost:
             item.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        if self.topic_service is not None:
-            await _shutdown_topic_starter_services(self.topic_service)
+        seen: set[int] = set()
+        services = [self.topic_service]
+        services.extend(bundle.topic_service for bundle in self._topic_bundles.values())
+        for service in services:
+            if service is None or id(service) in seen:
+                continue
+            seen.add(id(service))
+            await _shutdown_topic_starter_services(service)
+        self._topic_bundles.clear()
         self._services_built = False
 
     def on_chat_completed(self, session_id: str, request_id: str) -> None:

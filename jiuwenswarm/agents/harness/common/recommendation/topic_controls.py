@@ -182,11 +182,15 @@ def load_recommendation_controls(store: Any = None) -> dict[str, Any]:
     from jiuwenswarm.agents.harness.common.recommendation.switches import (
         is_topic_recommendation_enabled,
     )
+    from jiuwenswarm.common.recommendation_config_source import (
+        get_recommendation_config,
+    )
 
-    config = get_config()
+    config = get_recommendation_config()
     value = config.get("recommendation", {})
     result = dict(value) if isinstance(value, dict) else {}
-    result["enabled"] = is_topic_recommendation_enabled(config)
+    # Do not pass the process yaml back in: that would skip the enterprise snapshot.
+    result["enabled"] = is_topic_recommendation_enabled()
     result.update(_consent_state(store))
     return result
 
@@ -215,21 +219,21 @@ def save_recommendation_controls(*, enabled: bool, include_history: bool = False
             "history_after": boundary, "deleted_at": epoch}
 
 
-def freeze_consent_boundary(now: float) -> None:
+def freeze_consent_boundary(now: float, store: Any = None) -> None:
     """Freeze the history boundary when topic recommendation is first turned on.
 
     Kept on the same path that flips the switch: a boundary recorded afterwards would leave a
     window in which the feature reads as on while every recorded turn is still hidden.
     """
 
-    current = _consent_state()
+    current = _consent_state(store)
     if current["history_after"] is None:
-        RecommendationConsentStore(_consent_db_path()).save(
+        RecommendationConsentStore(_consent_db_path(store)).save(
             history_after=now, deleted_at=current["deleted_at"], now=now,
         )
 
 
-def repair_missing_consent_boundary(now: float | None = None) -> bool:
+def repair_missing_consent_boundary(now: float | None = None, store: Any = None) -> bool:
     """Freeze a missing boundary when topics are already enabled.
 
     ``topic_enabled`` can land in YAML without the store-side freeze (settings write through
@@ -245,10 +249,10 @@ def repair_missing_consent_boundary(now: float | None = None) -> bool:
 
     if not is_topic_recommendation_enabled():
         return False
-    if _consent_state()["history_after"] is not None:
+    if _consent_state(store)["history_after"] is not None:
         return False
     moment = time.time() if now is None else now
-    freeze_consent_boundary(moment)
+    freeze_consent_boundary(moment, store=store)
     logger.info(
         "[Recommendation] repaired missing consent boundary at history_after=%s",
         moment,
@@ -349,16 +353,13 @@ def _unusable_reason(entry: dict[str, Any]) -> str | None:
 
 
 def _runtime_config() -> dict[str, Any]:
-    """企业本轮快照优先，否则进程 yaml。选题模型必须和开关读同一份。"""
+    """开关和选题模型读同一份配置：快照、企业 fail closed、或个人版 yaml。"""
 
     from jiuwenswarm.common.recommendation_config_source import (
-        get_current_recommendation_config,
+        get_recommendation_config,
     )
 
-    snapshot = get_current_recommendation_config()
-    if isinstance(snapshot, dict):
-        return snapshot
-    return get_config() or {}
+    return get_recommendation_config()
 
 
 def _chosen_entry(config: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -577,7 +578,11 @@ def permitted_recommendation_history(
     def kept(request_id: str) -> bool:
         return request_id not in agent_requests and (whole_history or request_id in allowed_requests)
 
-    return [row if kept(str(row.get("request_id") or "")) else {
+    from jiuwenswarm.agents.harness.common.recommendation.topic_history import (
+        is_scan_omitted,
+    )
+
+    return [row if is_scan_omitted(row) or kept(str(row.get("request_id") or "")) else {
         "role": "recommendation_history_excluded", "request_id": row.get("request_id"),
         "id": row.get("id"), "timestamp": row.get("timestamp"),
     } for row in records]
@@ -622,23 +627,51 @@ def recommendation_sources(
         if sid not in completed:
             completed[sid] = project_completed_session_records(
                 sid,
-                permitted_recommendation_history(
-                    history.load_recommendation_source_records(sid)
-                ),
+                history.prepare_scan_records(
+                    {
+                        sid: permitted_recommendation_history(
+                            history.load_recommendation_source_records(sid)
+                        )
+                    },
+                    (shared.get("state") or {}).get("history_ledger"),
+                )[sid],
                 allow_gaps=True,
             )
         rows = completed[sid]
         if ordinal >= len(rows):
             return []
-        if rows[ordinal].get("role") not in {"user", "human"}:
+        row = rows[ordinal]
+        if history.is_scan_omitted(row):
+            # Prefix rows outside the scan window are not re-read for inspect.
+            continue
+        if row.get("role") not in {"user", "human"}:
             return []
         if history.normalize_witness(
             witnesses.get((sid, ordinal))
-        ) != history.record_witness(rows[ordinal], True):
+        ) != history.record_witness(row, True):
             return []
         sources.append({"session_id": sid, "ordinal": ordinal,
-                        "event_id": rows[ordinal].get("id"), "content": rows[ordinal].get("content", "")})
+                        "event_id": row.get("id"), "content": row.get("content", "")})
     return sources
+
+
+def _locators_only_outside_scan_window(
+    locators: list[Any],
+    context: dict[str, Any],
+) -> bool:
+    """True when every cited row is an unread scan prefix, not a rewrite."""
+    from . import topic_history as history
+
+    completed = context.get("completed") or {}
+    if not locators:
+        return False
+    for sid, ordinal in locators:
+        rows = completed.get(sid)
+        if not isinstance(rows, list) or ordinal >= len(rows):
+            return False
+        if not history.is_scan_omitted(rows[ordinal]):
+            return False
+    return True
 
 
 def inspect_recommendation_profile(store: Any, *, now: float) -> dict[str, Any]:
@@ -646,12 +679,13 @@ def inspect_recommendation_profile(store: Any, *, now: float) -> dict[str, Any]:
     state = context["state"]
     units = []
     for unit in state.get("memory", {}).get("units", []):
+        locators = unit.get("companion", {}).get("canonical_source_locators", [])
         sources = recommendation_sources(
             store,
-            unit.get("companion", {}).get("canonical_source_locators", []),
+            locators,
             context=context,
         )
-        if sources:
+        if sources or _locators_only_outside_scan_window(locators, context):
             units.append({"unit_id": unit["companion"]["unit_id"],
                           "summary": unit["core"]["preference_summary"], "sources": sources})
     del now

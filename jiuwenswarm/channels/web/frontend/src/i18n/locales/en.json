@@ -36,7 +36,13 @@
     "back": "Back to sign in"
   },
   "enterpriseEntry": {
-    "chooseAgent": "Select the Agent for this conversation",
+    "workspace": "Enterprise workspace",
+    "chooseAgent": "Select an Agent",
+    "unavailable": "The Agent linked to this conversation is no longer available. Select another Agent.",
+    "ambiguous": "This link matches multiple Agents. Select the one used for this conversation.",
+    "search": "Search by Agent name",
+    "clearSearch": "Clear search",
+    "noResults": "No matching Agents. Try a different name.",
     "invalidIdentity": "Identity returned no user ID.",
     "emptyTitle": "No Agent Available",
     "backToLogin": "Back to Sign in",
@@ -190,6 +196,7 @@
     "rea": "Reverse engineering",
     "connectorMarket": "Extensions",
     "more": "More",
+    "restoreDefaultMenu": "Restore default menu",
     "settings": "Settings",
     "logs": "Logs",
     "update": "Updates",
@@ -368,7 +375,7 @@
     "deleteCleanFiles": "Delete and clean files",
     "removeKeepSuccess": "Removed from App Market; local files kept",
     "deleteCleanSuccess": "App deleted and local files cleaned",
-    "deleteCleanConfirm": "Delete “{{name}}” and permanently remove all files in {{directory}}, including data/ and .git? This cannot be undone.",
+    "deleteCleanConfirm": "Delete “{{name}}” and permanently remove all files in {{directory}}, including data/ and .git? This cannot be undone. Data the app stores outside this directory is not removed.",
     "cleanupFailed": "The app was removed from App Market. Could not fully clean up {{directory}}: {{error}}",
     "cleanupFilesystemBusy": "The app was removed from App Market. {{directory}} is in use and could not be fully cleaned up. Please check the directory.",
     "cleanupKeptUnverified": "Local files were kept because the application directory could not be verified: {{directory}}",
@@ -2094,7 +2101,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
-        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Trajectory data is always recorded automatically; this switch only controls whether the entry is shown. When off, trajectory pages are hidden, and recorded data can still be diagnosed after re-enabling."
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",
@@ -3068,6 +3075,9 @@
     "sessionArchived": "This session has been archived. Restore it or start a new session to continue.",
     "sessionDeleted": "This session has been deleted and can no longer be used.",
     "sessionOperationInProgress": "An archive or delete operation is in progress for this session. Please try again later.",
+    "expertBusy": "This expert team is still working. Wait for its reply before sending another message.",
+    "expertInteractionExpired": "This question is no longer active. Refresh the page and check the expert team's latest reply.",
+    "expertUnavailable": "The expert team is unavailable. Check the connection to its node and try again.",
     "placeholderAwaitingApproval": "Please respond to the pending confirmation above",
     "placeholderProcessing": "Processing, enter to interrupt...",
     "placeholderProcessingQueue": "Processing, new input will join the queue...",
@@ -5694,6 +5704,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",
@@ -6139,6 +6150,8 @@
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
     "skillApproval": {
+      "leader": "Leader · {{name}}",
+      "teammate": "Teammate · {{name}}",
       "title": "Skill load approval",
       "trustBuiltin": "builtin",
       "trustPrebuilt": "enterprise prebuilt",
@@ -6458,6 +6471,8 @@
     "connectionClosedWithCode": "Connection closed ({{code}})",
     "connectionClosed": "Connection closed",
     "workerExecutionInterrupted": "The runtime restarted and interrupted this task. Check its results before starting another run.",
+    "workerRecoveryChecking": "The runtime restarted and interrupted the foreground connection. Checking team recovery status...",
+    "workerRecoveryContinued": "The runtime restarted and interrupted the foreground connection. The team has recovered and is continuing execution.",
     "connectionUnavailable": "Connection unavailable",
     "requestTimeout": "Request timed out",
     "requestAborted": "Request aborted",
@@ -7223,15 +7238,6 @@
         "url": "MCP service URL",
         "key": "API key"
       },
-      "memoryAccess": {
-        "managedHttp": "Built-in HTTP service",
-        "serviceRunning": "Service running",
-        "serviceStopped": "Service not running",
-        "localService": "Local memory service",
-        "localConfigured": "Configured. The service starts when memory is used.",
-        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
-        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
-      },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
       "mcpDisconnectedBannerSelf": "Not connected yet. Connect to start using it",
@@ -7403,6 +7409,30 @@
       "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
       "installIdentityMismatch": "The package ID or version does not match the selection for “{{id}}”. Nothing was installed.",
       "conflictTitle": "System plugin conflict",
+      "cycleTitle": "System plugin dependency cycle",
+      "cycleAffected": "Also affected",
+      "cycleDepends": " · Requires {{names}}",
+      "cycleSeparator": ", ",
+      "cycleRetained": "Version {{version}} will keep running",
+      "cycleState": {
+        "enabled": "Enabled, not loaded",
+        "disabled": "Already off",
+        "running": "Running, unchanged",
+        "builtin": "Built-in",
+        "enabling": "Trying to enable",
+        "installing": "Pending installation"
+      },
+      "cycleWillRemove": "Will uninstall",
+      "cycleKeepOff": "Keep off",
+      "cycleDisableAll": "Disable all {{total}} plugins",
+      "cycleChoose": "Select to uninstall",
+      "cycleUninstallOne": "Uninstall plugin",
+      "cycleBack": "Back",
+      "cycleSelect": "Uninstall {{name}}",
+      "cycleSelectHint": "Select what to uninstall. The other affected plugins will be disabled. Already disabled or running versions stay unchanged.",
+      "cycleRemoveSome": "Uninstall {{total}} and disable {{remaining}}",
+      "cycleRemoveWithBundle": "Uninstall and disable {{remaining}} others",
+      "cycleRemoveSelected": "Uninstall selected",
       "conflictInvolved": "Plugins involved",
       "conflictChoose": "Choose a plugin to resolve",
       "conflictDisableHint": "Disable to keep the plugin, or uninstall to remove the conflicting version.",
@@ -8320,6 +8350,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8330,6 +8361,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"
@@ -9629,8 +9662,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

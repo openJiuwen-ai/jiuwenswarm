@@ -95,7 +95,7 @@ Front 重启后若持久记录仍有其他 Worker 所有的未终结执行，而
 
 ## 下一阶段入口
 
-下一步补足 Front 重启期间旧 Worker 死亡后的所有者存活判断，核实成功终态晚于可恢复结果写入，然后让 WorkerEventStore 只保留有界事件回放。Gateway/Web 依同版本快照和事件处理缺口，再重跑 [207 条验收台账](../designs/testing/D-20261207-1057-session-execution-state-boundaries/cohort-207.md)。当前候选尚不满足可交付条件，不提交或部署。
+下一步补足 Front 重启期间旧 Worker 死亡后的所有者存活判断，核实成功终态晚于可恢复结果写入，然后让 WorkerEventStore 只保留有界事件回放。Gateway/Web 依同版本快照和事件处理缺口，再按本地台账复跑 207 条验收用例（`cohort-207.md`，存放位置及验收条件见[分层设计第 6 节](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md#6-验收条件与交接)）。当前候选尚不满足可交付条件，不提交或部署。
 
 仍待替换后移除的旧逻辑包括 Worker 的 `stream_processing_claim` 与 `_reconcile_execution_state` 多源聚合、Web 的 `ProcessingRoundGuard`/中断窗口、Goal 特殊终态、Gateway 的兄弟流终态暂缓，以及 Team stop monkey patch。这些路径还承担当前的订阅、恢复、任务取消或乱序隔离职责；删除前须让新状态存储和协议接管相同输入，否则本轮已观察到的队列与恢复失败会进一步扩大。
 

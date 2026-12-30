@@ -1133,10 +1133,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # JiuWenSwarmDeepAdapter._sync_mcp_servers_for_runtime): TUI loads the
         # global-default set on init, web loads nothing. Mirror the deep
         # adapter so session children inherit it via _new_session_scoped_adapter.
-        self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
-            or ""
-        ).strip() or getattr(self, "_channel_id", "")
+        self._channel_id = self._resolve_instance_channel_id(config)
 
         self._is_cron_execution = resolve_cron_execution_flag(
             channel_id=self._channel_id,

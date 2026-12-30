@@ -9,6 +9,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.control.repositories.session_repository import (
     handle_session_request,
 )
+from jiuwenswarm.server.runtime.session.session_info import to_session_info
 
 
 def _request(method: ReqMethod, params: dict | None = None, *, channel_id: str = "web") -> AgentRequest:
@@ -95,6 +96,115 @@ async def test_session_list_returns_stored_tags(
     assert sessions[0]["tags"] == ["待处理", "Review"]
     assert "tags" not in sessions[1]
     assert sessions[2]["tags"] == bad_tags
+
+
+@pytest.mark.asyncio
+async def test_session_list_projects_expert_template_for_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        {
+            "session_id": "expert",
+            "session_equipment": {
+                "agent_template_name": "demo-expert",
+                "plugin_names": ["p1"],
+                "mcp": ["m1"],
+                "preset_mcp_applied": ["m1"],
+            },
+        },
+        {"session_id": "no-expert", "session_equipment": {"agent_template_name": "", "plugin_names": ["p1"]}},
+        {"session_id": "legacy"},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
+    )
+
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST, channel_id="web"))
+
+    assert response.ok is True
+    assert response.payload["total"] == 3
+    items = {item["session_id"]: item for item in response.payload["sessions"]}
+    assert items["expert"]["session_equipment"] == {"agent_template_name": "demo-expert"}
+    assert "session_equipment" not in items["no-expert"]
+    assert "session_equipment" not in items["legacy"]
+    # 列表只带展示字段，元数据快照原样保留
+    assert sessions[0]["session_equipment"]["plugin_names"] == ["p1"]
+    assert sessions[0]["session_equipment"]["mcp"] == ["m1"]
+
+    tui_response = await handle_session_request(_request(ReqMethod.SESSION_LIST, channel_id="tui"))
+    tui_items = {item["session_id"]: item for item in tui_response.payload["sessions"]}
+    assert tui_items["expert"]["session_equipment"] == sessions[0]["session_equipment"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_id", ["web", "tui"])
+async def test_session_list_keeps_extension_data_separate(
+    monkeypatch: pytest.MonkeyPatch, channel_id: str,
+) -> None:
+    fields = {"tags": ["custom"], "session_id": "plugin", "review": {"steps": [1, None, False]}}
+    sessions = [
+        {"session_id": "one", "tags": ["Review"], "extension_data": fields, "channel_metadata": {"branch": "main"}},
+        {"session_id": "legacy"},
+        {"session_id": "two", "extension_data": {"stage": "done"}},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
+    )
+
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST, channel_id=channel_id))
+
+    assert response.ok
+    one, legacy, two = response.payload["sessions"]
+    assert one["session_id"] == "one" and one["tags"] == ["Review"]
+    assert one["extension_data"] == fields
+    assert ("channel_metadata" in one) == (channel_id == "tui")
+    assert legacy["extension_data"] == {} and legacy["tags"] == []
+    assert two["extension_data"] == {"stage": "done"} and two["tags"] == []
+    one["extension_data"]["review"]["steps"].clear()
+    assert fields["review"]["steps"] == [1, None, False]
+    assert "extension_data" not in sessions[1]
+
+
+@pytest.mark.parametrize("for_tui", [False, True])
+def test_session_info_copies_labels_and_nested_extension_fields(for_tui: bool) -> None:
+    metadata = {
+        "tags": ["Review"],
+        "extension_data": {"tags": ["custom"], "nested": {"items": [1, None, False, 1.5]}, "状态": "待处理"},
+    }
+    item = to_session_info(metadata, for_tui=for_tui)
+    assert item["tags"] == ["Review"]
+    assert item["extension_data"] == metadata["extension_data"]
+    item["tags"].clear()
+    item["extension_data"]["nested"]["items"].clear()
+    assert metadata["tags"] == ["Review"]
+    assert metadata["extension_data"]["nested"]["items"] == [1, None, False, 1.5]
+
+
+@pytest.mark.asyncio
+async def test_session_list_isolates_invalid_extension_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        {"session_id": "null", "extension_data": None},
+        {"session_id": "array", "extension_data": ["wrong"]},
+        {"session_id": "invalid-text", "extension_data": {"key": "\ud800"}},
+        {"session_id": "invalid-key", "extension_data": {"items": [{"\ud800": 1}]}},
+        {"session_id": "infinite", "extension_data": {"items": [float("inf")]}},
+        {"session_id": "invalid-number", "tags": ["ok"], "extension_data": {"key": float("nan")}},
+        {"session_id": "valid", "tags": "bad", "extension_data": {"nested": {"ok": True}}},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
+    )
+
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST))
+
+    assert response.ok
+    items = response.payload["sessions"]
+    assert len(items) == len(sessions)
+    assert all(item["extension_data"] == {} for item in items[:-1])
+    assert items[-1]["extension_data"] == {"nested": {"ok": True}}
+    assert items[-2]["tags"] == ["ok"] and items[-1]["tags"] == []
+    assert sessions[1]["extension_data"] == ["wrong"]
 
 
 @pytest.mark.asyncio

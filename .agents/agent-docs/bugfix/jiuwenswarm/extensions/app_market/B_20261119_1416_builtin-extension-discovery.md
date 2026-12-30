@@ -34,7 +34,7 @@ design_note: 本次为本地启动装配缺陷修复，依据现有应用市场�
 
 ## 关联设计与当前契约
 
-依据 [S_03_app-hub-distribution](../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) 与既有应用市场扩展契约：`app_market` 由 agent-gateway 的 ApplicationPlugin 扩展宿主加载，加载后通过 `bind_web_channel` 注册 `app_market.*` 方法。
+依据 [S_03_app-hub-distribution](../../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) 与既有应用市场扩展契约：`app_market` 由 agent-gateway 的 ApplicationPlugin 扩展宿主加载，加载后通过 `bind_web_channel` 注册 `app_market.*` 方法。
 
 ## 根因与修复决策
 
@@ -56,7 +56,7 @@ design_note: 本次为本地启动装配缺陷修复，依据现有应用市场�
 
 ## 2026-11-20 复查与修订
 
-Gateway 在自身进程中重新加载 dotenv，Swarm 侧保护启动器环境变量的做法无法覆盖这个加载入口。Gateway 既未指定配置目录、默认配置文件也不存在时，Swarm 本地启动改用实例配置。模板始终列出包内扩展目录，并保持自定义目录优先。配置迁移仅替换已知的旧本地默认表达式，并延续对空配置节和分布式配置的既有处理。当前契约见 [S_03_app-hub-distribution](../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)。
+Gateway 在自身进程中重新加载 dotenv，Swarm 侧保护启动器环境变量的做法无法覆盖这个加载入口。Gateway 既未指定配置目录、默认配置文件也不存在时，Swarm 本地启动改用实例配置。模板始终列出包内扩展目录，并保持自定义目录优先。配置迁移仅替换已知的旧本地默认表达式，并延续对空配置节和分布式配置的既有处理。当前契约见 [S_03_app-hub-distribution](../../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)。
 
 - Windows `.venv` 的 `test_builtin_extension_dirs.py` 5 项通过，覆盖空值、自定义目录、显式 Gateway 配置、已有独立配置与 AgentOS。
 - 使用锁定的 Gateway `d68e80bf` 源码，在空目录和自定义目录两种情况下验证旧配置迁移、重复迁移无额外改动、真实扩展发现和注册，并通过测试通道调用 `app_market.list`，均返回 `ok=True`。
@@ -92,4 +92,4 @@ Windows 上 12 项定向测试通过，覆盖配置生成、两个配置文件�
 
 本次在原有迁移入口精确识别这些旧默认值。共享配置改为 `${EXTENSION_DIRS:-};jiuwenswarm/extensions`；Gateway 已有配置和从旧共享配置生成的独立配置中，`${EXTENSION_DIRS:-}` 与 `${EXTENSION_DIRS:-agent_gateway/extensions}` 保留原表达式再追加包内目录，`${EXTENSION_DIRS:-jiuwenswarm/extensions}` 则规范化为 `${EXTENSION_DIRS:-};jiuwenswarm/extensions`，避免环境变量为空时重复扫描。显式空字符串、自定义目录、分布式配置和 AgentOS 配置不在本次匹配范围。
 
-Windows 项目 `.venv` 定向运行 `test_config.py`、`test_builtin_extension_dirs.py` 和 `test_personal_deploy_init.py` 的相关用例，23 项通过、191 项未选择；完整运行 `test_builtin_extension_dirs.py`，11 项通过。覆盖三个 Gateway 旧默认值、两个共享配置投影值及重复迁移幂等性；未做真实 Gateway 进程启动验证。当前契约见 [S_03_app-hub-distribution](../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)。
+Windows 项目 `.venv` 定向运行 `test_config.py`、`test_builtin_extension_dirs.py` 和 `test_personal_deploy_init.py` 的相关用例，23 项通过、191 项未选择；完整运行 `test_builtin_extension_dirs.py`，11 项通过。覆盖三个 Gateway 旧默认值、两个共享配置投影值及重复迁移幂等性；未做真实 Gateway 进程启动验证。当前契约见 [S_03_app-hub-distribution](../../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)。

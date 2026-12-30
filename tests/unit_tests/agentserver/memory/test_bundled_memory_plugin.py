@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 import pytest_asyncio
+import yaml
 
 from openjiuwen.core.events import Event as CoreEvent
 from openjiuwen.core.events import ExtensionEventBus, SessionContext
@@ -50,6 +51,7 @@ from jiuwenswarm.common.team_memory_binding import team_memory_key
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 from jiuwenswarm.extensions_v2 import assembly
+from jiuwenswarm.extensions_v2.event_types.server_end import register_server_end_event
 from jiuwenswarm.extensions_v2.event_types.session_end import register_session_end_event
 from jiuwenswarm.extensions_v2.management import ExtensionManager
 from jiuwenswarm.server import agent_ws_server
@@ -57,6 +59,58 @@ from jiuwenswarm.server.runtime import extension_package_manager as packages
 from jiuwenswarm.server.runtime import managed_memory_http as managed
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.server.runtime.memory_portal import get_memory_portal_service
+
+
+@pytest.fixture
+def memory_template(tmp_path):
+    shipped = Path(memory.__file__).resolve().parents[4] / "resources/config.yaml"
+    settings = yaml.safe_load(shipped.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"]
+    defaults = {key: settings[key] for key in ("mode", "managed", "transport_migrated")}
+    path = tmp_path / "template.yaml"
+    path.write_text(yaml.safe_dump({"memory": {"builtin": {"jiuwen": defaults}}}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("mode", ["http", "sdk", "${JIUWEN_MEMORY_MODE:-sdk}"])
+def test_legacy_transport_migrates_before_template_merge(tmp_path, memory_template, mode):
+    from jiuwenswarm.common.config import migrate_config_from_template
+
+    path = tmp_path / "config.yaml"
+    original = f"memory:\n  builtin:\n    jiuwen:\n      mode: {mode}\n      managed: false\n      agent_id: custom\n"
+    path.write_text(original, encoding="utf-8")
+    assert migrate_config_from_template(memory_template, path)
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"] == {
+        "mode": "local", "managed": True, "transport_migrated": True, "agent_id": "custom",
+    }
+    assert (tmp_path / "config.yaml.agent-memory-legacy.bak").read_text(encoding="utf-8") == original
+    assert not migrate_config_from_template(memory_template, path)
+    assert len(list(tmp_path.glob("*.bak"))) == 1
+
+
+@pytest.mark.parametrize("mode", ["http", "sdk"])
+def test_legacy_transport_preserves_user_choice_after_upgrade(tmp_path, memory_template, mode):
+    from jiuwenswarm.common.config import migrate_config_from_template
+
+    path = tmp_path / "config.yaml"
+    settings = {"mode": mode, "managed": False, "transport_migrated": True}
+    path.write_text(yaml.safe_dump({"memory": {"builtin": {"jiuwen": settings}}}), encoding="utf-8")
+    migrate_config_from_template(memory_template, path)
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"] == settings
+    assert not migrate_config_from_template(memory_template, path)
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_fresh_memory_defaults_need_no_legacy_migration(tmp_path, memory_template):
+    from jiuwenswarm.common.config import migrate_config_from_template
+
+    path = tmp_path / "config.yaml"
+    path.write_text("{}", encoding="utf-8")
+    assert migrate_config_from_template(memory_template, path)
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"] == {
+        "mode": "local", "managed": True, "transport_migrated": True,
+    }
+    assert not migrate_config_from_template(memory_template, path)
+    assert not list(tmp_path.glob("*.bak"))
 
 
 def test_optional_plugin_package_config_requires_mapping(tmp_path):
@@ -70,18 +124,18 @@ def test_optional_plugin_package_config_requires_mapping(tmp_path):
 
 
 @pytest.mark.parametrize("settings,env_mode,mode", [
-    ({}, "", "sdk"),
+    ({}, "", "local"),
     ({"base_url": "http://127.0.0.1:8137"}, "", "http"),
     ({"mode": "sdk", "connection": "local"}, "http", "sdk"),
-    ({"mode": " LOCAL ", "base_url": "http://127.0.0.1:8137"}, "http", "sdk"),
-    ({}, "local", "sdk"),
+    ({"mode": " LOCAL ", "base_url": "http://127.0.0.1:8137"}, "http", "local"),
+    ({}, "local", "local"),
 ])
 def test_bundled_and_builtin_memory_agree_on_transport(monkeypatch, settings, env_mode, mode):
     monkeypatch.setenv("JIUWEN_MEMORY_MODE", env_mode)
     monkeypatch.delenv("JIUWEN_MEMORY_BASE_URL", raising=False)
     config = {"memory": {"builtin": {"jiuwen": settings}}}
     assert get_jiuwen_builtin_mode(config) == mode
-    assert not plugin.plugin_uses_local_memory(settings)
+    assert plugin.plugin_uses_local_memory(settings) is (mode == "local")
 
 
 @pytest.mark.asyncio
@@ -133,8 +187,7 @@ async def test_unavailable_local_memory_does_not_fail_member_change(monkeypatch,
     not jiuwen_rail_builder.supports_local_memory(),
     reason="Run uv sync with the sibling agent-memory checkout for Local support",
 )
-@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
-async def test_local_revocations_reach_the_local_membership(monkeypatch):
+async def test_local_revocations_reach_the_local_membership(monkeypatch, tmp_path):
     from jiuwen_memory import api
     from jiuwen_memory.api import Scope
     from jiuwen_memory_adapter.jiuwenswarm import agent_memory_provider
@@ -152,25 +205,31 @@ async def test_local_revocations_reach_the_local_membership(monkeypatch):
     targets = [Scope(org=owner[0], space=owner[1], user=owner[2], agent="expert:poster")]
     membership = SimpleNamespace(
         owner=owner, active_collective_members=AsyncMock(return_value=targets),
-        detach_collective=AsyncMock(),
+        attach_collective=AsyncMock(), detach_collective=AsyncMock(),
     )
     provider = SimpleNamespace(
         local_collective_membership=lambda: membership, initialize=AsyncMock(), shutdown=AsyncMock(),
     )
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
-    monkeypatch.setattr(agent_memory_provider, "AgentMemoryMemoryProvider", lambda **_: provider)
+    monkeypatch.delenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", raising=False)
+    monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(tmp_path / "unrelated-home"))
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
+    factory = Mock(return_value=provider)
+    monkeypatch.setattr(agent_memory_provider, "AgentMemoryMemoryProvider", factory)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: True)
     monkeypatch.setattr(managed, "managed_memory_http", NoJournal())
     monkeypatch.setattr(
         "jiuwenswarm.common.team_memory_binding.resolve_expert_memory_subject", lambda *args: "expert:poster",
     )
     config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {
-        "mode": "local", "install_id": "jiuwenswarm-test",
+        "mode": "local", "managed": True, "install_id": "jiuwenswarm-test",
     }}}}
     monkeypatch.setattr(jiuwen_rail_builder, "load_memory_config", lambda: config)
     ctx = SimpleNamespace(memory_group=None, memory_experts=[], config=config,
                           memory_team="test-team", memory_project="test-project")
 
+    await team_memory_members.change_expert_membership(ctx, "poster-instance", {}, added=True)
+    assert [call.args[0].id for call in membership.attach_collective.await_args_list] == ["test-team", "test-project"]
     await team_memory_members.change_expert_membership(ctx, "poster-instance", {}, added=False)
 
     removed = membership.detach_collective.await_args_list
@@ -183,6 +242,9 @@ async def test_local_revocations_reach_the_local_membership(monkeypatch):
     await revoke_expert_group_memory("studio")
     await revoke_expert_template_memory("writer")
 
+    expected_home = str((tmp_path / "memory" / "agent-memory").resolve())
+    assert [call.kwargs["local_home"] for call in factory.call_args_list] == [expected_home] * 4
+    assert "home" not in config["memory"]["builtin"]["jiuwen"]
     group, template = membership.detach_collective.await_args_list
     group_team = team_memory_key(*jiuwen_rail_builder.get_collective_memory_owner(config), "studio")
     assert (group.args[0].org, group.args[0].space, group.args[0].kind, group.args[0].id) == (
@@ -201,7 +263,11 @@ def test_collective_dimension_supports_legacy_storage_export(monkeypatch):
 
 
 @pytest.fixture
-def memory_service():
+def memory_service(monkeypatch):
+    from jiuwenswarm.server.runtime import memory_local_service
+
+    # Extension shutdown also closes the Local owner when a test uses HTTP.
+    monkeypatch.setattr(memory_local_service, "local_memory_service", memory_local_service.LocalMemoryServiceOwner())
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -543,7 +609,13 @@ def test_stop_defers_runtime_close_until_active_handler_finishes(tmp_path, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("startup_fails", [False, True])
-async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, monkeypatch, startup_fails):
+async def test_workswarm_starts_built_in_memory_http_on_first_use(tmp_path, monkeypatch, startup_fails):
+    from jiuwenswarm.server.runtime import memory_service
+
+    owner = memory_service.BundledMemoryService()
+    listener = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(memory_service, "bundled_memory_service", owner)
+    monkeypatch.setattr(managed, "managed_memory_http", listener)
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
     host = {"memory": {"builtin": {"jiuwen": {"user_id": "local-tester",
         "mode": "sdk", "base_url": "https://unused.example.test", "api_key": "old-key",
@@ -552,8 +624,10 @@ async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, mon
     monkeypatch.setattr(managed, "get_config", lambda: host)
     monkeypatch.setattr(agent_ws_server, "reset_harness_packages_state", lambda: None)
     monkeypatch.setattr("jiuwenswarm.common.auth.remote_config.warm_up_in_background", lambda: None)
+    start_memory = Mock(wraps=listener.start)
     if startup_fails:
-        monkeypatch.setattr(managed, "bundled_memory_http_config", Mock(side_effect=ValueError("invalid memory configuration")))
+        start_memory.side_effect = ValueError("invalid memory configuration")
+    monkeypatch.setattr(listener, "start", start_memory)
     server = agent_ws_server.AgentWebSocketServer()
     runtime_started = asyncio.Event()
 
@@ -568,8 +642,11 @@ async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, mon
     try:
         await server.start(bind_transport=False)
         await asyncio.wait_for(runtime_started.wait(), timeout=10)
+        start_memory.assert_not_called()
         if startup_fails:
-            assert not managed.managed_memory_http.status()["running"]
+            with pytest.raises(ValueError, match="invalid memory configuration"):
+                await plugin.system_memory_options(host)
+            start_memory.assert_called_once()
             return
         options = await plugin.system_memory_options(host)
         assert options["mode"] == "http"
@@ -585,7 +662,10 @@ async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, mon
             )
         assert response.status_code == 200, response.text
     finally:
-        await server.stop()
+        try:
+            await server.stop()
+        finally:
+            await owner.shutdown()
 
     assert managed.managed_memory_http.status() == {"running": False}
     with pytest.raises(ValueError, match="service is not running"):
@@ -1072,6 +1152,13 @@ def _turn(*args):
 
 @pytest_asyncio.fixture
 async def mounted(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime import memory_service
+
+    monkeypatch.setattr(memory_service, "bundled_memory_service", memory_service.BundledMemoryService())
+    monkeypatch.setattr(managed.managed_memory_http, "status", lambda: {"running": True})
+    original_factory = jiuwen_rail_builder._instantiate_memory_provider
+    original_connection = jiuwen_rail_builder.memory_connection_options
+    original_resolver = plugin.resolve_memory_plugin_options
     provider = SimpleNamespace(
         initialize=AsyncMock(), shutdown=AsyncMock(), prefetch=AsyncMock(return_value="likes apples"),
         sync_turn=AsyncMock(), bind_system_memory_turn=_turn,
@@ -1096,6 +1183,7 @@ async def mounted(tmp_path, monkeypatch):
     request = SimpleNamespace(session_id="session-1", channel_id="web", params={"mode": "agent"})
     adapter = SimpleNamespace(get_plugin_runtime_host=lambda: host)
     bus = ExtensionEventBus()
+    register_server_end_event(bus)
     register_session_end_event(bus)
     manager = ExtensionManager(tmp_path / "installed", report_path=tmp_path / "report.yaml")
 
@@ -1110,10 +1198,54 @@ async def mounted(tmp_path, monkeypatch):
     try:
         yield SimpleNamespace(
             provider=provider, agent=agent, host=host, request=request, adapter=adapter,
+            original_factory=original_factory, original_connection=original_connection,
+            original_resolver=original_resolver,
             bus=bus, manager=manager, session=SessionContext("session-1", agent_id="main"),
         )
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile,extract,writable,expected", [
+    ("work", False, True, ["write", "close"]),
+    ("work", True, True, ["write", "extract", "close"]),
+    ("work", True, False, ["close"]),
+    ("code", True, True, ["write", "close"]),
+])
+async def test_local_system_routing_survives_worker_preparation(
+    mounted, monkeypatch, profile, extract, writable, expected,
+):
+    from jiuwenswarm.extensions_v2.event_types.session_end import (
+        EndInvocation, SessionEndInput, SessionResume, bind_end_invocation,
+    )
+    from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", raising=False)
+    identity = {"user_id": "alice", "scope_id": "org", "agent_id": "writer", "session_id": "custom"}
+    mounted.host.profile = profile
+    settings = {"mode": "local", "managed": True, "session_end_extract": extract, **identity}
+    mounted.host.config["memory"]["builtin"]["jiuwen"] = settings
+    connection = {"mode": "local", "connection": "local", "install_id": "prepared", "local_home": "test-home"}
+    monkeypatch.setattr(local_memory_service, "prepare", AsyncMock(return_value=connection))
+    assert await plugin.system_memory_options(mounted.host.config) == {
+        **connection, **identity, "session_end_extract": extract,
+    }
+    order = []
+    mounted.provider.sync_turn.side_effect = lambda *a, **k: order.append("write")
+    mounted.provider.on_session_end = AsyncMock(side_effect=lambda _: order.append("extract"))
+    mounted.provider.shutdown.side_effect = lambda: order.append("close")
+    with memory.memory_access_scope((True, writable)):
+        async with memory.bind_memory_request(mounted.request, mounted.adapter):
+            await mounted.bus.trigger(CoreEvent("turn.start", TurnStartInput("turn-1", "hello")), mounted.session)
+            complete = TurnCompleteInput("turn-1", "completed", "saved")
+            await mounted.bus.trigger(CoreEvent("turn.complete", complete), mounted.session)
+    mounted.provider.initialize.assert_awaited_once_with(**identity, space="")
+    end = SessionEndInput("other", "session-1", SessionResume("session-1"))
+    with bind_end_invocation(EndInvocation(end)):
+        await mounted.bus.trigger(CoreEvent("session.end", end), mounted.session)
+    assert order == expected
 
 
 @pytest.mark.asyncio
@@ -1539,6 +1671,159 @@ async def _run_native_team_round(bus, context, monkeypatch):
         await harness.stop()
         await session.post_run()
         Runner.set_extension_bus(previous)
+
+
+@pytest.fixture
+def team_extractor_endpoint():
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = json.loads(payload["messages"][-1]["content"])
+            source = next(segment for segment in prompt["source_segments"] if segment["role"] == "user")
+            fact = {
+                "kind": "user_fact", "destination": "user_profile", "source_id": source["id"],
+                "content": source["text"], "evidence": source["text"],
+            }
+            response = json.dumps({
+                "id": "test", "object": "chat.completion", "model": "test",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps([fact])},
+                             "finish_reason": "stop"}],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize("profile", ["work", "code", "team"])
+async def test_system_events_reach_real_local_http_and_worker_stops_process(
+    mounted, tmp_path, monkeypatch, profile, team_extractor_endpoint,
+):
+    """Use real Local HTTP, credentials, durable turns and an owned subprocess."""
+    pytest.importorskip("jiuwen_memory_entry.local.swarm")
+    from jiuwen_memory_entry.local.home import MemoryHome, ModelSettings, init_home
+    from jiuwen_memory_entry.local import discovery
+    from jiuwen_memory_entry.local.turns import TurnStore
+    from jiuwenswarm.agents.harness.common.memory import local_connection
+    from jiuwenswarm.common import config as host_config
+    from jiuwenswarm.server.runtime import memory_local_service, memory_service
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _LocalClient
+
+    env = mounted
+    monkeypatch.setattr(plugin, "resolve_memory_plugin_options", env.original_resolver)
+    env.host.profile = profile
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
+    home = MemoryHome(tmp_path / "memory" / "agent-memory" if profile == "team" else tmp_path / "worker-memory")
+    init_home(home, document_root=home.root / "documents", model=ModelSettings(), swarm_managed=True)
+    settings = yaml.safe_load(home.service_config.read_text(encoding="utf-8"))
+    api = settings["memory_api"]
+    api["globals"]["watch_document"] = False
+    api["tokenizer"] = {"default": {"target": "whitespace"}}
+    api["shadow_index"]["default"]["params"]["tokenizer"] = "default"
+    api["llm"] = {"default": "echo"}
+    if profile == "team":
+        api["llm"] = {"default": "openai"}
+        api["globals"].update(
+            llm_base_url=team_extractor_endpoint, llm_model="test", llm_api_key="synthetic-test-key",
+        )
+    api["embedder"] = {"default": {"target": "hashing", "params": {"tokenizer": "default", "embedder_dim": 64}}}
+    api["extractor"] = {
+        name: {"target": "keyword", "params": {"tokenizer": "default"}}
+        for name in ("default", "document_fact")
+    }
+    api["reranker"] = {"default": {"target": "overlap", "params": {"tokenizer": "default"}}}
+    home.service_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    env.host.config["memory"]["builtin"]["jiuwen"] = {
+        "mode": "local", "managed": True, "allow_capture_all": True, "project": "test-project",
+    }
+    if profile != "team":
+        env.host.config["memory"]["builtin"]["jiuwen"]["home"] = str(home.root)
+    enabled = {"value": True}
+    monkeypatch.setattr(host_config, "get_config", lambda: env.host.config)
+    monkeypatch.setattr(host_config, "get_config_raw", lambda: env.host.config)
+    monkeypatch.setattr(memory_service, "bundled_memory_enabled", lambda: enabled["value"])
+    monkeypatch.setattr(memory_service, "save_bundled_memory_enabled", lambda value: enabled.update(value=value))
+    monkeypatch.setattr(jiuwen_rail_builder, "_instantiate_memory_provider", env.original_factory)
+    monkeypatch.setattr(jiuwen_rail_builder, "memory_connection_options", env.original_connection)
+    persisted = {}
+    monkeypatch.setattr(local_connection, "_persist_connection", persisted.update)
+    owner = memory_local_service.LocalMemoryServiceOwner()
+    monkeypatch.setattr(memory_local_service, "local_memory_service", owner)
+    lifecycle = memory_service.bundled_memory_service
+    local_post = _LocalClient._local_post
+    calls = []
+
+    async def post(client, path, payload):
+        result = await local_post(client, path, payload)
+        calls.append((path, result))
+        return result
+
+    monkeypatch.setattr(_LocalClient, "_local_post", post)
+    try:
+        assert owner._owner is None
+        turn_id = "turn-1"
+        if profile == "team":
+            config = env.host.config
+            builtin = config["memory"]["builtin"]
+            builtin["provider"] = "jiuwen"
+            context = SimpleNamespace(
+                session_id=env.session.session_id, mode="team.work", memory_team="team",
+                memory_project=builtin["jiuwen"]["project"], member_name="team_leader",
+                memory_group="", memory_experts=(), extras={}, config=config,
+            )
+            turn_id = await _run_native_team_round(env.bus, context, monkeypatch)
+        else:
+            async with memory.bind_memory_request(env.request, env.adapter):
+                await env.bus.trigger(CoreEvent("turn.start", TurnStartInput(turn_id, "I like apples.")), env.session)
+                complete = TurnCompleteInput(turn_id, "completed", "I will remember.")
+                await env.bus.trigger(CoreEvent("turn.complete", complete), env.session)
+        assert owner._owner is not None and discovery.probe(owner._owner.instance)
+        if profile == "team":
+            from jiuwenswarm.agents.harness.common.memory.local_documents import local_document_binding
+
+            assert "home" not in persisted
+            reloaded = {"memory": {"builtin": {"jiuwen": {**builtin["jiuwen"], **persisted}}}}
+            root, agent = await asyncio.to_thread(local_document_binding, reloaded)
+            assert root == (home.root / "documents").resolve() and agent
+        extension = next(value for value in memory._EXTENSIONS.values() if value._sessions)
+        state = next(iter(extension._sessions.values()))
+        assert state.provider._connection == "local"
+        children = tuple(owner._owner._processes)
+        await lifecycle.set_enabled(False)
+        assert children and all(process.poll() is not None for process in children)
+        assert owner._owner is None
+        assert any(path.endswith("/recall") and result[0] == 200 for path, result in calls), calls
+        assert any(path.endswith("/capture") and result[1].get("status") == "committed" for path, result in calls), calls
+        if profile == "team":
+            assert any(
+                "I like strawberries." in document.read_text(encoding="utf-8")
+                for document in (home.root / "documents").rglob("USER.md")
+            )
+        store = TurnStore(home.data_dir / "local_turns.db")
+        try:
+            operations = store.list_operations(("committed",))
+            assert any(op.key.turn_id == turn_id for op in operations), operations
+        finally:
+            store.close()
+        await lifecycle.set_enabled(True)
+        assert owner._owner is not None and discovery.probe(owner._owner.instance)
+        reopened = tuple(owner._owner._processes)
+        await lifecycle.shutdown()
+        assert reopened and all(process.poll() is not None for process in reopened)
+    finally:
+        await lifecycle.shutdown()
 
 
 def test_shipped_memory_is_builtin(tmp_path):

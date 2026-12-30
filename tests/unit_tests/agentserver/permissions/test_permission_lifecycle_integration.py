@@ -312,6 +312,86 @@ async def test_full_access_preserves_rejection_of_pending_evolution_approval(lif
     assert isinstance(fresh, ApproveResult)
 
 
+@pytest.mark.parametrize("mode", ["agent", "code"])
+@pytest.mark.parametrize(("inherited", "config", "expected"), [
+    ("web", None, "web"),
+    ("web", {}, "web"),
+    ("web", {"channel_id": None}, "web"),
+    ("web", {"channel_id": "  "}, "web"),
+    ("web", {"channel_id": " tui "}, "tui"),
+    ("tui", {"channel_id": ""}, "tui"),
+    ("tui", {"channel_id": "web"}, "web"),
+    (None, {}, None),
+])
+async def test_child_assembly_preserves_channel_before_permission_selection(
+    monkeypatch, mode, inherited, config, expected,
+):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    root = JiuwenSwarmCodeAdapter() if mode == "code" else interface_deep.JiuWenSwarmDeepAdapter()
+    root._channel_id = inherited
+    child = root._new_session_scoped_adapter("lifecycle")
+    # Stop at the first checkpoint, after production routing and before model setup.
+    monkeypatch.setattr(child, "set_checkpoint", AsyncMock(side_effect=RuntimeError("checkpoint")))
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda sid: {
+        "channel_id": "web", "permission_selection": {"profile": "default", "revision": 1},
+    })
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        await child._create_instance(config, mode=mode, sub_mode="normal")
+    assert child._channel_id == expected
+    assert child._allows_session_permission_selection() is (expected == "web")
+    effective = child._session_permission_config({"permissions": {"enabled": False}})
+    assert effective["permissions"]["enabled"] is (expected == "web")
+
+
+@pytest.mark.parametrize(("initial", "updated"), [("en", "cn"), ("cn", "en")])
+@pytest.mark.parametrize("answer_key", ["interrupt", "call", "stale"])
+async def test_evolution_language_survives_only_matching_replay(
+    lifecycle, monkeypatch, tmp_path, initial, updated, answer_key,
+):
+    from openjiuwen.core.single_agent.interrupt.response import InterruptKind, InterruptRequest
+    from openjiuwen.harness.tools.tool_discovery.bm25 import BM25ToolIndex
+
+    adapter, agent = lifecycle.adapter, lifecycle.instance
+    monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: initial)
+    adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
+    await adapter._ensure_active_evolution_rails_registered()
+    tool = ToolCall(id="call", name="evolve_skill_experiences", arguments="{}", type="function")
+
+    def fingerprint():
+        return BM25ToolIndex.tool_fingerprint(agent.ability_manager.get(tool.name).tool_info())
+
+    original = fingerprint()
+    pending = InterruptRequest(interrupt_id="pending", interrupt_kind=InterruptKind.SKILL_EVOLUTION_APPROVAL)
+    state = ToolInterruptionState(
+        ai_message=AssistantMessage(content="", tool_calls=[tool]), iteration=1,
+        interrupted_tools={tool.id: ToolInterruptEntry(tool_call=tool, interrupt_requests={tool.id: pending})},
+    )
+    session = Mock(get_state=Mock(return_value=state))
+    monkeypatch.setattr(agent, "_loop_session", session)
+    monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: updated)
+    await adapter._ensure_active_evolution_rails_registered()
+    assert fingerprint() == original
+    query = InteractiveInput()
+    if answer_key == "interrupt":
+        query.answer("pending", {"action": "reject"})
+    else:
+        query.update(answer_key, {"action": "reject"})
+    request = AgentRequest(
+        request_id="answer", session_id="lifecycle", channel_id="web", req_method=ReqMethod.CHAT_SEND, params={},
+    )
+    with pytest.raises(asyncio.CancelledError):
+        async with adapter._permission_request_admission(request, {"query": query}):
+            # Core clears this state before it replays the deferred tool.
+            session.get_state.return_value = None
+            await adapter._ensure_active_evolution_rails_registered()
+            assert (fingerprint() == original) is (answer_key != "stale")
+            raise asyncio.CancelledError
+    await adapter._ensure_active_evolution_rails_registered()
+    assert fingerprint() != original
+
+
 async def test_pending_manual_owner_does_not_allocate_smart_binding(lifecycle, monkeypatch):
     h = lifecycle
     resolver = Mock(side_effect=AssertionError("must not prepare Smart paths yet"))

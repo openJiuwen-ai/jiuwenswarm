@@ -45,9 +45,8 @@ def register_colleague_notifier(notifier: Callable[[str, str, Any], Awaitable[bo
     _colleague_notifier = notifier
 
 
-# Feature gate for this release: force-disable group auto-reply for both new and existing groups.
-# Flip back to True when re-enabling the feature.
-AUTO_REPLY_FEATURE_ENABLED = False
+# The release gate allows each group to opt in independently.
+AUTO_REPLY_FEATURE_ENABLED = True
 
 
 def enabled(group: dict) -> bool:

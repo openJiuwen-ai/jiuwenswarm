@@ -177,7 +177,8 @@ WebSocket 一问一答，失败响应 `ok=false`，`payload` 含 `type`、`error
 | `mcps` | object[] | 连接器或包内 MCP 卡片，额外含 `kind`：`package` / `connector` |
 | `quickInputs` | string[] | 快捷输入 |
 | `persona` | string | Hub 资料提供的专家人设；无则空串 |
-| `memory_access` | object \| null | 记忆插件访问配置 |
+
+早期设计中的 `memory_access` 字段未实现，现已弃用。`plugin_packages.show` 不返回记忆服务状态。
 
 失败：`PLUGIN_NOT_FOUND`、`PLUGIN_BAD_REQUEST`、`PLUGIN_INTERNAL`。
 
