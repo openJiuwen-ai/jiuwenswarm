@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 
 from openjiuwen.core.kv_cache.kv_cache_config import (
     KVC_TERMINAL_CLEANUP_TIMEOUT_SECONDS,
@@ -58,22 +58,8 @@ class KVCacheSessionLifecycleParticipant:
         )
 
     async def release_resources(self, target: SessionLifecycleTarget) -> None:
-        binding_scope = nullcontext()
         if not self._target_supports_affinity(target):
-            from jiuwenswarm.common import eval_sessions
-            from jiuwenswarm.common.eval_mode import is_normal_evaluation
-            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
-                bound_model_only,
-            )
-
-            if target.kind is not SessionKind.AGENT or not is_normal_evaluation(target.descriptor.mode):
-                return
-            metadata = eval_sessions.read(target.descriptor.session_id)
-            if metadata is None or metadata.get("model_selection") is not None:
-                return
-            # Normal can infer with the default model without persisting a selection.
-            # Only Core's live binding may authorize eviction for this turn.
-            binding_scope = bound_model_only()
+            return
         # Keep Session construction lazy: when KVC is disabled this participant
         # is never installed, so the OFF path does not load Agent Core's KVC
         # session implementation or perform KVC-derived work.
@@ -90,7 +76,7 @@ class KVCacheSessionLifecycleParticipant:
             kv_cache_runtime=self._runtime,
         )
         async with asyncio.timeout(KVC_TERMINAL_CLEANUP_TIMEOUT_SECONDS):
-            with binding_scope:
+            with self._binding_scope(target.descriptor.session_id):
                 await session.release_kvc()
 
     async def delete_failed(
@@ -191,13 +177,22 @@ class KVCacheSessionLifecycleParticipant:
     @staticmethod
     def _target_supports_affinity(target: SessionLifecycleTarget) -> bool:
         from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
+            get_session_model_selection,
             session_has_kv_cache_affinity_capability,
         )
 
         try:
-            return session_has_kv_cache_affinity_capability(
-                target.descriptor.session_id
-            )
+            sid = target.descriptor.session_id
+            # Track view and task state even before the first inference binds a model.
+            if (
+                target.kind is SessionKind.AGENT
+                and target.descriptor.mode in {
+                    "normal", "minimal", "agent.work.normal", "agent.code.normal", "agent", "code", "code.normal",
+                }
+                and get_session_model_selection(sid) is None
+            ):
+                return True
+            return session_has_kv_cache_affinity_capability(sid)
         except Exception:
             _LOGGER.warning(
                 "KVC Session capability resolution failed; skip lifecycle action: "
@@ -206,6 +201,18 @@ class KVCacheSessionLifecycleParticipant:
                 exc_info=True,
             )
             return False
+
+    @staticmethod
+    def _binding_scope(session_id: str) -> AbstractContextManager[None]:
+        """Never synthesize a cache target for a session using an implicit model."""
+        from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
+            bound_model_only,
+        )
+        from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
+            get_session_model_selection,
+        )
+
+        return bound_model_only() if get_session_model_selection(session_id) is None else nullcontext()
 
     def _schedule(
         self,
@@ -241,7 +248,8 @@ class KVCacheSessionLifecycleParticipant:
         method = (
             session.suspend_kvc if action.action == "offload" else session.prepare_kvc
         )
-        await method()
+        with self._binding_scope(action.session_id):
+            await method()
 
     @staticmethod
     def _log_task_failure(task: asyncio.Task[None]) -> None:

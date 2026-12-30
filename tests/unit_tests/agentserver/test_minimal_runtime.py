@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 import json
 import asyncio
 from pathlib import Path
@@ -35,6 +36,8 @@ if os.name != "nt":
 @contextmanager
 def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_args=None, tool_batch=None,
                 reviewer_reply=None, tool_call_at=1, tool_sequence=None, stall_first_stream=False):
+    # Keep the SDK's lazy module imports outside the first cache management timeout.
+    import_module("openai.resources.chat")
     calls = []
     retry_started = threading.Event()
 
@@ -210,6 +213,69 @@ async def test_normal_eval_evicts_only_the_bound_model_session(sdk, monkeypatch,
             }
         finally:
             eval_sessions.release(turn.session_id)
+            await adapter.cleanup()
+            await kv_cache_application_runtime.close_kv_cache_runtime()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore", [False, True], ids=["warm", "restored"])
+async def test_normal_follow_up_keeps_history_and_uses_the_inference_binding(sdk, monkeypatch, tmp_path, restore):
+    from jiuwenswarm.runtime.session_lifecycle import (
+        SessionDescriptor, SessionExecutionEvent, SessionExecutionFinishedEvent, SessionForegroundEvent,
+        SessionInputIntentEvent, SessionKind, SessionLifecycleTarget,
+    )
+    from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_application_runtime, kv_cache_model_provider
+    from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_session_lifecycle_participant import (
+        KVCacheSessionLifecycleParticipant,
+    )
+
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "0")
+    monkeypatch.setattr(kv_cache_application_runtime, "_runtime", None)
+    monkeypatch.setattr(kv_cache_model_provider, "get_session_model_selection", lambda _sid: None)
+    first = request()
+    target = SessionLifecycleTarget(
+        descriptor=SessionDescriptor(
+            session_id=first.session_id, channel_id=first.channel_id, mode="normal", work_mode="normal",
+        ),
+        kind=SessionKind.AGENT,
+    )
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        config = adapter._config_cache
+        config["kv_cache_affinity_config"] = {"enable_kv_cache_affinity": True}
+        config["models"]["defaults"][0]["model_client_config"]["extensions"] = {
+            "kv_cache": {"mode": "affinity", "affinity_field": "agent_hint"},
+        }
+        monkeypatch.setattr(kv_cache_model_provider, "get_config", lambda: config)
+        participant = KVCacheSessionLifecycleParticipant(kv_cache_application_runtime.get_kv_cache_runtime())
+        try:
+            await participant.foreground_changed(SessionForegroundEvent(target, "view", True))
+            await participant.execution_started(SessionExecutionEvent(target, first.request_id))
+            result = await adapter.process_message_impl(first, {"query": "FIRST_TURN_MARKER"})
+            assert result.ok
+            participant.execution_finished(SessionExecutionFinishedEvent(target, first.request_id, True))
+            await participant.foreground_changed(SessionForegroundEvent(target, "view", False, has_history=True))
+            await asyncio.gather(*participant._tasks)
+            if restore:
+                assert await adapter.cleanup_session_adapter(first.session_id)
+            await participant.session_input_intent(SessionInputIntentEvent(target, has_history=True, view_id="view"))
+            await asyncio.gather(*participant._tasks)
+            result = await adapter.process_message_impl(request(first.session_id), {"query": "FOLLOW_UP_MARKER"})
+            assert result.ok
+            await participant.before_delete(target)
+            await participant.release_resources(target)
+
+            assert [call["stream"] for call in calls] == [True, False, False, True, False]
+            assert "FIRST_TURN_MARKER" in str(calls[3]["messages"])
+            assert "FOLLOW_UP_MARKER" in str(calls[3]["messages"])
+            assert all(call["agent_hint"]["session_id"] == first.session_id for call in calls)
+            for index, action in ((1, "offload"), (2, "prefetch"), (4, "evict")):
+                assert calls[index]["agent_hint"]["context_management"] == {
+                    "manage_request": True, "edits": [{"type": action, "target": "session"}],
+                }
+        finally:
+            await participant.delete_committed(target)
+            await participant.close()
             await adapter.cleanup()
             await kv_cache_application_runtime.close_kv_cache_runtime()
 
