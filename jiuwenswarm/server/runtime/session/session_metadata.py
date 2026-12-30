@@ -1023,10 +1023,14 @@ def _read_metadata_with_status(
     if transient is not None:
         return transient, False
     if lifecycle_state is None:
-        lifecycle_state = lc.state("session", session_id)
+        # Only the read path reuses the stamped lifecycle image; a cache-busting
+        # read goes to disk for the lifecycle state as it does for the metadata.
+        lifecycle_state = (
+            lc.state("session", session_id) if cache_bust else lc.session_state_image(session_id)
+        )
     generation = lifecycle_state.get("generation", 0)
     if lifecycle_state.get("write_blocked") or (
-        lc.session_paths(session_id)[1].exists() if archived is None else archived
+        lc.session_location(session_id).archived_exists if archived is None else archived
     ):
         # lifecycle 保护路径有独立的 raw_metadata 语义，此处不判定损坏。
         return lc.raw_metadata(session_id), False
@@ -2733,8 +2737,10 @@ def get_session_metadata(
     transient = eval_sessions.read(session_id)
     if transient is not None:
         return transient
-    lifecycle_state = lc.state("session", session_id)
-    if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
+    lifecycle_state = (
+        lc.state("session", session_id) if cache_bust else lc.session_state_image(session_id)
+    )
+    if lifecycle_state.get("write_blocked") or lc.session_location(session_id).archived_exists:
         metadata = lc.raw_metadata(session_id)
         if isinstance(metadata, dict) and metadata and not metadata.get("session_id"):
             metadata = {**metadata, "session_id": session_id}
@@ -3453,8 +3459,7 @@ def get_all_sessions_metadata(
         # list must hide the Session while cleanup runs in the background.
         if lc.logically_deleted(state) or lc.logically_archived(state):
             continue
-        archived = lc.session_paths(session_id)[1].exists()
-        if archived:
+        if lc.session_paths(session_id)[1].exists():
             continue
         metadata, metadata_read_failed = _read_metadata_with_status(
             session_id, lifecycle_state=state, archived=False
