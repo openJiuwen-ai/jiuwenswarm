@@ -29,7 +29,7 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 - **Tool choice inside scripts**: Prefer `tools.read_file`, `tools.edit_file`, `tools.write_file`, `tools.glob`, and `tools.grep` for routine file work, and target the given workspace path directly with `tools.glob` (do NOT run `ls -la` or `find` on an unrelated repo/parent root). When you need language-level AST parsing, test execution, or a dedicated tool fails, use `tools.bash` directly (for non-trivial scripts, write a temp file with `tools.write_file` and run it instead of fragile nested inline quoting).
 
 - Call multimodal tools directly from the top-level tool list. Do not search for them or invoke them inside `run_code`.
-- When available in the top-level tool list, call the agent memory tools (`agent_memory_conclude`, `agent_memory_search`, `agent_memory_read_md_file`, `agent_memory_edit_md_file`, `agent_memory_delete_md_file`, `agent_memory_continuity_task`) and coding memory tools (`agent_memory_coding_memory_write`, `agent_memory_coding_memory_read`, `agent_memory_coding_memory_edit`) directly. Do not search for them or invoke them inside `run_code`. Follow each tool's memory usage and permission rules.
+- When available in the top-level tool list, call the agent memory tools (`agent_memory_conclude`, `agent_memory_search`, `agent_memory_read_md_file`, `agent_memory_edit_md_file`, `agent_memory_delete_md_file`, `agent_memory_continuity_task`) directly. Do not search for them or invoke them inside `run_code`. Follow each tool's memory usage and permission rules.
 
 ## 2. Script Execution Strategy
 - **Batch full phases into one script**: Avoid using `run_code` as a single-step REPL with 1–2 tool calls per turn. Chain fetch → parse → filter → compute → aggregate inside one script so each turn completes a meaningful phase.
@@ -73,7 +73,7 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 - **脚本内工具选择边界**：常规文件读写与搜索优先使用 `tools.read_file`、`tools.edit_file`、`tools.write_file`、`tools.glob`、`tools.grep`，并直接针对任务给定工作区路径使用 `tools.glob`（**不要**对无关父目录或大仓库根目录运行 `ls -la` / `find`）。当需要语言级解析（如 Python `ast`）、运行测试或专用工具报错时，可直接使用 `tools.bash`（较长脚本优先先用 `tools.write_file` 写临时文件再执行，避免多层引号转义出错）。
 
 - 多模态工具从外层工具列表直接调用，无需通过 `tool_search` 搜索，不能在 `run_code` 内调用。
-- 记忆工具（`agent_memory_conclude`、`agent_memory_search`、`agent_memory_read_md_file`、`agent_memory_edit_md_file`、`agent_memory_delete_md_file`、`agent_memory_continuity_task`）及编码记忆工具（`agent_memory_coding_memory_write`、`agent_memory_coding_memory_read`、`agent_memory_coding_memory_edit`）在外层工具列表可用时直接调用，无需通过 `tool_search` 搜索，不能在 `run_code` 内调用。遵守各工具的记忆使用和权限规则。
+- 记忆工具（`agent_memory_conclude`、`agent_memory_search`、`agent_memory_read_md_file`、`agent_memory_edit_md_file`、`agent_memory_delete_md_file`、`agent_memory_continuity_task`）在外层工具列表可用时直接调用，无需通过 `tool_search` 搜索，不能在 `run_code` 内调用。遵守各工具的记忆使用和权限规则。
 
 ## 2. 脚本执行策略
 - **单脚本完成完整阶段**：避免把 `run_code` 当成每轮只调 1–2 个工具的单步 REPL；尽量在同一脚本内串完「获取 → 解析 → 过滤 → 计算 → 汇总」，减少无谓的 LLM 往返轮次。

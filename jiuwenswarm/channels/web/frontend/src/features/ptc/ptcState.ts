@@ -240,6 +240,15 @@ export function applyPtcActivityToState(
     consoleChunks: [],
   };
 
+  // A stop acknowledgement can arrive before the last stream chunks.
+  if (isTerminalPtcStatus(existing.status) && (
+    payload.kind === 'subcall_start' ||
+    (payload.kind === 'run_status' && (
+      existing.status === 'cancelled' || existing.status === 'interrupted' ||
+      !isTerminalPtcStatus(normalizeRunStatus(payload.status))
+    ))
+  )) return state;
+
   const toolCallIds =
     parentToolCallId && !existing.toolCallIds.includes(parentToolCallId)
       ? [...existing.toolCallIds, parentToolCallId]
@@ -256,7 +265,7 @@ export function applyPtcActivityToState(
   if (payload.kind === 'run_status') {
     const nextStatus = normalizeRunStatus(payload.status);
     let subCalls = nextRun.subCalls;
-    if (nextStatus === 'cancelled' || nextStatus === 'timed_out' || nextStatus === 'interrupted') {
+    if (isTerminalPtcStatus(nextStatus)) {
       subCalls = subCalls.map((item) =>
         item.status === 'running' ? { ...item, status: 'aborted' as const } : item,
       );
@@ -368,7 +377,10 @@ export function applyPtcToolResultToState(
   };
 }
 
-export function markNonTerminalRunsInterrupted(state: PtcSessionState): PtcSessionState {
+export function settleNonTerminalPtcRuns(
+  state: PtcSessionState,
+  status: 'interrupted' | 'cancelled',
+): PtcSessionState {
   let changed = false;
   const nextRuns: Record<string, PtcRunRecord> = {};
   for (const [runId, run] of Object.entries(state.runsById)) {
@@ -376,7 +388,7 @@ export function markNonTerminalRunsInterrupted(state: PtcSessionState): PtcSessi
       changed = true;
       nextRuns[runId] = {
         ...run,
-        status: 'interrupted',
+        status,
         subCalls: run.subCalls.map((item) =>
           item.status === 'running' ? { ...item, status: 'aborted' as const } : item,
         ),

@@ -42,7 +42,7 @@ import {
   applyPtcToolResultToState,
   createEmptyPtcSessionState,
   extractPtcActivityPayload,
-  markNonTerminalRunsInterrupted,
+  settleNonTerminalPtcRuns,
   registerPtcToolCallInState,
   usePtcStore,
 } from './ptc/ptcStore';
@@ -2839,7 +2839,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       if (hasPtcRecords) {
         usePtcStore.getState().replaceSessionState(
           options.sessionId,
-          markNonTerminalRunsInterrupted(ptcState),
+          settleNonTerminalPtcRuns(ptcState, 'interrupted'),
         );
       }
       if (harnessReplay.length > 0) {
