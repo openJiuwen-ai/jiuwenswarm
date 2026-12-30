@@ -112,15 +112,10 @@ from openjiuwen.harness.rails import (
     SecurityRail,
     SkillCreateRail,
     SkillEvolutionRail,
-    SkillUseRail,
     SubagentRail,
     SysOperationRail,
-    TaskPlanningRail,
     configure_skill_evolution_runtime,
     unconfigure_skill_evolution,
-)
-from openjiuwen.harness.rails.context_engineer.context_assemble_rail import (
-    ContextAssembleRail,
 )
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import (
     ContextProcessorRail,
@@ -257,6 +252,11 @@ from jiuwenswarm.runtime.client_tools import client_tool_request_event
 from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
 from jiuwenswarm.server.client_attachments.registry import Capability, conversation_app
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
+from jiuwenswarm.server.runtime.agent_adapter.mounted_workspace import (
+    ContextAssembleRail,
+    SkillUseRail,
+    TaskPlanningRail,
+)
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
     discard_pending_permission_interrupt_for_target,
     discard_permission_continuation,
@@ -14140,6 +14140,7 @@ class JiuWenSwarmDeepAdapter:
             add_general_purpose_agent=False,
             tools=normalized_tool_cards,
             workspace=workspace_obj,
+            auto_create_workspace=False,
             skills=None,
             backend=None,
             sys_operation=self._sys_operation,
