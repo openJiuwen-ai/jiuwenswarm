@@ -163,11 +163,11 @@ def _media_section_from_record_id(record_id: str) -> str:
     """Return the media section for a canonical media record id, else ``""``."""
     if not record_id.startswith(MEDIA_RECORD_PREFIX):
         return ""
-    section = record_id[len(MEDIA_RECORD_PREFIX) :]
+    section = record_id[len(MEDIA_RECORD_PREFIX):]
     suffix = "/api_key"
     if not section.endswith(suffix):
         return ""
-    section = section[: -len(suffix)]
+    section = section[:-len(suffix)]
     try:
         if record_id_for_media_api_key(section) == record_id:
             return section
@@ -1148,7 +1148,10 @@ def _check_fingerprint(secret: str, expected: str | None) -> None:
 def _operation_model_id(operation: dict[str, Any], media_section: str = "") -> str:
     raw = operation.get("model_id")
     if media_section:
-        return str(raw or media_section).strip()
+        if raw not in (None, ""):
+            if not isinstance(raw, str) or raw.strip() != media_section:
+                raise HelperError("SECRET_BINDING_MISMATCH", "model key binding mismatch")
+        return media_section
     return str(raw or "").strip()
 
 
@@ -1179,9 +1182,11 @@ def _reference_record_id(reference: Any, *, allow_media: bool = True) -> str:
     )
 
 
-def _operation_media_section(operation: dict[str, Any]) -> str:
-    media_section = str(operation.get("media_section") or "")
-    if media_section:
+def _operation_media_section(
+    operation: dict[str, Any], *, infer_from_reference: bool = False
+) -> str:
+    media_section = str(operation.get("media_section") or "").strip()
+    if media_section or not infer_from_reference:
         return media_section
     reference = operation.get("reference")
     if isinstance(reference, str) and is_secret_reference(reference):
@@ -1223,12 +1228,16 @@ def _restore_snapshots(
 
 def _operation_record_id(operation: dict[str, Any]) -> str | None:
     op_type = operation.get("type")
-    if op_type in ("set", "rebind", "copy", "delete"):
-        if op_type == "delete":
-            return _reference_record_id(operation.get("reference"))
+    if op_type in ("set", "rebind", "copy"):
         media_section = _operation_media_section(operation)
         model_id = _operation_model_id(operation, media_section)
         return _model_record_id(model_id, media_section)
+    if op_type == "delete":
+        record_id = _reference_record_id(operation.get("reference"))
+        media_section = _media_section_from_record_id(record_id)
+        if media_section:
+            _operation_model_id(operation, media_section)
+        return record_id
     return None
 
 
@@ -1241,7 +1250,9 @@ def _apply_one_operation(
     op_type = operation.get("type")
     api_base = str(operation.get("api_base") or "")
     field_path = str(operation.get("field_path") or "models.agentos")
-    media_section = _operation_media_section(operation)
+    media_section = _operation_media_section(
+        operation, infer_from_reference=op_type == "verify"
+    )
     expected = _validate_fingerprint(operation.get("expected_fingerprint"))
     if op_type == "set":
         model_id = _operation_model_id(operation, media_section)
@@ -1338,6 +1349,9 @@ def _apply_one_operation(
     if op_type == "delete":
         reference = operation.get("reference")
         record_id = _reference_record_id(reference)
+        derived_media_section = _media_section_from_record_id(record_id)
+        if derived_media_section:
+            _operation_model_id(operation, derived_media_section)
         deleted = delete_secret(str(reference), vault=vault)
         return "deleted", deleted, record_id
     raise HelperError("INVALID_REQUEST", f"unknown operation type: {op_type!r}")
