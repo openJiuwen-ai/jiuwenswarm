@@ -134,7 +134,9 @@ uv run jiuwenswarm-app
 使用自定义工作区时，两个终端设置相同的 `JIUWENSWARM_DATA_DIR` 或 `JIUWENSWARM_HOME`。
 
 Vite 自动启动一个绑定到 `127.0.0.1` 动态端口的 Python 进程，提供 `/webui/current.json`、
-`/webui/releases/...` 和 `/extension-splash/hint`。页面在开场阶段检查候选，普通插件在首次配置就绪后加载。
+`/webui/releases/...` 和 `/extension-splash/hint`。每次打开或刷新主页面时，Vite 将 Python Web 服务提供的当前启动信息写入 HTML。
+已启用的插件可用清单中的 `appearance.identity.splash` 设置 React 加载前的等待画面。同一标签页刷新可再次显示等待画面，
+独立的 `application.splash` 开场仍按启动会话播放。普通插件在首次配置就绪后加载。
 安装、启停插件或切换工作台页面时，页面重新检查当前清单。Vite 重启或退出时会关闭它启动的资源进程。
 如果已经单独运行 Web 服务，可在启动 Vite 前设置 `WORKSWARM_WEB_ACCESS_PORT`，由 Vite 将这些请求转发到指定的本机端口。
 自动启动的资源进程意外退出后，相关请求返回 HTTP 503。重启 Vite 可重新启动资源进程。

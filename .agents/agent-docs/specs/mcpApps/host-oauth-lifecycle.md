@@ -1,3 +1,21 @@
+---
+id: host-oauth-lifecycle
+title: 声明式远程 MCP OAuth 与令牌生命周期
+type: S
+author: DuHu
+author_email: 10329118+duhu2000@users.noreply.github.com
+author_note: 上游 openJiuwen-ai/jiuwenswarm 提交 3cbb6b42b5bd242b5271ecf025f5d07a98b3f346 首次新增此文档，原稿与本仓镜像提交 ec34ae6e1 中的 Git blob 一致。
+modules: [mcp-management]
+files:
+  - jiuwenswarm/server/runtime/mcp/oauth_flow.py
+  - jiuwenswarm/common/mcp_config.py
+  - jiuwenswarm/common/mcp_dynamic_token_patch.py
+  - jiuwenswarm/common/mcp_host_oauth_transport.py
+  - jiuwenswarm/server/runtime/mcp/credential.py
+  - jiuwenswarm/server/runtime/mcp/registry.py
+related: [F_20261211_1650_generic-host-oauth]
+---
+
 # 声明式远程 MCP OAuth 与令牌生命周期
 
 2026-12-11，依据维护者对 #6713 的反馈，补齐通用能力。resource 参数补丁独立保留。

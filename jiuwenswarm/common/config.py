@@ -1273,13 +1273,23 @@ def load_yaml_round_trip(config_path: Path):
     return rt.load(config_path.read_text(encoding="utf-8"))
 
 
-def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
-    """ruamel 写回 config，保留注释与格式（原子写入：临时文件 + os.replace）。"""
+def serialize_yaml_round_trip(data: Any) -> str:
+    """Serialize config data with the exact ruamel formatting used on disk."""
+    import io
+
     rt = YAML()
     rt.preserve_quotes = True
     rt.default_flow_style = False
     rt.indent(mapping=2, sequence=4, offset=2)
     rt.width = 4096
+    stream = io.StringIO()
+    rt.dump(data, stream)
+    return stream.getvalue()
+
+
+def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
+    """ruamel 写回 config，保留注释与格式（原子写入：临时文件 + os.replace）。"""
+    content = serialize_yaml_round_trip(data)
     tmp = config_path.with_name(f"{config_path.stem}.{uuid.uuid4().hex}.yaml.tmp")
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
     mode = config_path.stat().st_mode & 0o777 if is_agentos_runtime() and config_path.exists() else None
@@ -1288,7 +1298,7 @@ def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
             if mode is not None:
                 # Prepared AgentOS configuration can contain private business credentials.
                 os.fchmod(f.fileno(), mode)
-            rt.dump(data, f)
+            f.write(content)
         _atomic_replace(tmp, config_path)
     except BaseException:
         try:
@@ -1897,29 +1907,18 @@ def update_proactive_recommendation_in_config(updates: dict[str, Any]) -> None:
     _ = updates
 
 
-def update_trajectory_ui_in_config(enabled: bool) -> None:
-    """Update the trajectory UI feature switch and persist config.yaml."""
-    data = load_yaml_round_trip(CONFIG_YAML_PATH)
-    if "trajectory_ui" not in data or data["trajectory_ui"] is None:
-        data["trajectory_ui"] = {}
-    data["trajectory_ui"]["enabled"] = bool(enabled)
-    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
-
-
 def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     """Update the trajectory diagnosis feature switch and persist config.yaml.
 
-    The standalone trajectory UI switch and chat/trajectory tabs were removed;
-    the diagnosis switch drives the diagnosis entry and the data-plane
-    ``enabled`` flag so recording stays aligned with the single user-facing
-    control.
+    The switch only controls the diagnosis UI entry and the diagnosis service;
+    the SQLite trajectory data plane records unconditionally, so the write no
+    longer mirrors the flag into ``trajectory_ui.enabled``. The legacy key
+    stays untouched in existing configs and is ignored by the recorder.
     """
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "trajectory_ui" not in data or data["trajectory_ui"] is None:
         data["trajectory_ui"] = {}
-    flag = bool(enabled)
-    data["trajectory_ui"]["diagnosis_enabled"] = flag
-    data["trajectory_ui"]["enabled"] = flag
+    data["trajectory_ui"]["diagnosis_enabled"] = bool(enabled)
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 

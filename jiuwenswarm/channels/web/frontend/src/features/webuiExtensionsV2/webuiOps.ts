@@ -6,6 +6,7 @@ import type { InstalledWebUIExtension } from './readInstalledExtensions';
 import { isJSONData } from '../webui/protocol/utils';
 import { encodeStorageValue, validStorageKey, validStorageValue } from '../webui/host/browserStorage.ts';
 import { executeBrowserOperation } from '../webui/host/browserOperations';
+import type { pageRequestParams } from '../webui/client/requestParams';
 import type { EventScope, EventTaskOps, HandlerOwner, ExtensionEventBus } from './extensionEventBus';
 import type {
   EventContinuation, JsonValue, Locale, ExtensionContext, ServiceRequest, ServiceResponse,
@@ -15,6 +16,7 @@ import { combineSignals } from './combineSignals';
 import { OPS_BUILD_EVENT } from './webuiEvents';
 
 export interface Invocation {
+  readonly requestParams?: ReturnType<typeof pageRequestParams>;
   readonly initialPlayback?: PlaybackCheck;
   readonly serviceRequest?: (
     id: string,
@@ -153,6 +155,16 @@ function pluginStorage(call: OpsCall, method: 'get' | 'set' | 'delete', key: str
 }
 
 const platformMethods: PlatformMethods = {
+  requestParams: {
+    set: (call, method, path, value) => {
+      const params = call.taskActive() && call.invocation.requestParams;
+      return call.run(params ? () => params.set(method, path, value) : undefined);
+    },
+    delete: (call, method, path) => {
+      const params = call.taskActive() && call.invocation.requestParams;
+      return call.run(params ? () => params.delete(method, path) : undefined);
+    },
+  },
   services: {
     request: async (call, id, request) => {
       const send = call.taskActive() ? call.invocation.serviceRequest : undefined;

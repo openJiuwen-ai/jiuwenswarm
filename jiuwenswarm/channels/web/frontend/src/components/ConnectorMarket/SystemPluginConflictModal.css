@@ -32,7 +32,7 @@
   padding: 26px 28px 22px;
   border: 1px solid var(--color-border-default);
   border-radius: 18px;
-  background: var(--color-surface-elevated);
+  background: var(--color-surface-popover);
   box-shadow: var(--effect-modal-shadow);
   color: var(--color-text-primary);
   overflow-wrap: anywhere;

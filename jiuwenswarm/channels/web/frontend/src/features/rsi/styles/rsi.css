@@ -2399,7 +2399,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   padding: 0;
   border: none;
   border-radius: 0;
-  /* Fully opaque: it replaces the page, whose nodes would show through the 97% popover surface. */
+  /* Fully opaque: it replaces the page, whose nodes must not show through. */
   background-color: var(--color-surface-panel-strong);
   box-shadow: var(--effect-shadow-lg);
 }

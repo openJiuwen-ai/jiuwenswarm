@@ -68,19 +68,34 @@ function asEntryList(raw: unknown): WorkspaceTreeData {
       mime_hint: typeof item.mime_hint === 'string' ? item.mime_hint : null,
     });
   }
+  const nextOffset = raw.next_offset;
   return {
     relative_path: typeof raw.relative_path === 'string' ? raw.relative_path : '',
     entries,
+    offset: typeof raw.offset === 'number' ? raw.offset : undefined,
+    limit: typeof raw.limit === 'number' ? raw.limit : undefined,
+    has_more: typeof raw.has_more === 'boolean' ? raw.has_more : undefined,
+    next_offset: typeof nextOffset === 'number' ? nextOffset : nextOffset === null ? null : undefined,
   };
 }
+
+export const DELETABLE_SESSION_PAGE_SIZE = 20;
 
 export async function fetchWorkspaceTree(
   relativePath = '',
   sessionId?: string | null,
+  options?: { deletableOnly?: boolean; offset?: number; limit?: number },
 ): Promise<WorkspaceTreeData> {
   const params: Record<string, unknown> = {};
   if (relativePath) {
     params.relative_path = relativePath;
+  }
+  if (options?.deletableOnly) {
+    params.deletable_only = true;
+    if (relativePath === 'agent/sessions') {
+      params.offset = options.offset ?? 0;
+      params.limit = options.limit ?? DELETABLE_SESSION_PAGE_SIZE;
+    }
   }
   const payload = await webRequest<unknown>(
     'workspace.tree',

@@ -14,7 +14,7 @@ from jiuwenswarm.server.runtime.agent_adapter.background_tasks import request_us
 from jiuwenswarm.server.runtime.session import background_task_history
 from jiuwenswarm.server.runtime.session.session_history import is_valid_session_id
 from jiuwenswarm.server.runtime.session.session_metadata import (
-    get_session_metadata_async, mode_switch_session_visible_to,
+    get_session_metadata_async, mode_switch_metadata_matches,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ async def _execute(ctx: RequestContext) -> dict[str, Any]:
     user = request_user(request)
     if (
         not metadata or not supports_task_panel(metadata.get("mode")) or not supports_task_panel(params.get("mode"))
-        or not mode_switch_session_visible_to(metadata, channel_id="web", user_id=user)
+        or not mode_switch_metadata_matches(metadata, channel_id="web", expected_creator=user)
     ):
         raise PermissionError
 

@@ -38,6 +38,8 @@ export default {
         card: {
           DEFAULT: color('--color-surface-card'),
         },
+        // Popups, menus, drawers and toasts: always opaque, so there is no opacity modifier.
+        popover: 'var(--color-surface-popover)',
         panel: {
           DEFAULT: color('--color-surface-panel'),
           strong: color('--color-surface-panel-strong'),

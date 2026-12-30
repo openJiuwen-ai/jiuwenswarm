@@ -225,7 +225,7 @@ def _defaults(kind: str, local_id: str, source) -> dict:
         path = source / ("SKILL.md" if kind in {"skill", "skillpack"} else "manifest.json")
         if not path.is_file() or path.is_symlink() or path.stat().st_size > 1024 * 1024:
             raise PublishAPIError("INVALID_PACKAGE")
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
         if kind in {"skill", "skillpack"}:
             match = re.match(r"\s*---\s*\n(.*?)\n---(?:\s*\n|$)", text, re.S)
             data = yaml.safe_load(match.group(1)) if match else {}

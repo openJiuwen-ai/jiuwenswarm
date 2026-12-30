@@ -368,6 +368,17 @@ test('idle composer still submits normally', async () => {
   });
 });
 
+test('send and stop buttons expose an accessible name', async () => {
+  await mount({}, async ({ props, render }) => {
+    props.isProcessing = true;
+    await render();
+    assert.equal(byId('chat-panel-input-send').getAttribute('aria-label'), i18n.t('chat.stop'));
+    props.isProcessing = false;
+    await typeInput('hello');
+    assert.equal(byId('chat-panel-input-send').getAttribute('aria-label'), i18n.t('chat.send'));
+  });
+});
+
 const flushMicrotasks = async () =>
   act(async () => {
     for (let index = 0; index < 4; index += 1) await Promise.resolve();

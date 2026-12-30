@@ -89,6 +89,8 @@ design_note: 无独立 D：在既有 assets.import / 专家包白名单契约上
 
 ## 实际执行与证据
 
+[!13272](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13272/discuss) 的合入提交为 `575c234e5`，可用 `git diff 633cd5e4c 575c234e5` 复核交付差异。下表记录的是变基后本地工作区的执行情况，尚未核实当时的分支基点和本地 editable agent-core 提交。合入差异仅供定位实现，不能据此认定下表用例已在锁定依赖上复跑。
+
 | 执行日期 / 验证范围 | 实现版本与环境 | 命令 / 复现步骤 / 记录链接 | 实际结果 | 未覆盖项 / 失败原因 |
 | --- | --- | --- | --- | --- |
 | 2026-12-24 / 资产导入、错误码、REST 映射、专家包目录与管理 | 本地分支已 rebase 至 `origin/develop`；Windows，`jiuwenswarm/.venv`，本地 editable agent-core | `./.venv/Scripts/python.exe -m pytest tests/unit_tests/server/assets/test_enterprise_import.py tests/unit_tests/server/assets/test_errors.py tests/unit_tests/gateway/test_pod_rest_map.py tests/unit_tests/gateway/test_expert_http_edition.py tests/unit_tests/server/extensions/test_extension_package_hub.py tests/unit_tests/server/extensions/test_extension_package_manager.py tests/unit_tests/channels/web/test_web_server_catalog.py tests/unit_tests/server/runtime/test_request_expert_packages.py -q --no-cov` | 418 通过，6 失败，3 跳过 | 6 条失败（`test_extension_package_manager.py` 5 条、`test_request_expert_packages.py` 1 条）均为 `ImportError: cannot import name 'EvolutionManager' from 'openjiuwen.harness.rails.evolution'`，来自本地 agent-core 版本与钉住版本不一致，未在钉住版本上复跑 |

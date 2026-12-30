@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-21 |
+| 最近修订 | 2026-12-29 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -64,6 +64,12 @@ AgentServer 持锁重新生成分组，按组 ID 拒绝过期选择，校验全�
 `install`（路径和包 ID 两种形式）及 `import` 接受可选 `locale: "zh" | "en"`，默认中文。任一宿主的共享 `startup_pending` 为 true 时，拒绝实际安装，返回“请先处理启动时发现的插件冲突。”或对应英文，不附 `code`。参数校验后即拒绝，不下载、不改安装记录、不添加候选；上传信息预览 `inspect=true` 不执行安装。管理器和暂存提交继续复核共享状态。启动扫描不使用旧暂存候选满足依赖，处理选择也不修改同 ID 的旧候选；三域启动完成后，候选独立重新检测再恢复。启动失败或中断保留状态；普通运行期安装冲突不阻止新的合法安装。完整顺序见[冲突检测设计](../designs/system-plugin-conflict-detection.md#22-启动与新安装的先后顺序)。Web 命令收到 `pending_conflict` 时提示先在弹窗处理，不将空安装报告解释为安装失败。
 
 选择已安装版本时，直接重新启用该版本目录，不重新导入文件。已迁移的工作区只更新安装记录中的开关，不改写 `manifest.json`。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
+
+已迁移工作区按版本保留组合包成员的开关。整包关闭和切换版本只停止运行实例。重开时跳过明确关闭的成员，不为这些成员返回成功回执。明确启用或按 ID 切换到成员全关的版本时，返回组合包级失败并保留当前运行版本。切换失败时保留原有安装副本，冲突处理后重试也遵守这一规则。
+
+启用组合包时，如果用户在冲突弹窗中关闭了最后一个可启用的成员，冲突处理结果仍为 `resolved: true`，同时在 `reports` 中返回该组合包的启用失败回执。宿主清理本次候选，保留原有副本和开关，后续查询不再重试这次启用。
+
+通过路径安装或导入 ZIP 时，如果所有成员都已关闭，宿主保留状态为 `disabled` 的安装副本，并返回一条组合包级 `install` 失败回执。因依赖冲突暂存的包在恢复安装时也遵守这一规则。用户解决普通冲突或循环依赖后，`resolved: true` 表示冲突已处理。若组合包因此未能启用，`reports` 同时列出该失败和同批成功安装的插件，供调用方判断是否需要刷新。
 切换时保留目标版本的来源和市场资源 ID。
 AgentServer 域插件在禁用或卸载时仍有在途调用，管理器会返回 FAILED Report，`error.code` 为
 `EXTENSION_PACKAGE_BUSY`，包状态不变、可重试；界面按该 code 展示运行中任务的提示，不直接显示 Core 的英文模板。
@@ -105,7 +111,9 @@ Gateway 将 V2 管理请求转发给 AgentServer，并据共享安装记录同�
 
 展示信息统一取 manifest 的 `display`，见 1.3。`readme` 分别取包根 `README.md` 与 `README_EN.md`；
 两者都编码为 `{zh, en}`，单一语言缺失时回落到另一语言。
-`preview` 取包内固定的 `assets/preview.png`，文件缺失或超过 5 MB 时为 `null`；
+本地 `preview` 取包内固定的 `assets/preview.png`。详情响应仅返回签名下载地址，界面通过 HTTP 加载原图。
+文件缺失、超过 5 MiB、文件本身为符号链接或解析后位于包目录之外时，本地预览为 `null`。
+关联 SkillHub 的包缺少可用的本地预览时，可使用 Hub 返回的预览地址。
 `display.events` 每项为 `{name, description: {zh, en}}`，只用于详情页展示，不参与加载校验。
 
 文件树和文件读取复用 AgentServer 的包预览能力：只列非隐藏文件和目录，`previewable` 覆盖
@@ -141,10 +149,14 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 | `name` | 否 | `{zh, en}`，卡片与详情页标题；缺省回退包 ID |
 | `description` | 否 | `{zh, en}`，卡片简介 |
 | `tags` | 否 | 双语文本数组，渲染为卡片标签 |
-| `avatar` | 否 | 包内相对路径，不超过 1 MB |
+| `avatar` | 否 | 包内相对路径。PNG、JPEG、WebP 最大 1 MiB，SVG 最大 64 KiB |
 | `details` | 否 | `{zh, en}` Markdown，详情页“内容详情” |
 | `events` | 否 | `[{name, description}]`，详情页“依赖事件” |
 | `category` | 否 | 分类标签；列表分类过滤与 facet 使用，缺省为空并归入“其他” |
+
+本地插件的列表与详情通过签名下载地址加载 PNG、JPEG 和 WebP 头像，SVG 以内联数据地址返回。
+每页内联 SVG 地址合计不超过 512 KiB，按展示顺序计入，未分页时按整份列表计算。
+文件超限或当前头像超过本页剩余额度时，`avatar` 为 `null`，界面显示默认头像。插件安装和列表条目数不受影响。
 
 界面文案统一使用 `{zh, en}` 对象，单语字符串按双语同值处理；声明与消费不再有其它文案来源。
 

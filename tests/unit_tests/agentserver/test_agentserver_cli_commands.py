@@ -2024,7 +2024,10 @@ async def _wait_compact_operation(session_id, *, operation_id=None, timeout=5.0)
             if operation_id is not None and operation.operation_id != operation_id:
                 continue
             if operation.status in {"succeeded", "failed"}:
-                return operation
+                # 终态先登记内存、再由后台任务异步落盘终态历史；等任务完全结束
+                # （含终态写入）才返回，调用方随后即可从历史读到终态记录。
+                if all(task.done() for task in command_handlers._COMPACT_TASKS):
+                    return operation
         await asyncio.sleep(0.01)
     raise AssertionError(f"compact operation for {session_id} did not finish in {timeout}s")
 
@@ -2347,7 +2350,7 @@ async def test_enterprise_web_compact_reports_failed_state_error(
 
 
 @pytest.mark.asyncio
-async def test_compact_status_unknown_or_restarted_operation_is_lost(
+async def test_compact_status_unknown_or_restarted_operation_uses_history_terminal(
     server, fake_ws, monkeypatch, compact_operations_clean,
 ):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
@@ -2365,6 +2368,7 @@ async def test_compact_status_unknown_or_restarted_operation_is_lost(
     operation_id = fake_ws.sent[-1]["payload"]["operation_id"]
     await _wait_compact_operation(session_id)
 
+    # 未知 operation_id 历史中也没有终态，仍返回 lost。
     unknown = AgentRequest(
         request_id="req-compact-unknown", channel_id="web", session_id=session_id,
         req_method=ReqMethod.COMMAND_COMPACT_STATUS, params={"operation_id": "cmp_unknown"},
@@ -2375,7 +2379,7 @@ async def test_compact_status_unknown_or_restarted_operation_is_lost(
     assert payload["reason"] == "lost"
     assert payload["error"]["code"] == "INTERNAL_ERROR"
 
-    # 模拟 AgentServer 重启：内存登记丢失。
+    # 模拟 Worker 内存登记丢失：按同一会话历史返回同一 operation 的终态。
     compact_operations_clean.clear()
     restarted = AgentRequest(
         request_id="req-compact-restarted", channel_id="web", session_id=session_id,
@@ -2383,9 +2387,316 @@ async def test_compact_status_unknown_or_restarted_operation_is_lost(
     )
     await server.handle_command_compact_status_for_test(fake_ws, restarted, asyncio.Lock())
     payload = fake_ws.sent[-1]["payload"]
+    assert payload == {
+        "operation_id": operation_id,
+        "status": "succeeded",
+        "result": "noop",
+        "stats": None,
+    }
+
+    # 跨租户不能读取其他租户同 session 的终态记录。
+    other_tenant = AgentRequest(
+        request_id="req-compact-restarted-other-tenant",
+        channel_id="web",
+        session_id=session_id,
+        user_id="user-b",
+        metadata={"routing": {"group_id": "group-b", "bot_id": "bot-b"}},
+        req_method=ReqMethod.COMMAND_COMPACT_STATUS,
+        params={"operation_id": operation_id},
+    )
+    await server.handle_command_compact_status_for_test(fake_ws, other_tenant, asyncio.Lock())
+    payload = fake_ws.sent[-1]["payload"]
     assert payload["status"] == "failed"
     assert payload["reason"] == "lost"
     assert payload["error"]["code"] == "INTERNAL_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_compact_status_history_returns_latest_failed_terminal(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    session_id = "compact-history-failed"
+    compress = AsyncMock(side_effect=RuntimeError("history boom"))
+    agent = SimpleNamespace(ensure_instance=AsyncMock(), compress_context=compress)
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    monkeypatch.setattr(server, "send_push", AsyncMock())
+    request = AgentRequest(
+        request_id="req-compact-history-failed", channel_id="web", session_id=session_id,
+        req_method=ReqMethod.COMMAND_COMPACT, params={"mode": "agent"},
+    )
+
+    await server.handle_command_compact_for_test(fake_ws, request, asyncio.Lock())
+    operation_id = fake_ws.sent[-1]["payload"]["operation_id"]
+    await _wait_compact_operation(session_id)
+
+    compact_operations_clean.clear()
+    status_request = AgentRequest(
+        request_id="req-compact-history-failed-status",
+        channel_id="web",
+        session_id=session_id,
+        req_method=ReqMethod.COMMAND_COMPACT_STATUS,
+        params={"operation_id": operation_id},
+    )
+    await server.handle_command_compact_status_for_test(fake_ws, status_request, asyncio.Lock())
+    payload = fake_ws.sent[-1]["payload"]
+    assert payload == {
+        "operation_id": operation_id,
+        "status": "failed",
+        "error": {"code": "INTERNAL_ERROR", "message": "history boom"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_compact_status_history_requires_same_operation_and_tenant(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    from jiuwenswarm.enterprise.tenant.tenant_identity import (
+        bind_control_tenant,
+        extract_tenant_key,
+    )
+    from jiuwenswarm.server.runtime.session import session_history
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    session_id = "compact-history-tenant-and-operation"
+    operation_id = "cmp_history_owned"
+    append_record = session_history.append_history_record
+
+    def status_request(operation, *, user_id="user-a", group_id="group-a", bot_id="bot-a"):
+        return AgentRequest(
+            request_id=f"req-status-{operation}",
+            channel_id="web",
+            session_id=session_id,
+            user_id=user_id,
+            metadata={"routing": {"group_id": group_id, "bot_id": bot_id}},
+            req_method=ReqMethod.COMMAND_COMPACT_STATUS,
+            params={"operation_id": operation},
+        )
+
+    tenant_a = extract_tenant_key(status_request(operation_id))
+    records = [
+        # 旧记录缺少 tenant_key：不能匹配任何租户。
+        {
+            "operation_id": "cmp_legacy_only",
+            "status": "succeeded",
+            "result": "legacy",
+        },
+        # 同一 operation 的 running 记录不能遮挡更早的终态。
+        {
+            "operation_id": operation_id,
+            "status": "running",
+            "tenant_key": tenant_a,
+        },
+        {
+            "operation_id": operation_id,
+            "status": "succeeded",
+            "result": "compressed",
+            "stats": {"total_tokens": 7},
+            "tenant_key": tenant_a,
+        },
+        {
+            "operation_id": "cmp_other_operation",
+            "status": "failed",
+            "error": {"code": "INTERNAL_ERROR", "message": "other"},
+            "tenant_key": tenant_a,
+        },
+    ]
+    with bind_control_tenant(status_request(operation_id)):
+        for record in records:
+            append_record(
+                session_id=session_id,
+                request_id="req-history-fixture",
+                channel_id="web",
+                role="assistant",
+                event_type="context.compact_task",
+                content="",
+                timestamp=1.0,
+                extra=record,
+                mode="agent",
+                wait_for_write=True,
+            )
+    session_history.flush_history_writes()
+
+    await server.handle_command_compact_status_for_test(
+        fake_ws, status_request(operation_id), asyncio.Lock(),
+    )
+    assert fake_ws.sent[-1]["payload"] == {
+        "operation_id": operation_id,
+        "status": "succeeded",
+        "result": "compressed",
+        "stats": {"total_tokens": 7},
+    }
+
+    await server.handle_command_compact_status_for_test(
+        fake_ws,
+        status_request(operation_id, user_id="user-b", group_id="group-b", bot_id="bot-b"),
+        asyncio.Lock(),
+    )
+    payload = fake_ws.sent[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["reason"] == "lost"
+    assert payload["error"]["code"] == "INTERNAL_ERROR"
+
+    # 同租户但不同 operation_id 的记录不能匹配当前查询。
+    await server.handle_command_compact_status_for_test(
+        fake_ws, status_request("cmp_missing_operation"), asyncio.Lock(),
+    )
+    assert fake_ws.sent[-1]["payload"]["reason"] == "lost"
+
+    # 缺少 tenant_key 的旧记录即使 operation_id 相同也不能匹配。
+    await server.handle_command_compact_status_for_test(
+        fake_ws, status_request("cmp_legacy_only"), asyncio.Lock(),
+    )
+    assert fake_ws.sent[-1]["payload"]["reason"] == "lost"
+
+
+@pytest.mark.asyncio
+async def test_compact_status_history_read_failure_degrades_to_lost(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    from jiuwenswarm.server.runtime.session import session_history
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        session_history,
+        "read_session_history_records",
+        lambda session_id: (_ for _ in ()).throw(OSError("history unreadable")),
+    )
+    request = AgentRequest(
+        request_id="req-compact-history-error",
+        channel_id="web",
+        session_id="compact-history-error",
+        req_method=ReqMethod.COMMAND_COMPACT_STATUS,
+        params={"operation_id": "cmp_history_error"},
+    )
+
+    await server.handle_command_compact_status_for_test(fake_ws, request, asyncio.Lock())
+    payload = fake_ws.sent[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["reason"] == "lost"
+    assert payload["error"]["code"] == "INTERNAL_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_compact_task_records_include_tenant_and_wait_for_write(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    from jiuwenswarm.server.handlers import commands as command_handlers
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    session_id = "compact-wait-for-write"
+    compress = AsyncMock(return_value={"result": "noop", "stats": None})
+    agent = SimpleNamespace(ensure_instance=AsyncMock(), compress_context=compress)
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    monkeypatch.setattr(server, "send_push", AsyncMock())
+    real_append = command_handlers.append_history_record
+    captured = []
+
+    def _record_append(**kwargs):
+        captured.append(kwargs)
+        return real_append(**kwargs)
+
+    monkeypatch.setattr(command_handlers, "append_history_record", _record_append)
+    request = AgentRequest(
+        request_id="req-compact-wait-for-write",
+        channel_id="web",
+        session_id=session_id,
+        user_id="user-a",
+        metadata={"routing": {"group_id": "group-a", "bot_id": "bot-a"}},
+        req_method=ReqMethod.COMMAND_COMPACT,
+        params={"mode": "agent"},
+    )
+
+    await server.handle_command_compact_for_test(fake_ws, request, asyncio.Lock())
+    await _wait_compact_operation(session_id)
+
+    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+    expected_tenant = extract_tenant_key(request)
+    task_writes = [
+        call for call in captured if call.get("event_type") == "context.compact_task"
+    ]
+    assert [call["extra"]["status"] for call in task_writes] == ["running", "succeeded"]
+    assert all(call["wait_for_write"] is True for call in task_writes)
+    assert all(
+        call["extra"]["tenant_key"] == expected_tenant
+        for call in task_writes
+    )
+
+
+@pytest.mark.parametrize("use_dispatch_handler", [True, False])
+@pytest.mark.asyncio
+async def test_handle_command_compact_restores_team_runtime_and_refreshes_subject(
+    server, fake_ws, monkeypatch, use_dispatch_handler,
+):
+    from openjiuwen.harness import observability as harness_observability
+    from jiuwenswarm.agents.harness import agent_observability
+    from jiuwenswarm.agents.harness import team as team_package
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    request = AgentRequest(
+        request_id="req-team-compact-restore",
+        channel_id="web",
+        session_id="session-team-restore",
+        req_method=ReqMethod.COMMAND_COMPACT,
+        params={"mode": "team.work.normal"},
+    )
+
+    class MockAgent:
+        def _resolve_team_leader_context(self, session_id):
+            assert session_id == "session-team-restore"
+            return None, "team_agent_unavailable"
+
+        async def ensure_instance(self):
+            return None
+
+        async def compress_context(
+            self, session_id, *, return_state=False, processor_types=None, request=None,
+        ):
+            return {"result": "noop", "stats": None}
+
+    subject = SimpleNamespace(
+        subject_id="team-member:session-team-restore:demo:leader",
+        display_name="Leader",
+        kind="team_leader",
+        parent_subject_id="",
+        session_id="session-team-restore",
+    )
+    restored_leader = SimpleNamespace(
+        observability_execution_subject=lambda session_id: subject,
+    )
+    restore = AsyncMock(return_value=restored_leader)
+    team_manager = SimpleNamespace(get_team_agent=lambda session_id: None)
+    captured = {}
+
+    monkeypatch.setattr(
+        server.get_agent_manager_for_test(),
+        "get_agent_for_session_nowait",
+        lambda channel_id, session_id: MockAgent(),
+    )
+    monkeypatch.setattr(team_package, "get_team_manager", lambda channel_id: team_manager)
+    monkeypatch.setattr(team_helpers, "restore_team_runtime_silently", restore)
+    monkeypatch.setattr(agent_observability, "sync_agent_observability", lambda: None)
+    monkeypatch.setattr(
+        harness_observability,
+        "open_agent_run_span",
+        lambda **kwargs: captured.update(kwargs) or SimpleNamespace(),
+    )
+    monkeypatch.setattr(harness_observability, "close_agent_run_span", lambda *args, **kwargs: None)
+    handler = server.handle_command_compact_for_test if use_dispatch_handler else server._handle_command_compact
+
+    await handler(fake_ws, request, asyncio.Lock())
+
+    restore.assert_awaited_once_with(
+        "session-team-restore",
+        channel_id="web",
+        mode="team.work.normal",
+        request_id="req-team-compact-restore",
+        request=request,
+    )
+    assert captured["execution_subject"] is subject
+    assert fake_ws.sent[-1]["ok"] is True
 
 
 @pytest.mark.parametrize("channel_id", ["tui", "gateway"])

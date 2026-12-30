@@ -69,7 +69,10 @@ async def test_update_metadata_merges_only_shared_extension_fields(saved):
     assert (await ops.session.metadata())["extension_data"] == expected
 
 
-def test_metadata_uses_bound_session_and_returns_public_copy(saved):
+@pytest.mark.parametrize("extra", [{}, {"extension_data": {}}], ids=["absent", "empty"])
+def test_metadata_uses_bound_session_and_returns_public_copy(saved, extra):
+    original = json.loads(saved.read_text(encoding="utf-8"))
+    saved.write_text(json.dumps({**original, **extra}), encoding="utf-8")
     before = saved.read_bytes()
     context = SessionContext("session-a")
     value = read_session_metadata_view(context)
@@ -161,7 +164,10 @@ async def test_metadata_command_handles_denial_without_fallback(saved, installed
 
 
 @pytest.mark.asyncio
-async def test_metadata_command_handles_invalid_tags_without_fallback(saved, installed):
+@pytest.mark.parametrize(
+    "invalid", [{"tags": None}, {"extension_data": {"n": float("nan")}}], ids=["tags", "extension-data"],
+)
+async def test_metadata_command_handles_invalid_fields_without_fallback(saved, installed, invalid):
     bus, _ = installed
-    saved.write_text('{"session_id":"session-a","tags":null}', encoding="utf-8")
+    saved.write_text(json.dumps({"session_id": "session-a", **invalid}), encoding="utf-8")
     assert await _properties(bus, "session-a") == {"error": "METADATA_UNAVAILABLE"}

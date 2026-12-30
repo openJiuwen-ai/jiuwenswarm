@@ -74,7 +74,7 @@ before(async () => {
   ({ TaskQueue, ChatTimelineList } = await load('TaskQueue'));
 });
 
-async function mount(context) {
+async function mount(context, browserApis = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', virtualConsole: new VirtualConsole() });
   const sockets = [];
   class Socket {
@@ -119,6 +119,7 @@ async function mount(context) {
     Event: dom.window.Event,
     WebSocket: Socket,
     IS_REACT_ACT_ENVIRONMENT: true,
+    ...browserApis,
   };
   const previous = new Map();
   for (const [key, value] of Object.entries(globals)) {
@@ -2156,6 +2157,117 @@ test('a connection failure before assigning a request ID stays associated with t
     assert.equal(c.requests().length, 0);
   } finally {
     webClient.request = originalRequest;
+    await c.dispose();
+  }
+});
+
+test('streaming reasoning follows layout changes without pulling a reader back to the bottom', async (context) => {
+  const observers = new Map();
+  class ResizeObserver {
+    constructor(notify) {
+      this.notify = notify;
+    }
+    observe(element) {
+      observers.set(element, this);
+    }
+    disconnect() {
+      for (const [element, observer] of observers) {
+        if (observer === this) observers.delete(element);
+      }
+    }
+  }
+  const c = await mount(context, { ResizeObserver });
+  try {
+    const append = (content) => c.receive('chat.reasoning', { request_id: 'original', content });
+    append('first');
+    const view = document.querySelector('[data-testid="chat-panel-reasoning-panel-body"]');
+    const text = view.querySelector('[data-testid="chat-panel-reasoning-panel-text"]');
+    const observer = observers.get(text);
+    assert.ok(observer);
+    let top = 0;
+    let height = 0;
+    const viewport = 200;
+    Object.defineProperties(view, {
+      scrollHeight: { get: () => assert.fail('should use the observed content size') },
+      scrollTop: {
+        get: () => top,
+        set: (value) => {
+          top = Math.min(value, height - viewport);
+        },
+      },
+    });
+    const resize = (next) => {
+      height = next;
+      observer.notify([
+        { target: view, contentRect: { height: viewport } },
+        { target: text, contentRect: { height } },
+      ]);
+    };
+    resize(500);
+    assert.equal(top, 300);
+    top -= 15;
+    view.dispatchEvent(new Event('scroll'));
+    append(' second');
+    resize(600);
+    assert.equal(top, 285);
+    assert.equal(view.textContent, 'first second');
+    assert.equal(observers.get(text), observer);
+    top = 400;
+    view.dispatchEvent(new Event('scroll'));
+    resize(700);
+    assert.equal(top, 500);
+
+    // The next layout may land before the scroll event for a wheel gesture that reached the old bottom.
+    top = 200;
+    view.dispatchEvent(new Event('scroll'));
+    view.dispatchEvent(new window.WheelEvent('wheel', { deltaY: 50 }));
+    resize(800);
+    assert.equal(top, 200);
+    view.dispatchEvent(new window.WheelEvent('wheel', { deltaY: 400 }));
+    resize(900);
+    assert.equal(top, 700);
+    top = 300;
+    resize(500);
+    resize(600);
+    assert.equal(top, 400);
+    c.receive('chat.delta', { request_id: 'original', content: 'answer' });
+    assert.equal(observers.has(text), false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('reasoning appends once per paint and flushes the last text when the segment closes', async (context) => {
+  const frames = new Map();
+  let id = 0;
+  const c = await mount(context, {
+    requestAnimationFrame(callback) {
+      frames.set(++id, callback);
+      return id;
+    },
+    cancelAnimationFrame: (handle) => frames.delete(handle),
+  });
+  try {
+    const append = (content) => c.receive('chat.reasoning', { request_id: 'original', content });
+    const prefix = '思'.repeat(9000);
+    append(prefix);
+    const text = document.querySelector('[data-testid="chat-panel-reasoning-panel-text"]');
+    const firstNode = text.firstChild;
+    append('考');
+    append('中');
+    assert.equal(text.textContent, prefix);
+    assert.equal(frames.size, 1);
+    for (const paint of frames.values()) paint();
+    frames.clear();
+    assert.equal(text.firstChild, firstNode);
+    assert.equal(firstNode.data, prefix);
+    assert.equal(text.textContent, prefix + '考中');
+
+    append('\n\n\n完成');
+    c.receive('chat.delta', { request_id: 'original', content: 'answer' });
+    assert.equal(text.textContent, prefix + '考中\n\n完成');
+    assert.equal(frames.size, 0);
+  } finally {
     await c.dispose();
   }
 });

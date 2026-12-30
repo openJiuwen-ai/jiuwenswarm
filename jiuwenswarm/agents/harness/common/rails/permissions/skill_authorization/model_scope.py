@@ -5,6 +5,12 @@ import json
 from hashlib import sha256
 from typing import Any
 
+from openjiuwen.core.foundation.llm.schema.message import (
+    OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER, OPENJIUWEN_MESSAGE_ORIGIN_METADATA,
+    OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA,
+)
+from openjiuwen.harness.prompts.prompt_attachment_manager import PROMPT_ATTACHMENT_HISTORY_METADATA_KEY
+
 
 _A4P = "request_a4p_intent_authorization"
 _PROGRESS = "todo_write"
@@ -122,6 +128,15 @@ def ends_skill_step_batch(
     return outside
 
 
+def _is_framework_notice(message: Any) -> bool:
+    """Only skip Core's attachments and retry notices, never a real user turn."""
+    metadata = getattr(message, "metadata", None) or {}
+    if metadata.get(OPENJIUWEN_MESSAGE_ORIGIN_METADATA) == OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER:
+        return False
+    return (metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY) is True
+            or metadata.get(OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA) == "empty_response")
+
+
 async def _project_skill_history(context, window):
     """Use the same names in the model's recent examples and available tools."""
     names = getattr(context, "swarm_skill_tool_names", None)
@@ -139,6 +154,8 @@ async def _project_skill_history(context, window):
         message = messages[index]
         calls = getattr(message, "tool_calls", None) or ()
         if message.role == "user":
+            if _is_framework_notice(message):
+                continue
             break
         # Walk back through completed skill spans of this user task too.
         # Ordinary work between a completion and the next load stays intact.

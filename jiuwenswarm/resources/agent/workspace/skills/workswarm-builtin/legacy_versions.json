@@ -217,6 +217,10 @@
     {
       "digest": "69d19ed0bb6b08d1714f8f52b753196e75e48bdf0ca3f8a27906c24de3abd0b9",
       "revision": "6b155347e659056715c214c597e13242fc9a2b5b"
+    },
+    {
+      "digest": "95fd4a0b20ff19f418b167b993db34f0586b0415a7be7c4b4d5e010f697f634f",
+      "revision": "1a2326b318b9870d48563ef305eaba28d41b2965"
     }
   ],
   "local-doc-ocr": [

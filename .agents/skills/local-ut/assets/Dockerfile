@@ -7,4 +7,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 RUN pip install --no-cache-dir uv==0.12.0
 # Keep guest mappings canonical under Docker's arm64 QEMU; ignored on native amd64.
 ENV PYTHONUNBUFFERED=1 UV_LINK_MODE=copy QEMU_GUEST_BASE=0x800000000000
+# runner.sh passes the digest of this file, which evidence records and CI compares.
+ARG UT_DOCKERFILE_SHA256
+ENV UT_DOCKERFILE_SHA256=${UT_DOCKERFILE_SHA256}
 WORKDIR /workspace

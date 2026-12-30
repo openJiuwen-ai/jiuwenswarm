@@ -367,6 +367,19 @@ test('download acknowledgement has a deadline and preserves the published artifa
   assert.equal(published.state, 'completed');
 });
 
+test('persistent status failures still hit the download acknowledgement deadline', async () => {
+  let time = 0;
+  let polls = 0;
+  const published = job({ state: 'completed', phase: 'completed', renderer: 'browser' });
+  await assert.rejects(waitForShareImageJobDownload(published, () => true, async () => {
+    polls++;
+    if (polls > 10) throw new Error('poll_guard_exceeded');
+    throw new TypeError('Network disconnected');
+  }, async () => { time += 500; }, { now: () => time, timeoutMs: 1000 }), /share_export_download_start_timeout/);
+  assert.equal(time, 1000);
+  assert.equal(polls, 2);
+});
+
 test('a delayed background monitor checks fresh acknowledgement before timing out', async () => {
   let time = 0;
   const published = job({ state: 'completed', phase: 'completed' });

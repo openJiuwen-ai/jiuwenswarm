@@ -138,13 +138,20 @@ async def creation_policy(monkeypatch, tmp_path):
 
     from jiuwenswarm.extensions_v2 import assembly
     from jiuwenswarm.extensions_v2.event_types.session_create import register_session_create_event
+    from jiuwenswarm.extensions_v2.event_types.session_tags import register_session_tag_events
     from jiuwenswarm.extensions_v2.handler_ops.session_ops import register_session_ops
+    from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
+    from jiuwenswarm.server.runtime.session import lifecycle, session_history
 
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
+    for module in (lifecycle, session_history):
+        monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: tmp_path)
     bus = assembly._AgentServerEventBus()
     register_session_create_event(bus)
-    register_session_ops(bus, invocation_guard=lambda ops: True)
+    register_session_tag_events(bus)
+    tags = SessionTagService(bus, invocation_guard=lambda ops: True)
+    register_session_ops(bus, invocation_guard=lambda ops: True, tag_service=tags)
     await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
     monkeypatch.setattr(assembly, "get_extension_bus", lambda: bus)
     return bus, _provisioner(state), tmp_path / "created-session" / "metadata.json"
@@ -173,6 +180,168 @@ async def test_create_hook_runs_before_persistence_on_prewarm_hit(creation_polic
 
 
 @pytest.mark.asyncio
+async def test_create_tags_share_the_first_save_with_extension_data(creation_policy, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    bus, provisioner, path = creation_policy
+    writes = []
+    write = session_metadata._atomic_write_metadata
+
+    def capture(target, metadata):
+        if target == path:
+            writes.append((metadata.get("tags"), metadata.get("extension_data")))
+        return write(target, metadata)
+
+    async def mark(event, ops, next_handler):
+        assert await ops.session.tags() == []
+        await ops.session.update_metadata({"tags": ["custom"]})
+        added = await ops.session.tag(" review ")
+        assert added == {"tags": ["review"], "changed": True}
+        added["tags"].clear()
+        assert await ops.session.tag("review") == {"tags": ["review"], "changed": False}
+        await ops.session.tag("keep")
+        decision = await next_handler(event)
+        renamed = await ops.session.tag("review", action="rename", new_tag="ready")
+        assert renamed == {"tags": ["ready", "keep"], "changed": True}
+        view = await ops.session.tags()
+        view.clear()
+        assert await ops.session.tag("keep", action="remove") == {"tags": ["ready"], "changed": True}
+        assert not path.exists()
+        return decision
+
+    monkeypatch.setattr(session_metadata, "_atomic_write_metadata", capture)
+    bus.register_event_handler("session.create", mark, {})
+    prepared = await provisioner.prepare_session_create(_input(user_id="alice", mode="agent.work.normal"))
+    assert writes == [(["ready"], {"tags": ["custom"]})]
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["tags"] == ["ready"] and stored["extension_data"] == {"tags": ["custom"]}
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_create_tags_respect_nested_event_policies_and_identity(creation_policy):
+    from openjiuwen.core.events import Event, SessionContext
+
+    from jiuwenswarm.extensions_v2.event_types.session_tags import SessionTagDenied, SessionTagError
+
+    bus, provisioner, path = creation_policy
+
+    async def policy(event, ops, next_handler):
+        if event.event_input["tag"] == "reserved":
+            return {"deny": "reserved"}
+        return await next_handler(Event("session.tag", {**event.event_input, "tag": "canonical"}))
+
+    async def mark(event, ops, next_handler):
+        with pytest.raises(SessionTagDenied):
+            await ops.session.tag("reserved")
+        await ops.session.tag("alias")
+        assert await ops.session.tags() == ["canonical"]
+        foreign = SessionContext("created-session", metadata={"channel_id": "web", "user_id": "other"})
+        with pytest.raises(SessionTagError, match="TAG_ACCESS_DENIED"):
+            await bus.trigger(Event("session.tags", {}), foreign)
+        return await next_handler(event)
+
+    bus.register_event_handler("session.tag", policy, {})
+    bus.register_event_handler("session.create", mark, {})
+    prepared = await provisioner.prepare_session_create(_input(user_id="alice"))
+    assert json.loads(path.read_text(encoding="utf-8"))["tags"] == ["canonical"]
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rewritten, expected",
+    [
+        ({"action": "add", "tag": "  cafe\u0301  "}, ["original", "café"]),
+        ({"action": "add", "tag": " original "}, ["original"]),
+        ({"action": "rename", "tag": " original ", "new_tag": " cafe\u0301 "}, ["café"]),
+        ({"action": "remove", "tag": " original "}, []),
+        # Core rejects an incomplete rewrite and continues with the original input.
+        ({"action": "rename", "tag": "original"}, ["original", "alias"]),
+    ],
+)
+async def test_create_normalizes_rewritten_tags_before_staging(creation_policy, rewritten, expected):
+    from openjiuwen.core.events import Event, SessionContext
+
+    from jiuwenswarm.server.runtime.session.session_tags import read_session_tags
+
+    bus, provisioner, path = creation_policy
+    results = []
+
+    async def policy(event, ops, next_handler):
+        if event.event_input["tag"] == "alias":
+            return await next_handler(Event("session.tag", rewritten))
+        return await next_handler(event)
+
+    async def mark(event, ops, next_handler):
+        await ops.session.tag("original")
+        results.append(await ops.session.tag("alias"))
+        results.append(await ops.session.tags())
+        return await next_handler(event)
+
+    bus.register_event_handler("session.tag", policy, {})
+    bus.register_event_handler("session.create", mark, {})
+    prepared = await provisioner.prepare_session_create(_input(user_id="alice"))
+    try:
+        assert results == [{"tags": expected, "changed": expected != ["original"]}, expected]
+        assert json.loads(path.read_text(encoding="utf-8")).get("tags", []) == expected
+        context = SessionContext(prepared.result.session_id, metadata={"channel_id": "web", "user_id": "alice"})
+        assert read_session_tags(context) == expected
+    finally:
+        await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_create_discards_tags_even_in_an_inherited_context(creation_policy):
+    from contextvars import copy_context
+
+    from openjiuwen.core.events import Event
+
+    from jiuwenswarm.extensions_v2.event_types.session_tags import SessionTagError
+
+    bus, provisioner, path = creation_policy
+    captured = []
+
+    async def cancel(event, ops, next_handler):
+        await ops.session.tag("temporary")
+        captured.append((copy_context(), ops.session_context))
+        raise asyncio.CancelledError
+
+    bus.register_event_handler("session.create", cancel, {})
+    with pytest.raises(asyncio.CancelledError):
+        await provisioner.prepare_session_create(_input())
+    assert not path.exists()
+    context, session = captured[0]
+    with pytest.raises(SessionTagError, match="TAG_SESSION_NOT_FOUND"):
+        await asyncio.create_task(bus.trigger(Event("session.tags", {}), session), context=context)
+
+
+@pytest.mark.asyncio
+async def test_create_tags_keep_validation_and_capacity_rules(creation_policy):
+    from jiuwenswarm.extensions_v2.event_types.session_tags import MAX_SESSION_TAGS, SessionTagError
+
+    bus, provisioner, path = creation_policy
+    labels = [str(n) for n in range(MAX_SESSION_TAGS)]
+
+    async def mark(event, ops, next_handler):
+        with pytest.raises(SessionTagError, match="INVALID_TAG"):
+            await ops.session.tag("  ")
+        for label in labels:
+            await ops.session.tag(label)
+        with pytest.raises(SessionTagError, match="TAG_LIMIT_EXCEEDED"):
+            await ops.session.tag("overflow")
+        with pytest.raises(SessionTagError, match="TAG_ALREADY_EXISTS"):
+            await ops.session.tag("0", action="rename", new_tag="1")
+        await ops.session.tag("0", action="rename", new_tag="first")
+        return await next_handler(event)
+
+    bus.register_event_handler("session.create", mark, {})
+    prepared = await provisioner.prepare_session_create(_input())
+    assert json.loads(path.read_text(encoding="utf-8"))["tags"] == ["first", *labels[1:]]
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode,work_mode", [
     ("team.work.normal", "work"), ("team", "code"), ("team.code.plan", "code"),
 ])
@@ -185,17 +354,19 @@ async def test_team_create_hook_precedes_metadata_and_team_prepare(creation_poli
     async def mark(event, ops, next_handler):
         calls.append((event.event_input.mode, path.exists()))
         await ops.session.update_metadata({"review_stage": "pending"})
+        await ops.session.tag("review")
         return await next_handler(event)
 
     class TeamManager:
         async def prepare_session_switch(self, *_args, **_kwargs):
-            calls.append(json.loads(path.read_text(encoding="utf-8"))["extension_data"]["review_stage"])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            calls.append((saved["extension_data"]["review_stage"], saved["tags"]))
 
     monkeypatch.setattr(team_package, "get_team_manager", lambda _channel: TeamManager())
     expected_mode = "team.code.normal" if mode == "team" else mode
     bus.register_event_handler("session.create", mark, {"mode": expected_mode})
     prepared = await provisioner.prepare_session_create(_input(mode=mode, work_mode=work_mode))
-    assert calls == [(expected_mode, False), "pending"]
+    assert calls == [(expected_mode, False), ("pending", ["review"])]
     await provisioner.abort_session_provision(prepared)
 
 
@@ -232,7 +403,8 @@ async def test_create_hook_runs_once_on_concurrent_retry(creation_policy, mode):
         provisioner.prepare_session_create(request), provisioner.prepare_session_create(request),
     )
     assert calls == [("created-session", "work")]
-    assert "extension_data" not in json.loads(path.read_text(encoding="utf-8"))
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert "extension_data" not in stored and "tags" not in stored
     await provisioner.abort_session_provision(retry)
     await provisioner.abort_session_provision(first)
 
@@ -245,13 +417,28 @@ async def test_create_denial_releases_claim_without_writing(creation_policy):
 
     async def deny(event, ops, next_handler):
         await ops.session.update_metadata({"stage": "pending"})
+        await ops.session.tag("denied")
+        assert await next_handler(event) is True
         return SessionCreateDenied("not allowed")
 
-    bus.register_event_handler("session.create", deny, {})
+    handler = bus.register_event_handler("session.create", deny, {})
     with pytest.raises(SessionProvisionError, match="not allowed"):
         await provisioner.prepare_session_create(_input())
     assert not path.exists()
     assert provisioner._agent_manager.state.released == ["created-session"]
+    bus.unregister_event_handler(handler)
+
+    async def retry(event, ops, next_handler):
+        assert await ops.session.tags() == []
+        await ops.session.tag("temporary")
+        await ops.session.tag("temporary", action="remove")
+        return await next_handler(event)
+
+    bus.register_event_handler("session.create", retry, {})
+    prepared = await provisioner.prepare_session_create(_input())
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert "tags" not in stored and "extension_data" not in stored
+    await provisioner.abort_session_provision(prepared)
 
 
 @pytest.mark.asyncio

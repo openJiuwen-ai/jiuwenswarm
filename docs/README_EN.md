@@ -227,6 +227,11 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
       <td width="50%">Source setup, debugging flow, and secondary development materials.</td>
     </tr>
     <tr>
+      <td width="22%"><strong>Submitting PRs</strong></td>
+      <td width="28%"><a href="en/LocalUTWorkflow.md">Local UT and PR Workflow</a></td>
+      <td width="50%">Environment setup, local full UT, fixing failures, evidence upload, and CI verification before a PR.</td>
+    </tr>
+    <tr>
       <th colspan="3" align="left" bgcolor="#f3f4f6"><h3>🛠️ Development Practices</h3></th>
     </tr>
     <tr>

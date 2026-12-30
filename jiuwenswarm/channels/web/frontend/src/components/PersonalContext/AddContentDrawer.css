@@ -19,7 +19,7 @@
   width: 550px;
   max-width: 90vw;
   max-height: 88vh;
-  background: var(--color-surface-card);
+  background: var(--color-surface-popover);
   border-radius: 16px;
   box-shadow: var(--effect-shadow-lg);
   animation: pc-drawer-pop-in 0.2s ease;

@@ -31,6 +31,7 @@ from openjiuwen.core.extension.manifest import load_manifest
 from openjiuwen.core.extension.package_manager import PackageManager
 from openjiuwen.core.extension.versions import parse_version
 
+from jiuwenswarm.common.memory_config import bundled_memory_enabled
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.assembly import get_extension_manager
@@ -39,8 +40,10 @@ from jiuwenswarm.extensions_v2.management.readiness import wait_for_ready
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
 from jiuwenswarm.extensions_v2.management import containers
 from jiuwenswarm.extensions_v2.management.catalog import (
+    MarketEntry,
     PackageNotFound,
     StateIndex,
+    active_builtin_record,
     build_state_index,
     entry_from_root,
     find_entry,
@@ -95,6 +98,9 @@ from jiuwenswarm.server.runtime.marketplace.listing import (
 from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, build_error_response
 
 logger = logging.getLogger(__name__)
+
+# Both packages and items carry the page, so inline avatars cost twice their encoded size.
+_INLINE_AVATAR_PAGE_BYTES = 512 * 1024
 
 _PACKAGE_NOT_FOUND = "PACKAGE_NOT_FOUND"
 
@@ -261,6 +267,43 @@ class PackageManagementAdapter(GatewayAdapter):
             return _error_response(request, "Could not encode V2 package management result")
 
 
+BUNDLED_MEMORY_ID = "agent-memory"
+
+
+def _bundled_memory_entry(manager: ExtensionManager) -> MarketEntry:
+    roots = manager.prepared_packages.roots
+    root = next((path for path, row in roots if row["package_id"] == BUNDLED_MEMORY_ID), None)
+    entry = entry_from_root(root) if root is not None else None
+    if entry is None or entry.package_id != BUNDLED_MEMORY_ID or entry.is_bundle:
+        raise PackageNotFound(BUNDLED_MEMORY_ID)
+    return entry
+
+
+def _apply_memory_switch(card: dict[str, Any]) -> None:
+    """The memory handlers remain loaded when the application switch is off."""
+    active = card["active"] and bundled_memory_enabled()
+    card.update(active=active, enabled=active, canToggle=True, overallStatus="enabled" if active else "disabled")
+
+
+def _installed_system_packages(
+    manager: ExtensionManager, state: QueryResult, install_dir: Path,
+) -> list[dict[str, Any]]:
+    """Use the same installed and built-in cards for listing and batch actions."""
+    packages = list_mine(resolve_examples_dir(), state, install_dir=install_dir)
+    existing_ids = {card.get("packageId") or card.get("id") for card in packages}
+    # manager.query() excludes reserved packages, including agent-memory.
+    builtin_packages = list_builtin_packages(
+        manager.prepared_packages.roots, manager.active_packages(), install_dir=install_dir,
+    )
+    for card in builtin_packages:
+        if (card.get("packageId") or card.get("id")) not in existing_ids:
+            packages.append(card)
+    for card in packages:
+        if (card.get("packageId") or card.get("id")) == BUNDLED_MEMORY_ID:
+            _apply_memory_switch(card)
+    return packages
+
+
 def _in_use_message(error: Exception, locale: str) -> str | None:
     """Name the live consumer so the user can release it before removal."""
     if not isinstance(error, ExtensionFailure) or error.status.name != "EXTENSION_PACKAGE_IN_USE":
@@ -331,6 +374,28 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if parsed.package_id == BUNDLED_MEMORY_ID:
+        if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+            if parsed.version:
+                raise ValueError("version is only supported for bundle packages")
+            from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
+            enabled = parsed.enable is True
+            if enabled and active_builtin_record(_bundled_memory_entry(manager), manager.active_packages()) is None:
+                raise PackageNotFound(BUNDLED_MEMORY_ID)
+            await bundled_memory_service.set_enabled(enabled)
+            return {"reports": [_success_report(BUNDLED_MEMORY_ID, "enable" if enabled else "disable")]}
+        if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
+            entry = _bundled_memory_entry(manager)
+            detail = project_detail(
+                entry, await manager.query(), install_dir=resolve_install_dir(),
+                builtin_roots=manager.prepared_packages.roots, active_records=manager.active_packages(),
+            )
+            _apply_memory_switch(detail)
+            return {"package": detail}
+        if method in (ReqMethod.EXTENSIONS_V2_UNINSTALL.value, ReqMethod.EXTENSIONS_V2_RELOAD.value,
+                      ReqMethod.EXTENSIONS_V2_INSTALL.value):
+            raise PackageNotFound(parsed.package_id)
     if parsed.conflicts_only:
         if parsed.grouped:
             return {"conflicts": await manager.grouped_conflicts(parsed.locale)}
@@ -365,23 +430,12 @@ async def _dispatch(
         await _reconcile_missing_copies(manager)
     if method == ReqMethod.EXTENSIONS_V2_CATALOG.value:
         state = await manager.query()
-        examples_dir = resolve_examples_dir()
         install_dir = resolve_install_dir()
         packages = (
-            list_catalog(examples_dir, state, install_dir=install_dir)
+            list_catalog(resolve_examples_dir(), state, install_dir=install_dir)
             if parsed.scope == "catalog"
-            else list_mine(examples_dir, state, install_dir=install_dir)
+            else _installed_system_packages(manager, state, install_dir)
         )
-        if parsed.scope == "mine":
-            existing_ids = {str(item.get("packageId") or item.get("id") or "") for item in packages}
-            builtin_packages = list_builtin_packages(
-                manager.prepared_packages.roots,
-                manager.active_packages(),
-                install_dir=install_dir,
-            )
-            for card in builtin_packages:
-                if str(card.get("packageId") or card.get("id") or "") not in existing_ids:
-                    packages.append(card)
         cache = None
         degraded = False
         if parsed.scope == "catalog":
@@ -564,6 +618,10 @@ async def _dispatch(
                     manager, store, parsed, install_dir, require_all_members=require_all_members,
                 )
             )
+        for outcome in outcomes:
+            failure = containers.disabled_install_report(outcome, parsed.locale)
+            if failure is not None:
+                outcome.reports.append(failure)
         reports = [report for outcome in outcomes for report in outcome.reports]
         installed = _installed_packages(manager, reports)
         for outcome in outcomes:
@@ -680,10 +738,13 @@ async def _dispatch(
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
         bundle = _selected_bundle(store, parsed)
         if bundle is not None:
-            return await containers.apply_container_action(
+            result = await containers.apply_container_action(
                 manager, store, bundle, "set_enabled", enable=parsed.enable is True,
                 require_all_members=require_all_members,
             )
+            if parsed.enable and not result["reports"] and result.get("bundle", {}).get("overallStatus") == "disabled":
+                result["reports"] = [containers.disabled_bundle_report(bundle.bundle_id, "enable", parsed.locale)]
+            return result
         if parsed.version and store.get_bundle(parsed.package_id) is not None:
             raise PackageNotFound(parsed.package_id)
         if parsed.version:
@@ -824,8 +885,9 @@ def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -
     )
     if not copies:
         raise PackageNotFound(package_id)
+    package_dir = policy.directory / package_id
     for selected, bundle in copies:
-        root = manager.require_managed_root(policy.directory / package_id / selected)
+        root = manager.require_managed_root(package_dir / selected)
         manifest = load_manifest(root)
         if (manifest.package_id, manifest.version, manifest.is_bundle) != (package_id, selected, bundle):
             raise PackageNotFound(package_id)
@@ -834,6 +896,7 @@ def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -
             store.remove_bundle(package_id, selected)
         else:
             store.remove(package_id, selected)
+    containers.remove_empty_package_dir(package_dir)
 
 
 def _encode_query_state(
@@ -1163,6 +1226,15 @@ def _finalize_system_catalog(
     result.page = page.page or 1
     result.page_size = page.page_size
     result.has_more = page.has_more
+    remaining = _INLINE_AVATAR_PAGE_BYTES
+    for index, card in enumerate(result):
+        avatar = card.get("avatar")
+        if not isinstance(avatar, str) or not avatar.startswith("data:image/svg+xml;base64,"):
+            continue
+        if len(avatar) > remaining:
+            result[index] = {**card, "avatar": None}
+        else:
+            remaining -= len(avatar)
     payload: dict[str, Any] = {
         "packages": list(result),
         "items": list(result),
@@ -1193,7 +1265,7 @@ async def _batch_uninstall(
     for package_id in parsed.package_ids:
         card = cards.get(package_id)
         try:
-            if card is None:
+            if card is None or package_id == BUNDLED_MEMORY_ID:
                 raise PackageNotFound(package_id)
             if bool(card.get("enabled")):
                 disable_payload = await _dispatch(
@@ -1241,14 +1313,18 @@ async def _batch_set_enabled(
         if card is None:
             results.append(_batch_failure(package_id, PackageNotFound(package_id), parsed.locale))
             continue
-        if bool(card.get("enabled")) == enable:
+        current = bool(card.get("enabled"))
+        if package_id == BUNDLED_MEMORY_ID and not enable and not current:
+            # A failed package load hides the switch but must not prevent cleanup.
+            current = await asyncio.to_thread(bundled_memory_enabled)
+        if current == enable:
             results.append({"package_id": package_id, "ok": True, "skipped": True})
             continue
         try:
             payload = await _dispatch(
                 manager,
                 ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
-                _Request(package_id=package_id, enable=enable),
+                _Request(package_id=package_id, enable=enable, locale=parsed.locale),
                 require_all_members=require_all_members,
             )
             item_reports = list(payload.get("reports") or ())
@@ -1263,12 +1339,7 @@ async def _batch_set_enabled(
 
 
 async def _system_cards(manager: ExtensionManager) -> dict[str, dict[str, Any]]:
-    state = await manager.query()
-    cards = list_mine(
-        resolve_examples_dir(),
-        state,
-        install_dir=resolve_install_dir(),
-    )
+    cards = _installed_system_packages(manager, await manager.query(), resolve_install_dir())
     return {
         str(card.get("packageId") or card.get("id") or ""): card
         for card in cards

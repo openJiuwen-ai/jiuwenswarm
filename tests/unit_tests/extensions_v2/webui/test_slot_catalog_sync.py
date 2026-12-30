@@ -49,7 +49,11 @@ def test_frontend_slot_catalog_matches_backend_specs() -> None:
     assert {key for key, rule in rules.items() if rule["scopes"] == ["draft"] or "pageContext" in rule} == _PAGE_ONLY_SLOTS
     assert not (_PAGE_ONLY_SLOTS & set(SLOT_SPECS))
     draft_slots = {key for key, rule in rules.items() if "draft" in rule["scopes"]}
-    assert draft_slots == {"conversation.input.below", "conversation.input.footer.actions"}
+    assert draft_slots == {
+        "conversation.input.below",
+        "conversation.input.footer.actions",
+        "conversation.input.model.before",
+    }
     missing = sorted(set(SLOT_SPECS) - set(rules))
     assert not missing, f"backend slots missing from frontend catalog: {missing}"
     unexpected = sorted(set(rules) - set(SLOT_SPECS) - _GATEWAY_ONLY_SLOTS - _PAGE_ONLY_SLOTS)

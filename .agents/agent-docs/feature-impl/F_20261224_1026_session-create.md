@@ -40,7 +40,19 @@ designs: [D-20261223-1209-session-create]
 - 在已有会话中，`patch_extension_data` 在线程中依次取得项目锁和会话锁，检查会话生命周期，读回最新文件，只合并 `extension_data` 的指定键。通过 `_atomic_write_metadata` 保存后清除读取缓存。平台后台写入保留最新的扩展数据，避免旧快照覆盖插件的更新。
 - 2026-12-26 补充读取。保存后，插件通过 [`ops.session.metadata()`](../specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) 读取同一份存档中的 `extension_data`。没有扩展字段时保留原有返回结构。
 
+### 2026-12-29 创建阶段的会话标签
+
+创建事件运行时尚无存档。提前创建文件会让重试误判为已有会话，且外层 Handler 仍可拒绝创建。为此，沿用每次创建独立的暂存区，分别收集扩展字段和会话标签。只有 [标签事件](../specs/jiuwenswarm/extensions_v2/S_23_session-tags.md) 到达默认 CORE 时才读写暂存的标签，保留插件的改写与拒绝能力。创建放行后随首次保存写入顶层 `tags`，无需第二次文件写入。
+
+基于 `develop` 的 `83766ae8ad`，在 Windows 上使用仓库指定的 Core 和 Gateway 源码验证。
+
+- [创建测试](../../../tests/unit_tests/runtime/test_session_create_provisioner.py)核对 `next_handler` 前后标签可读、首写一次、同名扩展字段隔离、标签上限、身份不匹配、拒绝重试及取消后的上下文失效。会话创建、标签、元数据和 AgentServer 边界的 8 个测试文件共 317 项通过。补充取消场景后，重跑创建文件的 77 项全部通过。
+- 隔离的 Front 和 Worker 分别经 E2A 和 HTTP 创建 Work 单 Agent 与 Code 集群。未发消息时，`metadata.json` 和 `session.list` 均包含插件设置的标签。拒绝后无存档，用原令牌重试从空集合开始。卸载创建插件后，原会话仍可通过 `/session_tag` 改名，扩展字段保持不变。
+- 在 Gateway WebSocket 上同时创建三个 Work、Code 会话，两个插件分别写入及改写标签。核对拒绝的标签未写入，各会话的独有标签互不影响。`session.list` 和按 `default`、`default_code` 分别查询的 `project.get_sessions` 与对应存档一致。
+
 ## 3. 验证
+
+[!13202 的验证说明](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13202/discuss) 将扩展字段查询的定向验证定位到 `d81c36d1a3`，会话元数据、查询事件与会话创建共 121 项通过。使用 Core `f0f93583` 和 Gateway `6a8cb5f3` 扩大复测范围后，2545 项通过，另有 1 项因 Windows 环境限制跳过。此前使用本地 Gateway `1389f8c4` 时，6 个 `session.state` 用例导入失败，切回锁定版本后这 6 项均通过。
 
 - [创建测试](../../../tests/unit_tests/runtime/test_session_create_provisioner.py)覆盖预热命中、集群准备前保存、仅订阅时不生成空字段、并发重试和拒绝后释放占用。
 - 在隔离 Worker 上通过 HTTP 和 WebSocket 验证 Code 模式下的 `agent.plan`、`code.plan`、`agent.code.plan` 均命中同一个精确订阅。用同一令牌并发提交新旧名称，放行时只创建一次，拒绝时两次请求均失败且无存档。
@@ -51,4 +63,5 @@ designs: [D-20261223-1209-session-create]
 - 在隔离的 Windows Gateway、AgentServer Front 和 Worker 上安装[示例插件](../../../examples/extensions_v2/session_create/README.md)，通过 E2A RPC 和 HTTP 创建 Work、Code 单 Agent 和集群会话。每个新会话仅触发一次，首次保存写入 `extension_data.review_stage`。单 Agent 命中预热，集群跳过单 Agent 预热。未安装和卸载后新建会话均无预留字段。
 - 在同一会话安装两个不同的插件，分别提交字段。核对共用对象、同名覆盖、其他键保留、创建回执与同令牌重试结果一致。平台标题、标签、模型选择和会话 ID 不变。
 - 两个插件通过各自的 `server.run_command` Handler 更新同一个已创建会话，只有扩展字段发生相应变化。继续聊天后字段仍在，另一个会话不受影响。复查 `session.list` 和 Work、Code 的 `project.get_sessions` 均成功。聊天使用本地模拟模型。
+- 2026-12-29 补充列表读取。Web 左侧项目栏通过 `project.get_sessions` 加载会话，因此由公共 [`to_session_info()`](../../../jiuwenswarm/server/runtime/session/session_info.py) 从同一份元数据复制 `tags` 和 `extension_data`，无需按会话追加详情请求。通过 Gateway WebSocket 和 AgentServer HTTP 比对 `session.list` 与存档，另通过 WebSocket 验证 Work 和 Code 项目、定时任务、置顶、取消置顶、归档和恢复后两个字段均与原存档一致。
 - 仅订阅 `team.code.normal` 的插件只命中 Code 集群。同一创建令牌并发请求三次只触发一次。拒绝创建时无存档，解除拒绝后可用原令牌重试。独立群聊 `group.create` 不触发该事件。

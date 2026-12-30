@@ -2433,7 +2433,7 @@ export function SkillPanel({
           )}
           {batchSelecting && !selectedSkill ? (
             <div
-              className="page-shell sticky bottom-0 z-10 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3"
+              className="page-shell sticky bottom-0 z-10 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-popover px-4 py-3"
               data-testid="skill-panel-my-batch-bar"
             >
               <div className="flex min-w-0 flex-col gap-1">

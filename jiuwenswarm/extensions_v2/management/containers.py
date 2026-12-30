@@ -14,6 +14,7 @@ process.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -44,7 +45,7 @@ from openjiuwen.core.extension.bundle import (
     read_bundle_spec,
 )
 from openjiuwen.core.extension.data.files import run_file_operation
-from openjiuwen.core.extension.errors import operation_error
+from openjiuwen.core.extension.errors import OperationError, operation_error
 from openjiuwen.core.extension.manifest import load_manifest, parse_manifest_mapping
 from openjiuwen.core.extension.package_manager import PackageManager, _assert_no_symlinks
 from openjiuwen.core.extension.schema.manifest import Manifest
@@ -191,6 +192,7 @@ async def preflight_conflicts(
                     return None
                 bundle = is_bundle_document(document)
                 operation = workflow
+                discard_source = discard_on_failure
                 if bundle:
                     spec = read_bundle_spec(root, validate_dependencies=False, conflict_detection=True)
                     check_ids((spec.bundle_id, *(item.package_id for item in spec.members)), policy.reserved)
@@ -200,6 +202,10 @@ async def preflight_conflicts(
                     _reject_bundle_identity_conflicts(store, spec)
                     if reject_installed and store.get_bundle(spec.bundle_id, spec.version) is not None:
                         return None
+                    # Conflict recovery opens a staged copy, so remember the original source before staging.
+                    target = bundle_version_dir(manager.install_dir, spec.bundle_id, spec.version)
+                    if policy.prepared and root == target:
+                        discard_source = False
                     members = tuple((load_manifest(member.root, require_domain=True), member.root)
                                     for member in spec.members)
                     projections.append((spec.bundle_id, spec.version, "bundle"))
@@ -241,7 +247,7 @@ async def preflight_conflicts(
                     "version": projections[-1][1] if operation == "enable_webui" else version,
                     "preempt": str(preempt).lower(),
                     "reject_installed": str(reject_installed).lower(),
-                    "discard_on_failure": str(discard_on_failure).lower(),
+                    "discard_on_failure": str(discard_source).lower(),
                 }))
             except ExtensionFailure:
                 # Invalid candidates follow the ordinary installation failure path.
@@ -415,6 +421,10 @@ async def _install_bundle(
     await asyncio.to_thread(_reject_bundle_identity_conflicts, store, spec)
 
     bundle_root = bundle_version_dir(install_dir, spec.bundle_id, spec.version)
+    # Restore the saved member switches for both direct and staged activation of an installed copy.
+    installed_target = None
+    if root == bundle_root or (policy.prepared and not discard_on_failure):
+        installed_target = await asyncio.to_thread(store.get_bundle, spec.bundle_id, spec.version)
     await asyncio.to_thread(_copy_tree, root, bundle_root)
     member_roots = {
         member.package_id: bundle_root / member.path for member in spec.members
@@ -476,6 +486,11 @@ async def _install_bundle(
             break
 
     status = _bundle_status_from_records(store, spec.bundle_id, spec.version)
+    # Gateway protects member claims only while the parent is pending or active.
+    # Keep the running version selected if every member of the target is disabled.
+    activate_target = not failed and status != "disabled"
+    if activate_target:
+        await asyncio.to_thread(store.activate_bundle, spec.bundle_id, spec.version)
     await asyncio.to_thread(
         _upsert_container, store, spec, origin=origin, asset_id=asset_id, status=status, error=error,
     )
@@ -494,7 +509,9 @@ async def _install_bundle(
             same_active_version and bundle_overall_status(previous_bundle, store) == "enabled"
         )
         discard_version = discard_on_failure and not previous_healthy
-        if discard_version:
+        if installed_target is not None and not installed_target.active:
+            await asyncio.to_thread(store.upsert_bundle, installed_target)
+        elif discard_version:
             if any(member.domain == DOMAIN_GATEWAY for member in spec.members):
                 # The Gateway must release its members before the copy is
                 # deleted; leave a tombstone for its post-response sync.
@@ -512,9 +529,10 @@ async def _install_bundle(
             )
         await asyncio.to_thread(_refresh_bundle_statuses, store, spec.bundle_id)
     else:
-        await asyncio.to_thread(store.activate_bundle, spec.bundle_id, spec.version)
-        if previous_bundle is not None and previous_bundle.version != spec.version:
-            await _deactivate_old_bundle_members(manager, store, previous_bundle, spec)
+        if activate_target and previous_bundle is not None and previous_bundle.version != spec.version:
+            await _deactivate_old_bundle_members(
+                manager, store, previous_bundle, spec, preserve_switches=policy.prepared,
+            )
         await asyncio.to_thread(_refresh_bundle_statuses, store, spec.bundle_id)
         if pending or any(
             member.status == "pending"
@@ -602,7 +620,8 @@ async def _activate_bundle_member(
 
     package_id = member.package_id
     if not member.enable:
-        return _success_report(package_id), True
+        # The member remains in the bundle projection but no activation was attempted.
+        return None, True
     claim = store.active_instance(package_id)
     exact_active = (
         claim is not None
@@ -1652,6 +1671,7 @@ def _uninstall_webui(
             shutil.rmtree(staged)
         except OSError as exc:
             logger.warning("[ExtensionsV2] could not remove the uninstalled WebUI copy %s: %s", staged, exc)
+    remove_empty_package_dir(Path(manager.install_dir) / package_id)
 
 
 async def _store_standby_single(
@@ -1697,7 +1717,7 @@ def set_manifest_enable(root: Path, enabled: bool) -> None:
 def _write_enable_flag(root: Path, enabled: bool) -> None:
     manifest = Path(root) / "manifest.json"
     try:
-        document = json.loads(manifest.read_text(encoding="utf-8"))
+        document = json.loads(manifest.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return
     if not isinstance(document, dict):
@@ -2185,14 +2205,39 @@ def _dependency_state(requires: Sequence[tuple[str, str]], store: ExtensionInsta
     return "waiting" if waiting else "ready"
 
 
-async def resume_bundle_enable(manager: Any, store: ExtensionInstallState, candidate: Path) -> list[str]:
-    """Apply the selected member flags and restore the installed flags if activation fails."""
+def disabled_install_report(outcome: ContainerOutcome, locale: str) -> ActivationReport | None:
+    """Report a bundle with no enabled members once, on direct install or after conflict resolution."""
+    if outcome.kind == "bundle" and outcome.overall_status == "disabled" and not outcome.reports:
+        return disabled_bundle_report(outcome.container_id, "install", locale)
+    return None
+
+
+def disabled_bundle_report(package_id: str, operation: str, locale: str) -> ActivationReport:
+    """Report an unfulfilled activation request without attributing a failure to a skipped member."""
+    message = (
+        "This bundle could not be enabled because all its plugins are disabled."
+        if locale == "en" else "组合包内的插件均已关闭，无法启用此组合包。"
+    )
+    error = OperationError(StatusCode.EXTENSION_LOAD_FAILED, message)
+    return ActivationReport("", package_id, operation, "FAILED", None, None, error)
+
+
+async def resume_bundle_enable(
+    manager: Any, store: ExtensionInstallState, candidate: Path, *, locale: str = "zh",
+) -> list[ActivationReport]:
+    """Return activation reports after applying the conflict choices to an installed bundle."""
     spec = read_bundle_spec(candidate, validate_dependencies=False, conflict_detection=True)
     record = store.get_bundle(spec.bundle_id, spec.version)
     if record is None:
         raise ValueError("The bundle awaiting activation is no longer available.")
-    installed = bundle_version_dir(manager.install_dir, spec.bundle_id, spec.version)
-    if store.shared.read().get("schema_version") == STATE_VERSION:
+    policy = PreparedPackages(manager.install_dir)
+    if policy.prepared:
+        spec = await asyncio.to_thread(_bundle_switches, policy, spec)
+    # A completed choice can cancel activation. Leave the installed copy untouched
+    # and finish this candidate instead of retrying it on every conflict query.
+    if not any(member.enable for member in spec.members):
+        return [disabled_bundle_report(spec.bundle_id, "enable", locale)]
+    if policy.prepared:
         outcome = await _install_bundle(
             manager, store, candidate, origin=record.origin, asset_id=record.asset_id,
             timeout=_retry_timeout(), preempt=True, discard_on_failure=False,
@@ -2202,7 +2247,8 @@ async def resume_bundle_enable(manager: Any, store: ExtensionInstallState, candi
                 store.deactivate_bundle(record.bundle_id, record.version)
             store.upsert_bundle(record)
             raise ValueError("The bundle could not be enabled after resolving its conflict.")
-        return [member.package_id for member in spec.members]
+        return outcome.reports
+    installed = bundle_version_dir(manager.install_dir, spec.bundle_id, spec.version)
     flags = []
     for member in spec.members:
         target = installed / member.path
@@ -2220,7 +2266,7 @@ async def resume_bundle_enable(manager: Any, store: ExtensionInstallState, candi
         for target, enabled in flags:
             set_manifest_enable(target, enabled)
         raise
-    return [member.package_id for member in spec.members]
+    return outcome.reports
 
 
 async def notify_ui(package_ids: Sequence[str], *, domain: str = DOMAIN_AGENT_SERVER) -> None:
@@ -2890,8 +2936,10 @@ async def _deactivate_old_bundle_members(
     store: ExtensionInstallState,
     previous: ExtensionBundleRecord,
     spec: BundleSpec,
+    *,
+    preserve_switches: bool,
 ) -> None:
-    """Disable members left active by the previously active bundle version."""
+    """Retire the old instances without losing their individual activation preferences."""
 
     targets = {
         member.package_id: store.get_bundle_member(spec.bundle_id, spec.version, member.package_id)
@@ -2924,7 +2972,7 @@ async def _deactivate_old_bundle_members(
             )
         await asyncio.to_thread(
             store.mark_bundle_member, previous.bundle_id, previous.version, record.package_id,
-            enabled=False, active=False, status="disabled",
+            enabled=record.enabled if preserve_switches else False, active=False, status="disabled",
         )
     current = store.get_bundle(previous.bundle_id, previous.version)
     if current is not None:
@@ -3459,6 +3507,16 @@ def _assert_no_symlinks(root: Path) -> None:
                 StatusCode.EXTENSION_INSTALL_COPY_FAILED,
                 reason=f"symbolic links are not allowed in a package: {entry}",
             )
+
+
+def remove_empty_package_dir(package_dir: Path) -> None:
+    """Remove only an empty package directory after uninstall has committed."""
+    try:
+        package_dir.rmdir()
+    except OSError as exc:
+        # Another version or a staged copy may still own the directory.
+        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+            logger.warning("[ExtensionsV2] could not remove package directory %s: %s", package_dir, exc)
 
 
 def _remove_tree(path: Path) -> None:

@@ -503,6 +503,34 @@ async def test_local_timeout_reaps_child_once():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["drain", "load", "cancelled"])
+async def test_worker_exit_reaps_local_child_when_runtime_shutdown_is_skipped(monkeypatch, failure):
+    child = Mock()
+    child.force_stop.return_value = {"state": "killed"}
+    owner = LocalMemoryServiceOwner()
+    owner._owner = child
+    monkeypatch.setattr(memory_local_service, "local_memory_service", owner)
+    source = SimpleNamespace(start=AsyncMock(), accept=AsyncMock(side_effect=asyncio.CancelledError), close=AsyncMock())
+    monkeypatch.setattr(service, "_reap_owned_subprocesses", Mock())
+    drain = AsyncMock(return_value=True)
+    monkeypatch.setattr(service.WorkerDispatcher, "drain", drain)
+    if failure == "drain":
+        drain.side_effect = RuntimeError("drain failed")
+    elif failure == "cancelled":
+        drain.side_effect = asyncio.CancelledError
+    else:
+        monkeypatch.setattr(service, "_runtime_for_shutdown", AsyncMock(return_value=None))
+    worker = service.serve_worker("unused", host="127.0.0.1", port=0, code_identity_value="test", session_source=source)
+    if failure == "load":
+        await worker
+    else:
+        with pytest.raises(RuntimeError if failure == "drain" else asyncio.CancelledError):
+            await worker
+    child.force_stop.assert_called_once()
+    source.close.assert_awaited()
+
+
+@pytest.mark.asyncio
 async def test_worker_deadline_before_shutdown_event():
     service = Mock()
     service.force_stop.return_value = {"state": "killed"}

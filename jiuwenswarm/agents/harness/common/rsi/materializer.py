@@ -589,7 +589,7 @@ def _materialize_file_harness(
             continue
         try:
             loaded = (
-                json.loads(list_path.read_text(encoding="utf-8"))
+                json.loads(list_path.read_text(encoding="utf-8-sig"))
                 if list_path.suffix.lower() == ".json"
                 else yaml.safe_load(list_path.read_text(encoding="utf-8"))
             )

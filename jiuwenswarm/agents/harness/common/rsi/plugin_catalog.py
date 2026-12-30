@@ -25,7 +25,7 @@ def _export_manifest(source: Path, destination: Path, installation_id: str) -> N
     manifest = Path(find_plugin_manifest(source))
     spec = load_plugin_package(manifest)
     if manifest.name == "manifest.json":
-        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        payload = json.loads(manifest.read_text(encoding="utf-8-sig"))
         # Modern declarations retain display metadata and host-managed MCP refs.
         for field in ("tools", "rails", "skills", "prompt_sections", "mcps"):
             for entry in payload.get(field, []):

@@ -229,7 +229,7 @@ def archive(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     service, create, root, runtime = archive
-    create(tags=["Review", "待处理"])
+    create(tags=["Review", "待处理"], extension_data={"stage": "draft"})
     first = await service.session("sess_a", "archive", "web")
     runtime.stop_session_for_archive.assert_not_awaited()
     assert not (root / "sessions/sess_a").exists()
@@ -240,6 +240,7 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     page = service.list_sessions({})
     assert page["total"] == 1
     assert page["sessions"][0]["tags"] == ["Review", "待处理"]
+    assert page["sessions"][0]["extension_data"] == {"stage": "draft"}
     assert service.list_sessions({"keyword": "Review"})["total"] == 0
     with pytest.raises(lc.LifecycleError, match="archived|blocks"):
         lc.guard("sess_a")
@@ -247,6 +248,7 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     lc.guard("sess_a")
     assert "archived_at" not in lc.raw_metadata("sess_a")
     assert lc.raw_metadata("sess_a")["tags"] == ["Review", "待处理"]
+    assert lc.raw_metadata("sess_a")["extension_data"] == {"stage": "draft"}
     runtime.stop_session_for_archive.assert_not_awaited()
 
 
@@ -766,6 +768,30 @@ async def test_delete_cron_sessions_accepts_running_child(archive):
     assert result["failed_count"] == 0
     assert service.cron_sessions("job_a") == []
     assert not lc.session_paths("cron_running")[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_cron_sessions_continues_after_permission_error(archive, monkeypatch):
+    service, create, _, _ = archive
+    for sid in ("cron_first", "cron_second"):
+        create(sid, cron_id="job_a")
+    original = lc.mark_finalizing
+    denied = []
+
+    def mark_finalizing(kind, resource_id, *, deleted=False):
+        if not denied:
+            denied.append(resource_id)
+            raise PermissionError("private lifecycle path")
+        return original(kind, resource_id, deleted=deleted)
+
+    monkeypatch.setattr(lc, "mark_finalizing", mark_finalizing)
+    result = await service.delete_cron_sessions("job_a", "web")
+    assert result["failed_count"] == result["succeeded_count"] == 1
+    failed, succeeded = result["results"]
+    assert failed["session_id"] == denied[0]
+    assert failed["code"] == "SESSION_ACCESS_DENIED"
+    assert "private lifecycle path" not in failed["error"]
+    assert succeeded["ok"]
 
 
 @pytest.mark.asyncio
@@ -2225,6 +2251,7 @@ async def test_archive_finalizing_is_hidden_from_active_and_listed_in_archive(ar
     assert item["finalizing"] is True
     assert item["stop_pending"] is True
     assert item["tags"] == []
+    assert item["extension_data"] == {}
 
 
 @pytest.mark.asyncio

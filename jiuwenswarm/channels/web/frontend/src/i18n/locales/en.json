@@ -190,6 +190,7 @@
     "rea": "Reverse engineering",
     "connectorMarket": "Extensions",
     "more": "More",
+    "restoreDefaultMenu": "Restore default menu",
     "settings": "Settings",
     "logs": "Logs",
     "update": "Updates",
@@ -2094,7 +2095,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
-        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Trajectory data is always recorded automatically; this switch only controls whether the entry is shown. When off, trajectory pages are hidden, and recorded data can still be diagnosed after re-enabling."
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",
@@ -5723,6 +5724,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",
@@ -8368,6 +8370,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8378,6 +8381,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"
@@ -9677,8 +9682,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

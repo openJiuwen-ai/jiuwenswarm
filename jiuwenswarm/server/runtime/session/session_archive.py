@@ -1831,6 +1831,14 @@ class SessionArchiveService:
                             results[sid] = await self._session(
                                 sid, "delete", channel_id, pid, preloaded_meta=meta
                             )
+                        except PermissionError:
+                            logger.exception("Cron session deletion denied: session_id=%s", sid)
+                            results[sid] = dict(
+                                session_id=sid,
+                                ok=False,
+                                code="SESSION_ACCESS_DENIED",
+                                error="SESSION_ACCESS_DENIED",
+                            )
                         except lc.LifecycleError as exc:
                             results[sid] = dict(
                                 session_id=sid, ok=False, code=exc.code, error=str(exc)

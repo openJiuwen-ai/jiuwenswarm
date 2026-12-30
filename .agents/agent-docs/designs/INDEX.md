@@ -249,6 +249,12 @@ generated: true
 | [D-20261223-1209-session-create](active/D_20261223_1209_session-create/design.md) | 在会话创建前开放插件处理 | in-development | 刘瑜 | core | 2026-12-25 |
 | [D-20261226-1731-server-start](active/D_20261226_1731_server-start/design.md) | Worker 首次就绪时通知插件 | in-development | 刘瑜 | core | 2026-12-28 |
 
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261222-1000-session-turn-failed](archive/D_20261222_1000_session-turn-failed/design.md) | 会话执行失败通知事件 session.turn_failed | shipped | Ziliang_Zhou | protocol | 2026-12-26 |
+
 <a id="module-gateway"></a>
 
 ## gateway
@@ -789,6 +795,12 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261226-1731-server-start](active/D_20261226_1731_server-start/design.md) | Worker 首次就绪时通知插件 | in-development | 刘瑜 | core | 2026-12-28 |
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261222-1000-session-turn-failed](archive/D_20261222_1000_session-turn-failed/design.md) | 会话执行失败通知事件 session.turn_failed | shipped | Ziliang_Zhou | protocol | 2026-12-26 |
 
 ## 生命周期状态待核实
 

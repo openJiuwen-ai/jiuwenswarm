@@ -67,6 +67,8 @@ git checkout -b fix/your-bug-fix
 uv run pytest tests/unit_tests/
 ```
 
+   Before creating or updating a PR, also run the full UT suite locally and upload the evidence, which CI verifies. See [Local UT and PR Workflow](LocalUTWorkflow.md).
+
 4. **Commit your changes**:
 
 ```bash
@@ -74,7 +76,7 @@ git add .
 git commit -m "feat: add XXX feature"
 ```
 
-5. **Push and create a PR**:
+5. **Push and create a PR** (the evidence upload command also pushes your code; skip the push below if you ran it):
 
 ```bash
 git push origin feature/your-feature-name
@@ -165,7 +167,7 @@ docs: update Python version requirement in install guide
 
 ## PR Review Process
 
-1. **Automated checks**: Tests run automatically when a PR is created
+1. **Automated checks**: Tests run automatically when a PR is created, and the local full-UT evidence is verified
 2. **Code review**: At least two Committers must approve
 3. **Revision feedback**: Address review comments and push updates
 4. **Auto-merge**: After two approvals, openJiuwen-bot automatically merges into `develop`

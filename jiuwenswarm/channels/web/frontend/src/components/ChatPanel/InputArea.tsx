@@ -2780,25 +2780,27 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [appendLocalFilePicks, imageInputDisabled, pushAttachmentAlert, t],
   );
 
+  const replaceDraftText = useCallback((text: string) => {
+    const editor = inputRef.current;
+    if (!editor) return;
+    replaceComposerDraftText(editor, text);
+    clearSelectedSkills(NEW_CONVERSATION_ID);
+    useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
+    setComposerSuggestion(null);
+    savedRangeRef.current = null;
+    editor.focus();
+    const selection = editor.ownerDocument.getSelection();
+    selection?.selectAllChildren(editor);
+    selection?.collapseToEnd();
+  }, [clearSelectedSkills]);
+
   useImperativeHandle(
     ref,
     () => ({
       appendLocalFilePicks: acceptExternalLocalFilePicks,
-      replaceDraft(text) {
-        const editor = inputRef.current;
-        if (!editor) return;
-        replaceComposerDraftText(editor, text);
-        clearSelectedSkills(NEW_CONVERSATION_ID);
-        useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
-        setComposerSuggestion(null);
-        savedRangeRef.current = null;
-        editor.focus();
-        const selection = editor.ownerDocument.getSelection();
-        selection?.selectAllChildren(editor);
-        selection?.collapseToEnd();
-      },
+      replaceDraft: replaceDraftText,
     }),
-    [acceptExternalLocalFilePicks, clearSelectedSkills],
+    [acceptExternalLocalFilePicks, replaceDraftText],
   );
 
   useEffect(() => {
@@ -6186,11 +6188,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {(isAgentMode || isTeamMode) && <ContextUsageIndicator />}
 
                 <WebUIHost
+                  key={activeSessionId === NEW_CONVERSATION_ID ? workMode : undefined}
                   slotId="conversation.input.model.before"
                   layout="row"
                   className={cx('chat-input-actions__plugin-slot', isListening && 'chat-input-actions__plugin-slot--hidden')}
                   instanceClassName="flex min-w-0 items-center gap-1.5"
                   styles={pluginModelBeforeStyles}
+                  workMode={workMode}
+                  {...(activeSessionId === NEW_CONVERSATION_ID
+                    ? { scope: 'draft' as const, setDraft: replaceDraftText }
+                    : undefined)}
                 />
 
                 {isListening ? <RecordingWaveform level={audioLevel} /> : workMode === 'design' ? (
@@ -6260,6 +6267,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
                         data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        aria-label={showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
                         data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}

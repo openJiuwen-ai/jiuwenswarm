@@ -277,6 +277,7 @@ curl -H "Authorization: Bearer $JIUWENBOX_API_TOKEN" http://127.0.0.1:8321/healt
 | 变量 / 参数 | 说明 |
 | --- | --- |
 | `JIUWENBOX_API_TOKEN` | 服务端与 CLI **共用**；未设置 = 不启用认证 |
+| `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK` | 显式危险开关：设为 `1` 时，即使无法安装 iptables 管理端口保护规则且未配置 API Token，也允许继续创建 host 模式沙箱。 |
 | `jiuwenbox-server --api-token` | 启动参数，优先级高于 env |
 | `jiuwenbox --api-token` | CLI 参数，优先级高于 env |
 
@@ -391,8 +392,12 @@ ls /tmp/jiuwenbox-logs
 
 `lite-policy.yaml` 是 OCP Lite 验证通道的内置策略，基于 `enterprise-policy.yaml`，
 设置了 `name: server-lite`、`runtime: lite` 和 `network.mode: isolated`。
-在 `egress.default: allow` 且拒绝列表为空时，Lite 代理允许连接通过公网地址校验的
-TCP 目标。需要直接访问 Pod 网络的部署可以设置 `network.mode: host`。
+在 `egress.default: deny` 且允许列表为空时，Lite 代理阻断全部出站 TCP 连接
+（UDP 流量不经过 Lite TCP 代理）；仅当配置了 `allowed_domains` 时才启用
+TCP 53（DNS）例外，与 Process iptables 路径的 `allow_dns` 语义一致；需要
+放通时请显式配置 `allowed_domains`、`allowed_ips` 与 `allowed_ports`。内置 egress
+策略同时阻断 `169.254.169.254/32`（云元数据地址）。
+需要直接访问 Pod 网络的部署可以设置 `network.mode: host`。
 `cgroup` 保持为空。
 部署包通过 `SANDBOX_TYPE=jiuwenbox-lite` 选中该文件；user namespace、非 root
 UID 权限与 bwrap 仍待现场验证。
@@ -459,7 +464,7 @@ UID 权限与 bwrap 仍待现场验证。
 | 模式 | 行为 |
 | --- | --- |
 | `isolated`（默认） | 为每个沙箱创建独立网络命名空间（`jbx-{sandbox_id}`），通过 veth uplink 连接宿主机默认路由，并在沙箱 netns 内安装 `egress` / `ingress` iptables 规则。 |
-| `host` | 沙箱进程共享宿主机网络命名空间。**不会**在沙箱内安装 egress/ingress 防火墙规则，`blocked_ips`、`blocked_domains` 等字段不生效。host 模式仅通过 `uid-owner` iptables 保护 jiuwenbox 管理端口（默认 8321），防止沙箱进程访问管理 API。 |
+| `host` | 沙箱进程共享宿主机网络命名空间。**不会**在沙箱内安装 egress/ingress 防火墙规则，`blocked_ips`、`blocked_domains` 等字段不生效。host 模式仅通过 `uid-owner` iptables 保护 jiuwenbox 管理端口（默认 8321），防止沙箱进程访问管理 API；若规则无法安装，则默认拒绝创建 host 模式沙箱，除非已配置 `JIUWENBOX_API_TOKEN`，或运维显式设置 `JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK=1` 接受风险。 |
 
 内网部署若需要 egress 封禁（例如 `blocked_ips` 封禁 RFC1918 地址），应使用 `isolated` 模式并配置 `uplink`，不要依赖 `host` 模式。
 
@@ -700,7 +705,16 @@ network:
 | --- | --- | --- |
 | `JIUWENBOX_LITE_BWRAP` | `PATH` 中的 `bwrap`，否则 `/usr/bin/bwrap` | `bubblewrap` 可执行文件路径。 |
 | `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | 沙箱内可用的 Python 解释器。 |
-| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>` | 存放每次运行后端数据（含沙箱工作目录）的宿主机目录，服务进程需可写。 |
+| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>-<instance_hash>`（按服务实例区分） | 存放每次运行后端数据（含沙箱工作目录）的宿主机目录，服务进程需可写。 |
+
+默认 backing root 现已按服务实例区分，避免共享同一 uid 的两个服务实例在相同
+sandbox ID 上冲突。多 worker 部署中，同一 `JIUWENBOX_HOME` 启动的所有 worker
+共享一个组级 backing root。升级前创建的沙箱数据仍位于旧版默认目录
+`/tmp/jiuwenbox-lite-runs-<uid>`：服务不会整体移动该目录，而是保留原处；当新
+实例目录中尚无某个沙箱的条目时，会按 sandbox 回退读取旧目录中的对应条目。
+这样无需猜测共享旧目录的归属，也能让所有 worker 和实例看到已有工作目录。
+新建沙箱使用实例级目录；如需沿用旧目录，可手动迁移条目或设置
+`JIUWENBOX_LITE_BACKING_ROOT`。
 
 ### 验证方式
 
