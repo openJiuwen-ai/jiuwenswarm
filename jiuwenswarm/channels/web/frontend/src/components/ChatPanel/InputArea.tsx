@@ -7188,12 +7188,14 @@ function PermissionSelector({
     readOnly,
   ]);
 
-  // 企业版只有「默认权限 / 会话级全量授权」两档，不按 mode 过滤；开源版沿用按 mode 的档位集合。
+  // 企业版只有「默认权限 / 会话级全量授权」两档，不按 mode 过滤；
+  // 开源版沿用按 mode 的档位集合，PTC 模式仅完全访问。
+  const allowedProfiles: Permission[] = mode === 'ptc'
+    ? ['full_access']
+    : permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
   const permissionOptions: ChatOptionDef<Permission>[] = enterprise
     ? ENTERPRISE_PERMISSION_OPTIONS
-    : PERMISSION_OPTIONS.filter((opt) =>
-        permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly).includes(opt.value),
-      );
+    : PERMISSION_OPTIONS.filter((opt) => allowedProfiles.includes(opt.value));
   const currentPerm = permissionOptions.find((o) => o.value === permission) ?? permissionOptions[0];
 
   return (

@@ -182,7 +182,6 @@ import {
   type ModelSelection,
   type Session,
   type WebError,
-  Permission,
 } from './types';
 import { parseModelGroups, parseModelSelection } from './features/settings/modules/models/modelGroupAdapters';
 import {
