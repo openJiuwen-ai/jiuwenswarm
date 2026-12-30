@@ -40,6 +40,13 @@ python -m markitdown slide-XX-preview.pptx
 
 Check for missing content, placeholder text, missing page number badge.
 
+### Visual & Geometry QA (Windows / Headless Safety)
+
+- Prefer headless, non-GUI inspection tools: `python -m markitdown` for text, `python-pptx` for XML/geometry checks, or `soffice --headless --convert-to pdf` + `pdftoppm` when LibreOffice is installed.
+- **Avoid PowerPoint / WPS COM automation (`PowerPoint.Application`, `Kwpp.Application`)** in unattended runs: on Windows hosts where WPS Office (`wpp.exe`) handles the PowerPoint COM ProgID, `Presentations.Open(...)` can still pop a GUI modal dialog even with `WithWindow=$false` and block machine-wide COM (`0x80010001`).
+- If a PowerShell `.ps1` script is unavoidable on Windows PowerShell 5.1, save any script containing non-ASCII paths/text as **UTF-8 with BOM** (e.g., via `write_file`) or pass file paths via script parameters, and always check `Test-Path -LiteralPath` before opening a file.
+- When visual rendering cannot run and QA falls back to text/XML-only checks, explicitly state in the final delivery report that pixel/visual render verification was skipped.
+
 ---
 
 ## Common Mistakes to Avoid
