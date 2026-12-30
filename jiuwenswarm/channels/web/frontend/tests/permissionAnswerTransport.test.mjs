@@ -44,11 +44,15 @@ after(() => dom.window.close());
 const { useWebSocket } = await import('../node_modules/.cache/permission-answer-transport/hooks/useWebSocket.js');
 const { AuthorizationPrompt, AuthorizationQuestionDetails } = await import('../node_modules/.cache/permission-answer-transport/components/InteractionSlot/AuthorizationPrompt.js');
 const { InteractionPrompt } = await import('../node_modules/.cache/permission-answer-transport/components/InteractionSlot/InteractionPrompt.js');
+const { InteractionSlot } = await import('../node_modules/.cache/permission-answer-transport/components/InteractionSlot/index.js');
 const { ToastStack } = await import('../node_modules/.cache/permission-answer-transport/components/ui/Toast/Toast.js');
 const { toast } = await import('../node_modules/.cache/permission-answer-transport/components/ui/Toast/toastStore.js');
 const { ToolCallDisplay } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/ToolCallDisplay.js');
 const { ToolGroupDisplay } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/ToolGroupDisplay.js');
-const { useChatStore, useSessionStore, usePlanStore } = await import('../node_modules/.cache/permission-answer-transport/stores/index.js');
+const { useChatStore, useSessionStore, usePlanStore, useTeamSelectorStore } =
+  await import('../node_modules/.cache/permission-answer-transport/stores/index.js');
+const { setTeamOrganizationUiEnabled } =
+  await import('../node_modules/.cache/permission-answer-transport/features/teamOrganization/featureConfig.js');
 const { default: i18n } = await import('../node_modules/.cache/permission-answer-transport/i18n/index.js');
 const { webClient } = await import('../node_modules/.cache/permission-answer-transport/services/webClient.js');
 const { evaluatePlanToggle, resolveRestoredPlanActive, enforceSwarmflowPlanPrecedence } = await import('../node_modules/.cache/permission-answer-transport/features/planMode/planModeGate.js');
@@ -96,6 +100,9 @@ async function mounted(run, content = null) {
   function Host() {
     observed.api = useWebSocket({ activeSessionId: sessionId, onError: (error) => observed.errors.push(error) });
     const pending = useChatStore((state) => state.runtimes[sessionId]?.pendingQuestions[0]);
+    if (content === InteractionSlot) {
+      return createElement(InteractionSlot, { onSubmit: (...args) => observed.api.sendUserAnswer(sessionId, ...args) });
+    }
     if (content) return content;
     if (pending?.skill_approval_card) return createElement(InlineQuestionCard, {
       onSubmit: (...args) => observed.api.sendUserAnswer(sessionId, ...args),
@@ -633,6 +640,132 @@ test('multi-item review keeps the count and each item status out of the prompt h
   onSubmit: async () => true,
 })));
 
+
+for (const answerFrom of ['a', 'b']) {
+  test(`expert question is shared only with owner and can be answered from ${answerFrom}`, async () => mounted(async ({ socket }) => {
+    setTeamOrganizationUiEnabled(true);
+    const teams = [{ team_id: 'a', is_owner: true }, { team_id: 'b', display_name: 'Architecture' }, { team_id: 'c' }];
+    const select = (selectedTeamId) => act(async () => {
+      useTeamSelectorStore.setState({ runtimes: { [sessionId]: { teams, selectedTeamId } } });
+    });
+    const card = () => document.querySelector('[data-testid="interaction-slot-ix-question"]');
+    try {
+      useSessionStore.getState().setMode(sessionId, 'team');
+      await select('a');
+      await deliver(socket, { ...payload([question({ question: 'Cache?', options: [{ label: 'Redis', value: 'redis' }] })]),
+        source: 'ask_user_interrupt', request_id: 'shared-ask-' + answerFrom, interrupt_id: 'intr-b', team_id: 'b' });
+      assert.equal(card().textContent, 'Cache?');
+      assert.match(document.querySelector('[data-testid="interaction-slot-ix-title-text"]').textContent, /Architecture/);
+      await select('c');
+      assert.equal(card(), null);
+      await select('b');
+      assert.equal(card().textContent, 'Cache?');
+      await select(answerFrom);
+      await act(async () => document.querySelector('.ix-option').click());
+      await act(async () => document.querySelector('[data-testid="chat-panel-inline-question-submit"]').click());
+      const req = socket.requests.at(-1);
+      assert.equal(req.params.target_team_id, 'b');
+      assert.equal(req.params.interrupt_id, 'intr-b');
+      await respond(socket, req);
+      assert.equal(card(), null);
+      await select(answerFrom === 'a' ? 'b' : 'a');
+      assert.equal(card(), null);
+    } finally {
+      await act(async () => {
+        setTeamOrganizationUiEnabled(false);
+        useTeamSelectorStore.getState().removeRuntime(sessionId);
+      });
+    }
+  }, InteractionSlot));
+}
+
+test('expert expiry clears the shared card without removing a matching request from another team', async () => mounted(async ({ socket }) => {
+  setTeamOrganizationUiEnabled(true);
+  const teams = [{ team_id: 'a', is_owner: true }, { team_id: 'b' }, { team_id: 'c' }];
+  const ask = { ...payload(), source: 'ask_user_interrupt', request_id: 'same-id', interrupt_id: 'intr' };
+  const pending = team => useChatStore.getState().getTeamRuntime(sessionId, team).pendingQuestions.length;
+  const expire = (team_id, interrupt_id) => act(async () => socket.receive({
+    type: 'event', event: 'chat.ask_user_question_expired', payload: { ...ask, team_id, interrupt_id },
+  }));
+  try {
+    useSessionStore.getState().setMode(sessionId, 'team');
+    useTeamSelectorStore.setState({ runtimes: { [sessionId]: { teams, selectedTeamId: 'a' } } });
+    for (const team_id of ['b', 'c']) await deliver(socket, { ...ask, team_id });
+    await expire('b', 'older');
+    assert.deepEqual([pending('b'), pending('c')], [1, 1]);
+    await expire('b', 'intr');
+    assert.deepEqual([pending('b'), pending('c')], [0, 1]);
+    assert.ok(document.querySelector('[data-testid="interaction-slot-ix-question"]'));
+    await expire('c', 'intr');
+    assert.equal(document.querySelector('[data-testid="interaction-slot-ix-question"]'), null);
+  } finally {
+    setTeamOrganizationUiEnabled(false);
+    useTeamSelectorStore.getState().removeRuntime(sessionId);
+  }
+}, InteractionSlot));
+
+test('plan body and approval stay together on live delivery and team list restore', async () => mounted(async ({ socket }) => {
+  setTeamOrganizationUiEnabled(true);
+  const request = webClient.request;
+  const chat = useChatStore.getState();
+  const teams = [{ team_id: 'a', is_owner: true }, { team_id: 'b' }, { team_id: 'c' }];
+  const plan = { ...payload(), source: 'confirm_interrupt', request_id: 'shared-plan',
+    plan_approval_kind: 'plan_approval', plan_language: 'en' };
+  const plans = runtime => runtime.messages.filter(m => m.id === 'plan-shared-plan').map(m => m.content);
+  try {
+    useSessionStore.getState().setMode(sessionId, 'team');
+    useTeamSelectorStore.setState({ runtimes: { [sessionId]: { teams, selectedTeamId: 'a' } } });
+    for (const team_id of ['b', 'c']) {
+      await deliver(socket, { ...plan, team_id, plan_content: team_id });
+      assert.deepEqual(plans(chat.getTeamRuntime(sessionId, team_id)), [team_id]);
+    }
+    const live = chat.getTeamRuntime(sessionId, 'b').pendingQuestions[0];
+    assert.equal(live.planApprovalKind, 'plan_approval');
+    assert.equal(live.planLanguage, 'en');
+    assert.equal(live.planContent, 'b');
+    chat.clearPendingQuestions(sessionId + '::b');
+    webClient.request = async () => ({ teams: [teams[0], { ...teams[1], pending_question: { ...plan, plan_content: 'b' } }] });
+    await act(async () => useTeamSelectorStore.getState().fetchTeams(sessionId));
+    assert.deepEqual(chat.getTeamRuntime(sessionId, 'b').pendingQuestions, [live]);
+    assert.deepEqual(plans(chat.getTeamRuntime(sessionId, 'b')), ['b']);
+    assert.deepEqual(plans(chat.getRuntime(sessionId)), []);
+  } finally {
+    webClient.request = request;
+    setTeamOrganizationUiEnabled(false);
+    useTeamSelectorStore.getState().removeRuntime(sessionId);
+  }
+}));
+
+test('answering a live expert question preserves other teams and sends the correct interrupt', async () => mounted(async ({ socket, observed }) => {
+  setTeamOrganizationUiEnabled(true);
+  const chat = useChatStore.getState();
+  try {
+    useSessionStore.getState().setMode(sessionId, 'team');
+    const teams = [{ team_id: 'a', is_owner: true }, { team_id: 'b' }, { team_id: 'c' }];
+    useTeamSelectorStore.setState({ runtimes: { [sessionId]: { teams, selectedTeamId: 'b' } } });
+    for (const team of ['c', 'b']) {
+      await deliver(socket, { ...payload(), source: 'ask_user_interrupt', team_id: team,
+        request_id: 'ask-' + team, interrupt_id: 'intr-' + team });
+    }
+    assert.equal(chat.getRuntime(sessionId).pendingQuestions.length, 0);
+    let result;
+    await act(async () => {
+      result = observed.api.sendUserAnswer(sessionId, 'ask-b', [
+        { question: 'Cache?', selected_options: ['Redis'] },
+      ], 'ask_user_interrupt');
+    });
+    const req = socket.requests.at(-1);
+    assert.equal(req.params.target_team_id, 'b');
+    assert.equal(req.params.interrupt_id, 'intr-b');
+    await respond(socket, req);
+    assert.equal(await result, true);
+    assert.equal(chat.getTeamRuntime(sessionId, 'b').pendingQuestions.length, 0);
+    assert.equal(chat.getTeamRuntime(sessionId, 'c').pendingQuestions[0].request_id, 'ask-c');
+  } finally {
+    setTeamOrganizationUiEnabled(false);
+    useTeamSelectorStore.getState().removeRuntime(sessionId);
+  }
+}));
 
 test('permission answers preserve a collaboration group after the experimental switch is off', async () => mounted(async ({ observed, socket }) => {
   const selection = { type: 'model_group', id: 'mgp-permission' };

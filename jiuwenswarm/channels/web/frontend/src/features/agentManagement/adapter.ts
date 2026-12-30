@@ -135,6 +135,7 @@ export function normalizeAgentGroupListItem(raw: RawAgentGroupListItem, locale: 
   const installed = raw.installed === true;
   const members = (raw.members || []).map(member => normalizeGroupMember(member, locale));
   return {
+    ...(raw.organizationCanOwn === false ? { organizationCanOwn: false } : {}),
     id: raw.id,
     name: raw.name?.trim() || raw.id,
     displayName: resolveLocalizedText(raw.displayName, locale) || raw.name || raw.id,

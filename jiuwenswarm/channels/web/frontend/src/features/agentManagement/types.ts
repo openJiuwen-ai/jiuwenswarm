@@ -69,6 +69,7 @@ export type AgentGroupCapabilities = {
 };
 
 export type AgentGroupCatalogItem = {
+  organizationCanOwn?: boolean;
   id: string;
   name: string;
   displayName: string;

@@ -25,3 +25,6 @@ export { loadTeamHistoryPanelState } from '../../src/features/teamHistoryPanelRe
 export { mergeUniqueMessages, toOwnerTeamMessage } from '../../src/components/ChatPanel/teamEventUtils';
 
 export { readComposerText } from '../../src/components/ChatPanel/composerDraftHydrate';
+export { maySnapshotRelightProcessing } from '../../src/features/interruptSettleGuard';
+export { shouldKeepLocalCronProcessing } from '../../src/features/cron/cronProcessingGuard';
+export { isTeamAgentMode } from '../../src/features/planMode/wireMode';
