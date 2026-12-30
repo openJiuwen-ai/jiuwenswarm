@@ -164,9 +164,32 @@ def _frozen_text(state: dict[str, Any] | None) -> str | None:
     return text or None
 
 
+def _handler_literal(node: dict[str, Any]) -> str | None:
+    """Compile-time literal for a handler (non-agent) node.
+
+    User-uploaded reference media are passthrough assets: the file is the
+    output, so the node contributes a short literal describing the asset
+    (role label + filename) instead of an agent() call. Returns None for
+    handler nodes with no discoverable asset (treated as ordinary
+    executes — the backend's explicit error is the clearer failure).
+    """
+    cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+    upload = cfg.get("upload") if isinstance(cfg.get("upload"), dict) else {}
+    uri = str(upload.get("uri") or "").strip()
+    path = str(cfg.get("user_reference_path") or "").strip()
+    source = uri or path
+    if not source:
+        return None
+    filename = Path(source).name if source else str(node.get("id") or "")
+    label = str(node.get("label") or node.get("id") or "")
+    ref_id = str(cfg.get("user_reference_id") or "").strip()
+    head = f"[{label}] user-uploaded reference media ({ref_id or filename})"
+    return json.dumps(head, ensure_ascii=False)
+
+
 def has_reusable_output(node: dict[str, Any], state: dict[str, Any]) -> bool:
     """Whether a no-argument run will inline this node's existing output."""
-    if not node_uses_agent_runtime(node) and GraphScriptCompiler._handler_literal(node) is not None:
+    if not node_uses_agent_runtime(node) and _handler_literal(node) is not None:
         return True
     return _frozen_text(state) is not None
 
@@ -421,7 +444,7 @@ class GraphScriptCompiler:
             # as literals exactly like frozen nodes (F14: the handler branch
             # of the retired executor, at compile time).
             if not node_uses_agent_runtime(node):
-                literal = self._handler_literal(node)
+                literal = _handler_literal(node)
                 if literal is not None:
                     # The return dict reads r_<id> for every executed node.
                     lines.append(f"    r_{_safe_ident(nid)} = {literal}")
@@ -626,29 +649,6 @@ class GraphScriptCompiler:
             + ("schema=NODE_OUTPUT_SCHEMA, " if template_ref else "")
             + f"options={{{options_expr}}}"
         )
-
-    @staticmethod
-    def _handler_literal(node: dict[str, Any]) -> str | None:
-        """Compile-time literal for a handler (non-agent) node.
-
-        User-uploaded reference media are passthrough assets: the file is the
-        output, so the node contributes a short literal describing the asset
-        (role label + filename) instead of an agent() call. Returns None for
-        handler nodes with no discoverable asset (treated as ordinary
-        executes — the backend's explicit error is the clearer failure).
-        """
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        upload = cfg.get("upload") if isinstance(cfg.get("upload"), dict) else {}
-        uri = str(upload.get("uri") or "").strip()
-        path = str(cfg.get("user_reference_path") or "").strip()
-        source = uri or path
-        if not source:
-            return None
-        filename = Path(source).name if source else str(node.get("id") or "")
-        label = str(node.get("label") or node.get("id") or "")
-        ref_id = str(cfg.get("user_reference_id") or "").strip()
-        head = f"[{label}] user-uploaded reference media ({ref_id or filename})"
-        return json.dumps(head, ensure_ascii=False)
 
     @staticmethod
     def _node_version(node_id: str, run_outputs: dict[str, Any] | None) -> int:
