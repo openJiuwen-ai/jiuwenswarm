@@ -205,6 +205,51 @@ async def test_text_ending_with_open_todo_is_nudged_once() -> None:
     assert session.events == ["refusal_scrub_hold", "refusal_scrub_release", "llm_output"]
 
 
+@pytest.mark.asyncio
+async def test_rollback_closing_reply_keeps_original_text_and_closes_task_segment_first() -> None:
+    """回退收尾说明不是任务结果:正文发出前关闭任务段,保留模型原文,不催办、不追加后缀。"""
+    from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+        ROLLBACK_COUNT_EXTRA_KEY,
+    )
+
+    rail, _ = _rail({"deliver": TodoStatus.IN_PROGRESS})
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace())
+    await rail.after_tool_call(_todo_ctx(session, "create"))
+    await rail.after_tool_call(_work_ctx(session))
+    assert "task.start" in session.events
+
+    content = "刚才的请求被内容安全审核拦截，已中止。"
+    ctx = _model_ctx(session, content)
+    ctx.extra[ROLLBACK_COUNT_EXTRA_KEY] = 1
+
+    await rail.before_model_call(ctx)
+    body_start = len(session.events)
+    await rail.after_model_call(ctx)
+
+    assert ctx.inputs.response.content == content
+    assert ctx.inputs.response.tool_calls == []
+    assert "task.complete" in session.events[:body_start]
+    complete = session.payloads[session.events.index("task.complete")]
+    assert complete["task_id"] == "todo:deliver" and complete["status"] == "skipped"
+    assert "todo_close_drop" not in session.events
+    assert "llm_output" not in session.events
+
+
+@pytest.mark.asyncio
+async def test_rollback_closes_bound_flash_task_plan_before_answer() -> None:
+    from unittest.mock import AsyncMock
+
+    rail, _ = _rail({"deliver": TodoStatus.IN_PROGRESS})
+    session = _FakeSession()
+    rail._task_events_enabled = True
+    rail._plan = SimpleNamespace(close_segments=AsyncMock())
+
+    await rail.close_started_tasks_as_skipped(session)
+
+    rail._plan.close_segments.assert_awaited_once_with(session)
+
+
 _CANNED_REFUSAL = "作为一个人工智能语言模型，我还没学习如何回答这个问题，您可以向我问一些其它的问题，我会尽力帮您解决的。"
 
 

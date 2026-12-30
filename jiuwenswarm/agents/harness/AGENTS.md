@@ -383,7 +383,8 @@ approval 的装配不带独立开关（装配即启用）。`user_todos` 还需 
 见 [[S_05]]）。可靠性域的开关：`execution_guard.llm_retry_rail.enabled`（yaml true /
 code fallback False；`single_char_repeat_count` 两处默认须对齐——yaml 90 / code 100）、
 `execution_guard.circuit_breaker`（默认关，warning ≤ critical ≤ global 序关系校验，违者
-builder 拒挂返回 None）、`WORKSPACE_QUOTA_ENABLED`（env，默认关）、
+builder 拒挂返回 None）、`execution_guard.sensitive_text_rollback_rounds`（可选，缺省 2，
+0 关闭；单个请求内逐单元回退的最多次数）、`WORKSPACE_QUOTA_ENABLED`（env，默认关）、
 `JIUWENCLAW_ADAPTER_CKPT_LIGHT`（env，轻量刷新开关）。`ContextOverflowRecoveryRail`
 无配置节（装配硬编码阈值），加配置 = 改契约 [[S_07]]。subagent 域的开关按优先级互斥取一：
 `enable_subagent_runtime`（runtime 模式）> `enable_async_subagent`（async session 模式）>

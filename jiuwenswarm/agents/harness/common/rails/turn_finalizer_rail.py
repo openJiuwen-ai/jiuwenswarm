@@ -60,6 +60,9 @@ from jiuwenswarm.agents.harness.common.rails.artifact_delivery import (
     DELIVERY_SUMMARY_EXTRA_KEY,
     call_delivery_check_model,
 )
+from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+    ROLLBACK_COUNT_EXTRA_KEY,
+)
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     is_persistent_todo,
     is_resume_user_query,
@@ -957,8 +960,9 @@ class TurnFinalizerRail(AgentRail):
             logger.info("[TurnFinalizerRail] turn cancelled, skip closing")
             return
         extra[_EXTRA_EMITTED] = True
-        failed = extra.get(_EXTRA_FAILED)
-        if failed is None and ctx.exception is not None:
+        rollback = ROLLBACK_COUNT_EXTRA_KEY in extra
+        failed = None if rollback else extra.get(_EXTRA_FAILED)
+        if not rollback and failed is None and ctx.exception is not None:
             # 非模型错误（引擎不可恢复错误）同样以失败收尾。
             failed = {"error_type": type(ctx.exception).__name__, "reason": str(ctx.exception)[:500]}
         if failed is not None:
@@ -973,7 +977,11 @@ class TurnFinalizerRail(AgentRail):
             )
             return
         turn_rows = self._turn_rows(ctx, rows)
-        closing = await self._prepare_closing(ctx, turn_rows)
+        # 审核回退中止的回合是情况说明而非任务结果:不做完成判定,未完成待办原样保留。
+        if rollback:
+            closing = _ClosingContext(check=None)
+        else:
+            closing = await self._prepare_closing(ctx, turn_rows)
         payload = await self._todo_payload(ctx, turn_rows, closing)
         guard = extra.get(DELIVERY_SUMMARY_EXTRA_KEY)
         undelivered = list(getattr(guard, "undelivered", None) or [])
@@ -1083,8 +1091,12 @@ class TurnFinalizerRail(AgentRail):
         # todo_id -> (verdict, source, reason)
         judged: dict[str, tuple[str, str, str]] = {}
         to_write: list[str] = []
+        rollback = ROLLBACK_COUNT_EXTRA_KEY in extra
         for row in unfinished_rows:
             todo_id = str(_todo_field(row, "id"))
+            if rollback:
+                judged[todo_id] = ("unconfirmed", "rollback", "本轮因内容安全审核中止，未做完成判定")
+                continue
             model_verdict = model_verdicts.get(todo_id)
             if model_verdict is not None and model_verdict[0] == "completed":
                 judged[todo_id] = ("completed", "model", model_verdict[1])

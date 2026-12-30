@@ -309,8 +309,10 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 上传图片进主模型：MultimodalImageRail 把引用行物化为像素并写入历史；
         # 漏掉它 flash 只能靠 read_file 现读上传图。
         "_multimodal_image_rail",
-        
-         # deepresearch_execute 依赖此 rail 绑定执行上下文并桥接原生 HITL。
+        # 输入文本被内容安全审核拒绝时裁剪重试、无效则逐单元回退并由模型说明情况；与图片形态的
+        # MultimodalImageRail 成对，缺了它 flash 会话被拒后会持续被拒。
+        "_sensitive_text_recovery_rail",
+        # deepresearch_execute 依赖此 rail 绑定执行上下文并桥接原生 HITL。
         "_deepresearch_execution_rail",
         # T1 出口归一（priority=82）：flash 是 relay-claw 默认聊天路径，
         # 不挂载会让工具结果的结构化成败标记在该路径完全失效（CR-2 实跑确认）。

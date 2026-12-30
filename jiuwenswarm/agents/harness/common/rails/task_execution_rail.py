@@ -42,6 +42,9 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
     record_turn_artifacts,
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
+from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+    ROLLBACK_COUNT_EXTRA_KEY,
+)
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
     filter_todos_for_execution,
@@ -1695,8 +1698,13 @@ class TaskExecutionRail(DeepAgentRail):
             await self._finish_todo_close_text_hold(ctx, dropped=dropped)
 
     def _attach_todo_close_nudge(self, ctx: AgentCallbackContext) -> bool:
-        """Replace one text-only ending with the internal todo_modify call."""
+        """Replace one text-only ending with the internal todo_modify call.
+
+        回退收尾说明只向用户说明情况,有待办未完成属预期,不替换它。
+        """
         if self._todo_close_nudge_used or ctx.session is None:
+            return False
+        if ROLLBACK_COUNT_EXTRA_KEY in ctx.extra:
             return False
         response = getattr(ctx.inputs, "response", None)
         if response is None or getattr(response, "tool_calls", None):
@@ -1896,6 +1904,19 @@ class TaskExecutionRail(DeepAgentRail):
                 continue
             found.append((raw_id, task))
         return found
+
+    async def close_started_tasks_as_skipped(self, session: Any) -> None:
+        """Close every task segment opened this turn as skipped.
+
+        Only frontend task events are sent; the todo file is not modified.
+        """
+        for raw_id, task in self._started_in_progress_tasks():
+            await self._emit_task_complete_event(
+                session,
+                raw_id,
+                task,
+                status="skipped",
+            )
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if not isinstance(ctx.inputs, ToolCallInputs):

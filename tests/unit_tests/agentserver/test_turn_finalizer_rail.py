@@ -515,6 +515,54 @@ async def test_model_unconfirmed_verdict_wins_over_read_file_evidence(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_rollback_turn_skips_completion_and_keeps_todos_unfinished(monkeypatch) -> None:
+    """内容审核回退中止的回合:跳过收尾核对与证据判定,磁盘待办保持未完成。"""
+    from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+        ROLLBACK_COUNT_EXTRA_KEY,
+    )
+
+    rail, ctx, session, loader = _ctx(rows=[_row("t1", TodoStatus.IN_PROGRESS)])
+    writes: list[list[str]] = []
+    rail.todo_completer = _fake_completer(writes)
+    calls: list[str] = []
+    _fake_model(monkeypatch, calls, None)
+    await rail.before_invoke(ctx)
+    await _touch(rail, ctx, {"action": "modify", "todos": [{"id": "t1", "status": "in_progress"}]})
+    await _call_tool(rail, ctx, "read_file", {"path": "资料.md"}, {"success": True})
+    ctx.extra[ROLLBACK_COUNT_EXTRA_KEY] = 1
+
+    await rail.after_invoke(ctx)
+
+    payload = session.frames[-1][1]
+    assert calls == []  # 不再调用收尾核对模型
+    assert writes == []  # 未落盘修改待办
+    assert loader.rows[0].status is TodoStatus.IN_PROGRESS
+    assert payload["outcome"] == "closed_unconfirmed"
+    assert payload["unfinished_todo_ids"] == ["t1"]
+    assert payload["todo_verdicts"] == [
+        {"todo_id": "t1", "verdict": "unconfirmed", "source": "rollback",
+         "reason": "本轮因内容安全审核中止，未做完成判定"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rollback_notice_with_model_exception_is_closed_unconfirmed() -> None:
+    from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+        ROLLBACK_COUNT_EXTRA_KEY,
+    )
+
+    rail, ctx, session, _ = _ctx(rows=[_row("t1", TodoStatus.IN_PROGRESS)])
+    await rail.before_invoke(ctx)
+    await _touch(rail, ctx, {"action": "modify", "todos": [{"id": "t1", "status": "in_progress"}]})
+    ctx.extra[ROLLBACK_COUNT_EXTRA_KEY] = 1
+    ctx.exception = RuntimeError("sensitive rejection")
+    await rail.on_model_exception(ctx)
+    await rail.after_invoke(ctx)
+
+    assert session.frames[-1][1]["outcome"] == "closed_unconfirmed"
+
+
+@pytest.mark.asyncio
 async def test_sdk_generated_todo_id_is_tracked_on_create(monkeypatch) -> None:
     from openjiuwen.harness.tools.todo_store import TodoResult
 

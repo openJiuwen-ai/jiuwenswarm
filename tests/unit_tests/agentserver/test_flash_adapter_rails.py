@@ -248,6 +248,14 @@ def test_multimodal_image_rail_is_in_keep():
     assert [info.attr_name for info in filtered] == ["_multimodal_image_rail"]
 
 
+def test_sensitive_text_recovery_rail_is_in_keep():
+    """输入文本被内容安全审核拒绝后的恢复 rail 必须进 flash，与图片形态的 rail 成对。"""
+    adapter = JiuwenSwarmFlashAdapter()
+    assert "_sensitive_text_recovery_rail" in adapter._FLASH_RAIL_KEEP
+    filtered = adapter._filter_rail_infos_by_keep([_info("_sensitive_text_recovery_rail")])
+    assert [info.attr_name for info in filtered] == ["_sensitive_text_recovery_rail"]
+
+
 # ---------------------------------------------------------------------------
 # #4 _update_rails_for_mode does not penetrate the whitelist
 # ---------------------------------------------------------------------------

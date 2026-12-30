@@ -143,14 +143,31 @@ def _build_task_execution_rail() -> TaskExecutionRail | None:
     return task_rail
 
 
-def _build_sensitive_text_recovery_rail() -> Any | None:
-    """Build SensitiveTextRecoveryRail for text-sensitive 403 one-shot recovery."""
+def _build_sensitive_text_recovery_rail(
+    config_base: dict[str, Any] | None = None,
+    task_execution_rail: Callable[[], Any] | None = None,
+) -> Any | None:
+    """Build SensitiveTextRecoveryRail for text-sensitive 403 recovery.
+
+    ``execution_guard.sensitive_text_rollback_rounds`` is the maximum number of
+    one-unit rollbacks a single request may perform; it is optional, defaults to 2,
+    and 0 disables the rollback. ``task_execution_rail`` returns the
+    TaskExecutionRail instance (or None) so the rollback can close open task
+    segments; it is resolved at call time because TaskExecutionRail is built
+    only at cold start.
+    """
     try:
         from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
             SensitiveTextRecoveryRail,
         )
 
-        rail = SensitiveTextRecoveryRail()
+        guard_cfg = (config_base or {}).get("execution_guard")
+        rollback_rounds = (
+            guard_cfg.get("sensitive_text_rollback_rounds") if isinstance(guard_cfg, dict) else None
+        )
+        rail = SensitiveTextRecoveryRail(
+            rollback_rounds=rollback_rounds, task_execution_rail=task_execution_rail
+        )
         logger.info("[JiuWenSwarmDeepAdapter] SensitiveTextRecoveryRail create success")
         return rail
     except Exception as exc:
