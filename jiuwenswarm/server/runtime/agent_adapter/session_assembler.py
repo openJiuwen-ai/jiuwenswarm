@@ -12,7 +12,7 @@ import asyncio
 import logging
 import inspect
 import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode
 
@@ -81,8 +81,15 @@ class SessionAssembler:
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
         speculative_prewarm: bool = False,
+        before_publish: Callable[[Any], Awaitable[None]] | None = None,
     ) -> Any:
-        """Return the session-owned adapter, creating and initializing it once."""
+        """Return the session-owned adapter, creating and initializing it once.
+
+        Args:
+            before_publish: Prepare the session for a chat that has not arrived. It runs on the new
+                child under the session lock, and its failure discards the child. An installed child
+                is returned untouched.
+        """
         owner = self._owner
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _model_name_names_selection
         from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import RootPermissionQueueError
@@ -108,6 +115,8 @@ class SessionAssembler:
             failed = self.failed_cleanup.get(sid)
             if failed is not None and not await self._cleanup_failed_child(sid, failed):
                 raise RuntimeError("session_cleanup_pending") from self._cleanup_errors.get(sid)
+            if before_publish is not None and sid in owner._session_adapters:
+                return owner._session_adapters[sid]
             from jiuwenswarm.runtime.app_role import app_role_instructions, is_app_role_team, validate_app_role_member
             from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
@@ -127,6 +136,11 @@ class SessionAssembler:
                 from jiuwenswarm.server.runtime.agent_adapter.interface_app_role import AppRoleAdapter
 
                 adapter = owner._session_adapters.get(sid)
+                if getattr(adapter, "prepared_unused", False):
+                    # Prepared before the session was given a role, and no chat has used it.
+                    await adapter.cleanup()
+                    owner._drop_session_adapter_cache_entry(sid, remove_lock=False)
+                    adapter = None
                 if adapter is not None and not isinstance(adapter, AppRoleAdapter):
                     raise ValueError("session execution profile cannot change")
                 if adapter is None:
@@ -506,6 +520,9 @@ class SessionAssembler:
                 await existing.cleanup()
                 owner._drop_session_adapter_cache_entry(sid, remove_lock=False)
                 existing = None
+            claims_prepared = getattr(existing, "prepared_unused", False) and (
+                requested_mcp_scan_names is not None or reserve_activity
+            )
             if existing is not None:
                 first_mcp_reconcile = requested_mcp_scan_names is not None and not bool(
                     getattr(
@@ -539,6 +556,10 @@ class SessionAssembler:
                         )
                     )
                 )
+                if claims_prepared:
+                    is_stale = owner._session_adapter_versions.get(sid, 0) < owner._session_adapter_config_version
+                    pending_config = owner._pending_session_reload_config_base if is_stale else None
+                    should_replace_unused |= existing.skill_retrieval_switch_changed(pending_config)
                 if should_replace_unused:
                     logger.info(
                         "[JiuWenSwarmDeepAdapter] replacing unused session "
@@ -578,6 +599,11 @@ class SessionAssembler:
                     # live MCPs later, but cannot dispose the child underneath
                     # this first caller.
                     existing.mark_session_mcp_reconcile_started()
+                if claims_prepared:
+                    existing.claim_prepared(requested_mcp_scan_names, model_name)
+                    self._bind_cron_owner(existing, execution_request, sid)
+                    await self._history_io(existing.persist_skill_retrieval_session_profile)
+                    logger.info("[session.prepare] taken over by chat: session_id=%s", sid)
                 await owner._reload_session_adapter_if_stale(
                     sid,
                     existing,
@@ -595,20 +621,9 @@ class SessionAssembler:
                 speculative_prewarm and is_single_use_evaluation(owner._session_instance_mode)
             )
             adapter._single_use_evaluation = single_use
-            # Cron tools may run on a task/thread that never inherits the
-            # per-turn contextvars (their route then carries no user_id, so the
-            # Gateway persists an ownerless job and cannot route the command
-            # ACK back).  Pin the session owner on the adapter once, here.
-            # ``getattr`` keeps test doubles that bypass ``__init__`` working.
-            cron_context = getattr(adapter, "_runtime_cron_tool_context", None)
-            if cron_context is not None:
-                _cron_sid, _cron_uid = self._resolve_cron_identity(
-                    execution_request, sid
-                )
-                cron_context.bind_session(
-                    session_id=_cron_sid,
-                    user_id=_cron_uid,
-                )
+            if before_publish is not None:
+                adapter.prepared_unused = True
+            self._bind_cron_owner(adapter, execution_request, sid)
             if (
                 isinstance(external_harness_binding, dict)
                 and external_harness_binding.get("kind") == "external_harness"
@@ -780,6 +795,8 @@ class SessionAssembler:
                     await owner._reload_session_adapter_if_stale(
                         sid, adapter, host_external_input=host_external_input, freshly_built=True,
                     )
+                if before_publish is not None:
+                    await before_publish(adapter)
                 # Publish only after context recovery and permission settlement.
                 # The session assembly lock already owns this in-flight child.
                 owner._session_adapters[sid] = adapter
@@ -811,6 +828,17 @@ class SessionAssembler:
                 )
             return adapter
 
+
+    def _bind_cron_owner(self, adapter: Any, execution_request: AgentRequest | None, session_id: str) -> None:
+        # Cron tools may run on a task/thread that never inherits the
+        # per-turn contextvars (their route then carries no user_id, so the
+        # Gateway persists an ownerless job and cannot route the command
+        # ACK back).  Pin the session owner on the adapter once, here.
+        # ``getattr`` keeps test doubles that bypass ``__init__`` working.
+        cron_context = getattr(adapter, "_runtime_cron_tool_context", None)
+        if cron_context is not None:
+            _cron_sid, _cron_uid = self._resolve_cron_identity(execution_request, session_id)
+            cron_context.bind_session(session_id=_cron_sid, user_id=_cron_uid)
 
     async def _cleanup_failed_child(self, session_id: str, adapter: Any) -> bool:
         """Keep the singleflight lock until failed resources have drained."""

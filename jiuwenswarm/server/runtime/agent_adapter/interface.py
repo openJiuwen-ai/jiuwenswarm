@@ -2448,6 +2448,11 @@ class JiuWenSwarm:
             **({"speculative_prewarm": True} if speculative_prewarm else {}),
         )
 
+    async def prepare_new_session(self, request: AgentRequest, *, mode: str, project_dir: str | None) -> None:
+        """Build a session's DeepAgent for a chat that has not arrived yet."""
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
+        await adapter.prepare_new_session(request, mode=mode, project_dir=project_dir)
+
     def build_inputs(self, request: AgentRequest) -> Tuple[dict[str, Any], str, UserTurn]:
         """Build inputs for legacy synchronous callers.
 

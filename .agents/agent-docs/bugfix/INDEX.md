@@ -1404,6 +1404,7 @@ generated: true
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 | [B_20261223_2339_work-http-video-memory](jiuwenswarm/agents/harness/common/memory/B_20261223_2339_work-http-video-memory.md) | B | Work 在 HTTP 连接初始化后补注册视频记忆工具 | ToNy_St4rk | 无独立 D：修复现有 Work 视频记忆工具在 HTTP 路径的装配和注册，无独立设计。 |
 | [B_20261224_1938_expert-avatar-downloads](jiuwenswarm/server/runtime/B_20261224_1938_expert-avatar-downloads.md) | B | 专家目录头像通过签名下载降低响应体积 | zhangyaomaggie | 无独立 D：用户已批准工作区 expert-catalog-avatars 修订 2，复用专家团现有的签名下载契约。 |
+| [B_20261226_0001_prepare-ownership](jiuwenswarm/server/runtime/B_20261226_0001_prepare-ownership.md) | B | 首聊前按请求准备会话 | zhangfuzhi | 无独立 D：回合 stable 的 session.prepare，复用现有扩展事件和会话装配，未另立 D。 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 

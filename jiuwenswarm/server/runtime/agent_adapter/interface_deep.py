@@ -2872,6 +2872,7 @@ class _TeamLeaderContext:
 
 class JiuWenSwarmDeepAdapter:
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
+    PREPARED_SESSION_IDLE_TTL_SEC = 10 * 60
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
     SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC = 30.0
     _subagent_runtime_supported: bool = True
@@ -3369,6 +3370,8 @@ class JiuWenSwarmDeepAdapter:
         # prompt prefix halfway through a conversation.
         self._skill_retrieval_session_enabled: bool | None = None
         self._initial_skill_retrieval_model_name: str = ""
+        # Built by session.prepare and not taken over by a chat yet.
+        self.prepared_unused = False
         self._skill_retrieval_context_model_name: str = ""
         self._skill_retrieval_context_window_tokens: int | None = None
         self._skill_retrieval_settings: Any | None = None
@@ -3771,6 +3774,9 @@ class JiuWenSwarmDeepAdapter:
         toolkit = self._skill_retrieval_toolkit
         if not self._is_session_scoped_adapter:
             return
+        if self.prepared_unused:
+            # The first chat still decides the model and MCP inputs this profile freezes.
+            return
         if toolkit is None:
             # A global-off session still freezes the legacy choice. Never
             # replace an already restored profile with a newly inferred one.
@@ -3882,6 +3888,17 @@ class JiuWenSwarmDeepAdapter:
     def mark_session_mcp_reconcile_started(self) -> None:
         """Claim this child for the session's immutable first MCP snapshot."""
         self._session_mcp_reconcile_started = True
+
+    def skill_retrieval_switch_changed(self, pending_config: dict[str, Any] | None) -> bool:
+        """Whether a child built now would freeze a different retrieval switch."""
+        config = pending_config or self._config_base_cache
+        return bool(self._skill_retrieval_session_enabled) != self._resolve_skill_retrieval_session_enabled(config)
+
+    def claim_prepared(self, mcp_names: set[str] | None, model_name: str | None) -> None:
+        """Record the first chat's inputs, as if this child had been built for it."""
+        self.prepared_unused = False
+        self._initial_skill_scan_mcp_names = frozenset(mcp_names or ())
+        self._initial_skill_retrieval_model_name = str(model_name or "").strip()
 
     def persist_skill_retrieval_session_profile(self) -> None:
         """Persist this child's frozen Skill retrieval profile sidecar."""
@@ -4927,9 +4944,12 @@ class JiuWenSwarmDeepAdapter:
             if evicted >= limit:
                 break
             last_used = self._session_adapter_last_used.get(sid, 0.0)
-            if now - last_used < self.SESSION_ADAPTER_IDLE_TTL_SEC:
-                continue
             adapter = self._session_adapters.get(sid)
+            idle_ttl = self.SESSION_ADAPTER_IDLE_TTL_SEC
+            if getattr(adapter, "prepared_unused", False):
+                idle_ttl = min(idle_ttl, self.PREPARED_SESSION_IDLE_TTL_SEC)
+            if now - last_used < idle_ttl:
+                continue
             if adapter is not None and self._session_has_live_subagent_runtime(adapter, sid):
                 continue
             lock = self._session_adapter_locks.get(sid)
@@ -5350,6 +5370,7 @@ class JiuWenSwarmDeepAdapter:
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
         speculative_prewarm: bool = False,
+        before_publish: Callable[["JiuWenSwarmDeepAdapter"], Awaitable[None]] | None = None,
     ) -> "JiuWenSwarmDeepAdapter":
         return await self._get_session_assembler().ensure(
             session_id,
@@ -5367,6 +5388,7 @@ class JiuWenSwarmDeepAdapter:
             reuse_without_reload=reuse_without_reload,
             required_app_role_member=required_app_role_member,
             speculative_prewarm=speculative_prewarm,
+            before_publish=before_publish,
         )
 
     def _should_defer_permission_reload(
@@ -18410,6 +18432,28 @@ class JiuWenSwarmDeepAdapter:
 
         if speculative_prewarm and hasattr(adapter, "prepare_speculative_rails"):
             await adapter.prepare_speculative_rails(session_id, mode, project_dir)
+
+    async def prepare_new_session(self, request: AgentRequest, *, mode: str, project_dir: str | None) -> None:
+        """Build a new session's child. Chats see it only once it is configured.
+
+        Raises:
+            LifecycleError: The session was saved, archived or deleted before the child was ready.
+        """
+        from jiuwenswarm.server.runtime.session_preparation import require_new_session
+
+        session_id = request.session_id
+
+        async def configure(child: "JiuWenSwarmDeepAdapter") -> None:
+            await child.configure_session_runtime(
+                session_id=session_id, channel_id=request.channel_id, mode=mode, project_dir=project_dir,
+            )
+            await child.prepare_speculative_rails(session_id, mode, project_dir)
+            require_new_session(session_id)
+
+        require_new_session(session_id)
+        await self._get_or_create_session_adapter(
+            session_id, execution_request=request, speculative_prewarm=True, before_publish=configure,
+        )
 
     async def prepare_speculative_rails(
         self, session_id: str, mode: str, project_dir: str | None,

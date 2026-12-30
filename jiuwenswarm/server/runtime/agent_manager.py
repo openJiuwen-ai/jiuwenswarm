@@ -269,6 +269,9 @@ class AgentManager:
         self._session_create_token_lock = asyncio.Lock()
         self._preparation_admission: Any | None = None
         self._foreground_preparation_tokens: list[tuple[Any, object]] = []
+        from jiuwenswarm.server.runtime.session_preparation import SessionPreparations
+
+        self._session_preparations = SessionPreparations()
         from jiuwenswarm.server.runtime.agent_warm_pool import AgentWarmPool
 
         from jiuwenswarm.enterprise.edition import is_enterprise
@@ -698,6 +701,7 @@ class AgentManager:
         *,
         agent_definition: dict[str, Any] | None = None,
         agent_definition_fingerprint: str | None = None,
+        unwind_on_failure: bool = False,
     ) -> "JiuWenSwarm":
         """创建 Agent 实例.
 
@@ -774,11 +778,11 @@ class AgentManager:
         try:
             await agent.create_instance(config, **create_kwargs)
         except BaseException as create_error:
-            # A declared Agent can fail after allocating Adapter resources but
+            # A declared or prepared Agent can fail after allocating Adapter resources but
             # before it is inserted into the manager cache.  Runtime.close()
             # cannot discover that partial instance, so unwind it here while
             # preserving the original construction failure.
-            if definition_snapshot is not None:
+            if definition_snapshot is not None or unwind_on_failure:
                 cleanup = getattr(agent, "cleanup", None)
                 if callable(cleanup):
                     try:
@@ -1418,6 +1422,35 @@ class AgentManager:
                 self._session_create_tokens[token_key] = (create_signature, claim)
             return claim
 
+    def prepare_session_in_background(self, request: Any, *, mode: str, sub_mode: str | None) -> str:
+        """Build a new session's Agent ahead of its first chat and return the submit status."""
+        from jiuwenswarm.runtime.request import resolve_turn_project_dir
+
+        project_dir = _auto_permission_request_workspace(request)
+        if project_dir is None:
+            project_dir = resolve_turn_project_dir(request, mode)
+        project_dir = project_dir or None
+
+        async def build() -> None:
+            # A chat is about to follow, so other background preparation yields as it does for chats.
+            await self.begin_foreground_chat()
+            try:
+                agent = await self.get_agent(
+                    request.channel_id, mode, project_dir, sub_mode, request=request, unwind_on_failure=True,
+                )
+                await agent.prepare_new_session(request, mode=mode, project_dir=project_dir)
+            finally:
+                await self.end_foreground_chat()
+
+        target = self._session_preparation_target(request.channel_id, mode, sub_mode, project_dir)
+        return self._session_preparations.submit(request.session_id, target, build)
+
+    @staticmethod
+    def _session_preparation_target(
+        channel_id: str | None, mode: str, sub_mode: str | None, project_dir: str | None,
+    ) -> tuple[str, str]:
+        return _normalize_channel_id(channel_id), _make_agent_cache_key(mode, sub_mode, project_dir)
+
     async def wait_for_session_prewarm(self, session_id: str | None) -> None:
         if session_id:
             await self.warm_pool.wait_for_session(session_id)
@@ -1468,6 +1501,7 @@ class AgentManager:
             agent_definition_fingerprint: str | None = None,
             run_permissions_enabled: bool = False,
             request: Any | None = None,
+            unwind_on_failure: bool = False,
     ) -> "JiuWenSwarm | None":
         """获取 Agent 实例（自动创建）.
 
@@ -1536,6 +1570,8 @@ class AgentManager:
                 if is_enterprise():
                     config = {**config, "request": request}
             create_kwargs: dict[str, Any] = {"cache_key": cache_key}
+            if unwind_on_failure:
+                create_kwargs["unwind_on_failure"] = True
             if agent_definition is not None:
                 create_kwargs["agent_definition"] = agent_definition
                 create_kwargs["agent_definition_fingerprint"] = (
@@ -2243,7 +2279,7 @@ class AgentManager:
         agent_definition_fingerprint: str | None = None,
     ) -> "JiuWenSwarm | None":
         """Admit one request and pin Auto sessions to their first owner/root."""
-        from jiuwenswarm.runtime.request import resolve_request_owner_channel
+        from jiuwenswarm.runtime.request import resolve_request_owner_channel, resolve_turn_project_dir
 
         channel_id = resolve_request_owner_channel(request)
         params = getattr(request, "params", {})
@@ -2258,6 +2294,25 @@ class AgentManager:
             project_dir = params.get("project_dir")
         auto_workspace = _auto_permission_request_workspace(request)
         session_id = getattr(request, "session_id", "")
+        if session_id in self._session_preparations:
+            # Before admission saves the session: a preparation stops as soon as it sees saved state.
+            dedicated_root = agent_definition is not None or isinstance(params.get("run_permissions"), dict)
+            turn_dir = auto_workspace
+            if turn_dir is None:
+                turn_dir = project_dir or resolve_turn_project_dir(request, selected_mode)
+            is_elsewhere = await self._session_preparations.join(
+                session_id,
+                # A preparation never builds a dedicated root, so nothing matches one.
+                None if dedicated_root else self._session_preparation_target(
+                    channel_id, selected_mode, selected_sub_mode, turn_dir,
+                ),
+            )
+            if is_elsewhere:
+                # Otherwise that Agent would still count as the owner of this session.
+                try:
+                    await self.cleanup_session_runtime(channel_id=channel_id, session_id=session_id)
+                except RuntimeError:
+                    logger.warning("[session.prepare] release failed: session_id=%s", session_id, exc_info=True)
         owner = self.get_auto_permission_agent_for_session_nowait(
             channel_id, session_id, mode=selected_mode
         )
@@ -2484,6 +2539,7 @@ class AgentManager:
         self._permissions_reload_tasks.clear()
         self._permissions_reload_tail = None
         self._permissions_reload_schedule_failure = None
+        await self._session_preparations.close()
         await self.warm_pool.close()
         retirement_tasks = [
             task

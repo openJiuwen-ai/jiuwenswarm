@@ -36,6 +36,25 @@ Bounded `runtime_prewarm` is enabled by default for one configured profile. It c
 
 Enabling or disabling a Rail extension updates the SDK instances registered by the current Worker's session adapters across channels and projects. Each instance owns its Rail object, and the RPC acknowledges success after those updates complete. With no instance yet, only configuration is saved; future instances load the current setting without creating an Agent or Session for a configuration request. An instance update failure returns an error and can be retried; completed registrations remain idempotent.
 
+## On-demand session preparation
+
+`session.prepare` prepares a new session before its first turn. Without a preparation, or after a failed one, the chat builds the session as usual.
+
+**Enabling**: Install a trusted `request.method` policy plugin for the channel. The host has no settings for this feature. A build starts only when the plugin returns `{"value": {"allow_prepare": True}}`. The host owns validation, tenant isolation, queueing and instance management. Disabling the plugin stops new grants and leaves queued jobs untouched.
+
+**Scope**: New sessions in a single-Agent work mode (`agent`, `agent.plan` or `flash`). A session that has already been saved returns `SESSION_EXISTS`, other modes return `status=mode_not_supported`, and a request without a grant returns `status=disabled`.
+
+**Limits**: Per tenant, 2 concurrent builds, 8 waiting jobs and 60 seconds per build. The periodic sweep reclaims unused session instances after 600 idle seconds. Project roots follow the ordinary root lifecycle.
+
+**When the first turn arrives**
+
+- A job still in the queue is removed and the turn builds directly.
+- A running build for the same target is awaited and reused. Cancelling the turn does not cancel it.
+- A build for a different target is cancelled, or released if it has finished. Requests with a custom Agent or `run_permissions` always count as a different target.
+- The host returns a retryable `SESSION_PREPARE_PENDING` while the build the turn needs has timed out without exiting.
+
+**Session data**: Preparation does not write session metadata or save a skill retrieval profile. The first turn saves its actual selection when it takes over. If the retrieval setting changes before that, the session is rebuilt with the latest setting.
+
 ## Shutdown, upgrades, and recovery
 
 - In resident mode, a normal Front restart or Supervisor `stop()` detaches and preserves the Worker.

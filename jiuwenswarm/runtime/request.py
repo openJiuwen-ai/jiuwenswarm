@@ -85,6 +85,14 @@ def resolve_request_project_dir(
     return None
 
 
+def resolve_turn_project_dir(request: AgentRequest, mode: str) -> str | None:
+    """Resolve the project directory a turn in this manager mode uses to select its Agent."""
+    return resolve_request_project_dir(
+        request,
+        include_legacy_fallbacks=mode not in {"agent", "code", "ptc"},
+    )
+
+
 def resolve_request_owner_channel(request: AgentRequest) -> str:
     """Return the channel whose agent owns this request's session.
 
@@ -542,10 +550,7 @@ async def prepare_chat_turn(
             gate_code, gate_message = gate_failure
             raise PTCRequestGateError(gate_message, code=gate_code)
     agent_mode = "agent" if mode == "auto_harness" else mode
-    requested_project_dir = resolve_request_project_dir(
-        request,
-        include_legacy_fallbacks=mode not in {"agent", "code", "ptc"},
-    )
+    requested_project_dir = resolve_turn_project_dir(request, mode)
     if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
         requested_project_dir = str(session_metadata.get("project_dir") or "").strip() or None
 
