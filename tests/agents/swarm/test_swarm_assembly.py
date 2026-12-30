@@ -77,6 +77,10 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
     AuthorizationExecutionContext,
     AuthorizerRoute,
 )
+from jiuwenswarm.agents.harness.common.a4p.runtime import (
+    bind_session_a4p_config,
+    unbind_session_a4p_config,
+)
 from jiuwenswarm.agents.swarm import (
     SwarmBuildContext,
     enrich_team_spec_for_swarm,
@@ -745,6 +749,47 @@ def test_a4p_intent_authorization_provider_is_interactive_web_leader_only() -> N
         assert tools.build_a4p_intent_authorization({}, enabled)
 
     finally:
+        AUTHORIZATION_EXECUTION_CONTEXTS.clear()
+
+
+def test_a4p_intent_authorization_uses_session_bind_when_member_config_is_yaml() -> None:
+    """Enterprise member rebuilds often see process yaml with A4P off."""
+    session_id = "session-a4p-bind"
+    leader = SwarmBuildContext(
+        role="leader",
+        session_id=session_id,
+        config={"a4p": {"enabled": False}},
+    )
+    AUTHORIZATION_EXECUTION_CONTEXTS.clear()
+    unbind_session_a4p_config(session_id)
+    AUTHORIZATION_EXECUTION_CONTEXTS.activate(
+        AuthorizationExecutionContext(
+            request_id="request-bind",
+            session_id=session_id,
+            channel_id="web",
+            agent_id="main_agent",
+            metadata={},
+            authorizer_route=AuthorizerRoute(
+                session_id=session_id,
+                app_id="default",
+                agent_ref_mode="team",
+                agent_ref_id="default",
+            ),
+        )
+    )
+    try:
+        assert tools.build_a4p_intent_authorization({}, leader) == []
+        bind_session_a4p_config(
+            session_id,
+            {"enabled": True},
+            permissions={"enabled": True, "mode": "manual"},
+        )
+        built = tools.build_a4p_intent_authorization({}, leader)
+        assert [tool.card.name for tool in built] == [
+            "request_a4p_intent_authorization"
+        ]
+    finally:
+        unbind_session_a4p_config(session_id)
         AUTHORIZATION_EXECUTION_CONTEXTS.clear()
 
 

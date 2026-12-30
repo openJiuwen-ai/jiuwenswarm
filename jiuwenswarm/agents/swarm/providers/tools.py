@@ -514,13 +514,19 @@ def _build_symphony_tools(ctx: SwarmBuildContext) -> list[Any]:
 
 def _build_a4p_intent_authorization_tools(ctx: SwarmBuildContext) -> list[Any]:
     """Build the A4P request tool only for an interactive Web team leader."""
-    if getattr(ctx, "role", "") != "leader" or not is_a4p_preauthorization_active(ctx.config or {}):
+    if getattr(ctx, "role", "") != "leader":
         return []
-    execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get(ctx.session_id)
+    # Member seed rebuilds often carry process yaml, where enterprise A4P stays
+    # off. The team turn already binds the effective session gate.
+    config = ctx.config if isinstance(ctx.config, dict) else None
+    session_id = getattr(ctx, "session_id", None)
+    if not is_a4p_preauthorization_active(config, session_id=session_id):
+        return []
+    execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get(session_id)
     if execution_context is None or not execution_context.is_interactive_web:
         return []
     try:
-        return list(get_a4p_tools(session_id=ctx.session_id))
+        return list(get_a4p_tools(session_id=session_id))
     except Exception as exc:
         logger.warning("[swarm.a4p_intent_authorization] construction failed: %s", exc)
         return []
