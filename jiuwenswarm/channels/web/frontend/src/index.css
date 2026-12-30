@@ -2775,19 +2775,25 @@ body.workspace-resize-active iframe {
   white-space: nowrap;
 }
 
-/* Enterprise entry for an account with no available Agent. */
+/* The standalone picker can be narrower than the chat workspace. */
+html:has(> body > #root > .enterprise-entry-empty) {
+  min-width: 0;
+}
+
 .enterprise-entry-empty {
-  min-height: 100vh;
+  height: 100%;
+  overflow-y: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
-  padding: 24px;
+  padding: clamp(12px, 3vw, 24px);
   background: var(--color-surface-page);
   color: var(--color-text-primary);
 }
 
 .enterprise-entry-empty__card {
-  width: min(100%, 380px);
-  padding: 32px;
+  width: min(100%, 480px);
+  padding: clamp(16px, 4vw, 32px);
   border: 1px solid var(--color-border-default);
   border-radius: 12px;
   background: var(--color-surface-card);
@@ -2843,14 +2849,65 @@ body.workspace-resize-active iframe {
 
 .enterprise-entry-empty h1 {
   margin: 0 0 8px;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
+  line-height: 1.3;
 }
 
 .enterprise-entry-empty p {
   margin: 0 0 20px;
   font-size: 13px;
   line-height: 1.6;
+}
+
+.enterprise-entry-empty__list {
+  --list-height: clamp(144px, 40vh, 360px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 8px;
+  max-height: var(--list-height);
+  overflow-y: auto;
+  margin: 12px -3px 20px;
+  padding: 3px;
+}
+
+/* Keep the search field in place as a long list is filtered. */
+.enterprise-entry-empty__list[data-long-list='true'] {
+  height: var(--list-height);
+}
+
+.enterprise-entry-empty__list .ui-button {
+  width: 100%;
+  padding: 9px 14px;
+  border-color: var(--color-border-default);
+  border-radius: var(--radius-md);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.enterprise-entry-empty__list .ui-button:hover {
+  border-color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
+}
+
+.enterprise-entry-empty__list .ui-button__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+.enterprise-entry-empty__list svg {
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
+.enterprise-entry-empty__list p {
+  margin: 12px 0;
+  text-align: center;
 }
 
 .enterprise-entry-empty__login,
@@ -2881,5 +2938,26 @@ body.workspace-resize-active iframe {
 }
 
 .enterprise-entry-empty__retry:hover {
+  text-decoration: underline;
+}
+
+.enterprise-entry-empty__actions {
+  display: flex;
+  justify-content: space-between;
+}
+
+.enterprise-entry-empty__actions button {
+  width: auto;
+  padding: 6px 0;
+  margin: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.enterprise-entry-empty__actions button:hover {
+  background: transparent;
+  color: var(--color-action-primary);
   text-decoration: underline;
 }

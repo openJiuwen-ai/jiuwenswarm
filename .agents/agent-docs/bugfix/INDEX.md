@@ -693,6 +693,7 @@ generated: true
 | [B_20261225_1700_enterprise-preset-name-conflict](jiuwenswarm/server/runtime/mcp/B_20261225_1700_enterprise-preset-name-conflict.md) | B | 企业版预置连接器与广场/自定义同名后运行时身份冲突 | meizi6 | 无独立 D：依据企业连接器整体设计中运行时身份为 mcp.servers[].name 的约定，以及 GitCode issue 8876 的已确认处理规则；无独立 D 文档。 |
 | [B_20261228_0852_icon-button-accessible-names](jiuwenswarm/channels/web/frontend/B_20261228_0852_icon-button-accessible-names.md) | B | 聊天区图标按钮缺少可访问名称 | xiaozouwyx | 无独立 D：仅补 aria-label 属性与回归用例，不改交互、布局或状态逻辑。 |
 | [B_20261228_1749_enterprise-expert-chat-create-skill](jiuwenswarm/channels/web/frontend/B_20261228_1749_enterprise-expert-chat-create-skill.md) | B | 企业版聊天创建专家预选了不存在的内置总目录技能 | whds5279 | 无独立 D：前端入口预选技能与会话模式的局部修复，无独立设计。 |
+| [B_20261229_1155_enterprise-agent-picker](jiuwenswarm/channels/web/frontend/B_20261229_1155_enterprise-agent-picker.md) | B | 企业版历史会话的 Agent 选择页无法滚动到列表末尾 | yandong1109 | 无独立 D：企业版历史会话选择页的局部修复，沿用原有身份匹配和跳转规则，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src"></a>
 
