@@ -200,6 +200,10 @@ def build_member_rails(
             language=language,
             channel=channel,
         )
+        # The A4P request tool is leader-only. Teammates publish False so they
+        # do not inherit the prompt that requires that missing tool.
+        if role != "leader":
+            rail.set_a4p_authorizer_available(False)
         rails_list.append(rail)
         logger.info("[TeamRuntime] RuntimePromptRail created: channel=%s", channel)
     except Exception as exc:

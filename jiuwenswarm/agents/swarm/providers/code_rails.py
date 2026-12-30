@@ -189,6 +189,10 @@ def build_code_runtime_prompt(params: dict[str, Any], ctx: SwarmBuildContext) ->
         # regular team profile; otherwise mode falls back to "unknown".
         rail.set_mode(ctx.mode)
         rail.set_session_id(ctx.session_id)
+        # The A4P request tool is leader-only. Teammates must not inherit the
+        # prompt that requires calling that missing tool.
+        if getattr(ctx, "role", None) != "leader":
+            rail.set_a4p_authorizer_available(False)
         # Match the SDK's default shell cwd. Its private workspace remains separate.
         work = None if inp.project_dir else ctx.resolve_member_work_dir()
         rail.set_runtime_paths(

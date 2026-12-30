@@ -403,6 +403,11 @@ def _build_runtime_prompt_rail(
     # instead of the process-wide ``default`` state file.
     rail.set_mode(context.mode)
     rail.set_session_id(context.session_id)
+    # The A4P request tool is leader-only. Leave the leader flag unset so the
+    # rail can fall back to the live session authorizer; teammates publish
+    # False so they never receive the prompt that requires that tool.
+    if getattr(context, "role", None) != "leader":
+        rail.set_a4p_authorizer_available(False)
     # Report the member's real working directory. cwd and workspace are
     # separate layers (see openjiuwen.core.sys_operation.cwd): with a project
     # the member runs in the project dir, without one it runs in its own
