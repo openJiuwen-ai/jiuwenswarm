@@ -28295,7 +28295,7 @@ class JiuWenSwarmDeepAdapter:
         package_id = None
         manifest = Path(config_path) / "manifest.json"
         if manifest.is_file():
-            package_id = json.loads(manifest.read_text(encoding="utf-8")).get("id")
+            package_id = json.loads(manifest.read_text(encoding="utf-8-sig")).get("id")
         old_record = getattr(self, "_rsi_harness_load_record", None)
         if old_record is not None:
             await instance.unload_extension(old_record)
