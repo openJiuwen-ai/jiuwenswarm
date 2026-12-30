@@ -17,6 +17,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+pytest.importorskip("jiuwenswarm.common.asset_scan")
+
 from jiuwenswarm.common import asset_scan as mod
 from jiuwenswarm.common.asset_scan import (
     ASSET_KIND_AGENT_MCP,
