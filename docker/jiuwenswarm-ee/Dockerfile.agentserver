@@ -8,7 +8,7 @@ USER root
 ARG AGENT_RUNTIME_REPOS=https://gitcode.com/openJiuwen/agent-runtime.git
 ARG AGENT_RUNTIME_BRANCH=develop
 ARG AGENT_CORE_REPOS=https://gitcode.com/openJiuwen/agent-core.git
-ARG AGENT_CORE_BRANCH=develop
+ARG AGENT_CORE_COMMIT=develop
 ARG AGENT_PROTOCOL_REPOS=https://gitcode.com/openJiuwen/agent-protocol.git
 ARG AGENT_PROTOCOL_COMMIT
 ARG AGENT_SECURITY_REPOS=https://gitcode.com/openJiuwen/agent-security.git
@@ -75,7 +75,7 @@ RUN fetch_source() { \
     && PINNED_NAMES='openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen-security|e2a|openjiuwen' \
     && PINNED_QUOTED="^[[:space:]]*\"($PINNED_NAMES)(\\[[^]]*\\][[:space:]]*( @ |[>=<!~;])|( @ |[>=<!~;])|\")" \
     && PINNED_SOURCES="^[[:space:]]*($PINNED_NAMES)[[:space:]]*=[[:space:]]*\\{" \
-    && fetch_source agent-core "${AGENT_CORE_REPOS}" "${AGENT_CORE_BRANCH}" \
+    && fetch_source agent-core "${AGENT_CORE_REPOS}" "${AGENT_CORE_COMMIT}" \
     && fetch_source agent-gateway "${AGENT_GATEWAY_REPOS}" "${AGENT_GATEWAY_BRANCH}" \
     && sed -E -i -e "/$PINNED_QUOTED/d" -e "/$PINNED_SOURCES/d" \
         /tmp/build/agent-core/pyproject.toml /tmp/build/agent-gateway/pyproject.toml \
