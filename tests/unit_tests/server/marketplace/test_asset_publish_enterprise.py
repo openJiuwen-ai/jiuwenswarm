@@ -161,7 +161,7 @@ async def test_publish_startup_reports_auth_mode_before_database_access(publish_
     monkeypatch.setattr(tables, "initialize_publish_tables", initialize)
     await start()
     initialize.assert_not_awaited()
-    assert "TEAM_SKILLS_HUB_AUTH_MODE=keycloak" in caplog.text
+    assert "AGENTIC_HUB_AUTH_MODE=keycloak" in caplog.text
     assert "GATEWAY_DB_NAME" not in caplog.text
 
 

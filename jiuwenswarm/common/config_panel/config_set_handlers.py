@@ -38,6 +38,7 @@ from typing import Any
 from openjiuwen.core.foundation.llm import ProviderType
 
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
+from jiuwenswarm.common.hub_env import hub_env, hub_env_update
 from jiuwenswarm.common.login_model_name import strip_login_model_suffix
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
@@ -424,10 +425,10 @@ CONFIG_SET_ENV_MAP = {
     "jev_typesafe_api_key": "TYPESAFE_API_KEY",
     "jev_custom_api_key": "JEV_CUSTOM_API_KEY",
     "github_token": "GITHUB_TOKEN",
-    "teamskills_market_url": "TEAM_SKILLS_HUB_BASE_URL",
-    "teamskills_user_token": "TEAM_SKILLS_HUB_USER_TOKEN",
-    "teamskills_system_token": "TEAM_SKILLS_HUB_SYSTEM_TOKEN",
-    "teamskills_allowed_download_hosts": "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS",
+    "teamskills_market_url": "AGENTIC_HUB_BASE_URL",
+    "teamskills_user_token": "AGENTIC_HUB_USER_TOKEN",
+    "teamskills_system_token": "AGENTIC_HUB_SYSTEM_TOKEN",
+    "teamskills_allowed_download_hosts": "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS",
     "free_search_ddg_enabled": "FREE_SEARCH_DDG_ENABLED",
     "free_search_bing_enabled": "FREE_SEARCH_BING_ENABLED",
     "free_search_proxy_url": "FREE_SEARCH_PROXY_URL",
@@ -1707,10 +1708,7 @@ def apply_config_payload(
             val = str(parsed_context_window)
         if param_key.endswith("_provider") and val and val not in available_model_providers:
             raise ConfigPanelBadRequest(f"Model provider must in: {available_model_providers} ")
-        if val is None:
-            env_updates[env_key] = ""
-        else:
-            env_updates[env_key] = str(val).strip()
+        env_updates.update(hub_env_update(env_key, "" if val is None else str(val).strip()))
 
     raw = get_config_raw()
     preferred_lang = raw.get("preferred_language", "zh")
@@ -2086,7 +2084,7 @@ async def config_get_handler(
 ) -> None:
     """返回 CONFIG_SET_ENV_MAP 里所有键对应的环境变量当前值（Web 契约）。"""
     payload = {
-        param_key: os.getenv(env_key) or ""
+        param_key: hub_env(env_key)
         for param_key, env_key in CONFIG_SET_ENV_MAP.items()
     }
     payload["embed_enabled"] = payload.get("embed_enabled") or "true"

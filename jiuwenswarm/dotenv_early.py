@@ -99,9 +99,17 @@ DESKTOP_BROWSER_PRESERVED_ENV_KEYS = (
 # an image/PVC ``~/.jiuwenswarm/config/.env``.
 DEPLOY_PRESERVED_ENV_KEYS = (
     "WORKSPACE_QUOTA_ENABLED",
+    "AGENTIC_HUB_BASE_URL",
+    "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS",
     "TEAM_SKILLS_HUB_BASE_URL",
     "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS",
 )
+# Hub settings have a current and a legacy name. Readers prefer a non-empty current
+# value, so the name that was not injected is dropped to keep the injected one in effect.
+_HUB_ENV_CURRENT_TO_LEGACY = {
+    "AGENTIC_HUB_BASE_URL": "TEAM_SKILLS_HUB_BASE_URL",
+    "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS": "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS",
+}
 ELECTRON_ENV_FLAG = "JIUWENSWARM_ELECTRON"
 
 # Flag set by jiuwenswarm-start when it injects the resolved port group into
@@ -192,6 +200,11 @@ def load_dotenv_runtime(dotenv_path: str | Path | None, *, override: bool = True
     )
     if saved:
         os.environ.update(saved)
+    for current, legacy in _HUB_ENV_CURRENT_TO_LEGACY.items():
+        if legacy in saved and current not in saved:
+            os.environ.pop(current, None)
+        elif current in saved and legacy not in saved:
+            os.environ.pop(legacy, None)
     if preserve:
         # Prefer remapped AGENT_SERVER_PORT over any URL from .env/parent env.
         os.environ.pop("AGENT_SERVER_URL", None)

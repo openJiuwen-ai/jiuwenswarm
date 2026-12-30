@@ -154,6 +154,7 @@ async def test_download_and_extract_rejects_download_host_before_fetch(
 def test_plain_http_is_allowed_only_for_loopback_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("AGENTIC_HUB_ALLOW_INSECURE_HTTP", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
     production = HubPackageDownloader(
         allowed_download_hosts=("downloads.example.test",)

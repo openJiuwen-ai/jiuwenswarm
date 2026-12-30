@@ -33,7 +33,7 @@ const onlineItemKey = (item: OnlineSearchItem) =>
 
 const onlineSourceLabel = (source: OnlineSource) => {
   if (source === 'skillnet') return 'SkillNet';
-  if (source === 'teamskillshub') return 'SwarmSkillHub';
+  if (source === 'teamskillshub') return 'Agentic Hub';
   return 'ClawHub';
 };
 

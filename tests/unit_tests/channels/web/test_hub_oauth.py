@@ -213,6 +213,7 @@ def test_desktop_browser_uses_publishing_hub_when_oauth_override_is_absent(monke
 def test_configured_insecure_http_hub_requires_explicit_switch(monkeypatch):
     monkeypatch.delenv("SKILLHUB_OAUTH_BASE_URL", raising=False)
     monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "http://101.44.96.226:8080")
+    monkeypatch.delenv("AGENTIC_HUB_ALLOW_INSECURE_HTTP", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
     assert hub_oauth.start("gitcode", "127.0.0.1:6173")[0] == 400
 

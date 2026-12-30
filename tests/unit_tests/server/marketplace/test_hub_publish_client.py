@@ -71,6 +71,7 @@ async def test_upload_tls_verification(draft, monkeypatch, kind, setting, expect
     from dataclasses import replace
 
     if setting is None:
+        monkeypatch.delenv("AGENTIC_HUB_VERIFY_SSL", raising=False)
         monkeypatch.delenv("TEAM_SKILLS_HUB_VERIFY_SSL", raising=False)
     else:
         monkeypatch.setenv("TEAM_SKILLS_HUB_VERIFY_SSL", setting)

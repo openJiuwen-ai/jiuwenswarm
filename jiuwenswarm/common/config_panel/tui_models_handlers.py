@@ -64,6 +64,7 @@ from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
 )
+from jiuwenswarm.common.hub_env import hub_env, hub_env_update
 from jiuwenswarm.common.model_config_validation import (
     MODEL_TIMEOUT_FIELDS,
     invalid_model_execution_fields,
@@ -279,10 +280,10 @@ CLI_CONFIG_SET_ENV_MAP = {
     "serper_api_key": "SERPER_API_KEY",
     "perplexity_api_key": "PERPLEXITY_API_KEY",
     "github_token": "GITHUB_TOKEN",
-    "teamskills_market_url": "TEAM_SKILLS_HUB_BASE_URL",
-    "teamskills_user_token": "TEAM_SKILLS_HUB_USER_TOKEN",
-    "teamskills_system_token": "TEAM_SKILLS_HUB_SYSTEM_TOKEN",
-    "teamskills_allowed_download_hosts": "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS",
+    "teamskills_market_url": "AGENTIC_HUB_BASE_URL",
+    "teamskills_user_token": "AGENTIC_HUB_USER_TOKEN",
+    "teamskills_system_token": "AGENTIC_HUB_SYSTEM_TOKEN",
+    "teamskills_allowed_download_hosts": "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS",
 }
 
 CLI_CONFIG_YAML_SETTERS: dict[str, Any] = {
@@ -428,17 +429,17 @@ def build_config_schema() -> list[dict]:
          "sensitive": True, "source": "env", "default": empty},
         {"key": "github_token", "label": "GitHub Token", "group": "Search & External", "type": "password",
          "sensitive": True, "source": "env", "default": empty},
-        # TeamSkills
-        {"key": "teamskills_market_url", "label": "TeamSkills Hub 地址", "group": "TeamSkills", "type": "string",
+        # Agentic Hub
+        {"key": "teamskills_market_url", "label": "Agentic Hub 地址", "group": "Agentic Hub", "type": "string",
          "source": "env", "default": empty},
-        {"key": "teamskills_user_token", "label": "TeamSkills 用户Token", "group": "TeamSkills", "type": "password",
+        {"key": "teamskills_user_token", "label": "Agentic Hub 用户Token", "group": "Agentic Hub", "type": "password",
          "sensitive": True, "source": "env", "default": empty},
-        {"key": "teamskills_system_token", "label": "TeamSkills 系统Token", "group": "TeamSkills", "type": "password",
+        {"key": "teamskills_system_token", "label": "Agentic Hub 系统Token", "group": "Agentic Hub", "type": "password",
          "sensitive": True, "source": "env", "default": empty},
         {
          "key": "teamskills_allowed_download_hosts",
-         "label": "TeamSkills 下载白名单Hosts(逗号分隔)",
-         "group": "TeamSkills",
+         "label": "Agentic Hub 下载白名单Hosts(逗号分隔)",
+         "group": "Agentic Hub",
          "type": "string",
          "source": "env", "default": empty},
         # Email
@@ -481,7 +482,7 @@ async def config_get_handler(
 ) -> None:
     """返回 CLI 配置面板当前值（TUI 契约，含 Auto-Harness 与 schema）。"""
     payload = {
-        param_key: (os.getenv(env_key) or "")
+        param_key: hub_env(env_key)
         for param_key, env_key in CLI_CONFIG_SET_ENV_MAP.items()
     }
     payload["app_version"] = get_runtime_version()
@@ -661,7 +662,7 @@ async def config_set_handler(
                 code="BAD_REQUEST",
             )
             return
-        env_updates[env_key] = "" if val is None else str(val).strip()
+        env_updates.update(hub_env_update(env_key, "" if val is None else str(val).strip()))
 
     for param_key, setter in CLI_CONFIG_YAML_SETTERS.items():
         if param_key not in params:

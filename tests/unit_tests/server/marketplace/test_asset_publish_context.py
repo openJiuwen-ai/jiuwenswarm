@@ -26,13 +26,15 @@ def keycloak_params():
 
 
 def test_publish_auth_mode_defaults_to_gitcode(monkeypatch):
+    monkeypatch.delenv("AGENTIC_HUB_AUTH_MODE", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_AUTH_MODE", raising=False)
 
     assert publish_auth_mode() == "gitcode"
 
 
-def test_publish_auth_mode_accepts_keycloak(monkeypatch):
-    monkeypatch.setenv("TEAM_SKILLS_HUB_AUTH_MODE", " keycloak ")
+@pytest.mark.parametrize("name", ["AGENTIC_HUB_AUTH_MODE", "TEAM_SKILLS_HUB_AUTH_MODE"])
+def test_publish_auth_mode_accepts_keycloak(monkeypatch, name):
+    monkeypatch.setenv(name, " keycloak ")
 
     assert publish_auth_mode() == "keycloak"
 
@@ -114,6 +116,7 @@ def test_keycloak_hub_url_accepts_configured_https_url(monkeypatch):
         "https://hub.example.test?option=value",
         "https://hub.example.test#fragment",
         "https://swarmskills.openjiuwen.com",
+        "https://agentichub.openjiuwen.com",
     ],
 )
 def test_keycloak_hub_url_rejects_invalid_configuration(url):

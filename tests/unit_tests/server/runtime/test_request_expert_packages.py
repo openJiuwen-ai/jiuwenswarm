@@ -78,6 +78,7 @@ def test_expert_clients_use_agentserver_tls_setting(monkeypatch, kind, verify_en
     base_url = "https://expert-hub.example.test"
     monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", base_url)
     if verify_env is None:
+        monkeypatch.delenv("AGENTIC_HUB_VERIFY_SSL", raising=False)
         monkeypatch.delenv("TEAM_SKILLS_HUB_VERIFY_SSL", raising=False)
     else:
         monkeypatch.setenv("TEAM_SKILLS_HUB_VERIFY_SSL", verify_env)

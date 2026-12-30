@@ -1,16 +1,16 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Generic asynchronous client for Team Skills Hub compatible APIs."""
+"""Generic asynchronous client for Agentic Hub compatible APIs."""
 
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 
+from jiuwenswarm.common.hub_env import hub_env
 from jiuwenswarm.server.runtime.marketplace.hub_models import (
     HubArtifact,
     HubCatalogItem,
@@ -43,14 +43,14 @@ if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.marketplace.hub_publish_port import HubPublishPort
 
 
-DEFAULT_HUB_BASE_URL = "https://swarmskills.openjiuwen.com"
+DEFAULT_HUB_BASE_URL = "https://agentichub.openjiuwen.com"
 _DEFAULT_HUB_TIMEOUT = 60.0
 _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
 
 
 def _allow_insecure_http() -> bool:
     return (
-        os.getenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", "").strip().lower()
+        hub_env("AGENTIC_HUB_ALLOW_INSECURE_HTTP").strip().lower()
         in _TRUE_VALUES
     )
 
@@ -87,7 +87,7 @@ class HttpHubTransport:
         verify: bool = True,
     ) -> None:
         configured = (
-            base_url or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or DEFAULT_HUB_BASE_URL
+            base_url or hub_env("AGENTIC_HUB_BASE_URL") or DEFAULT_HUB_BASE_URL
         )
         self.base_url = configured.strip().rstrip("/")
         parsed = urlparse(self.base_url)
@@ -101,7 +101,7 @@ class HttpHubTransport:
         ):
             raise ValueError("Hub base_url must use HTTPS outside loopback development")
         self.timeout = timeout or float(
-            os.getenv("TEAM_SKILLS_HUB_TIMEOUT", _DEFAULT_HUB_TIMEOUT)
+            hub_env("AGENTIC_HUB_TIMEOUT") or _DEFAULT_HUB_TIMEOUT
         )
         self.token = (token or "").strip()
         self.system_token = (system_token or "").strip()
@@ -165,29 +165,29 @@ class HttpHubTransport:
         except httpx.TimeoutException as exc:
             raise HubProtocolError("Hub 响应超时，请稍后重试") from exc
         except Exception as exc:
-            raise HubProtocolError(f"无法连接 Team Skills Hub（{type(exc).__name__}），请检查网络后重试") from exc
+            raise HubProtocolError(f"无法连接 Agentic Hub（{type(exc).__name__}），请检查网络后重试") from exc
         if response.status_code == 404:
-            raise HubNotFoundError("SkillHub 资源不存在")
+            raise HubNotFoundError("Agentic Hub 资源不存在")
         if not response.is_success:
-            error = HubProtocolError(f"Team Skills Hub API 错误 HTTP {response.status_code}")
+            error = HubProtocolError(f"Agentic Hub API 错误 HTTP {response.status_code}")
             error.status_code = response.status_code
             error.retry_after = response.headers.get("Retry-After")
             raise error
         try:
             payload = response.json()
         except Exception as exc:
-            raise HubProtocolError("Team Skills Hub API 响应不是合法 JSON") from exc
+            raise HubProtocolError("Agentic Hub API 响应不是合法 JSON") from exc
         if not isinstance(payload, dict):
-            raise HubProtocolError("Team Skills Hub API 响应格式错误")
+            raise HubProtocolError("Agentic Hub API 响应格式错误")
         try:
             code = int(payload.get("code", 200))
         except (TypeError, ValueError) as exc:
-            raise HubProtocolError("Team Skills Hub API 响应 code 格式错误") from exc
+            raise HubProtocolError("Agentic Hub API 响应 code 格式错误") from exc
         if code != 200:
-            raise HubProtocolError("Team Skills Hub API 返回失败")
+            raise HubProtocolError("Agentic Hub API 返回失败")
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise HubProtocolError("Team Skills Hub API 响应 data 格式错误")
+            raise HubProtocolError("Agentic Hub API 响应 data 格式错误")
         return data
 
 
@@ -214,7 +214,7 @@ class HubClient(HubAssetPort):
         configured_base_url = (
             base_url
             or getattr(self.transport, "base_url", None)
-            or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
+            or hub_env("AGENTIC_HUB_BASE_URL")
             or DEFAULT_HUB_BASE_URL
         )
         self.base_url = str(configured_base_url).strip().rstrip("/")

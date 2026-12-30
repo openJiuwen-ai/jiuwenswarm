@@ -37,6 +37,7 @@ from jiuwenswarm.common._build_config import (
     DISPLAY_NAME,
     EXECUTABLE_NAME,
 )
+from jiuwenswarm.common.hub_env import hub_env
 from jiuwenswarm.common.startup_diagnostics import (
     DOCTOR_FLAG,
     DOCTOR_OUTPUT_FLAG,
@@ -892,8 +893,8 @@ class _WindowApi:
         """Open SkillHub OAuth in the system browser, outside the desktop WebView."""
         base = (
             os.getenv("SKILLHUB_OAUTH_BASE_URL")
-            or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
-            or "https://swarmskills.openjiuwen.com"
+            or hub_env("AGENTIC_HUB_BASE_URL")
+            or "https://agentichub.openjiuwen.com"
         ).rstrip("/")
         parsed, expected = urlsplit(url), urlsplit(base)
         if (parsed.scheme, parsed.netloc) != (expected.scheme, expected.netloc):

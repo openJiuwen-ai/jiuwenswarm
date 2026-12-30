@@ -26,6 +26,7 @@ from dotenv import dotenv_values
 
 from jiuwenswarm.common.browser_settings import project_browser_decision
 from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
+from jiuwenswarm.common.hub_env import hub_env
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
@@ -179,10 +180,10 @@ _CONFIG_SET_ENV_MAP = {
     "serper_api_key": "SERPER_API_KEY",
     "perplexity_api_key": "PERPLEXITY_API_KEY",
     "github_token": "GITHUB_TOKEN",
-    "teamskills_market_url": "TEAM_SKILLS_HUB_BASE_URL",
-    "teamskills_user_token": "TEAM_SKILLS_HUB_USER_TOKEN",
-    "teamskills_system_token": "TEAM_SKILLS_HUB_SYSTEM_TOKEN",
-    "teamskills_allowed_download_hosts": "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS",
+    "teamskills_market_url": "AGENTIC_HUB_BASE_URL",
+    "teamskills_user_token": "AGENTIC_HUB_USER_TOKEN",
+    "teamskills_system_token": "AGENTIC_HUB_SYSTEM_TOKEN",
+    "teamskills_allowed_download_hosts": "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS",
     "free_search_ddg_enabled": "FREE_SEARCH_DDG_ENABLED",
     "free_search_bing_enabled": "FREE_SEARCH_BING_ENABLED",
     "free_search_proxy_url": "FREE_SEARCH_PROXY_URL",
@@ -533,7 +534,7 @@ def get_panel() -> dict[str, Any]:
     # 个跨进程时序问题改读文件；这个 map 里的每个字段其实都一样。
     environment = _browser_credential_environment()
     payload: dict[str, Any] = {
-        param_key: (environment.get(env_key) or "")
+        param_key: hub_env(env_key, environ=environment)
         for param_key, env_key in _CONFIG_SET_ENV_MAP.items()
     }
     payload["embed_enabled"] = payload.get("embed_enabled") or "true"

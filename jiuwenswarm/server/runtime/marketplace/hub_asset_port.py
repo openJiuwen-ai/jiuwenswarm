@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
+
+from jiuwenswarm.common.hub_env import hub_env
 
 HubAssetKind = Literal["agent_template", "agent_group", "plugin", "mcp", "system_plugin", "app"]
 
@@ -150,7 +151,7 @@ def create_default_hub_asset_port() -> HubAssetPort:
 
 def hub_tls_verification_enabled() -> bool:
     """Read the AgentServer Hub TLS setting."""
-    return os.getenv("TEAM_SKILLS_HUB_VERIFY_SSL", "").strip().lower() not in {"false", "0", "no", "off"}
+    return hub_env("AGENTIC_HUB_VERIFY_SSL").strip().lower() not in {"false", "0", "no", "off"}
 
 
 def verify_package_hub_tls(kind: HubAssetKind) -> bool:
