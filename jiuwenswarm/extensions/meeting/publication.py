@@ -125,7 +125,7 @@ class MeetingSetAddressedMembersTool(TeamTool):
             return ToolOutput(success=False, error=str(exc))
         except (RuntimeError, OSError, SQLAlchemyError):
             logger.exception("Meeting addressed-member update failed")
-            return ToolOutput(success=False, error="meeting_priority_update_failed")
+            return ToolOutput(success=False, error=t("team.meeting.priority_update_failed", language=self.language))
 
 
 class _ScopedTool(TeamTool):

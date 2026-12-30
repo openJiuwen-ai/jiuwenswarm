@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
+
 from openjiuwen.agent_teams.meeting import MeetingCoordinator
 from openjiuwen.agent_teams.meeting.member import MeetingMemberClient
 from openjiuwen.core.foundation.tool import ToolCard
@@ -268,4 +270,26 @@ async def test_addressed_members_reject_invalid_member_state_without_update(inva
     assert not result.success
     assert result.error == "成员 alice 不是当前会议的有效参与者"
     coordinator.set_addressed_members.assert_not_awaited()
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language, expected_error", [
+    ("en", "Could not update the meeting’s speaking priority list."),
+    ("cn", "无法更新会议发言优先列表。"),
+])
+async def test_addressed_members_localize_update_failure_without_notifying(language: str, expected_error: str):
+    scope = MeetingScope("session", "team", "meeting")
+    coordinator = Mock(spec=MeetingCoordinator)
+    coordinator.for_member.side_effect = lambda name: MeetingMemberClient(coordinator, name)
+    coordinator.get_state.return_value = MeetingState(scope, "leader", (), None, None, None, 1)
+    coordinator.set_addressed_members.side_effect = SQLAlchemyError("simulated database failure")
+    notify = AsyncMock()
+    tool = MeetingSetAddressedMembersTool(coordinator, "leader", notify, language=language)
+
+    result = await tool.invoke({"member_names": ["alice"]})
+
+    coordinator.set_addressed_members.assert_awaited_once_with(["alice"])
+    assert not result.success
+    assert result.error == expected_error
     notify.assert_not_awaited()
