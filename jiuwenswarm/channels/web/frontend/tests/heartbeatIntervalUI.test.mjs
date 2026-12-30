@@ -115,6 +115,27 @@ test('clearing the interval input keeps it empty and typing 5 submits 5 minutes 
   });
 });
 
+test('non-integer interval drafts stay raw, show a format hint and cannot be submitted', async () => {
+  await withRoot(async (root) => {
+    const submitted = await openDrawer(root);
+    for (const draft of ['1.5', '1,000', '5 分钟']) {
+      await enterText(intervalInput(), draft);
+      assert.equal(intervalInput().value, draft, 'the raw draft must not be silently rewritten');
+      assert.equal(intervalHint()?.getAttribute('data-variant'), 'invalid');
+      assert.equal(intervalHint()?.textContent, i18n.t('heartbeat.schedule.interval.invalid'));
+      assert.equal(submitButton().disabled, true);
+    }
+    assert.equal(submitted.length, 0);
+
+    await enterText(intervalInput(), '5');
+    assert.equal(intervalHint(), null);
+    assert.equal(submitButton().disabled, false);
+    await act(async () => submitButton().click());
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].schedule.intervalSeconds, 300);
+  });
+});
+
 test('below-minimum interval shows an inline hint and blocks submission until reaching the boundary', async () => {
   await withRoot(async (root) => {
     const submitted = await openDrawer(root, 300);

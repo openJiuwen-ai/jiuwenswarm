@@ -7614,6 +7614,7 @@
         "label": "Every",
         "unit": "minutes, return to this session",
         "required": "Enter an interval in minutes",
+        "invalid": "Enter a whole number of minutes",
         "minHint": "Interval must be at least {{min}} minutes"
       },
       "cron": {

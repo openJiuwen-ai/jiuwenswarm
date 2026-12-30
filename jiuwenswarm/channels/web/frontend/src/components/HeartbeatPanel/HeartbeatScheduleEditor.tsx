@@ -5,7 +5,6 @@ import { validateHeartbeatCronExpr } from './heartbeatCronValidation';
 import {
   heartbeatIntervalSecondsToMinutesText,
   minHeartbeatIntervalMinutes,
-  normalizeHeartbeatIntervalMinutesInput,
   parseHeartbeatIntervalMinutesText,
   validateHeartbeatIntervalMinutesText,
 } from './heartbeatInterval';
@@ -69,7 +68,7 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
               value={intervalMinutesText}
               aria-invalid={intervalError ? true : undefined}
               onChange={(e) => {
-                const text = normalizeHeartbeatIntervalMinutesInput(e.target.value);
+                const text = e.target.value;
                 const minutes = parseHeartbeatIntervalMinutesText(text);
                 if (minutes !== null && minutes >= minIntervalMinutes) {
                   onChange({ ...value, intervalMinutesText: text, intervalSeconds: minutes * 60 });
@@ -88,7 +87,9 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
             <p className="text-xs text-danger" data-testid="heartbeat-panel-interval-hint" data-variant={intervalError}>
               {intervalError === 'min'
                 ? t('heartbeat.schedule.interval.minHint', { min: minIntervalMinutes })
-                : t('heartbeat.schedule.interval.required')}
+                : intervalError === 'invalid'
+                  ? t('heartbeat.schedule.interval.invalid')
+                  : t('heartbeat.schedule.interval.required')}
             </p>
           )}
         </div>

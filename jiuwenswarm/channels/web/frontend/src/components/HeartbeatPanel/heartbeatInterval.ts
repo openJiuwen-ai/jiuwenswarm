@@ -1,4 +1,4 @@
-export type HeartbeatIntervalValidationError = 'required' | 'min';
+export type HeartbeatIntervalValidationError = 'required' | 'invalid' | 'min';
 
 export function minHeartbeatIntervalMinutes(minIntervalSeconds: number): number {
   return Math.max(1, Math.ceil(minIntervalSeconds / 60));
@@ -9,18 +9,12 @@ export function heartbeatIntervalSecondsToMinutesText(intervalSeconds: number): 
   return String(minutes);
 }
 
-// Strip non-digits and leading zeros without converting through Number so very long
-// drafts cannot turn into Infinity; "000" stays "0" while "0015" becomes "15".
-export function normalizeHeartbeatIntervalMinutesInput(raw: string): string {
-  const digitsOnly = raw.replace(/\D/g, '');
-  if (!digitsOnly) return '';
-  return digitsOnly.replace(/^0+(?=\d)/, '');
-}
-
+// Raw drafts are kept as typed. Only strings made purely of digits and fitting
+// safely into seconds are accepted, so decimals/units/commas are rejected instead
+// of being stripped and silently concatenated into a different interval.
 export function parseHeartbeatIntervalMinutesText(text: string): number | null {
-  const trimmed = text.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const minutes = Number(trimmed);
+  if (!/^\d+$/.test(text)) return null;
+  const minutes = Number(text);
   if (!Number.isSafeInteger(minutes) || !Number.isSafeInteger(minutes * 60)) return null;
   return minutes;
 }
@@ -29,8 +23,9 @@ export function validateHeartbeatIntervalMinutesText(
   text: string,
   minIntervalSeconds: number,
 ): HeartbeatIntervalValidationError | null {
+  if (text === '') return 'required';
   const minutes = parseHeartbeatIntervalMinutesText(text);
-  if (minutes === null) return 'required';
+  if (minutes === null) return 'invalid';
   if (minutes < minHeartbeatIntervalMinutes(minIntervalSeconds)) return 'min';
   return null;
 }
