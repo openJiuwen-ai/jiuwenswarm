@@ -6,7 +6,6 @@ import contextvars
 import copy
 import datetime
 import hashlib
-import io
 import json
 import logging
 import math
@@ -900,62 +899,45 @@ def _read_history(path: Path) -> list[dict[str, Any]]:
     return []
 
 
-def iter_history_jsonl_rows(
-    path: Path, *, start: int = 0,
-) -> Iterator[dict[str, Any]]:
+def iter_history_jsonl_rows(path: Path) -> Iterator[dict[str, Any]]:
     """Yield one parsed, file-content-collapsed row per JSONL line.
 
     Iterating the file keeps a transcript out of memory. JSONL records are
     delimited by "\\n" only — do NOT use str.splitlines(): inlined file bodies
     may contain Unicode line separators (U+2028 etc.) that splitlines() treats
     as breaks, corrupting one JSON object into fragments and dropping the user
-    turn on refresh. ``start`` is a byte offset at a line boundary so a grown
-    append-only file can be read from the previous end.
+    turn on refresh.
     """
     if not path.exists():
         return
-    offset = max(0, int(start))
-    if offset == 0:
-        with path.open("r", encoding="utf-8") as source:
-            yield from _iter_history_jsonl_source(source)
-        return
-    with path.open("rb") as raw:
-        raw.seek(offset)
-        source = io.TextIOWrapper(raw, encoding="utf-8")
-        try:
-            yield from _iter_history_jsonl_source(source)
-        finally:
-            source.detach()
-
-
-def _iter_history_jsonl_source(source: Iterable[str]) -> Iterator[dict[str, Any]]:
-    for lineno, raw_line in enumerate(source, start=1):
-        line = raw_line.rstrip("\r").strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "读取 history.jsonl 第 %d 行失败，已跳过: %s", lineno, exc
-            )
-            continue
-        if not isinstance(item, dict):
-            logger.warning(
-                "读取 history.jsonl 第 %d 行不是对象记录，已跳过: %s",
-                lineno,
-                type(item).__name__,
-            )
-            continue
-        content = item.get("content")
-        if (
-            item.get("role") in {"user", "human"}
-            and isinstance(content, str)
-            and "<file-content" in content
-        ):
-            item = dict(item)
-            item["content"] = collapse_file_content_blocks(content)
-        yield item
+    with path.open("r", encoding="utf-8") as source:
+        for lineno, raw_line in enumerate(source, start=1):
+            line = raw_line.rstrip("\r").strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "读取 history.jsonl 第 %d 行失败，已跳过: %s", lineno, exc
+                )
+                continue
+            if not isinstance(item, dict):
+                logger.warning(
+                    "读取 history.jsonl 第 %d 行不是对象记录，已跳过: %s",
+                    lineno,
+                    type(item).__name__,
+                )
+                continue
+            content = item.get("content")
+            if (
+                item.get("role") in {"user", "human"}
+                and isinstance(content, str)
+                and "<file-content" in content
+            ):
+                item = dict(item)
+                item["content"] = collapse_file_content_blocks(content)
+            yield item
 
 
 def _read_history_jsonl(path: Path) -> list[dict[str, Any]]:
