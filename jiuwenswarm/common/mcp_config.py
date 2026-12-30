@@ -258,10 +258,18 @@ def build_mcp_server_config(
         command = str(entry.get("command", "")).strip()
         if not command:
             return None
+        raw_args = entry.get("args")
+        args = [str(item) for item in raw_args] if isinstance(raw_args, list) else []
+        # fail-closed：旧配置注册路径不经过 create_mcp_tool，这里补同等白名单/危险参数校验。
+        try:
+            _normalize_stdio_command_kind(command)
+            _check_dangerous_args(name, args)
+        except ValueError as exc:
+            logger.warning("reject invalid local stdio MCP server %r: %s", name, exc)
+            return None
         params: dict[str, Any] = {"command": command}
-        args = entry.get("args")
-        if isinstance(args, list):
-            params["args"] = [str(item) for item in args]
+        if isinstance(raw_args, list):
+            params["args"] = args
         cwd = entry.get("cwd")
         if isinstance(cwd, str) and cwd.strip():
             params["cwd"] = cwd.strip()
