@@ -1,12 +1,16 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Prepare the personal Local connection without replacing user configuration."""
 
+import logging
 from collections.abc import Mapping
+from inspect import Parameter, signature
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from jiuwenswarm.common.config import update_config
+
+logger = logging.getLogger(__name__)
 
 _CONNECT_LOCK = RLock()
 _CONNECT_HINT = "run jiuwen-memory connect jiuwenswarm"
@@ -57,6 +61,28 @@ def _resolve_local_home(settings: Mapping[str, Any]) -> Any:
     return MemoryHome(Path(path).expanduser().resolve()) if path else resolve_home()
 
 
+def _supported_connect_options(connect: Any, **options: Any) -> dict[str, Any]:
+    """Drop connect() keywords the installed JiuwenMemory version does not accept.
+
+    The shipped wheel can be installed next to an older JiuwenMemory than this
+    code was written for: a release pins a commit that predates ``repair_token``,
+    and one unknown keyword then aborts plugin mount for every session. Degrade to
+    the accepted keyword set instead; the credential check after connecting still
+    decides whether the Local service is usable.
+    """
+    try:
+        parameters = signature(connect).parameters
+    except (TypeError, ValueError):
+        return options
+    if any(parameter.kind is Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return options
+    supported = {name: value for name, value in options.items() if name in parameters}
+    if len(supported) != len(options):
+        dropped = ", ".join(sorted(set(options) - set(supported)))
+        logger.debug("JiuwenMemory connect() does not accept %s; falling back to defaults", dropped)
+    return supported
+
+
 def ensure_local_memory_connection(
     host_config: Mapping[str, Any], settings: Mapping[str, Any],
     *, home: Any = None,
@@ -99,9 +125,10 @@ def ensure_local_memory_connection(
                             "Existing data was preserved."
                         )
                     _initialize_local_memory_service_home(home, managed=True)
+                options = _supported_connect_options(connect, write_host_config=False, repair_token=True)
                 result = connect(
                     home, "jiuwenswarm", project=settings.get("project") or None,
-                    confirm=lambda _prompt: True, write_host_config=False, repair_token=True,
+                    confirm=lambda _prompt: True, **options,
                 )
                 if result.state != "complete":
                     raise LocalMemoryConnectionError("Local memory connection did not complete; " + _CONNECT_HINT)
