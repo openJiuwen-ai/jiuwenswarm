@@ -176,10 +176,11 @@ def test_double_quoted_windows_paths_work_for_all_log_directories(data_dir, bom)
     assert config_file.read_bytes() == original
 
 
-def test_windows_log_paths_in_flow_mapping_keep_existing_yaml_escapes(data_dir) -> None:
+def test_windows_log_paths_in_flow_mapping_distinguish_bare_separators_from_yaml_escapes(data_dir) -> None:
     content = r'''{logging: {unified_dir: "\\host\share\new",
       channel: {dir: "C:\\logs\\\u4e2d"},
-      worker: {dir: 'C:\new\temp'}, runtime: {dir: "/var/log/runtime"}},
+      gateway: {dir: "C:\logs\u4e2d"},
+      worker: {dir: 'logs\gateway'}, runtime: {dir: "/var/log/runtime"}},
       prompt: "C:\new\temp"}'''
     config_file = data_dir / "config" / "config.yaml"
     config_file.parent.mkdir()
@@ -188,7 +189,8 @@ def test_windows_log_paths_in_flow_mapping_keep_existing_yaml_escapes(data_dir) 
     parsed = config._read_with_retry(config_file)
     assert parsed["logging"]["unified_dir"] == r"\\host\share\new"
     assert parsed["logging"]["channel"]["dir"] == "C:\\logs\\中"
-    assert parsed["logging"]["worker"]["dir"] == r"C:\new\temp"
+    assert parsed["logging"]["gateway"]["dir"] == r"C:\logs\u4e2d"
+    assert parsed["logging"]["worker"]["dir"] == r"logs\gateway"
     assert parsed["logging"]["runtime"]["dir"] == "/var/log/runtime"
     assert parsed["prompt"] == "C:\new\temp"
 

@@ -1096,6 +1096,9 @@ def _log_dir_path(value: Any, key: str) -> Path | None:
     value = value.strip()
     if not value:
         return None
+    if "\x00" in value:
+        warn_logging_config("logging.%s cannot be used (path contains a NUL byte)", key)
+        return None
     try:
         location = Path(value).expanduser()
     except (OSError, RuntimeError, ValueError) as exc:
