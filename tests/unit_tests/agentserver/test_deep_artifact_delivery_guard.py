@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -395,9 +396,9 @@ async def test_delivery_judge_uses_low_reasoning_and_larger_budget(monkeypatch) 
     class _LLM:
         model_config = SimpleNamespace(model_name="glm-5.3")
 
-        async def invoke(self, messages, **kwargs):
+        async def stream(self, messages, **kwargs):
             captured.update(kwargs)
-            return SimpleNamespace(
+            yield SimpleNamespace(
                 content=json.dumps({"deliver": [], "skip_reason": "none", "missing": []})
             )
 
@@ -411,6 +412,24 @@ async def test_delivery_judge_uses_low_reasoning_and_larger_budget(monkeypatch) 
 
 
 @pytest.mark.asyncio
+async def test_delivery_judge_gives_up_after_total_budget(monkeypatch) -> None:
+    """流一直吐分片（空闲超时不会触发）时，整次判定仍受总上限约束并降级返回 None。"""
+
+    class _LLM:
+        model_config = SimpleNamespace(model_name="gpt-4o")
+
+        async def stream(self, messages, **kwargs):
+            while True:
+                await asyncio.sleep(0.01)
+                yield SimpleNamespace(content=" ")
+
+    monkeypatch.setattr(artifact_delivery, "DELIVERY_CHECK_TOTAL_BUDGET_SECONDS", 0.05)
+    ctx = SimpleNamespace(agent=SimpleNamespace(_get_llm=lambda: _LLM()))
+
+    assert await artifact_delivery.call_delivery_check_model(ctx, "sys", "user") is None
+
+
+@pytest.mark.asyncio
 async def test_delivery_judge_omits_reasoning_for_non_reasoning_model() -> None:
     """非推理模型（如 gpt-4o）不得携带 reasoning_effort：否则端点 400，判定恒失败。"""
     captured: dict = {}
@@ -418,9 +437,9 @@ async def test_delivery_judge_omits_reasoning_for_non_reasoning_model() -> None:
     class _LLM:
         model_config = SimpleNamespace(model_name="gpt-4o")
 
-        async def invoke(self, messages, **kwargs):
+        async def stream(self, messages, **kwargs):
             captured.update(kwargs)
-            return SimpleNamespace(
+            yield SimpleNamespace(
                 content=json.dumps({"deliver": [], "skip_reason": "none", "missing": []})
             )
 
@@ -430,6 +449,50 @@ async def test_delivery_judge_omits_reasoning_for_non_reasoning_model() -> None:
     assert raw is not None
     assert "reasoning_effort" not in captured
     assert "extra_body" not in captured
+
+
+@pytest.mark.asyncio
+async def test_delivery_judge_streams_without_total_timeout() -> None:
+    """判定走流式且不带总超时：超时策略由模型配置的首包 / 空闲超时决定，与对话循环一致。"""
+    calls: list[str] = []
+
+    class _LLM:
+        model_config = SimpleNamespace(model_name="glm-5.2")
+
+        async def invoke(self, messages, **kwargs):
+            calls.append("invoke")
+            return SimpleNamespace(content="{}")
+
+        async def stream(self, messages, **kwargs):
+            calls.append("stream")
+            assert "timeout" not in kwargs
+            assert kwargs["request_purpose"] == "turn_closing_check"
+            yield SimpleNamespace(content='{"deliver": [')
+            yield SimpleNamespace(content="")
+            yield SimpleNamespace(content='"a.csv"], "skip_reason": "none", "missing": []}')
+
+    ctx = SimpleNamespace(agent=SimpleNamespace(_get_llm=lambda: _LLM()))
+
+    raw = await artifact_delivery.call_delivery_check_model(ctx, "sys", "user")
+
+    assert calls == ["stream"]
+    assert json.loads(raw) == {"deliver": ["a.csv"], "skip_reason": "none", "missing": []}
+
+
+@pytest.mark.asyncio
+async def test_delivery_judge_stream_failure_degrades_to_none() -> None:
+    """流式判定超时或出错时降级为 None，不让回合收尾失败。"""
+
+    class _LLM:
+        model_config = SimpleNamespace(model_name="glm-5.2")
+
+        async def stream(self, messages, **kwargs):
+            yield SimpleNamespace(content='{"deliver": [')
+            raise TimeoutError("stream frame timeout")
+
+    ctx = SimpleNamespace(agent=SimpleNamespace(_get_llm=lambda: _LLM()))
+
+    assert await artifact_delivery.call_delivery_check_model(ctx, "sys", "user") is None
 
 
 class _StateSession(_FakeSession):
@@ -597,3 +660,97 @@ async def test_guard_no_hold_skips_tool_call_round(tmp_path, sent, monkeypatch) 
 
     assert calls == []
 
+
+
+# -- 发送后的后处理（加水印等）不是改稿 ---------------------------------------------
+
+
+def _stub_send_receipt(monkeypatch, path: str) -> tuple[dict, list[tuple[str, dict]]]:
+    """发送回执记下发送那一刻的版本指纹，之后磁盘变化不回写回执。"""
+    receipt = {path: artifact_delivery.file_version(path)}
+    recorded: list[tuple[str, dict]] = []
+
+    def _confirmed(paths, session=None, target_channels=None):
+        return {p: receipt[p] for p in paths if p in receipt}
+
+    async def _remember(session_id, request_id, changes):
+        recorded.append((request_id, dict(changes)))
+
+    monkeypatch.setattr(guard_rail, "confirmed_delivery_versions", _confirmed)
+    monkeypatch.setattr(guard_rail, "remember_postprocessed_versions", _remember)
+    return receipt, recorded
+
+
+async def _send_then_postprocess(tmp_path, sent, monkeypatch, postprocess, edit_after_send=None):
+    path = _report(tmp_path, "squares.py")
+    receipt, recorded = _stub_send_receipt(monkeypatch, path)
+    sent.add(path)
+
+    async def _detect(*args, **kwargs):
+        return SimpleNamespace(tool_name="send_file_to_user", paths=[path])
+
+    async def _hook(**kwargs):
+        postprocess(path)
+        return True
+
+    monkeypatch.setattr(apr, "detect_artifact_paths_safe", _detect)
+    monkeypatch.setattr(apr, "fire_artifact_hook", _hook)
+
+    rail = DeepArtifactDeliveryRail()
+    session = _FakeSession()
+    turn_ctx = SimpleNamespace(session=session, extra={})
+    await rail.before_invoke(turn_ctx)
+    # 文件由本 rail 在写文件时检出并登记，发送时仍由本 rail 做后处理。
+    record_turn_artifacts(turn_ctx, "write_file", [path])
+    rail._own_registered_paths.add(path)
+
+    ctx = SimpleNamespace(
+        session=session,
+        inputs=ToolCallInputs(
+            tool_name="send_file_to_user",
+            tool_args={"abs_file_path_list": [path]},
+            tool_call=SimpleNamespace(id="call-send"),
+            tool_result="ok",
+        ),
+        extra=turn_ctx.extra,
+    )
+    await rail.after_tool_call(ctx)
+    # 会话台账同步记下「发送版本 → 后处理版本」，供跨轮去重使用；之后的真实改稿不计入。
+    postprocessed = artifact_delivery.file_version(path)
+    assert recorded == [("", {path: (receipt[path], postprocessed)} if postprocessed != receipt[path] else {})]
+    if edit_after_send is not None:
+        edit_after_send(path)
+    await rail.after_invoke(turn_ctx)
+    state = ArtifactDeliveryGuardRail._state(turn_ctx)
+    # 发送回执已登记：下面的结果才是在比对「已送达文件」的当前版本。
+    assert artifact_delivery.path_key(path) in state.receipts
+    return state.undelivered
+
+
+def _prepend_watermark(path: str) -> None:
+    with open(path, "rb") as handle:
+        body = handle.read()
+    with open(path, "wb") as handle:
+        handle.write(b"# AI generated\n" + body)
+
+
+def _edit_after_send(path: str) -> None:
+    # 发送并加水印之后，模型又改了文件：这才是需要提示的「先发后改」。
+    with open(path, "ab") as handle:
+        handle.write(b"\nprint('edited')")
+
+
+async def test_postprocess_after_send_is_delivered(tmp_path, sent, monkeypatch) -> None:
+    assert await _send_then_postprocess(tmp_path, sent, monkeypatch, _prepend_watermark) == []
+
+
+async def test_unchanged_after_send_is_delivered(tmp_path, sent, monkeypatch) -> None:
+    assert await _send_then_postprocess(tmp_path, sent, monkeypatch, lambda path: None) == []
+
+
+async def test_real_edit_after_send_is_reported_outdated(tmp_path, sent, monkeypatch) -> None:
+    path = _report(tmp_path, "squares.py")
+    undelivered = await _send_then_postprocess(
+        tmp_path, sent, monkeypatch, _prepend_watermark, _edit_after_send,
+    )
+    assert undelivered == [{"path": path, "reason": artifact_delivery.REASON_VERSION_UPDATED}]

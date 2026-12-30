@@ -14,7 +14,8 @@ Flash 把它排在 ``ArtifactPostProcessRail`` 之前作为混入类；模型调
   不在豁免范围时补一条发送提醒（合成调用，系统不代发），否则放行正文。未挂 HOLD
   （末两轮 / 无催办额度 / 无发送工具）时同样判定一次，只写结论、不提醒，保证回合
   收尾的未交付清单不会漏掉这些产物。
-- ``after_tool_call``：消费 ``send_file_to_user`` 的真实回执（路径 + 版本指纹）。
+- ``after_tool_call``：消费 ``send_file_to_user`` 的真实回执（路径 + 版本指纹）；发送后的
+  后处理（加水印等）改写了文件的，记下「发送版本 → 后处理版本」，不算改稿。
 - ``after_invoke``：无条件提交未决的 HOLD；仍未送达的产物写入未交付清单，由
   终态帧以 ``chat.system_notice`` 如实提示。
 
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,11 +74,13 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
     _is_process_artifact,
     _is_work_scratch_artifact,
     _turn_user_text,
+    get_turn_request,
     turn_extra,
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     confirmed_delivery_versions,
+    remember_postprocessed_versions,
     resolve_delivery_candidates,
 )
 from jiuwenswarm.common.utils import logger
@@ -103,6 +107,21 @@ class DeliveryState:
     wanted: list[str] = field(default_factory=list)  # 最近一次判定认为应交付但未送达的路径
     undelivered: list[dict[str, str]] = field(default_factory=list)
     notice: str = ""
+    request_id: str = ""
+    # 只用于本回合核对。保留真实发送回执，不把后处理结果登记为另一次发送。
+    postprocess_versions: dict[str, tuple[tuple[int, int], tuple[int, int]]] = field(
+        default_factory=dict
+    )
+
+    def matches_delivery(self, path: str) -> bool:
+        key = path_key(path)
+        sent = self.receipts.get(key)
+        if sent is None:
+            return False
+        current = file_version(path)
+        if current is None:
+            return False
+        return sent == current or self.postprocess_versions.get(key) == (sent, current)
 
 
 class ArtifactDeliveryGuardRail(DeepAgentRail):
@@ -123,7 +142,7 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
             return state
         if not create:
             return None
-        state = DeliveryState()
+        state = DeliveryState(request_id=(get_turn_request(ctx) or {}).get("request_id") or "")
         extra[DELIVERY_SUMMARY_EXTRA_KEY] = state
         return state
 
@@ -138,7 +157,9 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
 
     async def _candidates(self, ctx: Any, state: DeliveryState) -> tuple[list[str], list[str]]:
         """返回 (未送达候选, 已更新版本未重发)，两者都只认磁盘上仍存在的文件。"""
-        missing, outdated = partition_by_receipt(self._registered(ctx), state.receipts)
+        missing, outdated = partition_by_receipt(
+            self._registered(ctx), state.receipts, state.postprocess_versions,
+        )
         existing = [path for path in missing if file_version(path) is not None]
         if not existing:
             return [], outdated
@@ -277,9 +298,45 @@ class ArtifactDeliveryGuardRail(DeepAgentRail):
 
     # -- 钩子 ----------------------------------------------------------------------
 
+    def _forget_postprocessed_edits(self, state: DeliveryState, paths: Iterable[str]) -> None:
+        """后处理执行前的回调；本类不追踪改稿，无需处理。"""
+
+    async def _post_process_artifacts(
+        self, ctx: AgentCallbackContext, session_id: str, tool_name: str, paths: list[str],
+    ) -> bool:
+        """发送后的后处理（加水印等）不是改稿：记下「发送版本 → 后处理版本」。
+
+        只对本次真实送达、且磁盘版本仍等于发送回执的文件执行后处理；旧文件被去重时
+        不能再次加标，否则下一轮又会得到一个未登记的版本。前后版本有变化的路径记入
+        回合状态（回合末比对不再当成「先发后改」）和会话台账（跨轮去重）。
+        """
+        if tool_name != DELIVERY_NUDGE_TOOL_NAME:
+            return await super()._post_process_artifacts(ctx, session_id, tool_name, paths)
+        state = self._state(ctx, create=True)
+        targets = send_request_args(ctx.inputs.tool_args).get("target_channels")
+        confirmed = confirmed_delivery_versions(paths, session=ctx.session, target_channels=targets)
+        before = {p: v for p, v in confirmed.items() if file_version(p) == v}
+        if not before or state is None:
+            return False
+        self._forget_postprocessed_edits(state, before)
+        fired = await super()._post_process_artifacts(ctx, session_id, tool_name, list(before))
+        if not fired:
+            return False
+
+        changes = {}
+        for path, original in before.items():
+            current = file_version(path)
+            if current is not None and current != original:
+                changes[path] = (original, current)
+                state.postprocess_versions[path_key(path)] = (original, current)
+        await remember_postprocessed_versions(session_id, state.request_id, changes)
+        return True
+
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         await super().before_invoke(ctx)
-        turn_extra(ctx)[DELIVERY_SUMMARY_EXTRA_KEY] = DeliveryState()
+        turn_extra(ctx)[DELIVERY_SUMMARY_EXTRA_KEY] = DeliveryState(
+            request_id=(get_turn_request(ctx) or {}).get("request_id") or "",
+        )
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         await super().before_model_call(ctx)

@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates`）、`jiuwenswarm/agents/harness/common/rails/artifact_delivery.py`（交付判定的纯函数与模型调用）、`jiuwenswarm/agents/harness/common/rails/deep_artifact_delivery_rail.py`（Flash 与 Deep 共用候选和回执处理）、`jiuwenswarm/agents/harness/flash/rails/flash_artifact_delivery_rail.py`（Flash 组合类）、`flash/rails/flash_turn_guard_rail.py`（主会话一次性提醒）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
-| 最近一次修订日期 | 2026-12-23 |
-| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放） |
+| 最近一次修订日期 | 2026-12-29 |
+| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放）、[[B_41]]（判定调用改为流式） |
 
 ## 范围 / 边界
 
@@ -133,6 +133,9 @@ Deep 的 agent 模式沿用 DeepArtifactDeliveryRail 提醒主模型。Code 不�
   下发——仅「始终思考」族（GLM-5.3 / Kimi K3）带 `reasoning_effort="low"`（reasoning
   计入输出预算），非推理模型（gpt-4o 等）不带该参数，避免端点 400 导致判定恒降级；
   DeepArtifactDeliveryRail 保存用户原文，公共守卫读取会话态用于判定。
+  判定调用走 `llm.stream`：首包与空闲超时取模型配置（与对话循环同一套策略）；
+  整次调用另套宽松总上限 `DELIVERY_CHECK_TOTAL_BUDGET_SECONDS`（120 秒），超时返回 `None`
+  按未交付处理；分片拼接后再解析（[[B_41]]）。
 - **提醒**：模型给出纯文本结尾且存在未送达候选时，做一次交付判定；`deliver` ∪ `missing`
   内的未送达路径非空则挂 HOLD 并丢弃该正文，补一条合成的 `send_file_to_user` 调用
   （id 前缀 `artifact-delivery-nudge-`）。该调用在 `before_tool_call` 被拦下并标记
@@ -150,4 +153,9 @@ Deep 的 agent 模式沿用 DeepArtifactDeliveryRail 提醒主模型。Code 不�
   之后、`turn.complete` 之前以 `chat.system_notice` 追加该文案。
 - **先发后改**：已送达的文件之后又被改写，不触发补发循环，只以 `version_updated`
   进清单。
+- **后处理版本**（[[B_42]]）　发送后的后处理（加水印等）不是改稿。公共守卫
+  `ArtifactDeliveryGuardRail` 只对本次真实送达且磁盘版本仍等于发送回执的文件执行后处理，
+  并记下「发送版本 → 后处理版本」：回合状态供回合末比对识别，会话台账
+  （`remember_postprocessed_versions`）供跨请求去重。当前版本等于后处理版本的已送达文件
+  不进 `version_updated`；发送回执本身不改写。Flash 的改稿提醒在同一位置清除对应路径的改稿登记。
 - 回归入口：`test_flash_artifact_delivery_guard.py`（守卫行为）、`test_deep_artifact_delivery_guard.py`（Deep 装配 / hook 去重 / 双 HOLD 提交）、`test_turn_finalizer_rail.py`、`test_delivery_prompt_renaming.py`。

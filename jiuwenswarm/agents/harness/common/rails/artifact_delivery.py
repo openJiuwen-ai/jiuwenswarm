@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass, field
@@ -36,11 +37,13 @@ REASON_LABELS = {
 
 _SKIP_REASONS = ("asking_confirmation", "draft", "local_only", "not_final", "none")
 _REPLY_TEXT_MAX_CHARS = 4000
-# 独立模型调用的上限：超时 / 不可用 / 输出非法即降级，不重试。
-DELIVERY_CHECK_TIMEOUT_SECONDS = 20.0
 # 推理模型（如 GLM-5.3）的 reasoning 也计入 max_tokens；1024 会在正文前被截断，
 # 导致判定失败降级。留出 reasoning + JSON 的双份额度。
 DELIVERY_CHECK_MAX_TOKENS = 2048
+# 整次判定调用的总上限。首包 / 空闲超时只约束相邻分片，流持续吐分片时没有上界；
+# 收尾判定卡住会拖住正文放出，两次判定（交付 + 待办收口）各卡满一次仍须低于
+# 回合看门狗（默认 600s）。
+DELIVERY_CHECK_TOTAL_BUDGET_SECONDS = 120.0
 # 只对这些「始终思考」族下发生思考档位：其它模型（gpt-4o 等）收到 reasoning_effort
 # 会被 OpenAI 兼容端点以 400 拒绝，判定调用会恒降级为「未交付」。
 _ALWAYS_ON_REASONING_STYLES = frozenset({"glm53_reasoning_effort", "effort_only"})
@@ -87,12 +90,16 @@ class DeliveryCheck:
 
 
 def partition_by_receipt(
-    registered: list[str], receipts: dict[str, tuple[int, int]]
+    registered: list[str],
+    receipts: dict[str, tuple[int, int]],
+    postprocess: dict[str, tuple[tuple[int, int], tuple[int, int]]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """登记表按回执拆分：返回 (未交付, 已更新版本未重发)。
 
     没有回执的路径是未交付候选；有回执但当前版本指纹与回执不一致的路径是
     「先发后改」，不触发补发循环，只进未交付清单（§3.7）。回执指纹不再改写。
+    ``postprocess`` 记录「发送版本 → 后处理版本」：当前版本指纹与之吻合的路径
+    是发送后由水印等后处理改写的，已送达，两边都不进。
     """
     missing: list[str] = []
     outdated: list[str] = []
@@ -101,8 +108,12 @@ def partition_by_receipt(
         if receipt is None:
             missing.append(path)
             continue
-        if file_version(path) != receipt:
-            outdated.append(path)
+        current = file_version(path)
+        if current == receipt:
+            continue
+        if postprocess and postprocess.get(path_key(path)) == (receipt, current):
+            continue
+        outdated.append(path)
     return missing, outdated
 
 
@@ -232,9 +243,14 @@ def _delivery_check_thinking_kwargs(llm: Any) -> dict[str, Any]:
 
 
 async def call_delivery_check_model(ctx: Any, system_prompt: str, user_prompt: str) -> str | None:
-    """发起一次独立模型调用（不进入对话历史）；超时 / 不可用 / 无内容返回 None。"""
-    import asyncio
+    """发起一次独立模型调用（不进入对话历史）；超时 / 不可用 / 无内容返回 None。
 
+    走 ``llm.stream``：首包与空闲超时由模型配置决定，与对话循环同一套策略。
+    非流式只能对整次调用套固定总超时，思考型模型在返回前没有任何产出，
+    20s 的总预算会把仍在正常思考的判定误判成失败。
+    整次调用另套 ``DELIVERY_CHECK_TOTAL_BUDGET_SECONDS`` 的宽松总上限，避免流持续
+    吐分片时收尾被无限期拖住；超时同样返回 None。
+    """
     agent = getattr(ctx, "agent", None)
     get_llm = getattr(agent, "_get_llm", None)
     if not callable(get_llm):
@@ -245,8 +261,9 @@ async def call_delivery_check_model(ctx: Any, system_prompt: str, user_prompt: s
     try:
         llm = get_llm()
         thinking_kwargs = _delivery_check_thinking_kwargs(llm)
-        response = await asyncio.wait_for(
-            llm.invoke(
+        parts: list[str] = []
+        async with asyncio.timeout(DELIVERY_CHECK_TOTAL_BUDGET_SECONDS):
+            async for chunk in llm.stream(
                 [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -255,15 +272,22 @@ async def call_delivery_check_model(ctx: Any, system_prompt: str, user_prompt: s
                 # 仅「始终思考」族带最低思考档（见 _delivery_check_thinking_kwargs）。
                 **thinking_kwargs,
                 request_purpose="turn_closing_check",
-            ),
-            timeout=DELIVERY_CHECK_TIMEOUT_SECONDS,
+            ):
+                content = getattr(chunk, "content", None)
+                if isinstance(content, list):
+                    content = "".join(
+                        item if isinstance(item, str) else str(getattr(item, "text", "") or "")
+                        for item in content
+                    )
+                if isinstance(content, str) and content:
+                    parts.append(content)
+        content = "".join(parts)
+    except TimeoutError:
+        logger.warning(
+            "[ArtifactDelivery] closing check model call exceeded total budget %.0fs",
+            DELIVERY_CHECK_TOTAL_BUDGET_SECONDS,
         )
-        content = getattr(response, "content", response)
-        if isinstance(content, list):
-            content = "".join(
-                item if isinstance(item, str) else str(getattr(item, "text", "") or "")
-                for item in content
-            )
+        return None
     except Exception as exc:  # noqa: BLE001 - 判定失败只降级，不让回合收尾失败
         logger.warning("[ArtifactDelivery] closing check model call failed: %s", exc)
         return None

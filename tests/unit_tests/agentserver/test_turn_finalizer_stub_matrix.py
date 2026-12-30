@@ -717,6 +717,7 @@ async def test_file_reminder_after_todo_with_template_and_delivered_ppt(monkeypa
 @pytest.mark.parametrize("scenario", [
     "manual", "recovery", "partial", "edit_before", "edit_after", "failed_hook", "edit_with_draft",
     "delayed_mark", "edit_twice", "delayed_mark_with_draft", "delayed_mark_and_inspect", "read_only", "script_edit",
+    "resend_after_edit_no_ledger",
 ])
 async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(monkeypatch, tmp_path, scenario):
     """发送后加标不应误报或再次发送，真实改版和批次中的失败项仍须提示。"""
@@ -738,6 +739,10 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
             report.write_bytes(b"edited before hook")
         return "OK"
 
+    async def _no_ledger(*args, **kwargs):
+        # 会话台账写不进去时，只能靠 rail 自己清除改稿登记。
+        return None
+
     async def mark(*, tool_name, artifact_paths, **kwargs):
         if tool_name != "send_file_to_user":
             return False
@@ -751,14 +756,22 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
     monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
     monkeypatch.setattr(post, "fire_artifact_hook", mark)
     monkeypatch.setattr(delivery, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
-    monkeypatch.setattr(guard, "confirmed_delivery_versions", lambda *a, **kw: receipts.copy())
     monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    if scenario == "resend_after_edit_no_ledger":
+        # 会话台账写不进去时，只能靠 rail 自己清除改稿登记。
+        async def _no_ledger(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(delivery, "remember_postprocessed_versions", _no_ledger)
     steps = [
         ("tools", [("bash", {"path": path, "marker": True, "content": Path(path).stem})]) for path in paths
     ]
     if scenario == "recovery":
         steps.append(_text("文件已生成。"))
     steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
+    if scenario == "resend_after_edit_no_ledger":
+        steps.append(("tools", [("write_file", {"file_path": report.name, "content": "real edit"})]))
+        steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
     if scenario.startswith("delayed_mark"):
         original = rig.model._reply
 
@@ -782,7 +795,10 @@ async def test_flash_delivery_postprocess_only_covers_confirmed_hook_version(mon
     try:
         turn = await rig.turn([*steps, _text("文件已生成。")])
         _assert_flash_delivery_end(turn)
-        send.assert_called_once_with({"abs_file_path_list": paths})
+        if scenario == "resend_after_edit_no_ledger":
+            assert send.call_count == 2
+        else:
+            send.assert_called_once_with({"abs_file_path_list": paths})
         check.assert_not_awaited()
         assert receipts[str(report)] != delivery.file_version(str(report))
         draft = str(rig.workspace / "draft.pdf")
