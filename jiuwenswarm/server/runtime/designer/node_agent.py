@@ -777,7 +777,7 @@ class DesignerGraphToolkit:
         self.raise_media_error()
         _ = first_frame
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
-            clip_reference_request,
+            prepare_clip_submission,
             connected_payload_clause,
             edge_text_inputs,
             edge_video_inputs,
@@ -802,7 +802,7 @@ class DesignerGraphToolkit:
             from jiuwenswarm.server.runtime.designer.pipeline.shot_revision import begin_attempt, finish_attempt
 
             begin_attempt(graph, node, cfg)
-            slots, overrides = await asyncio.to_thread(clip_reference_request, self.ctx, node)
+            slots, overrides = await prepare_clip_submission(self.ctx, node)
         except ClipReferenceError as exc:
             self.fail_media(exc)
             raise

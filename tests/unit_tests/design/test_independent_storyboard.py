@@ -313,3 +313,78 @@ def test_empty_frame_does_not_promote_an_offscreen_speaker_from_stale_cast_field
     result = resolve_shot_cast_roles(row, setting_ensemble=["maya"], prop_ids=set())
     assert result["visible"] == result["featured"] == []
     assert result["offscreen"] == ["maya"]
+
+
+@pytest.mark.parametrize("replacement", [{}, {"on_screen": []}, {"character_ids": []}, {"offscreen": ["ada"]}])
+def test_revised_shot_drops_obsolete_cast_from_the_request(replacement, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.server.runtime.designer import media_generation
+    from jiuwenswarm.server.runtime.designer.handlers.clip import clip_reference_request
+    from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
+
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: SimpleNamespace(backend="dashscope", model="wan3.0-video"))
+    graph = gallery()
+    analysis = graph["metadata"]["script_analysis"]
+    analysis["clips"][0] = {"clip_index": 1, "on_screen": ["ada"]}
+    card = next(n for n in graph["nodes"] if n["id"] == "ada_card")
+    image = tmp_path / "ada.png"
+    image.write_bytes(b"offline")
+    card["output_ref"] = {"kind": "image", "uri": image.as_uri()}
+    reconcile_storyboard_inputs(graph)
+    node = shots(graph)[1]
+    cfg = node["config"]
+    ctx = NodeExecutionContext(graph=graph, run_id="offline", node_id=node["id"], run={})
+    assert [s.node_id for s in clip_reference_request(ctx, node)[0]] == ["ada_card"]
+    cfg["reference_image_plan"] = [{"node_id": "ada_card", "path": str(image)}]
+    analysis["clips"][0] = {"clip_index": 1, "action": "An empty street.", **replacement}
+    reconcile_storyboard_inputs(graph)
+    assert cfg["on_screen"] == cfg["character_ids"] == cfg["character_node_ids"] == []
+    assert cfg["identity_refs"]["character_node_ids"] == []
+    assert "ada_card" not in cfg["inputs"]
+    assert not any(e["source"] == "ada_card" and e["target"] == node["id"] for e in graph["edges"])
+    assert not clip_reference_request(ctx, node)[1]["reference_images"]
+
+
+def test_missing_cast_keeps_a_manual_reference_without_a_prior_storyboard_binding():
+    graph = gallery()
+    graph["metadata"]["script_analysis"]["clips"][0] = {"clip_index": 1, "action": "Hold."}
+    graph["edges"].append({"source": "ada_card", "target": "n_clip_1", "kind": "data"})
+    cfg = shots(graph)[1]["config"]
+    cfg["inputs"] = ["ada_card"]
+    reconcile_storyboard_inputs(graph)
+    assert "ada_card" in cfg["inputs"]
+    assert any(e["source"] == "ada_card" and e["target"] == "n_clip_1" for e in graph["edges"])
+
+
+@pytest.mark.asyncio
+async def test_parallel_submissions_and_previews_never_clean_the_shared_graph(monkeypatch):
+    import asyncio
+    from threading import Barrier
+    from types import SimpleNamespace
+    from jiuwenswarm.server.runtime.designer import media_generation
+    from jiuwenswarm.server.runtime.designer.handlers import clip
+    from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
+    from jiuwenswarm.server.runtime.designer.pipeline import storyboard_inputs
+
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: SimpleNamespace(backend="dashscope", model="wan3.0-video"))
+    graph = gallery()
+    graph["metadata"]["setting_seat_map"] = {"legacy": "left"}
+    original = deepcopy(graph)
+    nodes = [shots(graph)[i] for i in (2, 3)]
+    contexts = [NodeExecutionContext(graph=graph, run_id="offline", node_id=n["id"], run={}) for n in nodes]
+    clip.clip_reference_request(contexts[0], nodes[0])
+    assert graph == original
+    gate = Barrier(2, timeout=10)
+    isolate = storyboard_inputs.isolate_generated_clips
+
+    def overlap(snapshot, run):
+        assert snapshot is not graph
+        gate.wait()
+        isolate(snapshot, run)
+
+    monkeypatch.setattr(storyboard_inputs, "isolate_generated_clips", overlap)
+    await asyncio.gather(*(clip.prepare_clip_submission(ctx, node) for ctx, node in zip(contexts, nodes)))
+    for node in nodes:
+        for field in ("reference_manifest", "submitted_character_node_order", "wardrobe_overrides"):
+            node["config"].pop(field)
+    assert graph == original

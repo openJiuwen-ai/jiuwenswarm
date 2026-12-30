@@ -1038,7 +1038,16 @@ def build_smart_video_graph(
         name = str(sc.get("scene_name") or sc.get("name") or sc.get("place") or "").strip()
         if name:
             return name
-        return str(setting_scene_names.get(sid) or "").strip()
+        name = str(setting_scene_names.get(sid) or "").strip() or str(sc.get("description") or "").strip()
+        if name:
+            return name
+        # A shot can describe its setting without a matching scene record.
+        for shot in shots:
+            if str(shot.get("setting_id") or "").strip() == sid:
+                description = str(shot.get("setting_description") or "").strip()
+                if description:
+                    return description
+        return ""
 
     from jiuwenswarm.server.runtime.designer.script_analysis import (
         _cast_id_maps,
