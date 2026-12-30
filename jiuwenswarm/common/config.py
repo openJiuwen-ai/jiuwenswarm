@@ -2236,7 +2236,10 @@ def compute_model_keys(entries: list[dict[str, Any]]) -> list[str]:
             keys.append("")
             continue
         normalized_mcc = copy.deepcopy(mcc)
-        normalized_fields = normalize_model_client_config_for_identity(normalized_mcc)
+        normalized_fields = normalize_model_client_config_for_identity(
+            normalized_mcc,
+            emit_logs=False,
+        )
         model_ref = build_model_identity_reference(model_name, normalized_mcc)
         fingerprint = build_model_credential_fingerprint(normalized_fields)
         owners_by_fp = owners.setdefault(model_ref, {})

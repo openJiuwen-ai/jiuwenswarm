@@ -299,6 +299,44 @@ class TestInstanceKeyMatchesBackendCache:
         # 纯 model_name 仍是组默认（首条）语义，与旧行为一致
         assert _tenant("deepseek") == "a"
 
+    def test_invalid_entry_between_valid_entries_keeps_indexes_aligned(self, no_tip_headers):
+        entries = [
+            _entry("deepseek", alias="d-valid-a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="d-invalid", is_default=False, tenant="b", api_key=""),
+            _entry("deepseek", alias="d-valid-c", is_default=False, tenant="c"),
+        ]
+        adapter = _bare_adapter()
+        counter: dict[str, int] = {}
+        for entry in copy.deepcopy(entries):
+            adapter._register_model_cache_entry(entry, counter)
+
+        listed_keys = compute_model_keys(entries)
+        # 无效条目（空 api_key）构建失败不登记缓存，但仍占用同名序号，
+        # 使其后有效条目的 model_key 与列表侧一致（#2 而非 #1）。
+        assert listed_keys == ["deepseek#0", "deepseek#1", "deepseek#2"]
+        registered = [key for key in adapter._model_cache if "#" in key]
+        assert registered == ["deepseek#0", "deepseek#2"]
+        assert adapter._model_cache["deepseek#2"] is adapter._resolve_model_by_name("deepseek#2")
+        model_c = adapter._resolve_model_by_name(listed_keys[2])
+        assert model_c is not None
+        assert (model_c.model_client_config.custom_headers or {}).get("X-Tenant") == "c"
+
+    def test_two_explicit_defaults_plain_name_routes_to_first_default(self, no_tip_headers):
+        entries = [
+            _entry("deepseek", alias="d-default-a", is_default=True, tenant="a"),
+            _entry("deepseek", alias="d-default-b", is_default=True, tenant="b"),
+        ]
+        adapter = _bare_adapter()
+        counter: dict[str, int] = {}
+        for entry in copy.deepcopy(entries):
+            adapter._register_model_cache_entry(entry, counter)
+
+        assert [key for key in adapter._model_cache if "#" in key] == ["deepseek#0", "deepseek#1"]
+        plain = adapter._resolve_model_by_name("deepseek")
+        assert plain is not None
+        assert (plain.model_client_config.custom_headers or {}).get("X-Tenant") == "a"
+        assert adapter._model_cache["deepseek"] is adapter._model_cache["deepseek#0"]
+
 
 class TestInstanceKeyMatchesBackendCacheWithTipHeaders:
     """tip ``default_headers`` 合并后列表侧与 adapter 侧指纹同源（不漂移）。"""

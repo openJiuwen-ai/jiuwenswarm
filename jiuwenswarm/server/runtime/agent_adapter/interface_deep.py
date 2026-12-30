@@ -5930,6 +5930,10 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] 跳过无效模型条目 %s: %s",
                 model_name, exc,
             )
+            # 构建失败条目不登记缓存，但仍占用同名序号：与 compute_model_keys 的
+            # 全量计数规则保持一致，避免同名组内失败条目导致后续有效条目的
+            # model_key 整体错位（列表按 model_key 回选时 MISS）。
+            name_counter[model_name] = name_counter.get(model_name, 0) + 1
             return
         # 指纹取自已构建的 ModelClientConfig：回填 api_base/api_key、合并 tip headers 后才是实际凭证。
         model_ref = build_model_identity_reference(model_name, mcc)
@@ -5948,9 +5952,14 @@ class JiuWenSwarmDeepAdapter:
         else:
             logger.info("[JiuWenSwarmDeepAdapter] 复用等价模型登记 %s (%s)", model_name, cache_key)
 
-        # 同时用纯 model_name 作为 key 指向 is_default=true 的条目
+        # 同时用纯 model_name 作为 key 指向同组首个 is_default=true 的条目（首条胜出）；
+        # 同名多默认时纯 model_name 仍保持「组默认（首条）」语义，与 models.list 的
+        # active_model 一致，避免后注册的默认实例静默覆盖首条。
         if entry.get("is_default") is True:
-            self._model_cache[model_name] = self._model_cache[cache_key]
+            plain_bound = self.__dict__.setdefault("_plain_default_names", set())
+            if model_name not in plain_bound:
+                plain_bound.add(model_name)
+                self._model_cache[model_name] = self._model_cache[cache_key]
 
         alias = entry.get("alias") or ""
         if alias and alias != model_name and alias not in self._model_cache:
@@ -5974,6 +5983,7 @@ class JiuWenSwarmDeepAdapter:
         self._model_identity_to_keys.clear()
         self._model_identity_owners.clear()
         self._tier_model_cache.clear()
+        self._plain_default_names = set()
         name_counter: dict[str, int] = {}
 
         for entry in get_default_models(config):
