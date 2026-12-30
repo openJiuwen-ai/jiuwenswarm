@@ -27,10 +27,6 @@ AgentServer 内全部打到同一 Agent 实例；``shards2>=2`` 时在实例间�
     uv run python packages/jiuwenclaw-ee/claw_manager/scripts/enterprise_runtime_concurrent_test.py \\
         --web-port 19234
 
-    # 远程 Gateway
-    uv run python packages/jiuwenclaw-ee/claw_manager/scripts/enterprise_runtime_concurrent_test.py \\
-        --ws-url ws://10.0.0.1:19001/ws
-
     # K8s 仅暴露 Web NodePort（5173 -> 30105）时，经 HTTP 端口的 /ws 代理连入
     # jiuwenclaw-web:19000 为 ClusterIP，集群外不可直连，须走 NodePort + /ws
     uv run python packages/jiuwenclaw-ee/claw_manager/scripts/enterprise_runtime_concurrent_test.py \\

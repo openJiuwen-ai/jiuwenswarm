@@ -21,11 +21,11 @@ travel → skill → file → cron 四步（需 ``mock_llm_server.py --profile l
 
     # 当前 mz 环境：Web NodePort 30086，N=8
     .venv/bin/python packages/jiuwenclaw-ee/claw_manager/scripts/single_pod_n_concurrency_test.py \\
-        --host 192.168.1.90 --web-port 30086 --concurrency 8
+        --web-port 30086 --concurrency 8
 
     # 完整四步 loadtest
     .venv/bin/python packages/jiuwenclaw-ee/claw_manager/scripts/single_pod_n_concurrency_test.py \\
-        --ws-url ws://192.168.1.90:30086/ws --concurrency 8 --flow loadtest
+        --web-port 30086 --concurrency 8 --flow loadtest
 """
 
 from __future__ import annotations

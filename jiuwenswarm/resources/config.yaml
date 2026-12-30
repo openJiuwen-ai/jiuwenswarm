@@ -26,7 +26,7 @@ sensitive_mask:
       pattern: '(?:sk|rk|pk|ak)-[A-Za-z0-9]{8,}'
     - title: Token
       pattern: 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
-    # http(s)://user:password@host，掩 user:password（HTTP_PROXY / HTTPS_PROXY 等）
+    # URL 内嵌凭据（HTTP_PROXY / HTTPS_PROXY 等）
     - title: URL 密码
       pattern: '(?<=://)[^@/\s]+:[^@/\s]+(?=@)'
 
@@ -267,7 +267,6 @@ memory:
   # 【方案 2：环境变量覆盖】
   #   export MEMORY_ENGINE=external
   #   export MEMORY_EXTERNAL_PROVIDER=mem0
-  #   export MEM0_API_KEY=sk-xxx
   #
   # 【关闭外接记忆】
   #   把 memory.engine 改回 builtin 或 none；
@@ -480,7 +479,6 @@ acp_agents:
 #     model_client_config:
 #       client_provider: OpenAI
 #       api_base: https://api.deepseek.com
-#       api_key: sk-xxx
 #       timeout: 1800
 #       verify_ssl: true
 #       custom_headers: {}
@@ -500,7 +498,6 @@ acp_agents:
 #       model_client_config:
 #         client_provider: OpenAI
 #         api_base: https://api.deepseek.com
-#         api_key: sk-xxx
 #       model_request_config:
 #         model: deepseek-chat
 #     skills:
@@ -1108,7 +1105,7 @@ task_memory:
 redis:
   # standalone | cluster；cluster 时下方 host 解析为逗号分隔的多节点列表
   mode: ${REDIS_MODE:-standalone}
-  # 单机：host / host:port；cluster：逗号列表(如 10.0.0.11:6379,10.0.0.12:6379)；不带端口时用 port
+  # 单机：host / host:port；cluster：逗号列表；不带端口时用 port
   host: ${REDIS_HOST:-localhost}
   port: ${REDIS_PORT:-6379}
   password: ${REDIS_PASSWORD:-}

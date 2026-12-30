@@ -98,7 +98,7 @@ function maskWithFp(value: string): string {
 
 /**
  * 对值做形态脱敏：把值中出现的凭证片段（sk-/Bearer/JWT 等）原地替换为带指纹掩码。
- * 用于无敏感键名但值含凭证的场景（如一段日志文本里夹带 sk-xxx）。
+ * 用于无敏感键名但值含凭证的场景（如一段日志文本里夹带凭证字面量）。
  */
 function maskValueShapes(value: string): string {
   let out = value
