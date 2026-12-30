@@ -30,7 +30,9 @@ from openjiuwen.harness.rails.interrupt.confirm_rail import (
 from openjiuwen.harness.rails.interrupt.interrupt_base import RejectResult
 
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
+    PLAN_CONTENT_METADATA_KEY,
     PLAN_EXECUTE_CTX_KEY,
+    PLAN_LANGUAGE_METADATA_KEY,
     PLAN_EXECUTE_PAYLOAD_KEY,
     PLAN_REVISE_PAYLOAD_KEY,
     PLAN_SKIP_PAYLOAD_KEY,
@@ -231,6 +233,12 @@ class PlanApprovalInterruptRail(ConfirmInterruptRail):
                     message=message,
                     payload_schema=self.request.payload_schema,
                     auto_confirm_key="exit_plan_mode",
+                    # 消息里的正文是截断后的预览；完整正文随 metadata 下发，
+                    # Web 的审批气泡才看得到上次审批之后改了什么。
+                    metadata={
+                        PLAN_CONTENT_METADATA_KEY: plan_content,
+                        PLAN_LANGUAGE_METADATA_KEY: language,
+                    },
                 )
             )
 
