@@ -139,6 +139,12 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261230-1526-enterprise-session-authorization-mode](active/D_20261230_1526_enterprise-session-authorization-mode/design.md) | 企业版会话页「默认权限 / 完全授权」两模式移植到 develop | in-development | yuzengjie01 | security | 2026-12-30 |
+
 <a id="module-agent-plugin-runtime"></a>
 
 ## agent-plugin-runtime
@@ -176,6 +182,12 @@ generated: true
 <a id="module-agent-server"></a>
 
 ## agent-server
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261230-1526-enterprise-session-authorization-mode](active/D_20261230_1526_enterprise-session-authorization-mode/design.md) | 企业版会话页「默认权限 / 完全授权」两模式移植到 develop | in-development | yuzengjie01 | security | 2026-12-30 |
 
 ### 开发后 (archive)
 
@@ -795,6 +807,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261229-1823-custom-model-reasoning](active/D_20261229_1823_custom-model-reasoning/design.md) | 自定义模型的推理档位与请求模板 | in-development | lizhiyuan | protocol | 2026-12-29 |
+| [D-20261230-1526-enterprise-session-authorization-mode](active/D_20261230_1526_enterprise-session-authorization-mode/design.md) | 企业版会话页「默认权限 / 完全授权」两模式移植到 develop | in-development | yuzengjie01 | security | 2026-12-30 |
 
 ### 开发后 (archive)
 

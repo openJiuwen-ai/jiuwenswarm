@@ -156,6 +156,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-authorization-mode_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | [D-20261230-1526-enterprise-session-authorization-mode](../designs/active/D_20261230_1526_enterprise-session-authorization-mode/design.md) |
 | [F_20261215_2023_enterprise-http-memory](F_20261215_2023_enterprise-http-memory.md) | F | 企业版单人会话接入集群 HTTP 记忆服务 | xy3pe | 无独立 D：按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。 |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
@@ -197,6 +198,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-authorization-mode_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | [D-20261230-1526-enterprise-session-authorization-mode](../designs/active/D_20261230_1526_enterprise-session-authorization-mode/design.md) |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
 | [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
@@ -1289,6 +1291,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-authorization-mode_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | [D-20261230-1526-enterprise-session-authorization-mode](../designs/active/D_20261230_1526_enterprise-session-authorization-mode/design.md) |
 | [F_20261216_1258_enterprise-web-compact](F_20261216_1258_enterprise-web-compact.md) | F | 企业版 Web 斜杠命令目录与 /compact（批次一） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |

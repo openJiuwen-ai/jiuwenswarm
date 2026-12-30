@@ -4,14 +4,8 @@ title: 企业版会话权限模式：默认权限 / 完全授权
 type: F
 author: wudawei
 author_email: wudawei6@h-partners.com
-designs: []
-design_note: 移植源仓 jiuwenswarm 提交 185c8af62a30c7b71d（源仓特性文档 F_04 / 规约 S_29，未分配 D 标识）；该提交把「完全授权」从改写 tools 基线改为「保留真实配置 + 宿主常规 ASK 单次放行」，本仓按该口径适配实施，契约见本仓规约 S_01_session-authorization-mode。
-modules:
-  - jiuwenswarm/agents/harness/common/rails
-  - jiuwenswarm/common
-  - jiuwenswarm/server
-  - jiuwenswarm/extensions/runtime_management_extension
-  - jiuwenswarm/channels/web/frontend
+designs: [D-20261230-1526-enterprise-session-authorization-mode]
+modules: [agent-harness, agent-server, web-ui]
 files:
   - jiuwenswarm/common/schema/message.py
   - jiuwenswarm/agents/harness/common/rails/permissions/session_authorization.py
@@ -49,7 +43,9 @@ files:
 （`fix: 企业版会话页增加「默认权限 / 完全授权」两个模式`，源仓特性文档 F_04 / 规约 S_29）。
 该提交在早期提交 `f3a38c7d8b216d37af0a` 的基础上修正了「完全授权」的实现口径：
 **不再改写 `tools` / `defaults` / guards，只追加会话级补齐规则；常规工具基线 ASK 由宿主确认回调单次放行，
-红线保留确认（cron 无人值守则非交互拒绝）**。本仓按该口径落地；源仓未分配 D 标识，本仓亦无独立设计，
+红线保留确认（cron 无人值守则非交互拒绝）**。本仓按该口径落地。
+移植到 develop 的依据、范围与取舍见本仓设计
+[D-20261230-1526-enterprise-session-authorization-mode](../designs/active/D_20261230_1526_enterprise-session-authorization-mode/design.md)，
 当前有效契约见本仓规约 `S_01_session-authorization-mode`
 （`specs/jiuwenswarm/agents/harness/common/rails/permissions/`）。
 
@@ -71,7 +67,7 @@ files:
 
 不在范围：网关（Gateway）侧转发。源仓改动的 `gateway/channel_manager/web/app_web_handlers.py`
 （身份三元组透传）与 `http_routes/mapped.py`（HTTP 路由）位于外部 `agent-gateway` 包，本仓无对应源码，
-未移植（见"遗留事项"）。
+由 agent-gateway 仓的配套 MR 交付（见文末「2026-12-30 变基到最新 develop」）。
 
 ## 动机
 
@@ -225,7 +221,7 @@ create_terminal / acp_chat / skill_acceleration_exec，可执行任意命令或�
 | N7 撤销语义 | 等价（本仓 N7） | 入口名 `clear_session_authorization_modes` |
 | N8 cron 派生不登记模式 | 等价（本仓 N8） | 本仓 cron 判定额外覆盖 `__cron___*` 前缀 |
 | N9 cron 红线永不挂起（含子 Agent） | **部分实现**（本仓 N9） | 宿主路径等价；本仓无 `subagent_permission_rail.py`（Skill 子 Agent 独立 rail），该路径不适用 |
-| N10 网关身份三元组形状 | **未移植** | 外部 `agent-gateway` 包，本仓无源码 |
+| N10 网关身份三元组形状 | **由网关现有转发保证** | 外部 `agent-gateway` 包；其转发入口统一附带连接级路由身份，配套 MR 只登记方法与路由 |
 | N11 前端以后端为准 | 等价（本仓 N11） | — |
 | N12 可信租户会话根贯穿 RPC 与执行 | **不适用** | 本仓无 `TenantAgentPool` / `resolve_tenant_sessions_dir`；会话根统一由 `get_agent_sessions_dir()` 解析，无跨租户根参数 |
 | N13 跨根缓存隔离 | **不适用** | 同上；本仓内存态键为 `session_id` |
@@ -245,7 +241,7 @@ create_terminal / acp_chat / skill_acceleration_exec，可执行任意命令或�
 | Skill 子 Agent rail | `subagent_permission_rail.py` 在 Future 登记前裁决 cron 常规 / 红线 | **未移植** | 本仓无该 rail；cron 子 Agent 仍走宿主确认回调路径 |
 | 租户会话根 | `sessions_root` 贯穿 RPC 与执行（N12 / N13） | **未移植** | 本仓无租户池与多租户会话根概念，单根解析 |
 | 前端档位集合 | 二档选择器 | 过滤 `automatic`；企业版团队模式也展示选择器 | 本仓开源版存在第三档且团队模式原不展示 |
-| 网关转发 | `_forward_permissions_to_agent` 三元组透传 + `http_routes/mapped.py` | **未移植** | 位于外部 `agent-gateway` 包，本仓无源码 |
+| 网关转发 | `_forward_permissions_to_agent` 三元组透传 + `http_routes/mapped.py` | **由 agent-gateway 仓的配套 MR 交付** | 位于外部 `agent-gateway` 包，本仓无源码 |
 | harness / docs `AGENTS.md` 规约索引 | 更新 S_01~S_29 索引 | 不适用 | 本仓无 `agents/harness/AGENTS.md` 与 `harness/docs/specs/`，规约统一放 `.agents/agent-docs/specs/` |
 
 ## 沿用的设计取舍（拒绝的方案）
@@ -266,7 +262,7 @@ create_terminal / acp_chat / skill_acceleration_exec，可执行任意命令或�
 
 | 项 | 说明 |
 |---|---|
-| 网关转发未移植 | 外部 `agent-gateway` 包需同步：WS handler 透传完整身份三元组（`user_id` 顶层、`group_id` / `bot_id` 在 `metadata.routing`，取连接级 `_web_routing`，不读 params）；HTTP 路由表登记 `GET` / `POST /permissions/session-authorization-mode`。若网关只透传 `user_id`，Agent 侧 group / bot 校验因 requested 为空被跳过；http 模式下缺路由则功能整体不可用 |
+| 网关转发（agent-gateway 配套 MR） | 两个方法的北向路由、南向映射与转发登记在 agent-gateway 仓提交。网关现有转发入口已统一附带连接级路由身份（`user_id` 顶层、`group_id` / `bot_id` 在 `metadata.routing`），无需单独透传。网关 MR 合入并更新本仓钉版之前，企业版 HTTP 页面读取不到授权模式，也无法切换 |
 | Skill 子 Agent rail 未移植 | 本仓无 `subagent_permission_rail.py`；若后续引入独立 Skill 子 Agent 审批 rail，需在 Future 登记前复用 `permission_runtime.is_routine_session_ask` / `reject_unattended_ask` 裁决 cron |
 | 租户会话根未移植 | 本仓无租户池；若后续引入多租户会话根，需按 `(root, session_id)` 隔离内存态并让 RPC 与执行期共用同一根 |
 | 撤销入口未接线 | `clear_session_authorization_modes(sid)` 当前无生产调用方；现有归档 / 取消归档语义已能保证一致性（见偏差表），若后续引入"彻底删除会话目录"或会话 ID 复用，需在删除链路接入该入口 |
@@ -323,3 +319,43 @@ create_terminal / acp_chat / skill_acceleration_exec，可执行任意命令或�
 - 扩大范围回归（改写注释之前的一轮，另含 `test_cron_skip_permission_interrupt_rail.py`、`test_agentserver_cli_commands.py`、
   `test_expert_http_edition.py`、`test_pod_rest_map.py`、`test_permission_catalog.py`）：失败 / 错误集合与干净树同样逐用例一致
   （85/85）。之后仅改写注释与 docstring，并由上面的最终代码回归覆盖。本次改动未引入回归。
+
+## 2026-12-30 变基到最新 develop
+
+原 MR !12168 的提交 `356d81a416` 基于 2026-12-17 的 develop。本次把它变基到 `da1bee8acb`（保留原作者署名），
+并做了以下适配：
+
+- 冲突解决：
+  - `interrupt_helpers.py`：develop 已把 A4P 预授权分支限定为 `ACTION_SCOPE_POLICY` 内的工具，
+    并把「定时任务不进入交互审批」的检查移到该分支之外。变基后保留 develop 的分支结构，
+    企业版的常规 ASK 放行与定时任务拒绝逻辑位于其前，三处定时任务拒绝改用 `_reject_cron_unattended`。
+  - `App.tsx`：develop 在新建会话时向 `resetNewConversationRuntime` 传入 `moaModelEnabled`；
+    保留该参数，并接上企业版授权模式的复位。
+  - `InputArea.tsx`：保留 develop 新增的团队档位回退值 `firstTeamPermission`。
+  - `tests/unit_tests/runtime/test_runtime_service.py`：原 MR 只调整了等待超时，
+    develop 之后已把同一用例改得更稳定，本文件采用 develop 的版本。
+- 变基后的修正：
+  - `App.tsx` 中 `Permission` 类型 develop 已经导入，去掉了原 MR 的重复导入。
+  - 个人版在 PTC 模式下只展示「完全访问权限」，这条规则被原 MR 的选择器改写覆盖，已恢复。
+- 文档：按 develop 现行约定把本记录移到 `feature-impl/`，补充设计
+  [D-20261230-1526-enterprise-session-authorization-mode](../designs/active/D_20261230_1526_enterprise-session-authorization-mode/design.md)；
+  索引只登记本记录与规约 `S_01_session-authorization-mode` 自身的条目。
+- 租户会话根（更正上表「不适用 / 未移植」的表述）：最新 develop 的 `get_agent_sessions_dir()`
+  按请求绑定的租户解析会话目录，授权文件随之落在对应租户的目录下。内存态仍以 `session_id` 为键，
+  但每次解析都会与该目录下授权文件的状态比对，不一致时重新读取，所以不同租户的同名会话不会共用授权。
+  这依赖工具执行任务继承请求的租户上下文，与本仓既有会话读写的前提相同。
+
+验证（2026-12-30，Windows、Python 3.11.4，develop `da1bee8acb` 加本次改动）：
+
+- 定向：`test_session_authorization.py` 55 通过；`test_full_access_integration.py`、
+  `test_permission_runtime.py` 与 `test_interrupt_helpers.py` 合计 162 通过；
+  `test_handler_dispatch_agents.py`、`test_moa_reference_stream.py` 与 `test_permission_compose_p1.py` 合计 86 通过。
+- 回归：`tests/unit_tests/agentserver/permissions`、`tests/unit_tests/gateway`、
+  `tests/unit_tests/agents/harness/common/rails` 与 `tests/unit_tests/server` 共 8519 通过，
+  另有 125 项失败、19 项错误。在相同环境下对干净的 develop 重跑这些失败所在的文件，
+  失败与错误逐用例一致；有两项在并行运行时偶发失败，单独重跑后在两侧均通过。原因都是本机环境限制。
+- 前端：`tsc --noEmit` 通过；`test:enterprise-permission-state` 8 通过，
+  `test:permission-profiles` 4 通过，`test:i18n-locales` 10 通过；
+  `test:input-area-permission-merge` 190 通过、2 失败，这 2 项在干净的 develop 上同样失败。
+- 未执行：企业版多租户与网关链路的页面联调。本机无法运行该链路，需要在测试环境验证
+  「经网关切换档位后，首条消息按所选模式执行」。

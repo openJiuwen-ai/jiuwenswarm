@@ -4,11 +4,7 @@ title: 企业版会话授权模式与定时任务无人值守派生
 type: S
 author: wudawei
 author_email: wudawei6@h-partners.com
-modules:
-  - jiuwenswarm/agents/harness/common/rails
-  - jiuwenswarm/server
-  - jiuwenswarm/extensions/runtime_management_extension
-  - jiuwenswarm/channels/web/frontend
+modules: [agent-harness, agent-server, web-ui]
 files:
   - jiuwenswarm/agents/harness/common/rails/permissions/session_authorization.py
   - jiuwenswarm/agents/harness/common/rails/permissions/permission_runtime.py
@@ -26,7 +22,7 @@ files:
 # 企业版会话授权模式与定时任务无人值守派生
 
 最近一次修订：2026-12-14。特性缘由与实现偏差见
-[F_20261205_1846_enterprise-session-permission-mode](../../../../../../../features/F_20261205_1846_enterprise-session-permission-mode.md)。
+[F_20261205_1846_enterprise-session-permission-mode](../../../../../../../feature-impl/F_20261205_1846_enterprise-session-authorization-mode_enterprise-session-permission-mode.md)。
 移植自源仓 jiuwenswarm 提交 `185c8af62a30c7b71d`（源仓规约 S_29），本仓编号沿用 `permissions` 模块内自 S_01 起编的既有习惯。
 
 ## 范围 / 边界
@@ -225,4 +221,4 @@ files:
   cron 红线的拒绝方式，不改 rail 选择与 hosted 通道分流。
 - `permission_runtime.py` 是宿主与（未来可能引入的）子 Agent 审批入口共用的判据与审计实现；本仓当前只有宿主路径调用。
 - 网关转发（外部 `agent-gateway` 包）不在本仓：WS 需透传完整身份三元组、HTTP 路由表需登记两条路由，否则 N10 的 group / bot 校验被跳过或 http 模式下功能不可用。
-- 特性缘由、实现偏差与拒绝的方案：[F_20261205_1846_enterprise-session-permission-mode](../../../../../../../features/F_20261205_1846_enterprise-session-permission-mode.md)。
+- 特性缘由、实现偏差与拒绝的方案：[F_20261205_1846_enterprise-session-permission-mode](../../../../../../../feature-impl/F_20261205_1846_enterprise-session-authorization-mode_enterprise-session-permission-mode.md)。
