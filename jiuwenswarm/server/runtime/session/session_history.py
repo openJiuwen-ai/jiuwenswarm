@@ -1440,11 +1440,11 @@ def read_history_cursor_page(
                     "scanned_bytes": 0,
                 }
 
-            stat = path.stat()
-            device = int(stat.st_dev)
-            inode = int(stat.st_ino)
+            file_stat = path.stat()
+            device = int(file_stat.st_dev)
+            inode = int(file_stat.st_ino)
             if cursor_payload is None:
-                snapshot_end = int(stat.st_size)
+                snapshot_end = int(file_stat.st_size)
                 start_position = snapshot_end
             else:
                 try:
@@ -1457,7 +1457,7 @@ def read_history_cursor_page(
                 if (
                     device != expected_device
                     or inode != expected_inode
-                    or stat.st_size < snapshot_end
+                    or file_stat.st_size < snapshot_end
                 ):
                     raise HistorySnapshotChanged("history snapshot changed during restore")
                 if not 0 <= start_position <= snapshot_end:
@@ -2354,8 +2354,8 @@ def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None
             if row.get("channel_id") == "video_duplex" and row.get("request_id") == append_key:
                 return row
         return None
-    stat = path.stat()
-    signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    file_stat = path.stat()
+    signature = (file_stat.st_dev, file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns)
     old_signature, offsets = _APPEND_INDEX.get(path, ((0, 0, 0, 0), {}))
     changed_in_place = signature[2] == old_signature[2] and signature != old_signature
     if old_signature[:2] != signature[:2] or signature[2] < old_signature[2] or changed_in_place:
