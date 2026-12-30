@@ -22,7 +22,7 @@ files:
 
 ## 适用范围与身份
 
-企业版发布仅支持普通 Skill，要求 `TEAM_SKILLS_HUB_AUTH_MODE=keycloak`，其余鉴权模式返回 `AUTH_MODE_UNSUPPORTED`。describe、prepare、commit、status、records、local_status 只使用现有 Gateway 逻辑库的 MariaDB 发布表。未开放类型（包括模板和 Agent 组）在连接发布存储前返回 `INVALID_KIND`。任何企业版发布路径均不得初始化或读写发布 SQLite、SkillPack SQLite 和 `scope.key`，也不探测旧文件是否存在。个人版保留原存储与鉴权行为。
+企业版发布仅支持普通 Skill，要求 `AGENTIC_HUB_AUTH_MODE=keycloak`（旧变量名 `TEAM_SKILLS_HUB_AUTH_MODE` 仍被读取），其余鉴权模式返回 `AUTH_MODE_UNSUPPORTED`。describe、prepare、commit、status、records、local_status 只使用现有 Gateway 逻辑库的 MariaDB 发布表。未开放类型（包括模板和 Agent 组）在连接发布存储前返回 `INVALID_KIND`。任何企业版发布路径均不得初始化或读写发布 SQLite、SkillPack SQLite 和 `scope.key`，也不探测旧文件是否存在。个人版保留原存储与鉴权行为。
 
 Gateway 在可信链路传入 IAM 身份，Worker 从 TenantContext 取得租户。未绑定租户、默认租户以及客户端指定归属字段的请求均被拒绝。
 

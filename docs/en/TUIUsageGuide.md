@@ -39,7 +39,7 @@ Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/f
 | `/review` | - | Review a PR (TUI sends chat; Gateway injects prompt) | `/review`, `/review 123` | All |
 | `/resume` | `/continue` | List or restore sessions; bare `/resume` / `/continue` opens the interactive picker | `/resume list`, `/resume <id>` | All |
 | `/skills` | - | Skills and marketplace sources | `/skills`, `/skills install ...` | All |
-| `/teamskills` | - | TeamSkills Hub (init, validate, pack, search, install, …) | `/teamskills list` | All |
+| `/teamskills` | - | Agentic Hub (init, validate, pack, search, install, …) | `/teamskills list` | All |
 | `/model` | - | View / add / switch models | `/model`, `/model add name k=v` | All |
 | `/workspace` | `/workspace_dir`, `/workspace-dir` | Manage trusted directories for file ops | `/workspace add .` | All |
 | `/export` | - | Export current session to file or clipboard | `/export`, `/export my-chat` | All |

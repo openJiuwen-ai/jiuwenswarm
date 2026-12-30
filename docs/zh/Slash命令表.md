@@ -392,10 +392,10 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
   - `/teamskills delete <skill_id> [--version <x.y.z|all>] (--token <t>|--system-token <t>) [--market-url <url>]`
 - 行为：
   - `list` 仅列出当前本地可见已安装技能（并展示 `type`，区分 `skill` 与 `teamskills`）；
-  - `search` 仅用于 TeamSkills Hub 市场搜索；
-  - `config` 用于持久化 TeamSkills Hub 地址与 token（写入配置并尽量即时生效）；
-  - `publish` 走 TeamSkills Hub 原生发布接口 `POST /api/v1/plugins`；
-  - `delete` 走 TeamSkills Hub 原生删除接口 `DELETE /api/v1/plugins/{skill_id}/versions/{version}`；
+  - `search` 仅用于 Agentic Hub 市场搜索；
+  - `config` 用于持久化 Agentic Hub 地址与 token（写入配置并尽量即时生效）；
+  - `publish` 走 Agentic Hub 原生发布接口 `POST /api/v1/plugins`；
+  - `delete` 走 Agentic Hub 原生删除接口 `DELETE /api/v1/plugins/{skill_id}/versions/{version}`；
   - `--token` 与 `--system-token` 互斥，且必须二选一。
 
 ### `/evolve*`（Skill 自演进）

@@ -126,6 +126,11 @@
       <td width="50%">系统参数、大模型 API、运行环境相关配置。</td>
     </tr>
     <tr>
+      <td width="22%"><strong>接入 Agentic Hub</strong></td>
+      <td width="28%"><a href="zh/AgenticHub接入配置.md">接入 Agentic Hub</a></td>
+      <td width="50%">连接官方 Hub 或自建 Hub：地址、登录、下载白名单与企业版配置。</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>进程式 CLI 模型配置</strong></td>
       <td width="28%"><a href="zh/Process_CLI_Model.md">非交互命令的模型连接配置</a></td>
       <td width="50%">通过 CMD 指定本次任务的模型、API 地址、密钥环境变量与协议提供方。</td>

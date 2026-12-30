@@ -2,7 +2,7 @@
 
 Enterprise AgentServer supports only ordinary Skills and stores publishing state exclusively in the existing Gateway MariaDB database. Personal deployments continue to use SQLite. Archive previous publishing data before cutover. Enterprise publishing never creates, probes or reads the old SQLite files or `scope.key`. It does not import historical records.
 
-- Set `TEAM_SKILLS_HUB_AUTH_MODE=keycloak`. A missing or unsupported mode returns `AUTH_MODE_UNSUPPORTED`.
+- Set `AGENTIC_HUB_AUTH_MODE=keycloak` (the legacy name `TEAM_SKILLS_HUB_AUTH_MODE` is still accepted). A missing or unsupported mode returns `AUTH_MODE_UNSUPPORTED`.
 - AgentServer rejects unsupported types, including agent templates and groups, with `INVALID_KIND`. Draft and operation IDs require the `skill-db-` prefix. Legacy IDs return `not_found`. Run the package check again to create a new draft.
 - Connection, schema and query failures return `PUBLISH_UNAVAILABLE` without falling back to SQLite. Restore database access and check the existing operation before retrying.
 

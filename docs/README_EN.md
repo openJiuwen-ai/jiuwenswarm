@@ -116,6 +116,11 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
       <td width="50%">System parameters, LLM APIs, and runtime environment configuration.</td>
     </tr>
     <tr>
+      <td width="22%"><strong>Connecting to Agentic Hub</strong></td>
+      <td width="28%"><a href="en/AgenticHubConfiguration.md">Connecting to Agentic Hub</a></td>
+      <td width="50%">Connect to the official Hub or a self-hosted Hub: URL, sign-in, download allowlist, and enterprise settings.</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>Process CLI Model Configuration</strong></td>
       <td width="28%"><a href="en/Process_CLI_Model.md">Model connection flags</a></td>
       <td width="50%">Select a model, API base, key environment variable, and provider for one CMD invocation.</td>
