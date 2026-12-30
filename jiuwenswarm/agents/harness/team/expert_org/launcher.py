@@ -1106,6 +1106,15 @@ class JiuwenExpertTeamLauncher:
         # when the request carried none; see _build_member_sandbox_specs).
         # Members still see team mounts. Threading project_dir through the
         # expert-org launch chain is tracked as a follow-up.
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode="team",
+            session_id=session_id,
+            project_dir=None,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -1115,6 +1124,7 @@ class JiuwenExpertTeamLauncher:
             agent_group_name=agent_group_name,
             agent_group_package=agent_group_package,
             config_base=config_base,
+            extension_skill_dirs=extension_skill_dirs,
         )
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["capabilities"] = list(
@@ -1277,6 +1287,14 @@ class JiuwenExpertTeamLauncher:
                 agent_group_package=package, display_name=getattr(team, "display_name", None),
                 channel_id=channel, shared_db=db,
             )
+            # Cold restore only (the pool-hit early return above keeps live
+            # teams untouched): re-deliver edited package personas via the
+            # leader lane, since restore never re-runs build_team.
+            from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+                sync_leader_prompt_lane,
+            )
+
+            await asyncio.to_thread(sync_leader_prompt_lane, spec)
             self.ensure_turn_runner_installed()
             if not organization_enabled():
                 raise ValueError("Team Organization is disabled")

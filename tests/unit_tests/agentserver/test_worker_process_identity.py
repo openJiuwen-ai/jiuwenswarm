@@ -193,7 +193,7 @@ def test_hello_rejects_reused_or_malformed_process_identity(restricted_process, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stub", [False, True])
-async def test_worker_and_stub_send_hello_when_creation_time_denied(monkeypatch, restricted_process, stub):
+async def test_worker_and_stub_send_hello_when_creation_time_denied(restricted_process, stub):
     from jiuwenswarm.server.worker import service, stub as stub_module
 
     peer = SimpleNamespace(send=AsyncMock())
@@ -208,7 +208,6 @@ async def test_worker_and_stub_send_hello_when_creation_time_denied(monkeypatch,
 
     peer.recv = AsyncMock(side_effect=receive)
     if stub:
-        monkeypatch.setattr(stub_module, "arm_stall_dump", lambda: None)
         assert await stub_module._serve_one(peer, generation=7, ready_delay=0, exit_on_request=False,
             runtime_loaded=False, instance="worker", code_identity_value="a" * 64)
     else:

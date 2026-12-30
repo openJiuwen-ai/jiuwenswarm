@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from pathlib import Path
 
 import pytest
 
+from jiuwenswarm.server.runtime.session import session_history
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_message import message_from_base_message, message_from_dict, valid_message_rewrite
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
@@ -267,3 +269,171 @@ async def test_durable_platform_output_option_keeps_the_real_extension_chain(his
     observed = json.loads(output.read_text(encoding="utf-8"))
     assert observed["uuid"] == row["uuid"]
     assert "wait_for_write" not in row
+
+
+def _cron_error_records(request_id: str) -> tuple[dict, dict]:
+    primary = {
+        "session_id": "hist-a", "request_id": request_id, "channel_id": "web",
+        "role": "assistant", "event_type": "chat.error", "content": "primary error",
+        "timestamp": 123.0, "mode": "deep",
+    }
+    fallback = {
+        "session_id": "hist-a", "request_id": request_id, "channel_id": "web",
+        "role": "assistant", "event_type": "chat.error", "content": "fallback error",
+        "timestamp": 124.0, "mode": "deep",
+        "extra": {"cron_failure_record": True, "error": "fallback error"},
+    }
+    return primary, fallback
+
+
+def _history_rows(sessions: Path, legacy: bool) -> list[dict]:
+    if legacy:
+        return json.loads((sessions / "hist-a" / "history.json").read_text(encoding="utf-8"))
+    return _rows(sessions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("cron_first", [False, True])
+async def test_cron_failure_deduplicates_across_platform_commit_orders(
+    history_host, monkeypatch, legacy, cron_first
+):
+    if legacy:
+        monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1")
+    _, sessions = history_host
+    request_id = "cron-order-request"
+    primary, fallback = _cron_error_records(request_id)
+    first, second = (fallback, primary) if cron_first else (primary, fallback)
+    first_status, second_status = ("failed", "error") if cron_first else ("error", "failed")
+
+    await run_history_io(append_history_record, **first)
+    receipt = session_history.enqueue_history_request_completion(
+        "hist-a", request_id, terminal_status=first_status,
+    )
+    await session_history.wait_for_history_receipt(receipt, timeout=5.0)
+    await run_history_io(append_history_record, **second)
+    receipt = session_history.enqueue_history_request_completion(
+        "hist-a", request_id, terminal_status=second_status,
+    )
+    await session_history.wait_for_history_receipt(receipt, timeout=5.0)
+    await asyncio.to_thread(session_history.flush_history_writes)
+    rows = _history_rows(sessions, legacy)
+    errors = [row for row in rows if row.get("event_type") == "chat.error"]
+    assert len(errors) == 1 and errors[0]["content"] == first["content"]
+    completions = [row for row in rows if row.get("event_type") == "chat.request_completed"]
+    assert len(completions) == 1 and completions[0]["status"] == first_status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_non_failure_completion_still_revises_failed_request(history_host, monkeypatch, legacy):
+    if legacy:
+        monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1")
+    _, sessions = history_host
+    for status in ("error", "success"):
+        receipt = session_history.enqueue_history_request_completion(
+            "hist-a", "cron-revision-request", terminal_status=status,
+        )
+        await session_history.wait_for_history_receipt(receipt, timeout=5.0)
+    await asyncio.to_thread(session_history.flush_history_writes)
+    rows = _history_rows(sessions, legacy)
+    completions = [row for row in rows if row.get("event_type") == "chat.request_completed"]
+    assert [row["status"] for row in completions] == ["error", "success"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_rpc_retry_without_completion_still_closes_request(history_host):
+    from e2a.wire_codec import parse_agent_server_wire_unary
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.runtime.session.history_events import try_append_platform_history
+
+    class WireSocket:
+        def __init__(self):
+            self.frames = []
+
+        async def send(self, value):
+            self.frames.append(json.loads(value))
+
+    _, sessions = history_host
+    request_id = "cron-retry-request"
+    record_kwargs = dict(
+        session_id="hist-a", request_id=request_id, channel_id="web",
+        role="assistant", content="cron fallback", timestamp=123.5,
+        event_type="chat.error", mode="deep",
+        extra={"cron_failure_record": True, "error": "cron fallback"},
+    )
+    handled, first_result = await try_append_platform_history(
+        record_kwargs, source="history.append_record",
+        idempotency_key=f"history.append_record:{request_id}:assistant",
+    )
+    assert handled and first_result is not None and first_result.status == "persisted"
+    await asyncio.to_thread(session_history.flush_history_writes)
+    rows = _rows(sessions)
+    assert len([row for row in rows if row.get("event_type") == "chat.error"]) == 1
+    assert not [row for row in rows if row.get("event_type") == "chat.request_completed"]
+
+    ws = WireSocket()
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    request = AgentRequest(
+        request_id="rpc-cron-retry", channel_id="__cron__", session_id="hist-a",
+        req_method=ReqMethod.HISTORY_APPEND_RECORD, timestamp=123.5,
+        params={
+            "request_id": request_id, "channel_id": "web", "role": "assistant",
+            "event_type": "chat.error", "cron_failure_record": True,
+            "content": "cron fallback", "mode": "deep", "timestamp": 123.5,
+        },
+    )
+    await server._handle_history_append_record(ws, request, asyncio.Lock())
+    assert parse_agent_server_wire_unary(ws.frames[-1]).ok
+    await asyncio.to_thread(session_history.flush_history_writes)
+
+    rows = _rows(sessions)
+    assert [row["content"] for row in rows if row.get("event_type") == "chat.error"] == ["cron fallback"]
+    completions = [row for row in rows if row.get("event_type") == "chat.request_completed"]
+    assert len(completions) == 1 and completions[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_cron_fallback_rpc_does_not_close_request_twice(history_host):
+    from e2a.wire_codec import parse_agent_server_wire_unary
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    class WireSocket:
+        def __init__(self):
+            self.frames = []
+
+        async def send(self, value):
+            self.frames.append(json.loads(value))
+
+    _, sessions = history_host
+    request_id = "cron-dup-request"
+    primary, _ = _cron_error_records(request_id)
+    await run_history_io(append_history_record, **primary)
+    completion = session_history.enqueue_history_request_completion(
+        "hist-a", request_id, terminal_status="error"
+    )
+    await session_history.wait_for_history_receipt(completion, timeout=5.0)
+
+    ws = WireSocket()
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    request = AgentRequest(
+        request_id="rpc-cron-dup", channel_id="__cron__", session_id="hist-a",
+        req_method=ReqMethod.HISTORY_APPEND_RECORD,
+        params={
+            "request_id": request_id, "channel_id": "web", "role": "assistant",
+            "event_type": "chat.error", "cron_failure_record": True,
+            "content": "cron fallback", "mode": "deep",
+        },
+    )
+    await server._handle_history_append_record(ws, request, asyncio.Lock())
+    assert parse_agent_server_wire_unary(ws.frames[-1]).ok
+    await asyncio.to_thread(session_history.flush_history_writes)
+
+    rows = _rows(sessions)
+    assert [row["content"] for row in rows if row.get("event_type") == "chat.error"] == ["primary error"]
+    completions = [row for row in rows if row.get("event_type") == "chat.request_completed"]
+    assert len(completions) == 1 and completions[0]["status"] == "error"

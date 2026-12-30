@@ -208,3 +208,24 @@ def next_cron_datetime(cron_expr: str, base_dt: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=base_dt.tzinfo)
     return value
+
+
+def is_one_shot_cron_expr(expr: str, *, timezone: str = "Asia/Shanghai") -> bool:
+    """表达式是否只会触发一次（真一次性）。
+
+    判定与调度器的自然过期语义保持一致：算出第一次触发时刻后，再也算不出第二次
+    就视为一次性。字段白名单会漏掉 ``L`` 日、月份缩写这类合法写法，所以直接问
+    croniter。非法或永不匹配的表达式返回 False，交给既有校验去报错。
+    """
+    try:
+        normalized = normalize_cron_expr(expr)
+        first = next_cron_datetime(
+            normalized, _validation_base_datetime(normalized, timezone)
+        )
+    except Exception:  # noqa: BLE001 - 非法/永不匹配的表达式交给既有校验报错
+        return False
+    try:
+        next_cron_datetime(normalized, first)
+    except Exception as exc:  # noqa: BLE001 - croniter raises several internal types
+        return is_croniter_no_next_date(exc)
+    return False

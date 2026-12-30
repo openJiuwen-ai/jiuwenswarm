@@ -403,6 +403,32 @@ class TestSessionAdapter:
         assert resp.ok is True
         assert resp.payload["sessions"][0]["work_mode"] == DEFAULT_WEB_WORK_MODE
 
+    async def test_web_channel_list_projects_expert_template(self, patched_sessions) -> None:
+        expert = {
+            **_TEAM_SESSION,
+            "session_id": "sess-expert",
+            "session_equipment": {
+                "agent_template_name": "demo-expert",
+                "plugin_names": ["p1"],
+                "mcp": ["m1"],
+            },
+        }
+        plain = {
+            **_TEAM_SESSION,
+            "session_id": "sess-plain",
+            "session_equipment": {"agent_template_name": "", "plugin_names": ["p1"]},
+        }
+        legacy = {**_TEAM_SESSION, "session_id": "sess-legacy"}
+        patched_sessions([expert, plain, legacy], 3)
+
+        resp = await SessionAdapter().handle(_request(ReqMethod.SESSION_LIST))
+
+        assert resp.ok is True
+        items = {item["session_id"]: item for item in resp.payload["sessions"]}
+        assert items["sess-expert"]["session_equipment"] == {"agent_template_name": "demo-expert"}
+        assert "session_equipment" not in items["sess-plain"]
+        assert "session_equipment" not in items["sess-legacy"]
+
     async def test_tui_channel_keeps_raw_metadata(self, patched_sessions) -> None:
         patched_sessions([_TEAM_SESSION], 1)
         resp = await SessionAdapter().handle(
@@ -1432,6 +1458,33 @@ async def test_config_adapter_executes_panel_get_in_agentserver_context() -> Non
 
 
 @pytest.mark.asyncio
+async def test_config_adapter_config_get_overlays_gate_with_request(monkeypatch) -> None:
+    """config.get 叠加 swarmflow 门禁时透传原始请求（issue #8769）。
+
+    条件策略按请求身份命中要求 overlay 拿到真实 request——身份承载在
+    envelope user_id（gateway 代理契约），透传断链会退回空身份 fail-closed。
+
+    范围说明：web 控制面 CONFIG_GET 由 front 路由（MethodRouter）派
+    config_service 处理，不经执行面 ConfigAdapter——本用例只验证执行面
+    （worker overlay 代理路径）的透传契约，不作为 web 首屏修复的验证；
+    web 路径回归见 test_config_panel_reads.py 的控制面 CONFIG_GET 用例。
+    """
+    from jiuwenswarm.server.runtime.gateway_adapter import config_adapter as adapter_module
+
+    seen: list = []
+
+    async def _spy(channel, request):
+        seen.append(request)
+
+    monkeypatch.setattr(adapter_module, "overlay_swarmflow_gate", _spy)
+    request = _request(ReqMethod.CONFIG_GET, user_id="test")
+    response = await ConfigAdapter().handle(request)
+
+    assert response.ok is True
+    assert seen == [request]
+
+
+@pytest.mark.asyncio
 async def test_config_adapter_command_model_forces_local_execution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1784,6 +1837,11 @@ class TestParseIntParam:
         assert parse_int_param({"limit": "abc"}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({"limit": True}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({}, "limit", 20, minimum=1, maximum=200) == 20
+        # "²".isdigit() is True but int("²") raises ValueError.
+        assert parse_int_param({"limit": "²"}, "limit", 20, minimum=1, maximum=200) == 20
+        # Overlong digit strings exceed int()'s max str digits limit.
+        overlong = "9" * 5000
+        assert parse_int_param({"limit": overlong}, "limit", 20, minimum=1, maximum=200) == 20
 
 
 @pytest.mark.asyncio

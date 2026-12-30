@@ -66,7 +66,7 @@ export function LogsPanel({ isConnected: _isConnected }: LogsPanelProps) {
   const fetchLogs = useCallback(async () => {
     setLoading(true);
     try {
-      const filePath = encodeURIComponent('agent/.logs/ws-dev.log');
+      const filePath = encodeURIComponent('logs/channel/web/ws-dev.log');
       // tail_bytes keeps the per-poll transfer bounded: the server returns only
       // the trailing 256 KiB regardless of how large ws-dev.log has grown, and
       // parseJsonlTail still takes the last 300 lines from that window.
@@ -169,7 +169,7 @@ export function LogsPanel({ isConnected: _isConnected }: LogsPanelProps) {
           <div>
             <h2 data-testid="logs-panel-title" className="text-lg font-semibold">{t('logsPanel.title')}</h2>
             <p data-testid="logs-panel-source" className="text-sm text-text-muted mt-1">
-              {t('logsPanel.dataSource')}: <span className="mono text-xs">agent/.logs/ws-dev.log</span>
+              {t('logsPanel.dataSource')}: <span className="mono text-xs">logs/channel/web/ws-dev.log</span>
             </p>
           </div>
           <div data-testid="logs-panel-actions" className="flex items-center gap-2">

@@ -24,6 +24,17 @@ export interface SlotSelection {
   shown: WebUIInstanceSnapshot[];
 }
 
+export interface SlotClassification {
+  /** Instances visible under client preferences (including error-only records) and within slot capacity, in table order. */
+  visible: WebUIInstanceSnapshot[];
+  /** Instances hidden by client preferences, in table order. */
+  hidden: WebUIInstanceSnapshot[];
+  /** Instances whose preference visibility lookup threw an error, in table order. */
+  invalid: WebUIInstanceSnapshot[];
+  /** Visible and visibility-error instances together in table order, bounded by slot display/capacity rules. */
+  shown: WebUIInstanceSnapshot[];
+}
+
 /**
  * 按实例表顺序取出一个挂载区的实例，并套用该槽位的规则：
  * - 被客户端偏好隐藏的实例不显示，也不占名额；偏好读不出来时按显示处理，交给错误边界呈现。
@@ -40,6 +51,72 @@ export function selectSlotInstances(
 ): SlotSelection {
   return selectShownInstances(runtime.getCatalog(), runtime.getScopeSnapshot(sessionId, slotId).instanceKeys,
     (key) => runtime.getInstance(key), slotId, filter);
+}
+
+/**
+ * Classify instances of a mounted slot into visible, preference-hidden, and visibility-error buckets.
+ * Unlike `selectSlotInstances`, preference lookup errors are separated into `invalid` so declarative
+ * hosts can skip broken entries without breaking the entire container.
+ */
+export function classifySlotInstances(
+  runtime: WebUIRuntime,
+  sessionId: string,
+  slotId: string,
+  filter: SlotInstanceFilter = {},
+): SlotClassification {
+  return classifyShownInstances(
+    runtime.getCatalog(),
+    runtime.getScopeSnapshot(sessionId, slotId).instanceKeys,
+    (key) => runtime.getInstance(key),
+    slotId,
+    filter,
+  );
+}
+
+/**
+ * The same classification for instances of a scope given by their keys in table order.
+ */
+export function classifyShownInstances(
+  catalog: WebUICatalog,
+  instanceKeys: readonly string[],
+  getInstance: (key: string) => WebUIInstanceSnapshot | undefined,
+  slotId: string,
+  filter: SlotInstanceFilter = {},
+): SlotClassification {
+  const rule = catalog.getSlot(slotId);
+  if (!rule) {
+    return { visible: [], hidden: [], invalid: [], shown: [] };
+  }
+  const visibleCandidates: WebUIInstanceSnapshot[] = [];
+  const shownCandidates: WebUIInstanceSnapshot[] = [];
+  const hidden: WebUIInstanceSnapshot[] = [];
+  const invalid: WebUIInstanceSnapshot[] = [];
+  for (const key of instanceKeys) {
+    const instance = getInstance(key);
+    if (!instance || !selected(instance.target, filter)) continue;
+    if (!instance.frame) {
+      visibleCandidates.push(instance);
+      shownCandidates.push(instance);
+      continue;
+    }
+    try {
+      if (readInstanceVisibility(instance.frame)) {
+        visibleCandidates.push(instance);
+        shownCandidates.push(instance);
+      } else {
+        hidden.push(instance);
+      }
+    } catch {
+      invalid.push(instance);
+      shownCandidates.push(instance);
+    }
+  }
+  return {
+    visible: withinCapacity(visibleCandidates, rule, filter.maxVisible),
+    hidden,
+    invalid,
+    shown: withinCapacity(shownCandidates, rule, filter.maxVisible),
+  };
 }
 
 /**

@@ -504,6 +504,12 @@ class GroupExecutions:
                 raise GroupError("CONFLICT", "completed execution cannot be modified")
             if expected_status is not None and record["status"] != expected_status:
                 raise GroupError("CONFLICT", f"cannot resume execution from status '{record['status']}'")
+            if record["execution_kind"] == "agent" and status == "running" and record["status"] in TERMINAL:
+                active = self.active(record["member_name"])
+                if active is not None:
+                    raise GroupError("MEMBER_BUSY", "member already has an active execution")
+                # A retry can run on a different worker after the previous owner exited.
+                record["owner"] = lifecycle.current_runtime_owner()
             if pause_subtasks:
                 _discard_staged_result(record)
             record["status"] = status

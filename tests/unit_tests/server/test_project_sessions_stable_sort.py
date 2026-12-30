@@ -68,3 +68,28 @@ def test_project_cron_sessions_tied_timestamps_are_stable(monkeypatch):
         payload, err, _ = pq.load_project_cron_sessions({"project_id": "p1"}, "u")
         assert err is None
         assert _ids(payload) == expected
+
+
+def test_project_sessions_invalid_offset_preserves_limit(monkeypatch):
+    _patch(monkeypatch, _web_sessions())
+    payload, err, _ = pq.load_project_sessions({"project_id": "p1", "limit": " 2 ", "offset": "²"}, "u")
+    assert err is None
+    assert _ids(payload) == ["s_new", "s_c"]
+
+
+def test_project_sessions_invalid_limit_preserves_offset(monkeypatch):
+    _patch(monkeypatch, _web_sessions())
+    payload, err, _ = pq.load_project_sessions({"project_id": "p1", "limit": "²", "offset": "１"}, "u")
+    assert err is None
+    assert _ids(payload) == ["s_c", "s_b", "s_a", "s_old"]
+
+
+def test_project_cron_sessions_invalid_offset_defaults_to_first_page(monkeypatch):
+    sessions = [
+        {"session_id": f"__cron___{i}", "channel_id": "__cron__", "cron_id": "job1", "last_user_message_at": _TS}
+        for i in ("1a12e13faa0", "1a12e142134")
+    ]
+    _patch(monkeypatch, sessions)
+    payload, err, _ = pq.load_project_cron_sessions({"project_id": "p1", "limit": 1.0, "offset": "²"}, "u")
+    assert err is None
+    assert _ids(payload) == ["__cron___1a12e142134"]

@@ -504,3 +504,75 @@ async def test_repeated_worker_deaths_exhaust_budget_with_a_visible_failure(isol
     await recovery.TeamRecoveryService(restore, publish).recover_once()
     restore.assert_not_awaited()
     assert visible[0]["state"] == "recovery_failed"
+
+
+def test_manual_team_cards_survive_handoff_and_are_consumed_once(isolated, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(recovery, "is_enterprise", lambda: True)
+    sid = "session-a"
+    token = recovery.begin(sid, isolated)
+    event = {
+        "event_type": "chat.ask_user_question", "source": "permission_interrupt", "kind": "permission",
+        "request_id": "write", "interrupt_id": "one", "questions": [{"question": "Write file?"}],
+        "member_name": "alice", "answers": ["never persist"],
+    }
+    recovery.observe(sid, token, event)
+    recovery.observe(sid, token, {**event, "member_name": "bob", "interrupt_id": "two"})
+    recovery.observe(sid, token, {**event, "interrupt_id": "smart", "questions": [{"card_id": "tiv_1"}]})
+    recovery.observe(sid, token, {**event, "kind": "skill_authorization", "interrupt_id": "skill"})
+    recovery.observe(sid, token, {"event_type": "team.idle"})
+    cards = recovery.pending_tool_cards(sid)
+    assert {c["interrupt_id"] for c in cards} == {"one", "two"}
+    assert all("answers" not in card for card in cards)
+    token = recovery.begin(sid, isolated)
+    assert not recovery.consume_tool_card(sid, "other", "one")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: recovery.consume_tool_card(sid, "write", "one"), range(2)))
+    assert sorted(results) == [False, True]
+    recovery.observe(sid, token, event)
+    assert [card["interrupt_id"] for card in recovery.pending_tool_cards(sid)] == ["two"]
+    assert recovery.stop(sid, "cancelled")
+    assert not recovery.pending_tool_cards(sid)
+    assert not recovery.consume_tool_card(sid, "write", "two")
+
+
+def test_personal_team_has_no_enterprise_tool_snapshots(isolated, monkeypatch):
+    monkeypatch.setattr(recovery, "is_enterprise", lambda: False)
+    token = recovery.begin("session-a", isolated)
+    recovery.observe("session-a", token, {
+        "event_type": "chat.ask_user_question", "source": "permission_interrupt", "kind": "permission",
+        "request_id": "write", "interrupt_id": "one", "questions": [{"question": "Write file?"}],
+    })
+    assert "team_tool_cards" not in lifecycle.state("session", "session-a")
+    assert not recovery.pending_tool_cards("session-a")
+
+
+@pytest.mark.asyncio
+async def test_approval_handoff_waits_for_teammate_ready(monkeypatch):
+    from time import monotonic
+
+    from jiuwenswarm.agents.harness.team import team_manager
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+
+    answer = object()
+    member = SimpleNamespace(
+        coordination=SimpleNamespace(is_running=False),
+        owns_pending_interrupt_answer=Mock(return_value=True),
+    )
+    leader = SimpleNamespace(
+        owns_pending_interrupt_answer=Mock(return_value=False),
+        spawn_manager=SimpleNamespace(spawned_handles={"tester": SimpleNamespace(agent_ref=member)}),
+    )
+    team = SimpleNamespace(current_session_id="session-a", agent=leader)
+    pool = SimpleNamespace(get=AsyncMock(return_value=team))
+    monkeypatch.setattr(team_helpers, "_pending_team_answer", lambda *_: True)
+    monkeypatch.setattr(team_manager, "_runner_team_runtime_manager", lambda _: SimpleNamespace(pool=pool))
+    wait = team_helpers._wait_for_approval_owner
+    assert not await wait("team-a", "session-a", answer, monotonic() + 0.05)
+    member.owns_pending_interrupt_answer.assert_not_called()
+    member.coordination.is_running = True
+    assert await wait("team-a", "session-a", answer, monotonic() + 1)
+    member.owns_pending_interrupt_answer.assert_called_once_with(answer)
+    team.current_session_id = "other"
+    assert not await wait("team-a", "session-a", answer, monotonic() + 1)

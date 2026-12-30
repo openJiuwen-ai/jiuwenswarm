@@ -238,22 +238,15 @@ class SDKExecutionDriver:
                     and not owner._goal_record_is_active()
                 ):
                     await previous.wait()
-            self._bind_background_output(request)
-            stream = await owner._instance.attach_output()
-            if stream is None and (answer is not None or not send_without_output):
-                if answer is not None:
-                    raise RootPermissionQueueError(
-                        "permission_queue_output_unavailable"
-                    )
-                owner._permission_dispatch.release(inputs)
-                return None, False
+            # Web may have cached this session before its cron run completed.
+            # Restore that run once before accepting the first Web follow-up, and
+            # do it before claiming the output lease: the interaction supervisor
+            # closes an idle lease as finished, and a lease that finishes between
+            # attach_output() and send_input() never dispatches this round.
             if (
-                stream is not None
-                and answer is None
+                answer is None
                 and owner._should_refresh_cron_web_context(request, send_without_output=send_without_output)
             ):
-                # Web may have cached this session before its cron run completed.
-                # Restore that run once before accepting the first Web follow-up.
                 try:
                     from jiuwenswarm.agents.harness.common.session_ops_service import (
                         warmup_session_context,
@@ -273,6 +266,15 @@ class SDKExecutionDriver:
                         "session_id=%s error=%s", request.session_id, exc,
                     )
                     raise
+            self._bind_background_output(request)
+            stream = await owner._instance.attach_output()
+            if stream is None and (answer is not None or not send_without_output):
+                if answer is not None:
+                    raise RootPermissionQueueError(
+                        "permission_queue_output_unavailable"
+                    )
+                owner._permission_dispatch.release(inputs)
+                return None, False
             if stream is not None:
                 from jiuwenswarm.server.runtime.agent_adapter.output_handoff import (
                     OutputHandoff,
@@ -410,6 +412,10 @@ class SDKExecutionDriver:
                         if request.params.get("model_selection") is not None else {}
                     ),
                     **({"moa_enabled": request.params["moa_enabled"]} if "moa_enabled" in request.params else {}),
+                    **(
+                        {"moa_model_enabled": request.params["moa_model_enabled"]}
+                        if "moa_model_enabled" in request.params else {}
+                    ),
                     **owner.moa_access_kwargs(request),
                 )
                 try:
@@ -1002,6 +1008,7 @@ class SDKExecutionDriver:
         if image_steer:
             inputs, media_items = await owner._prepare_steer_image_inputs(request, inputs)
         prepared = await owner._prepare_root_input_dispatch(request, inputs)
+        owner._inject_extension_config_into_inputs(prepared)
         try:
             if instance.active_round is None or not instance.has_output_stream():
                 if image_steer:

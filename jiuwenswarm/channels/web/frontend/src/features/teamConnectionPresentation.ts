@@ -88,3 +88,16 @@ export function shouldPresentTeamMemberIdle(
 ): boolean {
   return Boolean(presentation?.memberIds.includes(memberId) && isRunningTeamMemberStatus(status));
 }
+
+/**
+ * 对话与工具状态使用的运行态口径：成员存储状态是运行中，但断连或运行时不可用时
+ * 卡片已经按空闲展示，此时不再视为运行中，无结果的工具调用才能按已结束收尾。
+ */
+export function isTeamMemberPresentedRunning(
+  runningStatus: boolean,
+  memberId: string,
+  status: string | undefined,
+  presentation: TeamConnectionPresentation | null | undefined,
+): boolean {
+  return runningStatus && !shouldPresentTeamMemberIdle(memberId, status ?? '', presentation);
+}

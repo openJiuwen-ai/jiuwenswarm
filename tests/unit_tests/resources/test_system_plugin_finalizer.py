@@ -172,6 +172,9 @@ class Interactive:
             field = request.payload["args"]["field"]
             root = RenderNode("Text", {"value": f"{field}={data['checked']}"})
         elif MODE == "mounted" and request.event_type == "ui.ready":
+            other = RenderTarget(target.session_id, target.slot_id, target.package_id, "other")
+            preview = RenderNode("Iframe", {"title": "Preview", "srcDoc": "<p>Preview</p>"})
+            await ops.ui.render(UiRenderInput(other, preview))
             view = RenderTarget(target.session_id, target.slot_id, target.package_id, "detail")
             root = RenderNode("Panel", {"title": "View"}, children=(RenderNode("Text", {"value": "Data"}),))
         elif request.event_type == "ui.click" and MODE not in ("mounted", "missing"):
@@ -245,13 +248,22 @@ def test_change_cannot_reuse_a_matching_render_from_before_the_action(tmp_path: 
     assert not output.exists()
 
 
-@pytest.mark.parametrize("expected", ["Box", "Panel"])
+@pytest.mark.parametrize("expected", ["Text", "Panel"])
 def test_ui_root_checks_the_actual_component(tmp_path: Path, expected: str) -> None:
+    output = tmp_path / "ready.zip"
+    result = _run(tmp_path, "finalize_package.py", TEMPLATE, output, *UI_ARGS[:2], "--ui-root", expected)
+    assert result.returncode == (0 if expected == "Text" else 1), result.stdout + result.stderr
+    assert output.is_file() == (expected == "Text")
+
+
+def test_ui_root_rejects_ambiguous_instances_in_the_same_slot(tmp_path: Path) -> None:
     source = _interactive_plugin(tmp_path, "iframe")
     output = tmp_path / "interactive.zip"
-    result = _run(tmp_path, "finalize_package.py", source, output, *UI_ARGS[:2], "--ui-root", expected)
-    assert result.returncode == (0 if expected == "Box" else 1), result.stdout + result.stderr
-    assert output.is_file() == (expected == "Box")
+    result = _run(tmp_path, "finalize_package.py", source, output, *UI_ARGS[:2], "--ui-root", "Box")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Ambiguous render for conversation.input.above" in result.stdout
+    assert "actions" in result.stdout and "summary" in result.stdout
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(

@@ -133,8 +133,9 @@ def _select_version(rows: list[dict], previous: list[dict], last: str) -> str:
         if not row["enabled"]:
             row["status"] = "disabled"
         elif not row["active"]:
-            # An older host may have left an unfinished WebUI upgrade beside a live copy.
-            if row.get("domain") != DOMAIN_WEBUI or row.get("status") != "pending":
+            # Don't turn a waiting WebUI upgrade into a standby copy on restart.
+            waiting_upgrade = row["domain"] == DOMAIN_WEBUI and row.get("status") == "pending" and selected["enabled"]
+            if not waiting_upgrade:
                 row["status"] = "standby"
         elif row.get("status") != "active":
             row["status"] = "pending"

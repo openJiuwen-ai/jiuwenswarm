@@ -34,6 +34,7 @@ export interface SystemPluginSummary {
   installed: boolean;
   active: boolean;
   enabled: boolean;
+  canToggle?: boolean;
   /** Hub popularity fields, reserved for future UI use. */
   publisherName?: string;
   installCount?: number;

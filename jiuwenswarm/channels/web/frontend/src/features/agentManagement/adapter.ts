@@ -90,11 +90,12 @@ function normalizeTags(tags: RawAgentTag[] | undefined, locale: SupportedLocale)
     .filter((tag) => tag.label.length > 0);
 }
 
-function normalizeAvatarUrl(value: string | undefined): string | null {
+export function normalizeAvatarUrl(value: string | null | undefined): string | null {
   const avatar = value?.trim() || '';
   if (avatar.startsWith('/file-api/download?')) {
     const userId = resolveUserId();
-    const routed = userId ? `${avatar}&user_id=${encodeURIComponent(userId)}` : avatar;
+    const hasUser = new URLSearchParams(avatar.slice(avatar.indexOf('?') + 1)).has('user_id');
+    const routed = userId && !hasUser ? `${avatar}&user_id=${encodeURIComponent(userId)}` : avatar;
     const base = getApiBase();
     return base ? `${base}${routed}` : routed;
   }
@@ -160,10 +161,12 @@ export function normalizeAgentGroupDetail(raw: RawAgentGroupDetail, locale: Supp
     updatedAt: raw.updatedAt || '',
     details: raw.details || '',
     persona: raw.persona || '',
+    personaLanguage: raw.personaLanguage || '',
     leaderId: raw.leaderId || 'leader',
     quickInputs: (raw.quickInputs || [])
       .map(item => resolveLocalizedText(item, locale))
       .filter(item => item.length > 0),
+    groupSkills: (raw.groupSkills || []).map(item => normalizeCapability(item, locale)),
   };
 }
 
@@ -181,7 +184,7 @@ export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, lo
     ...(typeof raw.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
     ...(typeof raw.updateAvailable === 'boolean' ? { updateAvailable: raw.updateAvailable } : {}),
     tags: normalizeTags(raw.tags, locale),
-    avatarUrl: raw.avatar ? raw.avatar : null,
+    avatarUrl: normalizeAvatarUrl(raw.avatar),
     ...(typeof raw.version === 'string' && raw.version ? { version: raw.version } : {}),
     ...(raw.teamCompatible
       ? {

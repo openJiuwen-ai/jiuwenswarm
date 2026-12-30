@@ -309,12 +309,38 @@ class MethodRouter:
                                     and projection.state in {"succeeded", "failed", "cancelled", "interrupted"}):
                                 snapshot["recovery_pending"] = False
                                 snapshot["history_required"] = True
+                        can_resume = projection is not None and projection.state in (
+                            "waiting_for_control", "interrupted",
+                        )
+                        worker_ready = bool(snapshot.get("worker_instance")) and not snapshot.get("recovery_pending")
+                        if request.channel_id == "web" and can_resume and worker_ready:
+                            from jiuwenswarm.enterprise.edition import is_enterprise
+                            from jiuwenswarm.server.web_approval import restore_snapshot
+
+                            if is_enterprise() and await asyncio.to_thread(
+                                restore_snapshot, session_id, snapshot, request,
+                            ):
+                                foreign_unfinished = False
                         if foreign_unfinished:
                             snapshot = {**snapshot, "recovery_pending": True,
                                         "recovery_reason": "previous_worker_unresolved"}
                         if not isinstance(snapshot.get("is_processing"), bool):
                             snapshot = {**snapshot, "recovery_pending": True,
                                         "recovery_reason": snapshot.get("recovery_reason") or "state_unavailable"}
+                        if session_id:
+                            from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+                            from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
+
+                            try:
+                                team_recovery = await asyncio.to_thread(recovery_snapshot, session_id)
+                            except (LifecycleError, OSError, ValueError):
+                                logger.warning(
+                                    "[Front] metadata team recovery state unavailable session_id=%s",
+                                    session_id, exc_info=True,
+                                )
+                            else:
+                                if team_recovery:
+                                    snapshot = {**snapshot, "team_recovery": team_recovery}
                         response.payload = {**response.payload, "runtime": snapshot}
                         if snapshot.get("recovery_pending") is True:
                             # Metadata contains session facts, not a

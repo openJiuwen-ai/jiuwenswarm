@@ -44,7 +44,11 @@ from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
-from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
+from jiuwenswarm.runtime.session.model import (
+    AnswerInFlightError,
+    NoControlTargetError,
+    PermissionCardExpiredError,
+)
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
 from jiuwenswarm.server.middleware.chat import should_trigger_before_chat_request
@@ -314,6 +318,31 @@ class ExecutionRequests:
         except Exception:  # noqa: BLE001 - an unknown backend retains its barrier
             return True
 
+    async def _dispatch_table_request(
+        self,
+        ws: Any,
+        request: AgentRequest,
+        send_lock: asyncio.Lock,
+    ) -> None:
+        """Dispatch through the shared table; answer a table miss explicitly.
+
+        Methods routed here are known protocol RPCs, not chat input. When no
+        handler is registered for the current edition they must fail with
+        METHOD_NOT_FOUND instead of falling through to the chat tail.
+        """
+        from jiuwenswarm.server.context import build_ws_request_context
+        from jiuwenswarm.server.dispatch import try_dispatch
+
+        if await try_dispatch(build_ws_request_context(self, ws, request, send_lock)):
+            return
+        wire = self.services.error_payload(
+            request,
+            f"unknown method: {request.req_method.value}",
+            "METHOD_NOT_FOUND",
+        )
+        async with send_lock:
+            await self.services.send(ws, wire)
+
     async def dispatch_parsed_request(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
@@ -565,6 +594,8 @@ class ExecutionRequests:
                 # A released view only cleans up its existing association;
                 # its exact identity is checked even if the Session archived.
                 "session.detach",
+                # Identity-only quota read; carries no session-scoped state.
+                "team.quota.get",
             }
             # 仅广场/目录只读 RPC 跳过会话存活校验（#5886）。不要复用
             # _is_stateless_method_request：其前缀含 skills.toggle / rebuild 等写操作。
@@ -572,11 +603,22 @@ class ExecutionRequests:
                 guarded_method not in unguarded_methods
                 and not self._skips_session_lifecycle_guard(request)
             ):
+                guard_session_id = str(
+                    guarded_params.get("session_id") or request.session_id or ""
+                )
+                if guarded_method == "team.list":
+                    guard_session_id = self._team_list_guard_session_id(request)
+                elif guarded_method in self._TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS:
+                    guard_session_id = self._team_control_plane_guard_session_id(
+                        request
+                    )
+                elif guarded_method in self._TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS:
+                    guard_session_id = str(
+                        guarded_params.get("session_id") or ""
+                    ).strip()
                 try:
                     guard(
-                        str(
-                            guarded_params.get("session_id") or request.session_id or ""
-                        ),
+                        guard_session_id,
                         str(guarded_params.get("project_id") or ""),
                     )
                 except LifecycleError as exc:
@@ -718,6 +760,27 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.TEAM_SESSION_BIND:
                 await self._handle_team_session_bind(ws, request, send_lock)
                 return
+            if request.req_method in {
+                ReqMethod.TEAM_LIST,
+                ReqMethod.TEAM_QUOTA_GET,
+                ReqMethod.TEAM_CREATE,
+                ReqMethod.TEAM_GET,
+                ReqMethod.TEAM_STOP,
+                ReqMethod.TEAM_MEMBER_JOIN,
+                ReqMethod.TEAM_MEMBER_LEAVE,
+                ReqMethod.TEAM_MEMBERS_LIST,
+                ReqMethod.ORG_EXPERT_TEAMS_ADD,
+            }:
+                # 团队目录/控制面 RPC（含专家团队批量添加）的 handler 位于
+                # dispatch.HANDLERS，统一经 try_dispatch 分发，避免落入聊天兜底产生副作用。
+                if request.req_method == ReqMethod.TEAM_LIST:
+                    if self._team_list_uses_legacy_handler(request):
+                        # 会话态保留旧处理器，维持 expert_requests /
+                        # organization_requests / organization_owner_stopped 契约。
+                        await self._handle_team_list(ws, request, send_lock)
+                        return
+                await self._dispatch_table_request(ws, request, send_lock)
+                return
             if request.req_method == ReqMethod.TEAM_DELETE:
                 await self._handle_team_delete(ws, request, send_lock)
                 return
@@ -766,18 +829,9 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.TEAM_MEMBERS_GET:
                 await self._handle_team_members_get(ws, request, send_lock)
                 return
-            if request.req_method == ReqMethod.TEAM_LIST:
-                await self._handle_team_list(ws, request, send_lock)
-                return
             if request.req_method == ReqMethod.ORG_SNAPSHOT:
                 await self._handle_org_snapshot(ws, request, send_lock)
                 return
-            if request.req_method in {ReqMethod.ORG_EXPERT_TEAMS_ADD, ReqMethod.TEAM_QUOTA_GET}:
-                from jiuwenswarm.server.context import build_ws_request_context
-                from jiuwenswarm.server.dispatch import try_dispatch
-
-                if await try_dispatch(build_ws_request_context(self, ws, request, send_lock)):
-                    return
             if request.req_method == ReqMethod.COMMAND_ADD_DIR:
                 await self._handle_command_add_dir(ws, request, send_lock)
                 return
@@ -789,6 +843,12 @@ class ExecutionRequests:
                 return
             if request.req_method == ReqMethod.COMMAND_COMPACT_PARTIAL:
                 await self._handle_command_compact_partial(ws, request, send_lock)
+                return
+            if request.req_method == ReqMethod.COMMAND_COMPACT_STATUS:
+                from jiuwenswarm.server.context import build_ws_request_context
+                from jiuwenswarm.server.dispatch import try_dispatch
+
+                await try_dispatch(build_ws_request_context(self, ws, request, send_lock))
                 return
             if request.req_method == ReqMethod.COMMAND_CONTEXT:
                 await self._handle_command_context(ws, request, send_lock)
@@ -1823,16 +1883,23 @@ class ExecutionRequests:
                     on_control_event=_send_control_event,
                 )
 
-            for event in events:
+            failure_reported = False
+            for position, event in enumerate(events):
                 outcome_tracker.observe(event)
                 await self._persist_repeated_session_question(event, resume_state)
-                await self._send_runtime_event(
+                sent_original = await self._send_runtime_event(
                     ws,
                     event,
                     send_lock,
                     streaming=False,
                     sequence=0,
                 )
+                if sent_original and not failure_reported:
+                    # Same rule as the stream path: report only when the error
+                    # frame itself reached the client, not a size fallback.
+                    failure_reported = self._report_turn_failure(
+                        request, event, started=position > 0, streaming=False,
+                    )
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             resume_outcome = outcome_tracker.outcome()
@@ -2752,6 +2819,7 @@ class ExecutionRequests:
                 self._expert_stream_requests[current_task] = request
 
         chunk_count = 0
+        failure_reported = False
         outcome_tracker = _TurnOutcomeTracker()
         keepalive = _StreamKeepalive(
             ws,
@@ -2825,6 +2893,13 @@ class ExecutionRequests:
                         request.request_id,
                     )
                     return
+                if sent_original and not failure_reported:
+                    # The error frame reached the client: report the failed turn
+                    # to extensions. An error sent as the first frame is a
+                    # refusal before the turn started and is not reported.
+                    failure_reported = self._report_turn_failure(
+                        request, event, started=chunk_count > 1, streaming=True,
+                    )
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             resume_outcome = outcome_tracker.outcome()
@@ -3073,6 +3148,12 @@ class ExecutionRequests:
         streaming: bool,
         sequence: int,
     ) -> bool:
+        """Send one runtime event to the client.
+
+        Returns whether the frame reached the client as encoded. A frame that
+        is too large for the transport is replaced by a short fallback, in
+        which case the client did not receive this event.
+        """
         if event.event_type == PLAN_MODE_EXITED_EVENT_TYPE:
             await self.send_push(
                 {
@@ -3156,6 +3237,88 @@ class ExecutionRequests:
         async with send_lock:
             return await self.services.send(ws, wire)
 
+    def _report_turn_failure(
+        self, request: AgentRequest, event: RuntimeEvent, *, started: bool, streaming: bool
+    ) -> bool:
+        """Report a failed turn to extensions once its error reached the client.
+
+        Returns whether a notification was scheduled, so one request reports
+        its first terminal error only. A heartbeat run and a turn that failed
+        before it started are not reported.
+
+        ``streaming`` says which path sent the error frame. The payload is
+        built by the same rules as ``_send_runtime_event`` for that path, so
+        extensions see the error text and code the client was given.
+        """
+
+        from jiuwenswarm.extensions_v2.event_types.session_turn_failure import (
+            build_turn_failure,
+            notify_turn_failure,
+        )
+
+        if not started or self._is_heartbeat_request(request):
+            return False
+        payload = self._client_error_payload(event, streaming=streaming)
+        failure = build_turn_failure(
+            session_id=str(event.session_id or request.session_id or ""),
+            request_id=str(event.request_id or request.request_id or ""),
+            channel_id=str(event.channel_id or request.channel_id or ""),
+            event_type=str(event.event_type or ""),
+            ok=bool(event.ok),
+            payload=payload,
+        )
+        if failure is None:
+            return False
+        return notify_turn_failure(failure, metadata=self._turn_failure_metadata(request)) is not None
+
+    def _client_error_payload(self, event: RuntimeEvent, *, streaming: bool) -> dict[str, Any]:
+        """Return the error payload the client was given for ``event``.
+
+        Mirrors the three branches of ``_send_runtime_event``: a failed
+        ``runtime.error`` is answered with ``error``, ``code`` and ``mcp_names``
+        only; a streamed failure becomes ``chat.error`` with the model error
+        classified; a failure on the unary path is sent as it is.
+        """
+        if not event.ok and event.event_type == "runtime.error":
+            source = event.payload if isinstance(event.payload, dict) else {}
+            error_value = source.get("error")
+            payload = {
+                "error": str(error_value if error_value is not None else "Runtime execution failed"),
+            }
+            code = source.get("code")
+            if isinstance(code, str) and code:
+                payload["code"] = code
+            return payload
+        payload = dict(event.payload) if isinstance(event.payload, dict) else {}
+        if streaming:
+            if not event.ok:
+                payload["event_type"] = "chat.error"
+                payload.setdefault("error", "Runtime execution failed")
+            if payload.get("event_type") == "chat.error":
+                self._annotate_model_error(payload, event.session_id)
+        return payload
+
+    @staticmethod
+    def _is_heartbeat_request(request: AgentRequest) -> bool:
+        """Whether the request runs a scheduled heartbeat job."""
+
+        params = request.params if isinstance(request.params, dict) else {}
+        automation = params.get("automation")
+        return isinstance(automation, dict) and automation.get("kind") == "heartbeat"
+
+    @staticmethod
+    def _turn_failure_metadata(request: AgentRequest) -> dict[str, Any]:
+        """Host facts handed to plugins with a turn failure."""
+
+        metadata: dict[str, Any] = {}
+        if request.channel_id:
+            metadata["channel_id"] = request.channel_id
+        request_metadata = getattr(request, "metadata", None)
+        ws_id = str(request_metadata.get("ws_id") or "").strip() if isinstance(request_metadata, dict) else ""
+        if ws_id:
+            metadata["ws_id"] = ws_id
+        return metadata
+
     async def _try_start_heartbeat_runtime(self) -> bool:
         """Best-effort idempotent recovery after checkpointer readiness."""
         if self._heartbeat_runtime.is_available:
@@ -3232,6 +3395,8 @@ class ExecutionRequests:
             return False
         if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
             return False
+        if isinstance(error, PermissionCardExpiredError):
+            return True
         card_id = answers[0].get("card_id")
         return (
             isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512
@@ -3439,6 +3604,9 @@ class ExecutionRequests:
                     code="BAD_REQUEST",
                 )
 
+            if "moa_model_enabled" in params and not isinstance(params["moa_model_enabled"], bool):
+                raise SessionProvisionError("moa_model_enabled must be a boolean", code="BAD_REQUEST")
+
             if "moa_enabled" in params and not isinstance(params["moa_enabled"], bool):
                 raise SessionProvisionError("moa_enabled must be a boolean", code="BAD_REQUEST")
 
@@ -3456,6 +3624,7 @@ class ExecutionRequests:
 
             runtime = self._execution_runtime()
             await runtime.start()
+            is_app_role = params.get("execution_profile") == "app_role"
             prepared = await runtime.prepare_session_create(
                 SessionCreateInput(
                     channel_id=channel_id,
@@ -3490,12 +3659,15 @@ class ExecutionRequests:
                     model_selection=params.get("model_selection"),
                     model_mode=params.get("model_mode"),
                     moa_enabled=params.get("moa_enabled"),
+                    moa_model_enabled=params.get("moa_model_enabled"),
                     cron_id=str(params.get("cron_id") or "").strip(),
                     client_app=str(params.get("client_app") or "").strip(),
                     execution_profile=params.get("execution_profile", "default"),
                     role_instructions=params.get("role_instructions", ""),
                     npc_team=params.get("npc_team"),
                     role_tools=params.get("tools"),
+                    role_mcp=params.get("mcp") if is_app_role else None,
+                    role_app_instance=params.get("app_instance") if is_app_role else None,
                     npc_session=params.get("npc_session", False),
                 )
             )
@@ -3516,6 +3688,7 @@ class ExecutionRequests:
                 "workMode": result.work_mode,
                 "persist_session": result.persist_session,
                 "moa_enabled": result.moa_enabled,
+                "moa_model_enabled": result.moa_model_enabled,
                 "prewarm_hit": result.prewarm_hit,
                 "prewarm_status": result.prewarm_status,
             }
@@ -3569,6 +3742,8 @@ class ExecutionRequests:
             if response_delivered:
                 return
             payload = {"error": str(error)}
+            if error.detail_key:
+                payload["detail_key"] = error.detail_key
             if error.code is not None:
                 payload["code"] = error.code
             response = AgentResponse(
@@ -3808,23 +3983,12 @@ class ExecutionRequests:
 
     @staticmethod
     def _annotate_model_error(payload: dict, session_id: Optional[str]) -> None:
-        if payload.get("code"):
-            return
         try:
-            from jiuwenswarm.common.auth.apig import classify_model_error
-            from jiuwenswarm.common.auth.login_credentials import (
-                session_uses_login_model,
-            )
+            from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
-            code = classify_model_error(
-                str(payload.get("error") or ""),
-                login_model=session_uses_login_model(session_id),
-            )
+            annotate_chat_model_error(payload, session_id)
         except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
             return
-        if code:
-            payload["code"] = code
-            payload["upstream"] = True
 
     async def _handle_lifecycle_request(self, ws, request, send_lock) -> bool:
         from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -4203,6 +4367,103 @@ class ExecutionRequests:
     _SESSION_LIFECYCLE_GUARD_SKIP_METHODS = frozenset({
         "skills.list",
         "plugins.list",
+    })
+
+    # 企业网关共享路由亲和号前缀（见 agent-gateway web/outbound.py），
+    # 不是业务会话号。
+    _GATEWAY_AFFINITY_SESSION_PREFIXES = ("shared_user_", "webhttp_")
+
+    @classmethod
+    def _is_gateway_affinity_session(cls, session_id: str) -> bool:
+        return session_id.startswith(cls._GATEWAY_AFFINITY_SESSION_PREFIXES)
+
+    @classmethod
+    def _team_list_uses_legacy_handler(cls, request: AgentRequest) -> bool:
+        """Return whether team.list must use the session-scoped legacy handler.
+
+        Explicit params.session_id always selects the legacy handler. Outside
+        the enterprise gateway (personal edition, desktop, direct WS) the
+        envelope session_id is a real business session and must not be
+        downgraded to catalog. In enterprise, the gateway may attach a shared
+        route affinity session or strip the session entirely for catalog reads;
+        both select catalog dispatch.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        if str(params.get("session_id") or "").strip():
+            return True
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return True
+        envelope = str(request.session_id or "").strip()
+        return bool(envelope) and not cls._is_gateway_affinity_session(envelope)
+
+    @classmethod
+    def _team_list_guard_session_id(cls, request: AgentRequest) -> str:
+        """Pick the session ID team.list liveness guard must validate."""
+        params = request.params if isinstance(request.params, dict) else {}
+        explicit = str(params.get("session_id") or "").strip()
+        if explicit:
+            return explicit
+        if cls._team_list_uses_legacy_handler(request):
+            return str(request.session_id or "").strip()
+        return ""
+
+    @classmethod
+    def _team_control_plane_guard_session_id(cls, request: AgentRequest) -> str:
+        """Pick the session ID control-plane liveness guard must validate.
+
+        Explicit params.session_id is always a real business session. The
+        gateway may attach a shared-route affinity session (shared_user_* /
+        webhttp_*) to the envelope; ignore only that synthetic ID. Any other
+        non-empty envelope session is a real business session and must stay
+        guarded because downstream handlers fall back to request.session_id.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        explicit = str(params.get("session_id") or "").strip()
+        if explicit:
+            return explicit
+        envelope = str(request.session_id or "").strip()
+        if not envelope or cls._is_gateway_affinity_session(envelope):
+            return ""
+        return envelope
+
+    # 企业团队控制面守卫按 handler 的数据依赖分两组；组员 = 下游 handler
+    # 实际读取的会话号来源，handler 改动时必须同步调整分组（防漂移）：
+    # 1) 信封兜底组：handler 以 params.session_id or request.session_id 解析
+    #    目标会话——enterprise/team/handlers.py 的 handle_team_create /
+    #    handle_team_get / handle_team_stop / handle_team_member_join /
+    #    handle_team_member_leave / handle_team_members_list，以及
+    #    handlers/team.py::handle_team_session_bind 与
+    #    management/teams.py::_handle_team_session_bind 两条 bind 路径，
+    #    加上 handle_team_snapshot / handle_team_members_get（看板快照与
+    #    /join 席位查询，WS 与 dispatch 两路径同款读法）。
+    #    死信封会话会被当作操作目标（如往已删除会话写绑定），必须按存活
+    #    校验：显式业务号必校验，非亲和信封真实会话号也校验，仅忽略空
+    #    信封或 shared_user_* / webhttp_* 亲和号（与 team.list 同口径）。
+    #    team.mq.publish 例外：信封就是外部事件的投递目标，属默认分支，
+    #    不入本组。
+    _TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS = frozenset({
+        "team.create",
+        "team.get",
+        "team.stop",
+        "team.member.join",
+        "team.member.leave",
+        "team.members.list",
+        "team.snapshot",
+        "team.members.get",
+        "team.session.bind",
+    })
+    # 2) 目录/恢复组：handler 只用 params.team_id / team_name 定位目标，不
+    #    读信封会话号（management/teams.py 的 templates/bindings 目录四件
+    #    套）；team.delete 是残留清理的恢复路径，死信封不得在专属处理器
+    #    之前拦死删除。仅显式 params.session_id 参与存活校验。
+    _TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS = frozenset({
+        "team.delete",
+        "team.templates.list",
+        "team.bindings.list",
+        "team.binding.create",
+        "team.binding.generate",
     })
 
     _SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES = (

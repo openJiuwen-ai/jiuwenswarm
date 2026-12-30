@@ -129,6 +129,17 @@ async def _membership_client(config=None, *, create=False, sdk_media_globals=Non
     http = builder.get_jiuwen_builtin_mode(config) == "http"
     org, space, user = builder.get_collective_memory_owner(config)
     options, root = builder.memory_connection_options(config, sdk_media_globals=sdk_media_globals)
+    if options.get("trusted_headers"):
+        client = builder.trusted_http_client(options, {})
+        try:
+            await client.initialize()
+            if not client.collective_document:
+                yield None
+                return
+            yield client, _admin_context(org, http=True), (org, space, user)
+        finally:
+            await client.close()
+        return
     has_members_db = bool(root) and (Path(root) / "memory" / ".shadow" / "members.db").is_file()
     if not create and not http and not has_members_db:
         yield None
@@ -183,20 +194,49 @@ async def prepare_project_memory(config, project: str, *, sdk_media_globals=None
     )
 
 
-async def prepare_team_memory(ctx, *, seed: dict | None = None) -> bool:
+def _team_membership_config(ctx, active_config: dict | None = None) -> tuple[dict, bool] | None:
+    """Resolve the roster config and managed_only flag for enrollment and changes."""
+    from jiuwenswarm.common.memory_config import team_memory_route, uses_personal_memory_service
+
+    config = ctx.config or {}
+    # Local and managed membership callbacks predate the mode field.
+    if uses_personal_memory_service():
+        return (config if active_config is None else active_config), True
+    if team_memory_route(config, getattr(ctx, "mode", "")) != "external":
+        return None
+    from .plugin import external_memory_options
+
+    options = external_memory_options(config)
+    if not options:
+        return None
+    return {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": options}}}, False
+
+
+async def prepare_team_memory(ctx, *, seed: dict | None = None, active_config: dict | None = None) -> bool:
     """Prepare the roster and sync the readiness result to the member build seed."""
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled, uses_personal_memory_service
     from jiuwenswarm.common.team_memory_binding import expert_memory_subject, uses_jiuwen_team_memory
 
     if ctx is None or not getattr(ctx, "memory_team", None):
         return False
-    config = ctx.config or {}
+    config = (ctx.config or {}) if active_config is None else active_config
     if not uses_jiuwen_team_memory(config, ctx.mode):
         return False
-    roster = tuple(expert_memory_subject(ctx.memory_group, name) for name in ctx.memory_experts)
-    ready = await _prepare_members(
-        config, {"project": ctx.memory_project, "team": ctx.memory_team},
-        ("main_agent", *roster),
-    )
+    enabled = await asyncio.to_thread(bundled_memory_enabled)
+    if enabled and active_config is None and uses_personal_memory_service():
+        from .jiuwen_rail_builder import get_jiuwen_builtin_mode
+
+        # Enroll on the first real turn, after the plugin has prepared Local.
+        enabled = get_jiuwen_builtin_mode(config) != "local"
+    membership = _team_membership_config(ctx, active_config) if enabled else None
+    ready = False
+    if membership is not None:
+        roster = tuple(expert_memory_subject(ctx.memory_group, name) for name in ctx.memory_experts)
+        config, managed_only = membership
+        ready = await _prepare_members(
+            config, {"project": ctx.memory_project, "team": ctx.memory_team},
+            ("main_agent", *roster), managed_only=managed_only,
+        )
     ctx.extras["team.memory_members_ready"] = ready
     if seed is not None:
         seed.update(ctx.to_seed())
@@ -311,13 +351,17 @@ async def change_expert_membership(ctx, member_name: str, template_ref: dict, ad
         return
 
     try:
-        if not added:
+        membership = _team_membership_config(ctx)
+        if membership is None:
+            return
+        config, managed_only = membership
+        if not added and managed_only:
             await _revoke_membership(
-                "member", agent, config=ctx.config, team=ctx.memory_team, project=ctx.memory_project,
+                "member", agent, config=config, team=ctx.memory_team, project=ctx.memory_project,
             )
             return
 
-        async with _membership_client(ctx.config, create=True) as session:
+        async with _membership_client(config, create=True, managed_only=managed_only) as session:
             if session is None:
                 return
             from jiuwen_memory.api import Member, Scope, dimensions_of
@@ -328,7 +372,10 @@ async def change_expert_membership(ctx, member_name: str, template_ref: dict, ad
             if ctx.memory_project:
                 coordinates["project"] = ctx.memory_project
             for dimension in dimensions_of(scope, coordinates):
-                await client.attach_collective(dimension, [Member(scope)], admin)
+                if added:
+                    await client.attach_collective(dimension, [Member(scope)], admin)
+                else:
+                    await client.detach_collective(dimension, [scope], admin)
     except Exception as exc:
         # Local mode has no journal replay, so name the subject for manual follow-up.
         logger.warning(

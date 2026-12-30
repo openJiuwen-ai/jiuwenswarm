@@ -20,7 +20,7 @@ from openjiuwen.core.foundation.tool import tool
 from openjiuwen.core.runner import Runner
 import requests
 
-from jiuwenswarm.agents.harness.common.tools.multimodal_config import apply_audio_model_config_from_yaml
+from jiuwenswarm.agents.harness.common.tools.multimodal_config import resolve_multimodal_connection
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 
 
@@ -167,9 +167,13 @@ def _discard_tempfiles(*paths) -> None:
 
 
 def _create_openai_client_for_audio():
-    key = os.environ.get("AUDIO_API_KEY") or os.environ.get("API_KEY", "")
-    base = os.environ.get("AUDIO_API_BASE") or os.environ.get("API_BASE", "")
-    return key, base, OpenAI(api_key=key, base_url=base) if key else None
+    from jiuwenswarm.common.config import get_config
+
+    resolved = resolve_multimodal_connection(get_config() or {}, "audio")
+    key = resolved["api_key"]
+    base = resolved["api_base"]
+    model = resolved["model_name"] or "gpt-4o-audio-preview"
+    return key, base, model, OpenAI(api_key=key, base_url=base) if key else None
 
 
 def _build_sandbox_unavailable_msg(tool_name: str) -> str:
@@ -196,17 +200,10 @@ def _build_missing_key_msg(tool_name: str) -> str:
     ),
 )
 async def audio_question_answering(audio_path_or_url: str, question: str) -> str:
-    from jiuwenswarm.common.config import get_config
-    try:
-        apply_audio_model_config_from_yaml(get_config())
-    except Exception:
-        logger.debug("Failed to apply audio model config from yaml", exc_info=True)
-
-    api_key, api_base, client = _create_openai_client_for_audio()
+    api_key, api_base, audio_model, client = _create_openai_client_for_audio()
     if not api_key:
         return _build_missing_key_msg("audio question answering")
 
-    audio_model = os.environ.get("AUDIO_MODEL_NAME", "gpt-4o-audio-preview")
     logger.info("[audio_question_answering] using model: %s (api_base: %s)", audio_model, api_base)
 
     try:

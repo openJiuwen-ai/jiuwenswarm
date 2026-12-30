@@ -252,6 +252,11 @@
       <td width="50%">源码搭建、调试流程与二次开发资料。</td>
     </tr>
     <tr>
+      <td width="22%"><strong>提交 PR</strong></td>
+      <td width="28%"><a href="zh/本地UT与PR提交流程.md">本地 UT 与 PR 提交流程</a></td>
+      <td width="50%">提交 PR 前的环境准备、本地全量 UT、失败修复、证明上传与 CI 校验。</td>
+    </tr>
+    <tr>
       <th colspan="3" align="left" bgcolor="#f3f4f6"><h3>🛠️ 开发实践</h3></th>
     </tr>
     <tr>

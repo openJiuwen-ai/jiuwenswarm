@@ -1,8 +1,8 @@
-# tool 规范（tools/<name>_tool.py）
+# Tools in `tools/<name>_tool.py`
 
-继承 `openjiuwen.core.foundation.tool.Tool`，通过 `ToolCard` 描述能力。
+Subclass `openjiuwen.core.foundation.tool.Tool` and describe the action in a `ToolCard`. Use a snake_case filename and a PascalCase class name that exactly matches `tools[].class` in the manifest.
 
-## 基类骨架
+## Skeleton
 
 ```python
 from openjiuwen.core.foundation.tool import Tool, ToolCard
@@ -13,11 +13,11 @@ class MyTool(Tool):
             ToolCard(
                 id="my_tool",
                 name="my_tool",
-                description="工具描述：何时用、做什么",
+                description="Describe what the tool does and when to call it.",
                 input_params={
                     "type": "object",
                     "properties": {
-                        "param1": {"type": "string", "description": "参数1描述"},
+                        "param1": {"type": "string", "description": "Describe the first parameter."},
                     },
                     "required": ["param1"],
                 },
@@ -31,56 +31,39 @@ class MyTool(Tool):
         yield await self.invoke(inputs, **kwargs)
 ```
 
-## Tool 实现约束
+## Construction and invocation
 
-- **无参构造**：`__init__(self) -> None`；在内部自建 `ToolCard`
-- `ToolCard.id` **与** `ToolCard.name` **都必须显式设置**；推荐二者一致、snake_case
-- `description` **写清触发场景**，便于模型在普通 query 中主动调用；若配合 Skill，写明「需配合  skill 使用」
-- `input_params` **必须是合法 JSON Schema（**`type: "object"`**）**：
-  - 即使无参数，也必须写 `input_params={"type": "object", "properties": {}}`
-  - 禁止省略 `input_params`，禁止写成空字典 `{}`（会触发 API：`schema must be a JSON Schema of 'type: "object"'`）
-  - `type` 必须是字符串 `"object"`，不能缺失或为 `null`
-  - 有参数时，`properties` 里每个参数都要有 `type` 和 `description`；`required` 列出必填名
-- **禁止**通过构造函数注入 Rail / agent / session / workspace 等运行时对象
-- 若需读取 Rail 采集的数据：经**文件系统状态**交互（按 session 隔离），不要扫 agent.rails 或读 Rail 实例字段
-- 拿不到真实数据时：返回明确降级字段（如 `estimated: true`、`source: "estimated"`）或错误说明
-- 文件/产物生成：`success=true` 前自校验路径存在、`size_bytes > 0`、format 与后缀一致；返回 `path`/`absolute_path`、`exists`、`format`、`size_bytes` 等
-- 依赖缺失、写入失败、格式校验失败：必须 `success=false` + 明确错误；不得返回成功文本
-- 不得用 JSON/Markdown/纯文本冒充 PPTX/DOCX/PDF 等最终产物
+- Support construction with no arguments. Build the card in `__init__(self) -> None`. Never inject a rail, agent, session or workspace into the constructor.
+- Set both `ToolCard.id` and `ToolCard.name` explicitly. Prefer the same snake_case value for both.
+- Explain the trigger in `description` so the model can select the tool during ordinary conversation. Mention any required companion skill.
+- Always supply a valid JSON Schema with `"type": "object"`. For a tool without parameters use `input_params={"type": "object", "properties": {}}`. Never omit the schema, pass an empty dictionary or set the type to null.
+- Give each property a type and description. List mandatory parameters in `required`.
+- Catch exceptions in `invoke` and return a failure dictionary. If actual data is unavailable, signal the fallback explicitly with a field such as `estimated: true` or `source: "estimated"`, or return an error.
 
+## Files and output
 
+- Accept the destination explicitly as input, for example `output_dir`. Only write to the user's requested directory or the current project directory. Never infer an output location. Package resources are read-only inputs such as templates and media.
+- Before reporting success, verify that the file exists, `size_bytes > 0` and its actual format matches its extension. Return `path` or `absolute_path`, `exists`, `format` and `size_bytes`.
+- For missing dependencies, write failures or invalid formats, return `success=false` and a clear error. Never present JSON, Markdown or plain text as a PPTX, DOCX or PDF.
 
-## 运行时路径规则
+## Working with a skill
 
-- 涉及文件写入的 Tool，写入路径必须由入参显式传入（如 `output_dir`），且只能是用户指定目录或当前项目目录
-- **禁止自行推导写入路径**
-- 内部状态不适用本节，见「与 Rail 协作」；包内资源路径只用于读取模板/素材
+Keep distinct actions in the tool. Leave complex workflow decisions to the skill. Declare both `skills[]` and `tools[]` in the manifest when paired. Document triggers and tool call order in the skill.
 
+## Working with a rail
 
+A rail observes lifecycle events and maintains state. A tool queries that state and returns structured results with stable fields.
 
-## 与 Skill 协作
+- Share state through a session-specific file. Never scan `agent.rails` or read fields from a rail instance.
+- Get the session ID with `kwargs["session"].get_session_id()`. Use `get_workspace()` as the state root and report an error if it is unavailable. Keep sessions separate. Write atomically with a temporary file and `os.replace`.
+- Use module globals only for disposable caches. The state file is authoritative.
 
-- Tool 是执行层，不独立包办复杂全流程
-- 禁止在单个 `invoke` 中完成应由 Skill 指导的全部环节
-- 成对出现时 manifest 同时声明 `skills[]` 与 `tools[]`；skill 正文写清何时调用哪个 tool、调用顺序
+## Key constraints
 
+1. Import the tool classes with `from openjiuwen.core.foundation.tool import Tool, ToolCard`.
+2. Use PascalCase for the class and snake_case for the filename. The manifest's `tools[].class` must match the class name exactly.
+3. Catch exceptions in `invoke` and return a failure dictionary. Do not let exceptions propagate to the caller.
 
+## Code quality
 
-## 与 Rail 协作
-
-- Rail 监听生命周期、维护 session 状态；Tool 读同一状态返回结构化结果，字段名稳定
-- 状态根使用 `get_workspace()`，按 session 隔离；未配置 workspace 时明确报错；原子写（临时文件 + `os.replace`）
-- Tool 从 `kwargs["session"].get_session_id()` 取 session
-- 模块级全局变量只能作可丢弃缓存，不能作为 Rail/Tool 共享状态的事实来源
-
-
-
-## 关键约束
-
-1. `from openjiuwen.core.foundation.tool import Tool, ToolCard`
-2. 类名 PascalCase，文件名 snake_case；manifest `tools[].class` = 类名
-3. `invoke` 捕获异常，返回失败 dict，勿抛裸异常
-
-## 代码质量要求
-
-参考 `@references/code-quality.md`。
+Follow `@references/code-quality.md` for Python code.

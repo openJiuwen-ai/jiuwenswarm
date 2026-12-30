@@ -13,6 +13,7 @@ import {
   type FetchServicePatch,
   type FetchProvider,
   type FetchRunRecord,
+  type KnowledgeMaintenanceOptions,
   type PersonalContextConfig,
   type PersonalContextStatus,
   pcApi,
@@ -79,6 +80,7 @@ interface PersonalContextState {
   setMasterEnabled: (enabled: boolean) => Promise<void>;
   setStrategyProfile: (profile: PersonalContextConfig['strategy_profile']) => Promise<void>;
   setMaxContextSize: (sizeMb: number) => Promise<void>;
+  setKnowledgeMaintenance: (patch: KnowledgeMaintenanceOptions) => Promise<void>;
   selectModel: (modelIndex: number) => Promise<void>;
 
   createService: (service: FetchServiceConfig) => Promise<void>;
@@ -111,7 +113,12 @@ function preserveSavedCapacity(
 ): PersonalContextConfig {
   return state.capacityWriteGeneration === generationAtStart
     ? config
-    : { ...config, max_context_size_mb: state.config.max_context_size_mb };
+    : {
+      ...config, max_context_size_mb: state.config.max_context_size_mb,
+      maintenance_enabled: state.config.maintenance_enabled,
+      maintenance_max_directories: state.config.maintenance_max_directories,
+      maintenance_max_documents: state.config.maintenance_max_documents,
+    };
 }
 
 export const usePersonalContextStore = create<PersonalContextState>((set, get) => ({
@@ -403,6 +410,26 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
       throw e;
     } finally {
       set({ pendingWrites: { ...get().pendingWrites, max_context_size_mb: false } });
+    }
+  },
+
+  setKnowledgeMaintenance: async (patch) => {
+    const fields = Object.keys(patch);
+    const pending = (value: boolean) => Object.fromEntries(fields.map((key) => [key, value]));
+    set({ pendingWrites: { ...get().pendingWrites, ...pending(true) } });
+    try {
+      const saved = await pcApi.patchConfig(patch);
+      const applied = Object.fromEntries(fields.map((key) => [key, saved[key as keyof KnowledgeMaintenanceOptions]]));
+      set((state) => ({
+        config: { ...state.config, ...applied },
+        capacityWriteGeneration: state.capacityWriteGeneration + 1,
+      }));
+    } catch (error) {
+      set((state) => ({ capacityWriteGeneration: state.capacityWriteGeneration + 1 }));
+      get().reconcileConfig();
+      throw error;
+    } finally {
+      set({ pendingWrites: { ...get().pendingWrites, ...pending(false) } });
     }
   },
 

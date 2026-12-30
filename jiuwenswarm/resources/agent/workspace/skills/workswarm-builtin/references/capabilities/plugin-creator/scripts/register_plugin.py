@@ -154,7 +154,7 @@ def register_package(pkg_dir: Path, *, bump: bool = False) -> dict[str, Any]:
         raise ValueError(f"缺少 manifest.json: {manifest_path}")
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"manifest.json 解析失败: {exc}") from exc
     if not isinstance(manifest, dict):

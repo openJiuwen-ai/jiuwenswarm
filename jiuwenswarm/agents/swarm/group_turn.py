@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 
 TURN_KEY = "swarm_group_turn"
@@ -31,22 +31,47 @@ class GroupTurn:
     mixed_mentions: bool = False
 
 
-_CURRENT_TURN: ContextVar[GroupTurn | None] = ContextVar("swarm_current_group_turn", default=None)
+_T = TypeVar("_T")
+
+
+class ToolBinding(Generic[_T]):
+    """A copied Context shares this binding, so cleanup can revoke it in every copy."""
+
+    def __init__(self, variable: ContextVar, value: _T):
+        self.value: _T | None = value
+        self.token: Token | None = variable.set(self)
+
+    def close(self) -> None:
+        token = self.token
+        if token is None:
+            return
+        self.value = None
+        self.token = None
+        try:
+            token.var.reset(token)
+        except ValueError:
+            # A sibling callback cannot reset the originating Context's token.
+            if token.var.get() is self:
+                token.var.set(None)
+
+
+_CURRENT_TURN: ContextVar[ToolBinding[GroupTurn | None] | None] = ContextVar("swarm_current_group_turn", default=None)
 
 
 def current_group_turn(session_id: str, member_name: str) -> GroupTurn | None:
-    turn = _CURRENT_TURN.get()
+    binding = _CURRENT_TURN.get()
+    turn = binding.value if binding is not None else None
     if turn is not None and (turn.session_id, turn.member_name) == (session_id, member_name):
         return turn
     return None
 
 
-def bind_group_turn(turn: GroupTurn | None) -> Token:
-    return _CURRENT_TURN.set(turn)
+def bind_group_turn(turn: GroupTurn | None) -> ToolBinding[GroupTurn | None]:
+    return ToolBinding(_CURRENT_TURN, turn)
 
 
-def reset_group_turn(token: Token) -> None:
-    _CURRENT_TURN.reset(token)
+def reset_group_turn(token: ToolBinding[GroupTurn | None]) -> None:
+    token.close()
 
 
 def _notified(session_id: str | None, message_id: str, member_name: str) -> bool:

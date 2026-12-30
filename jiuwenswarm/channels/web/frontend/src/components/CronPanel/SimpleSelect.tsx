@@ -61,7 +61,7 @@ export default function SimpleSelect({ value, onChange, options, placeholder = '
       </button>
       {open && !disabled && (
         <div
-          className={`absolute left-0 z-30 max-h-60 w-full overflow-y-auto rounded-lg border border-border bg-card p-1.5 shadow-lg ${
+          className={`absolute left-0 z-30 max-h-60 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1.5 shadow-lg ${
             menuPlacement === 'up' ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]'
           }`}
         >

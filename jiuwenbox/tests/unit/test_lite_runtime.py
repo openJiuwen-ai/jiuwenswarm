@@ -17,8 +17,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -34,7 +36,8 @@ import yaml
 from jiuwenbox.enclio import CommandRequest, Deployment, Mount, RunResult, SandboxPolicy
 from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
 from jiuwenbox.models.policy import SecurityPolicy
-from jiuwenbox.models.sandbox import ExecResult, PolicyMode, SandboxSpec
+from jiuwenbox.models.sandbox import ExecResult, PolicyMode, SandboxPhase, SandboxSpec
+from jiuwenbox.server.policy_engine import PolicyEngine
 from jiuwenbox.server.runtime.base import RuntimeBackgroundExecRequest, RuntimeExecRequest
 from jiuwenbox.server.runtime.errors import (
     PolicyValidationError,
@@ -46,7 +49,9 @@ from jiuwenbox.server.runtime.lite import (
     _LIST_DIR_SCRIPT,
     _READ_FILE_SCRIPT,
     _SEARCH_FILES_SCRIPT,
+    _WRITE_FILE_SCRIPT,
     _check_path,
+    _default_backing_root,
     _egress_rules_from_policy,
     _map_file_error,
     _sandbox_backing_root,
@@ -362,7 +367,7 @@ class TestLifecycle:
             assert (r.exit_code, r.stdout) == (0, "echo hi")
             assert len(fake.calls) == 1
             st = rt._states["sb1"]  # noqa
-            assert st.inflight == 0 and st.cancel is None
+            assert st.inflight == 0 and not st.active
 
             await rt.stop("sb1")
             assert await rt.is_running("sb1") is False
@@ -576,6 +581,95 @@ class TestPolicyGuards:
                 await rt.create("sb4", _policy_file(Path(td), limits=True))
 
     @staticmethod
+    def test_default_backing_root_is_scoped_by_instance_home(tmp_path, monkeypatch):
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv("JIUWENBOX_LITE_BACKING_ROOT", raising=False)
+        monkeypatch.setattr(lite.tempfile, "gettempdir", lambda: str(tmp_path))
+        home_a = tmp_path / "instance-a"
+        home_b = tmp_path / "instance-b"
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", home_a)
+        root_a = _default_backing_root()
+        assert root_a == _default_backing_root()
+        assert _workspace_of("shared") == f"{root_a}/workspaces/shared"
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", home_b)
+        root_b = _default_backing_root()
+        assert root_a != root_b
+        assert _workspace_of("shared") == f"{root_b}/workspaces/shared"
+        assert _sandbox_backing_root("shared") == f"{root_b}/sandboxes/shared"
+        assert _workspace_of("shared") != f"{root_a}/workspaces/shared"
+
+        explicit = tmp_path / "explicit-root"
+        monkeypatch.setenv("JIUWENBOX_LITE_BACKING_ROOT", str(explicit))
+        assert _workspace_of("shared") == f"{explicit}/workspaces/shared"
+
+    @staticmethod
+    def test_default_backing_root_uses_group_root_for_launcher_workers(tmp_path, monkeypatch):
+        from jiuwenbox.server.launcher import build_worker_env
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv("JIUWENBOX_LITE_BACKING_ROOT", raising=False)
+        monkeypatch.setattr(lite.tempfile, "gettempdir", lambda: str(tmp_path))
+        group_home = tmp_path / "group-home"
+        env0 = build_worker_env(0, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        env1 = build_worker_env(1, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", Path(env0["JIUWENBOX_HOME"]))
+        root0 = _default_backing_root()
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", Path(env1["JIUWENBOX_HOME"]))
+        root1 = _default_backing_root()
+        assert root0 == root1
+        assert root0 != str(group_home)
+
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", tmp_path / "other-instance")
+        assert _default_backing_root() != root0
+
+    @staticmethod
+    def test_default_backing_root_keeps_legacy_tree_and_falls_back_per_sandbox(tmp_path, monkeypatch):
+        from jiuwenbox.server.launcher import build_worker_env
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv("JIUWENBOX_LITE_BACKING_ROOT", raising=False)
+        monkeypatch.setattr(lite.tempfile, "gettempdir", lambda: str(tmp_path))
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        legacy = tmp_path / f"jiuwenbox-lite-runs-{uid}"
+        project = legacy / "workspaces" / "existing" / "project.txt"
+        project.parent.mkdir(parents=True)
+        project.write_text("keep", encoding="utf-8")
+        (legacy / "sandboxes" / "existing").mkdir(parents=True)
+
+        group_home = tmp_path / "group-home"
+        env0 = build_worker_env(0, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        env1 = build_worker_env(1, 2, 9000, {"JIUWENBOX_HOME": str(group_home)})
+        for env in (env0, env1):
+            monkeypatch.setattr(lite, "JIUWENBOX_HOME", Path(env["JIUWENBOX_HOME"]))
+            root = _default_backing_root()
+            assert root != str(legacy)
+            assert legacy.is_dir()
+            assert _workspace_of("existing") == str(legacy / "workspaces" / "existing")
+            assert Path(_workspace_of("existing"), "project.txt").read_text(encoding="utf-8") == "keep"
+            assert _sandbox_backing_root("existing") == str(legacy / "sandboxes" / "existing")
+            assert _workspace_of("fresh") == f"{root}/workspaces/fresh"
+
+        # Another instance sharing the same uid must not lose access to legacy
+        # sandboxes either, and its new sandboxes stay under its own root.
+        monkeypatch.setattr(lite, "JIUWENBOX_HOME", tmp_path / "other-instance")
+        other_root = _default_backing_root()
+        assert other_root != root
+        assert _workspace_of("existing") == str(legacy / "workspaces" / "existing")
+        assert _workspace_of("fresh") == f"{other_root}/workspaces/fresh"
+
+        # An entry already present under the scoped root wins over legacy data.
+        scoped_workspace = Path(other_root) / "workspaces" / "existing"
+        scoped_workspace.mkdir(parents=True)
+        assert _workspace_of("existing") == str(scoped_workspace)
+        assert project.is_file()
+
+        # Explicit roots bypass the legacy fallback entirely.
+        explicit = tmp_path / "explicit-root"
+        monkeypatch.setenv("JIUWENBOX_LITE_BACKING_ROOT", str(explicit))
+        assert _workspace_of("existing") == f"{explicit}/workspaces/existing"
+
+    @staticmethod
     def test_p1_backing_root_isolated_per_sandbox():
         dep = cx_dep(backing_root="/tmp/lite-cdx")
         assert _sandbox_backing_root("s1", dep) != _sandbox_backing_root("s2", dep)
@@ -610,6 +704,7 @@ class TestPolicyGuards:
         })
         rules = _egress_rules_from_policy(spec)
         assert rules.default_deny is True
+        assert rules.allow_dns is True
         assert 80 in rules.blocked_ports
         assert 443 not in rules.blocked_ports
         # build_network_rules subtracts blocked_ips from allowed_ips.
@@ -752,6 +847,7 @@ class TestPolicyGuards:
         rules = policy.network.rules
         assert rules is not None
         assert rules.default_deny is True
+        assert rules.allow_dns is False
         assert rules.allowed_ips == ()
         root = str(Path(__file__).resolve().parents[0])
         plan = compile_plan(policy, snapshot_deployment(cl_dep(), root))
@@ -1485,7 +1581,7 @@ class TestConcurrency:
         assert len(paths) == 8, "workspace paths must be distinct per sandbox"
 
     @pytest.mark.asyncio
-    async def test_c2_same_sandbox_exec_is_serialized(self):
+    async def test_c2_same_sandbox_exec_overlaps(self):
         active = 0
         peak = 0
 
@@ -1505,7 +1601,7 @@ class TestConcurrency:
             results = await asyncio.gather(*(rt.exec("solo", cc_request()) for _ in range(6)))
 
         assert len(results) == 6
-        assert peak == 1, f"same-sandbox exec overlapped (peak={peak})"
+        assert peak == 6, f"same-sandbox exec serialized (peak={peak})"
 
     @pytest.mark.asyncio
     async def test_c3_stop_drains_inflight_then_create_succeeds(self):
@@ -1638,3 +1734,235 @@ class TestConcurrency:
         assert rt._policies == {}  # noqa
         assert rt._engines == {}  # noqa
         assert rt._pending == {}  # noqa
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "cleanup"])
+async def test_close_signals_all_runs_after_individual_cancellation(tmp_path, action):
+    ready = asyncio.Event()
+    events = []
+
+    async def block(policy, command, cancel):
+        events.append(cancel)
+        if len(events) == 4:
+            ready.set()
+        await cancel.wait()
+        return RunResult("r", "cancelled")
+
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep, engine=CcFakeEngine(dep, block))
+    await rt.create("solo", cc_policy_file(tmp_path))
+    state = rt._states["solo"]
+    tasks = [asyncio.create_task(rt.exec("solo", cc_request())) for _ in range(4)]
+    await asyncio.wait_for(ready.wait(), 2)
+    tasks[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tasks[0]
+    assert state.inflight == 3
+    assert len(set(events)) == 4 and not any(event.is_set() for event in events)
+    await asyncio.wait_for(getattr(rt, action)("solo"), 2)
+    assert all(event.is_set() for event in events[1:])
+    results = await asyncio.gather(*tasks[1:], return_exceptions=True)
+    assert all(isinstance(result, SandboxStateError) for result in results)
+    assert state.inflight == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,complete",
+    [
+        ("cleanup_error", False),  # Real engine result.
+        ("cleanup_error", True),  # Exercise each guard independently.
+        ("exited", False),
+    ],
+)
+async def test_unconfirmed_cleanup_cancels_peer_and_fences_workspace(tmp_path, status, complete):
+    started = asyncio.Event()
+
+    async def fail_one(policy, command, cancel):
+        if not started.is_set():
+            started.set()
+            await cancel.wait()
+            return RunResult("peer", "cancelled")
+        return RunResult("failed", status, cleanup_complete=complete)
+
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep, engine=CcFakeEngine(dep, fail_one))
+    policy = cc_policy_file(tmp_path)
+    await rt.create("solo", policy)
+    peer = asyncio.create_task(rt.exec("solo", cc_request()))
+    await asyncio.wait_for(started.wait(), 2)
+    with pytest.raises(SandboxStateError, match="cleanup"):
+        await asyncio.wait_for(rt.exec("solo", cc_request()), 2)
+    with pytest.raises(SandboxStateError, match="cancelled"):
+        await asyncio.wait_for(peer, 2)
+    assert rt._states["solo"].inflight == 0
+    await rt.cleanup("solo")
+    await rt.cleanup("solo")
+    assert "solo" not in rt._states
+    assert "solo" not in rt._policies
+    with pytest.raises(SandboxStateError, match="unconfirmed"):
+        await rt.create("solo", policy)
+
+
+@pytest.mark.asyncio
+async def test_manager_deletes_failed_lite_sandbox_without_reusing_workspace(tmp_path, monkeypatch):
+    async def failed_reclaim(policy, command, *, cancel):
+        return RunResult("failed", "cleanup_error", cleanup_complete=False)
+
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep)
+    mgr = SandboxManager(
+        policy_path=_policy_file(tmp_path, runtime="lite"),
+        policy_engine=PolicyEngine(policies_dir=tmp_path / "policies"),
+        state_dir=tmp_path / "state",
+    )
+    mgr._lite = rt
+    sid = "lite0001"
+    spec = SandboxSpec(sandbox_id=sid)
+    ref = await mgr.create_sandbox(spec)
+    assert ref.phase == SandboxPhase.READY
+    await asyncio.gather(*mgr._persist_tasks)
+    monkeypatch.setattr(rt._engine_for(sid), "run", failed_reclaim)
+    with pytest.raises(SandboxStateError, match="cleanup"):
+        await rt.exec(sid, cc_request())
+
+    await mgr.delete_sandbox(sid)
+    assert sid not in rt._engines
+    assert sid not in mgr._policies
+    assert not (mgr.state_dir / f"{sid}.json").exists()
+    with pytest.raises(SandboxNotFoundError):
+        await mgr.get_sandbox(sid)
+    with pytest.raises(SandboxNotFoundError):
+        await mgr.delete_sandbox(sid)
+
+    # Manager records a failed start as ERROR and still permits deletion.
+    retry = await mgr.create_sandbox(spec)
+    assert retry.phase == SandboxPhase.ERROR
+    await mgr.delete_sandbox(sid)
+    assert rt._pending[_workspace_of(sid, dep)] == sid
+    assert sid not in rt._states
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_engine_slot_waiters(tmp_path, monkeypatch):
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep)
+    await rt.create("solo", cc_policy_file(tmp_path))
+    engine = rt._engine_for("solo")
+    saturated = asyncio.Event()
+    started = []
+
+    async def execute(payload, data, stop):
+        started.append(payload["id"])
+        if len(started) == dep.max_concurrent:
+            saturated.set()
+        await stop.wait()
+        return RunResult(payload["id"], "cancelled")
+
+    monkeypatch.setattr(engine, "_compile", lambda *args: "")
+    monkeypatch.setattr(engine, "_execute", execute)
+    tasks = [asyncio.create_task(rt.exec("solo", cc_request())) for _ in range(dep.max_concurrent + 2)]
+    await asyncio.wait_for(saturated.wait(), 2)
+    assert rt._states["solo"].inflight == len(tasks)
+    await asyncio.wait_for(rt.stop("solo"), 2)
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(result, SandboxStateError) for result in results)
+    assert len(started) == dep.max_concurrent
+    assert rt._states["solo"].inflight == 0
+
+
+@pytest.mark.asyncio
+async def test_same_path_reads_and_writes_share_engine_capacity(tmp_path: Path) -> None:
+    entered = asyncio.Event()
+    dep = _deployment()
+
+    async def script(policy, command, cancel):
+        if len(engine.calls) == 3:
+            entered.set()
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        return RunResult("file", "exited", exit_code=0, stdout=base64.b64encode(b"ok"))
+
+    engine = FakeEngine(dep, script=script)
+    rt = LiteRuntime(dep, engine=engine)
+    await rt.create("sb1", _policy_file(tmp_path))
+    results = await asyncio.gather(
+        rt.write_file("sb1", "/tmp/a.txt", b"A"),
+        rt.write_file("sb1", "/tmp/a.txt", b"B"),
+        rt.read_file("sb1", "/tmp/a.txt"),
+    )
+    assert all(result.ok for result in results)
+    assert rt._states["sb1"].inflight == 0
+
+
+def _run_write_helper(
+    path: Path, data: bytes, *, size: int | None = None, mode: str = "", parents: str = "1",
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+         str(path), parents, mode, str(len(data) if size is None else size)],
+        input=data, capture_output=True, timeout=5, check=False,
+    )
+
+
+def test_atomic_write_preserves_old_version_and_mode(tmp_path: Path) -> None:
+    path = tmp_path / "new dir" / "a file"
+    assert _run_write_helper(path, b"x", parents="0").returncode != 0
+    assert _run_write_helper(path, b"original", mode="640").returncode == 0
+    with path.open("rb") as previous:
+        assert _run_write_helper(path, b"new\x00data").returncode == 0
+        assert previous.read() == b"original"
+    assert path.read_bytes() == b"new\x00data"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert _run_write_helper(path, b"", mode="600").returncode == 0
+    assert path.read_bytes() == b""
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_short_upload_keeps_previous_file_and_removes_temp(tmp_path: Path) -> None:
+    path = tmp_path / "target"
+    path.write_bytes(b"previous")
+    assert _run_write_helper(path, b"short", size=100).returncode != 0
+    assert _run_write_helper(path, b"new", mode="4755").returncode != 0
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_atomic_write_rejects_links_and_directories(tmp_path: Path) -> None:
+    path = tmp_path / "target"
+    path.write_bytes(b"previous")
+    link = tmp_path / "alias"
+    link.symlink_to(path)
+    assert _run_write_helper(link, b"new").returncode != 0
+    assert link.is_symlink()
+    link.unlink()
+    os.link(path, link)
+    assert _run_write_helper(path, b"new").returncode != 0
+    assert _run_write_helper(tmp_path, b"new").returncode == 45
+    assert path.read_bytes() == link.read_bytes() == b"previous"
+
+
+def test_overlapping_uploads_publish_only_complete_versions(tmp_path: Path) -> None:
+    path = tmp_path / "shared"
+    path.write_bytes(b"old")
+    path.chmod(0o644)
+    prefix = b"A" * (2 * 1024 * 1024)
+    argv = [
+        sys.executable, "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+        str(path), "0", "", str(len(prefix) + 1),
+    ]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as writer:
+        try:
+            writer.stdin.write(prefix)
+            writer.stdin.flush()
+            assert path.read_bytes() == b"old"
+            assert _run_write_helper(path, b"B", mode="600").returncode == 0
+            assert path.read_bytes() == b"B"
+            _, error = writer.communicate(b"Z", timeout=10)
+            assert writer.returncode == 0, error
+        finally:
+            if writer.poll() is None:
+                writer.kill()
+    assert path.read_bytes() == prefix + b"Z"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert list(tmp_path.iterdir()) == [path]

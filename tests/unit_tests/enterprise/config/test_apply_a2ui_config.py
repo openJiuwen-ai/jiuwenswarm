@@ -74,8 +74,9 @@ def test_apply_row_overrides_yaml_enabled_true() -> None:
     assert applied is True
     assert merged["a2ui"]["enabled"] is True
     assert merged["a2ui"]["protocol_version"] == "0.8"
-    assert merged["a2ui"]["stream_validation_enabled"] is False
-    assert merged["a2ui"]["dev_smoke_tools_enabled"] is True
+    # 模板行即使写了相反值，企业运行时仍固定流式校验开、调试工具关
+    assert merged["a2ui"]["stream_validation_enabled"] is True
+    assert merged["a2ui"]["dev_smoke_tools_enabled"] is False
     assert merged["a2ui"]["extra_flag"] is True
     # data 不得覆盖独立列（enabled 仍以 a2ui_enabled 列为准）
     assert merged["a2ui"]["enabled"] is True
@@ -87,14 +88,16 @@ def test_apply_fail_closed_when_no_template_overrides_yaml_true() -> None:
         "a2ui": {
             "enabled": True,
             "protocol_version": "0.8",
-            "stream_validation_enabled": True,
-            "dev_smoke_tools_enabled": False,
+            "stream_validation_enabled": False,
+            "dev_smoke_tools_enabled": True,
         }
     }
 
     merged, applied = apply_enterprise_a2ui_config_to_config(base, None)
     assert applied is True
     assert merged["a2ui"]["enabled"] is False
+    assert merged["a2ui"]["stream_validation_enabled"] is True
+    assert merged["a2ui"]["dev_smoke_tools_enabled"] is False
     assert base["a2ui"]["enabled"] is True
 
     merged2, applied2 = apply_enterprise_a2ui_config_to_config(

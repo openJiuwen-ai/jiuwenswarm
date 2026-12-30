@@ -93,7 +93,7 @@ flowchart LR
 | `conversation.panel.right` | `list` | 右侧工作区，可并列多个实例；插件实例与原生页签并列 |
 | `conversation.header.title.after` | `list` | 会话标题之后，横向排列；最多 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，横向排列；最多 3 个实例 |
-| `conversation.session.content.after` | `list` | 单轮回复内容之后、footer 之前，只在 footer 可见的最后一条助手消息挂载一次，按 `instance_key=requestId` 归属 |
+| `conversation.session.content.after` | `list` | 单轮回复内容之后、footer 之前，按 `instance_key=requestId` 归属；本轮收到首批带 `requestId` 的输出（思考、工具或正文）即挂载，思考/工具阶段显示在本轮末行下方，正文出现后显示在最后一条助手消息之后、footer 之前 |
 | `conversation.turn.footer.actions` | `list` | 单轮回复 meta 行，横向排列 |
 | `message.assistant.meta` | `list` | 助手消息 meta 行，按 `instance_key=requestId` 对应单轮实例 |
 | `application.entry` | `single` | 应用范围的首次访问入口 |

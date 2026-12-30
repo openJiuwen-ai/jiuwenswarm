@@ -46,6 +46,16 @@ test('daily and monthly budgets are described by their rhythm', () => {
   assert.equal(monthly.params.day, '21');
 });
 
+test('regular budgets use natural cadence labels when the next reset is unknown', () => {
+  for (const [period, cadence] of [
+    ['1h', 'Hourly'], ['1d', 'Daily'], ['24h', 'Daily'], ['1w', 'Weekly'], ['7d', 'Weekly'], ['1mo', 'Monthly'],
+  ]) {
+    assert.deepEqual(describeQuotaReset(period, undefined, 'en-US'), {
+      key: `auth.huawei.quota.reset${cadence}Plain`, params: {},
+    });
+  }
+});
+
 test('irregular periods give the interval and the next refresh time', () => {
   const every3 = describeQuotaReset('3d', mondayMorning, 'zh-CN');
   assert.equal(every3.key, 'auth.huawei.quota.resetEveryDays');
@@ -61,10 +71,13 @@ test('no period means the quota does not come back', () => {
 });
 
 test('exhausted quota says when it refreshes, if it does', () => {
-  const text = describeQuotaExhausted(mondayMorning, 'zh-CN');
+  const now = new Date();
+  const tomorrowMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8).toISOString();
+  const text = describeQuotaExhausted(tomorrowMorning, 'zh-CN');
   assert.equal(text.key, 'auth.huawei.quota.exhaustedUntil');
   assert.match(text.params.date, /08:00/);
   assert.equal(describeQuotaExhausted('', 'zh-CN'), null);
+  assert.equal(describeQuotaExhausted(new Date(Date.now() - 60_000).toISOString(), 'zh-CN'), null);
 });
 
 test('points are shown without currency, grouped, at most two decimals, never rounded up', () => {

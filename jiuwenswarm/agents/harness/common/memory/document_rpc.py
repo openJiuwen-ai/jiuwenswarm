@@ -9,14 +9,9 @@ from agent_gateway.common.mode_matrix import is_team_mode
 
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.memory_config import session_memory_default_enabled
 from jiuwenswarm.common.team_memory_binding import team_memory_key
-from jiuwenswarm.server.runtime.session.session_metadata import (
-    get_session_equipment,
-    get_session_metadata,
-    save_session_equipment,
-)
-
-from .plugin import MEMORY_PLUGIN_ID, memory_plugin_selected_by_default
+from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata, update_session_metadata
 
 
 @dataclass(frozen=True)
@@ -115,29 +110,18 @@ def _document_files(scope: DocumentScope) -> list[dict[str, Any]]:
 
 
 def _enabled(scope: SessionScope) -> bool:
-    from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
-
-    saved = get_session_equipment(scope.session_id, cache_bust=True)
-    if "plugin_names" in saved:
-        return MEMORY_PLUGIN_ID in saved["plugin_names"] and is_plugin_allowed(MEMORY_PLUGIN_ID)
-    return memory_plugin_selected_by_default({"mode": scope.mode})
+    metadata = get_session_metadata(scope.session_id, cache_bust=True, enable_writeback=False) or {}
+    default = session_memory_default_enabled(get_config())
+    return metadata.get("agent_memory_enabled", default) is True
 
 
 def _toggle(scope: SessionScope, params: dict[str, Any]) -> dict[str, Any]:
-    from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
-
     old = _enabled(scope)
     new = params.get("value", not old)
     if not isinstance(new, bool):
-        raise TypeError("Memory plugin selection must be a boolean")
-    if new and not is_plugin_allowed(MEMORY_PLUGIN_ID):
-        raise ValueError("The memory plugin is not installed or is disabled")
-    saved = get_session_equipment(scope.session_id, cache_bust=True)
-    names = [name for name in saved.get("plugin_names", []) if name != MEMORY_PLUGIN_ID]
-    if new:
-        names.append(MEMORY_PLUGIN_ID)
-    save_session_equipment(scope.session_id, agent_template_name=saved.get("agent_template_name", ""),
-                           plugin_names=names, mcp=saved.get("mcp"))
+        raise TypeError("Memory selection must be a boolean")
+    update_session_metadata(session_id=scope.session_id, agent_memory_enabled=new,
+                            touch_last_message_at=False, cache_bust=True, sync_write=True)
     return {"key": "memory_enabled", "old_value": old, "new_value": new,
             "mode_affected": scope.mode, "needs_restart": False}
 
@@ -165,6 +149,16 @@ async def handle_document_memory(method: str, workspace: str, params: dict[str, 
     if method == "memory.status" and params.get("selection_only") is True:
         return status
     try:
+        from jiuwenswarm.server.runtime.managed_memory_http import bundled_memory_http_config, bundled_memory_uses_local
+
+        config, _ = await asyncio.to_thread(bundled_memory_http_config)
+        if bundled_memory_uses_local(config):
+            from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import get_jiuwen_builtin_config
+            from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
+            if get_jiuwen_builtin_config(config).get("managed") is True:
+                await bundled_memory_service.prepare(config)
+                config, _ = await asyncio.to_thread(bundled_memory_http_config)
         scope = await asyncio.to_thread(_document_scope, session)
         files = await asyncio.to_thread(_document_files, scope)
     except (ImportError, OSError, ValueError, RuntimeError) as exc:

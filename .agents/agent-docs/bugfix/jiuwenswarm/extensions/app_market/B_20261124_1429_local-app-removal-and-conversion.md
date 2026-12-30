@@ -35,4 +35,4 @@ design_note: 本次修正应用市场登记、目录归属与转换行为，沿�
 
 Windows 项目 `.venv` 定向验证 22 项通过。覆盖登记删除失败、安装根和重叠目录保护、伪造标记、转换后清理自选目录、会话保留、旧实例停止和并发删除。同步验证了相关的 Hub 更新、卸载、恢复及本地发布路径。Core 和运行实例生命周期使用测试替身，文件和清单在临时目录实际写入及核对。
 
-当前契约见 [S_03 应用分发与安装](../../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)，实施演进见 [Hub 应用分发 feature](../../../../features/F_20261119_1039_app-hub.md)。
+当前契约见 [S_03 应用分发与安装](../../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)，实施演进见 [Hub 应用分发 feature](../../../../feature-impl/F_20261119_1039_app-hub.md)。

@@ -119,7 +119,7 @@ export function ApplicationTaskControls({ taskId, children }: { taskId: string; 
       )}
       {menu && (
         <div
-          className="absolute right-0 top-full z-50 flex min-w-max flex-col rounded border border-border bg-panel p-1 shadow-lg"
+          className="absolute right-0 top-full z-50 flex min-w-max flex-col rounded border border-border bg-popover p-1 shadow-lg"
           onClick={(event) => event.stopPropagation()}
         >
           <button
@@ -149,7 +149,7 @@ export function ApplicationTaskControls({ taskId, children }: { taskId: string; 
       {(failure || error) && (
         <div
           role="alert"
-          className="absolute right-0 top-full z-50 max-w-xs rounded border border-border bg-panel p-2 text-xs text-warn"
+          className="absolute right-0 top-full z-50 max-w-xs rounded border border-border bg-popover p-2 text-xs text-warn"
           onClick={(event) => event.stopPropagation()}
         >
           {shownFailure ? <ApplicationFailureNotice failure={shownFailure} /> : error}

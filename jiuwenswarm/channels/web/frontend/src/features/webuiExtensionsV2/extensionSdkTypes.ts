@@ -4,6 +4,8 @@ import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+/** Relative to RPC params. Array entries are literal keys, including any dots. */
+export type RequestParamPath = string | readonly string[];
 export type LocalizedText = Readonly<{ zh: string; en: string }>;
 export type Locale = keyof LocalizedText;
 export type HandlerLevel = 'user' | 'builtin' | 'core';
@@ -96,13 +98,44 @@ export interface WebUIActionInput {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
+export interface ServiceRequest {
+  readonly host: string;
+  readonly method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** Path with an optional query, inside a declared route. */
+  readonly path: string;
+  /** The keys the bindings of this request name; the web server writes them on the request. */
+  readonly auth: Readonly<Record<string, string>>;
+  readonly body?: JsonValue;
+  readonly signal?: AbortSignal;
+}
 
-
-
-
+export interface ServiceResponse {
+  readonly status: number;
+  /** The parsed JSON body, the text when it is not JSON, or null when it is empty. */
+  readonly body: JsonValue;
+}
 
 export interface WebUIOps {
+  readonly requestParams: {
+    set(method: string, path: RequestParamPath, value: JsonValue): Promise<void>;
+    delete(method: string, path: RequestParamPath): Promise<void>;
+  };
+  readonly services: {
+    request(serviceId: string, request: ServiceRequest): Promise<ServiceResponse>;
+  };
+  readonly splash: {
+    select(settings: {
+      intent: 'restore' | 'select';
+      id: string | null;
+      sound: boolean;
+      enabled: boolean;
+      volume?: number;
+      policy?: 'daily' | 'version' | 'session';
+    }): Promise<boolean>;
+  };
+  readonly workspace: { enter(): Promise<void> };
   readonly page: {
+    reload(options?: { path: string }): void;
     readonly locale: Locale;
     readonly workMode?: ExtensionContext['workMode'];
     readonly sessionId?: string;

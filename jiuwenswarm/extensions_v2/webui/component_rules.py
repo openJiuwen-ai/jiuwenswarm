@@ -58,6 +58,15 @@ TREE_OPTION = obj({
     "selectable": BOOL, "checkable": BOOL, "children": array({"kind": "tree-option"}),
 }, "value", "title")
 
+_JSON_VALUE: dict[str, Any] = union(
+    NIL,
+    BOOL,
+    NUMBER,
+    TEXT,
+    array({"kind": "lazy", "get": lambda: _JSON_VALUE}),
+    {"kind": "record", "value": {"kind": "lazy", "get": lambda: _JSON_VALUE}},
+)
+
 _FILE_NODE: dict[str, Any] = obj({
     "key": TEXT, "title": TEXT, "path": TEXT, "kind": token("file", "directory"),
     "children": array({"kind": "lazy", "get": lambda: _FILE_NODE}),
@@ -253,8 +262,44 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
             "description": LOCALIZED_TEXT,
             "icon": token(*WEBUI_ICON_NAMES),
             "disabled": BOOL,
+            "openPage": BOOL,
         },
         "required": ("title",),
+        "events": {"ui.click": NO_DATA},
+    },
+    "MenuItem": {
+        "props": {
+            "appModes": array(token("personal", "team")),
+            "visible": BOOL,
+            "title": LOCALIZED_TEXT,
+            "icon": token(*WEBUI_ICON_NAMES),
+            "order": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
+            "disabled": BOOL,
+            "opensMainPage": BOOL,
+            "menuPolicy": obj({
+                "enableOverflow": BOOL,
+                "maxVisible": {"kind": "number", "integer": True, "min": 1, "max": 20},
+                "orderOverrides": array(obj(
+                    {
+                        "builtin": {"kind": "string", "maxBytes": 200},
+                        "order": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
+                    },
+                    "builtin",
+                    "order",
+                )),
+                "visibilityOverrides": array(obj(
+                    {
+                        "builtin": {"kind": "string", "maxBytes": 200},
+                        "visible": BOOL,
+                    },
+                    "builtin",
+                    "visible",
+                )),
+                "priority": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
+            }),
+            "extra": {"kind": "record", "value": _JSON_VALUE},
+        },
+        "required": (),
         "events": {"ui.click": NO_DATA},
     },
 }
@@ -366,6 +411,19 @@ def submits_form(props: Mapping[str, Any]) -> bool:
 
 def _unique(values: list[Any]) -> bool:
     return len(set(values)) == len(values)
+
+
+def _valid_menu_builtin_overrides(overrides: Sequence[Mapping[str, Any]]) -> bool:
+    builtins = [entry["builtin"] for entry in overrides]
+    return (
+        all(
+            name.strip()
+            and name.strip() == name
+            and name not in ("__proto__", "constructor", "prototype")
+            for name in builtins
+        )
+        and _unique(builtins)
+    )
 
 
 def _tree_options(items: list[Any] | tuple[Any, ...], *, depth: int = 1) -> list[Mapping[str, Any]]:
@@ -617,6 +675,33 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
             return "invalid preview URL"
     if component == "Panel" and not props["title"].strip():
         return "title is required"
+    if component == "MenuItem":
+        app_modes = props.get("appModes")
+        if app_modes is not None and (not app_modes or not _unique(list(app_modes))):
+            return "invalid menu item appModes"
+        visible = props.get("visible", True)
+        if visible is not False and ("title" not in props or "icon" not in props):
+            return "required component prop missing"
+        if "title" in props:
+            title = props["title"]
+            titles = [title] if isinstance(title, str) else list(title.values())
+            if any(not value.strip() or len(value.encode("utf-8")) > 200 for value in titles):
+                return "invalid menu item title"
+        menu_policy = props.get("menuPolicy")
+        if isinstance(menu_policy, Mapping):
+            for field_name in ("orderOverrides", "visibilityOverrides"):
+                overrides = menu_policy.get(field_name)
+                if overrides is not None and not _valid_menu_builtin_overrides(overrides):
+                    return f"invalid menu item menuPolicy.{field_name}"
+        if visible is False:
+            has_effective_policy = isinstance(menu_policy, Mapping) and (
+                "enableOverflow" in menu_policy
+                or "maxVisible" in menu_policy
+                or bool(menu_policy.get("orderOverrides"))
+                or bool(menu_policy.get("visibilityOverrides"))
+            )
+            if not has_effective_policy:
+                return "hidden menu item requires menuPolicy"
     if component == "ModeItem":
         title = props["title"]
         titles = [title] if isinstance(title, str) else list(title.values())

@@ -19,15 +19,46 @@ functions, hence this hook.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 
 import jiuwenswarm.common.paths as _paths
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+
+test_logger = logging.getLogger(__name__)
+
+
+@pytest_asyncio.fixture
+async def revert_kv_store_factory() -> AsyncIterator[Callable[[Path], DbBasedKVStore]]:
+    """Dispose test-owned revert databases before their event loop closes."""
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+    from sqlalchemy import URL
+    from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+    engines: list[AsyncEngine] = []
+
+    def create(database: Path) -> DbBasedKVStore:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_async_engine(URL.create("sqlite+aiosqlite", database=str(database)))
+        engines.append(engine)
+        return DbBasedKVStore(engine)
+
+    try:
+        yield create
+    finally:
+        for engine in reversed(engines):
+            await engine.dispose()
+        test_logger.info("Disposed %s test-owned revert database engines", len(engines))
 
 
 @pytest.fixture

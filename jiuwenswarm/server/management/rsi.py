@@ -196,7 +196,7 @@ class RsiManagement:
                     raise ValueError(f"Plugin is not installed: {requested_id}")
                 package = equipment.resolve_plugin_dir(requested_id)
                 manifest = json.loads(
-                    (package / "manifest.json").read_text(encoding="utf-8")
+                    (package / "manifest.json").read_text(encoding="utf-8-sig")
                 )
                 if manifest.get("mcps"):
                     raise ValueError(

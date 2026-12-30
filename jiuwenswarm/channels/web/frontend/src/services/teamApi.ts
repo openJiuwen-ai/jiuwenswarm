@@ -8,6 +8,14 @@
  */
 import { webRequest } from './webClient';
 
+/**
+ * Team quota unlimited sentinel (D-20261225-1743-team-quota-int32max).
+ * Aligned with the backend `team_quota_selection.INT32_MAX`; a limit equal to
+ * this value means "no cap" and the user-facing UI renders it as text
+ * ("不限制" / "unlimited") instead of a number.
+ */
+export const TEAM_QUOTA_INT32_MAX = 2147483647;
+
 export type TeamStatus = 'creating' | 'running' | 'paused' | 'stopping' | 'stopped' | 'deleted';
 export type MembershipStatus = 'pending' | 'active' | 'left' | 'revoked' | 'expired';
 

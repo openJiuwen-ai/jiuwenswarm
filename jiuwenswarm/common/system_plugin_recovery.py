@@ -490,7 +490,7 @@ class SystemPluginRecovery:
             target = _target_state(entry, expected)
             manifest_path = Path(entry["manifest_path"])
             try:
-                document = json.loads(manifest_path.read_text(encoding="utf-8"))
+                document = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             except (OSError, UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError("managed manifest is invalid") from error
             if not isinstance(document, dict):
@@ -691,7 +691,7 @@ def _read_manifest(root: Path) -> dict[str, Any] | None:
     if manifest_path.is_symlink() or not manifest_path.is_file():
         return None
     try:
-        document = json.loads(manifest_path.read_text(encoding="utf-8"))
+        document = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     return document if isinstance(document, dict) else None

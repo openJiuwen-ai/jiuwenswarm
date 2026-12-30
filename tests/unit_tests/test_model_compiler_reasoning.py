@@ -48,7 +48,7 @@ async def test_evaluation_primes_shared_client_without_http(monkeypatch, enabled
     monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if enabled else "0")
     monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
     monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda *_args: resolved)
-    monkeypatch.setattr(OpenAIModelClient, "_client_cache", {})
+    await OpenAIModelClient.aclose()
 
     async def reject_http(*_args, **_kwargs):
         pytest.fail("Transport warmup must not send an HTTP request")
@@ -57,6 +57,8 @@ async def test_evaluation_primes_shared_client_without_http(monkeypatch, enabled
     try:
         prime_evaluation_model_client()
         cache = OpenAIModelClient._client_cache
+        if hasattr(cache, "snapshot"):
+            cache = cache.snapshot()
         assert len(cache) == int(enabled)
         if enabled:
             model = build_model_from_selection(resolved)

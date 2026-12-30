@@ -231,14 +231,33 @@ async def test_hub_mcp_list_show_install_and_uninstall(tmp_path: Path, monkeypat
     detail = await marketplace.show_mcp_with_hub("mcp-asset-uuid", hub_port=hub)
     assert detail["installedVersion"] == "1.2.0"
 
+    from jiuwenswarm.common.workspace_secrets import WorkspaceSecret
+    from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault"))
     credentials = tmp_path / "mcp" / "credentials" / "hub-mcp.json"
-    credentials.parent.mkdir(parents=True)
-    credentials.write_text('{"token":"secret"}', encoding="utf-8")
+    CredentialStore(workspace_dir=tmp_path).save_token("hub-mcp", "token", "synthetic-value")
+    record = WorkspaceSecret(credentials, "mcp_credentials")
+    assert record.read() is not None
+    with monkeypatch.context() as failure:
+        def fail_delete(self):
+            raise OSError("storage unavailable")
+
+        failure.setattr(WorkspaceSecret, "delete", fail_delete)
+        failure.setattr(marketplace.registry, "disconnect_mcp", lambda name: pytest.fail("early disconnect"))
+        with pytest.raises(OSError):
+            marketplace.uninstall_hub_mcp("mcp-asset-uuid")
+        # The reference is dropped first, so a failed record delete leaves an
+        # unreachable record instead of a reference that would block later saves.
+        assert not credentials.exists()
+        assert record.read() is not None
+        assert (tmp_path / "mcp" / "mcp_hub" / "hub-mcp").is_dir()
     monkeypatch.setattr(marketplace.registry, "disconnect_mcp", lambda name: {"removed": True})
     removed = marketplace.uninstall_hub_mcp("mcp-asset-uuid")
     assert removed == {"id": "mcp-asset-uuid", "name": "hub-mcp", "removed": True}
     assert not (tmp_path / "mcp" / "mcp_hub" / "hub-mcp").exists()
     assert not credentials.exists()
+    assert record.read() is None
 
 
 @pytest.mark.anyio

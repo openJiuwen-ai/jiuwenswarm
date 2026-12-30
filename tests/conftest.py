@@ -49,34 +49,29 @@ def pytest_unconfigure(config):
 
 
 @pytest.fixture(autouse=True)
-def _jiuwenswarm_logs_reach_caplog(request: pytest.FixtureRequest) -> Generator[None, None, None]:
-    """Let ``caplog`` see records from the ``jiuwenswarm`` logger tree.
-
-    ``jiuwenswarm.common.utils`` calls ``setup_logger()`` at import time, which sets
-    ``propagate = False`` on the ``jiuwenswarm`` logger and attaches its own handlers.
-    ``caplog`` installs its handler on the *root* logger, so nothing ever reaches it
-    and every ``caplog.records`` assertion sees an empty list — the warning is emitted
-    and visible on stderr, yet the test fails.
-
-    A test asserting on what was warned about should not be hostage to how the
-    deployment configures logging, so propagation is restored for the duration of the
-    test and put back afterwards.
-
-    Only for tests that actually use ``caplog``. Propagation also feeds pytest's
-    live-log handler, which suspends and resumes global capture around each record
-    and thereby reinstalls pytest's own ``sys.stderr`` over one a test has replaced --
-    a test that swaps stdio and never asks for ``caplog`` must not pay for this.
-    """
+def _jiuwenswarm_logs_reach_caplog(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capture application records even when the SDK rebuilds the root handlers."""
     if "caplog" not in request.fixturenames:
-        yield
         return
-    logger = logging.getLogger("jiuwenswarm")
-    previous = logger.propagate
-    logger.propagate = True
-    try:
-        yield
-    finally:
-        logger.propagate = previous
+    capture = request.getfixturevalue("caplog").handler
+    dispatch = logging.Logger.callHandlers
+
+    def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
+        registered = logging.Logger.manager.loggerDict.get(logger.name) is logger
+        application = logger.name.split(".", 1)[0] in {"jiuwenswarm", "agent_gateway", "gateway"}
+        if not registered or not application or record.levelno < capture.level:
+            dispatch(logger, record)
+            return
+        # Runtime's dictConfig can remove the capture handler from the root.
+        # Swarm can also stop propagation when it rebuilds its own handlers.
+        before = len(capture.records)
+        dispatch(logger, record)
+        if not any(captured is record for captured in capture.records[before:]):
+            capture.handle(record)
+
+    monkeypatch.setattr(logging.Logger, "callHandlers", call_handlers)
 
 
 @pytest.fixture

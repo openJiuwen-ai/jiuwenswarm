@@ -32,6 +32,8 @@ def test_enterprise_agent_server_registers_template_routes(
     _register_enterprise_expert_routes(app, app_services=None)  # type: ignore[arg-type]
     paths = {getattr(route, "path", "") for route in app.routes}
     assert "/api/v1/agent-templates" in paths
+    assert "/api/v1/agent-templates/actions/create" in paths
+    assert "/api/v1/agent-templates/{id}/actions/delete" in paths
     assert "/api/v1/agent-groups" in paths
 
 

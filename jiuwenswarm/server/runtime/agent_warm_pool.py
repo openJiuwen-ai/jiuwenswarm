@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 _PREWARM_ENABLED_ENV_KEY = "JIUWENSWARM_AGENT_PREWARM"
 _PREWARM_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 _PREWARM_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+_PREWARM_DRAIN_TIMEOUT_SECONDS = 5.0
 
 
 def prewarm_enabled_by_env() -> bool:
@@ -553,8 +554,16 @@ class AgentWarmPool:
         if task.done() or task in self._draining_preparations:
             return
         self._draining_preparations.add(task)
-        task.add_done_callback(self._draining_preparations.discard)
+        task.add_done_callback(self._finish_draining_preparation)
         task.cancel()
+
+    def _finish_draining_preparation(self, task: asyncio.Task[None]) -> None:
+        """Observe cleanup failures even after the foreground waiter has left."""
+        self._draining_preparations.discard(task)
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                logger.error("Agent prewarm cleanup failed: task=%s", task.get_name(), exc_info=error)
 
     async def begin_foreground(self) -> None:
         """Preempt speculative preparation while a real chat is active."""
@@ -577,12 +586,15 @@ class AgentWarmPool:
                 len(draining),
             )
         try:
-            if draining or promoted:
-                # The SDK can finish a registry mutation on a private loop
-                # after cancellation is requested. A promoted build is allowed
-                # to complete. Join either kind before starting a cold build.
-                await asyncio.gather(*(asyncio.shield(task) for task in (*draining, *promoted)),
-                                     return_exceptions=True)
+            if draining:
+                # Bound only the foreground wait. Cleanup may overlap the next build
+                # and remains tracked until it finishes, without a second cancellation.
+                _, pending = await asyncio.wait(draining, timeout=_PREWARM_DRAIN_TIMEOUT_SECONDS)
+                if pending:
+                    logger.warning("Agent prewarm cleanup still pending, continuing foreground: count=%s", len(pending))
+            if promoted:
+                # Promoted builds belong to live sessions and must finish before use.
+                await asyncio.gather(*(asyncio.shield(task) for task in promoted), return_exceptions=True)
         except asyncio.CancelledError:
             await self.end_foreground()
             raise

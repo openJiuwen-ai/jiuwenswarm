@@ -7,11 +7,12 @@ from __future__ import annotations
 import json
 from typing import Any, NamedTuple
 
-from jiuwenswarm.common.config import get_config, get_default_models
+from jiuwenswarm.common.config import configured_model_supports_affinity, get_config, get_default_models
 from jiuwenswarm.common.kv_cache_affinity_config import (
     has_kv_cache_affinity_capability,
     is_affinity_enabled,
 )
+from jiuwenswarm.common.model_selection_store import get_session_model_selection
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 
 
@@ -23,6 +24,24 @@ def is_kv_cache_affinity_enabled(config: dict[str, Any] | None = None) -> bool:
 
     cfg = resolve_runtime_config_for_advanced_switches(config=config)
     return is_affinity_enabled(cfg)
+
+
+def session_has_kv_cache_affinity_capability(
+    session_id: str,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Return whether the Session's explicitly selected model supports KVC affinity.
+
+    Activity hints must follow the model selected for this Session.  Falling
+    back to another globally configured affinity endpoint would send lifecycle
+    operations into the wrong provider cache domain.  Model groups are kept
+    fail-closed because their physical route is not fixed before inference.
+    """
+
+    selection = get_session_model_selection(session_id)
+    if selection is None or selection.type != "model":
+        return False
+    return configured_model_supports_affinity(selection.id, config)
 
 
 def _stable_config_value(value: Any) -> str:
@@ -124,4 +143,8 @@ def create_default_kv_cache_model():
     return model if callable(supports) and supports() else None
 
 
-__all__ = ["create_default_kv_cache_model", "is_kv_cache_affinity_enabled"]
+__all__ = [
+    "create_default_kv_cache_model",
+    "is_kv_cache_affinity_enabled",
+    "session_has_kv_cache_affinity_capability",
+]

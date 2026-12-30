@@ -38,14 +38,41 @@ class BackgroundLogWriter:
         if not handlers or all(isinstance(handler, _QueuedHandler) for handler in handlers):
             return
         targets = tuple(handler for handler in handlers if not isinstance(handler, _QueuedHandler))
+        self._own(targets)
+        proxy = _QueuedHandler(self, targets)
+        proxy.setLevel(min(handler.level for handler in targets))
+        logger.handlers = [handler for handler in handlers if isinstance(handler, _QueuedHandler)] + [proxy]
+
+    def unwrap(self, logger: logging.Logger, handlers: tuple[logging.Handler, ...]) -> None:
+        """Remove sink handlers from a logger that may hold them inside a queue proxy.
+
+        A proxy that wrapped only removed handlers is dropped. One that also
+        wraps other sinks is replaced by a proxy for those sinks, so they keep
+        being written from the background thread.
+        """
+        removed = set(handlers)
+        for proxy in logger.handlers[:]:
+            if not isinstance(proxy, _QueuedHandler):
+                if proxy in removed:
+                    logger.removeHandler(proxy)
+                continue
+            if not any(target in removed for target in proxy.handlers):
+                continue
+            kept = tuple(target for target in proxy.handlers if target not in removed)
+            logger.removeHandler(proxy)
+            proxy.close()
+            if kept:
+                self._own(kept)
+                replacement = _QueuedHandler(self, kept)
+                replacement.setLevel(min(target.level for target in kept))
+                logger.addHandler(replacement)
+
+    def _own(self, targets: tuple[logging.Handler, ...]) -> None:
         with self._lock:
             self._handlers.update(targets)
             for handler in targets:
                 self._owners[handler] = self._owners.get(handler, 0) + 1
                 self._retired.discard(handler)
-        proxy = _QueuedHandler(self, targets)
-        proxy.setLevel(min(handler.level for handler in targets))
-        logger.handlers = [handler for handler in handlers if isinstance(handler, _QueuedHandler)] + [proxy]
 
     def submit(self, handlers: tuple[logging.Handler, ...], record: logging.LogRecord) -> None:
         with self._lock:
@@ -217,6 +244,15 @@ def wrap_log_handlers(logger: logging.Logger | None = None) -> None:
     for candidate in list(logging.Logger.manager.loggerDict.values()):
         if isinstance(candidate, logging.Logger):
             _writer.wrap(candidate)
+
+
+def unwrap_log_handlers(logger: logging.Logger, handlers: tuple[logging.Handler, ...]) -> None:
+    """Remove sink handlers from a logger before the sinks are replaced or closed."""
+    if _writer is None:
+        for handler in handlers:
+            logger.removeHandler(handler)
+        return
+    _writer.unwrap(logger, handlers)
 
 
 def install_core_logging_queue() -> None:

@@ -8,7 +8,7 @@ import logging
 from collections.abc import Mapping
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
-from openjiuwen.harness.prompts import PromptSection
+from openjiuwen.harness.prompts import PromptAttachmentKind, PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.common.context_keys import (
@@ -31,6 +31,14 @@ from jiuwenswarm.server.runtime.a2ui.prompt_instructions import (
 logger = logging.getLogger(__name__)
 
 A2UI_BROWSER_WORKFLOW_CONTEXT_KEY = "a2ui_browser_workflow"
+_A2UI_ATTACHMENT_SOURCE = "jiuwenswarm.a2ui"
+_A2UI_BROWSER_WORKFLOW_SECTION = "a2ui.browser_workflow"
+_A2UI_DISABLED_SECTION = "a2ui.disabled"
+_A2UI_DISABLED_NOTICE = {
+    "cn": "本轮禁用 A2UI 输出：请仅用纯文本回答，不要输出 <a2ui-json> 或 A2UI JSON block。",
+    "en": "A2UI output is disabled for this request: respond in plain text only and do not emit "
+    "any <a2ui-json> or A2UI JSON block.",
+}
 
 
 class ResponsePromptRail(DeepAgentRail):
@@ -87,9 +95,9 @@ class ResponsePromptRail(DeepAgentRail):
         from jiuwenswarm.common.config import turn_config_scope
 
         with turn_config_scope():
-            self._prepare_response_sections(ctx)
+            await self._prepare_response_sections(ctx)
 
-    def _prepare_response_sections(self, ctx: AgentCallbackContext) -> None:
+    async def _prepare_response_sections(self, ctx: AgentCallbackContext) -> None:
         from jiuwenswarm.server.runtime.a2ui.integration import is_a2ui_channel
 
         language = self.system_prompt_builder.language or "cn"
@@ -123,7 +131,8 @@ class ResponsePromptRail(DeepAgentRail):
                     "Github-flavored markdown in a terminal."
                 )
         builder.add_section(output)
-        self._sync_a2ui_prompt_section(
+        await self._sync_a2ui_prompt_section(
+            ctx,
             channel,
             skip_a2ui=self._should_skip_a2ui(ctx),
             include_browser_workflows=self._is_browser_workflow(ctx),
@@ -232,15 +241,16 @@ class ResponsePromptRail(DeepAgentRail):
         query = inputs.get("query") if isinstance(inputs, dict) else getattr(inputs, "query", None)
         return is_a2ui_browser_workflow_request(query)
 
-    def _sync_a2ui_prompt_section(
+    async def _sync_a2ui_prompt_section(
         self,
+        ctx: AgentCallbackContext,
         channel: str | None,
         *,
         skip_a2ui: bool = False,
         include_browser_workflows: bool = False,
         identity: tuple[str | None, str | None] = (None, None),
     ) -> None:
-        """Inject or remove the A2UI prompt section from runtime config."""
+        """Inject the stable A2UI section and keep request-scoped rules in attachments."""
         if self.system_prompt_builder is None:
             return
 
@@ -251,28 +261,38 @@ class ResponsePromptRail(DeepAgentRail):
             from jiuwenswarm.server.runtime.a2ui.runtime.prompt import build_a2ui_prompt_section
 
             is_web_channel = is_a2ui_channel(channel)
-            enabled = get_current_a2ui_config().enabled if is_web_channel and not skip_a2ui else None
-            injected = enabled is True
+            enabled = get_current_a2ui_config().enabled if is_web_channel else False
+            injected = is_web_channel and enabled
 
             if not injected:
                 self.system_prompt_builder.remove_section(LocalSectionName.A2UI)
             else:
+                # Keep the system prompt byte-stable for the whole session.
+                # Request-scoped browser rules and opt-out notices go through
+                # prompt attachments at the end of the model window instead of
+                # mutating the tools -> system -> messages prefix.
                 self.system_prompt_builder.add_section(
                     PromptSection(
                         name=LocalSectionName.A2UI,
                         content={
                             "cn": build_a2ui_prompt_section(
                                 "cn",
-                                include_browser_workflows=include_browser_workflows,
+                                include_browser_workflows=False,
                             ),
                             "en": build_a2ui_prompt_section(
                                 "en",
-                                include_browser_workflows=include_browser_workflows,
+                                include_browser_workflows=False,
                             ),
                         },
                         priority=PromptPriority.A2UI,
                     )
                 )
+            await self._sync_a2ui_attachments(
+                ctx,
+                enabled=injected,
+                skip_a2ui=skip_a2ui,
+                include_browser_workflows=include_browser_workflows,
+            )
 
             logger.info(
                 "A2UI prompt decision: request_id=%s conversation_id=%s "
@@ -282,7 +302,7 @@ class ResponsePromptRail(DeepAgentRail):
                 channel or "-",
                 enabled,
                 injected,
-                include_browser_workflows if injected else False,
+                include_browser_workflows if injected and not skip_a2ui else False,
                 skip_a2ui,
             )
         except Exception:
@@ -294,3 +314,56 @@ class ResponsePromptRail(DeepAgentRail):
                 channel or "-",
             )
             self.system_prompt_builder.remove_section(LocalSectionName.A2UI)
+
+    async def _sync_a2ui_attachments(
+        self,
+        ctx: AgentCallbackContext,
+        *,
+        enabled: bool,
+        skip_a2ui: bool,
+        include_browser_workflows: bool,
+    ) -> None:
+        agent = getattr(ctx, "agent", None) or self._agent
+        manager = getattr(agent, "prompt_attachment_manager", None)
+        if manager is None:
+            return
+        try:
+            writer = manager.bind_context(ctx)
+        except Exception:
+            logger.debug("[ResponsePromptRail] A2UI attachment bind failed", exc_info=True)
+            return
+        if not getattr(writer, "session_id", None):
+            return
+        try:
+            if enabled and skip_a2ui:
+                language = "cn" if str(
+                    getattr(self.system_prompt_builder, "language", "cn") or ""
+                ).lower() in {"cn", "zh"} else "en"
+                await writer.add_section(
+                    _A2UI_DISABLED_SECTION,
+                    _A2UI_DISABLED_NOTICE[language],
+                    PromptAttachmentKind.RUNTIME,
+                    _A2UI_ATTACHMENT_SOURCE,
+                    priority=PromptPriority.A2UI,
+                    content_kind="text/markdown",
+                )
+            else:
+                await writer.clear_section(_A2UI_DISABLED_SECTION)
+
+            if enabled and include_browser_workflows and not skip_a2ui:
+                from jiuwenswarm.server.runtime.a2ui.prompt_instructions import (
+                    build_a2ui_browser_workflow_instruction,
+                )
+
+                await writer.add_section(
+                    _A2UI_BROWSER_WORKFLOW_SECTION,
+                    build_a2ui_browser_workflow_instruction().strip(),
+                    PromptAttachmentKind.RUNTIME,
+                    _A2UI_ATTACHMENT_SOURCE,
+                    priority=PromptPriority.A2UI,
+                    content_kind="text/markdown",
+                )
+            else:
+                await writer.clear_section(_A2UI_BROWSER_WORKFLOW_SECTION)
+        except Exception as exc:
+            logger.warning("[ResponsePromptRail] skip A2UI attachment update: %s", exc)

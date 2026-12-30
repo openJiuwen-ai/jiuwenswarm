@@ -5,17 +5,19 @@ type: F
 author: null
 author_email: null  # Use the creator Git email on creation.
 author_pending: true
-modules: []
+modules: ["<已登记的业务模块>"]
 files: []
-designs: null
-design_note: null # Explain an explicit empty designs list or an unresolved legacy relationship.
+designs: ["<唯一所属本仓 D 的稳定标识>"]
+design_note: null # Historical empty or unknown ownership is retained only with source evidence.
 ---
 
 # 〈特性名称〉实施与决策归档
 
+<!-- 新 F 直接放在 .agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md；填写唯一所属本仓 D，正文与 D 双向链接。历史迁移保留原始时间精度和原关联，不套用本模板补造事实。 -->
+
 ## 关联依据
 
-- 设计：〈稳定设计标识及链接；设计管理字段从该处查阅〉。
+- 设计：〈链接到唯一所属本仓设计，并在该设计正文补回本实施记录的链接〉。
 - spec：〈实际更新的契约与适用范围〉。
 - 日期：〈归档日期 YYYY-MM-DD〉。
 - 实际实施范围：〈真正落地的行为、模块和未落地部分，不抄写整篇设计〉。

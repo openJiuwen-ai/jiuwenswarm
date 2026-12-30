@@ -1117,6 +1117,15 @@ class RunTeam(_GroupTool):
             # Keep routing identity without assembling the outer members again.
             child_metadata.pop("group_members", None)
             child_metadata["mode"] = self.context.mode
+            from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+            from jiuwenswarm.common.i18n import resolved_runtime_language
+
+            extension_skill_dirs = await resolve_team_extension_skill_dirs(
+                mode=self.context.mode,
+                session_id=child_session,
+                project_dir=self.context.project_dir,
+                language=resolved_runtime_language(),
+            )
             enrich_team_spec_for_swarm(
                 child,
                 session_id=child_session,
@@ -1127,6 +1136,7 @@ class RunTeam(_GroupTool):
                 channel_id=self.context.channel_id,
                 request_metadata=child_metadata,
                 config_base=config_base,
+                extension_skill_dirs=extension_skill_dirs,
             )
             child.agents["leader"].tools = [
                 *(child.agents["leader"].tools or []),

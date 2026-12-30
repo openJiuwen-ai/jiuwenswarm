@@ -1,5 +1,10 @@
 # Extensions V2 开发与文档维护规范
 
+新 F 直接平铺于仓库根 `.agents/agent-docs/feature-impl/`，使用 `F_YYYYMMDD_HHMM_<topic>.md`（Asia/Singapore 创建分钟）；存量 F 在对应迁移批次前保留原位置、编号和入口。现行建档遵循根 `AGENTS.md`，原有关系声明保持。
+
+受管 F 由 `.agents/agent-docs/feature-impl/INDEX.md` 导航，原稿通过迁移映射和固定 Git 版本追溯。业务目录中的 F 保留原路径、编号和阅读入口。
+
+
 本目录用于 JiuwenSwarm V2 扩展机制的建设及其设计、规约、特性记录和开发计划维护。
 通用开发与文档要求采用 [JiuwenSwarm 包公共规范](../AGENTS.md)，本文仅补充模块职责和维护入口；
 当前行为通过实现与测试核实，已确认契约由主责规约维护。两者不一致时，按

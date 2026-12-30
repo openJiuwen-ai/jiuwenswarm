@@ -50,6 +50,7 @@ test('catalog contains the supported components', () => {
       'Input',
       'Input.Password',
       'MediaSurface',
+      'MenuItem',
       'Modal',
       'ModeItem',
       'Panel',
@@ -117,6 +118,8 @@ test('catalog contains the supported components', () => {
     id: 'application.menu',
     display: 'list',
     scopes: ['application'],
+    rootComponents: ['MenuItem'],
+    strictRoot: true,
   });
   assert.deepEqual(componentCatalog.getSlot('application.menu.main'), {
     id: 'application.menu.main',
@@ -128,7 +131,7 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('conversation.input.model.before'), {
     id: 'conversation.input.model.before',
     display: 'list',
-    scopes: ['session'],
+    scopes: ['session', 'draft'],
     maxVisible: 3,
   });
   assert.deepEqual(componentCatalog.getSlot('task.mode.menu'), {

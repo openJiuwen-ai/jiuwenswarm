@@ -262,8 +262,9 @@ def sync_team_observability() -> None:
 
     The Web trajectory store is an independent fan-out owned by
     ``sync_trajectory_runtime``; Team tracing keeps its own demand so
-    shutting down Team alone preserves another runtime's sink. Disabling the
-    global trajectory setting stops the shared sink regardless of its owners.
+    shutting down Team alone preserves another runtime's sink. The store
+    records unconditionally: only every owner shutting down stops the shared
+    sink, not a config switch.
 
     Evolution also requests the provider when the explicit switch is
     disabled, as a capture-only demand that never opens the export gate.
@@ -283,12 +284,12 @@ def _sync_team_observability_locked() -> None:
     evolution_requested = get_skill_evolution_enabled(
         config
     ) or get_symphony_evolution_enabled(config)
-    # The Web trajectory store needs the provider exactly like single-Agent
-    # does: spans must be captured so the record processor can fan them out to
-    # the SQLite sink. ``trajectory_ui.enabled`` therefore also pulls the
-    # provider up — but only as a capture demand. Evolution is a capture
-    # demand too: it reads spans through ``TrajectorySpanProcessor``, never
-    # the exporter. Only the explicit switch opens the export gate.
+    # The Web trajectory store records unconditionally: its resolved settings
+    # always hold a capture demand, so the provider is up even with every
+    # explicit switch off — capture only, the export gate stays closed.
+    # Evolution is a capture demand too: it reads spans through
+    # ``TrajectorySpanProcessor``, never the exporter. Only the explicit
+    # switch opens the export gate.
     export_wanted = is_observability_enabled(section)
     want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
 
@@ -1667,6 +1668,58 @@ class TeamManager:
             return False
         return await self.release_round(session_id, current.request_id)
 
+    def capture_idle_release_candidate(self, session_id: str) -> str | None:
+        """Capture the active round id when it is armed for an idle release.
+
+        ``broadcast_event`` arms the active round on any non-terminal frame.
+        The idle branch broadcasts the member-execution convergence snapshot
+        before releasing the round, so the armed state must be captured before
+        those frames to keep an unarmed follow-up round from being released by
+        a stale idle marker (issue #9035). Bounded rounds (cron/heartbeat/design)
+        defer terminal release to their completion observer, so they are never
+        idle-release candidates either.
+        """
+        current = self._active_rounds.get(session_id)
+        if (
+            current is None
+            or not current.terminal_armed
+            or current.defer_terminal_release
+        ):
+            return None
+        return current.request_id
+
+    async def release_idle_round(
+        self,
+        session_id: str,
+        *,
+        expected_request_id: str | None = None,
+    ) -> bool:
+        """Release the active round on a team.idle close-up when it is armed.
+
+        A persistent leader stream can emit a late team.idle from the previous
+        round after the next round was admitted. Follow-up rounds start unarmed
+        and only become armed once the stream produces an event for them, so an
+        unarmed active round must not be released by an older idle marker.
+        ``expected_request_id`` pins the release to the round captured before
+        the convergence snapshot broadcasts; a different active round stays
+        untouched. Bounded rounds that defer terminal release are excluded just
+        like in ``finish_round`` so an idle close-up cannot cut their grace window.
+        """
+        current = self._active_rounds.get(session_id)
+        if (
+            current is None
+            or not current.terminal_armed
+            or current.defer_terminal_release
+        ):
+            return False
+        if expected_request_id is not None and current.request_id != expected_request_id:
+            return False
+        return await self.release_round(
+            session_id,
+            current.request_id,
+            expected_round=current,
+        )
+
     def is_round_active(self, session_id: str) -> bool:
         """Return whether a Team round, rather than its transport, is active."""
         return session_id in self._active_rounds
@@ -1926,6 +1979,16 @@ class TeamManager:
     def is_runtime_active(self, session_id: str) -> bool:
         """Return whether a Runner-owned runtime is active for the session."""
         return session_id in self._active_team_names
+
+    def active_runtime_session_ids(self) -> set[str]:
+        """Return sessions with a live stream task or an active runtime.
+
+        Covers the whole run lifetime, including the human-approval wait
+        (B_20261219_1800): the stream task stays registered until the
+        round's finally block pops it, while ``_active_team_names`` spans
+        runtime activation up to the round teardown.
+        """
+        return set(self._stream_tasks) | set(self._active_team_names)
 
     def is_runtime_pending(self, session_id: str) -> bool:
         """Return whether runtime activation is pending for the session."""
@@ -2745,7 +2808,14 @@ class TeamManager:
         if npc_team:
             from jiuwenswarm.agents.swarm.assembly import build_app_role_team_spec
 
-            return build_app_role_team_spec(spec, metadata)
+            role_spec = build_app_role_team_spec(spec, metadata)
+            if metadata.get("role_selection"):
+                from jiuwenswarm.server.runtime.agent_adapter.app_role_team_tools import attach_role_team_tools
+
+                await attach_role_team_tools(
+                    role_spec, metadata, config_base, session_id, lambda: self.active_round_request_id(session_id),
+                )
+            return role_spec
         if dispatch_mode is not None:
             spec.dispatch_mode = dispatch_mode
             if dispatch_mode != "scheduled":
@@ -2775,6 +2845,15 @@ class TeamManager:
             from jiuwenswarm.common.team_leader_harness import apply_leader_harness
 
             apply_leader_harness(spec, leader_harness)
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode=mode,
+            session_id=session_id,
+            project_dir=project_dir,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2788,6 +2867,7 @@ class TeamManager:
             agent_group_name=agent_group_name,
             config_base=request_config,
             smart_permission_session=permission_state,
+            extension_skill_dirs=extension_skill_dirs,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = coerce_config_bool(
@@ -3086,6 +3166,26 @@ class TeamManager:
     def clear_pending_runtime(self, session_id: str) -> None:
         self._pending_team_names.pop(session_id, None)
 
+    def workflow_session_ids(self) -> set[str]:
+        """Sessions with live swarmflow runs (active or parked) on this manager.
+
+        The workflow controller's handle registries are the precise run-level
+        liveness signal: handles live in ``_active`` while the run executes
+        and in ``_paused`` while it parks (human approval of any duration) —
+        and they are removed when the run unwinds for good. Unlike
+        ``_active_team_names`` (which spans the pooled runtime's whole
+        session lifetime and outlives the workflow), this set tracks runs,
+        so the run keepalive can protect a workflow without pinning its pod
+        after the workflow finishes (B_20261221_2120 follow-up, ghost-session
+        pod pinning).
+        """
+        sessions: set[str] = set()
+        for controller in self._background_task_controllers.values():
+            live = getattr(controller, "live_run_session_ids", None)
+            if callable(live):
+                sessions |= live()
+        return sessions
+
     def clear_active_runtime(self, session_id: str) -> None:
         removed = self._active_team_names.pop(session_id, None)
         if removed is not None:
@@ -3269,13 +3369,22 @@ class TeamManager:
         # teammate's auxiliary leader) carries provider declarations plus the
         # serializable build_context_seed.
         from jiuwenswarm.agents.swarm import enrich_team_spec_for_swarm
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
 
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
+        create_project_dir = (request_metadata or {}).get("project_dir")
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode=resolved_mode,
+            session_id=session_id,
+            project_dir=create_project_dir,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
             mode=resolved_mode,
-            project_dir=(request_metadata or {}).get("project_dir"),
+            project_dir=create_project_dir,
             request_id=request_id,
             channel_id=channel_id,
             request_metadata=request_metadata,
@@ -3284,6 +3393,7 @@ class TeamManager:
             ).strip()
             or None,
             config_base=request_config,
+            extension_skill_dirs=extension_skill_dirs,
         )
 
         logger.info("[TeamManager] TeamAgentSpec ready: team_name=%s", spec.team_name)
@@ -5462,6 +5572,7 @@ class TeamManager:
 # routed through interact() instead of being misidentified as a first request
 # and colliding with the Runner team pool.
 _team_manager: TeamManager | None = None
+_RUN_PROBE_PATCHED = False
 
 
 async def is_team_session_paused(session_id: str) -> bool:
@@ -5619,8 +5730,63 @@ def get_team_manager(channel_id: str | None = None) -> TeamManager:
 
             apply_task_reassign_patch()
             apply_stop_team_settle_patch()
+            _apply_workflow_run_probe_patch()
         _team_manager = TeamManager()
     return _team_manager
+
+
+def _apply_workflow_run_probe_patch() -> None:
+    """Install ``live_run_session_ids`` on the workflow controller class.
+
+    The run keepalive needs a run-scoped liveness signal: handles live in
+    ``_active`` while a swarmflow run executes and in ``_paused`` while it
+    parks (human approval), and leave both registries when the run unwinds
+    for good. The controller class is agent-core's; patching it here follows
+    the same pattern as the stop-time settle patch. Repeat calls do nothing.
+    """
+    global _RUN_PROBE_PATCHED
+    if _RUN_PROBE_PATCHED:
+        return
+
+    def live_run_session_ids(self: Any) -> set[str]:
+        # _active/_paused 是 agent-core 控制器的内部登记簿（本 patch 是既定的
+        # 跨模块桥接点）；动态访问以避免对外部类受保护成员的静态引用。
+        sessions: set[str] = set()
+        for registry_name in ("_active", "_paused"):
+            registry = getattr(self, registry_name, None) or {}
+            for handle in registry.values():
+                session_id = getattr(handle, "session_id", None)
+                if session_id:
+                    sessions.add(str(session_id))
+        return sessions
+
+    BackgroundTaskController.live_run_session_ids = (  # type: ignore[method-assign]
+        live_run_session_ids
+    )
+    _RUN_PROBE_PATCHED = True
+    logger.info("[RunProbe] patch applied (workflow run liveness probe)")
+
+
+def active_team_runtime_session_ids() -> set[str]:
+    """Union of sessions with a live team run on the singleton manager.
+
+    Unlike :func:`get_team_manager` this never creates the singleton —
+    callers probe on hot paths (idle eviction, keepalive scans) and an
+    absent manager simply means no team run is alive.
+    """
+    manager = _team_manager
+    return manager.active_runtime_session_ids() if manager is not None else set()
+
+
+def workflow_session_ids() -> set[str]:
+    """Sessions with live swarmflow runs (active or parked) on the singleton manager.
+
+    Same no-construction contract as :func:`active_team_runtime_session_ids`.
+    The probe patch (applied at manager creation) supplies
+    ``BackgroundTaskController.live_run_session_ids``.
+    """
+    manager = _team_manager
+    return manager.workflow_session_ids() if manager is not None else set()
 
 
 def find_team_skill_rail_across_managers(request_id: str) -> Any | None:

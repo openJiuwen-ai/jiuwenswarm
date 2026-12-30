@@ -39,31 +39,38 @@ function composerNodeText(node: Node): string {
     }
     return Array.from(node.childNodes, composerNodeText).join('');
   }
-  return (node.textContent || '').replace(/\u200B/g, '');
+  if (node.nodeType === 11) {
+    return Array.from(node.childNodes, composerNodeText).join('');
+  }
+  return (node.textContent || '').replace(/[\u200B\uFEFF]/g, '');
 }
 
 export function readComposerText(editor: HTMLElement): string {
-  return Array.from(editor.childNodes, composerNodeText).join('').replace(/\u200B/g, '');
+  return Array.from(editor.childNodes, composerNodeText).join('');
 }
 
 /**
- * Materialize selected Skill chips at the front of the outgoing message.
+ * Read plain composer text from the editor start to the range's end boundary.
  *
- * Model-facing prompts use a stable ``skill marker + user query`` shape even
- * when the chip was inserted at the caret or recovered from a selected Skill
- * that the editor DOM did not render.
+ * The plain-text coordinate system matches ``readComposerText``: contenteditable
+ * chips are atomic tokens, so inner remove-button / SVG whitespace is ignored.
  */
+export function readComposerTextBefore(editor: HTMLElement, range: Range): string {
+  const beforeRange = editor.ownerDocument.createRange();
+  beforeRange.selectNodeContents(editor);
+  beforeRange.setEnd(range.endContainer, range.endOffset);
+  return composerNodeText(beforeRange.cloneContents());
+}
+
+// Keep chips where the user inserted them. During IME composition the editor may
+// lack a selected chip, so prepend only selections without a position.
 export function materializeComposerSkills(
   content: string,
   selectedSkills: readonly string[],
 ): string {
   const skills = [...new Set(selectedSkills.map((name) => name.trim()).filter(Boolean))];
-  if (skills.length === 0) return content;
-  let remainder = content;
-  for (const skill of skills) {
-    remainder = remainder.split(`{{skill:${skill}}}`).join('');
-  }
-  return `${skills.map((skill) => `{{skill:${skill}}}`).join('')}${remainder}`;
+  const missing = skills.map((skill) => `{{skill:${skill}}}`).filter((marker) => !content.includes(marker));
+  return missing.join('') + content;
 }
 
 export function replaceComposerDraftText(editor: HTMLElement, text: string): void {
@@ -87,9 +94,15 @@ export function readComposerSkillPositions(editor: HTMLElement): { name: string;
   return positions;
 }
 
-/** Restore at a text offset, ignoring skill chips and caret spacer characters. */
-export function createComposerSkillRange(editor: HTMLElement, offset: number): Range {
-  const range = editor.ownerDocument.createRange();
+/**
+ * Move a range start to a plain-text offset, ignoring chip internals and
+ * zero-width caret spacers. Coordinates match ``readComposerText``.
+ */
+export function setComposerRangeStartByTextOffset(
+  range: Range,
+  editor: HTMLElement,
+  offset: number,
+): void {
   let remaining = Math.max(0, offset);
   const nodes: Node[] = [];
   const visit = (node: Node) => {
@@ -100,6 +113,7 @@ export function createComposerSkillRange(editor: HTMLElement, offset: number): R
     }
   };
   editor.childNodes.forEach(visit);
+  let lastNode: Node | null = null;
   for (const node of nodes) {
     const text = composerNodeText(node);
     if (!text.length) continue;
@@ -109,7 +123,7 @@ export function createComposerSkillRange(editor: HTMLElement, offset: number): R
         let index = 0;
         let count = 0;
         while (index < raw.length && count < remaining) {
-          if (raw[index] !== '\u200B') count += 1;
+          if (raw[index] !== '\u200B' && raw[index] !== '\uFEFF') count += 1;
           index += 1;
         }
         range.setStart(node, index);
@@ -118,12 +132,23 @@ export function createComposerSkillRange(editor: HTMLElement, offset: number): R
       } else {
         range.setStartAfter(node);
       }
-      range.collapse(true);
-      return range;
+      return;
     }
     remaining -= text.length;
+    lastNode = node;
+  }
+  if (lastNode) {
+    range.setStartAfter(lastNode);
+    return;
   }
   range.selectNodeContents(editor);
   range.collapse(false);
+}
+
+/** Restore at a text offset, ignoring skill chips and caret spacer characters. */
+export function createComposerSkillRange(editor: HTMLElement, offset: number): Range {
+  const range = editor.ownerDocument.createRange();
+  setComposerRangeStartByTextOffset(range, editor, offset);
+  range.collapse(true);
   return range;
 }

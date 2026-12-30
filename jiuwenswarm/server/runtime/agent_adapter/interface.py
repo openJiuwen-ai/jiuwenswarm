@@ -1991,8 +1991,8 @@ class JiuWenSwarm:
         self._heartbeat_service: Any | None = None
         self._permissions_changed_notifier: Callable[[], None] | None = None
         self._permissions_external_input_context_builder: Callable[..., Any] | None = None
-        # Preserve an SDK-declared root Agent across the SkillNet rebuild hook.
-        # Default Agent builds retain their historical no-argument reload path.
+        # Full snapshots belong to SkillNet. Personal Web Code roots retain
+        # only the routing fields shared by skill and plugin rebuilds.
         self._runtime_agent_create_snapshot: tuple[
             dict[str, Any] | None,
             str,
@@ -2136,6 +2136,17 @@ class JiuWenSwarm:
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
 
+    def managed_session_ids(self) -> set[str]:
+        """Session ids the owned adapter currently hosts.
+
+        Consulted by the tenant-pool keepalive scan (B_20261221_2120, defect
+        B) against the live-run session set: a manager hosting a waiting
+        swarmflow run must not age out of the LRU while the run is alive.
+        Adapters without session hosting return an empty set.
+        """
+        getter = getattr(self._adapter, "managed_session_ids", None)
+        return set(getter()) if callable(getter) else set()
+
     @staticmethod
     def _begin_enterprise_a2ui(adapter: Any):
         """企业版本轮开始时挂上当前 Agent 的 A2UI 快照。个人版返回 None。"""
@@ -2262,20 +2273,17 @@ class JiuWenSwarm:
             mode: 实例化模式，"claw"（默认）或 "code"，透传给底层 adapter.
             sub_mode: 子模式
         """
-        runtime_agent_snapshot = (
-            (
-                deepcopy(config) if config is not None else None,
-                mode,
-                sub_mode,
-                deepcopy(agent_definition),
-            )
-            if agent_definition is not None or is_normal_mode(mode)
-            else None
-        )
         if mode == "ptc":
             adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
         else:
             adapter = self._ensure_adapter(mode=mode)
+        runtime_agent_snapshot = None
+        if agent_definition is not None or is_normal_mode(mode):
+            runtime_agent_snapshot = (deepcopy(config), mode, sub_mode, deepcopy(agent_definition))
+        elif mode == "code" and sub_mode in (None, "", "normal", "plan"):
+            routing = self._web_code_rebuild_config(config)
+            if routing is not None:
+                runtime_agent_snapshot = (routing, mode, sub_mode, None)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)
@@ -2291,19 +2299,45 @@ class JiuWenSwarm:
             asyncio.create_task(adapter.try_start_dreaming(
                 busy_checker=lambda: sm.has_active_tasks(),))
 
+    def _web_code_rebuild_config(self, config: dict[str, Any] | None) -> dict[str, str] | None:
+        """Keep only the routing fields needed to rebuild a personal Web Code root."""
+        if self._sdk_name != "harness" or is_enterprise():
+            return None
+
+        config = config or {}
+        channel = config.get("channel_id")
+        channel = str(channel).strip() if channel is not None else ""
+        if not channel:
+            # A partial creation may inherit the channel, never the project.
+            previous = getattr(self, "_runtime_agent_create_snapshot", None)
+            if not previous or previous[1] != "code" or previous[3] is not None:
+                return None
+            channel = (previous[0] or {}).get("channel_id")
+        if channel != "web":
+            return None
+
+        # AgentManager's cache key folds case and cannot recover the original path.
+        routing = {"channel_id": channel}
+        project_dir = config.get("project_dir")
+        if isinstance(project_dir, str) and Path(project_dir).is_absolute():
+            routing["project_dir"] = project_dir
+        return routing
+
+    async def _rebuild_root_after_change(self, *, skillnet_complete: bool = False) -> None:
+        """Rebuild this root without replaying session settings or refreshing other roots."""
+        snapshot = getattr(self, "_runtime_agent_create_snapshot", None)
+        if snapshot is not None:
+            config, mode, sub_mode, definition = snapshot
+            if skillnet_complete or (mode == "code" and definition is None):
+                await self.create_instance(
+                    deepcopy(config), mode=mode, sub_mode=sub_mode, agent_definition=deepcopy(definition),
+                )
+                return
+        await self.create_instance()
+
     async def _on_skillnet_install_complete(self) -> None:
         """Reload the agent and refresh live team skill rails after async install."""
-        snapshot = self._runtime_agent_create_snapshot
-        if snapshot is None:
-            await self.create_instance()
-        else:
-            config, mode, sub_mode, definition = deepcopy(snapshot)
-            await self.create_instance(
-                config,
-                mode=mode,
-                sub_mode=sub_mode,
-                agent_definition=definition,
-            )
+        await self._rebuild_root_after_change(skillnet_complete=True)
         await self._reload_team_skill_rails()
 
     @staticmethod
@@ -3049,6 +3083,17 @@ class JiuWenSwarm:
         params = dict(request.params) if isinstance(request.params, dict) else {}
         metadata = request.metadata if isinstance(request.metadata, dict) else None
         manager = self._ensure_connector_source_manager()
+        ensure = getattr(manager, "ensure_enterprise_connector_sources", None)
+        if callable(ensure):
+            try:
+                pending = ensure(request)
+                if inspect.isawaitable(pending):
+                    await pending
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[mcp] enterprise connector source hydrate failed",
+                    exc_info=True,
+                )
         # Catalog reads use the facade ConnectorSourceManager. Live-agent
         # side effects (credential sync, unregister, skill-rail refresh) must
         # fan out through the request-bound AgentManager. The stateless
@@ -3172,6 +3217,7 @@ class JiuWenSwarm:
             ReqMethod.ASSETS_EXPORT,
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
+            ReqMethod.ASSETS_STAGE_URL,
         ):
             return None
         return await self._get_management_requests().handle_assets_package_request(request)
@@ -3972,6 +4018,8 @@ class JiuWenSwarm:
                 reconcile_kwargs["model_selection"] = params["model_selection"]
             if "moa_enabled" in params:
                 reconcile_kwargs["moa_enabled"] = params["moa_enabled"]
+            if "moa_model_enabled" in params:
+                reconcile_kwargs["moa_model_enabled"] = params["moa_model_enabled"]
             moa_access = getattr(adapter, "moa_access_kwargs", None)
             if callable(moa_access):
                 reconcile_kwargs.update(moa_access(request))
@@ -4448,6 +4496,7 @@ class JiuWenSwarm:
         execution_request: AgentRequest | None = None,
         runtime_binding: dict[str, Any] | None = None,
         moa_enabled: bool | None = None,
+        moa_model_enabled: bool | None = None,
         model_selection: Any = None,
         moa_can_access: Any = None,
         retain_moa_snapshot: bool = False,
@@ -4498,6 +4547,8 @@ class JiuWenSwarm:
                 supported_kwargs["model_selection"] = model_selection
             if moa_enabled is not None and ("moa_enabled" in parameters or accepts_kwargs):
                 supported_kwargs["moa_enabled"] = moa_enabled
+            if moa_model_enabled is not None and ("moa_model_enabled" in parameters or accepts_kwargs):
+                supported_kwargs["moa_model_enabled"] = moa_model_enabled
             if moa_can_access is not None and ("moa_can_access" in parameters or accepts_kwargs):
                 supported_kwargs["moa_can_access"] = moa_can_access
             if retain_moa_snapshot and ("retain_moa_snapshot" in parameters or accepts_kwargs):
@@ -4618,6 +4669,7 @@ class JiuWenSwarm:
             *,
             return_state: bool = False,
             processor_types: list[str] | None = None,
+            request: AgentRequest | None = None,
             # TODO(compact): Reserve instructions until native integration resumes.
             # instructions: str | None = None,
     ) -> dict[str, Any]:
@@ -4627,6 +4679,7 @@ class JiuWenSwarm:
             session_id: 会话ID
             session: Session 对象（可选）
             processor_types: 可选的上下文压缩处理器白名单
+            request: 触发压缩的请求（用于冷启动会话子适配器时加载请求级配置）
 
         Returns:
             包含压缩结果的字典:
@@ -4641,6 +4694,7 @@ class JiuWenSwarm:
             session=session,
             return_state=return_state,
             processor_types=processor_types,
+            request=request,
             # instructions=instructions,
         )
 

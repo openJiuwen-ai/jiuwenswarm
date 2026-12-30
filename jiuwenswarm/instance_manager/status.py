@@ -709,6 +709,18 @@ def stop_instance_process(config: InstanceConfig, timeout: float = 10.0,
             logger.warning("Service tree cleanup failed for PID %d: %s", pid, exc)
             return False
         stopped = not is_process_alive(pid)
+        if stopped and not _ports_are_clear(config, extra_ports=extra_ports):
+            # The launcher can exit on its own before stop is requested
+            # (crash, OOM kill, manual end).  Windows child processes do
+            # not die with their parent, so the tree signal above found
+            # nothing to terminate while orphaned services still hold the
+            # instance ports.  Mirror the POSIX fallback: surgically stop
+            # proven-owned listeners; strangers are never signalled.
+            logger.info(
+                "Instance '%s' launcher is gone but ports remain held; sweeping owned listeners",
+                config.name,
+            )
+            stopped = _stop_owned_listeners(config, timeout, extra_ports=extra_ports)
     else:
         if is_process_alive(pid):
             if not current_format:

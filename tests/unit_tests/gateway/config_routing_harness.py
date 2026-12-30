@@ -42,27 +42,7 @@ def make_config_routing_client(on_config_saved: Any = None) -> Any:
 
 
 def make_legacy_config_routing_client(on_config_saved: Any = None) -> Any:
-    """legacy 单用户形态的路由 client。
-
-    ``is_legacy_shared_directory_client`` 以 ``WebSocketAgentServerClient``
-    类型判定；继承之使安装门控等 legacy 分支语义可测，请求仍经真实
-    ConfigAdapter 执行（legacy 单用户的 AgentServer 与 Gateway 同机共享目录，
-    测试中以同进程执行等价）。
-    """
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
-
-    base = make_config_routing_client(on_config_saved)
-
-    class _LegacyConfigRoutingClient(WebSocketAgentServerClient):
-        def __init__(self) -> None:  # pylint: disable=super-init-not-called
-            # 仅借用类型判定，不建立真实连接
-            self._routing = base
-
-        @property
-        def server_ready(self) -> bool:
-            return True
-
-        async def send_request(self, env: Any, timeout: float | None = None) -> Any:
-            return await self._routing.send_request(env, timeout)
-
-    return _LegacyConfigRoutingClient()
+    """Route local shared-directory requests through the same ConfigAdapter."""
+    client = make_config_routing_client(on_config_saved)
+    client.shared_directory_layout = True
+    return client

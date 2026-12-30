@@ -165,8 +165,9 @@ def _load_runtime_state() -> Mapping[str, Any]:
     import json  # pylint: disable=import-outside-toplevel
 
     from jiuwenswarm.common.paths import get_workspace_dir
+    from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
-    state_path = get_workspace_dir() / "mcp" / "state.json"
+    state_path = resolve_mcp_workspace_dir(get_workspace_dir) / "mcp" / "state.json"
     try:
         with state_path.open("r", encoding="utf-8-sig") as state_file:
             state = json.load(state_file)
@@ -228,6 +229,21 @@ def _inventory_statuses(
             else McpReferenceStatus.NOT_READY
         )
     return statuses
+
+
+def selectable_mcp_names() -> list[str]:
+    """Return only names of configured MCP hosts, never commands or credentials."""
+    servers, state = _read_inventory(_load_config_servers, _load_runtime_state)
+    statuses = _inventory_statuses(servers, state)
+    records = state.get("mcp", {})
+    selectable = []
+    for name, status in statuses.items():
+        if status != McpReferenceStatus.READY:
+            continue
+        record = records.get(name)
+        if record is None or any(record.get(key) for key in ("transport", "url", "command")):
+            selectable.append(name)
+    return sorted(selectable)
 
 
 def validate_mcp_references(

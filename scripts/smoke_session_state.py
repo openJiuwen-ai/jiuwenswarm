@@ -21,7 +21,7 @@ WS_URL = "ws://localhost:20000/ws?user_id=smoke-user"
 
 
 def note(msg):
-    logger.info(msg, flush=True)
+    logger.info("%s", msg)
 
 
 class Client:
@@ -69,6 +69,7 @@ class Client:
 
 
 async def main():
+    failures = []
     async with websockets.connect(WS_URL, max_size=50 * 1024 * 1024) as ws:
         client = Client(ws)
         await asyncio.sleep(1.0)
@@ -178,7 +179,7 @@ async def main():
             await asyncio.sleep(1.0)
         note(f"[smoke] round2 busy revision={round2_busy_revision} idle revision={round2_idle_revision} "
              f"(round1 idle was {idle_revision_round1})")
-        if not round2_idle_revision or not round2_busy_revision:
+        if not round2_idle_revision or not round2_busy_revision or idle_revision is None:
             failures.append("round2 missing versioned frames")
         elif round2_busy_revision <= idle_revision:
             failures.append("round2 busy revision not above round1 idle")
@@ -192,7 +193,6 @@ async def main():
              f"runtime.is_processing={runtime.get('is_processing')} "
              f"recovery_pending={runtime.get('recovery_pending')}")
 
-        failures = []
         if not saw_busy:
             failures.append("no versioned busy frame")
         if not saw_idle:

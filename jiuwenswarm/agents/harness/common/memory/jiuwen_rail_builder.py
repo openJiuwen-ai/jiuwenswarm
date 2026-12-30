@@ -9,8 +9,8 @@ lazily — a missing package disables the variant with a warning instead of
 breaking startup. Any failure returns None — the main flow is never blocked
 (same contract as external_memory_builder).
 
-Two mount modes, picked by `memory.builtin.jiuwen.mode` (env
-`JIUWEN_MEMORY_MODE`, default `sdk`):
+Connection modes are selected by `memory.builtin.jiuwen.mode`. The default is
+`local`; `JIUWEN_MEMORY_MODE` is only used when the setting is omitted.
 
 - ``http``: provider is a network client to a remote agent-memory HTTP
   service at ``base_url`` (``POST /v1/<verb>``). ``api_key`` /
@@ -33,7 +33,7 @@ Config shape (config.yaml)::
       builtin:
         provider: jiuwen               # '' / 缺省 = 原生 MemoryRail
         jiuwen:
-          mode: sdk                    # http | sdk（缺省 sdk；env JIUWEN_MEMORY_MODE）
+          mode: local                  # local | http | sdk
           base_url: http://127.0.0.1:8137   # http 模式：AgentMemory HTTP 服务
           api_key: ""                       # http 模式可选 Bearer
           user_id: "__default__"            # 内置 HTTP 的路由用户；默认以 developer 认证
@@ -69,6 +69,8 @@ from uuid import uuid4
 
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     get_enabled_multimodal_model_config,
+    multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.common import memory_config
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
@@ -78,7 +80,7 @@ from .channel_access import (
     memory_access_allowed,
     memory_tool_allowed,
 )
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -162,18 +164,17 @@ def get_jiuwen_builtin_mode(config: Optional[Dict[str, Any]] = None) -> str:
 
 
 def resolve_jiuwen_memory_mode(settings: Mapping[str, Any]) -> str:
-    """Resolve legacy transports without activating the retained Local code."""
+    """Resolve the configured Provider transport."""
     mode = str(settings.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "")).strip().lower()
     if mode == "local" or (not mode and settings.get("connection") == "local"):
-        # Match the pre-Local host settings; the bundled plugin resolves HTTP.
-        return "sdk"
+        return "local"
     if mode in {"http", "sdk"}:
         return mode
     if mode:
-        logger.warning("[JiuwenRailBuilder] unknown jiuwen mode %r, falling back to sdk", mode)
+        logger.warning("[JiuwenRailBuilder] unknown jiuwen mode %r, falling back to local", mode)
     elif str(settings.get("base_url") or os.environ.get("JIUWEN_MEMORY_BASE_URL", "")).strip():
         return "http"
-    return "sdk"
+    return "local"
 
 
 def local_memory_install_id(settings: Mapping[str, Any]) -> str:
@@ -191,9 +192,11 @@ def supports_local_memory() -> bool:
         from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
         from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
         from jiuwen_memory_entry.local.client import ServiceClient
+        from jiuwen_memory_entry.local.swarm import SwarmLocalService
 
         return (
-            callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
+            callable(SwarmLocalService)
+            and callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
             and callable(swarm_installation_credentials_valid)
             and callable(getattr(ServiceClient, "update_model_defaults", None))
             and find_spec("jiuwen_memory_entry.local") is not None
@@ -218,7 +221,25 @@ def resolve_jiuwen_http_api_key(settings: Mapping[str, Any]) -> str:
         return value
 
 
-def _http_memory_options(settings: Mapping[str, Any]) -> dict[str, str]:
+def _http_memory_options(config: dict[str, Any] | None) -> dict[str, Any]:
+    if memory_config.external_memory_enabled():
+        from .plugin import ExternalMemoryUnavailable, external_memory_options
+
+        # Rebind from the current host, never from options supplied by a plugin.
+        connection = external_memory_options(config or {})
+        if connection is None:
+            raise ExternalMemoryUnavailable("No valid external HTTP memory configuration")
+        options = {key: connection[key] for key in ("base_url", "identity_org", "identity_user")}
+        options["api_key"] = os.environ["JIUWEN_MEMORY_API_KEY"].strip()
+        if connection.get("space"):
+            options["trusted_headers"] = {
+                "X-Org-Id": connection["identity_org"],
+                "X-Principal-Type": "user",
+                "X-Principal-Id": connection["identity_user"],
+                "X-Space-Id": connection["space"],
+            }
+        return options
+    settings = get_jiuwen_builtin_config(config)
     return {
         "base_url": str(settings.get("base_url") or os.environ.get("JIUWEN_MEMORY_BASE_URL", "")).strip()
         or _DEFAULT_BASE_URL,
@@ -276,8 +297,43 @@ def get_collective_memory_owner(config: dict[str, Any]) -> tuple[str, str, str]:
     scope = get_jiuwen_memory_scope(config)
     if get_jiuwen_builtin_mode(config) == "sdk":
         return scope["org"], scope["space"], scope["user"]
-    options = _http_memory_options(get_jiuwen_builtin_config(config))
+    options = _http_memory_options(config)
     return options["identity_org"], scope["space"], options["identity_user"]
+
+
+def _runtime_model_block(runtime_config: dict[str, Any], model_type: str) -> dict[str, Any]:
+    models = runtime_config.get("models") if isinstance(runtime_config, dict) else None
+    if isinstance(models, dict):
+        block = models.get(model_type)
+        return block if isinstance(block, dict) else {}
+    if not isinstance(models, list):
+        return {}
+    for item in models:
+        if isinstance(item, dict) and isinstance(item.get(model_type), dict):
+            return item[model_type]
+    return {}
+
+
+def _resolved_memory_model_deployed(runtime_config: dict[str, Any], model_type: str) -> bool:
+    """Return whether resolved yaml still marks memory media as deployed.
+
+    Web tools need a complete enabled model. Memory import roots only need a
+    resolved model name after ``config.yaml`` interpolation. Explicit
+    ``enabled: false`` still turns the capability off. Process env is not a
+    runtime source.
+    """
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not isinstance(runtime_config, dict):
+        return False
+    name = str(resolve_multimodal_connection(runtime_config, model_type).get("model_name") or "").strip()
+    if not name or name.startswith("${"):
+        return False
+    if is_enterprise():
+        return False
+    if multimodal_model_enabled(runtime_config, model_type):
+        return True
+    return "enabled" not in _runtime_model_block(runtime_config, model_type)
 
 
 def get_jiuwen_sdk_media_globals(
@@ -306,7 +362,8 @@ def get_jiuwen_sdk_media_globals(
     deployed_roots = configured_roots or env_roots
     deployed_video = any((
         settings.get("video_model"), settings.get("asr_model"),
-        os.getenv("VIDEO_MODEL_NAME"), os.getenv("ASR_MODEL_NAME"),
+        _resolved_memory_model_deployed(runtime_config, "video"),
+        _resolved_memory_model_deployed(runtime_config, "audio"),
     ))
     if not has_web_models and not deployed_video:
         return {}
@@ -383,6 +440,8 @@ def _inject_sdk_creds_and_root(
 
     llm = _jiuwenswarm_llm_creds(full_config) or {}
     embed = get_embed_config() or {}
+    if not is_embed_enabled(embed):
+        embed = {}
     cred_defaults = {
         "llm_base_url": llm.get("base_url", ""),
         "llm_api_key": llm.get("api_key", ""),
@@ -708,11 +767,16 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
             raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
-        return {"connection": "local", "install_id": install_id, "local_scene": True}, None
+        from jiuwenswarm.server.runtime.memory_local_service import resolve_local_memory_home
+
+        return {
+            "connection": "local", "install_id": install_id, "local_scene": True,
+            "local_home": str(resolve_local_memory_home(settings).root),
+        }, None
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
-        options = _http_memory_options(settings)
+        options = _http_memory_options(config)
         if managed_memory_http.owns_url(options["base_url"]):
             return {**options, "managed_http": True}, None
         return options, None
@@ -785,6 +849,34 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
+def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
+    """Bind the authenticated host identity to data and roster calls alike."""
+    import httpx
+
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
+
+    headers = options["trusted_headers"]
+
+    async def bind_identity(request: httpx.Request) -> None:
+        # Apply the host identity last, including when the adapter supplies a roster manager ID.
+        request.headers.update(headers)
+
+    class TrustedHttpClient(_HttpClient):
+        async def initialize(self) -> None:
+            await super().initialize()
+            # JiuwenMemory 0.2.2 posts directly through HTTPX, bypassing the newer _post hook.
+            self._http.event_hooks["request"].append(bind_identity)
+
+    client = TrustedHttpClient(
+        options["base_url"], api_key=options["api_key"],
+        identity_org=options["identity_org"], identity_user=options["identity_user"],
+        managed_http=True,  # Preserve the host session instead of substituting the user ID.
+    )
+    if coordinates.get("team"):
+        client.bind_collective_coordinates(coordinates)
+    return client
+
+
 def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
 
@@ -835,10 +927,56 @@ def _instantiate_memory_provider(
     scope = get_jiuwen_memory_scope(config)
     default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
 
+    if options.get("trusted_headers") and scene != "team":
+        # Only the Team rail has an enrolled collective on this connection.
+        provider_options = {k: v for k, v in provider_options.items() if k != "collective_coordinates"}
+
     local_turn: ContextVar[tuple[str, str] | None] = ContextVar("swarm_memory_turn", default=None)
 
     class SwarmMemoryProvider(AgentMemoryMemoryProvider):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
+
+        _video_rail = None
+        _registering_video = False
+
+        def bind_video_rail(self, rail: Any) -> None:
+            """Keep a weak reference for optional video tool registration after initialization."""
+            from weakref import ref
+
+            try:
+                self._video_rail = ref(rail)
+            except TypeError:
+                logger.warning("Skipping late video registration: memory Rail does not support weak references")
+
+        def _register_remote_video_tools(self) -> None:
+            try:
+                if not self._video_tools_enabled():
+                    return
+                rail = self._video_rail()
+                agent = getattr(rail, "_agent", None)
+                register = getattr(rail, "_register_provider_tools", None)
+                if agent is None or not callable(register):
+                    logger.warning("Skipping video tools: memory Rail agent or registration hook unavailable")
+                    return
+                # Only the late registration pass should see a filtered schema list.
+                self._registering_video = True
+                try:
+                    register(agent)
+                finally:
+                    self._registering_video = False
+                sync_prompt = getattr(rail, "_sync_memory_prompt", None)
+                if callable(sync_prompt):
+                    sync_prompt()
+            except Exception as exc:
+                logger.warning("Optional video tool registration or prompt sync failed (%s)", type(exc).__name__)
+
+        @contextmanager
+        def bind_system_memory_turn(self, session_id: str, turn_id: str) -> Iterator[None]:
+            token = local_turn.set((session_id, turn_id))
+            try:
+                yield
+            finally:
+                local_turn.reset(token)
 
         def _local_turn_kwargs(self, kwargs: dict[str, Any]) -> None:
             turn = local_turn.get()
@@ -885,9 +1023,12 @@ def _instantiate_memory_provider(
             local_turn.set(None)
 
         def _ensure_client(self) -> Any:
-            if self._client is None and options.get("managed_http"):
+            if self._client is None:
                 coordinates = provider_options.get("collective_coordinates") or {}
-                self._client = _managed_http_client(options, coordinates)
+                if options.get("trusted_headers"):
+                    self._client = trusted_http_client(options, coordinates)
+                elif options.get("managed_http"):
+                    self._client = _managed_http_client(options, coordinates)
             return super()._ensure_client()
 
         async def initialize(self, **kwargs: Any) -> None:
@@ -900,15 +1041,8 @@ def _instantiate_memory_provider(
                 if options.get("managed_http"):
                     await self.shutdown()
                 raise
-            if self.is_initialized and not was_initialized and options.get("connection") == "local":
-                from jiuwenswarm.common.config import get_config
-                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-
-                try:
-                    host_config = await asyncio.to_thread(get_config)
-                    managed_memory_http.schedule_default_model(host_config)
-                except Exception as exc:  # Model updates must not prevent memory use.
-                    logger.warning("Local memory model scheduling failed (%s)", type(exc).__name__)
+            if self.is_initialized and not was_initialized and self._video_rail is not None:
+                self._register_remote_video_tools()
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)
@@ -958,6 +1092,8 @@ def _instantiate_memory_provider(
                         "Omit to use the current Swarm project (or default when no project is selected). "
                         "Only specify a project coordinate to target a different stored memory group."
                     )
+            if self._registering_video:
+                return [s for s in schemas if s["name"] in {"agent_memory_video_submit", "agent_memory_video_status"}]
             return schemas
 
         def _prefetch_dedupe(self) -> _PrefetchDedupe:
@@ -1081,6 +1217,13 @@ def _instantiate_memory_provider(
                 return None
             return await super().open_portal()
 
+        def _needs_local_session(self, tool_name: str) -> bool:
+            if options.get("connection") != "local":
+                return False
+            if tool_name == "agent_memory_continuity_task":
+                return True
+            return tool_name == "agent_memory_video_submit" and scene == "agent" and self._video_tools_enabled()
+
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
             if not memory_tool_allowed(tool_name):
                 from jiuwenswarm.common.i18n import t
@@ -1096,7 +1239,7 @@ def _instantiate_memory_provider(
                 missing_project = not project and not legacy_document
                 if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
                     args = {**args, "project": default_project}
-                if options.get("connection") == "local" and tool_name == "agent_memory_continuity_task":
+                if self._needs_local_session(tool_name):
                     from openjiuwen.core.session import get_current_session
 
                     session = get_current_session()
@@ -1104,6 +1247,16 @@ def _instantiate_memory_provider(
                     session_id = session.get_session_id() if session is not None else (
                         turn[0] if turn is not None else None
                     )
+                    if tool_name == "agent_memory_video_submit":
+                        from jiuwenswarm.server.runtime.attachments.memory_video import submit_chat_video
+
+                        result = await submit_chat_video(
+                            self._ensure_client(), self.bound_scope(), session_id, args,
+                            local_home=options.get("local_home"),
+                        )
+                        if result is not None:
+                            return result
+                        return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
                     result = await super().handle_tool_call(tool_name, args, host_session_id=session_id)
                     return _normalize_legacy_tool_error(result)
                 return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
@@ -1111,9 +1264,14 @@ def _instantiate_memory_provider(
                 self._invalidate_prefetch()
 
 
+    provider_connection = {k: v for k, v in options.items() if k != "trusted_headers"}
     return SwarmMemoryProvider(
-        **options, user_id=scope["user"], agent_id=agent_id, space=scope["space"] if space is None else space,
-        portal=portal, **provider_options,
+        **provider_connection,
+        user_id=scope["user"],
+        agent_id=agent_id,
+        space=scope["space"] if space is None else space,
+        portal=portal,
+        **provider_options,
     )
 
 
@@ -1236,6 +1394,10 @@ def build_jiuwen_memory_rail(
             session_id=session_id,
             **spec.rail_options,
         )
+        if scene == "agent" and mode in {"http", "local"}:
+            bind_video_rail = getattr(provider, "bind_video_rail", None)
+            if callable(bind_video_rail):
+                bind_video_rail(rail)
     except Exception as exc:
         logger.warning("[JiuwenRailBuilder] build JiuwenMemoryRail failed: %s", exc)
         return None

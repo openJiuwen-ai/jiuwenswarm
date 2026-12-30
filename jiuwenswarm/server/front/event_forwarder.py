@@ -14,6 +14,7 @@ import logging
 import time
 from typing import Any
 
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,13 @@ class EventForwarder:
         return self._send_lock
 
     async def send(
+        self, payload: dict[str, Any], *, ws: Any = None, send_lock: Any = None
+    ) -> bool:
+        # Logs written while this frame is sent carry the ids of its request.
+        with log_request_scope(payload.get("session_id"), payload.get("request_id")):
+            return await self._send(payload, ws=ws, send_lock=send_lock)
+
+    async def _send(
         self, payload: dict[str, Any], *, ws: Any = None, send_lock: Any = None
     ) -> bool:
         target_ws = ws if ws is not None else self._ws

@@ -561,6 +561,61 @@ for (const [name, read, payload, expected] of [
   });
 }
 
+test('system plugin lists and details use the same scoped avatar URL', async () => {
+  await withPluginClient(async (socket) => {
+    window.jiuwenDesktop = { apiBase: 'https://desktop.test/' };
+    window.location.search = '?user_id=demo%2B1';
+    const signed = '/file-api/download?token=test&inline=1';
+    const routed = signed + '&user_id=demo%2B1';
+    const remote = 'https://example.test/icon.png';
+    const listing = systemPluginApi.catalog('mine');
+    await turn();
+    socket.receive({
+      type: 'res',
+      id: socket.sent[0].id,
+      ok: true,
+      payload: { packages: [{ avatar: signed }, { avatar: remote }, { avatar: null }] },
+    });
+    const cards = await listing;
+    assert.deepEqual(
+      cards.map((card) => card.avatar),
+      ['https://desktop.test' + routed, remote, null],
+    );
+    const detail = systemPluginApi.show('pkg.one');
+    await turn();
+    socket.receive({ type: 'res', id: socket.sent[1].id, ok: true, payload: { package: { avatar: routed } } });
+    assert.equal((await detail).avatar, cards[0].avatar);
+  });
+});
+
+test('system plugin previews route signed downloads without reusing a previous local image', async () => {
+  await withPluginClient(async (socket) => {
+    window.jiuwenDesktop = { apiBase: 'https://desktop.test/' };
+    window.location.search = '?user_id=demo%2B1';
+    const id = 'pkg.preview';
+    const loadPreview = async (preview) => {
+      const pending = useSystemPluginStore.getState().loadDetail(id);
+      await turn();
+      socket.receive({
+        type: 'res',
+        id: socket.sent.at(-1).id,
+        ok: true,
+        payload: { package: { id, version: '1.0.0', preview } },
+      });
+      assert.equal(await pending, true);
+      return useSystemPluginStore.getState().detailCache[id].preview;
+    };
+    for (const remote of ['https://example.test/preview.png', '//cdn.example.test/preview.png']) {
+      assert.equal(await loadPreview(remote), remote);
+    }
+    for (const token of ['first', 'second']) {
+      const signed = `/file-api/download?token=${token}&inline=1`;
+      assert.equal(await loadPreview(signed), `https://desktop.test${signed}&user_id=demo%2B1`);
+    }
+    assert.equal(await loadPreview(null), null);
+  });
+});
+
 test('plugin reads retry at most once and preserve ordinary errors', async () => {
   await withPluginClient(async (socket, host) => {
     const pending = systemPluginApi.show('pkg.one');
@@ -810,4 +865,403 @@ test('page reload host failures are reported locally without retrying', async ()
   await turn();
   assert.equal(attempts, 1);
   assert.equal(app.host.getError(), 'PAGE_RELOAD_FAILED');
+});
+
+async function requestPage(t, onHttp, clientModule) {
+  const { WebUIRegistry, pageCaller, pageInvocation } =
+    clientModule ?? (await import('../node_modules/.cache/webui-client/client.mjs'));
+  const packages = ['example.report', 'example.second', 'example.app'].map((id, index) => ({
+    domain: 'webui',
+    id,
+    version: '1.0.0',
+    activation: '1'.repeat(32),
+    entry: 'assets/index.js',
+    resources: ['assets/index.js'],
+    dependencies: [],
+    views: [
+      {
+        id: 'view',
+        order: 0,
+        scope: index === 2 ? 'application' : 'session',
+        slot: index === 2 ? 'application.sidebar.footer' : 'conversation.header.title.after',
+      },
+    ],
+  }));
+  let handler;
+  const registry = new WebUIRegistry(async () => ({
+    register(r) {
+      r.registerEventHandler('ui.ready', (_, ops) => handler(ops), { viewId: 'view' });
+      r.registerEventHandler('ui.click', (_, ops) => handler(ops), { actionId: 'update' });
+      r.registerEventHandler(
+        'extension.message',
+        async (_, ops) => {
+          await assert.rejects(ops.requestParams.set('config.get', 'a', 2), /unavailable/);
+          return 'denied';
+        },
+        { sourcePackageId: 'example.report', name: 'forward' },
+      );
+    },
+  }));
+  t.after(() => registry.dispose());
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/index.json')) return Response.json({ schemaVersion: 1, packages });
+    return onHttp(url, init);
+  });
+  const load = (digest) =>
+    registry.loadInstalled({ schemaVersion: 1, indexUrl: '/webui/releases/' + digest.repeat(64) + '/index.json' });
+  await load('a');
+  function mount(index, sessionId = 's1') {
+    const pkg = packages[index];
+    const view = registry.getSnapshot().views.find((item) => item.activation.packageId === pkg.id);
+    const [{ slot, scope }] = pkg.views;
+    const controller = new AbortController();
+    const caller = pageCaller(
+      { registry, view },
+      { scope, sessionId: scope === 'session' ? sessionId : '', slotId: slot, packageId: pkg.id, instanceKey: 'view' },
+    );
+    return {
+      ready(fn) {
+        handler = fn;
+        return registry.ready(view, pageInvocation(caller, controller.signal));
+      },
+      click(fn) {
+        handler = fn;
+        return registry.emitViewEvent(
+          view,
+          { kind: 'component', revision: 1, action: { type: 'ui.click', actionId: 'update', args: {}, data: {} } },
+          pageInvocation(caller, controller.signal),
+          () => true,
+        );
+      },
+      unmount() {
+        controller.abort();
+      },
+    };
+  }
+  return {
+    mount,
+    async replace() {
+      packages[0].activation = '2'.repeat(32);
+      await load('b');
+    },
+  };
+}
+
+async function outbound(socket, method, params, options) {
+  const response = webClient.request(method, params, options);
+  await turn();
+  const request = socket.sent.at(-1);
+  assert.equal(request.method, method);
+  socket.receive({ type: 'res', id: request.id, ok: true, payload: {} });
+  await response;
+  return request;
+}
+
+test('ordinary page handlers compose literal, nested and top-level parameters beside Gateway bindings', async (t) =>
+  withPluginClient(async (socket, host) => {
+    assert.ok(host.acceptOperation(operation({ credential: 'fixture' })));
+    await turn();
+    const { mount, replace } = await requestPage(t);
+    const one = mount(0);
+    const two = mount(1);
+    const otherSession = mount(0, 's2');
+    const app = mount(2);
+    const path = ['extension_params', 'example.report'];
+    const data = { max_items: 3, include_summary: false, filters: [null, 'a', true] };
+    const native = Object.freeze({
+      session_id: 's1',
+      content: 'report',
+      extension_params: Object.freeze({ native: { ok: true } }),
+    });
+    await one.ready(async ({ requestParams: rpc, messages }) => {
+      await rpc.set('chat.send', path, data);
+      await rpc.set('chat.send', 'a', false);
+      await rpc.set('command.goal', 'a.b', 0);
+      assert.equal(await messages.send('forward', null), 'denied');
+    });
+    data.filters.push('changed');
+    path[1] = 'replaced';
+    await two.ready(async ({ requestParams: rpc }) => {
+      await rpc.set('chat.send', ['extension_params', 'example.second', 'note'], null);
+      await assert.rejects(rpc.set('chat.send', 'a', true), /BINDING_CONFLICT/);
+      await assert.rejects(rpc.delete('chat.send', 'a'), /BINDING_CONFLICT/);
+      await assert.rejects(rpc.set('command.goal', 'a', 1), /BINDING_CONFLICT/);
+      await assert.rejects(rpc.set('command.goal', 'a.b.c', 1), /BINDING_CONFLICT/);
+    });
+    await app.ready(async ({ requestParams: rpc }) => {
+      await assert.rejects(rpc.set('chat.send', 'a', 2), /BINDING_CONFLICT/);
+      await rpc.set('config.get', 'a.b', 1);
+      await rpc.set('config.get', ['a.b'], 2);
+    });
+    await otherSession.ready(({ requestParams }) => requestParams.set('chat.send', 'a', 's2'));
+    const first = await outbound(socket, 'chat.send', native, { isStream: true });
+    assert.equal(first.is_stream, true);
+    assert.equal(first.params.a, false);
+    assert.equal(first.params.chat_surface, 'swarm');
+    assert.equal(first.request_context.headers.Authorization, 'Bearer fixture');
+    assert.deepEqual(first.params.extension_params, {
+      native: { ok: true },
+      'example.report': { max_items: 3, include_summary: false, filters: [null, 'a', true] },
+      'example.second': { note: null },
+    });
+    assert.deepEqual(native.extension_params, { native: { ok: true } });
+    assert.deepEqual((await outbound(socket, 'config.get')).params, { a: { b: 1 }, 'a.b': 2 });
+    assert.deepEqual((await outbound(socket, 'models.list')).params, {});
+    const other = await outbound(socket, 'chat.send', { session_id: 's2', content: 'hi' });
+    assert.equal(other.params.a, 's2');
+    assert.equal(other.params.extension_params, undefined);
+    await webClient.sendFireAndForget('command.goal', { session_id: 's1', a: { c: 4 } }, { isStream: true });
+    assert.deepEqual(socket.sent.at(-1).params, { session_id: 's1', a: { b: 0, c: 4 } });
+    for (const a of [null, [], 'native', { b: 'native' }]) {
+      assert.deepEqual((await outbound(socket, 'command.goal', { session_id: 's1', a })).params.a, a);
+    }
+    await one.click(async ({ requestParams: rpc }) => {
+      await rpc.set('chat.send', 'a', 3);
+      await rpc.delete('chat.send', ['extension_params', 'example.report']);
+    });
+    const updated = await outbound(socket, 'chat.send', native);
+    assert.equal(updated.params.a, 3);
+    assert.deepEqual(updated.params.extension_params, { native: { ok: true }, 'example.second': { note: null } });
+    two.unmount();
+    assert.deepEqual((await outbound(socket, 'chat.send', native)).params.extension_params, native.extension_params);
+    await replace();
+    assert.equal((await outbound(socket, 'chat.send', native)).params.a, undefined);
+    assert.deepEqual((await outbound(socket, 'config.get')).params, { a: { b: 1 }, 'a.b': 2 });
+    host.invalidate();
+    await turn();
+    assert.deepEqual((await outbound(socket, 'config.get')).params, {});
+  }));
+
+test('invalid or stale writes leave native requests and previous valid values intact', async (t) =>
+  withPluginClient(async (socket, host) => {
+    const { mount } = await requestPage(t);
+    const one = mount(0);
+    let held;
+    await one.ready(async ({ requestParams: rpc }) => {
+      held = rpc;
+      await rpc.set('chat.send', 'a', 1);
+      for (const path of [
+        '',
+        [],
+        'a..b',
+        'a.',
+        'a. b',
+        'a.b.c.d.e.f.g.h.i',
+        'a\u0000b',
+        ['a', 2],
+        ['a', ''],
+        ['__proto__', 'bad'],
+        'a.constructor.x',
+        'prototype',
+        'query',
+        'content',
+        'mode',
+        'session_id',
+        'metadata.x',
+        'model_name',
+        'type',
+        'method',
+        'params',
+        'id',
+        'is_stream',
+        'user_id',
+        'request_context.x',
+        '_jiuwenswarm_cross_session',
+        'extension_params',
+      ]) {
+        await assert.rejects(rpc.set('chat.send', path, {}), TypeError);
+      }
+      for (const method of ['', '*', 'chat.*', 'chat.send ', null])
+        await assert.rejects(rpc.set(method, 'a', 2), TypeError);
+      const circular = {};
+      circular.self = circular;
+      for (const value of [
+        Infinity,
+        NaN,
+        undefined,
+        circular,
+        new Date(),
+        Array(2),
+        '\ud800',
+        () => {},
+        { constructor: 1 },
+        { nested: undefined },
+        [[[[[[[[[1]]]]]]]]],
+      ]) {
+        await assert.rejects(rpc.set('chat.send', 'a', value), TypeError);
+      }
+      await assert.rejects(rpc.set('chat.send', ['extension_params', 'example.report'], []), TypeError);
+      await assert.rejects(rpc.set('chat.send', 'a', '语'.repeat(6000)), RangeError);
+    });
+    await assert.rejects(held.delete('chat.send', 'a'), /unavailable/);
+    for (const extra of [
+      { attach_only: true },
+      { answers: [] },
+      { activate_response: {} },
+      { query: '' },
+      { is_supplement: true },
+    ]) {
+      assert.equal((await outbound(socket, 'chat.send', { session_id: 's1', ...extra })).params.a, undefined);
+    }
+    assert.equal((await outbound(socket, 'chat.send', { session_id: 's1', content: 'hi' })).params.a, 1);
+    assert.equal(Object.prototype.bad, undefined);
+    await one.click(async ({ requestParams: rpc }) => {
+      host.invalidate();
+      await turn();
+      await assert.rejects(rpc.set('chat.send', 'a', 2), { name: 'AbortError' });
+    });
+    assert.equal((await outbound(socket, 'chat.send', { session_id: 's1', content: 'hi' })).params.a, undefined);
+  }));
+
+test('a waiting request cannot read a replacement context, and native chat values keep their budget', async (t) =>
+  withPluginClient(async (socket, host) => {
+    const { mount } = await requestPage(t);
+    const one = mount(0);
+    const target = ['extension_params', 'example.report'];
+    await one.ready(({ requestParams }) => requestParams.set('chat.send', target, { max_items: 3 }));
+    const native = { session_id: 's1', content: 'report' };
+    const waiting = outbound(socket, 'chat.send', native);
+    host.invalidate();
+    await one.click(({ requestParams }) => requestParams.set('chat.send', target, { max_items: 7 }));
+    assert.equal((await waiting).params.extension_params, undefined);
+    assert.deepEqual((await outbound(socket, 'chat.send', native)).params.extension_params, {
+      'example.report': { max_items: 7 },
+    });
+    for (const extension_params of [{ 'example.report': { max_items: 5 } }, { native: { text: 'x'.repeat(16345) } }]) {
+      const sent = await outbound(socket, 'chat.send', { ...native, extension_params });
+      assert.deepEqual(sent.params.extension_params, extension_params);
+    }
+  }));
+
+test('a queued steering request reads live parameters when it is claimed', async (t) =>
+  withPluginClient(async (socket) => {
+    const { sendQueuedTaskInput, useChatStore, useSessionStore } =
+      await import('../node_modules/.cache/webui-client/client.mjs');
+    const { mount } = await requestPage(t);
+    const one = mount(0);
+    const sid = 's1';
+    const chat = useChatStore.getState();
+    const sessions = useSessionStore.getState();
+    sessions.ensureRuntime(sid);
+    sessions.setMode(sid, 'agent');
+    chat.ensureRuntime(sid);
+    t.after(() => {
+      chat.removeRuntime(sid);
+      sessions.removeRuntime(sid);
+    });
+    await one.ready(({ requestParams }) => requestParams.set('chat.send', 'a', 1));
+    chat.addToTaskQueue(sid, 'queued');
+    const task = chat.getRuntime(sid).taskQueue[0];
+    await one.click(({ requestParams }) => requestParams.set('chat.send', 'a', 2));
+    const sending = sendQueuedTaskInput(sid, task.id, webClient.request.bind(webClient), {});
+    await turn();
+    const request = socket.sent.at(-1);
+    assert.equal(request.params.a, 2);
+    assert.equal(request.params.content, 'queued');
+    assert.equal(request.params.input_mode, 'steer');
+    socket.receive({ type: 'event', event: 'runtime.accepted', payload: { request_id: request.id } });
+    await sending;
+  }));
+
+test('session.rename cannot acquire the fields that select session.pin on the shared HTTP route', async (t) =>
+  withPluginClient(async (socket) => {
+    const { mount } = await requestPage(t);
+    await mount(0).ready(async ({ requestParams: rpc }) => {
+      for (const path of ['pin', 'pinned', 'pin.value']) {
+        await assert.rejects(rpc.set('session.rename', path, false), TypeError);
+      }
+      await rpc.set('session.rename', 'custom.pinned', false);
+    });
+    const native = { session_id: 's1', title: 'New title' };
+    const request = await outbound(socket, 'session.rename', native);
+    assert.deepEqual(request.params, { ...native, custom: { pinned: false } });
+  }));
+
+test('HTTP-only clients drop page parameters when the Gateway request context changes', async (t) => {
+  const original = globalThis.window;
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('', { url: 'https://gateway.test/' });
+  globalThis.window = dom.window;
+  dom.window.__JIUWEN_WEB_TRANSPORT__ = 'http';
+  t.after(() => {
+    dom.window.close();
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  // Isolate the HTTP singleton so a WebSocket client cannot clear the bindings on its behalf.
+  const httpOnly = await import('../node_modules/.cache/webui-client/client.mjs?http-only');
+  const { webClient: client, browserClientCapabilities: host } = httpOnly;
+  assert.ok(client instanceof httpOnly.WebHttpClient);
+  t.after(() => client.disconnect());
+  const bodies = [];
+  const { mount } = await requestPage(
+    t,
+    (url, init) => {
+      if (init.body) bodies.push(JSON.parse(init.body));
+      return Response.json({ ok: true, data: {} });
+    },
+    httpOnly,
+  );
+  const view = mount(0);
+  const native = { session_id: 's1', title: 'New title' };
+  await view.ready(({ requestParams }) => requestParams.set('session.rename', 'custom.value', 3));
+  await client.request('session.rename', native);
+  host.invalidate();
+  await turn();
+  await client.request('session.rename', native);
+  await view.click(({ requestParams }) => requestParams.set('session.rename', 'custom.value', 7));
+  await client.request('session.rename', native);
+  assert.deepEqual(bodies, [
+    { title: native.title, custom: { value: 3 } },
+    { title: native.title },
+    { title: native.title, custom: { value: 7 } },
+  ]);
+});
+
+test('HTTP dispatch keeps REST routes, GET encoding and chat SSE intact, and clears on disconnect', async (t) => {
+  const { WebHttpClient } = await import('../node_modules/.cache/webui-client/client.mjs');
+  const original = globalThis.window;
+  globalThis.window = {
+    location: new URL('https://gateway.test/'),
+    localStorage: new Storage(),
+    setTimeout,
+    clearTimeout,
+  };
+  const client = new WebHttpClient();
+  t.after(async () => {
+    await client.disconnect();
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const calls = [];
+  const { mount } = await requestPage(t, (url, init) => {
+    calls.push({ url, body: init.body && JSON.parse(init.body), headers: init.headers });
+    if (url.endsWith('/chat/completions'))
+      return new Response('event: chat.processing_status\ndata: {"is_processing":false,"session_id":"s1"}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    return Response.json({ ok: true, data: {} });
+  });
+  await mount(0).ready(async ({ requestParams: rpc }) => {
+    await rpc.set('chat.send', ['extension_params', 'example.report'], { max_items: 3 });
+    await rpc.set('session.switch', 'a', false);
+    await rpc.set('topic_starters.get', 'a.b', 1);
+  });
+  const result = await client.request('chat.send', { session_id: 's1', content: 'report' });
+  assert.equal(result.accepted, true);
+  assert.equal(calls[0].url, '/api/v1/connection/status');
+  const sent = calls[1];
+  assert.equal(sent.body.query, 'report');
+  assert.equal(sent.body.enable_streaming, true);
+  assert.deepEqual(sent.body.extension_params, { 'example.report': { max_items: 3 } });
+  assert.equal(sent.headers.extension_params, undefined);
+  await client.request('session.switch', { session_id: 's1', mode: 'team' });
+  assert.equal(calls.at(-1).url, '/api/v1/sessions/s1/actions/switch');
+  assert.deepEqual(calls.at(-1).body, { mode: 'team', a: false });
+  await client.request('topic_starters.get', { session_id: 's1', visit_id: 'native' });
+  assert.equal(calls.at(-1).url, '/api/v1/sessions/s1/topic-starters?visit_id=native&a=%7B%22b%22%3A1%7D');
+  await client.disconnect();
+  await client.request('topic_starters.get', { session_id: 's1' });
+  assert.equal(calls.at(-1).url, '/api/v1/sessions/s1/topic-starters');
+  await assert.rejects(client.request('command.goal', { session_id: 's1' }), { code: 'METHOD_NOT_FOUND' });
 });

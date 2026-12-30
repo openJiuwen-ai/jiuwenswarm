@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import time
 
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
 from jiuwenswarm.enterprise.tenant.tenant_agent_pool import (
@@ -229,3 +230,139 @@ async def test_pool_default_slot_survives_ttl_and_capacity(
     await asyncio.sleep(0)
     other.cleanup.assert_awaited_once()
     seed.cleanup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_touch_managers_hosting_team_runs_touches_only_hosting_slots():
+    """保活 touch 只续约宿主存活会话的 Manager 槽位（B_20261221_2120 缺陷 B）。"""
+    import time
+
+    pool = TenantAgentPool(cache_max_size=None, cache_ttl=600)
+    hosting = SimpleNamespace(managed_session_ids=lambda: {"sess-1"})
+    idle = SimpleNamespace(managed_session_ids=lambda: {"sess-2"})
+
+    await pool._agent_wrappers.put("t-host", hosting)
+    await pool._agent_wrappers.put("t-idle", idle)
+    # 两个槽都打到临过期，hosting 槽被 touch 后应重置时间戳
+    stale = time.time() - 590
+    pool._agent_wrappers._cache["t-host"] = (hosting, stale)
+    pool._agent_wrappers._cache["t-idle"] = (idle, stale)
+
+    assert await pool.touch_managers_hosting_team_runs({"sess-1"}) == 1
+    _, host_ts = pool._agent_wrappers._cache["t-host"]
+    _, idle_ts = pool._agent_wrappers._cache["t-idle"]
+    assert host_ts > stale
+    assert idle_ts == stale
+
+
+@pytest.mark.asyncio
+async def test_touch_managers_hosting_team_runs_handles_duck_typed_managers():
+    """无 managed_session_ids 的 Manager（单测 fake / 旧实例）安全跳过。"""
+    pool = TenantAgentPool(cache_max_size=None, cache_ttl=None)
+    legacy = SimpleNamespace()  # 无该方法
+    await pool._agent_wrappers.put("t-legacy", legacy)
+    assert await pool.touch_managers_hosting_team_runs({"sess-1"}) == 0
+
+
+@pytest.mark.asyncio
+async def test_touch_managers_hosting_team_runs_skips_empty_live_set():
+    """空存活集（无 run）不触碰任何槽位。"""
+    pool = TenantAgentPool(cache_max_size=None, cache_ttl=600)
+    hosting = SimpleNamespace(managed_session_ids=lambda: {"sess-1"})
+    await pool._agent_wrappers.put("t-host", hosting)
+    stale = time.time() - 590
+    pool._agent_wrappers._cache["t-host"] = (hosting, stale)
+
+    assert await pool.touch_managers_hosting_team_runs(set()) == 0
+    _, ts = pool._agent_wrappers._cache["t-host"]
+    assert ts == stale
+
+
+def test_agent_manager_managed_session_ids():
+    """AgentManager 聚合 facade 的会话清单（供池保活与存活集求交）。"""
+    from jiuwenswarm.server.runtime.agent_manager import AgentManager
+
+    manager = AgentManager()
+    manager.agents["web"] = {
+        "k1": SimpleNamespace(managed_session_ids=lambda: {"sess-1", "sess-2"}),
+        "k2": SimpleNamespace(managed_session_ids=lambda: {"sess-2"}),
+    }
+    assert manager.managed_session_ids() == {"sess-1", "sess-2"}
+    # 无该方法的 facade 安全跳过
+    manager.agents["web"] = {"k": SimpleNamespace()}
+    assert manager.managed_session_ids() == set()
+
+
+class _HeartbeatManager:
+    def __init__(self) -> None:
+        self.heartbeat_bindings: list[object | None] = []
+        self.cleanup = AsyncMock()
+
+    def set_heartbeat_service(self, service: object | None) -> None:
+        self.heartbeat_bindings.append(service)
+
+
+@pytest.mark.asyncio
+async def test_pool_binds_heartbeat_to_lazy_and_rebuilt_managers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from jiuwenswarm.enterprise.tenant import tenant_agent_pool
+
+    monkeypatch.setattr(tenant_agent_pool, "is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        tenant_agent_pool,
+        "get_multi_tenant_user_workspace_dir",
+        lambda tenant_key: tmp_path / tenant_key,
+    )
+    monkeypatch.setattr(
+        tenant_agent_pool, "seed_tenant_agent_workspace", lambda _root: None
+    )
+    monkeypatch.setattr(tenant_agent_pool, "AgentManager", _HeartbeatManager)
+    pool = TenantAgentPool(cache_max_size=1, cache_ttl=None)
+    service = object()
+    pool.set_heartbeat_service(service)
+
+    first_a = await pool.get_agent_manager("tenant-a")
+    second_a = await pool.get_agent_manager("tenant-b")
+    rebuilt_a = await pool.get_agent_manager("tenant-a")
+
+    assert first_a is not rebuilt_a
+    assert first_a.heartbeat_bindings == [service]
+    assert second_a.heartbeat_bindings == [service]
+    assert rebuilt_a.heartbeat_bindings == [service]
+    await pool.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_pool_heartbeat_binding_covers_adopted_and_retained_managers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_agent_pool.is_enterprise",
+        lambda: True,
+    )
+    service = object()
+    pool = TenantAgentPool(cache_max_size=10, cache_ttl=None)
+    pool.set_heartbeat_service(service)
+
+    put_manager = _HeartbeatManager()
+    pool.put_nowait("tenant-put", put_manager)
+    adopted_manager = _HeartbeatManager()
+    await pool.adopt_manager("tenant-adopt", adopted_manager)
+
+    assert put_manager.heartbeat_bindings == [service]
+    assert adopted_manager.heartbeat_bindings == [service]
+
+    # Binding configured after insertion must reach existing managers, and
+    # cleanup must not clear the process-level service binding.
+    late_pool = TenantAgentPool(cache_max_size=10, cache_ttl=None)
+    existing = _HeartbeatManager()
+    late_pool.put_nowait("tenant-existing", existing)
+    assert existing.heartbeat_bindings == []
+    late_pool.set_heartbeat_service(service)
+    assert existing.heartbeat_bindings == [service]
+
+    await late_pool.cleanup()
+    assert existing.heartbeat_bindings == [service]
+    assert existing.cleanup.await_count == 1

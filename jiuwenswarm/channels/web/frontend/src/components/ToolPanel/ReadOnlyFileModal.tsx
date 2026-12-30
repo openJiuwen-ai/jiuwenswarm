@@ -171,7 +171,7 @@ export function ReadOnlyFileModal({ open, filePath, fileName, onClose }: ReadOnl
       <button
         type="button"
         data-testid="tool-panel-readonly-modal-overlay"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t('common.close')}
       />

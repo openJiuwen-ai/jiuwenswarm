@@ -24,9 +24,7 @@ class ReaSetupApplicationPlugin(ApplicationPluginExtension):
         channel: Any,
         services: ApplicationPluginServices,
     ) -> None:
-        from jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers import (
-            register_rea_setup_handlers,
-        )
+        from jiuwenswarm.extensions.rea_setup.handlers import register_rea_setup_handlers
 
         register_rea_setup_handlers(channel, services)
 

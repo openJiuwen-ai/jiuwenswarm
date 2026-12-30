@@ -84,7 +84,10 @@ test('a first-message group survives draft-to-real navigation and returning from
   useSessionStore.getState().setAvailableModelGroups([{ ...group, routes: [...group.routes].reverse() }]);
   restoreSessionModelSelection('first-group-message', selection);
   assert.deepEqual(useSessionStore.getState().getRuntime('first-group-message').selectedModelSelection, selection);
-  assert.deepEqual(useSessionStore.getState().getOutgoingModelParams('first-group-message'), { model_selection: selection });
+  assert.deepEqual(useSessionStore.getState().getOutgoingModelParams('first-group-message'), {
+    model_selection: selection,
+    moa_model_enabled: true,
+  });
 }));
 
 test('returning to chat preserves the existing group', async () => fixture(async (create) => {

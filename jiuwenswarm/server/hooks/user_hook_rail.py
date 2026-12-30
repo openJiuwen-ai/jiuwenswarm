@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import logging
 from contextvars import ContextVar
-from dataclasses import replace
 
 from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.runner.callback.errors import AbortError
@@ -17,6 +16,9 @@ from openjiuwen.harness.goal.schema import GoalAssessment, GoalAssessmentStatus
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.config import SubAgentConfig
 
+from jiuwenswarm.agents.harness.common.rails.custom_subagent_tools_hook import (
+    clone_subagent_spec,
+)
 from jiuwenswarm.common.hooks_config import HooksConfig, HookEvent
 from jiuwenswarm.server.hooks.executor import HookExecutor
 
@@ -90,9 +92,11 @@ class UserHookRail(DeepAgentRail):
             if isinstance(spec, SubAgentConfig):
                 rails = [rail for rail in spec.rails or [] if not self._stale(rail, active)]
                 if any(self._owns(rail) for rail in rails):
-                    specs.append(spec if len(rails) == len(spec.rails) else replace(spec, rails=rails))
+                    # Cloning through the custom-subagent helper keeps host
+                    # annotations such as tool exclusions on the new spec.
+                    specs.append(spec if len(rails) == len(spec.rails) else clone_subagent_spec(spec, rails=rails))
                 else:
-                    specs.append(replace(spec, rails=[*rails, self.fork_for_agent()]))
+                    specs.append(clone_subagent_spec(spec, rails=[*rails, self.fork_for_agent()]))
             else:
                 # The SDK also accepts preconstructed DeepAgent children.
                 # Activate queued forks through the public async API before

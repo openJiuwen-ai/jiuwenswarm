@@ -673,7 +673,13 @@ def fork_session(
         "project_dir": source_meta.get("project_dir", ""),
     }
     metadata["moa_enabled"] = source_meta.get("moa_enabled") is True
-    for field in ("execution_profile", "role_instructions", "work_mode"):
+    source_moa_model_enabled = source_meta.get("moa_model_enabled")
+    metadata["moa_model_enabled"] = (
+        source_moa_model_enabled is True
+        if isinstance(source_moa_model_enabled, bool)
+        else True
+    )
+    for field in ("execution_profile", "role_instructions", "role_selection", "work_mode"):
         if field in source_meta:
             metadata[field] = source_meta[field]
     # NPC 主从 fork：leader 会话透传 roster 定义，并为 fork 级联
@@ -763,6 +769,7 @@ def fork_session(
         "source_session_id": source_session_id,
         "title": final_title,
         "moa_enabled": metadata["moa_enabled"],
+        "moa_model_enabled": metadata["moa_model_enabled"],
     }
 
 

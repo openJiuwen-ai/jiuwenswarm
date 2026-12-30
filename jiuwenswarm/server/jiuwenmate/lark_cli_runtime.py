@@ -330,7 +330,8 @@ class FeishuCliRuntime:
                     package = await self._package(self.root)
                     if package.integration_type != "cli" or package.integration_file is None:
                         raise ValueError("Feishu package must declare CLI integration")
-                    manifest = CliManifest.from_dict(json.loads(package.integration_file.read_text(encoding="utf-8")))
+                    integration = json.loads(package.integration_file.read_text(encoding="utf-8-sig"))
+                    manifest = CliManifest.from_dict(integration)
                     if not re.fullmatch(r"\d+\.\d+\.\d+", manifest.min_version):
                         raise ValueError("Feishu CLI package must pin an exact version")
                     if not manifest.init_cmd or not manifest.version_cmd:

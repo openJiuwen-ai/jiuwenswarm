@@ -16,7 +16,10 @@
 - ``file.import_url``：chat.send 上行外部 url 文件由 AgentServer 下载落盘；
 - ``file.upload_chunk``：分块上传（受认证 HTTP bridge 大文件传输）；
 - ``im.file_persist``：IM 平台附件落盘（Gateway 下载字节后经 E2A 交
-  AgentServer 落盘注入目录，Gateway 不直写用户目录）。
+  AgentServer 落盘注入目录，Gateway 不直写用户目录）；
+- ``workspace.quota_policy.refresh``：Gateway 策略投影变更后强制重载本进程
+  ``workspace_quota_policy`` 缓存（Front 转发到 Worker）。
+  文件导入/上传在门禁前按 TTL 兜底刷新同一缓存，避免通知失败后继续用过期策略。
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from typing import Any, Final
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.paths import (
+    get_agent_sessions_dir,
     get_agent_workspace_dir,
     get_user_workspace_dir,
 )
@@ -49,6 +53,7 @@ from jiuwenswarm.server.runtime.attachments.media_attachments import (
 )
 from jiuwenswarm.server.runtime.attachments.upload_storage import (
     atomic_write_unique,
+    safe_session_dirname,
     unique_upload_path,
 )
 from jiuwenswarm.server.runtime.gateway_adapter.base import (
@@ -207,6 +212,53 @@ def _resolve_within_workspace(raw: str | None, base: Path) -> Path | None:
     return (base / candidate).resolve(strict=False)
 
 
+def _attachment_allowed_roots(session_id: str | None) -> list[Path]:
+    """Return business-only roots whose files may back persisted attachments.
+
+    The data root itself is deliberately excluded: it contains config/, logs/,
+    credentials and other sessions' state. Only the agent workspace, the
+    current session's uploads directory and registered project directories are
+    allowed attachment sources.
+    """
+    roots: list[Path] = []
+    try:
+        roots.append(get_agent_workspace_dir().resolve(strict=False))
+    except OSError:
+        logger.debug("cannot resolve agent workspace for attachment guard", exc_info=True)
+    if session_id:
+        try:
+            safe_session_id = safe_session_dirname(session_id)
+            if safe_session_id:
+                roots.append(
+                    (get_agent_sessions_dir() / safe_session_id / "uploads").resolve(
+                        strict=False
+                    )
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("cannot resolve session uploads for attachment guard", exc_info=True)
+    roots.extend(_list_registered_project_dirs())
+    return roots
+
+
+def _list_registered_project_dirs() -> list[Path]:
+    """Resolve explicitly registered project directories for attachment reads."""
+    roots: list[Path] = []
+    try:
+        from jiuwenswarm.server.runtime.session import project_store
+
+        for project in project_store.list_projects(include_hidden=True):
+            project_dir = str(getattr(project, "project_dir", "") or "").strip()
+            if not project_dir:
+                continue
+            try:
+                roots.append(Path(project_dir).resolve(strict=False))
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        logger.debug("project store unavailable for attachment guard", exc_info=True)
+    return roots
+
+
 class WorkspaceFileAdapter(GatewayAdapter):
     """工作区与文件域适配器：media/document/path/upload/file_import/im_file_persist。"""
 
@@ -228,6 +280,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
             ReqMethod.WORKSPACE_USAGE.value,
             ReqMethod.WORKSPACE_ENTRIES_DELETE.value,
             ReqMethod.WORKSPACE_DOWNLOAD.value,
+            ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH.value,
         }
     )
 
@@ -237,31 +290,71 @@ class WorkspaceFileAdapter(GatewayAdapter):
             return await self._handle_workspace(request)
         from jiuwenswarm.enterprise import is_enterprise
 
-        if is_enterprise() and method in {ReqMethod.MEDIA_PERSIST, ReqMethod.DOCUMENT_PERSIST}:
-            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+        if method in {ReqMethod.MEDIA_PERSIST, ReqMethod.DOCUMENT_PERSIST}:
+            params = request.params if isinstance(request.params, dict) else {}
+            enterprise = is_enterprise()
+            tenant_root_resolved: Path | None = None
+            allowed_roots: list[Path] | None = None
+            if enterprise:
+                from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
-            root = TenantContext.current_tenant_root()
-            params = request.params or {}
+                tenant_root = TenantContext.current_tenant_root()
+                if tenant_root is not None:
+                    try:
+                        tenant_root_resolved = tenant_root.resolve(strict=False)
+                    except OSError:
+                        tenant_root_resolved = None
             for field in ("media_items", "documents"):
                 for item in params.get(field) or []:
                     if not isinstance(item, dict):
                         continue
-                    for key in ("path", "original_path"):
+                    for key in ("path", "original_path", "originalPath"):
                         raw_path = item.get(key)
                         if not raw_path:
                             continue
-                        outside = (
-                            root is None
-                            or not Path(raw_path).resolve().is_relative_to(
-                                root.resolve()
+                        try:
+                            candidate = Path(raw_path).expanduser()
+                            resolved = candidate.resolve(strict=False)
+                        except (OSError, ValueError, TypeError):
+                            return build_error_response(
+                                request,
+                                "attachment path is invalid",
+                                code="FORBIDDEN",
                             )
-                        )
+                        if not candidate.is_absolute():
+                            return build_error_response(
+                                request,
+                                "attachment path must be absolute",
+                                code="FORBIDDEN",
+                            )
+                        if enterprise:
+                            outside = (
+                                tenant_root_resolved is None
+                                or not resolved.is_relative_to(tenant_root_resolved)
+                            )
+                        else:
+                            if allowed_roots is None:
+                                allowed_roots = _attachment_allowed_roots(request.session_id)
+                            outside = not any(
+                                resolved == root or root in resolved.parents
+                                for root in allowed_roots
+                            )
                         if outside:
                             return build_error_response(
                                 request,
-                                "attachment outside tenant workspace",
+                                "attachment outside tenant workspace"
+                                if enterprise
+                                else "attachment outside workspace",
                                 code="FORBIDDEN",
                             )
+        if method in {
+            ReqMethod.MEDIA_PERSIST,
+            ReqMethod.DOCUMENT_PERSIST,
+            ReqMethod.FILE_IMPORT_URL,
+            ReqMethod.FILE_UPLOAD_CHUNK,
+            ReqMethod.IM_FILE_PERSIST,
+        }:
+            await self._reload_quota_policies_if_enabled()
         if method == ReqMethod.MEDIA_PERSIST:
             return await self._handle_media_persist(request)
         if method == ReqMethod.MEDIA_DISCARD:
@@ -290,7 +383,68 @@ class WorkspaceFileAdapter(GatewayAdapter):
             code="BAD_REQUEST",
         )
 
+    async def _reload_quota_policies_if_enabled(self) -> None:
+        """上传/导入落盘前按 TTL 刷新策略缓存；通知失败时作为兜底。"""
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            is_workspace_quota_enabled,
+        )
+
+        if not is_workspace_quota_enabled():
+            return
+        from jiuwenswarm.enterprise.capabilities.workspace.policy_reload import (
+            reload_quota_policies_from_gateway_db,
+        )
+
+        await reload_quota_policies_from_gateway_db()
+
+    async def _handle_quota_policy_refresh(self, request: AgentRequest) -> AgentResponse:
+        """Gateway 策略变更后强制重载本进程 ``workspace_quota_policy`` 缓存。"""
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={"refreshed": False, "policy_count": 0},
+                metadata=request.metadata,
+            )
+        from jiuwenswarm.enterprise.capabilities.workspace.policy_reload import (
+            reload_quota_policies_from_gateway_db,
+        )
+
+        try:
+            rows = await reload_quota_policies_from_gateway_db(
+                force=True,
+                raise_on_error=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "[workspace.quota] policy cache refresh failed: %s",
+                exc,
+            )
+            return build_error_response(
+                request,
+                "workspace quota policy cache refresh failed",
+                code="WORKSPACE_QUOTA_POLICY_RELOAD_FAILED",
+            )
+        logger.info(
+            "[workspace.quota] policy cache refreshed count=%s",
+            len(rows),
+        )
+        return AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload={"refreshed": True, "policy_count": len(rows)},
+            metadata=request.metadata,
+        )
+
     async def _handle_workspace(self, request: AgentRequest) -> AgentResponse:
+        if request.req_method == ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH:
+            # 策略刷新是异步读库，不能放进下面的 to_thread(execute)；
+            # 未识别的 workspace.* 会落到 usage，所以必须先拦住。
+            return await self._handle_quota_policy_refresh(request)
         from jiuwenswarm.enterprise.capabilities.workspace.service import (
             WorkspaceError,
             WorkspaceService,
@@ -327,7 +481,12 @@ class WorkspaceFileAdapter(GatewayAdapter):
 
         def execute():
             if request.req_method == ReqMethod.WORKSPACE_TREE:
-                return service.list_tree(params.get("relative_path"))
+                return service.list_tree(
+                    params.get("relative_path"),
+                    deletable_only=params.get("deletable_only"),
+                    offset=params.get("offset"),
+                    limit=params.get("limit"),
+                )
             if request.req_method == ReqMethod.WORKSPACE_PREVIEW:
                 # 与 Gateway parse_preview_max_bytes 对齐：缺省 512KiB / 硬顶 1MiB；
                 # 非法值抛 ValueError → 上层映射为 BAD_REQUEST。

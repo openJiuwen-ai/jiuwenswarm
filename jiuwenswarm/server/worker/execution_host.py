@@ -18,6 +18,7 @@ from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
 from jiuwenswarm.server.worker.execution_support import _AppField
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.client_attachments import close_client_attachments
@@ -149,8 +150,15 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
             self._personal_context_host_instance = PersonalContextHostAPI(
                 home=get_personal_context_dir(),
+                foreground_busy=self._pcs_foreground_busy,
             )
         return self._personal_context_host_instance
+
+    def _pcs_foreground_busy(self) -> bool:
+        """Do not schedule optional PCS work while a user conversation is streaming."""
+        return any(
+            not task.done() for tasks in self._session_stream_tasks.values() for task in tasks
+        )
 
     @_personal_context_host.setter
     def _personal_context_host(self, host: Any) -> None:
@@ -226,6 +234,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._runtime.set_admission_controller(self._heartbeat_runtime.admission)
         self._runtime.set_session_delete_lifecycle(self._heartbeat_runtime)
         self._agent_manager.set_heartbeat_service(self._heartbeat_runtime)
+        self._runtime.tenant_strategy.set_heartbeat_service(self._heartbeat_runtime)
         self._install_session_message_service()
         from jiuwenswarm.server.worker.management_adapters import LazyAdapterRegistry
     
@@ -265,8 +274,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._sandbox_start_task: asyncio.Task[None] | None = None
         # checkpointer 后台预热任务 (start() 里 fire-and-forget, stop() 时 cancel)
         self._checkpointer_warmup_task: Optional[asyncio.Task] = None
-        # 首次 /v1/search 的索引冷启动一次, 放在启动后台而不是首条用户消息里
-        self._memory_warmup_task: Optional[asyncio.Task] = None
         self._team_recovery_service: TeamRecoveryService | None = None
         self._team_session_reconcile_task: Optional[asyncio.Task] = None
         # MCP 连接缓存预热任务 (同上, 建 Runner.resource_mgr 供首轮对话命中)
@@ -608,19 +615,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # 端口已 listen, 后台预热 checkpointer, 不阻塞启动与握手.
         # _checkpointer_warmup_task 供 shutdown 时 cancel, 避免任务悬挂.
         async def _start_runtime() -> None:
-            from jiuwenswarm.server.runtime.managed_memory_http import start_bundled_memory_http
-
-            memory_start = asyncio.create_task(asyncio.to_thread(start_bundled_memory_http))
-            try:
-                await asyncio.shield(memory_start)
-            except asyncio.CancelledError:
-                await asyncio.gather(memory_start, return_exceptions=True)
-                raise
-            except Exception as exc:  # noqa: BLE001
-                from jiuwenswarm.agents.harness.common.memory.local_connection import LocalMemoryConnectionError
-
-                diagnostic = str(exc) if isinstance(exc, LocalMemoryConnectionError) else type(exc).__name__
-                logger.warning("[AgentWebSocketServer] built-in memory startup failed: %s", diagnostic)
             retry_delay = 1.0
             while True:
                 try:
@@ -665,25 +659,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 # Optional imports, downloads and recovery may start only after
                 # the required Runtime/Heartbeat initialization succeeded.
                 preparation.mark_minimum_ready()
-
-                from jiuwenswarm.server.runtime.managed_memory_http import (
-                    warm_bundled_memory_http,
-                )
-
-                async def _warm_memory_after_start() -> None:
-                    # Memory startup is optional; warm the index only once the
-                    # HTTP listener task has settled.
-                    try:
-                        await asyncio.shield(memory_start)
-                    except Exception:  # noqa: BLE001 - memory startup is optional
-                        # CancelledError derives from BaseException, so outer
-                        # cancellation still propagates instead of being caught.
-                        return
-                    await warm_bundled_memory_http()
-
-                self._memory_warmup_task = asyncio.create_task(
-                    _warm_memory_after_start(), name="memory-http-warmup",
-                )
 
                 from jiuwenswarm.enterprise.team.session_cleanup import (
                     bind_startup_sweep,
@@ -1086,17 +1061,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
-        memory_warmup = getattr(self, "_memory_warmup_task", None)
-        self._memory_warmup_task = None
-        if memory_warmup is not None:
-            if not memory_warmup.done():
-                memory_warmup.cancel()
-            try:
-                await memory_warmup
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
         if draining:
             # The listener is already closed, so nothing new arrives; wait for
             # the accepted turns before any of the services they still need is
@@ -1272,12 +1236,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             # Runtime so outstanding provision leases can still be finalized.
             # Never allocate a replacement Runtime while shutting down.
             if runtime_close_completed or closing_runtime.closed:
-                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-
-                try:
-                    await asyncio.to_thread(managed_memory_http.stop)
-                except Exception:  # noqa: BLE001
-                    logger.warning("[AgentWebSocketServer] managed memory HTTP shutdown failed")
                 self._runtime_services_started = False
 
         try:
@@ -1415,6 +1373,14 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         return sent_original
 
     async def send_push(self, msg) -> bool:
+        """Push a message to the Gateway; the logs written while it is sent carry the ids of its request."""
+        with log_request_scope(
+            msg.get("session_id") if isinstance(msg, dict) else None,
+            msg.get("request_id") if isinstance(msg, dict) else None,
+        ):
+            return await self._send_push(msg)
+
+    async def _send_push(self, msg) -> bool:
         """AgentServer 主动向 Gateway 推送消息。
     
         payload 格式与 AgentResponse.payload 一致，

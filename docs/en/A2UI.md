@@ -30,6 +30,8 @@ Frontend rendering code lives under `jiuwenswarm/channels/web/frontend/src/featu
 6. When the user clicks a button or submits a form, the frontend wraps the A2UI client event as structured chat content.
 7. The backend converts the event into a model-readable prompt for the Web channel and continues the conversation.
 
+After submission, the Web button shows “Submitting…” and then “Processing…” once the request is accepted. Repeated clicks on the same surface, button and action in that session are ignored until the foreground turn ends, a stop is confirmed or sending fails. You can then edit and resubmit. Local actions such as opening a form or closing a modal remain available. Across reloads, the tab retains only the pending action identifier, not field values, and restores the button state with the session.
+
 Non-Web channels do not enter this A2UI path: no A2UI prompt injection, no A2UI client-event prompt conversion, no A2UI response finalization, and no A2UI text fallback. They continue to use the normal text/Markdown conversation path.
 
 ## Configuration

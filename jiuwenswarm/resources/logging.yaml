@@ -1,0 +1,13 @@
+# OpenJiuwen 框架日志的内置配置。服务进程提供日志路径、输出目标和级别。
+# 自定义框架日志使用 logging.example.yaml。应用日志在 config.yaml 的 logging 段配置。
+logging:
+  backend: default
+  level: INFO
+  output: [console, file]
+  structured_output_format: json
+  log_file: jiuwen.log
+  interface_log_file: interface/jiuwen_interface.log
+  prompt_builder_interface_log_file: interface/jiuwen_prompt_builder_interface.log
+  performance_log_file: performance/jiuwen_performance.log
+  interface_output: []
+  performance_output: []

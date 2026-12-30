@@ -16,6 +16,7 @@ from typing import Protocol, runtime_checkable
 from jiuwenswarm.observability.config import (
     database_files,
     load_trajectory_store_settings,
+    remove_database_archives,
     session_database_path,
 )
 
@@ -176,8 +177,10 @@ def _delete_session_database(session_id: str, database_root: Path | None) -> Non
     root = database_root
     if root is None:
         root = load_trajectory_store_settings().database_path
-    for candidate in database_files(session_database_path(root, session_id)):
+    database_path = session_database_path(root, session_id)
+    for candidate in database_files(database_path):
         candidate.unlink(missing_ok=True)
+    remove_database_archives(database_path)
 
 
 def _require_session_id(session_id: str) -> str:

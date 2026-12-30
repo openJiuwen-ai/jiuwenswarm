@@ -31,6 +31,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
     KV_CACHE_AFFINITY_ENABLED_KEY,
     get_kv_cache_affinity_application_config,
+    has_kv_cache_affinity_capability,
     prepare_model_affinity_update,
     set_affinity_enabled,
     set_default_model_provider_in_entries,
@@ -46,6 +47,14 @@ from jiuwenswarm.common.model_config_validation import (
     parse_model_bool,
 )
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
+from jiuwenswarm.common.security.security_gateway import (
+    MEDIA_MODEL_SECTIONS,
+    encrypt_model_api_key,
+    get_security_gateway_crypto_provider,
+    is_media_model_api_key_reference,
+    is_secret_reference,
+    resolve_secret_reference,
+)
 from jiuwenswarm.common.paths import (
     get_config_dir,
     get_config_file,
@@ -62,6 +71,143 @@ logger = logging.getLogger(__name__)
 # import to test the prefix; registry/resolver are imported lazily only after
 # the prefix matches.
 EXEC_PREFIX = "exec:"
+
+
+def _model_crypto_provider():
+    """Provider for model api_key values.
+
+    A security-gateway-backed provider wins when the feature is enabled; the
+    legacy extension bridge stays in place for every other field and for
+    deployments that have not opted in.
+    """
+    provider = get_security_gateway_crypto_provider()
+    if provider is not None:
+        return provider
+    return get_crypto_provider()
+
+
+def _is_model_api_key_leaf(path: str) -> bool:
+    return path.endswith(".model_client_config.api_key") or path.endswith(".model_config.api_key")
+
+
+def _media_model_section_for_path(field_path: str | tuple) -> str:
+    path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
+    if not _is_model_api_key_leaf(path):
+        return ""
+    for section in MEDIA_MODEL_SECTIONS:
+        if path.startswith(f"models.{section}."):
+            return section
+    return ""
+
+
+def _is_model_api_key_field_path(field_path: str | tuple) -> bool:
+    """Whether a leaf belongs to a bound model section's api_key field.
+
+    ``image_gen`` uses its fixed section name as the binding id because the
+    entry has no ``model_id``; callers decrypt it through
+    ``_decrypt_media_model_sections`` after ``resolve_env_vars`` defers the
+    reference.  The ``model_config`` alias is only recognized for that media
+    section; defaults/agentos decrypt only ``model_client_config``.
+    """
+    path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
+    if any(path.startswith(f"models.{section}.") for section in ("defaults", "default", "agentos")):
+        return path.endswith(".model_client_config.api_key")
+    if any(path.startswith(f"models.{section}.") for section in MEDIA_MODEL_SECTIONS):
+        return _is_model_api_key_leaf(path)
+    return False
+
+
+def _decrypt_model_api_key(
+    value: str,
+    *,
+    field_path: str = "",
+    model_id: str = "",
+    api_base: str = "",
+    media_section: str = "",
+) -> str:
+    """Decrypt a stored model api_key without ever returning its reference."""
+    if is_secret_reference(value):
+        if media_section:
+            if not is_media_model_api_key_reference(value, media_section):
+                # Older hand-written references in media sections follow the
+                # generic sg:// path instead of this section's binding.
+                return resolve_secret_reference(value, field_path=field_path)
+            resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+            return resolve_secret_reference(
+                value,
+                field_path=field_path,
+                media_section=media_section,
+                expected_api_base=str(resolved_api_base or ""),
+            )
+        if not model_id:
+            logger.warning(
+                "Refusing to resolve a model api_key reference without model_id; "
+                "the vault binding cannot be verified"
+            )
+            return ""
+        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+        return resolve_secret_reference(
+            value,
+            field_path=field_path,
+            expected_model_id=str(model_id or ""),
+            expected_api_base=str(resolved_api_base or ""),
+        )
+    # Non-reference values may be legacy ciphertext; the security-gateway
+    # provider only owns sg:// records and must not intercept that path.
+    crypto = get_crypto_provider()
+    if crypto is None:
+        return value
+    try:
+        return crypto.decrypt(value)
+    except Exception:
+        logger.warning(
+            "Failed to decrypt api_key for model entry; using raw value",
+            exc_info=True,
+        )
+        return value
+
+
+def _decrypt_media_model_sections(config: dict[str, Any]) -> None:
+    """Decrypt bound ``sg://`` references in the media model sections."""
+    models = config.get("models")
+    if not isinstance(models, dict):
+        return
+    for section in MEDIA_MODEL_SECTIONS:
+        entry = models.get(section)
+        if not isinstance(entry, dict):
+            continue
+        primary_client = entry.get("model_config")
+        if not isinstance(primary_client, dict):
+            primary_client = entry.get("model_client_config")
+        if not isinstance(primary_client, dict):
+            continue
+        primary_api_base = str(primary_client.get("api_base") or "")
+        for client_key in ("model_config", "model_client_config"):
+            client = entry.get(client_key)
+            if not isinstance(client, dict):
+                continue
+            key = client.get("api_key")
+            if isinstance(key, str) and is_secret_reference(key):
+                client["api_key"] = _decrypt_model_api_key(
+                    key,
+                    field_path=f"models.{section}.{client_key}.api_key",
+                    media_section=section,
+                    api_base=primary_api_base,
+                )
+
+
+def _encrypt_model_api_key(
+    value: str, *, model_id: str = "", api_base: str = "", field_path: str = ""
+) -> str:
+    """Encrypt a plaintext model api_key via the shared security-gateway helper."""
+    return encrypt_model_api_key(
+        value,
+        crypto=_model_crypto_provider(),
+        model_id=model_id,
+        api_base=api_base,
+        field_path=field_path,
+    )
+
 
 _CONFIG_MODULE_DIR = Path(__file__).parent
 CONFIG_YAML_PATH = get_config_file()
@@ -124,6 +270,24 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         解析后的值
     """
     if isinstance(value, str):
+        # A security-gateway reference is self-describing, so it resolves on
+        # any field path — that is what makes the same mechanism usable for
+        # future credential fields without a new whitelist.  Model api_keys
+        # are the exception: their record is bound to model_id/api_base, so
+        # decryption waits for _decrypt_model_entries to supply that context.
+        if is_secret_reference(value):
+            path = ".".join(field_path) if isinstance(field_path, tuple) else field_path
+            # Model api_keys are resolved by _decrypt_model_entries (or
+            # _decrypt_media_model_sections for the media sections), which
+            # have the model_id/api_base needed to verify the record binding.
+            if _is_model_api_key_field_path(path):
+                media_section = _media_model_section_for_path(path)
+                if media_section and not is_media_model_api_key_reference(value, media_section):
+                    # Existing hand-written non-bound references in a media
+                    # section keep the old generic resolution behavior.
+                    return resolve_secret_reference(value, field_path=path)
+                return value
+            return resolve_secret_reference(value, field_path=path)
         # Credential exec: references on registered fields resolve via the
         # in-memory store (prewarmed at startup / filled by the save path /
         # the background queue). This branch never runs a subprocess; a miss
@@ -154,18 +318,25 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
             dependencies = _CONFIG_ENV_READS.get()
             if dependencies is not None:
                 dependencies[var_name] = current
-            is_need_decrypt = ("api_key" in var_name.lower() or "token" in var_name.lower()) and current
-            if is_need_decrypt:
-                try:
-                    crypto = get_crypto_provider()
-                    if crypto:
-                        current = crypto.decrypt(current)
-                except Exception:
-                    logger.debug(
-                        "Crypto provider unavailable while resolving env var %s; using raw value",
-                        var_name,
-                        exc_info=True,
-                    )
+            if current and is_secret_reference(current):
+                path = ".".join(field_path) if isinstance(field_path, tuple) else field_path
+                if not _is_model_api_key_field_path(path):
+                    current = resolve_secret_reference(current, field_path=var_name)
+                # A model api_key reference from an env var stays a reference
+                # so _decrypt_model_entries can verify its binding first.
+            else:
+                is_need_decrypt = ("api_key" in var_name.lower() or "token" in var_name.lower()) and current
+                if is_need_decrypt:
+                    try:
+                        crypto = get_crypto_provider()
+                        if crypto:
+                            current = crypto.decrypt(current)
+                    except Exception:
+                        logger.debug(
+                            "Crypto provider unavailable while resolving env var %s; using raw value",
+                            var_name,
+                            exc_info=True,
+                        )
             # Bash: ${VAR:-default} uses default when VAR is unset OR empty.
             # ${VAR} (no :-) keeps getenv behavior; unset -> "".
             if default is not None:
@@ -220,7 +391,12 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         return {
             k: v if (
                 type(v) in (int, float, bool, bytes, type(None))
-                or (isinstance(v, str) and "${" not in v and not v.startswith(EXEC_PREFIX))
+                or (
+                    isinstance(v, str)
+                    and "${" not in v
+                    and not v.startswith(EXEC_PREFIX)
+                    and not is_secret_reference(v)
+                )
             ) else resolve_env_vars(v, field_path=(*path, str(k)))
             for k, v in value.items()
         }
@@ -305,7 +481,18 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
 # Runtime model overrides and AgentOS deployment defaults are applied afresh
 # after that cache, and callers always receive independent mutable snapshots.
 _FileStamp = tuple[int, int, int, int, int]
-_YAML_PARSE_CACHE: dict[str, tuple[_FileStamp, dict[str, Any]]] = {}
+
+
+@dataclass
+class _ParsedYaml:
+    """Parsed YAML; ``facts`` are derived from it on first use and stay valid while the file keeps ``stamp``."""
+
+    stamp: _FileStamp
+    tree: dict[str, Any]
+    facts: tuple[tuple[str, ...], bool, bool] | None = None
+
+
+_YAML_PARSE_CACHE: dict[str, _ParsedYaml] = {}
 _YAML_PARSE_CACHE_LOCK = threading.Lock()
 
 
@@ -349,13 +536,38 @@ def _contains_exec_reference(value: Any) -> bool:
     return False
 
 
+def _contains_secret_reference(value: Any) -> bool:
+    """Keep vault-resolved values out of normalized snapshots."""
+    if isinstance(value, str):
+        return is_secret_reference(value)
+    if isinstance(value, dict):
+        return any(_contains_secret_reference(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_secret_reference(item) for item in value)
+    return False
+
+
 def _has_credential_env_refs(names: Iterable[str]) -> bool:
     """Keep decryption live when a crypto extension changes behind its bridge."""
-    return any("api_key" in name.lower() or "token" in name.lower() for name in names)
+    return any(
+        "api_key" in name.lower()
+        or "token" in name.lower()
+        or is_secret_reference(os.getenv(name))
+        for name in names
+    )
 
 
-def _resolved_config(path: Path | None = None) -> dict[str, Any]:
-    """Cache normalization, while every caller retains its own mutable snapshot."""
+def _yaml_facts(tree: dict[str, Any]) -> tuple[tuple[str, ...], bool, bool]:
+    """Environment names and live credential references of a parsed file."""
+    return (
+        tuple(sorted(_config_env_names(tree))),
+        _contains_exec_reference(tree),
+        _contains_secret_reference(tree),
+    )
+
+
+def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> dict[str, Any]:
+    """Return a private copy unless a scalar reader borrows the snapshot without mutating or exposing it."""
     path = path or Path(get_config_file())
     key, stamp = str(path), _yaml_file_stamp(path)
     provider = get_crypto_provider()
@@ -364,7 +576,7 @@ def _resolved_config(path: Path | None = None) -> dict[str, Any]:
         cached = _RESOLVED_CONFIG_CACHE.get(key)
         parsed = _YAML_PARSE_CACHE.get(key)
     if cached is not None and parsed is not None and stamp is not None:
-        current_file = cached.stamp == stamp == parsed[0]
+        current_file = cached.stamp == stamp == parsed.stamp
         current_readers = cached.crypto_provider is provider and cached.reader is reader
         reusable_snapshot = (
             current_file and current_readers and not _has_credential_env_refs(cached.names)
@@ -373,15 +585,36 @@ def _resolved_config(path: Path | None = None) -> dict[str, Any]:
             dependencies = _CONFIG_ENV_READS.get()
             if dependencies is not None:
                 dependencies.update(zip(cached.names, cached.values))
-            return deepcopy(cached.config)
-    base = reader(path)
-    names = tuple(sorted(_config_env_names(base)))
+            return cached.config if read_only else deepcopy(cached.config)
+    # resolve_env_vars builds a fresh tree and never writes to its input, so the
+    # cached parse is read in place; a replaced reader owns whatever it returns.
+    borrow = stamp is not None and reader is _YAML_PARSE_READER
+    if borrow and (parsed is None or parsed.stamp != stamp):
+        reader(path)
+        with _YAML_PARSE_CACHE_LOCK:
+            parsed = _YAML_PARSE_CACHE.get(key)
+        borrow = parsed is not None and parsed.stamp == stamp
+    if borrow:
+        base = parsed.tree
+        if parsed.facts is None:
+            with _YAML_PARSE_CACHE_LOCK:
+                parsed.facts = _yaml_facts(base)
+        facts = parsed.facts
+    else:
+        base = reader(path)
+        facts = _yaml_facts(base)
+    names, has_exec_ref, has_secret_ref = facts
     values = tuple(os.getenv(name) for name in names)
     resolved = resolve_env_vars(base)
     _normalize_config(resolved)
+    _decrypt_media_model_sections(resolved)
     # Credential resolvers and crypto extensions can recover without any YAML,
     # environment or bridge identity change. Reuse only their parsed YAML.
-    live_credentials = _contains_exec_reference(base) or _has_credential_env_refs(names)
+    live_credentials = (
+        has_exec_ref
+        or has_secret_ref
+        or _has_credential_env_refs(names)
+    )
     if live_credentials and _TURN_CONFIG.get() is not None:
         _TURN_CONFIG.get().cacheable = False
     if stamp is not None and not live_credentials and _yaml_file_stamp(path) == stamp:
@@ -437,8 +670,8 @@ def _read_with_retry(
     if stamp is not None:
         with _YAML_PARSE_CACHE_LOCK:
             cached = _YAML_PARSE_CACHE.get(cache_key)
-        if cached is not None and cached[0] == stamp:
-            return resolve_env_vars(cached[1]) if resolve_environment else deepcopy(cached[1])
+        if cached is not None and cached.stamp == stamp:
+            return resolve_env_vars(cached.tree) if resolve_environment else deepcopy(cached.tree)
 
     for attempt in range(max_attempts):
         try:
@@ -448,7 +681,7 @@ def _read_with_retry(
                 parsed = safe_yaml_load(f) or {}
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
-                    _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
+                    _YAML_PARSE_CACHE[cache_key] = _ParsedYaml(stamp, deepcopy(parsed))
             return resolve_env_vars(parsed) if resolve_environment else parsed
         except yaml.YAMLError:
             if attempt < max_attempts - 1:
@@ -456,6 +689,10 @@ def _read_with_retry(
                 continue
             raise
     return {}
+
+
+# The reader that fills ``_YAML_PARSE_CACHE``; tests may replace the module attribute.
+_YAML_PARSE_READER = _read_with_retry
 
 
 _CONFIG_WARMED = threading.Event()
@@ -1036,13 +1273,23 @@ def load_yaml_round_trip(config_path: Path):
     return rt.load(config_path.read_text(encoding="utf-8"))
 
 
-def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
-    """ruamel 写回 config，保留注释与格式（原子写入：临时文件 + os.replace）。"""
+def serialize_yaml_round_trip(data: Any) -> str:
+    """Serialize config data with the exact ruamel formatting used on disk."""
+    import io
+
     rt = YAML()
     rt.preserve_quotes = True
     rt.default_flow_style = False
     rt.indent(mapping=2, sequence=4, offset=2)
     rt.width = 4096
+    stream = io.StringIO()
+    rt.dump(data, stream)
+    return stream.getvalue()
+
+
+def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
+    """ruamel 写回 config，保留注释与格式（原子写入：临时文件 + os.replace）。"""
+    content = serialize_yaml_round_trip(data)
     tmp = config_path.with_name(f"{config_path.stem}.{uuid.uuid4().hex}.yaml.tmp")
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
     mode = config_path.stat().st_mode & 0o777 if is_agentos_runtime() and config_path.exists() else None
@@ -1051,7 +1298,7 @@ def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
             if mode is not None:
                 # Prepared AgentOS configuration can contain private business credentials.
                 os.fchmod(f.fileno(), mode)
-            rt.dump(data, f)
+            f.write(content)
         _atomic_replace(tmp, config_path)
     except BaseException:
         try:
@@ -1660,29 +1907,18 @@ def update_proactive_recommendation_in_config(updates: dict[str, Any]) -> None:
     _ = updates
 
 
-def update_trajectory_ui_in_config(enabled: bool) -> None:
-    """Update the trajectory UI feature switch and persist config.yaml."""
-    data = load_yaml_round_trip(CONFIG_YAML_PATH)
-    if "trajectory_ui" not in data or data["trajectory_ui"] is None:
-        data["trajectory_ui"] = {}
-    data["trajectory_ui"]["enabled"] = bool(enabled)
-    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
-
-
 def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     """Update the trajectory diagnosis feature switch and persist config.yaml.
 
-    The standalone trajectory UI switch and chat/trajectory tabs were removed;
-    the diagnosis switch drives the diagnosis entry and the data-plane
-    ``enabled`` flag so recording stays aligned with the single user-facing
-    control.
+    The switch only controls the diagnosis UI entry and the diagnosis service;
+    the SQLite trajectory data plane records unconditionally, so the write no
+    longer mirrors the flag into ``trajectory_ui.enabled``. The legacy key
+    stays untouched in existing configs and is ignored by the recorder.
     """
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "trajectory_ui" not in data or data["trajectory_ui"] is None:
         data["trajectory_ui"] = {}
-    flag = bool(enabled)
-    data["trajectory_ui"]["diagnosis_enabled"] = flag
-    data["trajectory_ui"]["enabled"] = flag
+    data["trajectory_ui"]["diagnosis_enabled"] = bool(enabled)
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
@@ -2346,16 +2582,6 @@ def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
 
     result = copy.deepcopy(entries)
 
-    crypto = None
-    try:
-        crypto = get_crypto_provider()
-    except Exception:
-        logger.debug(
-            "Crypto provider unavailable while decrypting model entries; "
-            "api_key fields will be returned as stored",
-            exc_info=True,
-        )
-
     for index, entry in enumerate(result):
         if not isinstance(entry, dict):
             continue
@@ -2365,19 +2591,23 @@ def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
             entry["model_config_obj"] = {}
         mcc = entry.get("model_client_config")
         if isinstance(mcc, dict):
-            if mcc.get("api_key") and crypto:
-                try:
-                    mcc["api_key"] = crypto.decrypt(mcc["api_key"])
-                except Exception:
-                    logger.warning(
-                        "Failed to decrypt api_key for model entry; using raw value",
-                        exc_info=True,
-                    )
+            if mcc.get("api_key"):
+                mcc["api_key"] = _decrypt_model_api_key(
+                    mcc["api_key"],
+                    field_path=f"models.entries.{index}.model_client_config.api_key",
+                    model_id=str(entry.get("model_id") or ""),
+                    api_base=str(mcc.get("api_base") or ""),
+                )
             if "custom_headers" in mcc:
                 mcc["custom_headers"] = _parse_custom_headers(mcc["custom_headers"])
 
     result = _infer_is_default(result)
     return result
+
+
+def _is_configured_agentos_entry(entry: Any) -> bool:
+    client = entry.get("model_client_config") if isinstance(entry, dict) else None
+    return isinstance(client, dict) and bool(client.get("model_name"))
 
 
 def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -2405,15 +2635,20 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     agentos_list = agentos_raw if isinstance(agentos_raw, list) else []
     entries: list[dict[str, Any]] = []
     for agentos_block in agentos_list:
-        if not isinstance(agentos_block, dict):
-            continue
-        mcc = agentos_block.get("model_client_config")
-        if not (isinstance(mcc, dict) and mcc.get("model_name")):
+        if not _is_configured_agentos_entry(agentos_block):
             # model_name 为空 = 该条未配置，跳过不入缓存
             continue
         agentos_entry = deepcopy(agentos_block)
         if _recover_model_fields(agentos_entry):
             logger.warning("Ignoring invalid fields in AgentOS model entry; edit config.yaml to repair it")
+        agentos_client = agentos_entry.get("model_client_config")
+        if isinstance(agentos_client, dict) and agentos_client.get("api_key"):
+            agentos_client["api_key"] = _decrypt_model_api_key(
+                agentos_client["api_key"],
+                field_path="models.agentos.model_client_config.api_key",
+                model_id=str(agentos_entry.get("model_id") or ""),
+                api_base=str(agentos_client.get("api_base") or ""),
+            )
         agentos_entry["is_default"] = False
         # _source 注入到 model_config_obj 内部，仅供前端 is_agentos 置灰只读展示
         # （不再参与 context_window 出口判断——所有条目一视同仁）。context_window
@@ -2479,6 +2714,29 @@ def migrate_model_business_ids() -> bool:
 
     update_config(_mutate)
     return changed
+
+
+def configured_model_supports_affinity(model_id: str, config: dict[str, Any] | None = None) -> bool:
+    """Read one capability without copying the catalog or decrypting model API keys."""
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+
+    if config is None:
+        # A scoped connection replaces both model lists. Apply it before reading the disk catalog.
+        config = apply_runtime_model_config({}) or _resolved_config(read_only=True)
+    models = _require_dict(config.get("models") or {}, "models")
+    # Match load_models_config's last-write-wins index, including AgentOS overrides.
+    for source in ("agentos", "defaults"):
+        entries = models.get(source)
+        if not isinstance(entries, list):
+            continue
+        for entry in reversed(entries):
+            if not isinstance(entry, dict) or str(entry.get("model_id") or "").strip() != model_id:
+                continue
+            if source == "agentos" and not _is_configured_agentos_entry(entry):
+                continue
+            client = entry.get("model_client_config")
+            return isinstance(client, dict) and has_kv_cache_affinity_capability(client)
+    raise ModelSelectionError(MODEL_SELECTION_NOT_FOUND, f"unknown model_id {model_id!r}")
 
 
 def load_models_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2760,10 +3018,10 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
     - True/False — the resolved credential values are identical/different.
       ``${VAR}`` forms are expanded before comparing (``${API_KEY}`` and its
       expanded value are the same credential); ciphertext compares by its
-      decrypted plaintext; an exec: reference compares by its declaration
-      string — two different commands are different entries even if they
-      resolve to the same secret (different rotation semantics), and the
-      reference itself never resolves here.
+      decrypted plaintext; an exec:/sg:// reference compares by its
+      declaration string — two different references are different entries
+      even if they resolve to the same secret (different rotation semantics),
+      and the reference itself never resolves here.
     """
     from jiuwenswarm.common.credentials.resolver import is_reference
 
@@ -2771,7 +3029,7 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
         stored = str((mcc or {}).get("api_key") or "")
         if not stored:
             return "", False
-        if is_reference(stored):
+        if is_reference(stored) or is_secret_reference(stored):
             return stored, True
         return resolve_env_vars(public_api_key(stored)), False
 
@@ -2789,35 +3047,29 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
 def public_api_key(stored_api_key: str) -> str:
     """api_key in the form shown to the frontend.
 
-    Reference -> verbatim (the edit dialog manages the command itself);
+    Reference -> verbatim (the edit dialog manages the reference itself);
     ciphertext -> decrypted when a provider is installed; plaintext ->
     verbatim. Every surface that echoes api_key back to a user (models.get,
     models.list, TUI config.get/models.list) must pass stored values through
     this before display — and the save path recognizes the echoed reference
-    via ``is_reference`` so a round-trip preserves it.
+    via ``is_reference`` / ``is_secret_reference`` so a round-trip preserves it.
     """
     key = str(stored_api_key or "")
     if not key:
         return ""
     from jiuwenswarm.common.credentials.resolver import is_reference
 
-    if is_reference(key):
+    if is_reference(key) or is_secret_reference(key):
         return key
-    crypto = get_crypto_provider()
-    if crypto is not None:
-        try:
-            return crypto.decrypt(key)
-        except Exception:
-            return key
-    return key
+    return _decrypt_model_api_key(key, field_path="models.api_key")
 
 
 def raw_api_key_by_model_id(model_id: str) -> str | None:
-    """Stored exec: reference for ``model_id``, or None for any other form.
+    """Stored exec:/sg:// reference for ``model_id``, or None for any other form.
 
-    Only exec: references need the raw file: get_config() has already
-    replaced them with resolved plaintext, so echoing the resolved chain
-    leaks the secret and a later save would overwrite the reference.
+    Only references need the raw file: get_config() has already replaced
+    them with resolved plaintext, so echoing the resolved chain leaks the
+    secret and a later save would overwrite the reference.
     Plaintext / ${VAR} / ciphertext entries keep the resolved-chain display
     they always had — mapping them raw would show a literal ${VAR}
     placeholder and (worse) make a re-save compare as "changed" against the
@@ -2846,7 +3098,7 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
 
 
 def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
-    """Collect stored exec references so model responses never return their resolved values."""
+    """Collect stored exec:/sg:// references so responses never return resolved values."""
     raw = get_config_raw()
     models = raw.get("models") if isinstance(raw, dict) else None
     if not isinstance(models, dict):
@@ -2872,7 +3124,9 @@ def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
                 continue
             fields: dict[str, Any] = {}
             key = client.get("api_key")
-            if isinstance(key, str) and key.startswith(EXEC_PREFIX):
+            if isinstance(key, str) and (
+                key.startswith(EXEC_PREFIX) or is_secret_reference(key)
+            ):
                 fields["api_key"] = key
             headers = client.get("custom_headers")
             if isinstance(headers, dict):
@@ -2898,20 +3152,24 @@ def _protect_model_key(update: dict[str, Any], current: dict[str, Any]) -> None:
         return
     from jiuwenswarm.common.credentials.resolver import is_reference
 
-    # An exec: reference is neither plaintext nor ciphertext — store as-is.
-    # This also keeps the re-submitted-unchanged flow intact: the
-    # panel echoes the stored reference, the equality check above matches,
-    # and no encrypt/decrypt round-trip can corrupt it.
-    if is_reference(key):
+    # A reference is a declaration, not a secret: exec: runs a command and
+    # sg:// reads a vault record.  Re-encrypting either would corrupt it.
+    if is_reference(key) or is_secret_reference(key):
         return
-    crypto = get_crypto_provider()
+    crypto = _model_crypto_provider()
     if crypto is not None:
         resolved = _decrypt_model_entries([current])[0]
         previous_plaintext = (resolved.get("model_client_config") or {}).get("api_key")
         if previous and key == previous_plaintext:
             client["api_key"] = previous
         else:
-            client["api_key"] = crypto.encrypt(key)
+            current_client = current.get("model_client_config") or {}
+            client["api_key"] = _encrypt_model_api_key(
+                key,
+                model_id=str(update.get("model_id") or current.get("model_id") or ""),
+                api_base=str(client.get("api_base") or current_client.get("api_base") or ""),
+                field_path="models.defaults.model_client_config.api_key",
+            )
 
 
 def _validate_model_candidate(candidate: dict[str, Any]) -> None:
@@ -4271,6 +4529,15 @@ def get_mcp_server_config(name: str) -> dict[str, Any] | None:
     for item in get_mcp_servers():
         if str(item.get("name", "")).strip() == target:
             return item
+    if target.startswith("jwapp_"):
+        from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
+
+        try:
+            resolve = getattr(provider("mcp_registry"), "app_server_entry", None)
+        except ExternalProviderUnregistered:
+            return None
+        if resolve:
+            return resolve(target)
     return None
 
 
@@ -4628,11 +4895,16 @@ def _migrate_legacy_symphony_config(
     return True
 
 
-def _backup_legacy_symphony_config(user_config_path: Path) -> None:
-    backup = user_config_path.with_name(f"{user_config_path.name}.symphony-legacy.bak")
+def _backup_legacy_config(user_config_path: Path, migration: str) -> Path:
+    backup = user_config_path.with_name(f"{user_config_path.name}.{migration}-legacy.bak")
     if backup.exists():
         backup = backup.with_name(f"{backup.stem}.{uuid.uuid4().hex}.bak")
     shutil.copy2(user_config_path, backup)
+    return backup
+
+
+def _backup_legacy_symphony_config(user_config_path: Path) -> None:
+    backup = _backup_legacy_config(user_config_path, "symphony")
     logger.warning(
         "Migrated legacy Symphony settings; original configuration is in %s. "
         "Old indexes need rebuilding; retired builder model/cache options are not used by the Runtime.",
@@ -4851,6 +5123,7 @@ def migrate_config_from_template(
         # 必须在 _deep_merge 之前执行，否则旧子节点会被静默丢弃而非迁移。
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
+        legacy_memory_transport_migrated = _migrate_legacy_memory_transport(user_data)
         legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled
@@ -4898,6 +5171,8 @@ def migrate_config_from_template(
             changes += 1
         if legacy_symphony_migrated:
             changes += 1
+        if legacy_memory_transport_migrated:
+            changes += 1
 
         # Guard against an empty result overwriting a valid user config
         if not user_data:
@@ -4920,6 +5195,12 @@ def migrate_config_from_template(
         if changes:
             if legacy_symphony_migrated:
                 _backup_legacy_symphony_config(user_config_path)
+            if legacy_memory_transport_migrated:
+                backup = _backup_legacy_config(user_config_path, "agent-memory")
+                logger.warning(
+                    "Migrating legacy agent-memory mode to Worker-managed Local (original configuration: %s)",
+                    backup,
+                )
             dump_yaml_round_trip(user_config_path, user_data)
             return True
 
@@ -4996,6 +5277,26 @@ def _get_agentos_model(models: dict[str, Any], name: str) -> dict[str, Any] | No
     return None
 
 
+def _migrate_legacy_memory_transport(user_data: dict[str, Any]) -> bool:
+    """Migrate legacy transports once, before template defaults are merged."""
+    memory = user_data.get("memory")
+    builtin = memory.get("builtin") if isinstance(memory, dict) else None
+    settings = builtin.get("jiuwen") if isinstance(builtin, dict) else None
+    if not isinstance(settings, dict) or settings.get("transport_migrated") is True:
+        return False
+
+    mode = settings.get("mode")
+    normalized = mode.strip().lower() if isinstance(mode, str) else ""
+    legacy_template_value = normalized.startswith("${jiuwen_memory_mode")
+    if normalized in {"sdk", "http"} or legacy_template_value:
+        settings["mode"] = "local"
+        settings["managed"] = True
+        settings["transport_migrated"] = True
+        return True
+
+    return False
+
+
 
 def get_model_config(name: str, index: int | None = None) -> dict[str, Any] | None:
     """获取指定模型的原始配置（不解析环境变量）。
@@ -5055,7 +5356,7 @@ def get_model_config(name: str, index: int | None = None) -> dict[str, Any] | No
 #     enabled: true
 #     excluded_commands: [...]
 #     files: { allow: [...], deny: [...] }
-#     idle_ttl_seconds: 600         # 可选, 默认 None = 不进行 idle 驱逐
+#     idle_ttl_seconds: 600         # 可选, 默认 None = 不启用空闲回收; 有值时同步给 Box reaper
 #     idle_check_interval: 60       # 可选, 默认 None = 让 jiuwenbox 端用自身默认值
 #     fallback_on_failure: false    # jiuwenbox exec 异常时回退本地 (见 agent-core jiuwenbox provider)
 #     token: "..."                  # 可选, jiuwenswarm↔jiuwenbox Bearer token (与 use_random_token 互斥)

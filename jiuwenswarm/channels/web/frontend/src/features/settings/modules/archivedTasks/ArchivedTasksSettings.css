@@ -10,7 +10,7 @@
 
 .archived-tasks__description {
   margin: 0 0 16px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: var(--font-size-sm, 14px);
   line-height: 20px;
 }
@@ -19,10 +19,10 @@
 .archived-tasks__mode-note {
   margin: -4px 0 16px;
   padding: 8px 12px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-md, 6px);
-  background: var(--color-settings-card-subtle);
-  color: var(--color-settings-text-secondary);
+  background: var(--color-surface-card-subtle);
+  color: var(--color-text-meta);
   font-size: 13px;
   line-height: 20px;
 }
@@ -58,7 +58,7 @@
 
 .archived-tasks__row-icon {
   flex-shrink: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
 }
 
 .archived-tasks__group-name {
@@ -74,7 +74,7 @@
 
 .archived-tasks__group-count {
   flex-shrink: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -83,10 +83,10 @@
 .archived-tasks__removed-project-note {
   margin: 0 4px 6px;
   padding: 6px 10px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-md, 6px);
-  background: var(--color-settings-card-subtle);
-  color: var(--color-settings-text-secondary);
+  background: var(--color-surface-card-subtle);
+  color: var(--color-text-meta);
   font-size: 12px;
   line-height: 18px;
 }
@@ -94,9 +94,9 @@
 .archived-tasks__stop-pending {
   flex-shrink: 0;
   padding: 1px 8px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-full, 999px);
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 12px;
   line-height: 18px;
   white-space: nowrap;
@@ -108,7 +108,7 @@
   padding: 0;
   overflow: hidden;
   list-style: none;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-card);
 }
@@ -124,7 +124,7 @@
   top: 0;
   right: 16px;
   left: 16px;
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 /* 任务行：标题在上、归档时间在标题下方，操作按钮垂直居中于右侧 */
@@ -163,7 +163,7 @@
 }
 
 .archived-tasks__row-time {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -195,8 +195,8 @@
   justify-content: center;
   gap: 8px;
   min-height: 132px;
-  color: var(--color-settings-text-secondary);
-  border: 1px solid var(--color-settings-border);
+  color: var(--color-text-meta);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-card);
   font-size: 13px;
@@ -236,7 +236,7 @@
   align-items: center;
   gap: 8px;
   padding: 48px 16px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-card);
   color: var(--color-text-primary);
@@ -245,12 +245,12 @@
 }
 
 .archived-tasks__empty-icon {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
 }
 
 .archived-tasks__empty-hint {
   margin: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 13px;
 }
 

@@ -4,6 +4,7 @@
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -19,6 +20,11 @@ from jiuwenswarm.agents.harness.common.tools import (
 from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
+
+# Serializes the temporary API_BASE environment swap below: concurrent
+# TaskMemoryService initializations would otherwise restore each other's
+# value mid-construction and leak a polluted API_BASE into the process.
+_TASK_MEMORY_ENV_LOCK = threading.Lock()
 
 
 @dataclass
@@ -53,6 +59,10 @@ def _apply_ce_defaults() -> None:
         react_cfg = cfg.get("react", {})
         model_client = react_cfg.get("model_client_config", {})
         embed_cfg = cfg.get("embed", {})
+        from jiuwenswarm.agents.harness.common.memory.config import is_embed_enabled
+
+        embed_enabled = is_embed_enabled(embed_cfg if isinstance(embed_cfg, dict) else None)
+        embed_cfg = embed_cfg if isinstance(embed_cfg, dict) and embed_enabled else {}
         models_default = cfg.get("models", {}).get("default", {}).get("model_client_config", {})
 
         # Resolve each value: UI config → env var → empty (no hardcoded fallback)
@@ -80,9 +90,13 @@ def _apply_ce_defaults() -> None:
             ),
             "EMBEDDING_MODEL": (
                 embed_cfg.get("embed_model")
-                or os.getenv("EMBEDDING_MODEL")
-                or os.getenv("EMBED_MODEL")
-                or cfg.get("task_memory", {}).get("embedding_model", "text-embedding-3-small")
+                or (
+                    (os.getenv("EMBEDDING_MODEL") or os.getenv("EMBED_MODEL"))
+                    if embed_enabled
+                    else None
+                )
+                or cfg.get("task_memory", {}).get("embedding_model")
+                or ("text-embedding-3-small" if embed_enabled else "")
             ),
         }
 
@@ -118,7 +132,11 @@ def _get_service():
 
     cfg = get_config()
     task_memory_cfg = get_task_memory_config()
-    embed_cfg = cfg.get("embed", {})
+    raw_embed_cfg = cfg.get("embed", {})
+    from jiuwenswarm.agents.harness.common.memory.config import is_embed_enabled
+
+    embed_enabled = is_embed_enabled(raw_embed_cfg if isinstance(raw_embed_cfg, dict) else None)
+    embed_cfg = raw_embed_cfg if isinstance(raw_embed_cfg, dict) and embed_enabled else {}
 
     llm_model = (
         task_memory_cfg.get("llm_model")
@@ -128,22 +146,22 @@ def _get_service():
     embedding_model = (
         task_memory_cfg.get("embedding_model")
         or os.getenv("TASK_MEMORY_EMBED_MODEL")
-        or embed_cfg.get("embed_model")
-        or os.getenv("EMBED_MODEL")
-        or os.getenv("EMBEDDING_MODEL")
+        or (
+            (embed_cfg.get("embed_model") or os.getenv("EMBED_MODEL") or os.getenv("EMBEDDING_MODEL"))
+            if embed_enabled
+            else None
+        )
     )
     api_key = (
         task_memory_cfg.get("api_key")
         or os.getenv("TASK_MEMORY_API_KEY")
-        or embed_cfg.get("embed_api_key")
-        or os.getenv("EMBED_API_KEY")
+        or ((embed_cfg.get("embed_api_key") or os.getenv("EMBED_API_KEY")) if embed_enabled else None)
         or os.getenv("API_KEY")
     )
     api_base = (
         task_memory_cfg.get("api_base")
         or os.getenv("TASK_MEMORY_API_BASE")
-        or embed_cfg.get("embed_base_url")
-        or os.getenv("EMBED_API_BASE")
+        or ((embed_cfg.get("embed_base_url") or os.getenv("EMBED_API_BASE")) if embed_enabled else None)
         or os.getenv("API_BASE")
     )
     retrieval_algo = task_memory_cfg.get("retrieval_algo") or os.getenv("TASK_MEMORY_RETRIEVAL_ALGO")
@@ -165,28 +183,30 @@ def _get_service():
             embedding_model=embedding_model,
             api_key=api_key,
         )
-        if api_base:
-            kwargs["api_key"] = api_key  # already set, just making sure
-            # Pass via environment since TaskMemoryService reads from its own config
-            # We set them explicitly via kwargs instead
         if retrieval_algo:
             kwargs["retrieval_algo"] = retrieval_algo
         if summary_algo:
             kwargs["summary_algo"] = summary_algo
 
-        # TaskMemoryService reads API_BASE from its config; patch via kwarg if supported
-        # The constructor accepts no api_base param, so we pass via the wrappers internally.
-        # Temporarily set env vars so the wrappers pick them up.
-        _orig_base = os.environ.get("API_BASE")
+
+
+        # TaskMemoryService reads API_BASE from the environment; swap it in
+        # for the construction only, and always restore it (even when the
+        # constructor raises) so the process env stays unpolluted.
+        _service = None
         if api_base:
-            os.environ["API_BASE"] = api_base
-
-        _service = TaskMemoryService(**kwargs)
-
-        if api_base and _orig_base is None:
-            del os.environ["API_BASE"]
-        elif api_base and _orig_base is not None:
-            os.environ["API_BASE"] = _orig_base
+            with _TASK_MEMORY_ENV_LOCK:
+                _orig_base = os.environ.get("API_BASE")
+                try:
+                    os.environ["API_BASE"] = api_base
+                    _service = TaskMemoryService(**kwargs)
+                finally:
+                    if _orig_base is None:
+                        os.environ.pop("API_BASE", None)
+                    else:
+                        os.environ["API_BASE"] = _orig_base
+        else:
+            _service = TaskMemoryService(**kwargs)
 
         logger.info("[Experience] TaskMemoryService initialized (llm=%s, embed=%s)", llm_model, embedding_model)
     except Exception as exc:
