@@ -4867,22 +4867,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 </div>
               </div>
             )}
-            {composerSuggestion && !showSlashSuggestionBelow && (
-              <ComposerSuggestionMenu
-                suggestion={composerSuggestion}
-                items={composerSuggestionItems}
-                highlightedIndex={composerSuggestionIndex}
-                navigationMode={composerSuggestionNavigationMode}
-                containerRef={composerSuggestionMenuRef}
-                onPointerHighlight={(index) => {
-                  setComposerSuggestionNavigationMode('pointer');
-                  setComposerSuggestionIndex(index);
-                }}
-                onPick={insertComposerToken}
-                loading={slashCatalogLoading}
-                slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
-              />
-            )}
             <div
               ref={inputRef}
               contentEditable={!composerDisabled}
@@ -6303,6 +6287,24 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </div>
             </div>
           </div>
+
+          {/* 向上展开的面板必须挂在输入容器下，不能放进 chat-input-body：work-home 的 body 是 position: relative + overflow: hidden，会把面板整体裁掉。 */}
+          {composerSuggestion && !showSlashSuggestionBelow && (
+            <ComposerSuggestionMenu
+              suggestion={composerSuggestion}
+              items={composerSuggestionItems}
+              highlightedIndex={composerSuggestionIndex}
+              navigationMode={composerSuggestionNavigationMode}
+              containerRef={composerSuggestionMenuRef}
+              onPointerHighlight={(index) => {
+                setComposerSuggestionNavigationMode('pointer');
+                setComposerSuggestionIndex(index);
+              }}
+              onPick={insertComposerToken}
+              loading={slashCatalogLoading}
+              slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
+            />
+          )}
 
           {showWorkContextRow ? (
             <div className="chat-work-context-wrapper" data-testid="chat-panel-work-context-wrapper">

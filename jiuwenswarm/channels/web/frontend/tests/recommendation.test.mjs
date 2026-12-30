@@ -601,9 +601,12 @@ test('slash suggestions stay above the composer after draft commands add timelin
     const menu = document.querySelector('[data-testid="chat-panel-composer-suggestion"]');
     assert.ok(menu);
     assert.equal(menu.classList.contains('chat-composer-suggestion--below'), false);
-    assert.ok(menu.closest('[data-testid="chat-panel-input-container"]'));
-    assert.equal(menu.closest('[data-testid="chat-panel-work-context-wrapper"]'), null);
     const container = document.querySelector('[data-testid="chat-panel-input-container"]');
+    const body = document.querySelector('[data-testid="chat-panel-input-body"]');
+    assert.ok(menu.parentElement === container, 'suggestion menu must be a direct child of the input container');
+    assert.equal(body.contains(menu), false);
+    assert.ok(container.contains(menu));
+    assert.equal(menu.closest('[data-testid="chat-panel-work-context-wrapper"]'), null);
     assert.ok(container.classList.contains('chat-input-container--suggestion-open'));
   } finally {
     await panel.unmount();
