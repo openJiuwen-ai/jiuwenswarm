@@ -481,6 +481,10 @@ function progressPercent(progress: BuildProgress | null): number {
   return Math.max(0, Math.min(100, Math.round(progress.percent)));
 }
 
+function requestGraphBuildProgress(signal?: AbortSignal): Promise<SkillGraphStatus> {
+  return webRequest<SkillGraphStatus>('skills.graph.status', { progress_only: true }, { timeoutMs: 60_000, signal });
+}
+
 function isBuildRunningPayload(data: { build_progress?: BuildProgress }): boolean {
   return data.build_progress?.status === 'running';
 }
@@ -1198,7 +1202,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     const { signal } = controller;
     const restore = async () => {
       try {
-        const data = await webRequest<SkillGraphStatus>('skills.graph.status', {}, { timeoutMs: 60_000, signal });
+        const data = await requestGraphBuildProgress(signal);
         if (signal.aborted) return;
         applyBuildLog(data);
         const isRunning = isBuildRunningPayload(data);
@@ -1225,11 +1229,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     let timer: number | null = null;
     const poll = async () => {
       try {
-        const data = await webRequest<SkillGraphStatus>(
-          'skills.graph.status',
-          {},
-          { timeoutMs: 60_000 },
-        );
+        const data = await requestGraphBuildProgress();
         if (!stopped) {
           setShowBuildLogPanel(true);
           applyBuildLog(data);
@@ -1268,11 +1268,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     const poll = async () => {
       let nextDelay = 3000;
       try {
-        const data = await webRequest<SkillGraphStatus>(
-          'skills.graph.status',
-          {},
-          { timeoutMs: 60_000 },
-        );
+        const data = await requestGraphBuildProgress();
         if (!stopped) {
           const status = data.build_progress?.status;
           const wasRunning = externalBuildRunningRef.current;

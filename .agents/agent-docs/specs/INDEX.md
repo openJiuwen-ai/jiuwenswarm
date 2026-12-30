@@ -780,6 +780,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-symphony-integration"></a>
 
@@ -790,6 +791,7 @@ generated: true
 | [S_01_compose-experience](jiuwenswarm/agents/harness/common/rails/symphony/S_01_compose-experience.md) | S | 单智能体编排经验发现与执行保护 | lin-xiaoyu | — |
 | [S_04_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_04_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-team-agent"></a>
 
@@ -817,6 +819,7 @@ generated: true
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 | [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-worker-dispatch"></a>
 
