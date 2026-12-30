@@ -70,7 +70,9 @@ dependencies = [
     "python-multipart>=0.0.31,<0.1",  # CVE-2026-42561 MultipartParser DoS
     # Transitive dep floors for known CVEs (prevent resolve downgrade)
     "lxml>=6.1.0,<7",  # CVE-2026-41066 XXE
-    "pillow>=12.2.0,<13",  # CVE-2026-40192 FITS gzip bomb DoS
+    "pillow>=13.0.0,<14",  # CVE-2026-40192 FITS gzip bomb DoS + 2026-10 批次 40 项 + 2026-12-24 Pillow 簇 61 项（修复版 13.0.0）
+    # 残留：13.0.0 仍命中 CVE-2026-137940（GHSA-rr9w-vmjp-9cg9，last_affected=13.0.0），上游暂无 13.0.1+ 修复版，
+    # 待发布后跟进升级；主仓及内置技能脚本对 PIL.ImageMath 零使用。后续复验以 OSV 实查为准，不沿用「清零」结论。
     "pydantic>=2.0,<3.0",
     "pywin32; sys_platform == 'win32'",
     "pyyaml>=6.0,<7",
@@ -133,7 +135,7 @@ harmony = [
     "httptools>=0.6.3",
     "python-multipart>=0.0.31",  # CVE-2026-42561
     "lxml>=6.1.0",  # CVE-2026-41066
-    "pillow>=12.2.0",  # CVE-2026-40192
+    "pillow>=13.0.0",  # CVE-2026-40192（2026-12-24 整改：Pillow 簇修复版 13.0.0）
     "pydantic>=2.0",
     "pyyaml>=6.0",
     "httpx[socks]>=0.27",
@@ -240,6 +242,11 @@ jiuwenswarm = [
 
 [tool.uv]
 default-groups = ['dev']
+# CVE 整改传递依赖下界（2026-12-24）：transformers 经 openjiuwen 传递，防解析降级
+constraint-dependencies = [
+    "transformers>=5.25.0,<6",
+    "trafilatura>=2.4.0,<3",  # CVE-2026-149087（extract_sitemap_langlinks，修复于 2.4.0；经 openjiuwen 传递，2026-12-25 补录收紧）
+]
 # The root project controls the core and protocol revisions during uv resolution.
 # Overrides replace complete requirements, so preserve each optional core extra.
 # The distribute extra enables both postgres and zmq.
@@ -247,6 +254,10 @@ default-groups = ['dev']
 # 该 core 要求 opentelemetry>=1.45.1，只有 google-adk>=2.14 放开到该版本，它又要求
 # google-genai>=2.30 与 starlette>=1.3.1（agent-gateway 放开 starlette<2，并改用 openjiuwen-e2a）。
 override-dependencies = [
+    # CVE-2026-112390 等 61 项 Pillow 簇（2026-12-24 整改）：workswarm==0.2.10 与
+    # openjiuwen-computeruse==0.0.1 仍声明 pillow>=12.3,<13，覆盖至修复版 13.0.0
+    # 残留 CVE-2026-137940 见上方 pillow 依赖注释（13.0.0 仍命中，待 13.0.1+ 跟进）。
+    "pillow>=13.0.0,<14",
     "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@386ec4188e08914db6f901d71ebcfd879ad20ac2",
     "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@386ec4188e08914db6f901d71ebcfd879ad20ac2 ; extra == 'cua'",
     "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@386ec4188e08914db6f901d71ebcfd879ad20ac2 ; extra == 'claude'",
