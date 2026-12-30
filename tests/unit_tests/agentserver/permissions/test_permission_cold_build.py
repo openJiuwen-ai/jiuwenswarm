@@ -12,7 +12,7 @@ from openjiuwen.core.sys_operation.cwd import get_cwd, get_workspace
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.tool import Tool, ToolCard
 from openjiuwen.core.runner import Runner
-from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentCallbackEvent
 from openjiuwen.core.sys_operation.config import LocalWorkConfig
 from openjiuwen.core.sys_operation.sys_operation import SysOperation, SysOperationCard
 from openjiuwen.harness import DeepAgent
@@ -405,6 +405,88 @@ async def test_projectless_binding_survives_cold_registry_restore(cold, monkeypa
     assert h.adapter._permission_workspace_root == existing.root_dir
     assert h.adapter._permission_runtime_paths.cwd == existing.work_dir
     assert h.adapter._permission_runtime_paths.outputs_dir == existing.outputs_dir
+
+
+@pytest.mark.parametrize(("channel_config", "reload_multimodal"), [
+    pytest.param({}, False, id="inherited-channel"),
+    pytest.param({"channel_id": "web"}, True, id="multimodal-reload"),
+])
+async def test_web_default_profile_requests_a4p_when_global_permissions_are_off(
+    cold: _ColdBuild,
+    monkeypatch: pytest.MonkeyPatch,
+    channel_config: dict[str, str],
+    reload_multimodal: bool,
+) -> None:
+    from jiuwenswarm.agents.harness.common.a4p.authorizer import WebAuthorizationRequest
+    from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+        AUTHORIZATION_EXECUTION_CONTEXTS,
+        build_authorization_execution_context,
+    )
+    from jiuwenswarm.agents.harness.common.a4p.runtime import A4PRuntime, unbind_session_a4p_config
+    from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import RuntimePromptRail
+    from jiuwenswarm.agents.harness.common.tools import a4p_tools
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    adapter = cold.adapter
+    sid = adapter._parent_session_id
+    cold.raw["permissions"].update(
+        enabled=False, mode="manual", tools={"write_file": "ask"}, always_on_components=["host_guard"],
+    )
+    cold.raw["a4p"] = {"enabled": True}
+    metadata = {"channel_id": "web", "permission_selection": {"profile": "default", "revision": 0}}
+    monkeypatch.setattr(lifecycle, "raw_metadata", lambda _sid: metadata)
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", lambda: {})
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    monkeypatch.setattr(adapter, "_attach_tool_revert", AsyncMock())
+    monkeypatch.setattr(adapter, "_register_mcp_servers_from_config", AsyncMock())
+    prompt = RuntimePromptRail(language="en", channel="web")
+    monkeypatch.setattr(adapter, "_build_runtime_prompt_rail", lambda: prompt)
+    # A rebuilt parent still passes its channel to the child, but its config can omit it.
+    adapter._channel_id = "web"
+    config = {"project_dir": str(cold.root), "cron_execution": False, **channel_config}
+    await adapter.create_instance(config, mode="agent")
+    if reload_multimodal:
+        await adapter.reload_agent_config(deepcopy(cold.raw), reload_scopes={"multimodal"})
+
+    runtime = A4PRuntime(cold.raw)
+    monkeypatch.setattr(a4p_tools, "get_a4p_runtime", lambda: runtime)
+    monkeypatch.setattr(a4p_tools, "get_config", lambda: cold.raw)
+    events = []
+
+    async def reject_card(request: WebAuthorizationRequest, *, event_type: str) -> None:
+        events.append((event_type, request.route.session_id))
+        assert runtime.authorizer.reject(request.request_id, request.route, "declined")["ok"]
+
+    monkeypatch.setattr(runtime.authorizer, "_send_push", reject_card)
+    turn = adapter._RuntimeConfig(
+        session_id=sid, request_id="a4p-turn", channel_id="web", mode="agent.work.normal",
+        project_dir=str(cold.root), cwd=str(cold.root), workspace=str(cold.root),
+    )
+    context = build_authorization_execution_context(turn, agent_id="main_agent", mode=turn.mode)
+    AUTHORIZATION_EXECUTION_CONTEXTS.activate(context)
+    try:
+        await adapter._prepare_turn_runtime(turn)
+        assert adapter._permission_rail is not None
+        assert adapter._permission_rail.installed_permission_config()["enabled"] is True
+        tool_name = "request_a4p_intent_authorization"
+        assert [tool.card.name for tool in adapter._a4p_tools] == [tool_name]
+        ctx = AgentCallbackContext(
+            agent=adapter._instance, inputs=None, session=SimpleNamespace(get_session_id=lambda: sid),
+            extra={"request_id": turn.request_id},
+        )
+        await prompt._sync_a4p_intent_authorization_attachment(ctx)
+        attachments = adapter._instance.prompt_attachment_manager
+        assert tool_name in attachments.render(await attachments.collect_for_session(sid))
+
+        action = {"name": "write_file", "params": {"file_path": str(cold.root / "a4p_card_demo.py")}}
+        result = await adapter._a4p_tools[0].invoke({"actions": [action]})
+        assert events == [("a4p.authorization_request", sid)]
+        assert result["approved"] is False
+        assert result["rejectReason"] == "declined"
+        assert cold.raw["permissions"]["enabled"] is False
+    finally:
+        AUTHORIZATION_EXECUTION_CONTEXTS.release(sid, turn.request_id)
+        unbind_session_a4p_config(sid, turn.request_id)
 
 
 @pytest.mark.parametrize("declaration", ["project_dir", "workspace_dir", None])
