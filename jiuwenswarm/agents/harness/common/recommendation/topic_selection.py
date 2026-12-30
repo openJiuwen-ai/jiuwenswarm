@@ -358,7 +358,7 @@ async def score_interaction_utility(
             "candidates": [candidate.as_scoring_payload() for candidate in candidates],
         }
     )
-    with provider_validation(invoke_scorer, raw):
+    async with provider_validation(invoke_scorer, raw):
         by_id = utility_scores_by_id(raw, candidate_ids)
         return UtilityScoringResult(
             scores=tuple(by_id[candidate_id] for candidate_id in candidate_ids),

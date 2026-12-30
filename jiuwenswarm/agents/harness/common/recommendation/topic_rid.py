@@ -389,7 +389,7 @@ class ArkSpecificInterestMatcher:
                 separators=(",", ":"),
             ),
         )
-        with provider_validation(self._invoke_stage, result):
+        async with provider_validation(self._invoke_stage, result):
             if isinstance(result, dict) and "label" in result:
                 result = {"label": result.get("label")}
             if not isinstance(result, dict) or set(result) != {"label"}:

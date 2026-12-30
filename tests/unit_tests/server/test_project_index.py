@@ -536,3 +536,17 @@ async def test_pin_read_error_has_same_code_on_control_and_worker(root):
         assert response.payload["code"] == "PIN_METADATA_UNREADABLE"
         assert response.payload["detail_key"] == sm.SessionPinReadError.detail_key
     assert not lc.raw_metadata("a")["pinned"]
+
+
+def test_snapshot_shards_builds_index_and_reads_published_rows(root):
+    shards = idx.snapshot_shards()
+    assert shards is not None
+    session_ids = {sid for shard in shards for sid in shard}
+    assert {"a", "b", "p", "legacy"} <= session_ids
+    assert "hidden" not in session_ids
+
+    with idx.file_lock(root / "meta.json"):
+        contended = idx.snapshot_shards()
+    assert contended is not None
+    contended_ids = {sid for shard in contended for sid in shard}
+    assert contended_ids == session_ids

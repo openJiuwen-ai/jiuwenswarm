@@ -322,6 +322,46 @@ def _snapshot(
     return None
 
 
+def snapshot_shards() -> list[dict] | None:
+    """Return session-index shards without waiting on the manifest lock.
+
+    A missing in-process snapshot is rebuilt on this thread. If the lock is
+    busy, the last published shards are read from disk.
+    """
+    root = paths.get_agent_sessions_index_dir()
+    try:
+        snapshot = _snapshot(root, schedule=False)
+        if snapshot is not None:
+            return snapshot.shards
+        disk = _disk_shards(root)
+        if disk is not None:
+            with _guard:
+                _checked.setdefault(root, (time.monotonic(), 0))
+            refreshed = _snapshot(root, schedule=False)
+            return refreshed.shards if refreshed is not None else disk
+        for _attempt in range(3):
+            _schedule(root, inline=True)
+            snapshot = _snapshot(root, schedule=False)
+            if snapshot is not None:
+                return snapshot.shards
+            disk = _disk_shards(root)
+            if disk is not None:
+                return disk
+            time.sleep(0.01)
+        return None
+    except Exception:
+        return _disk_shards(root)
+
+
+def _disk_shards(root: Path) -> list[dict] | None:
+    """Read published shards from disk without taking the manifest lock."""
+    try:
+        shards, _meta = _read(root)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return shards
+
+
 def pin_candidates(sessions: Path) -> list[str] | None:
     """Return IDs to verify under the pin lock, or None for the full scan."""
     try:
