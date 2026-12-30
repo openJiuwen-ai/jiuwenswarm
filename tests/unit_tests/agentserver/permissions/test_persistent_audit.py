@@ -6,9 +6,11 @@ import json
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, Mock, sentinel
 
 import pytest
 
+from jiuwenswarm.agents.harness.common.rails.permissions import _audit_files
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_reviewer import ReviewerRecommendation
 from jiuwenswarm.agents.harness.common.rails.permissions.persistent_audit import (
     AUDIT_TEXT_REDACTED,
@@ -26,6 +28,43 @@ class ExplodingString:
 
     def __str__(self) -> str:
         raise RuntimeError("cannot render audit value")
+
+
+@pytest.fixture
+def windows_security(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    security = MagicMock()
+    security.OpenProcessToken.return_value = Mock(spec=["close"])
+    security.GetTokenInformation.return_value = (sentinel.user, 0)
+    monkeypatch.setitem(sys.modules, "win32api", Mock(GetCurrentProcess=lambda: sentinel.process))
+    monkeypatch.setitem(sys.modules, "win32con", Mock(TOKEN_QUERY=sentinel.query))
+    monkeypatch.setitem(sys.modules, "win32security", security)
+    return security
+
+
+def test_windows_audit_releases_token_on_query_failure(windows_security: Mock) -> None:
+    windows_security.GetTokenInformation.side_effect = OSError("token query failed")
+    with pytest.raises(OSError, match="token query failed"):
+        _audit_files._check_windows_acl(Path("audit.jsonl"))
+    windows_security.OpenProcessToken.return_value.close.assert_called_once_with()
+    windows_security.GetFileSecurity.assert_not_called()
+
+
+@pytest.mark.parametrize("owner", [sentinel.user, sentinel.other])
+def test_windows_audit_requires_process_owner(windows_security: Mock, owner: object) -> None:
+    descriptor = Mock()
+    descriptor.GetSecurityDescriptorOwner.return_value = owner
+    descriptor.GetSecurityDescriptorDacl.return_value.GetAceCount.return_value = 0
+    windows_security.GetFileSecurity.return_value = descriptor
+    path = Path("audit.jsonl")
+    if owner is sentinel.user:
+        _audit_files._check_windows_acl(path)
+    else:
+        with pytest.raises(PermissionError, match="audit_owner_or_dacl"):
+            _audit_files._check_windows_acl(path)
+    windows_security.OpenProcessToken.assert_called_once_with(sentinel.process, sentinel.query)
+    handle = windows_security.OpenProcessToken.return_value
+    windows_security.GetTokenInformation.assert_called_once_with(handle, windows_security.TokenUser)
+    handle.close.assert_called_once_with()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux owner-only audit file check")

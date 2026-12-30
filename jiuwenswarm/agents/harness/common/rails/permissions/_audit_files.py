@@ -28,17 +28,25 @@ _GROUP_OTHER_BITS = stat.S_IRWXG | stat.S_IRWXO
 _FILE_FORBIDDEN_BITS = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX | stat.S_IXUSR | _GROUP_OTHER_BITS
 
 
+def _windows_process_user_sid() -> object:
+    """Read the process identity without retaining the token during file checks."""
+    from contextlib import closing
+
+    from win32api import GetCurrentProcess
+    from win32con import TOKEN_QUERY
+    from win32security import GetTokenInformation, OpenProcessToken, TokenUser
+
+    process = GetCurrentProcess()
+    with closing(OpenProcessToken(process, TOKEN_QUERY)) as handle:
+        sid, _ = GetTokenInformation(handle, TokenUser)
+        return sid
+
+
 def _check_windows_acl(path: Path) -> None:
     """Accept only the current user, LocalSystem and local administrators."""
-    import win32api
-    import win32con
     import win32security as security
 
-    token = security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
-    try:
-        user = security.GetTokenInformation(token, security.TokenUser)[0]
-    finally:
-        token.Close()
+    user = _windows_process_user_sid()
     descriptor = security.GetFileSecurity(
         str(path), security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION,
     )
