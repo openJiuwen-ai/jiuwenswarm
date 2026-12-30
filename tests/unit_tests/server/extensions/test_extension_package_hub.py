@@ -406,6 +406,145 @@ async def test_list_merges_remote_card_without_writing_disk(
 
 
 @pytest.mark.asyncio
+async def test_plugin_plaza_prefer_cache_cold_miss_waits_for_first_snapshot(
+    extension_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
+
+    cache = hub_catalog_cache.HubCatalogCache(tmp_path / "catalog.sqlite")
+    monkeypatch.setattr(hub_catalog_cache, "get_hub_catalog_cache", lambda: cache)
+    hub = FakeHubAssetPort(_item("plugin-asset-uuid", "plugin", package_name="sales-plugin"))
+    try:
+        cards = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+    finally:
+        await cache.close()
+
+    assert [card["id"] for card in cards] == ["plugin-asset-uuid"]
+    assert cards.cache["state"] == "fresh"
+    assert cards.cache["refreshing"] is False
+    assert hub.list_calls == ["plugin"]
+
+
+@pytest.mark.asyncio
+async def test_plugin_plaza_prefer_cache_recovers_within_first_request(
+    extension_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
+
+    class FailOnceHub(FakeHubAssetPort):
+        async def search_assets(self, request):
+            if not self.list_calls:
+                self.list_calls.append(request.kind)
+                raise RuntimeError("hub unavailable")
+            return await super().search_assets(request)
+
+    cache = hub_catalog_cache.HubCatalogCache(tmp_path / "catalog.sqlite")
+    monkeypatch.setattr(hub_catalog_cache, "get_hub_catalog_cache", lambda: cache)
+    hub = FailOnceHub(_item("plugin-asset-uuid", "plugin", package_name="sales-plugin"))
+    try:
+        cards = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+    finally:
+        await cache.close()
+
+    assert [card["id"] for card in cards] == ["plugin-asset-uuid"]
+    assert cards.cache["state"] == "fresh"
+    assert cards.degraded is False
+    assert hub.list_calls == ["plugin", "plugin"]
+
+
+@pytest.mark.asyncio
+async def test_plugin_plaza_prefer_cache_recovers_after_persistent_failure(
+    extension_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
+
+    class FailTwiceHub(FakeHubAssetPort):
+        async def search_assets(self, request):
+            if len(self.list_calls) < 2:
+                self.list_calls.append(request.kind)
+                raise RuntimeError("hub unavailable")
+            return await super().search_assets(request)
+
+    cache = hub_catalog_cache.HubCatalogCache(tmp_path / "catalog.sqlite")
+    monkeypatch.setattr(hub_catalog_cache, "get_hub_catalog_cache", lambda: cache)
+    hub = FailTwiceHub(_item("plugin-asset-uuid", "plugin", package_name="sales-plugin"))
+    try:
+        first = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+        second = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+    finally:
+        await cache.close()
+
+    assert list(first) == []
+    assert first.cache["state"] == "error"
+    assert first.degraded is True
+    assert [card["id"] for card in second] == ["plugin-asset-uuid"]
+    assert second.cache["state"] == "fresh"
+    assert second.degraded is False
+
+
+@pytest.mark.asyncio
+async def test_plugin_plaza_prefer_cache_waits_for_slow_hub_snapshot(
+    extension_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
+
+    class SlowHub(FakeHubAssetPort):
+        async def search_assets(self, request):
+            await asyncio.sleep(0.05)
+            return await super().search_assets(request)
+
+    cache = hub_catalog_cache.HubCatalogCache(tmp_path / "catalog.sqlite")
+    monkeypatch.setattr(hub_catalog_cache, "get_hub_catalog_cache", lambda: cache)
+    hub = SlowHub(_item("plugin-asset-uuid", "plugin", package_name="sales-plugin"))
+    try:
+        cards = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+    finally:
+        await cache.close()
+
+    assert [card["id"] for card in cards] == ["plugin-asset-uuid"]
+    assert cards.cache["state"] == "fresh"
+    assert cards.degraded is False
+
+
+@pytest.mark.asyncio
+async def test_plugin_plaza_prefer_cache_cold_miss_survives_hub_failure(
+    extension_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
+
+    class FailingHub(FakeHubAssetPort):
+        async def search_assets(self, request):
+            self.list_calls.append(request.kind)
+            raise RuntimeError("hub unavailable")
+
+    cache = hub_catalog_cache.HubCatalogCache(tmp_path / "catalog.sqlite")
+    monkeypatch.setattr(hub_catalog_cache, "get_hub_catalog_cache", lambda: cache)
+    hub = FailingHub(_item("plugin-asset-uuid", "plugin"))
+    try:
+        cards = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+    finally:
+        await cache.close()
+
+    assert list(cards) == []
+    assert cards.cache["state"] == "error"
+    assert cards.cache["refreshing"] is False
+
+
+@pytest.mark.asyncio
 async def test_remote_list_does_not_create_equipment_directories(
     extension_workspace: Path,
 ) -> None:
@@ -2043,3 +2182,10 @@ async def test_replacement_restores_live_selection_after_failure(extension_works
         assert live == ["old-plugin"]
         assert marketplace.read_bytes() == original_marketplace
         assert catalog.hub_install_state_store("plugin_packages").get("plugin-asset-uuid") is None
+
+
+def test_catalog_refresh_timeout_covers_default_transport_timeout() -> None:
+    from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
+    from jiuwenswarm.server.runtime.marketplace.hub_client import _DEFAULT_HUB_TIMEOUT
+
+    assert hub_catalog_cache.HUB_CATALOG_REFRESH_TIMEOUT >= _DEFAULT_HUB_TIMEOUT

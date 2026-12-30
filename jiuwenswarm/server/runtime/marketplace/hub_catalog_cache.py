@@ -23,6 +23,13 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
+# One catalog refresh task (all pages plus thumbnails) is bounded so a stalled
+# Hub cannot keep background work alive forever. A cold catalog request waits
+# for this task (or its first snapshot) instead of carrying a shorter deadline,
+# so any Hub response within its own transport timeout still returns cards on
+# first load.
+HUB_CATALOG_REFRESH_TIMEOUT = 90.0
+
 _ALLOWED = frozenset(
     (
         'catalog_kind items skills success query count source category_id category_name plugin_type skill_type '
@@ -130,7 +137,7 @@ class HubCatalogCache:
             except sqlite3.Error:
                 pass
 
-    def read(self, key, loader, *, public=True, refresh=False, require_complete=False, kind=None):
+    def read(self, key, loader, *, public=True, refresh=False, require_complete=False, kind=None, retry_failed=False):
         # Hash keys before storage; raw query/context/auth material never reaches disk.
         key = hashlib.sha256(str(key).encode()).hexdigest()
         now = time.time()
@@ -161,7 +168,7 @@ class HubCatalogCache:
             or (require_complete and not entry[1].get("complete"))
         )
         can_schedule = key not in self.tasks and not self.closed and len(self.tasks) < self.max_entries
-        retry_ready = not failure or now >= failure[1]
+        retry_ready = not failure or now >= failure[1] or (retry_failed and entry is None)
         if needs_load and can_schedule and retry_ready:
             self.tasks[key] = asyncio.create_task(self._refresh(key, loader, public, entry, kind))
         state = (
@@ -185,10 +192,24 @@ class HubCatalogCache:
             sidecar['total'] = payload['total']
         return copy.deepcopy(payload), sidecar
 
+    async def wait_refresh(self, key, *, timeout: float | None = None) -> None:
+        """Wait for an in-flight refresh to publish its first snapshot."""
+        hashed = hashlib.sha256(str(key).encode()).hexdigest()
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        while True:
+            task = self.tasks.get(hashed)
+            if task is None or hashed in self.entries:
+                return
+            remaining = None if deadline is None else deadline - loop.time()
+            if remaining is not None and remaining <= 0:
+                return
+            await asyncio.wait({task}, timeout=remaining)
+
     async def _refresh(self, key, loader, public, old, kind=None):
         try:
             async with self.semaphore:
-                async with asyncio.timeout(90):
+                async with asyncio.timeout(HUB_CATALOG_REFRESH_TIMEOUT):
                     async for snapshot in loader():
                         if not isinstance(snapshot, dict) or snapshot.get('success') is False:
                             raise ValueError('Hub failed')
@@ -255,7 +276,9 @@ async def close_hub_catalog_cache():
     _caches.clear()
 
 
-async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
+async def cached_asset_catalog(
+    port, kind, *, refresh=False, preload=False, wait_on_miss=False
+):
     from dataclasses import asdict
     from .hub_asset_port import HubAssetSummary, HubSearchRequest
     transport = getattr(port, 'transport', port)
@@ -306,9 +329,35 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
                 return
         if not preload:
             raise ValueError("Hub pagination exceeded 100 pages")
-    data, state = get_hub_catalog_cache().read(
-        key, loader, public=public, refresh=refresh, require_complete=not preload, kind=kind
-    )
+    cache = get_hub_catalog_cache()
+    attempts = 2 if wait_on_miss and not preload else 1
+    data, state = None, {}
+    for attempt in range(attempts):
+        data, state = cache.read(
+            key, loader, public=public,
+            refresh=refresh if attempt == 0 else True,
+            require_complete=not preload, kind=kind,
+            retry_failed=wait_on_miss,
+        )
+        if data is not None or not wait_on_miss:
+            break
+        if not state.get("refreshing"):
+            if state.get("state") != "error":
+                break
+            continue
+        # A cold catalog has no snapshot yet: wait for the refresh task (its
+        # own timeout bounds the wait) instead of returning an empty catalogue
+        # to the caller. A transient refresh failure or timeout is retried
+        # once inside the same request so the user does not retry manually.
+        await cache.wait_refresh(key)
+        data, state = cache.read(
+            key, loader, public=public, refresh=False,
+            require_complete=not preload, kind=kind,
+        )
+        if data is not None:
+            break
+        if state.get("state") != "error":
+            break
     items = []
     raw_items = (data or {}).get('items', [])
     for item in raw_items if isinstance(raw_items, list) else []:
