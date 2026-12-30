@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   isChatSseTerminal,
+  isSseOutboundOverflow,
   isSteerReceiptSseTerminal,
   isSteerSessionInputParams,
 } from '../node_modules/.cache/web-http-sse-lifecycle/webHttpSseLifecycle.js';
@@ -36,6 +37,25 @@ test('steer runtime.accepted with input_boundary=stream ends chat SSE pump', () 
       type: 'event',
       event: 'runtime.accepted',
       payload: { request_id: 'r1' },
+    }),
+    false
+  );
+});
+
+test('enterprise SSE overflow ends the reply pump without treating other errors as idle', () => {
+  globalThis.window = { __JIUWENSWARM_EDITION__: 'enterprise' };
+  const overflow = {
+    type: 'event',
+    event: 'chat.error',
+    payload: { code: 'SSE_OUTBOUND_OVERFLOW', session_id: 's1' },
+  };
+  assert.equal(isSseOutboundOverflow(overflow), true);
+  assert.equal(isChatSseTerminal(overflow), true);
+  assert.equal(
+    isChatSseTerminal({
+      type: 'event',
+      event: 'chat.error',
+      payload: { error: 'retry exhausted', session_id: 's1' },
     }),
     false
   );

@@ -23,6 +23,7 @@ import { withSwarmChatSurface } from './swarmChatSurface';
 import { clearRequestParams, requestParamBinder } from '../features/webui/client/requestParams';
 import {
   isChatSseTerminal,
+  isSseOutboundOverflow,
   isSteerReceiptSseTerminal,
   isSteerSessionInputParams,
   selectReplyStreamsToYield,
@@ -30,6 +31,7 @@ import {
 
 export {
   isChatSseTerminal,
+  isSseOutboundOverflow,
   isSteerReceiptSseTerminal,
   isSteerSessionInputParams,
 } from './webHttpSseLifecycle';
@@ -1299,6 +1301,7 @@ export class WebHttpClient {
     let buffer = '';
     let sawChatError = false;
     let sawTaskEnd = false;
+    let sawOverflow = false;
     let readAborted = false;
     const dispatchFrame = (frame: SseFrame): boolean => {
       const event = sseFrameToWsEvent(frame);
@@ -1340,9 +1343,11 @@ export class WebHttpClient {
       }
       // processing_status(false) 或 STEER 短回执终态都算「正常结束」：
       // 后者必须抬 sawTaskEnd，否则 finally 会误判异常 EOF 并 interrupt(cancel) 父任务。
+      sawOverflow ||= isSseOutboundOverflow(event);
       sawTaskEnd ||= waitingForPermission ||
         (event.event === 'chat.processing_status' && event.payload.is_processing === false) ||
-        isSteerReceiptSseTerminal(event);
+        isSteerReceiptSseTerminal(event) ||
+        sawOverflow;
       return kind === 'sse' ? waitingForPermission || isChatSseTerminal(event) : isHistorySseDone(event.payload);
     };
     try {
@@ -1439,6 +1444,9 @@ export class WebHttpClient {
       } catch (error) {
         console.warn('[WebHttpClient] Failed to settle errored SSE', requestId, error);
       } finally {
+        if (sawOverflow && sessionId) {
+          this.refreshSessionStateAfterOverflow(sessionId);
+        }
         this.rejectRuntimeAckPending(
           requestId,
           this.createWebError(
@@ -1457,6 +1465,16 @@ export class WebHttpClient {
         this.sseSuperseded.delete(requestId);
       }
     }
+  }
+
+  /** 溢出后向 Front 取已提交快照。忙闲只跟快照走，不在本地编造结束状态。 */
+  private refreshSessionStateAfterOverflow(sessionId: string): void {
+    if (!sessionId || this.state !== 'ready') {
+      return;
+    }
+    void this.request('session.get_metadata', { session_id: sessionId }).catch((error) => {
+      console.warn('[WebHttpClient] overflow metadata refresh failed', sessionId, error);
+    });
   }
 
   /** 仅用于 SSE 异常收口的自动 cancel；用户点暂停/停止走 request('chat.interrupt')。 */
