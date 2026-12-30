@@ -14,9 +14,29 @@ from jiuwenswarm.common.config import (
 from jiuwenswarm.common.e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.server.context import RequestContext
-from jiuwenswarm.server.handlers._shared import _resolve_model
+from jiuwenswarm.server.handlers._shared import (
+    _agent_workspace_dir_for_request,
+    _resolve_model,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_agents_workspace_dir(request, params: dict):
+    """显式 ``workspace_dir`` 优先；否则按请求租户身份解析 agent 工作区。
+
+    缺参不得回退进程 cwd，也不能绕过租户上下文直接写全局默认目录：
+    OfficeClaw 请求带非默认 ``service_id``/``agent_id``/``workspace_key`` 时，
+    写入/读回必须落在该租户的 agent 工作区。
+    """
+    explicit = params.get("workspace_dir")
+    if explicit:
+        return explicit
+    try:
+        return str(_agent_workspace_dir_for_request(request))
+    except Exception:
+        logger.debug("[agents] resolve request workspace failed", exc_info=True)
+        return None
 
 
 # System prompt for LLM-based agent generation
@@ -114,7 +134,8 @@ async def handle_agents_list(ctx: RequestContext) -> None:
     from jiuwenswarm.server.runtime.agent_config_service import AgentConfigService
 
     try:
-        workspace_dir = request.params.get("workspace_dir") if request.params else None
+        params = request.params or {}
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
         service = AgentConfigService(workspace_dir)
         agents = service.list_agents()
         resp = AgentResponse(
@@ -144,7 +165,7 @@ async def handle_agents_get(ctx: RequestContext) -> None:
     try:
         params = request.params or {}
         name = params.get("name", "")
-        workspace_dir = params.get("workspace_dir")
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
         service = AgentConfigService(workspace_dir)
         agent = service.get_agent(name)
         if agent is None:
@@ -181,7 +202,8 @@ async def handle_agents_create(ctx: RequestContext) -> None:
 
     try:
         params = dict(request.params or {})
-        workspace_dir = params.pop("workspace_dir", None)
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
+        params.pop("workspace_dir", None)
         generate = params.pop("generate", True)
 
         # LLM 生成 when_to_use 和 prompt（失败时回退到请求中的模板值）
@@ -242,7 +264,8 @@ async def handle_agents_update(ctx: RequestContext) -> None:
     try:
         params = dict(request.params or {})
         name = params.pop("name", "")
-        workspace_dir = params.pop("workspace_dir", None)
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
+        params.pop("workspace_dir", None)
         generate = params.pop("generate", False)
 
         # LLM 生成 when_to_use 和 prompt（默认不生成，需显式 --generate）
@@ -300,7 +323,7 @@ async def handle_agents_delete(ctx: RequestContext) -> None:
     try:
         params = request.params or {}
         name = params.get("name", "")
-        workspace_dir = params.get("workspace_dir")
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
         service = AgentConfigService(workspace_dir)
         ok = service.delete_agent(name)
         # 自动从 config.yaml 中移除被删除的 agent
@@ -342,7 +365,7 @@ async def handle_agents_set_enabled(ctx: RequestContext, enabled: bool) -> None:
         name = str(params.get("name", "")).strip()
         if not name:
             raise ValueError("agent name is required")
-        workspace_dir = params.get("workspace_dir")
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
         service = AgentConfigService(workspace_dir)
         agent = service.get_agent(name)
         if agent is None:
@@ -390,7 +413,7 @@ async def handle_agents_tools_list(ctx: RequestContext) -> None:
 
     try:
         params = request.params or {}
-        workspace_dir = params.get("workspace_dir")
+        workspace_dir = _resolve_agents_workspace_dir(request, params)
         service = AgentConfigService(workspace_dir)
         result = service.list_available_tools()
         resp = AgentResponse(
