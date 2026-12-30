@@ -2549,9 +2549,8 @@ class DesktopRuntime:
             logger.error("[desktop] local file picker unavailable")
             return []
 
-        # M0-b：file_picker 已迁 gateway 仓侧；desktop 仅需"记住上次目录"两个
-        # 纯函数——本地副本（与 gateway 侧状态文件同路径，行为等价）。
-        from jiuwenswarm.channels.desktop.picker_dir_state import (
+        # Desktop 与 native_picker.file_picker 共用同一状态文件与纯函数。
+        from jiuwenswarm.common.native_picker.picker_dir_state import (
             remember_file_picker_dir,
             resolve_file_picker_initial_dir,
         )
@@ -2641,7 +2640,7 @@ class DesktopRuntime:
             logger.warning("[desktop] failed to stat selected file %s: %s", path, exc)
             return None
 
-        from jiuwenswarm.channels.desktop.picker_dir_state import attachment_mime_type
+        from jiuwenswarm.common.native_picker.picker_dir_state import attachment_mime_type
 
         mime_type = attachment_mime_type(filename)
         absolute = str(path)

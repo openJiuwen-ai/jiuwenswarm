@@ -118,6 +118,7 @@ async def _serve_one(
             "pid": os.getpid(),
             "instance": instance,
             "stub": True,
+            "native_picker_allowed": False,
             "runtime_loaded": runtime_loaded,
             "generation": generation,
             "data_scope": data_scope(),

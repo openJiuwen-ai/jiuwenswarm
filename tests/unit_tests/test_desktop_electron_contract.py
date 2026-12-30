@@ -25,7 +25,8 @@ GATEWAY_ATTACHMENT_SAFETY_PY = GATEWAY_ROOT / "common" / "attachment_safety.py"
 DESKTOP_APP_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "desktop_app.py"
 MAIN_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "main.cjs"
 PRELOAD_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "preload.cjs"
-FILE_PICKER_PY = GATEWAY_ROOT / "channel_manager" / "web" / "file_picker.py"
+FILE_PICKER_PY = REPO_ROOT / "jiuwenswarm" / "common" / "native_picker" / "file_picker.py"
+PICKER_DIR_STATE_PY = REPO_ROOT / "jiuwenswarm" / "common" / "native_picker" / "picker_dir_state.py"
 APP_WEB_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "web" / "app_web.py"
 VITE_ENV_DTS = (
     REPO_ROOT / "jiuwenswarm" / "channels" / "web" / "frontend" / "src" / "vite-env.d.ts"
@@ -515,7 +516,7 @@ def test_file_picker_whitelists_match() -> None:
     assert _js_number_const(main_source, "MAX_IMAGE_PICK_BYTES") == python_max_image
     desktop_attachments = _py_literal(_desktop_app_assignments()["ATTACHMENT_DIALOG_EXTENSIONS"])
     assert list(desktop_attachments) == electron_attachments
-    assert _py_assignment_value(FILE_PICKER_PY, "IMAGE_EXTENSIONS") == python_images
+    assert _py_assignment_value(PICKER_DIR_STATE_PY, "IMAGE_EXTENSIONS") == python_images
     assert _py_assignment_value(FILE_PICKER_PY, "MAX_IMAGE_BYTES") == python_max_image
     assert _py_assignment_value(GATEWAY_ATTACHMENT_SAFETY_PY, "FORBIDDEN_DOCUMENT_EXTENSIONS") == python_forbidden
 

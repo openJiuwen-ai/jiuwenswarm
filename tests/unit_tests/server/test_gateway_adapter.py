@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1876,3 +1878,561 @@ async def test_owner_scopes_set_triggers_async_reload_callback(tmp_path, monkeyp
     assert response.ok is True
     assert response.payload["applied_without_restart"] is True
     assert reload_calls == [(["permissions"], {"reload_scopes": ["permissions"]})]
+
+
+# ── Web path-picker interactive intent ───────────────────────────────────────
+
+
+class TestWorkspacePickerProtocol:
+    def _adapter(self) -> WorkspaceFileAdapter:
+        return WorkspaceFileAdapter()
+
+    def _set_allowed(self, monkeypatch, allowed: bool) -> None:
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.native_picker_allowed",
+            lambda: allowed,
+        )
+
+    async def test_missing_or_false_interactive_only_uses_workspace(
+        self, monkeypatch, tmp_path
+    ):
+        self._set_allowed(monkeypatch, True)
+        (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+        (tmp_path / ".hidden").write_text("h", encoding="utf-8")
+        (tmp_path / "sub").mkdir()
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path,
+        )
+
+        def no_native(*_args, **_kwargs):
+            raise AssertionError("workspace request must not open native dialog")
+
+        monkeypatch.setattr(
+            "agent_gateway.channel_manager.web.directory_picker.select_directory_native",
+            no_native,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.select_files_native",
+            no_native,
+        )
+        adapter = self._adapter()
+        for params in ({}, {"interactive": False}):
+            files = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+            assert files.ok is True
+            assert files.payload["cancelled"] is False
+            assert [f["filename"] for f in files.payload["files"]] == ["a.txt"]
+            directory = await adapter.handle(
+                _request(
+                    ReqMethod.PATH_SELECT_DIRECTORY,
+                    {**params, "initial_dir": "sub"},
+                )
+            )
+            assert directory.ok is True
+            assert directory.payload == {
+                "path": str((tmp_path / "sub").resolve()),
+                "cancelled": False,
+            }
+
+    @pytest.mark.parametrize(
+        "method, params",
+        [
+            (ReqMethod.PATH_SELECT_DIRECTORY, {"interactive": True}),
+            (ReqMethod.PATH_SELECT_FILES, {"interactive": True, "allow_multiple": False}),
+        ],
+    )
+    async def test_interactive_true_rejected_when_policy_disallows(
+        self, monkeypatch, method, params
+    ):
+        self._set_allowed(monkeypatch, False)
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("policy denial must not touch native picker or workspace IO")
+
+        monkeypatch.setattr(
+            "agent_gateway.channel_manager.web.directory_picker.select_directory_native",
+            forbidden,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.select_files_native",
+            forbidden,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            forbidden,
+        )
+        resp = await self._adapter().handle(_request(method, params))
+        assert resp.ok is False
+        assert resp.payload["code"] == "UNSUPPORTED"
+        assert "picker_result" not in resp.payload
+
+    @pytest.mark.parametrize(
+        "method, params",
+        [
+            (ReqMethod.PATH_SELECT_FILES, {"interactive": None}),
+            (ReqMethod.PATH_SELECT_FILES, {"interactive": 1}),
+            (ReqMethod.PATH_SELECT_FILES, {"interactive": "true"}),
+            (ReqMethod.PATH_SELECT_DIRECTORY, {"picker_version": 1}),
+            (ReqMethod.PATH_SELECT_FILES, {"selection_mode": "attachments"}),
+            (ReqMethod.PATH_SELECT_DIRECTORY, {"picker_result": {"version": 1}}),
+            (ReqMethod.PATH_SELECT_FILES, {"interactive": True, "allow_multiple": None}),
+            (ReqMethod.PATH_SELECT_FILES, {"interactive": False, "allow_multiple": "yes"}),
+            (ReqMethod.PATH_SELECT_DIRECTORY, {"initial_dir": 42}),
+        ],
+    )
+    async def test_invalid_or_retired_fields_fail_before_io(
+        self, monkeypatch, method, params
+    ):
+        self._set_allowed(monkeypatch, True)
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("invalid request reached native picker or workspace IO")
+
+        monkeypatch.setattr(
+            "agent_gateway.channel_manager.web.directory_picker.select_directory_native",
+            forbidden,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.select_files_native",
+            forbidden,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            forbidden,
+        )
+        resp = await self._adapter().handle(_request(method, params))
+        assert resp.ok is False
+        assert resp.payload["code"] == "BAD_REQUEST"
+        assert "picker_result" not in resp.payload
+
+    async def test_native_directory_confirm_and_cancel(self, monkeypatch):
+        self._set_allowed(monkeypatch, True)
+        dirs = iter(["/picked/dir", None])
+        seen_dirs: list[str | None] = []
+        seen_resolver = []
+
+        def fake_dir(*, initial_dir=None, command_resolver=None):
+            seen_dirs.append(initial_dir)
+            seen_resolver.append(command_resolver)
+            return next(dirs)
+
+        monkeypatch.setattr(
+            "agent_gateway.channel_manager.web.directory_picker.select_directory_native",
+            fake_dir,
+        )
+        adapter = self._adapter()
+        params = {"interactive": True, "initial_dir": " /start "}
+        ok = await adapter.handle(_request(ReqMethod.PATH_SELECT_DIRECTORY, params))
+        assert ok.ok is True
+        assert ok.payload == {"path": "/picked/dir", "cancelled": False}
+        cancel = await adapter.handle(_request(ReqMethod.PATH_SELECT_DIRECTORY, params))
+        assert cancel.ok is True
+        assert cancel.payload == {"path": None, "cancelled": True}
+        assert seen_dirs == ["/start", "/start"]
+        assert all(callable(resolver) for resolver in seen_resolver)
+
+    async def test_native_attachments_selection_cancel_and_invalid_count(
+        self, monkeypatch, tmp_path
+    ):
+        self._set_allowed(monkeypatch, True)
+        remembered: list[str] = []
+        described: list[tuple[list[str], int | None]] = []
+        picked_kwargs: list[dict] = []
+        calls = iter([["/w/b.txt"], None, [], ["/w/1.txt", "/w/2.txt"]])
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.select_files_native",
+            lambda **kwargs: picked_kwargs.append(kwargs) or next(calls),
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.remember_file_picker_dir",
+            lambda path: remembered.append(path),
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.describe_local_files",
+            lambda paths, *, budget_bytes=None: described.append((paths, budget_bytes))
+            or [
+                {
+                    "path": p,
+                    "filename": Path(p).name,
+                    "size": 1,
+                    "mime_type": "text/plain",
+                    "kind": "document",
+                }
+                for p in paths
+            ],
+        )
+        adapter = self._adapter()
+        params = {"interactive": True, "allow_multiple": False}
+
+        chosen = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        assert chosen.ok is True
+        assert chosen.payload["cancelled"] is False
+        assert chosen.payload["files"][0]["path"] == "/w/b.txt"
+        assert remembered == ["/w/b.txt"]
+        assert picked_kwargs[0]["allow_multiple"] is False
+
+        cancel = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        assert cancel.ok is True
+        assert cancel.payload == {"files": [], "cancelled": True}
+        assert remembered == ["/w/b.txt"]
+
+        empty = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        assert empty.ok is True
+        assert empty.payload == {"files": [], "cancelled": False}
+
+        invalid = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        assert invalid.ok is False and invalid.payload["code"] == "INTERNAL_ERROR"
+        assert remembered == ["/w/b.txt"]
+        from jiuwenswarm.common.native_picker.payload_budget import PICKER_BUDGET_BYTES
+
+        assert described[0][1] == PICKER_BUDGET_BYTES
+        assert len(described) == 2
+
+    async def test_native_budget_and_generic_errors_are_sanitized(self, monkeypatch):
+        self._set_allowed(monkeypatch, True)
+        adapter = self._adapter()
+
+        from jiuwenswarm.common.native_picker import file_picker
+
+        def budget_exceeded(*_args, **_kwargs):
+            raise file_picker.PickerBudgetExceededError("secret /private/path")
+
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.select_files_native",
+            lambda **_kwargs: ["/w/a.txt"],
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.remember_file_picker_dir",
+            lambda *_args, **_kwargs: None,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.describe_local_files",
+            budget_exceeded,
+        )
+        budget = await adapter.handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"interactive": True}),
+        )
+        assert budget.ok is False and budget.payload["code"] == "INTERNAL_ERROR"
+        assert "/private" not in str(budget.payload)
+
+        def failing(*, initial_dir=None, command_resolver=None):
+            raise RuntimeError("/private/user/secret-dir: zenity stderr leaked")
+
+        monkeypatch.setattr(
+            "agent_gateway.channel_manager.web.directory_picker.select_directory_native",
+            failing,
+        )
+        err = await adapter.handle(
+            _request(ReqMethod.PATH_SELECT_DIRECTORY, {"interactive": True}),
+        )
+        assert err.ok is False and err.payload["code"] == "UNSUPPORTED"
+        assert "/private/user" not in str(err.payload)
+
+    async def test_cancelled_wait_keeps_dialog_lock_and_skips_side_effects(
+        self, monkeypatch, tmp_path
+    ):
+        import asyncio
+        import threading
+
+        self._set_allowed(monkeypatch, True)
+        adapter = self._adapter()
+        release = threading.Event()
+        entered = threading.Event()
+        native_done = threading.Event()
+        remembered = []
+        described = []
+
+        def blocking_files(**_kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            native_done.set()
+            return ["/w/picked.txt"]
+
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.select_files_native",
+            blocking_files,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.remember_file_picker_dir",
+            lambda path, **_kwargs: remembered.append(path),
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.native_picker.file_picker.describe_local_files",
+            lambda paths, **_kwargs: described.extend(paths) or [],
+        )
+        params = {"interactive": True}
+        first_task = asyncio.create_task(
+            adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        )
+        assert await asyncio.to_thread(entered.wait, 2) is True
+        first_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first_task
+
+        blocked = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        assert blocked.ok is False and blocked.payload["code"] == "UNSUPPORTED"
+
+        release.set()
+        assert await asyncio.to_thread(native_done.wait, 2) is True
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        for _ in range(100):
+            if not workspace_file_adapter._NATIVE_PICKER_LOCK.locked():
+                break
+            await asyncio.sleep(0.01)
+        assert remembered == [] and described == []
+
+        third = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, params))
+        assert third.ok is True
+
+    async def test_timeout_releases_lock_and_next_selection_succeeds(self, monkeypatch):
+        from agent_gateway.channel_manager.web.dialog_capture import NativePickerTimeoutError
+
+        self._set_allowed(monkeypatch, True)
+        adapter = self._adapter()
+        calls = iter([NativePickerTimeoutError("timed out"), "/picked/dir"])
+
+        def fake_dir(*, initial_dir=None, command_resolver=None):
+            outcome = next(calls)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(
+            "agent_gateway.channel_manager.web.directory_picker.select_directory_native",
+            fake_dir,
+        )
+        timed_out = await adapter.handle(
+            _request(ReqMethod.PATH_SELECT_DIRECTORY, {"interactive": True}),
+        )
+        assert timed_out.ok is False and timed_out.payload["code"] == "AGENT_SERVER_TIMEOUT"
+
+        picked = await adapter.handle(
+            _request(ReqMethod.PATH_SELECT_DIRECTORY, {"interactive": True}),
+        )
+        assert picked.ok is True
+        assert picked.payload == {"path": "/picked/dir", "cancelled": False}
+
+    async def test_legacy_budget_caps_images(self, monkeypatch, tmp_path):
+        self._set_allowed(monkeypatch, False)
+        for name in ("a.png", "b.png"):
+            (tmp_path / name).write_bytes(b"\x89PNG" + b"x" * (3 * 1024 * 1024))
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path,
+        )
+        listed = await self._adapter().handle(_request(ReqMethod.PATH_SELECT_FILES, {}))
+        assert listed.ok is True and listed.payload["cancelled"] is False
+        by_name = {item["filename"]: item for item in listed.payload["files"]}
+        assert "base64" in by_name["a.png"] and "base64" not in by_name["b.png"]
+        assert "error" not in by_name["b.png"]
+        assert len(json.dumps(listed.payload, ensure_ascii=False).encode("utf-8")) < 6 * 1024 * 1024
+
+    async def test_workspace_rejects_relative_escape_and_outside_symlink(
+        self, monkeypatch, tmp_path
+    ):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret = outside / "secret.png"
+        secret.write_bytes(b"\x89PNG" + b"s" * 16)
+        link = ws / "leak.png"
+        try:
+            link.symlink_to(secret)
+        except OSError:
+            pytest.skip("symlink creation not permitted")
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: ws,
+        )
+        adapter = self._adapter()
+        escape = await adapter.handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"initial_dir": "../outside"})
+        )
+        assert escape.ok is False and escape.payload["code"] == "BAD_REQUEST"
+        listed = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, {}))
+        assert listed.ok is True and listed.payload["files"] == []
+
+
+class TestWorkspacePickerMigration:
+    async def _adapter_request(self, adapter, method, params):
+        return await adapter.handle(_request(method, params))
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"interactive": True, "allow_multiple": True},
+            {"interactive": True},
+        ],
+    )
+    async def test_native_multiple_attachment_selection_records_first_valid(
+        self, monkeypatch, tmp_path, params
+    ):
+        from jiuwenswarm.common.native_picker import file_picker, picker_dir_state
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        alpha = workspace / "alpha.txt"
+        zeta = workspace / "zeta.txt"
+        alpha.write_text("alpha", encoding="utf-8")
+        zeta.write_text("zeta-data", encoding="utf-8")
+        history = tmp_path / "last_file_picker_dir.txt"
+        monkeypatch.setattr(picker_dir_state, "_last_dir_state_path", lambda: history)
+        monkeypatch.setattr(workspace_file_adapter, "native_picker_allowed", lambda: True)
+        picked_kwargs: list[dict] = []
+        monkeypatch.setattr(
+            file_picker,
+            "select_files_native",
+            lambda **kwargs: picked_kwargs.append(kwargs) or [str(zeta), str(alpha)],
+        )
+        remembered: list[str] = []
+        original_remember = file_picker.remember_file_picker_dir
+
+        def spy_remember(path):
+            remembered.append(path)
+            original_remember(path)
+
+        monkeypatch.setattr(file_picker, "remember_file_picker_dir", spy_remember)
+
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, params)
+        )
+
+        assert resp.ok is True and resp.payload["cancelled"] is False
+        files = resp.payload["files"]
+        assert [item["filename"] for item in files] == ["zeta.txt", "alpha.txt"]
+        assert [item["path"] for item in files] == [str(zeta.resolve()), str(alpha.resolve())]
+        assert [item["size"] for item in files] == [9, 5]
+        assert [item["kind"] for item in files] == ["document", "document"]
+        assert picked_kwargs[0]["allow_multiple"] is True
+        assert picked_kwargs[0]["initial_dir"] is None
+        assert remembered == [str(zeta)]
+        assert history.read_text(encoding="utf-8").strip() == str(workspace.resolve())
+
+    async def test_native_attachment_invalid_utf8_paths_fail_or_filter(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.common.native_picker import file_picker, picker_dir_state
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        monkeypatch.setattr(workspace_file_adapter, "native_picker_allowed", lambda: True)
+        monkeypatch.setattr(picker_dir_state, "_last_dir_state_path", lambda: tmp_path / "hist.txt")
+        monkeypatch.setattr(
+            file_picker, "remember_file_picker_dir", lambda path: None,
+        )
+        bad = "/w/\udcff.txt"
+        good_file = tmp_path / "ok.txt"
+        good_file.write_text("ok", encoding="utf-8")
+        calls = iter([[bad], [bad, str(good_file)]])
+        monkeypatch.setattr(file_picker, "select_files_native", lambda **_: next(calls))
+
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"interactive": True}),
+        )
+        assert resp.ok is False and resp.payload["code"] == "BAD_REQUEST"
+
+        mixed = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"interactive": True}),
+        )
+        assert mixed.ok is True
+        assert [item["filename"] for item in mixed.payload["files"]] == ["ok.txt"]
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX descriptor enumeration")
+    async def test_workspace_skips_symlinks_fifo_and_reads_same_descriptor(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        pic = ws / "pic.png"
+        pic.write_bytes(b"\x89PNG\r\n\x1a\nimg")
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(b"\x89PNG\r\n\x1a\no")
+        try:
+            (ws / "leak.png").symlink_to(outside)
+            outside_dir = tmp_path / "outside-dir"
+            outside_dir.mkdir()
+            (ws / "leakdir").symlink_to(outside_dir, target_is_directory=True)
+            os.mkfifo(ws / "pipe")
+        except OSError:
+            pytest.skip("symlink/fifo creation not permitted")
+
+        def forbidden_path_read(self: Path):
+            raise AssertionError("workspace enumeration must not reopen by path")
+
+        monkeypatch.setattr(Path, "read_bytes", forbidden_path_read)
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: ws,
+        )
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {}),
+        )
+        assert resp.ok is True
+        by_name = {item["filename"]: item for item in resp.payload["files"]}
+        assert "pic.png" in by_name and by_name["pic.png"]["base64"]
+        assert "leak.png" not in by_name
+        assert "leakdir" not in by_name
+        assert "pipe" not in by_name
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX byte filenames")
+    async def test_workspace_skips_non_utf8_entry_without_failing_batch(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        (tmp_path / "ok.txt").write_text("ok", encoding="utf-8")
+        raw = os.path.join(os.fsencode(tmp_path), b"bad\xff.txt")
+        fd = os.open(raw, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.write(fd, b"bad")
+        os.close(fd)
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: tmp_path,
+        )
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {}),
+        )
+        assert resp.ok is True
+        assert [item["filename"] for item in resp.payload["files"]] == ["ok.txt"]
+        json.dumps(resp.payload, ensure_ascii=False).encode("utf-8")
+
+    async def test_workspace_root_error_is_internal_and_link_target_rejected(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_access import (
+            WorkspaceRootError,
+        )
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        try:
+            (ws / "loop").symlink_to(ws / "loop")
+        except OSError:
+            pytest.skip("symlink creation not permitted")
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: ws,
+        )
+        bad_dir = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_DIRECTORY, {"initial_dir": "loop"}),
+        )
+        assert bad_dir.ok is False and bad_dir.payload["code"] == "BAD_REQUEST"
+        bad_files = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"initial_dir": "loop"}),
+        )
+        assert bad_files.ok is False and bad_files.payload["code"] == "BAD_REQUEST"
+        assert "loop" not in str(bad_files.payload)
+
+        def fail_root(_base):
+            raise WorkspaceRootError("private /secret/root")
+
+        monkeypatch.setattr(workspace_file_adapter, "resolve_workspace_root", fail_root)
+        for method, params in (
+            (ReqMethod.PATH_SELECT_DIRECTORY, {"initial_dir": "sub"}),
+            (ReqMethod.PATH_SELECT_FILES, {}),
+        ):
+            resp = await WorkspaceFileAdapter().handle(_request(method, params))
+            assert resp.ok is False and resp.payload["code"] == "INTERNAL_ERROR"
+            assert "/secret" not in str(resp.payload)

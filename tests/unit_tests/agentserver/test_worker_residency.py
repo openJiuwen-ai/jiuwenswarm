@@ -987,6 +987,7 @@ async def test_resident_worker_startup_window_retries_without_spawning(monkeypat
     ownership = Mock(return_value=(SimpleNamespace(pid=123), 1.0))
     monkeypatch.setattr(resident_lifecycle, "worker_process", ownership)
     supervisor = module.RuntimeSupervisor(Readiness(), socket_path=str(tmp_path / "worker"), connect_timeout=.5)
+    conn.recv.return_value["native_picker_allowed"] = supervisor._expected_native_picker_allowed
     monkeypatch.setattr(supervisor, "_cancel_side_tasks", AsyncMock())
     monkeypatch.setattr(supervisor, "_start_side_tasks", Mock())
     if ipc_opens:

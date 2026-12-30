@@ -1,11 +1,13 @@
 from pathlib import Path
 
-from agent_gateway.channel_manager.web import file_picker
+from jiuwenswarm.common.native_picker import file_picker
 
 
 def test_webp_keeps_image_mime_when_stdlib_guess_misses(tmp_path: Path, monkeypatch):
     """Python 3.11 mimetypes has no .webp; Windows 10 registry often doesn't either."""
-    monkeypatch.setattr(file_picker.mimetypes, "guess_type", lambda _filename: (None, None))
+    import mimetypes
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda _filename: (None, None))
     payload = b"RIFF\x1a\x00\x00\x00WEBPVP8 " + b"x" * 16
     path = tmp_path / "sample.webp"
     path.write_bytes(payload)
