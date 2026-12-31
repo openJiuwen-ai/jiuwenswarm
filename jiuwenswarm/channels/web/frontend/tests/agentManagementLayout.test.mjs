@@ -165,6 +165,63 @@ test('expert catalog renders inside the standard page shell and toolbar', async 
   assert.match(markup, /data-testid="agent-management-search"[^>]*class="relative flex-shrink-0"/);
 });
 
+for (const target of ['agent', 'group']) {
+  test(`manual ${target} creation separates Hub skills from installed skills`, async () => {
+    const { AgentManagementPanel, webClient } =
+      await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    const originalRequest = webClient.request;
+    const originalObserver = globalThis.ResizeObserver;
+    const originalAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const requests = [];
+    const prefix = target === 'agent' ? 'agent-editor' : 'agent-group-editor';
+    const picker = `${prefix}-skill-picker`;
+    const find = id => document.querySelector(`[data-testid="${id}"]`);
+    const click = async id => {
+      assert.ok(find(id), id);
+      await act(async () => find(id).click());
+    };
+    webClient.request = async (method, params) => {
+      if (method === 'skills.list') return { skills: [
+        { name: 'builtin-one', source: 'builtin', installed: true },
+        { name: 'workspace-one', source: 'local', installed: true },
+        { name: 'team-one', kind: 'team-skill', installed: true },
+      ] };
+      if (method === 'skills.swarmskillshub.recommend') {
+        requests.push(params.plugin_type);
+        return { success: true, skills: [{ name: 'hub-one', asset_id: 'asset-1', plugin_type: 'skill' }] };
+      }
+      return {};
+    };
+    try {
+      const navigationRequest = { requestId: 1, target };
+      await act(async () => root.render(React.createElement(AgentManagementPanel, { navigationRequest })));
+      await click('agent-management-create-button');
+      await click('agent-management-create-menu-item');
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      await click(target === 'agent' ? 'agent-editor-add-skill' : 'agent-group-editor-choose-skills');
+      assert.deepEqual(requests, ['skill']);
+      assert.match(find(picker).textContent, /hub-one/);
+      assert.doesNotMatch(find(picker).textContent, /workspace-one|team-one/);
+      await click(`${picker}-tab-local`);
+      assert.match(find(picker).textContent, /workspace-one/);
+      assert.match(find(picker).textContent, /builtin-one/);
+      assert.doesNotMatch(find(picker).textContent, /hub-one|team-one/);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      webClient.request = originalRequest;
+      globalThis.ResizeObserver = originalObserver;
+      globalThis.IS_REACT_ACT_ENVIRONMENT = originalAct;
+    }
+  });
+}
+
 test('expert editor confirms only changed drafts and preserves edits when the switch is declined', async () => {
   const { AgentManagementPanel, webClient } =
     await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
@@ -1041,9 +1098,10 @@ test('management pickers expose source tabs and preserve install/connect actions
     /scheduleCatalogRefresh\('agent-catalog', marketplaceCatalog\.cache, \(\) => \{ void loadCatalog\(options\); \}/,
   );
   assert.match(panelSource, /const skillsRevisionRef = useRef\(0\)/);
-  assert.match(panelSource, /if \(revision !== skillsRevisionRef\.current\) return;/);
-  assert.match(panelSource, /onTeamMarketplaceLoaded:/);
-  assert.match(panelSource, /scheduleCatalogRefresh\(\s*'agent-team-skill-marketplace'/);
+  assert.match(panelSource, /revision === skillsRevisionRef\.current/);
+  assert.match(panelSource, /marketplaceType: 'skill'/);
+  assert.match(panelSource, /onMarketplaceLoaded:/);
+  assert.match(panelSource, /scheduleCatalogRefresh\(\s*'agent-skill-marketplace'/);
   assert.match(
     panelSource,
     /void loadCatalog\(view === 'group-create' \? \{ includeTeamCompatibility: true \} : \{\}\);/,

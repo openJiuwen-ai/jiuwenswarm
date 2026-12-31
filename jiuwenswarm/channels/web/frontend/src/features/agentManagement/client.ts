@@ -1,4 +1,4 @@
-import { withCatalogCache, type CatalogCacheMetadata } from '../catalogCache';
+import { isCatalogMissRefreshing, withCatalogCache, type CatalogCacheMetadata } from '../catalogCache';
 import { isEnterprise } from '../../edition';
 import { connectorApi } from '../../services/connectorApi';
 import { webRequest } from '../../services/webClient';
@@ -129,13 +129,19 @@ export function extractPendingConnectors(error: unknown): string[] | undefined {
 function mergeTeamMarketplaceSkillOptions(
   skillOptions: SkillOption[],
   teamMarketplace: RawTeamSkillMarketplacePayload,
+  pluginType: 'skill' | 'swarmskill',
 ): SkillOption[] {
-  const byId = new Map(skillOptions.map((skill) => [skill.id, skill]));
+  const merged = [...skillOptions];
+  const known = new Set(skillOptions.map((skill) => skill.id));
   (teamMarketplace.skills ?? teamMarketplace.items ?? []).forEach((raw) => {
-    const normalized = normalizeTeamMarketplaceSkill(raw, byId.get(raw.name?.trim() || ''));
-    if (normalized) byId.set(normalized.id, normalized);
+    if (raw.plugin_type && raw.plugin_type !== pluginType) return;
+    const normalized = normalizeTeamMarketplaceSkill({ ...raw, plugin_type: pluginType });
+    // Local and installed definitions own their identity and installation state.
+    if (!normalized || known.has(normalized.id)) return;
+    known.add(normalized.id);
+    merged.push(normalized);
   });
-  return Array.from(byId.values());
+  return merged;
 }
 
 async function enrichCatalogTags(items: ReturnType<typeof normalizeAgentTemplateListItem>[]) {
@@ -242,36 +248,39 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
           .filter((item) => item.source !== 'mcp')
           .map(normalizeSkillOption)
           .filter((item) => item.id.length > 0);
-        if (!options.includeTeamMarketplace) return skillOptions;
+        const pluginType = options.marketplaceType;
+        if (!pluginType) return skillOptions;
 
-        const fetchTeamMarketplace = () =>
-          webRequest<RawTeamSkillMarketplacePayload>(
-            'skills.swarmskillshub.recommend',
-            { top_k: 500, cache_mode: 'prefer_cache', plugin_type: 'swarmskill' },
-            { timeoutMs: 30000 },
-          );
+        const fetchMarketplace = async () => {
+          const request = (preferCache: boolean) =>
+            webRequest<RawTeamSkillMarketplacePayload>(
+              'skills.swarmskillshub.recommend',
+              {
+                plugin_type: pluginType,
+                top_k: pluginType === 'skill' ? 50 : 500,
+                ...(preferCache ? { cache_mode: 'prefer_cache' } : {}),
+              },
+              { timeoutMs: 30000 },
+            );
+          const result = await request(true);
+          const items = result.skills ?? result.items ?? [];
+          if (result.success !== false && !items.length && isCatalogMissRefreshing(result.cache)) {
+            return request(false);
+          }
+          return result;
+        };
 
-        // Preserve the old awaitable behavior for callers that do not opt into progressive enrichment.
-        if (!options.onTeamMarketplaceLoaded) {
-          const teamMarketplace = await fetchTeamMarketplace();
-          if (teamMarketplace.success === false) return skillOptions;
-          return mergeTeamMarketplaceSkillOptions(skillOptions, teamMarketplace);
-        }
-
-        // The base list is usable on its own; enrich it asynchronously so a slow Hub never blocks the picker.
-        setTimeout(() => {
-          void fetchTeamMarketplace()
-            .then((teamMarketplace) => {
-              if (teamMarketplace.success === false) return;
-              options.onTeamMarketplaceLoaded?.(
-                mergeTeamMarketplaceSkillOptions(skillOptions, teamMarketplace),
-                teamMarketplace.cache,
-              );
-            })
-            .catch(() => {
-              // Team marketplace is optional enrichment; keep local and installed skills usable when it fails.
-            });
-        }, 0);
+        const enrich = async (): Promise<SkillOption[]> => {
+          // Hub failures must not invalidate the workspace's installed skills.
+          const result = await fetchMarketplace().catch(() => undefined);
+          if (!result || result.success === false) return skillOptions;
+          const merged = mergeTeamMarketplaceSkillOptions(skillOptions, result, pluginType);
+          options.onMarketplaceLoaded?.(merged, result.cache, () => { void enrich(); });
+          return merged;
+        };
+        if (!options.onMarketplaceLoaded) return enrich();
+        // Deliver the base list before even a cached Hub response can replace it.
+        setTimeout(() => { void enrich(); }, 0);
         return skillOptions;
       } catch (error) {
         return rethrowAgentError(error);

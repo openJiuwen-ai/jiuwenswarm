@@ -158,6 +158,7 @@ export type RawSkillListPayload = {
 };
 
 export type RawTeamSkillMarketplaceItem = {
+  summary?: string;
   asset_id?: string;
   name?: string;
   display_name?: string;

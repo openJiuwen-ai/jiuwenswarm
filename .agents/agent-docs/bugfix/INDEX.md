@@ -1685,6 +1685,7 @@ generated: true
 | [B_20261231_1141_single-file-picker](jiuwenswarm/channels/desktop/B_20261231_1141_single-file-picker.md) | B | 修复单文件选择误开父目录并支持按后缀过滤 | lizhiyuan | 无独立 D：问题单 8759 修复现有单文件选择接口，未单独立项设计。 |
 | [B_20261231_1559_expert-config-limits](extensions/B_20261231_1559_expert-config-limits.md) | B | 专家与专家团配置写入上限及导入校验（#8005） | dingchi | 无独立 D：本次修复沿用现有专家配置和资产导入协议，补齐写入校验，无独立设计文档。 |
 | [B_20261223_1725_popup-surface-slot](jiuwenswarm/channels/web/frontend/B_20261223_1725_popup-surface-slot.md) | B | 主题壁纸下弹出层随面板不透明度变透明，内容重叠看不清 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 已有的弹出层变量，修正各弹出层读取的变量，并把它加入 tokens 白名单，无独立 D。 |
+| [B_20261231_1635_skill-picker-marketplace-recommend](jiuwenswarm/B_20261231_1635_skill-picker-marketplace-recommend.md) | B | 手动创建专家或专家团时技能广场缺少未安装的普通技能 | dingchi | 无独立 D：修复既有技能选择器对普通市场推荐的查询与合并逻辑，沿用现有技能 RPC 和页签规则，无独立设计。 |
 
 <a id="module-unclassified"></a>
 

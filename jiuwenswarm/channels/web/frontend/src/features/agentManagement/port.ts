@@ -63,8 +63,12 @@ export interface AgentCatalogListOptions {
 }
 
 export interface SkillListOptions {
-  includeTeamMarketplace?: boolean;
-  onTeamMarketplaceLoaded?: (options: SkillOption[], cache?: CatalogCacheMetadata) => void;
+  marketplaceType?: 'skill' | 'swarmskill';
+  onMarketplaceLoaded?: (
+    options: SkillOption[],
+    cache: CatalogCacheMetadata | undefined,
+    refreshMarketplace: () => void,
+  ) => void;
 }
 
 export interface AgentManagementClient {

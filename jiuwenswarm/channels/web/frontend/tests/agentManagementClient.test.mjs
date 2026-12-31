@@ -8,12 +8,13 @@ await build({
   packages: 'external',
   platform: 'node',
   format: 'esm',
+  loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
   outdir: 'node_modules/.cache/agent-management-client',
   outExtension: { '.js': '.mjs' },
   banner: { js: 'const window = globalThis.window ?? (globalThis.window = {});' },
   define: { 'import.meta.env': '{}' },
 });
-globalThis.window = Object.assign(globalThis.window ?? {}, {
+globalThis.window = Object.assign(globalThis.window ?? new EventTarget(), {
   location: globalThis.window?.location ?? { search: '' },
 });
 const { createLiveAgentManagementClient, retryWhilePodStarting } =
@@ -242,7 +243,7 @@ test('team skill market options use the SkillPanel type contract and Hub asset i
   };
 
   const client = createLiveAgentManagementClient();
-  const skills = await client.listSkillOptions({ includeTeamMarketplace: true });
+  const skills = await client.listSkillOptions({ marketplaceType: 'swarmskill' });
   const marketTeam = skills.find((skill) => skill.id === 'market-team');
   assert.ok(marketTeam);
   assert.equal(marketTeam.pluginType, 'swarmskill');
@@ -258,6 +259,89 @@ test('team skill market options use the SkillPanel type contract and Hub asset i
   ]);
 });
 
+test('ordinary skill picker hydrates a cold Hub cache without changing local or installed skills', async () => {
+  const calls = [];
+  webClient.request = async (method, params) => {
+    if (method === 'skills.list') {
+      return { skills: [
+        { name: 'builtin', source: 'builtin', installed: true },
+        { name: 'local', source: 'local', installed: true },
+        { name: 'existing', source: 'teamskillshub', installed: true },
+      ] };
+    }
+    if (method === 'skills.teamskillshub.install') {
+      assert.equal(params.asset_id, 'remote-id');
+      return { success: true };
+    }
+    assert.equal(method, 'skills.swarmskillshub.recommend');
+    calls.push(params);
+    if (params.cache_mode) return { success: true, skills: [], cache: { state: 'miss', refreshing: true } };
+    return { success: true, skills: [
+      { name: 'local', asset_id: 'local-shadow' },
+      { name: 'existing', asset_id: 'existing-id', plugin_type: 'skill' },
+      { name: 'remote', asset_id: 'remote-id', display_name: 'Remote', summary: 'Hub skill' },
+      { name: 'team', asset_id: 'team-id', plugin_type: 'swarmskill' },
+    ] };
+  };
+  const client = createLiveAgentManagementClient();
+  const skills = await client.listSkillOptions({ marketplaceType: 'skill' });
+  assert.deepEqual(calls.map(({ plugin_type, cache_mode }) => [plugin_type, cache_mode]), [
+    ['skill', 'prefer_cache'], ['skill', undefined],
+  ]);
+  assert.deepEqual(skills.map((skill) => skill.id), ['builtin', 'local', 'existing', 'remote']);
+  assert.equal(skills[1].source, 'local');
+  assert.equal(skills[2].installed, true);
+  assert.equal(skills[3].pluginType, 'skill');
+  assert.equal(skills[3].description, 'Hub skill');
+  assert.equal(skills[3].installed, false);
+  await client.installSkill(skills[3]);
+});
+
+test('marketplace refresh only reloads recommendations when the workspace has just the built-in skill', async () => {
+  let listCalls = 0;
+  let hubCalls = 0;
+  webClient.request = async (method, params) => {
+    if (method === 'skills.list') {
+      listCalls += 1;
+      return { skills: [{ name: 'workswarm-builtin', source: 'builtin', installed: true }] };
+    }
+    assert.equal(method, 'skills.swarmskillshub.recommend');
+    assert.equal(params.plugin_type, 'skill');
+    hubCalls += 1;
+    return {
+      success: true,
+      skills: [{ name: 'remote-' + hubCalls, asset_id: 'asset-' + hubCalls, plugin_type: 'skill' }],
+      cache: { state: hubCalls === 1 ? 'stale' : 'fresh', refreshing: hubCalls === 1 },
+    };
+  };
+  const updates = [];
+  const base = await createLiveAgentManagementClient().listSkillOptions({
+    marketplaceType: 'skill',
+    onMarketplaceLoaded: (skills, cache, refresh) => {
+      updates.push(skills);
+      if (cache.refreshing) refresh();
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(listCalls, 1);
+  assert.equal(hubCalls, 2);
+  assert.deepEqual(base.map(skill => skill.id), ['workswarm-builtin']);
+  assert.deepEqual(updates.map(items => items.map(skill => skill.id)), [
+    ['workswarm-builtin', 'remote-1'],
+    ['workswarm-builtin', 'remote-2'],
+  ]);
+  for (const items of updates) assert.deepEqual(items.filter(skill => skill.installed), base);
+});
+
+test('ordinary skill picker keeps installed entries when Hub rejects the request', async () => {
+  webClient.request = async (method) => {
+    if (method === 'skills.list') return { skills: [{ name: 'mine', source: 'local', installed: true }] };
+    throw new Error('Hub offline');
+  };
+  const skills = await createLiveAgentManagementClient().listSkillOptions({ marketplaceType: 'skill' });
+  assert.deepEqual(skills.map((skill) => skill.id), ['mine']);
+});
+
 test('team skill marketplace failure preserves the base skill list', async () => {
   webClient.request = async (method) => {
     if (method === 'skills.list') {
@@ -271,7 +355,7 @@ test('team skill marketplace failure preserves the base skill list', async () =>
     throw new Error(`Unexpected method: ${method}`);
   };
 
-  const skills = await createLiveAgentManagementClient().listSkillOptions({ includeTeamMarketplace: true });
+  const skills = await createLiveAgentManagementClient().listSkillOptions({ marketplaceType: 'swarmskill' });
   assert.deepEqual(skills.map((skill) => skill.id), ['local-review']);
 });
 
@@ -294,8 +378,8 @@ test('returns base skills before delayed Team Skills Hub enrichment and reports 
 
   const client = createLiveAgentManagementClient();
   const skillsPromise = client.listSkillOptions({
-    includeTeamMarketplace: true,
-    onTeamMarketplaceLoaded: (skills, cache) => marketplaceUpdates.push({ skills, cache }),
+    marketplaceType: 'swarmskill',
+    onMarketplaceLoaded: (skills, cache) => marketplaceUpdates.push({ skills, cache }),
   });
   let timeoutId;
   const timeout = new Promise((_, reject) => {
