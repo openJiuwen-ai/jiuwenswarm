@@ -68,6 +68,12 @@ def test_unreadable_owner_metadata_fails_closed(
         build_share_snapshot(session_id="s-unreadable", user="alice")
 
 
+def test_non_dict_owner_metadata_fails_closed(sessions_dir: Path):
+    _write_session(sessions_dir, "s-nondict", metadata="[]")
+    with pytest.raises(FileNotFoundError, match="history_not_found"):
+        build_share_snapshot(session_id="s-nondict", user="alice")
+
+
 def test_owner_mismatch_fails_closed(sessions_dir: Path):
     _write_session(sessions_dir, "s-other", metadata={"user_id": "bob"})
     with pytest.raises(FileNotFoundError, match="history_not_found"):
