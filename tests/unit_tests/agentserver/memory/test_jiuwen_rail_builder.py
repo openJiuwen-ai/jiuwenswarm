@@ -119,6 +119,7 @@ def _stubs(monkeypatch):
         "JIUWEN_MEMORY_MODE",
         "JIUWEN_MEMORY_BASE_URL",
         "JIUWEN_MEMORY_API_KEY",
+        "JIUWEN_MEMORY_TEAM_PREFETCH_TIMEOUT",
         "JIUWEN_MEMORY_VIDEO_ROOTS",
         "VIDEO_ENABLED",
         "AUDIO_ENABLED",
@@ -317,6 +318,65 @@ def test_http_mode_builds_network_provider():
     # rail wiring: cross-session sharing default
     assert _FakeJiuwenRail.last_args["session_id"] == ""
     assert _FakeJiuwenRail.last_args["session_end_extract"] is False
+
+
+@pytest.mark.parametrize("value", [None, "", "oops", "0", "-1", "nan", "inf"])
+def test_invalid_team_timeout_preserves_default(monkeypatch, value):
+    if value is not None:
+        monkeypatch.setenv("JIUWEN_MEMORY_TEAM_PREFETCH_TIMEOUT", value)
+    assert jrb._team_prefetch_timeout() is None
+
+
+@pytest.mark.asyncio
+async def test_trusted_team_timeout_applies_only_to_index_search(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("JIUWEN_MEMORY_TEAM_PREFETCH_TIMEOUT", "75.5")
+    options = {
+        "base_url": "http://memory:8137", "identity_org": "org", "identity_user": "user",
+        "api_key": "test", "trusted_headers": {"X-Space-Id": "bot"},
+    }
+
+    async def initialize(self):
+        self._http = SimpleNamespace(event_hooks={"request": []})
+
+    async def read_timeout(client, path="/v1/search", read=30.0):
+        timeout = {"read": read, "connect": 5.0, "write": 20.0, "pool": 1.0}
+        request = httpx.Request(
+            "POST", options["base_url"] + path, headers={"X-Space-Id": "other"},
+            extensions={"timeout": timeout.copy()},
+        )
+        for hook in client._http.event_hooks["request"]:
+            await hook(request)
+        assert request.headers["X-Space-Id"] == "bot"
+        actual = request.extensions["timeout"]
+        assert actual == {**timeout, "read": actual["read"]}
+        return actual["read"]
+
+    monkeypatch.setattr(adapter_mod._HttpClient, "initialize", initialize)
+    client = jrb.trusted_http_client(options, {"team": "user:team"})
+    await client.initialize()
+
+    class TeamRail(_FakeJiuwenRail):
+        PREFETCH_TIMEOUT = 6.0
+
+    monkeypatch.setitem(jrb.SCENE_FACTORIES, "team", lambda *_: jrb.MemoryRailSpec(TeamRail))
+    monkeypatch.setattr(jrb, "memory_connection_options", lambda *a, **kw: (options, None))
+    rail = jrb.build_jiuwen_memory_rail(_cfg({"mode": "http"}), scene="team")
+    rail._provider = rail.provider
+    rail._provider._client = client
+    assert client.team_prefetch_timeout is None and rail.PREFETCH_TIMEOUT == 6.0
+    assert await read_timeout(client) == 30.0
+    client.collective_index = True
+    assert client.team_prefetch_timeout == 75.5 and rail.PREFETCH_TIMEOUT == 76.5
+    assert await read_timeout(client) == 75.5
+    assert await read_timeout(client, read=90.0) == 90.0
+    assert await read_timeout(client, read=None) is None
+    assert await read_timeout(client, path="/v1/add") == 30.0
+    personal = jrb.trusted_http_client(options, {"project": "user:default"})
+    await personal.initialize()
+    personal.collective_index = True
+    assert await read_timeout(personal) == 30.0
 
 
 @pytest.mark.parametrize("settings,env_key,expected", [
