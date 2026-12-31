@@ -10,6 +10,7 @@ import {
   useMemo,
   forwardRef,
   useImperativeHandle,
+  useSyncExternalStore,
   type SVGProps,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -70,6 +71,12 @@ import sendActiveIcon from '../../assets/send_active.svg';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { CodeBranchSelector } from '../../features/code-mode/CodeBranchSelector';
 import { generateUuidV4 } from '../../utils/uuid';
+import {
+  findAttachmentByDedupKey,
+  splitDuplicateAttachments,
+  type AttachmentIdentity,
+} from '../../utils/attachmentDedup';
+import { attachmentDraftStore, type AttachmentDraft } from './attachmentDraftStore';
 
 
 /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
@@ -321,25 +328,6 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const ATTACHMENT_ALERT_DURATION_MS = 3000;
 
 type AttachmentKind = 'image' | 'document';
-type AttachmentStatus = 'uploading' | 'ready' | 'error';
-
-interface AttachmentDraft {
-  id: string;
-  kind: AttachmentKind;
-  filename: string;
-  mimeType: string;
-  size: number;
-  status: AttachmentStatus;
-  base64Data?: string;
-  previewUrl?: string;
-  persistedMediaItem?: Record<string, unknown>;
-  error?: string;
-  file?: File;
-  /** Absolute local path from desktop native picker (WebView2 has no File.path). */
-  localPath?: string;
-  /** Enterprise MinIO object URL after upload-obs (no local absolute path). */
-  obsUrl?: string;
-}
 
 interface AttachmentAlert {
   id: string;
@@ -562,7 +550,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 ) {
   const [pendingVoiceText, setPendingVoiceText] = useState('');
   const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
-  const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
   const [attachmentAlerts, setAttachmentAlerts] = useState<AttachmentAlert[]>([]);
   const attachmentAlertTimersRef = useRef<Map<string, number>>(new Map());
   const [attachmentMenuId, setAttachmentMenuId] = useState<string | null>(null);
@@ -614,6 +601,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isVoicePressingRef = useRef(false);
   const { t } = useTranslation();
   const activeSessionId = useChatStore((s) => s.activeSessionId);
+  /** 附件草稿按会话隔离存放在外部 store：首屏重挂 / 切换会话时不丢失、不串用。 */
+  const attachmentSessionKey = activeSessionId || NEW_CONVERSATION_ID;
+  const attachments = useSyncExternalStore(
+    attachmentDraftStore.subscribe,
+    () => attachmentDraftStore.getAttachments(attachmentSessionKey),
+  );
   const isPaused = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.isPaused ?? false);
   const queuePaused = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.queuePaused ?? false);
   const isLoadingHistory = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.isLoadingHistory ?? false);
@@ -892,22 +885,25 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   }, []);
 
   const updateAttachment = useCallback((id: string, update: Partial<AttachmentDraft>) => {
-    setAttachments((prev) => prev.map((item) => (
+    attachmentDraftStore.setAttachments(attachmentSessionKey, (prev) => prev.map((item) => (
       item.id === id ? { ...item, ...update } : item
     )));
-  }, []);
+  }, [attachmentSessionKey]);
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => prev.filter((item) => item.id !== id));
+    attachmentDraftStore.setAttachments(
+      attachmentSessionKey,
+      (prev) => prev.filter((item) => item.id !== id),
+    );
     setAttachmentMenuId((current) => (current === id ? null : current));
-  }, []);
+  }, [attachmentSessionKey]);
 
   const clearAttachments = useCallback(() => {
-    setAttachments([]);
+    attachmentDraftStore.setAttachments(attachmentSessionKey, []);
     setAttachmentAlerts([]);
     setAttachmentMenuId(null);
     clearAttachmentAlertTimers(attachmentAlertTimersRef.current);
-  }, []);
+  }, [attachmentSessionKey]);
 
   const stopAttachmentMenuTimer = useCallback(() => {
     if (attachmentMenuTimerRef.current) {
@@ -1142,11 +1138,49 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     uploadAttachment(attachment);
   }, [uploadAttachment]);
 
+  /**
+   * 重复选择同一文件时不再新建上传任务：已就绪的直接复用，上次失败的按原草稿重试，
+   * 避免后端落出 `xxx-1.pdf` 副本。
+   */
+  const handleDuplicateAttachments = useCallback((identities: AttachmentIdentity[]) => {
+    if (!identities.length) return;
+    const existing = attachmentDraftStore.getAttachments(attachmentSessionKey);
+    const retried = new Set<string>();
+    identities.forEach((identity) => {
+      const matched = findAttachmentByDedupKey(existing, identity);
+      if (!matched) return;
+      if (matched.status === 'error') {
+        if (retried.has(matched.id)) return;
+        retried.add(matched.id);
+        uploadAttachment(matched);
+        return;
+      }
+      if (matched.status === 'uploading') return;
+      pushAttachmentAlert(`《${matched.filename}》已添加，未重复上传`);
+    });
+  }, [attachmentSessionKey, pushAttachmentAlert, uploadAttachment]);
+
   const appendAttachmentFiles = useCallback((files: FileList | File[]) => {
     const selectedFiles = Array.from(files);
     if (!selectedFiles.length) return;
 
-    const drafts = selectedFiles.reduce<AttachmentDraft[]>((items, file) => {
+    const { accepted, duplicates } = splitDuplicateAttachments(
+      attachmentDraftStore.getAttachments(attachmentSessionKey),
+      selectedFiles.map((file) => {
+        const localPath = getLocalFilePath(file);
+        return {
+          file,
+          filename: file.name,
+          size: file.size,
+          lastModified: file.lastModified,
+          ...(localPath ? { localPath } : {}),
+        };
+      }),
+    );
+    handleDuplicateAttachments(duplicates);
+    if (!accepted.length) return;
+
+    const drafts = accepted.reduce<AttachmentDraft[]>((items, { file }) => {
       const kind = resolveAttachmentKind(file);
       if (!kind) {
         const message = isForbiddenDocumentFile(file)
@@ -1162,6 +1196,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         filename: file.name || (kind === 'document' ? `document-${Date.now()}` : `image-${Date.now()}`),
         mimeType: file.type || 'application/octet-stream',
         size: file.size,
+        lastModified: file.lastModified,
         file,
         ...(localPath ? { localPath } : {}),
       };
@@ -1191,17 +1226,29 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
     if (!drafts.length) return;
 
-    setAttachments((prev) => [...prev, ...drafts]);
+    attachmentDraftStore.setAttachments(attachmentSessionKey, (prev) => [...prev, ...drafts]);
     drafts.forEach((draft) => {
       if (draft.status !== 'uploading') return;
       uploadAttachment(draft);
     });
-  }, [pushAttachmentAlert, uploadAttachment]);
+  }, [attachmentSessionKey, handleDuplicateAttachments, pushAttachmentAlert, uploadAttachment]);
 
   const appendLocalFilePicks = useCallback((picks: LocalFilePick[]) => {
     if (!picks.length) return;
 
-    const drafts = picks.reduce<AttachmentDraft[]>((items, pick) => {
+    const { accepted, duplicates } = splitDuplicateAttachments(
+      attachmentDraftStore.getAttachments(attachmentSessionKey),
+      picks.map((pick) => ({
+        pick,
+        filename: pick.filename,
+        size: pick.size,
+        localPath: pick.path,
+      })),
+    );
+    handleDuplicateAttachments(duplicates);
+    if (!accepted.length) return;
+
+    const drafts = accepted.reduce<AttachmentDraft[]>((items, { pick }) => {
       if (pick.error === 'forbidden') {
         pushAttachmentAlert(`禁止上传该文件类型：${pick.filename}`);
         return items;
@@ -1241,11 +1288,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }, []);
 
     if (!drafts.length) return;
-    setAttachments((prev) => [...prev, ...drafts]);
+    attachmentDraftStore.setAttachments(attachmentSessionKey, (prev) => [...prev, ...drafts]);
     drafts.forEach((draft) => {
       uploadAttachment(draft);
     });
-  }, [pushAttachmentAlert, uploadAttachment]);
+  }, [attachmentSessionKey, handleDuplicateAttachments, pushAttachmentAlert, uploadAttachment]);
 
   const openAttachmentPicker = useCallback(async () => {
     if (imageInputDisabled) return;
@@ -1645,7 +1692,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       useChatStore.getState().setInputValue(sid, '');
     }
     setPendingVoiceText('');
-    setAttachments([]);
+    attachmentDraftStore.setAttachments(attachmentSessionKey, []);
     setAttachmentAlerts([]);
 
     // 清空 contenteditable 内容
@@ -1654,6 +1701,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
     setComposerSuggestion(null);
   }, [
+    attachmentSessionKey,
     attachments,
     extractRichContent,
     pendingVoiceText,
