@@ -1787,6 +1787,7 @@ generated: true
 | [B_20261230_1450_external-expert-avatar-badge](jiuwenswarm/channels/web/frontend/B_20261230_1450_external-expert-avatar-badge.md) | B | SwarmFlow 第三方 Harness 专家缺少星标 | wangcan103 | 无独立 D：修复已有专家头像标识在外部运行时下的遗漏，不引入独立设计。 |
 | [B_20261231_1141_single-file-picker](jiuwenswarm/channels/desktop/B_20261231_1141_single-file-picker.md) | B | 修复单文件选择误开父目录并支持按后缀过滤 | lizhiyuan | 无独立 D：问题单 8759 修复现有单文件选择接口，未单独立项设计。 |
 | [RECHECK_20261209_live-stack-bugs](RECHECK_20261209_live-stack-bugs.md) | B | 真实栈复核 Bug 清单（2026-12-09） | douran | 待核实 |
+| [B_20261211_1425_archived-tasks-pagination-retry](jiuwenswarm/channels/web/frontend/B_20261211_1425_archived-tasks-pagination-retry.md) | B | 已归档任务加载更多失败后保留列表并重试当前页 | taozhenyu | 无独立 D：修复归档页的分页失败恢复，沿用现有列表协议与设置页控件。 |
 
 <a id="module-unclassified"></a>
 
