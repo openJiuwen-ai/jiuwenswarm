@@ -1,5 +1,6 @@
 """批量真实PlanNode/SDK状态，外部工具与模型边界替身。"""
 
+import asyncio
 import copy
 import json
 from collections import Counter
@@ -84,8 +85,9 @@ def batch_fixture(segment, monkeypatch, storage):
         frames = [frame async for frame in value.run_batch_stream(
             skill='demo-craft', accelerators=items if items is not None or auto_batch else [{'id': s['id']} for s in specs],
             auto_batch=auto_batch, accelerator=accelerator, resume_interrupted=resume_interrupted,
-            params=params, task=task, inputs={**segment.inputs, **changes}, session=storage.session(),
-            request_id='req', channel_id='test', resume_ctx=resume_ctx, user_input=user_input)]
+            params=params, task=task, inputs={**segment.inputs, **changes},
+            session=storage.session(changes.get('session_id', segment.inputs['session_id'])),
+            request_id=changes.get('session_id', 'req'), channel_id='test', resume_ctx=resume_ctx, user_input=user_input)]
         return value.segment_result(), frames
 
     async def state(key=SKILL_TURBO_RESUME_CTX_KEY):
@@ -94,6 +96,64 @@ def batch_fixture(segment, monkeypatch, storage):
 
     return SimpleNamespace(run=run, calls=calls, control=control, specs=specs, raw=raw, save=save,
         new=new, state=state, segment=segment, storage=storage, inputs_seen=inputs_seen)
+
+
+@pytest.mark.parametrize('change', ['logs', 'concurrent_logs', 'code'])
+async def test_batch_checks_definition_before_export(batch_fixture, change):
+    fixture = batch_fixture
+    export = declaration('export', 40)
+    fixture.specs.append(export)
+    code = fixture.segment.code.parent / (export['entry']['module'] + '.py')
+    code.write_text(SOURCE.replace('STAGE', 'export'), encoding='utf-8')
+    fixture.save()
+    count = 2 if change == 'concurrent_logs' else 1
+    barrier = asyncio.Barrier(count)
+    logs = fixture.segment.skill / 'turbo/logs'
+
+    async def during_generate():
+        await asyncio.wait_for(barrier.wait(), timeout=10)
+        logs.mkdir(exist_ok=True)
+        with (logs / 'session.log').open('ab') as stream:
+            stream.write(b'checkpoint\n')
+        if change == 'code':
+            with code.open('ab') as stream:
+                stream.write(b'# changed\n')
+
+    fixture.control['generate'] = {'wait': during_generate}
+    runs = []
+    for i in range(count):
+        workspace = fixture.segment.workspace / str(i)
+        workspace.mkdir()
+        metadata = {**fixture.segment.inputs['metadata'], 'output_dir': str(workspace)}
+        runs.append(fixture.run(session_id=f'session-{i}', metadata=metadata))
+    batches = await asyncio.gather(*runs)
+    assert fixture.calls['generate'] == count, [result.get('error') for result, _ in batches]
+    for result, _ in batches:
+        if change == 'code':
+            assert result['error'] == 'batch_execution_definition_changed', result
+            assert result['stopped_at'] == 'export' and not fixture.calls['export']
+        else:
+            assert result['status'] == 'ok', result.get('error')
+            assert result['results'][-1]['accelerator'] == 'export'
+            assert fixture.calls['export'] == count
+
+
+@pytest.mark.parametrize('change', ['logs', 'code'])
+async def test_interrupted_batch_snapshot_on_resume(batch_fixture, change):
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run()
+    batch_fixture.control.clear()
+    path = batch_fixture.segment.skill / 'turbo/logs/session.log' if change == 'logs' else batch_fixture.segment.code
+    path.parent.mkdir(exist_ok=True)
+    with path.open('ab') as stream:
+        stream.write(b'# changed\n')
+    result, _ = await batch_fixture.run(resume_interrupted=True)
+    if change == 'logs':
+        assert result['status'] == 'ok' and batch_fixture.calls['generate'] == 1, result
+    else:
+        assert result['error'] == 'interrupted_stage_changed' and not batch_fixture.calls['generate'], result
+    assert batch_fixture.calls['prep'] == 1
 
 
 async def test_three_fresh_instances_commit_and_consume_actual_upstream(batch_fixture):

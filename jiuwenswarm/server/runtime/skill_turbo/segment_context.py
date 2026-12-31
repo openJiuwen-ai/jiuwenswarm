@@ -39,6 +39,8 @@ def execution_snapshot(skill_root: str) -> dict:
         directories[:] = [name for name in directories if name not in excluded]
         if any((Path(directory) / name).is_symlink() for name in directories):
             raise ValueError('execution_source_symlink_directory')
+        if Path(directory) == root / 'turbo':
+            directories[:] = [name for name in directories if Path(name) != Path('logs')]
         for filename in files:
             path = Path(directory) / filename
             if not path.resolve(strict=True).is_relative_to(root):

@@ -5,8 +5,8 @@
 | 项 | 值 |
 |---|---|
 | 类型 / 编号 | spec / S_13 |
-| 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-28 |
+| 关联模块 | batch.py、segment_context.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
+| 最近一次修订日期 | 2026-12-30 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -130,6 +130,8 @@ already_done的review不重发卡或重复停批。clarify恢复后按continue_a
 批和段的指纹及字段校验覆盖完整前缀、游标、原参数、身份；坏控制不能猜测重建。
 首次实际执行前采集声明/技能文件原始内容、文件集合与路径；当前或未来段、文案/注释、新增/删除/重命名、
 版本或无法读取均拒绝旧断点，清本次匹配状态failed，零当前/后段恢复，不fresh。工作文件修改不改变定义快照。
+技能根目录下的 `turbo/logs/` 保留给运行日志。快照校验目录符号链接后跳过该目录及其子树，
+日志创建、追加、轮转和删除均不影响批次执行或恢复。其他位置的同名目录仍按原规则采集。
 
 恢复原整批调用，重建SDK Session/Checkpointer可加载原cursor。先校验整个定义，再恢复当前段原inputs/节点状态；
 进入循环前固定resume_cursor，只有对应子段接收resume_ctx；该段正常返回后清空恢复上下文。
