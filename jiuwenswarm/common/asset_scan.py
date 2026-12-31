@@ -40,6 +40,7 @@ DEFAULT_MAX_MEMBERS = 20_000
 DEFAULT_SCAN_INTERVAL_SECONDS = 300.0
 DEFAULT_POLL_INTERVAL_SECONDS = 1.0
 DEFAULT_SCAN_TIMEOUT_SECONDS = 300.0
+DEFAULT_SCAN_CONNECT_TIMEOUT_SECONDS = 5.0
 DEFAULT_RETRY_BASE_SECONDS = 5.0
 DEFAULT_RETRY_MAX_SECONDS = 300.0
 DEFAULT_RETRY_MAX_ATTEMPTS = 5
@@ -962,7 +963,7 @@ class SkillScanChannel:
         filename = f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', asset.name) or 'asset'}.zip"
         total_timeout = max(float(cfg.timeout_seconds), 0.1)
         deadline = time.monotonic() + total_timeout
-        connect_timeout = min(10.0, total_timeout)
+        connect_timeout = min(DEFAULT_SCAN_CONNECT_TIMEOUT_SECONDS, total_timeout)
 
         def _poll_timeout() -> httpx.Timeout:
             remaining = max(deadline - time.monotonic(), 0.1)
