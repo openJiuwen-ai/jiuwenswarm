@@ -7,9 +7,9 @@
 | 类型 | spec |
 | 编号 / slug | S_09 / mcp-integration |
 | 关联模块 | jiuwenswarm/common/{mcp_config, mcp_server_registry, mcp_call_timeout_patch, mcp_tool_list_refresh_patch, mcp_http_hook}.py |
-| 最近一次修订日期 | 2026-12-14 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | F_01_deepresearch-mcp-delegation.md、F_03_mcp-registration-decoupled-from-chat.md |
-| 关联 bugfix | B_15_mcp-outbound-tls-verify.md |
+| 关联 bugfix | B_15_mcp-outbound-tls-verify.md、B_18_mcp-discovery-lifecycle.md、B_20_mcp-scan-failure-cache.md |
 
 ## 范围 / 边界
 
@@ -83,7 +83,15 @@ mcp_tool_list_refresh_patch.py → interface_deep.JiuWenSwarmDeepAdapter.__init_
 - **N5 注册表权威与缓存分工**：registry 是权威，tool_cache 是扫描产物；对话路径只读
   缓存、**不在线 list_tools**；仅 sse / streamable-http 参与扫描（超时 30s、间隔默认
   600s，env `MCP_REGISTRY_SCAN_INTERVAL_S / SCAN_CONCURRENCY / WORKER_IDLE_TTL_S /
-  SCAN_FAIL_THRESHOLD` 可调）。
+  SCAN_FAIL_THRESHOLD` 可调）。扫描失败统一经 `_record_scan_failure_locked` 落账：
+  已有缓存只更新 `last_scan_at / last_scan_ok / last_error / scan_fail_count`，保留
+  tools / version / connect_params；无缓存时建立负缓存（`tools=[]`、`version=0`、
+  `connect_params={}`、`scan_fail_count=1`），不写 registry、不出现在 list_servers。
+  失败落账在锁内复核条目仍存在且指纹未变（update）、条目尚未被并发 add 登记（add），
+  避免覆盖健康状态或产生幽灵记录；`remove_servers` 清理从未登记成功的负缓存并返回
+  `ok: true`（再次删除为 not found）。`list_servers` 回显 `last_error`；只读接口
+  `list_cached_statuses()` / `get_cached_status(name)` 返回 `tools_count / version /
+  last_scan_at / last_scan_ok / last_error`。
 - **N6 worker 池判等与 retire**：`config_fingerprint`（sha256）判等，变更即 retire；
   池 key = server_name（env 含 `OFFICE_CLAW_INVOCATION_ID / CALLBACK_TOKEN` 时附 env
   指纹）。list 接口凭据一律脱敏（`redact_mcp_config`）。
@@ -217,7 +225,8 @@ mcp_tool_list_refresh_patch.py → interface_deep.JiuWenSwarmDeepAdapter.__init_
   值，两处的头名集合一致，来源身份才能对上（N10）。
 - **N23 复扫**：`rescan_servers(names, scan_params)`（`mcp.server.rescan`）在配置不变的前提下
   重新列工具，逐项返回 `name / ok / changed / tools_count / version`。工具有变化才把版本加
-  一；失败返回 `SCAN_FAILED` 且原缓存、原版本不动；扫描期间条目被改或被删返回
+  一；失败返回 `SCAN_FAILED`，tools / version / connect_params 不动，状态字段经统一失败落账
+  路径更新（N5）；扫描期间条目被改或被删返回
   `conflict: config changed concurrently`。同一服务并发的复扫合并为一次（`_rescans` 按名字
   记在途任务，等待者用 `asyncio.shield`，一个等待者被取消不打断共用的扫描），后到的请求拿到
   同一份结果，它自带的扫描参数不生效。三种自动复扫都经活动 worker 的 `list_tools()` 执行
@@ -270,7 +279,7 @@ mcp_tool_list_refresh_patch.py → interface_deep.JiuWenSwarmDeepAdapter.__init_
 | `mcp_config.py` | `create_mcp_tool` / `build_mcp_server_config` / `build_enabled_mcp_server_configs` / `acquire_request_scoped_mcp_session` / `RequestScopedOfficeClawMcpTool` / `list_request_mcp_server_tools` / `validate_office_claw_mcp_config` / `bind_active_office_claw_mcp_tools` / `ensure_request_scoped_mcp_tool_allowed` / `preflight_mcp_server_reachable` | N1–N4 |
 | `mcp_config.py` | `RequestScopedOfficeClawMcpTool.server_name` | 只读返回原 `_server_name`；供来源匹配使用，不改变 worker key、请求绑定或工具权限 |
 | `mcp_config.py` | `annotate_connector_catalog_result` / `set_unavailable_connectors`（请求级 MCP 工具实例） / `CONNECTOR_DISCOVERY_FAILED` / `CONNECTOR_NO_TOOLS` | N11；只改写两个目录工具的结果，无不可用连接器时原样返回 |
-| `mcp_server_registry.py` | `McpServerRegistry` / `GlobalMcpWorkerPool` / `get_mcp_server_registry` / `start_mcp_registry_runtime` / `snapshot_for_chat` / `acquire_worker` / `redact_mcp_config` / `extract_mcp_server_list` / `McpRegistrySettings` | N5 / N6 |
+| `mcp_server_registry.py` | `McpServerRegistry` / `GlobalMcpWorkerPool` / `get_mcp_server_registry` / `start_mcp_registry_runtime` / `snapshot_for_chat` / `acquire_worker` / `redact_mcp_config` / `extract_mcp_server_list` / `McpRegistrySettings` / `list_cached_statuses` / `get_cached_status` | N5 / N6；只读缓存状态含 `tools_count / version / last_scan_at / last_scan_ok / last_error` |
 | `mcp_server_registry.py` | `add_servers` / `update_servers` / `remove_servers(..., owner_id="")` / `release_owner(owner_id)` / `mcp_registry_capabilities()` / `McpRegistrationError(code, message)` / `McpServerDeclaration` | N12–N15；逐项结果在 `name / ok / error` 之外可带 `code`：`INVALID_RUNTIME_PARAMS` / `SYSTEM_ENTRY_OWNER_CONFLICT` / `SYSTEM_ENTRY_IDENTITY_MISMATCH` / `SCAN_FAILED`（扫描失败或超时） |
 | `mcp_config.py` | `validate_office_claw_mcp_config(config, *, environ=None, extra_env_keys=())` | N4 / N15；`extra_env_keys` 只由注册面传入，旧通道不放宽 |
 | `mcp_server_registry.py` | `extract_mcp_runtime_params(params)` / `extract_mcp_tool_scope(params)` / `resolve_runtime_params(declaration, raw) -> (values, skip_reason, dropped)` / `McpServerRegistry.chat_declarations(names)` / `is_office_claw_entry_name(name)` | N16 / N18；`chat_declarations` 同步、无 IO，返回 frozen 声明 |
@@ -333,7 +342,10 @@ mcp_tool_list_refresh_patch.py → interface_deep.JiuWenSwarmDeepAdapter.__init_
 | 注册或更新带 `scan_params` | 只用于本次扫描，缓存、list、get 中都不出现；同名固定头放回（N21） | `test_scan_params_are_used_once_and_never_cached` |
 | 请求头参数值含换行 | 对话请求里跳过该服务；注册扫描参数里拒绝该项 | `test_header_values_cannot_inject_extra_headers` |
 | 周期扫描遇到必填凭证随请求下发的远程服务（无活动连接） | 跳过，不计失败 | `test_periodic_scan_skips_servers_without_fixed_credentials` |
-| 复扫时服务不可达 | 返回 `SCAN_FAILED`，原缓存与版本不变（N23） | `test_rescan_reports_changes_and_keeps_cache_on_failure` |
+| 复扫时服务不可达 | 返回 `SCAN_FAILED`，tools / version 保留，状态字段更新（N23） | `test_rescan_reports_changes_and_keeps_cache_on_failure`、`test_rescan_failure_keeps_tools_and_marks_status` |
+| 首次 add / 周期扫描失败 | 建负缓存（不进 registry / list_servers），失败计数与 `last_error` 落账（N5） | `test_add_scan_failure_records_negative_cache`、`test_periodic_scan_failure_creates_record_without_cache` |
+| 删除从未登记成功的负缓存 | 清理负缓存并返回 `ok: true`，再次删除为 not found（N5） | `test_remove_clears_negative_cache` |
+| 并发同名 add / update 失败落账 | 锁内复核后落账，不覆盖健康记录、不为已删条目建幽灵负缓存（N5） | `test_concurrent_add_failure_does_not_override_healthy_record`、`test_update_failure_does_not_recreate_removed_record` |
 | 同一服务并发复扫 | 只扫一次，结果共用；其中一个请求被取消不影响其它 | `test_concurrent_rescans_share_one_scan` |
 | stdio 服务中途增减工具并发通知 / worker 重建 | 经该 worker 复扫，版本加一，下一条对话生效 | `test_stdio_list_changed_and_worker_rebuild_trigger_rescan` |
 | 周期扫描遇到必填凭证随请求下发的远程服务 | 有活动连接经它复扫；没有则跳过，不计失败 | `test_periodic_scan_uses_an_active_connection_for_credentialed_servers` |
@@ -414,3 +426,14 @@ AM 入口与类级后备调用在同一任务中计时。工具吞掉取消并�
 工具级停止守卫（如 deepresearch）转译单次取消为业务结果时记录任务级转译级别，
 入口仅对恰好该级别的取消豁免重抛；取消计数保留，重复取消仍重抛。转译级别只在
 单次入口调用内有效，入口开头与期限到点时清除标记。
+
+## 扫描失败落账补充
+
+2026-12-31 修订。四类扫描失败（首次 add、update_servers、rescan_servers、周期 scan_once）
+统一经 `_record_scan_failure_locked` 落账：已有记录只更新 `last_scan_at / last_scan_ok /
+last_error / scan_fail_count`，保留 tools / version / connect_params；无记录时建负缓存且
+不写 registry、不出现在 list_servers。失败落账在锁内复核条目仍存在且指纹未变（update）
+或尚未被并发 add 登记（add），避免覆盖健康状态或为已删条目留下幽灵记录。
+`remove_servers` 清理负缓存并返回 ok: true；`list_servers` 回显 `last_error`；新增只读
+`list_cached_statuses() / get_cached_status()`。相关故障与决策见
+../bugfix/B_20_mcp-scan-failure-cache.md。
