@@ -47,6 +47,7 @@ from openjiuwen.harness.observability import (
 from jiuwenswarm.agents.harness.observability_runtime import (
     build_observability_config,
     forget_observability_demand,
+    is_trace_file_export,
     observability_state_lock,
     remember_observability_demand,
     sync_observability_export_policy,
@@ -241,7 +242,11 @@ def _sync_agent_observability_locked(*, force: bool) -> None:
 
     config = get_config()
     section = resolve_observability_section(config)
-    sync_observability_export_policy(is_observability_enabled(section))
+    file_trace_export = is_trace_file_export(section)
+    sync_observability_export_policy(
+        is_observability_enabled(section),
+        file_blocked=file_trace_export,
+    )
     cfg = observability_export_settings(section)
     trajectory_settings = load_trajectory_store_settings(config)
     evolution_requested = (
@@ -254,11 +259,15 @@ def _sync_agent_observability_locked(*, force: bool) -> None:
     # ``TrajectorySpanProcessor`` and the trajectory store through the record
     # processor; neither consumes the exporter, so both only need the provider
     # up and must not open the export gate. Only the explicit observability
-    # switch and a debug force request export.
+    # switch and a debug force request export. The file trace exporter is
+    # soft-disabled: with ``exporter: file`` every export demand — including
+    # the debug force and its sticky flag — reads as "gate closed", so no
+    # trace jsonl is written; capture (SQLite trajectory, evolution) and the
+    # telemetry-logs file exporter are unaffected.
     export_wanted = (
-        is_observability_enabled(section)
-        or force
-        or _force_ever_enabled
+        (is_observability_enabled(section) and not file_trace_export)
+        or (force and not file_trace_export)
+        or (_force_ever_enabled and not file_trace_export)
     )
     want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
     if force:

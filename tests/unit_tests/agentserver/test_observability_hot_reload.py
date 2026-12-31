@@ -32,10 +32,19 @@ def hot_reload_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_observability, "_plugin_trajectory_demands", set())
     monkeypatch.setattr(team_manager, "_observability_active", False)
     monkeypatch.setattr(agent_setup, "_tracing_enabled", False)
+    from openjiuwen.extensions.observability import runtime as sdk_runtime
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+
     config = {
         "observability": {
             "enabled": True,
-            "exporter": "file",
+            # The file trace exporter is soft-disabled (no jsonl is written),
+            # so the export-positive assertions here need a live backend; the
+            # in-memory transport below records whatever the gate lets through.
+            "exporter": "otlp_grpc",
+            "endpoint": "http://localhost:4317",
             "traces_dir": str(tmp_path / "export"),
         },
         "trajectory_ui": {
@@ -48,6 +57,8 @@ def hot_reload_environment(monkeypatch, tmp_path):
     }
     monkeypatch.setattr(agent_observability, "get_config", lambda: config)
     monkeypatch.setattr(team_manager, "get_config", lambda: config)
+    exporter = InMemorySpanExporter()
+    monkeypatch.setattr(sdk_runtime, "build_span_exporter", lambda cfg: exporter)
     entries = {
         "agent": agent_observability.sync_agent_observability,
         # Code uses the same Agent lifecycle; it is not another demand owner.
@@ -71,13 +82,12 @@ def hot_reload_environment(monkeypatch, tmp_path):
         else:
             close_agent_run_span(span, session_id=sid, output="OK")
         setup.force_flush_provider()
-        lines = [
-            line
-            for path in (tmp_path / "export").glob("*.jsonl")
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if sid in line
+        exported_spans = [
+            span
+            for span in exporter.get_finished_spans()
+            if sid in (span.attributes or {}).get("gen_ai.conversation.id", "")
         ]
-        assert bool(lines) is exported, (label, lines)
+        assert bool(exported_spans) is exported, (label, len(exported_spans))
         db = session_database_path(tmp_path / "ui", sid)
         deadline = time.monotonic() + 3
         count = 0
@@ -158,6 +168,44 @@ def test_one_entry_refreshes_export_gate_and_keeps_the_store_recording(
     env.config["observability"]["enabled"] = True
     env.entries[refresh]()
     env.emit("export-reenabled", exported=True, stored=True, mode=mode)
+
+
+@pytest.mark.parametrize("refresh", ["agent", "team", "code"])
+def test_file_exporter_is_soft_disabled_for_every_export_demand(
+    hot_reload_environment, refresh,
+):
+    """exporter: file reads as "export gate closed" on every path.
+
+    The explicit switch on, a /debug force and the sticky force flag all fail
+    to open the gate while the exporter is file, so no trace jsonl is written;
+    the provider still comes up and the SQLite trajectory store still records.
+    """
+    env = hot_reload_environment
+    env.config["observability"]["exporter"] = "file"
+    env.entries["team"]()
+    env.entries["agent"]()
+    mode = "agent.code.normal" if refresh == "code" else "agent.fast"
+    # Explicit switch on (template fixture defaults enabled=True).
+    env.emit("file-switch-on", exported=False, stored=True, mode=mode)
+
+    # The /debug force and the sticky flag must not bypass the soft-disable.
+    agent_observability.sync_agent_observability(force=True)
+    env.emit("file-debug-force", exported=False, stored=True, mode=mode)
+    env.entries[refresh]()
+    env.emit("file-sticky-flag", exported=False, stored=True, mode=mode)
+
+    # Disk-level evidence: the real file exporter never ran, so the traces
+    # directory holds no jsonl at all (the in-memory transport is what the
+    # emit() assertions observe; the directory is the soft-disable promise).
+    assert not list((env.root / "export").glob("*.jsonl")), list(
+        (env.root / "export").glob("*")
+    )
+
+    # A non-file exporter restores export even under the sticky force flag.
+    env.config["observability"]["exporter"] = "otlp_grpc"
+    env.entries[refresh]()
+    env.emit("exporter-switched", exported=True, stored=True, mode=mode)
+    assert agent_observability._force_ever_enabled is True
 
 
 def test_team_refresh_preserves_debug_export_override(hot_reload_environment):
