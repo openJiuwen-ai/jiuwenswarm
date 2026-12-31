@@ -9,6 +9,7 @@ import { CategoryTabs, EmptyState, PageCard } from '../ui';
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import ReminderIcon from '../../assets/agent-management/remind.svg?react';
+import { CardMoreMenu } from './CardMoreMenu';
 
 /** 首批渲染数量；触底后每批追加同数量（目录由 listCatalog 一次性载入内存，这里做增量展示）。 */
 const CATALOG_BATCH_SIZE = 30;
@@ -36,6 +37,10 @@ type CatalogPageProps = {
   onReconnect: (id: string) => void;
   onInstall: (id: string) => void;
   onCreate: () => void;
+  /** 「⋯」管理菜单（编辑/删除/卸载）仅在我的页出现，与专家团卡片同交互；不传则不渲染 */
+  onEdit?: (id: string) => void;
+  onDelete?: (id: string, displayName: string) => void;
+  onUninstall?: (id: string) => void;
 };
 
 export function CatalogPage({
@@ -57,6 +62,9 @@ export function CatalogPage({
   onReconnect,
   onInstall,
   onCreate,
+  onEdit,
+  onDelete,
+  onUninstall,
 }: CatalogPageProps) {
   const { t } = useTranslation();
   const isMine = scope === 'mine';
@@ -217,6 +225,78 @@ export function CatalogPage({
                       onClick: () => onInstall(item.id),
                     };
 
+                // 菜单门控沿用详情页口径：编辑=本地（decision-4，无论安装态）；本地=删除
+                // （无论安装态）；市场来源已安装=卸载。菜单为受控 open 态：
+                // 点击/触屏可开、外点与 Esc 收起（CardMoreMenu）。
+                const canEdit = isMine && item.source === 'local' && Boolean(onEdit);
+                const canDelete = isMine && item.source === 'local' && Boolean(onDelete);
+                const canUninstall = isMine && item.installed && item.source !== 'local' && Boolean(onUninstall);
+                const cardMenu = canEdit || canDelete || canUninstall ? (
+                  <CardMoreMenu
+                    label={t('agentManagement.card.actions', { name: item.displayName })}
+                    triggerTestId="agent-card-more"
+                    menuTestId="agent-card-menu"
+                  >
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isBusy}
+                        onClick={
+                          isBusy
+                            ? undefined
+                            : (e) => {
+                                e.stopPropagation();
+                                onEdit?.(item.id);
+                              }
+                        }
+                        className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                        data-testid="agent-card-edit"
+                      >
+                        {t('agentManagement.actions.edit')}
+                      </button>
+                    ) : null}
+                    {canDelete ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isBusy}
+                        onClick={
+                          isBusy
+                            ? undefined
+                            : (e) => {
+                                e.stopPropagation();
+                                onDelete?.(item.id, item.displayName);
+                              }
+                        }
+                        className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                        data-testid="agent-card-delete"
+                      >
+                        {t('agentManagement.actions.delete')}
+                      </button>
+                    ) : null}
+                    {canUninstall ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isBusy}
+                        onClick={
+                          isBusy
+                            ? undefined
+                            : (e) => {
+                                e.stopPropagation();
+                                onUninstall?.(item.id);
+                              }
+                        }
+                        className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                        data-testid="agent-card-uninstall"
+                      >
+                        {t('agentManagement.actions.uninstall')}
+                      </button>
+                    ) : null}
+                  </CardMoreMenu>
+                ) : null;
+
                 return (
                   <PageCard
                     key={item.id}
@@ -233,6 +313,7 @@ export function CatalogPage({
                     }
                     label={labelTags}
                     description={description}
+                    actionSlot={cardMenu}
                     defaultButton={defaultButton}
                   />
                 );

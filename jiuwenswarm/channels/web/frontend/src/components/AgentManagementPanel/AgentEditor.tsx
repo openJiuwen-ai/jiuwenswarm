@@ -117,25 +117,30 @@ export function AgentEditor({
       <FormPageLayout
         onBack={onCancel}
         title={
-          <div className="flex flex-col gap-2">
-            <span>{mode === 'edit' ? t('agentManagement.form.editTitle') : t('agentManagement.form.title')}</span>
-            <Tabs
-              value="agent"
-              onChange={() => onCreateGroup?.()}
-              items={[
-                { value: 'agent', label: t('agentManagement.form.createAgentTab'), testId: 'agent-editor-agent-tab' },
-                {
-                  value: 'group',
-                  label: t('agentManagement.group.form.createGroupTab'),
-                  testId: 'agent-editor-group-tab',
-                },
-              ]}
-              wrapperTestId="agent-management-editor-tabs"
-              itemTestId="agent-management-editor-tab"
-              role="tablist"
-              ariaLabel={t('agentManagement.form.createTabsLabel')}
-            />
-          </div>
+          // 编辑态隐藏「创建专家/创建专家团」页签，与专家团编辑器一致
+          mode === 'edit' ? (
+            <span>{t('agentManagement.form.editTitle')}</span>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <span>{t('agentManagement.form.title')}</span>
+              <Tabs
+                value="agent"
+                onChange={() => onCreateGroup?.()}
+                items={[
+                  { value: 'agent', label: t('agentManagement.form.createAgentTab'), testId: 'agent-editor-agent-tab' },
+                  {
+                    value: 'group',
+                    label: t('agentManagement.group.form.createGroupTab'),
+                    testId: 'agent-editor-group-tab',
+                  },
+                ]}
+                wrapperTestId="agent-management-editor-tabs"
+                itemTestId="agent-management-editor-tab"
+                role="tablist"
+                ariaLabel={t('agentManagement.form.createTabsLabel')}
+              />
+            </div>
+          )
         }
         testId="agent-management-editor"
         onConfirm={() => {
@@ -220,7 +225,11 @@ export function AgentEditor({
                   <Switch
                     checked={draft.useExternalHarness}
                     onChange={(checked) =>
-                      update(checked ? { useExternalHarness: true, mcpRefs: [] } : { useExternalHarness: false })
+                      // 透传不在拨动时消费：payload 的开关分支本就优先，保留它
+                      // 才能让「拨开又拨回」的往返保存仍是无操作（不清空存量）
+                      update(
+                        checked ? { useExternalHarness: true, mcpRefs: [] } : { useExternalHarness: false },
+                      )
                     }
                     aria-label={t('agentManagement.form.useExternalHarness')}
                     data-testid="agent-editor-external-harness"

@@ -1853,6 +1853,8 @@ class TestCreateInstallUninstall:
                 }
             )
 
+        # An absent runtime key keeps the stored harness config; an explicit
+        # null clears it (the old silent wipe is gone).
         catalog.update_agent_template(
             {
                 "id": "mine",
@@ -1863,7 +1865,20 @@ class TestCreateInstallUninstall:
             }
         )
         updated = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
-        assert "runtime" not in updated
+        assert updated["runtime"] == {"provider_name": "claudecode", "config": {}}
+
+        catalog.update_agent_template(
+            {
+                "id": "mine",
+                "name": "N",
+                "description": "D",
+                "persona": "P",
+                "skills": [],
+                "runtime": None,
+            }
+        )
+        cleared = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+        assert "runtime" not in cleared
 
     @pytest.mark.parametrize("kind", _KINDS)
     @pytest.mark.parametrize("conflict", ["local", "built_in", "resources"])
