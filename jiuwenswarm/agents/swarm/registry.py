@@ -128,6 +128,7 @@ AUDIO = _OJ_AUDIO
 # Only these core providers are migrated in the first event-registration
 # slice. Swarm-owned providers deliberately remain on the legacy path.
 EVENT_TOOL_TYPES = (WEB_SEARCH, WEB_FETCH, WEB_PAID_SEARCH, VISION, AUDIO)
+TEAM_TURN = _team_memory.TEAM_TURN
 TEAM_MEMORY = _team_memory.TEAM_MEMORY
 PERSONAL_CONTEXT = _member_rails.PERSONAL_CONTEXT
 RUNTIME_PROMPT = _member_rails.RUNTIME_PROMPT
@@ -432,6 +433,7 @@ __all__ = [
     "GROUP_ASK_USER",
 
     "TEAM_MEMORY",
+    "TEAM_TURN",
     "PERSONAL_CONTEXT",
     "register_swarm_providers",
     "SKILL_TOOLKIT",

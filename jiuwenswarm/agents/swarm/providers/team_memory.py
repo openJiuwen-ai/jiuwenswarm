@@ -19,6 +19,7 @@ from jiuwenswarm.common.team_memory_binding import (
 
 logger = logging.getLogger(__name__)
 
+TEAM_TURN = "swarm.team_turn"
 TEAM_MEMORY = "swarm.team_memory"
 
 
@@ -35,8 +36,10 @@ def _team_identity(ctx: SwarmBuildContext) -> tuple[str, dict[str, str]]:
     }
 
 
-class TeamMemoryMount(DeepAgentRail):
-    """Bind trusted member coordinates for the system memory extension."""
+class TeamTurnMount(DeepAgentRail):
+    """Bridge native Team turns to Extensions V2, independently of memory."""
+
+    memory = False
 
     def __init__(self, context: SwarmBuildContext) -> None:
         super().__init__()
@@ -45,12 +48,20 @@ class TeamMemoryMount(DeepAgentRail):
     def init(self, agent: Any) -> None:
         from jiuwenswarm.agents.harness.common.memory.system_plugin import bind_team_memory_agent
 
-        bind_team_memory_agent(agent, self._context)
+        from jiuwenswarm.extensions_v2.team_runtime import bind_actor
+
+        bind_actor(agent, self._context)
+        if self.memory:
+            bind_team_memory_agent(agent, self._context)
 
     def uninit(self, agent: Any) -> None:
         from jiuwenswarm.agents.harness.common.memory.system_plugin import unbind_team_memory_agent
 
-        unbind_team_memory_agent(agent)
+        from jiuwenswarm.extensions_v2.team_runtime import unbind_actor
+
+        unbind_actor(agent)
+        if self.memory:
+            unbind_team_memory_agent(agent)
 
     async def before_invoke(self, ctx: Any) -> None:
         from jiuwenswarm.agents.harness.common.memory.system_plugin import begin_team_memory_turn
@@ -58,7 +69,8 @@ class TeamMemoryMount(DeepAgentRail):
         active = getattr(ctx.agent, "active_round", None)
         turn = getattr(active, "turn", None)
         native_round = active if turn is not None and active.task is asyncio.current_task() else None
-        begin_team_memory_turn(ctx, native_round=native_round)
+        if self.memory:
+            begin_team_memory_turn(ctx, native_round=native_round)
         if native_round is None:
             return
         from openjiuwen.core.events.builtins.event_types.turn import TURN_START, TurnStartInput
@@ -86,7 +98,8 @@ class TeamMemoryMount(DeepAgentRail):
 
             await self._notify(ctx, TURN_COMPLETE, TurnCompleteInput(turn.turn_id, "completed", answer))
         finally:
-            end_team_memory_turn(ctx)
+            if self.memory:
+                end_team_memory_turn(ctx)
 
     @staticmethod
     async def _notify(ctx: Any, event_type: str, payload: Any) -> None:
@@ -96,9 +109,27 @@ class TeamMemoryMount(DeepAgentRail):
         bus = Runner.get_extension_bus()
         if bus is not None and ctx.session is not None:
             try:
-                await bus.trigger(Event(event_type, payload), ctx.session)
+                from openjiuwen.core.events.types import SessionContext
+
+                session = ctx.session
+                card = getattr(ctx.agent, "card", None)
+                if getattr(card, "id", None):
+                    session = SessionContext(session.get_session_id(), agent_id=card.id)
+                await bus.trigger(Event(event_type, payload), session)
             except Exception:
-                logger.exception("[TeamMemory] dispatch failed for %s", event_type)
+                logger.exception("[TeamTurn] dispatch failed for %s", event_type)
+
+
+class TeamMemoryMount(TeamTurnMount):
+    """Enable the optional memory binding on the same turn bridge."""
+
+    memory = True
+
+
+@harness_element(kind=ElementKind.RAIL, name=TEAM_TURN,
+                 description="Publish native Team turn events.")
+def build_team_turn(_params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
+    return TeamTurnMount(ctx)
 
 
 @harness_element(kind=ElementKind.RAIL, name=TEAM_MEMORY,
