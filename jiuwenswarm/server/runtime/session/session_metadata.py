@@ -119,6 +119,7 @@ def _migrate_legacy_channel_id_lock(
     metadata: dict[str, Any],
     *,
     sessions_root: str | Path | None = None,
+    mark_unusable_checked: bool = True,
 ) -> bool:
     """Repair pre-lock channel ownership from the first persisted user turn.
 
@@ -131,8 +132,10 @@ def _migrate_legacy_channel_id_lock(
     Returns ``True`` only when metadata changed.  An empty history is left
     unmarked so a later read can retry after the asynchronous history writer
     has flushed the first turn.  A non-empty history with no usable creation
-    channel is marked as checked to avoid repeatedly parsing it on session
-    list requests.
+    channel is marked as checked only when the caller may persist metadata
+    (``mark_unusable_checked``); read-only callers leave it unmarked so the
+    marker never leaks into returned values or derived caches such as the
+    session index.
     """
     if metadata.get(_CHANNEL_ID_LOCK_VERSION_KEY) == _CHANNEL_ID_LOCK_VERSION:
         return False
@@ -159,7 +162,7 @@ def _migrate_legacy_channel_id_lock(
         metadata["channel_id"] = first_channel_id.strip()
         metadata[_CHANNEL_ID_LOCK_VERSION_KEY] = _CHANNEL_ID_LOCK_VERSION
         return True
-    if records:
+    if records and mark_unusable_checked:
         metadata[_CHANNEL_ID_LOCK_VERSION_KEY] = _CHANNEL_ID_LOCK_VERSION
         return True
     return False
@@ -276,7 +279,10 @@ def _apply_metadata_defaults_with_inference(
     # 避免 session.list 等读路径意外改写 metadata.json。
     channel_lock_migrated = enable_channel_lock_migration and (
         _migrate_legacy_channel_id_lock(
-            session_id, metadata, sessions_root=sessions_root
+            session_id,
+            metadata,
+            sessions_root=sessions_root,
+            mark_unusable_checked=enable_writeback,
         )
     )
     changed = channel_lock_migrated  # 是否有需要写盘的确定性推断
