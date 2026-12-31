@@ -9,6 +9,7 @@ export type ProjectFilePickResult =
 export interface SelectProjectFileOptions {
   initialPath?: string;
   title?: string;
+  extensions?: string[] | null;
 }
 
 const DIRECTORY_PICKER_TIMEOUT_MS = 10 * 60 * 1000;
@@ -55,15 +56,29 @@ function normalizePickedPath(selectedPath: string | null | undefined): ProjectDi
   return { ok: true, path, name: getDirectoryName(path) };
 }
 
-function normalizePickedFilePath(selectedPath: string | null | undefined): ProjectFilePickResult {
-  if (!selectedPath) {
-    return { ok: false, reason: 'cancelled' };
+function normalizeExtensions(extensions: string[] | null | undefined): string[] | null {
+  if (extensions == null) return [];
+  if (!Array.isArray(extensions)) return null;
+  const suffixes = new Set<string>();
+  for (const item of extensions) {
+    const suffix = typeof item === 'string' ? item.trim().replace(/^\./, '').toLowerCase() : '';
+    if (!/^[a-z0-9][a-z0-9_+-]*$/.test(suffix)) return null;
+    suffixes.add(suffix);
   }
-  const path = selectedPath.trim();
-  if (!path) {
-    return { ok: false, reason: 'cancelled' };
+  return [...suffixes];
+}
+
+function normalizePickedFilePath(
+  selectedPath: string | null | undefined,
+  extensions: string[],
+): ProjectFilePickResult {
+  const result = normalizePickedPath(selectedPath);
+  if (!result.ok || !extensions.length) return result;
+  const dot = result.name.lastIndexOf('.');
+  if (dot < 1 || !extensions.includes(result.name.slice(dot + 1).toLowerCase())) {
+    return { ok: false, reason: 'failed' };
   }
-  return { ok: true, path, name: getDirectoryName(path) };
+  return result;
 }
 
 async function selectProjectDirectoryViaBackend(
@@ -122,6 +137,7 @@ export async function selectProjectDirectory(
 
 async function selectProjectFileViaBackend(
   options: SelectProjectFileOptions,
+  extensions: string[],
 ): Promise<ProjectFilePickResult> {
   try {
     const { webRequest } = await import('../../services/webClient');
@@ -130,13 +146,14 @@ async function selectProjectFileViaBackend(
       {
         ...(options.initialPath ? { initial_path: options.initialPath } : {}),
         ...(options.title ? { title: options.title } : {}),
+        ...(extensions.length ? { extensions } : {}),
       },
       { timeoutMs: FILE_PICKER_TIMEOUT_MS },
     );
     if (payload?.cancelled || !payload?.path) {
       return { ok: false, reason: 'cancelled' };
     }
-    return normalizePickedFilePath(payload.path);
+    return normalizePickedFilePath(payload.path, extensions);
   } catch (error) {
     const code =
       error && typeof error === 'object' && 'code' in error
@@ -153,12 +170,23 @@ async function selectProjectFileViaBackend(
 export async function selectProjectFile(
   options: SelectProjectFileOptions = {},
 ): Promise<ProjectFilePickResult> {
+  const extensions = normalizeExtensions(options.extensions);
+  if (!extensions) return { ok: false, reason: 'failed' };
   const pickFile = getProjectFileApi();
   if (typeof pickFile === 'function') {
     try {
-      const selectedPath = await pickFile(options.initialPath ?? null, options.title ?? null);
-      return normalizePickedFilePath(selectedPath);
+      const initialPath = options.initialPath ?? null;
+      const title = options.title ?? null;
+      if (!extensions.length) return normalizePickedPath(await pickFile(initialPath, title));
+      // Older Electron bridges silently discard additional arguments.
+      if (!(await window.pywebview?.api?.supports_file_dialog_extensions?.())) {
+        return { ok: false, reason: 'unsupported' };
+      }
+      return normalizePickedFilePath(await pickFile(initialPath, title, extensions), extensions);
     } catch (error) {
+      if (error instanceof Error && error.message.includes('UNSUPPORTED_FILE_FILTER')) {
+        return { ok: false, reason: 'unsupported' };
+      }
       return {
         ok: false,
         reason: 'failed',
@@ -167,5 +195,5 @@ export async function selectProjectFile(
     }
   }
 
-  return selectProjectFileViaBackend(options);
+  return selectProjectFileViaBackend(options, extensions);
 }

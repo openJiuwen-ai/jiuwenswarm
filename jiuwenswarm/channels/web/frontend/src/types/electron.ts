@@ -114,9 +114,11 @@ export interface JiuwenElectronDesktopApi {
     allowMultiple?: boolean,
     initialDir?: string | null,
   ) => Promise<Array<Record<string, unknown>>>;
+  supportsFileDialogExtensions?: () => boolean;
   selectLocalFilePath: (
     initialPath?: string | null,
     title?: string | null,
+    extensions?: string[] | null,
   ) => Promise<string | null>;
   describeLocalFiles: (
     paths: string[],
