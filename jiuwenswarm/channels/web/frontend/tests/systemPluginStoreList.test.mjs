@@ -148,3 +148,32 @@ test('system batch actions use one array RPC and surface per-item failures', asy
   ]);
   assert.deepEqual(calls.find(call => call[0] === 'setEnabledMany'), ['setEnabledMany', ['a', 'b'], true]);
 });
+
+test('system batch enable fails pending conflicts and re-applies confirmed toggles after stale refresh', async () => {
+  const item = (id, enabled) => ({
+    id, packageId: id, displayName: { zh: id, en: id }, displayDescription: { zh: '', en: '' },
+    tags: [], installed: true, active: enabled, enabled,
+  });
+  useSystemPluginStore.setState({
+    catalog: [],
+    mine: [item('a', false), item('b', false)],
+    listParams: { catalog: {}, mine: {} },
+  });
+  resetApi({
+    catalog: async () => page([item('a', false), item('b', false)], {}),
+    setEnabledMany: async () => [
+      { package_id: 'a', ok: true },
+      { package_id: 'b', ok: true, skipped: true, pending_conflict: true },
+    ],
+  });
+
+  const toggled = await useSystemPluginStore.getState().setEnabledMany(['a', 'b'], true);
+  assert.deepEqual(toggled, [
+    { id: 'a', ok: true, skipped: false },
+    { id: 'b', ok: false, skipped: true, pendingConflict: true },
+  ]);
+  const mine = useSystemPluginStore.getState().mine;
+  assert.equal(mine.find(entry => entry.id === 'a').enabled, true);
+  assert.equal(mine.find(entry => entry.id === 'a').active, true);
+  assert.equal(mine.find(entry => entry.id === 'b').enabled, false);
+});

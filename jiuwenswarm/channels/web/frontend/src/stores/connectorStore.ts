@@ -1090,7 +1090,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         results.push({ id: name, ok: true, skipped: true });
         continue;
       }
-      const response = await get().connect(name);
+      const response = await get().connect(name, { silentSuccess: true });
       if (!response) {
         results.push({ id: name, ok: false, error: get().error ?? '' });
       } else if (response.credentialsRequired || response.type === 'auth_required') {

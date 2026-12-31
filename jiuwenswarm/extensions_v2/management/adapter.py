@@ -1317,6 +1317,9 @@ async def _batch_set_enabled(
         if package_id == BUNDLED_MEMORY_ID and not enable and not current:
             # A failed package load hides the switch but must not prevent cleanup.
             current = await asyncio.to_thread(bundled_memory_enabled)
+        if enable and card.get("overallStatus") == "failed":
+            # A failed package keeps enabled=True in the ledger; it is not already enabled.
+            current = False
         if current == enable:
             results.append({"package_id": package_id, "ok": True, "skipped": True})
             continue

@@ -7169,7 +7169,22 @@
       "enableTitle": "Enable selected items",
       "enableMessage": "Enable the selected {{count}} items? Items already enabled are skipped.",
       "disableTitle": "Disable selected items",
-      "disableMessage": "Disable the selected {{count}} items? Items already disabled are skipped."
+      "disableMessage": "Disable the selected {{count}} items? Items already disabled are skipped.",
+      "resultSuccess": "{{action}} succeeded for {{count}} item(s)",
+      "resultPartialTitle": "{{action}} partially failed",
+      "resultFailureTitle": "{{action}} failed",
+      "resultPartialSummary": "{{ok}} succeeded, {{failed}} failed.",
+      "resultPartialGuide": "The extensions below failed. Please retry manually or confirm they are available.",
+      "resultFailureGuide": "The extensions below failed. Please retry manually or confirm they are available.",
+      "resultItem": "{{name}}: {{reason}}",
+      "resultClose": "Got it",
+      "processing": "Processing…",
+      "failureBusy": "The plugin is in use — wait for running tasks to finish, then try again",
+      "failureConflict": "Plugin conflict — resolve it first, then try again",
+      "failureDependency": "A required plugin is not enabled. Enable it first, then try again.",
+      "failureUnavailable": "The plugin is not installed or is unavailable. Reinstall it and try again.",
+      "failureAuthRequired": "Authorization or credentials are required. Please connect it manually.",
+      "failureUnknown": "No details were returned. Please try again."
     },
     "create": {
       "menuLabel": "Create",

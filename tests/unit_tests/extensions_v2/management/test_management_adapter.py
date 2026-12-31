@@ -2391,5 +2391,54 @@ async def test_batch_uninstall_stops_an_item_whose_disable_failed(monkeypatch) -
     assert ReqMethod.EXTENSIONS_V2_UNINSTALL.value not in calls
 
 
+@pytest.mark.asyncio
+async def test_batch_enable_does_not_skip_failed_package(monkeypatch) -> None:
+    calls: list[str] = []
+
+    async def fake_cards(_manager):
+        return {
+            "demo.failed": {"enabled": True, "overallStatus": "failed"},
+            "demo.ready": {"enabled": True, "overallStatus": "enabled"},
+        }
+
+    async def fake_dispatch(_manager, _method, parsed, **_kwargs):
+        calls.append(parsed.package_id)
+        from openjiuwen.core.extension.errors import operation_error
+
+        return {
+            "reports": [
+                ActivationReport(
+                    "",
+                    "demo.failed",
+                    "enable",
+                    "FAILED",
+                    None,
+                    None,
+                    operation_error(
+                        StatusCode.EXTENSION_PACKAGE_NOT_INSTALLED,
+                        package_id="demo.failed",
+                        reason="install store has no demo.failed 1.0.0",
+                    ),
+                )
+            ]
+        }
+
+    monkeypatch.setattr(adapter_module, "_system_cards", fake_cards)
+    monkeypatch.setattr(adapter_module, "_dispatch", fake_dispatch)
+
+    payload = await adapter_module._batch_set_enabled(
+        SimpleNamespace(),
+        adapter_module._Request(package_ids=("demo.failed", "demo.ready"), enable=True),
+        require_all_members=False,
+    )
+
+    assert calls == ["demo.failed"]
+    failed, ready = payload["results"]
+    assert failed["ok"] is False
+    assert failed["code"] == "EXTENSION_PACKAGE_NOT_INSTALLED"
+    assert "install store has no demo.failed 1.0.0" in failed["error"]
+    assert ready == {"package_id": "demo.ready", "ok": True, "skipped": True}
+
+
 def test_package_ids_are_deduplicated_in_order() -> None:
     assert adapter_module._package_ids(["b", "a", "b"]) == ["b", "a"]
