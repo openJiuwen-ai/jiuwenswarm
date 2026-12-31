@@ -22,7 +22,9 @@ import sys
 import json
 import datetime
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+LOCAL_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from specs import jtg_corpus
 from agents import rules
@@ -39,6 +41,9 @@ class SwarmContext:
         self.messages = []          # 智能体间消息流
         self.state = {}             # 各阶段产物
         self.hits_ticket = None     # HITS 复核工单
+        self.out_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output"
+        )
 
     def post(self, sender, receiver, payload):
         self.messages.append({"from": sender, "to": receiver, "payload": payload})
@@ -61,7 +66,8 @@ class Agent:
 class Planner:
     """规划器：将顶层任务分解为有序子任务，并指派负责 Agent（SwarmFlow 编排）。"""
 
-    def plan(self, design):
+    @staticmethod
+    def plan(design):
         steps = [
             ("需求解析", "SwarmController", "解析设计输入字段，确定审查范围"),
             ("规范检索", "retrieval", "按主题从 JTG 语料召回相关条文"),
@@ -199,7 +205,7 @@ class SwarmController:
         high = [f for f in findings if f["severity"] == "HIGH"]
         if high:
             ticket = {
-                "id": f"HITS-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}",
+                "id": f"HITS-{datetime.datetime.now(LOCAL_TZ).strftime('%Y%m%d%H%M%S')}",
                 "status": "待工程师/总工复核签字",
                 "items": [{"item": f["item"], "detail": f["detail"], "citation": f["citation"]} for f in high],
             }
@@ -214,7 +220,6 @@ class SwarmController:
     def run(self, design):
         self.log = []
         ctx = SwarmContext(design)
-        ctx.out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output")
 
         # 0) 蜂群启动与注册
         self._log("SwarmController", "WorkSwarm 蜂群启动，注册 7 类 Agent + HITS 协同机制")
