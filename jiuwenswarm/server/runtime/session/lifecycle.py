@@ -2,20 +2,25 @@
 
 The resource file is the commit point: it embeds the current operation so a
 crash between journal and pointer writes cannot expose an unfenced resource.
-No process-local cache is used for admission decisions.
+No process-local cache is used for admission decisions. Read paths may reuse
+the last image of a resource file while its identity is unchanged; writers
+replace the file, admission and fences always read it.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import stat
 import time
 import uuid
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 
 from agent_gateway.common.work_mode import SUPPORTED_WORK_MODES
 from jiuwenswarm.server.runtime.session.project_store import file_lock
@@ -158,6 +163,55 @@ def resource_lock(kind: str, resource_id: str, *, blocking: bool = True) -> Iter
 
 def state(kind: str, resource_id: str) -> dict:
     return read_json(resource_path(kind, resource_id)) if resource_id else {}
+
+
+# Errors that leave no file to inspect. These are the ones read_json's own
+# existence check treats as missing; anything else still propagates.
+_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+_ABSENT_WINERRORS = frozenset({21, 123, 1921})
+_STATE_IMAGE_MAX = 2048
+# Per-session images of the resource file for read paths, newest first.
+_STATE_IMAGES: OrderedDict[str, tuple[tuple[int, ...], dict[str, Any]]] = OrderedDict()
+_STATE_IMAGES_LOCK = threading.Lock()
+
+
+def _file_stamp(path: Path) -> tuple[int, ...] | None:
+    """Return the identity of a file, or ``None`` when it is missing."""
+    try:
+        info = path.stat()
+    except OSError as exc:
+        if exc.errno in _ABSENT_ERRNOS or getattr(exc, "winerror", None) in _ABSENT_WINERRORS:
+            return None
+        raise
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def session_state_image(session_id: str) -> dict:
+    """Return the execution state of a Session for a read path.
+
+    The decoded image is reused while the resource file keeps its identity.
+    Writers replace that file, so a changed stamp is read again. Admission and
+    write fences must keep using :func:`state`, which always reads the file.
+
+    Returns:
+        A shallow copy of the stored state. Nested values are shared with the
+        image and must not be modified.
+    """
+    path = resource_path("session", session_id)
+    stamp = _file_stamp(path)
+    if stamp is None:
+        return {}
+    with _STATE_IMAGES_LOCK:
+        cached = _STATE_IMAGES.get(str(path))
+    if cached is None or cached[0] != stamp:
+        value = state("session", session_id)
+        with _STATE_IMAGES_LOCK:
+            _STATE_IMAGES[str(path)] = (stamp, dict(value))
+            _STATE_IMAGES.move_to_end(str(path))
+            while len(_STATE_IMAGES) > _STATE_IMAGE_MAX:
+                _STATE_IMAGES.popitem(last=False)
+        return value
+    return dict(cached[1])
 
 
 def session_delete_pending(session_id: str) -> bool:
@@ -386,7 +440,7 @@ def abandon_failed_operation(kind: str, resource_id: str, expected_kind: str) ->
         ):
             return False
         archived = (
-            session_paths(resource_id)[1].exists() if kind == "session" else False
+            session_location(resource_id).archived_exists if kind == "session" else False
         )
         value.update(blocked=archived, write_blocked=archived, deleted=False)
         operation.update(status="completed", stop_pending=False, result={})
@@ -417,33 +471,135 @@ def set_visibility(
         save_locked(kind, resource_id, value)
 
 
-def session_paths(
-    session_id: str, *, sessions_root: Path | None = None
-) -> tuple[Path, Path]:
-    validate_id(session_id)
-    root = get_agent_sessions_dir() if sessions_root is None else sessions_root
-    active, archived = root / session_id, root.parent / "sessions_archived" / session_id
-    for path in (active, archived):
-        from jiuwenswarm.runtime.kernel import canonical_path
+class SessionLocation(NamedTuple):
+    """Storage directories of one Session after the escape check."""
 
+    active: Path
+    archived: Path
+    active_exists: bool
+    archived_exists: bool
+
+
+class _LocatedSession(NamedTuple):
+    active: Path
+    archived: Path
+    active_entry: os.stat_result | None
+    archived_entry: os.stat_result | None
+
+
+# Directory identities that passed the escape check, newest first. A worker
+# serves bounded concurrency while list and inventory paths touch every Session.
+_SESSION_LOCATION_MAX = 2048
+_SESSION_LOCATION_STAMPS: OrderedDict[
+    tuple[str, str], tuple[tuple[int, ...] | None, tuple[int, ...] | None]
+] = OrderedDict()
+_SESSION_LOCATION_LOCK = threading.Lock()
+
+
+def _entry_stat(path: Path) -> os.stat_result | None:
+    """Return the lstat of a directory entry, or ``None`` when there is none."""
+    try:
+        return os.lstat(path)
+    except OSError as exc:
+        if exc.errno in _ABSENT_ERRNOS or getattr(exc, "winerror", None) in _ABSENT_WINERRORS:
+            return None
+        raise
+
+
+def _entry_stamp(entry: os.stat_result | None) -> tuple[int, ...] | None:
+    if entry is None:
+        return None
+    return entry.st_dev, entry.st_ino, entry.st_mode, getattr(entry, "st_reparse_tag", 0)
+
+
+def _is_directory(entry: os.stat_result | None) -> bool:
+    return entry is not None and stat.S_ISDIR(entry.st_mode)
+
+
+def _escapes_managed_storage(path: Path) -> bool:
+    from jiuwenswarm.runtime.kernel import canonical_path
+
+    return Path(canonical_path(path)).parent != Path(canonical_path(path.parent))
+
+
+def _locate_session(
+    session_id: str, root: Path, *, cached: bool
+) -> _LocatedSession:
+    """Check both storage areas of one Session and report what is there.
+
+    The escape check is remembered per directory identity, so it only repeats
+    when an entry appears or is replaced. Whether a directory exists is read
+    on every call; ``cached`` decides whether the identities are remembered.
+    """
+    validate_id(session_id)
+    active, archived = root / session_id, root.parent / "sessions_archived" / session_id
+    active_entry, archived_entry = _entry_stat(active), _entry_stat(archived)
+    stamps = _entry_stamp(active_entry), _entry_stamp(archived_entry)
+    key = (str(root), session_id)
+    with _SESSION_LOCATION_LOCK:
+        validated = _SESSION_LOCATION_STAMPS.get(key) if cached else None
+    if validated == stamps:
+        return _LocatedSession(active, archived, active_entry, archived_entry)
+    for path, entry in ((active, active_entry), (archived, archived_entry)):
         # Junctions and symlinks must never widen physical deletion scope.
-        if path.is_symlink() or (
-            path.exists() and Path(canonical_path(path)).parent != Path(canonical_path(path.parent))
-        ):
+        if entry is not None and (stat.S_ISLNK(entry.st_mode) or _escapes_managed_storage(path)):
             raise LifecycleError("BAD_REQUEST", "session path escapes managed storage")
-    if active.exists() and archived.exists():
+    if active_entry is not None and archived_entry is not None:
         raise LifecycleError(
             "SESSION_ID_CONFLICT", "session exists in both storage areas"
         )
-    return active, archived
+    if cached:
+        with _SESSION_LOCATION_LOCK:
+            _SESSION_LOCATION_STAMPS[key] = stamps
+            _SESSION_LOCATION_STAMPS.move_to_end(key)
+            while len(_SESSION_LOCATION_STAMPS) > _SESSION_LOCATION_MAX:
+                _SESSION_LOCATION_STAMPS.popitem(last=False)
+    return _LocatedSession(active, archived, active_entry, archived_entry)
+
+
+def session_location(session_id: str) -> SessionLocation:
+    """Return a Session's validated storage directories and whether each exists.
+
+    Symlinks and junctions at either location, and entries that resolve
+    outside the sessions root, raise ``LifecycleError`` as before. Archive,
+    restore and deletion by any process stay visible on the next call:
+    existence is read from that call, only the resolution check is reused.
+
+    Returns:
+        The active and archived paths with their existence.
+    """
+    validate_id(session_id)
+    located = _locate_session(session_id, get_agent_sessions_dir(), cached=True)
+    return SessionLocation(
+        located.active,
+        located.archived,
+        located.active_entry is not None,
+        located.archived_entry is not None,
+    )
+
+
+def session_paths(
+    session_id: str, *, sessions_root: Path | None = None
+) -> tuple[Path, Path]:
+    if sessions_root is not None:
+        return _locate_session(session_id, sessions_root, cached=False)[:2]
+    return session_location(session_id)[:2]
 
 
 def resolve_session(
     session_id: str, *, must_exist: bool = True, sessions_root: Path | None = None
 ) -> Path:
-    active, archived = session_paths(session_id, sessions_root=sessions_root)
-    path = archived if archived.exists() else active
-    if must_exist and not path.is_dir():
+    validate_id(session_id)
+    located = _locate_session(
+        session_id,
+        get_agent_sessions_dir() if sessions_root is None else sessions_root,
+        cached=sessions_root is None,
+    )
+    if located.archived_entry is not None:
+        path, entry = located.archived, located.archived_entry
+    else:
+        path, entry = located.active, located.active_entry
+    if must_exist and not _is_directory(entry):
         raise LifecycleError("NOT_FOUND", "session not found")
     return path
 
@@ -552,7 +708,7 @@ def projection(
     blocked = bool(value.get("blocked"))
     if kind == "session":
         blocked = blocked or (
-            session_paths(resource_id)[1].exists() if archived is None else archived
+            session_location(resource_id).archived_exists if archived is None else archived
         )
         if project_id:
             parent = projection("project", project_id, value=project_value)
@@ -599,10 +755,10 @@ def checked_session_path(session_id: str) -> tuple[Path, dict]:
             "SESSION_ARCHIVED",
             "session is archived",
         )
-    active, archived = session_paths(session_id)
-    if archived.exists():
+    location = session_location(session_id)
+    if location.archived_exists:
         raise LifecycleError("SESSION_ARCHIVED", "session is archived")
-    return active, session_state
+    return location.active, session_state
 
 
 def _guard_resources(session_id: str, project_id: str) -> dict:
@@ -653,7 +809,7 @@ def write_guard(session_id: str, generation: int | None = None) -> None:
     value = state("session", session_id)
     if (
         value.get("write_blocked", value.get("blocked", False))
-        or session_paths(session_id)[1].exists()
+        or session_location(session_id).archived_exists
     ):
         raise LifecycleError("OPERATION_IN_PROGRESS", "session writes are isolated")
     current = value.get("generation", 0)
@@ -788,7 +944,7 @@ def release_runtime(session_id: str) -> None:
 
 def visible(meta: dict) -> bool:
     sid = str(meta.get("session_id") or "")
-    archived = bool(sid and session_paths(sid)[1].exists())
+    archived = bool(sid and session_location(sid).archived_exists)
     return not archived
 
 
