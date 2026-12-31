@@ -262,7 +262,7 @@ class _InboundGatewayServer:
                 await task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway.stop ignored asyncio.CancelledError: %s",
+                    "app_gateway._InboundGatewayServer.stop ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
 
@@ -3070,7 +3070,7 @@ async def _run_with_telemetry(
                 await prewarm_sync_debounce_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
         if prewarm_sync_task is not None:
@@ -3079,7 +3079,7 @@ async def _run_with_telemetry(
                 await prewarm_sync_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
         await a2a_manager.stop()
@@ -3089,7 +3089,7 @@ async def _run_with_telemetry(
                 await gateway_server_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
         await gateway_server.stop()
@@ -3102,7 +3102,7 @@ async def _run_with_telemetry(
                 await web_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
         if web_channel is not None:
@@ -3114,7 +3114,7 @@ async def _run_with_telemetry(
                 await feishu_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await feishu_channel.stop()
@@ -3124,7 +3124,7 @@ async def _run_with_telemetry(
                 await task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             channel = feishu_enterprise_channels.get(bot_key)
@@ -3136,7 +3136,7 @@ async def _run_with_telemetry(
                 await xiaoyi_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await xiaoyi_channel.stop()
@@ -3150,7 +3150,7 @@ async def _run_with_telemetry(
                         await task
                     except asyncio.CancelledError as exc:
                         logger.debug(
-                            "app_gateway._on_leader_role_change ignored asyncio.CancelledError: %s",
+                            "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                             type(exc).__name__,
                         )
                 await ch.stop()
@@ -3161,7 +3161,7 @@ async def _run_with_telemetry(
                 await dingtalk_task
             except (TypeError, asyncio.CancelledError) as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored (TypeError, asyncio.CancelledError): %s",
+                    "app_gateway._run_with_telemetry ignored (TypeError, asyncio.CancelledError): %s",
                     type(exc).__name__,
                 )
             await dingtalk_channel.stop()
@@ -3171,7 +3171,7 @@ async def _run_with_telemetry(
                 await telegram_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await telegram_channel.stop()
@@ -3181,7 +3181,7 @@ async def _run_with_telemetry(
                 await discord_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await discord_channel.stop()
@@ -3191,7 +3191,7 @@ async def _run_with_telemetry(
                 await slack_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await slack_channel.stop()
@@ -3201,7 +3201,7 @@ async def _run_with_telemetry(
                 await whatsapp_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await whatsapp_channel.stop()
@@ -3211,7 +3211,7 @@ async def _run_with_telemetry(
                 await wecom_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await wecom_channel.stop()
@@ -3221,7 +3221,7 @@ async def _run_with_telemetry(
                 await wechat_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await wechat_channel.stop()
@@ -3231,7 +3231,7 @@ async def _run_with_telemetry(
                 await ssh_task
             except asyncio.CancelledError as exc:
                 logger.debug(
-                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
                     type(exc).__name__,
                 )
             await ssh_channel.stop()
@@ -3261,7 +3261,7 @@ async def _run_with_telemetry(
             await _cleanup_task
         except (asyncio.CancelledError, Exception) as exc:
             logger.debug(
-                "app_gateway._apply_channel_config ignored (asyncio.CancelledError, Exception): %s",
+                "app_gateway._run_with_telemetry ignored (asyncio.CancelledError, Exception): %s",
                 type(exc).__name__,
             )
 
