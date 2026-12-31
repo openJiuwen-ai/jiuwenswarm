@@ -1,5 +1,7 @@
 # 工具 / 中断用户可见模板。key 集合须与 en.yaml 一致。
 
+skills.publish.expert_reference_unsupported: "该 SwarmSkill 的脚本使用了 agent_template，暂不支持发布，请移除专家引用后重试。"
+
 team.smart_permission.mixed_fallback: "本团队的成员或混合能力不支持智能审批，将保留原配置并沿用普通审批。全局智能审批偏好保持不变。"
 
 tools.send_file.silent_forbidden: "静默模式禁止 send_file_to_user；请直接用文件写入工具生成 Skill 目录，不要投递文件给用户。"

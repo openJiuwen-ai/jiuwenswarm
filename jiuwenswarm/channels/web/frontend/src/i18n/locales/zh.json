@@ -9620,6 +9620,7 @@
     },
     "errors": {
       "desktopNotReady": "桌面浏览器功能尚未就绪，请重试。",
+      "swarmSkillExpertReference": "该 SwarmSkill 的脚本使用了 agent_template，暂不支持发布，请移除专家引用后重试。",
       "popupBlocked": "浏览器阻止了授权窗口，请允许打开新标签页。",
       "openBrowserFailed": "无法打开系统浏览器，请重试。",
       "oauthUnavailable": "OAuth 登录不可用"

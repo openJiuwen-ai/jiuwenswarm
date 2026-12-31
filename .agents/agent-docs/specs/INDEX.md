@@ -789,6 +789,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_06_swarm-skill-publish-check](jiuwenswarm/server/runtime/skill/S_06_swarm-skill-publish-check.md) | S | SwarmSkill 发布时的专家引用检查 | wangcan103 | — |
 
 <a id="module-symphony-integration"></a>
 
@@ -827,6 +828,7 @@ generated: true
 | [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 | [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
+| [S_06_swarm-skill-publish-check](jiuwenswarm/server/runtime/skill/S_06_swarm-skill-publish-check.md) | S | SwarmSkill 发布时的专家引用检查 | wangcan103 | — |
 
 <a id="module-worker-dispatch"></a>
 

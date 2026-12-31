@@ -71,6 +71,15 @@ test('third-party node resolves to its CLI brand identity', () => {
   assert.deepEqual(workflowAgentIdentity({ agent_type: 'claude' }), { cliAgent: 'claude' });
 });
 
+test('third-party expert nodes retain both their runtime and expert template', () => {
+  for (const agent_type of ['codex', 'claude', 'custom-harness']) {
+    assert.deepEqual(
+      workflowAgentIdentity({ agent_type, kind: 'agent', agent_template: 'design/ux-expert' }),
+      { cliAgent: agent_type, agentTemplate: 'design/ux-expert' },
+    );
+  }
+});
+
 test('human node resolves to the human_agent role', () => {
   assert.deepEqual(workflowAgentIdentity({ kind: 'human' }), { role: 'human_agent' });
 });

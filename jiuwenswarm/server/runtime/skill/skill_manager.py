@@ -4769,6 +4769,7 @@ class SkillManager:
                     PublishIdentity("skill", skill_name, plugin_version),
                     {"description": description, "display_name": display_name}, Path(staging),
                     exclude_paths=(zip_path,),
+                    for_publish=False,
                 )
                 shutil.copyfile(package.artifact_path, zip_path)
                 checksum = package.artifact_sha256
@@ -5436,6 +5437,8 @@ class SkillManager:
 
     async def handle_skills_team_skills_hub_publish(self, params: dict) -> dict:
         """发布 TeamSkills；成功后仅写入本地远端发布元数据."""
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_adapters import PublishValidationError
+
         auth = self._resolve_teamskills_hub_auth(params)
         if auth.get("error"):
             return {"success": False, "detail": str(auth["error"])}
@@ -5515,6 +5518,15 @@ class SkillManager:
             raise
         except Exception as exc:
             logger.error("Team Skills Hub 发布失败: %s", exc)
+            if isinstance(exc, PublishValidationError) and exc.code == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED":
+                from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+                return {
+                    "success": False,
+                    "detail": t("skills.publish.expert_reference_unsupported", language=resolved_runtime_language()),
+                    "detail_key": "assetPublish.errors.swarmSkillExpertReference",
+                    "code": exc.code,
+                }
             return {
                 "success": False,
                 "detail": str(exc)[:500],

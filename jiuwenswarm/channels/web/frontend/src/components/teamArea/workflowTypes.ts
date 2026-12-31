@@ -387,17 +387,17 @@ export function verifyRoundText(
 }
 
 /**
- * 节点身份 → 头像身份：三方节点认 CLI 品牌脸，人类节点认人类脸，专家节点带成员名
- * 让头像组件去专家团包里取图；native 节点给空身份，只按名字哈希取插画，不回落名册。
- * agent_type 优先于 kind：三方节点永远不是人；专家与 agent_type 在引擎侧互斥。
+ * Preserve both the runtime avatar and the expert badge for external experts.
+ * CLI identity takes precedence over human identity; native nodes without a
+ * template keep an empty identity rather than falling back to the roster.
  */
 export function workflowAgentIdentity(
   agent: Pick<WorkflowAgent, 'agent_type' | 'kind' | 'agent_template'>,
 ): TeamMemberIdentity {
-  if (agent.agent_type) return { cliAgent: agent.agent_type };
+  const expertIdentity = agent.agent_template ? { agentTemplate: agent.agent_template } : {};
+  if (agent.agent_type) return { cliAgent: agent.agent_type, ...expertIdentity };
   if (agent.kind === 'human') return { role: 'human_agent' };
-  if (agent.agent_template) return { agentTemplate: agent.agent_template };
-  return {};
+  return expertIdentity;
 }
 
 
