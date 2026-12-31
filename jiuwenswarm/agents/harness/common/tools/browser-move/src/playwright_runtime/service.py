@@ -97,9 +97,12 @@ def _install_browser_shutdown_hook() -> None:
     if previous is signal.SIG_DFL:
         try:
             signal.signal(signal.SIGTERM, _handle_sigterm)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as exc:
             # Not in the main thread or unsupported platform; atexit still covers it.
-            pass
+            logger.debug(
+                "service._install_browser_shutdown_hook ignored (ValueError, OSError): %s",
+                type(exc).__name__,
+            )
 
 
 def _register_browser_service_for_shutdown(service: "BrowserService") -> None:
@@ -148,8 +151,11 @@ def extract_json_object(text: Any) -> Dict[str, Any]:
                 parsed = json.loads(block)
                 if isinstance(parsed, dict):
                     return parsed
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "service.extract_json_object ignored Exception: %s",
+                    type(exc).__name__,
+                )
 
     first = raw.find("{")
     last = raw.rfind("}")
@@ -159,8 +165,11 @@ def extract_json_object(text: Any) -> Dict[str, Any]:
             parsed = json.loads(snippet)
             if isinstance(parsed, dict):
                 return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "service.extract_json_object ignored Exception: %s",
+                type(exc).__name__,
+            )
 
     return {}
 
@@ -223,8 +232,11 @@ class BrowserService:
                 parsed = json.loads(raw)
                 if isinstance(parsed, list):
                     return [str(x).strip() for x in parsed if str(x).strip()]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "service._parse_env_args ignored Exception: %s",
+                    type(exc).__name__,
+                )
         return [part for part in shlex.split(raw) if part]
 
     @staticmethod
@@ -773,8 +785,11 @@ class BrowserService:
             try:
                 source_resolved.relative_to(target_dir_resolved)
                 return source_resolved
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logger.debug(
+                    "service._ensure_screenshot_in_folder ignored ValueError: %s",
+                    type(exc).__name__,
+                )
 
             target_path = self._screenshots_dir / source_path.name
             if target_path.exists():
@@ -1357,8 +1372,11 @@ class BrowserService:
                         )
                         try:
                             await self._reset_browser_runtime()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug(
+                                "service.run_task ignored Exception: %s",
+                                type(exc).__name__,
+                            )
 
     async def shutdown(self) -> None:
         self._cancel_idle_recycle()

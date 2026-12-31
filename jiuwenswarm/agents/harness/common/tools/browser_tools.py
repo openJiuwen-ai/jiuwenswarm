@@ -148,8 +148,11 @@ def _close_slot_log_handles(slot: BrowserRuntimeSlot) -> None:
             continue
         try:
             handle.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "browser_tools._close_slot_log_handles ignored Exception: %s",
+                type(exc).__name__,
+            )
         setattr(slot, attr, None)
 
 
@@ -418,8 +421,11 @@ def _parse_args(raw: str) -> list[str]:
             parsed = json.loads(raw)
             if isinstance(parsed, list):
                 return [str(x) for x in parsed]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "browser_tools._parse_args ignored Exception: %s",
+                type(exc).__name__,
+            )
     try:
         return shlex.split(raw, posix=(os.name != "nt"))
     except Exception:
@@ -1041,8 +1047,11 @@ def _result_error_text(result: Any) -> str:
                 value = fn()
                 if value is not None:
                     return str(value)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "browser_tools._result_error_text ignored Exception: %s",
+                    type(exc).__name__,
+                )
     value = getattr(result, "_error", None)
     if value is not None:
         return str(value)
@@ -1121,8 +1130,11 @@ def build_browser_runtime_mcp_config() -> McpServerConfig | None:
         timeout_s = int(timeout_raw)
         if timeout_s > 0:
             params["timeout_s"] = timeout_s
-    except ValueError:
-        pass
+    except ValueError as exc:
+        logger.debug(
+            "browser_tools.build_browser_runtime_mcp_config ignored ValueError: %s",
+            type(exc).__name__,
+        )
 
     sid, aid = resolve_env_ns()
     subprocess_env = _build_browser_runtime_subprocess_env(

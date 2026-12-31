@@ -75,8 +75,11 @@ def _kill_chrome_by_user_data_dir(user_data_dir: str) -> int:
                         timeout=10,
                     )
                     killed += 1
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "managed_browser._kill_chrome_by_user_data_dir ignored Exception: %s",
+                type(exc).__name__,
+            )
     else:
         try:
             result = subprocess.run(
@@ -91,8 +94,11 @@ def _kill_chrome_by_user_data_dir(user_data_dir: str) -> int:
                     if pid_str.isdigit():
                         subprocess.run(["kill", "-9", pid_str], capture_output=True, timeout=5)
                         killed += 1
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "managed_browser._kill_chrome_by_user_data_dir ignored Exception: %s",
+                type(exc).__name__,
+            )
 
     return killed
 
