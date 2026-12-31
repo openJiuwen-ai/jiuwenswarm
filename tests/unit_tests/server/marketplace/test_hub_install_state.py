@@ -223,6 +223,78 @@ def test_writes_take_a_cross_process_lock(tmp_path: Path) -> None:
     assert (tmp_path / "hub_state.json.lock").exists()
 
 
+def test_upsert_preserves_unparseable_records(tmp_path: Path) -> None:
+    old = {
+        "asset_id": "old",
+        "kind": "mcp",
+        "package_id": "notes",
+        "source_id": "team",
+        "checksum_sha256": "abc",
+        "installed_at": "2026-12-01",
+    }
+    ledger = tmp_path / "hub_state.json"
+    ledger.write_text(json.dumps({"packages": [old, "invalid"]}), encoding="utf-8")
+    store = HubInstallStateStore(tmp_path)
+    store.upsert(_record("new", "new-mcp"))
+    packages = json.loads(ledger.read_text(encoding="utf-8"))["packages"]
+    assert any(
+        isinstance(item, dict) and item.get("asset_id") == "new"
+        for item in packages
+    )
+    assert old in packages
+    assert "invalid" in packages
+    assert store.get("old") is None
+    assert store.get("new").package_id == "new-mcp"
+
+
+def test_remove_preserves_unparseable_records(tmp_path: Path) -> None:
+    old = {
+        "asset_id": "old",
+        "kind": "mcp",
+        "package_id": "notes",
+        "source_id": "team",
+        "checksum_sha256": "abc",
+        "installed_at": "2026-12-01",
+    }
+    ledger = tmp_path / "hub_state.json"
+    ledger.write_text(json.dumps({"packages": [old]}), encoding="utf-8")
+    store = HubInstallStateStore(tmp_path)
+    store.upsert(_record("new", "new-mcp"))
+    store.remove("new")
+    assert store.get("new") is None
+    assert json.loads(ledger.read_text(encoding="utf-8"))["packages"] == [old]
+
+
+def test_same_identity_update_replaces_unparseable_record(tmp_path: Path) -> None:
+    old = {
+        "asset_id": "old",
+        "kind": "mcp",
+        "package_id": "notes",
+        "source_id": "team",
+        "checksum_sha256": "abc",
+        "installed_at": "2026-12-01",
+    }
+    ledger = tmp_path / "hub_state.json"
+    ledger.write_text(json.dumps({"packages": [old]}), encoding="utf-8")
+    store = HubInstallStateStore(tmp_path)
+    store.upsert(
+        HubInstallRecord(
+            asset_id="old",
+            kind="mcp",
+            version="1.0.0",
+            checksum_sha256="xyz",
+            installed_at="2026-12-23",
+            package_id="notes",
+            source_id="team",
+        )
+    )
+    packages = json.loads(ledger.read_text(encoding="utf-8"))["packages"]
+    assert len(packages) == 1
+    assert packages[0]["version"] == "1.0.0"
+    store.remove("old", source_id="team")
+    assert json.loads(ledger.read_text(encoding="utf-8"))["packages"] == []
+
+
 def test_corrupt_ledger_is_reported_instead_of_erased(tmp_path: Path) -> None:
     """A half-written ledger must not be replaced by the next upsert."""
     ledger = tmp_path / "hub_state.json"

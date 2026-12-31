@@ -124,6 +124,14 @@ def _should_exclude_rel_path(name: str, path: Path, excluded_absolute: set[Path]
     return name.startswith(".env") and name not in ALLOWED_ENV_TEMPLATES
 
 
+def is_excluded_rel_path(relative: str | PurePosixPath) -> bool:
+    """Whether a package-relative file path is excluded from publish archives."""
+    path = PurePosixPath(str(relative).replace("\\", "/"))
+    if any(part.casefold() in EXCLUDED_DIRS for part in path.parts[:-1]):
+        return True
+    return _should_exclude_rel_path(path.name.casefold(), Path(path.name), set())
+
+
 def _check_file_limits(
     files: list[Path], info: os.stat_result, rel: str, total: int, limits: ArchiveLimits
 ) -> None:

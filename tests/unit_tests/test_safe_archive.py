@@ -20,6 +20,7 @@ from jiuwenswarm.common.safe_archive import (
     collect_archive_files,
     copy_files_digest,
     extract_archive_safely,
+    is_excluded_rel_path,
     pack_directory_single_root,
     validate_archive_root_name,
     validate_environment_template,
@@ -109,6 +110,16 @@ def test_collect_exclude_paths_only_drops_listed(source):
         "dist/note.txt",
     }
     assert "dist/result.zip" in excluded
+
+
+def test_is_excluded_rel_path_matches_archive_rules():
+    assert is_excluded_rel_path("config/credentials.json")
+    assert is_excluded_rel_path("config/token.json")
+    assert is_excluded_rel_path("out/token-schema.json")
+    assert is_excluded_rel_path("config/item.key")
+    assert is_excluded_rel_path(".env")
+    assert not is_excluded_rel_path("config/token-schema.json")
+    assert not is_excluded_rel_path(".env.example")
 
 
 def test_collect_rejects_symlinked_file(source, tmp_path):

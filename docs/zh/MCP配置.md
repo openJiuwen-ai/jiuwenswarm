@@ -74,6 +74,27 @@ mcp:
 | **sse** | 远程 HTTP 服务 | Server-Sent Events 协议。适合已有 HTTP 服务端 |
 | **streamable-http** | 远程 HTTP 服务（推荐） | 基于 HTTP 的流式协议，性能优于 SSE。推荐远程服务使用 |
 
+### Windows 排查：stdio 服务输出中文时连接失败
+
+MCP stdio 协议按 UTF-8 传输 JSON；Windows 下 Python 子进程的 stdout 管道默认使用系统代码页（如 GBK/CP936）。服务端工具描述或返回内容含中文时，若按默认编码输出，会出现 `UnicodeDecodeError: 'utf-8' codec can't decode byte ...`，连接/注册最终可能只显示 `mcp server add failed ... Cancelled via cancel scope`。
+
+在 Windows 下使用 `command: python`（或 `python3` / `py`，含带版本号或 `.exe` 的路径）启动 stdio 服务时，无需在配置中额外设置编码：只要 `env` 中未显式设置 `PYTHONIOENCODING`，JiuwenSwarm 就会自动为子进程注入 `PYTHONIOENCODING=utf-8`。仅当使用包装脚本、`uv run` 等其他启动方式，或需要覆盖默认编码时，才需要手动配置：
+
+```yaml
+mcp:
+  servers:
+    - name: my-python-tool
+      enabled: true
+      transport: stdio
+      command: python
+      args: ["path/to/server.py", "--transport", "stdio"]
+      env:
+        PYTHONIOENCODING: "utf-8"
+        PYTHONUTF8: "1"
+```
+
+也可以在 `args` 中加入 `-X utf8`，或在服务端启动 `stdio` 前调用 `sys.stdout.reconfigure(encoding="utf-8")`。
+
 ### Windows 排查：能列出工具，首次调用却超时
 
 如果本地 Python `stdio` 服务能响应 `tools/list`，但首次调用计算工具时卡住，请检查工具函数是否在调用时才导入 `scipy.linalg` 等模块。在部分 Windows 环境中，后台线程正在读取标准输入管道时，首次加载数值库可能发生阻塞。详见 [MCP Python SDK 上游分析](https://github.com/modelcontextprotocol/python-sdk/issues/2832#issuecomment-4680570691)。

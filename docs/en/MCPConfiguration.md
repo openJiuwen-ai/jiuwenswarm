@@ -74,6 +74,27 @@ The `servers` field is a YAML list. An omitted or blank value is treated as an e
 | **sse** | Remote HTTP servers | Server-Sent Events protocol. Suitable for existing HTTP servers |
 | **streamable-http** | Remote HTTP servers (recommended) | HTTP-based streaming protocol with better performance than SSE. Recommended for remote servers |
 
+### Windows troubleshooting: stdio server fails on Chinese output
+
+The MCP stdio protocol transports JSON as UTF-8, while Python child processes on Windows default to the system code page (such as GBK/CP936) for piped stdout. If tool descriptions or results contain Chinese and the server uses the default encoding, decoding fails with `UnicodeDecodeError: 'utf-8' codec can't decode byte ...`, and connection/registration may only surface `mcp server add failed ... Cancelled via cancel scope`.
+
+On Windows, when `command` is `python`, `python3`, or `py` (including versioned names or `.exe` paths), no encoding configuration is required: unless `PYTHONIOENCODING` is explicitly set in `env`, JiuwenSwarm automatically injects `PYTHONIOENCODING=utf-8` into the child process. Manual configuration is only needed for other launchers such as wrapper scripts or `uv run`, or when overriding the encoding:
+
+```yaml
+mcp:
+  servers:
+    - name: my-python-tool
+      enabled: true
+      transport: stdio
+      command: python
+      args: ["path/to/server.py", "--transport", "stdio"]
+      env:
+        PYTHONIOENCODING: "utf-8"
+        PYTHONUTF8: "1"
+```
+
+You can also add `-X utf8` to `args`, or call `sys.stdout.reconfigure(encoding="utf-8")` before starting the server's `stdio` transport.
+
 ### Windows troubleshooting: tools are listed but the first call times out
 
 If a local Python `stdio` server responds to `tools/list` but the first call to a numerical tool hangs, check whether the tool imports a module such as `scipy.linalg` inside its handler. On some Windows systems, loading a numerical library for the first time can block while a background thread is reading from the stdin pipe. See the [upstream MCP Python SDK discussion](https://github.com/modelcontextprotocol/python-sdk/issues/2832#issuecomment-4680570691).
