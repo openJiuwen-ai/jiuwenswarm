@@ -53,13 +53,13 @@ mcp:
 | `name` | string | 是 | 服务标识，需全局唯一 |
 | `enabled` | bool | 是 | 是否启用该服务 |
 | `transport` | string | 是 | 传输协议：`stdio`、`sse`、`streamable-http` |
-| `command` | string | stdio 时必填 | 启动命令（如 `python`、`npx`） |
-| `args` | list | 否 | 命令参数列表 |
+| `command` | string | stdio 时必填 | 启动命令，仅允许 `node` / `python`、`pythonw`（可带版本号，如 `python3.11`）/ `npx` / `uvx`（含 `.exe/.cmd/.bat` 后缀与绝对路径） |
+| `args` | list | 否 | 命令参数列表；禁止 `-e` / `--eval` / `-c` / `--command` / `-i` 及 `-e=` / `--eval=` / `-c=` / `--command=` 前缀（内联执行代码） |
 | `cwd` | string | 否 | 工作目录 |
-| `env` | map | 否 | 传给子进程的环境变量 |
+| `env` | map | 否 | 传给子进程的环境变量（明文写入配置文件，勿直接填密钥） |
 | `url` | string | sse/streamable-http 时必填 | 服务端地址 |
 | `headers` | map | 否 | 请求头（如 Authorization） |
-| `timeout_s` | int | 否 | 请求超时秒数 |
+| `timeout_s` | number | 否 | 工具调用超时秒数，stdio 与远程通用；正数（整数或小数），`0`、负数、布尔与字符串会被忽略，缺省 30s |
 
 ---
 
@@ -70,6 +70,31 @@ mcp:
 | **stdio** | 本地工具服务 | Agent 启动子进程，通过标准输入/输出通信。适合本地 Python/Node 脚本 |
 | **sse** | 远程 HTTP 服务 | Server-Sent Events 协议。适合已有 HTTP 服务端 |
 | **streamable-http** | 远程 HTTP 服务（推荐） | 基于 HTTP 的流式协议，性能优于 SSE。推荐远程服务使用 |
+
+---
+
+## stdio 准入限制
+
+后端对 stdio 形态的 MCP 配置做权威校验（配置写盘与注册路径共用同一套规则）：
+
+| 限制 | 规则 | 违反结果 |
+|------|------|----------|
+| 命令白名单 | 仅 `node`、`python` / `pythonw`（可带版本号，如 `python3.11`）及其 `.exe/.cmd/.bat`、`npx`、`uvx`；支持绝对路径 | 拒绝写入配置（`ValueError` / `MCP_BAD_REQUEST`） |
+| 危险参数 | `args` 禁止 `-e` / `--eval` / `-c` / `--command` / `-i` 及 `-e=` / `--eval=` / `-c=` / `--command=` 前缀 | 同上 |
+| 企业版 | stdio 一律拒绝 | `MCP_FORBIDDEN` |
+
+被拒绝的配置不会写入 `config.yaml`、不会触发 reload，也不会拉起子进程；`config.yaml` 中已存在的非白名单 stdio 条目在注册阶段会被跳过并记录告警。
+
+## `timeout_s` 说明
+
+| 项 | 说明 |
+|------|------|
+| 适用形态 | stdio 与远程 `sse` / `streamable-http` 均支持 |
+| 取值 | 正数秒（整数或小数）；`0`、负数、布尔与字符串会被丢弃 |
+| 生效位置 | 写入 `config.yaml` 条目，并应用到 MCP 客户端工具调用超时 |
+| 缺省 | 不填则不写该字段，按既有默认（30s）执行 |
+
+> `env` 以明文写入 `config.yaml`：请勿直接填写密钥，改用部署注入或 `${VAR}` 占位。
 
 ---
 

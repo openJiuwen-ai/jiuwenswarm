@@ -53,13 +53,13 @@ mcp:
 | `name` | string | Yes | Server identifier; must be globally unique |
 | `enabled` | bool | Yes | Whether to enable this server |
 | `transport` | string | Yes | Transport protocol: `stdio`, `sse`, or `streamable-http` |
-| `command` | string | Required for stdio | Launch command (e.g. `python`, `npx`) |
-| `args` | list | No | Command arguments |
+| `command` | string | Required for stdio | Launch command; only `node`, `python` / `pythonw` (versioned names such as `python3.11` allowed), `npx`, and `uvx` are accepted (`.exe/.cmd/.bat` suffixes and absolute paths allowed) |
+| `args` | list | No | Command arguments; `-e` / `--eval` / `-c` / `--command` / `-i` and the `-e=` / `--eval=` / `-c=` / `--command=` prefixes are rejected (inline code execution) |
 | `cwd` | string | No | Working directory |
-| `env` | map | No | Environment variables passed to the subprocess |
+| `env` | map | No | Environment variables passed to the subprocess (stored in plain text; do not put secrets here) |
 | `url` | string | Required for sse/streamable-http | Server URL |
 | `headers` | map | No | Request headers (e.g. Authorization) |
-| `timeout_s` | int | No | Request timeout in seconds |
+| `timeout_s` | number | No | Tool call timeout in seconds, for both stdio and remote servers; positive number (int or float), `0`, negatives, booleans and strings are ignored, defaults to 30s |
 
 ---
 
@@ -70,6 +70,31 @@ mcp:
 | **stdio** | Local tool servers | Agent launches a subprocess and communicates via stdin/stdout. Suitable for local Python/Node scripts |
 | **sse** | Remote HTTP servers | Server-Sent Events protocol. Suitable for existing HTTP servers |
 | **streamable-http** | Remote HTTP servers (recommended) | HTTP-based streaming protocol with better performance than SSE. Recommended for remote servers |
+
+---
+
+## stdio Admission Rules
+
+The backend enforces stdio MCP admission authoritatively (the same rules apply when persisting configuration and when registering servers):
+
+| Rule | Details | Result on violation |
+|------|---------|---------------------|
+| Command allowlist | Only `node`, `python` / `pythonw` (versioned names such as `python3.11` allowed) and their `.exe/.cmd/.bat` shims, `npx`, and `uvx`; absolute paths are allowed | Configuration is rejected (`ValueError` / `MCP_BAD_REQUEST`) |
+| Dangerous arguments | `args` may not contain `-e` / `--eval` / `-c` / `--command` / `-i`, nor the `-e=` / `--eval=` / `-c=` / `--command=` prefixes | Same as above |
+| Enterprise edition | stdio is always rejected | `MCP_FORBIDDEN` |
+
+Rejected configurations are not written to `config.yaml`, do not trigger a reload, and never spawn a subprocess. Existing non-allowlisted stdio entries in `config.yaml` are skipped at registration time with a warning.
+
+## `timeout_s` Details
+
+| Item | Description |
+|------|-------------|
+| Applies to | Both stdio and remote `sse` / `streamable-http` servers |
+| Values | Positive seconds (int or float); `0`, negatives, booleans and strings are dropped |
+| Where it takes effect | Stored on the `config.yaml` entry and applied to MCP client tool call timeouts |
+| Default | Omitted when not provided; the existing default (30s) applies |
+
+> `env` is stored in plain text in `config.yaml`: do not put secrets there; use deployment injection or `${VAR}` placeholders instead.
 
 ---
 
