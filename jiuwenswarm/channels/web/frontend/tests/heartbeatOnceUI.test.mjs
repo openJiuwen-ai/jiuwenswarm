@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { build } from 'esbuild';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
 import i18next from 'i18next';
@@ -166,6 +167,126 @@ test('runner-local three-minutes-ahead time is still past in Shanghai on the sam
     assert.equal(document.querySelector('[data-testid="cron-time-picker-hour"][data-variant="10"]').disabled, true);
     assert.equal(document.querySelector('[data-testid="cron-time-picker-hour"][data-variant="18"]').disabled, false);
   }, RealDate.parse('2026-10-21T10:00:30Z'));
+});
+
+// Render the panel and drawer together so the tests observe the actual update patch, including retries.
+await build({
+  entryPoints: ['src/components/HeartbeatPanel/index.tsx'],
+  outfile: 'node_modules/.cache/heartbeat-once-ui/panel.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  packages: 'external',
+  plugins: [{
+    name: 'heartbeat-panel-fixtures',
+    setup(builder) {
+      const mocks = {
+        '../../services/webClient': 'export const webRequest = (...args) => globalThis.heartbeatRequest(...args);',
+        '../../stores': 'export const useChatStore = {};',
+        '../ui': 'export { useDialogFocusTrap } from "./src/components/ui/useDialogFocusTrap";',
+      };
+      builder.onResolve({ filter: /.*/ }, ({ path }) => mocks[path] ? { path, namespace: 'fixture' } : undefined);
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({
+        contents: mocks[path], resolveDir: process.cwd(),
+      }));
+    },
+  }],
+});
+const { default: HeartbeatPanel } = await import('../node_modules/.cache/heartbeat-once-ui/panel.mjs');
+const control = (id) => document.querySelector(`[data-testid="heartbeat-panel-${id}"]`);
+
+async function openPanel(root, schedule, failFirst = false) {
+  const writes = [];
+  const job = {
+    id: 'check', name: 'original', prompt: 'check', schedule, timezone: 'Asia/Shanghai',
+    enabled: true, status: 'scheduled', concurrency_policy: 'skip', session_deleted_policy: 'disable',
+    max_runs: 10, run_count: 0, run_state: {},
+  };
+  globalThis.heartbeatRequest = async (method, params) => {
+    if (method === 'heartbeat.job.meta') return meta;
+    if (method === 'heartbeat.job.list') return { jobs: schedule ? [job] : [] };
+    assert.equal(method, schedule ? 'heartbeat.job.update' : 'heartbeat.job.create');
+    writes.push(schedule ? params.patch : params);
+    if (failFirst && writes.length === 1) throw new Error('retry');
+    return { job };
+  };
+  await render(root, React.createElement(HeartbeatPanel, { sessionId: 'session', onClose: () => {} }));
+  if (schedule) await click(control('task-edit-btn'));
+  return writes;
+}
+
+test.afterEach(() => { delete globalThis.heartbeatRequest; });
+
+for (const schedule of [
+  { type: 'interval', interval_seconds: 1800 },
+  { type: 'once', run_at: RealDate.parse('2026-11-01T10:05:37+08:00') / 1000 },
+  { type: 'cron', cron_expr: '0 9 * * *', timezone: 'Asia/Shanghai' },
+]) {
+  test(`renaming a heartbeat preserves its next run (${schedule.type})`, async () => {
+    await withClock('UTC', async (root) => {
+      const writes = await openPanel(root, schedule);
+      await enterText(control('name-input'), 'renamed');
+      await click(control('drawer-submit-btn'));
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].name, 'renamed');
+      assert.ok(!('schedule' in writes[0]));
+      assert.ok(!('timezone' in writes[0]));
+    });
+  });
+}
+
+test('returning to the original schedule ignores edits on an inactive tab', async () => {
+  await withClock('UTC', async (root) => {
+    const writes = await openPanel(root, { type: 'interval', interval_seconds: 1800 });
+    await click(document.querySelector('[data-testid="heartbeat-panel-schedule-tab"][data-variant="cron"]'));
+    await enterText(control('cron-input'), '0 9 * * *');
+    await click(document.querySelector('[data-testid="heartbeat-panel-schedule-tab"][data-variant="interval"]'));
+    await enterText(control('prompt-textarea'), 'changed');
+    await click(control('drawer-submit-btn'));
+    assert.equal(writes[0].prompt, 'changed');
+    assert.ok(!('schedule' in writes[0]));
+    assert.ok(!('timezone' in writes[0]));
+  });
+});
+
+test('a failed interval update keeps the original comparison point for retry', async () => {
+  await withClock('UTC', async (root) => {
+    const writes = await openPanel(root, { type: 'interval', interval_seconds: 1800 }, true);
+    await enterText(control('interval-input'), '15');
+    await click(control('drawer-submit-btn'));
+    assert.equal(control('interval-input').value, '15');
+    await click(control('drawer-submit-btn'));
+    assert.equal(writes.length, 2);
+    assert.deepEqual(writes[0].schedule, { type: 'interval', interval_seconds: 900 });
+    assert.deepEqual(writes[1], writes[0]);
+  });
+});
+
+test('editing the cron timezone sends the schedule and timezone together', async () => {
+  await withClock('UTC', async (root) => {
+    const schedule = { type: 'cron', cron_expr: '0 9 * * *', timezone: 'Asia/Shanghai' };
+    const writes = await openPanel(root, schedule);
+    const row = control('cron-row');
+    await click(row.querySelector('[data-testid="cron-simple-select-trigger"]'));
+    await click(row.querySelector('[data-testid="cron-simple-select-option"][data-variant="UTC"]'));
+    await click(control('drawer-submit-btn'));
+    assert.deepEqual(writes[0].schedule, { ...schedule, timezone: 'UTC' });
+    assert.equal(writes[0].timezone, 'UTC');
+  });
+});
+
+test('creating a heartbeat includes the untouched default schedule', async () => {
+  await withClock('UTC', async (root) => {
+    const writes = await openPanel(root);
+    await click(control('create-btn'));
+    await click(document.querySelector('[data-testid="heartbeat-panel-create-menu-item"][data-variant="manual"]'));
+    await enterText(control('name-input'), 'new');
+    await enterText(control('prompt-textarea'), 'check');
+    await click(control('drawer-submit-btn'));
+    assert.deepEqual(writes[0].schedule, { type: 'interval', interval_seconds: 1800 });
+    assert.equal(writes[0].timezone, 'Asia/Shanghai');
+    assert.equal(writes[0].enabled, true);
+  });
 });
 
 test.after(() => dom.window.close());
