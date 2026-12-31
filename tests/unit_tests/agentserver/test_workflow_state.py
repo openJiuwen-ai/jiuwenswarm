@@ -534,6 +534,27 @@ class TestWorkflowRunStateSerialization:
         assert len(snapshot["phases"][0]["agents"]) == 1
 
 
+@pytest.mark.parametrize(
+    ("elapsed", "expected_ms"),
+    [
+        ("01.001000", 1001),
+        ("01.001999", 1001),
+        ("00.000999", 0),
+        ("00.000000", 0),
+    ],
+)
+def test_workflow_duration_precision(monkeypatch, elapsed, expected_ms):
+    state = WorkflowRunState()
+    state.apply(_make_progress("workflow_started", workflow_name="test"))
+    state.started_at = "2026-06-04T10:00:00+08:00"
+    end = f"2026-06-04T10:00:{elapsed}+08:00"
+    monkeypatch.setattr(WorkflowRunState, "_now_iso", staticmethod(lambda: end))
+
+    state.apply(_make_progress("workflow_completed", text="done"))
+
+    assert state.duration_ms == expected_ms
+
+
 class TestWorkflowRunStateTimestamps:
     """Verify timestamp and duration fields."""
 
