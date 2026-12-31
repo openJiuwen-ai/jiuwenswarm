@@ -12,6 +12,8 @@ detached auth handle that stands in for ``subprocess.Popen``.
 from __future__ import annotations
 
 import shlex
+import shutil
+import subprocess
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -165,8 +167,46 @@ class TestWrapCommand:
         ):
             wrapped = cli_sandbox._wrap_command("npm install -g x")
         assert wrapped.endswith("npm install -g x")
+        assert wrapped.index("npm config get registry --global") < wrapped.index("export NPM_CONFIG_PREFIX=")
+        assert "export NPM_CONFIG_REGISTRY=" not in wrapped
         assert f"NPM_CONFIG_PREFIX={shlex.quote(str(prefix))}" in wrapped
         assert 'export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"' in wrapped
+
+    @pytest.mark.parametrize("agent_shell", [False, True])
+    def test_npm_registry_seed(self, tmp_path, agent_shell) -> None:
+        shell = shutil.which("sh")
+        if not shell or subprocess.call([shell, "-c", "command -v ln >/dev/null"]):
+            pytest.skip("Requires a POSIX shell with ln")
+        runtime = tmp_path / "cli runtime"
+        prefix = runtime / "npm"
+        (prefix / "bin").mkdir(parents=True)
+        config = prefix / "etc" / "npmrc"
+        command = "echo original >&2; exit 127"
+        with patch.object(cli_sandbox, "_runtime_dir", return_value=runtime):
+            if agent_shell:
+                wrapped = cli_sandbox.sandbox_shell_prefix() + "; " + command
+            else:
+                wrapped = cli_sandbox._wrap_command(command)
+
+        def run(setup: str) -> None:
+            script = "unset NPM_CONFIG_PREFIX NPM_CONFIG_REGISTRY npm_config_registry; " + setup + "; " + wrapped
+            result = subprocess.run([shell, "-ec", script], capture_output=True, text=True, check=False)
+            assert (result.returncode, result.stdout, result.stderr) == (127, "", "original\n")
+
+        mirror = 'npm() { echo https://mirror.invalid/; }'
+        run("PATH=/nonexistent")
+        run("npm() { echo undefined; }")
+        run("npm() { echo https://user:password@mirror.invalid/; }")
+        run("export NPM_CONFIG_REGISTRY=https://env.invalid/; " + mirror)
+        assert not config.exists()
+        config.parent.touch()
+        run(mirror)
+        config.parent.unlink()
+        run(mirror)
+        assert config.read_text() == "registry=https://mirror.invalid/\n"
+        config.write_text("registry=https://custom.invalid/\n")
+        run(mirror)
+        assert config.read_text() == "registry=https://custom.invalid/\n"
 
     def test_writable_home_is_exported(self, tmp_path) -> None:
         """A non-root sandbox with HOME=/ cannot write /.local; the wrapper

@@ -1317,6 +1317,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [B_20261229_1526_mcp-vault-shared-handle](bugfix/jiuwenswarm/server/runtime/B_20261229_1526_mcp-vault-shared-handle.md) | B | 修复 MCP 凭据保存与模型密钥共用 vault 时的同进程重复打开失败 | liangfuqi | 无独立 D：对 S_04_workspace-secrets 存储契约的小范围修复，未单独立项设计。 |
+| [B_20261231_1050_mcp-sandbox-npm-registry](bugfix/jiuwenswarm/server/runtime/B_20261231_1050_mcp-sandbox-npm-registry.md) | B | 修复沙箱 CLI 切换 npm 安装目录后丢失镜像源 | kdgmpw | 无独立 D：维持 npm 原有配置优先级的局部修复，无独立设计。 |
 | [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
