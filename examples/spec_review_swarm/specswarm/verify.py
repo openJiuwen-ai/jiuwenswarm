@@ -11,13 +11,25 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+
+import logging
+
+logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+logger = logging.getLogger(__name__)
+
+
+def _log(*args):
+    """通过 logging 输出与 CLI 等价的文本，保持脚本输出契约不变。"""
+    logger.info(" ".join(str(arg) for arg in args))
+LOCAL_TZ = timezone(timedelta(hours=8))
 
 from specs.jtg_corpus import CORPUS
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(BASE, "output")
-sys.path.insert(0, BASE)
+sys.path.append(BASE)
 
 PRODUCTS = [
     "审查报告.md", "transcript.txt", "findings.json",
@@ -26,7 +38,10 @@ PRODUCTS = [
 
 
 def run_py(script):
-    p = subprocess.run([sys.executable, script], cwd=BASE, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    p = subprocess.run(
+        [sys.executable, script], cwd=BASE, capture_output=True,
+        text=True, encoding="utf-8", errors="replace"
+    )
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
@@ -37,7 +52,11 @@ def main():
     checks.append({"item": "端到端运行 main.py", "pass": code == 0, "detail": "退出码 %d" % code})
 
     code, testlog = run_py("test_specswarm.py")
-    passed_line = next((l.strip() for l in testlog.splitlines() if "通过" in l and "失败" in l and "/" in l), "")
+    passed_line = next(
+        (line.strip() for line in testlog.splitlines()
+         if "通过" in line and "失败" in line and "/" in line),
+        ""
+    )
     checks.append({"item": "44 项严格断言", "pass": code == 0 and "失败 0" in testlog,
                    "detail": passed_line or "退出码 %d" % code})
 
@@ -49,7 +68,8 @@ def main():
 
     findings_path = os.path.join(OUT, "findings.json")
     if os.path.isfile(findings_path):
-        data = json.load(open(findings_path, encoding="utf-8"))
+        with open(findings_path, encoding="utf-8") as f:
+            data = json.load(f)
         fs = data.get("findings", [])
         checks.append({"item": "引用核验零幻觉", "pass": bool(data.get("cite_ok")),
                        "detail": "cite_ok=%s" % data.get("cite_ok")})
@@ -64,7 +84,11 @@ def main():
         high = [x for x in fs if x.get("severity") == "HIGH"]
         corpus_codes = {c["code"] + " " + c["article"] for c in CORPUS}
         try:
-            tdata = json.load(open(ticket_path, encoding="utf-8")) if os.path.isfile(ticket_path) else {}
+            if os.path.isfile(ticket_path):
+                with open(ticket_path, encoding="utf-8") as f:
+                    tdata = json.load(f)
+            else:
+                tdata = {}
             titems = tdata.get("items") or []
             ticket_ok = (
                 bool(titems)
@@ -80,7 +104,7 @@ def main():
 
     ok_all = all(c["pass"] for c in checks)
     report = {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": datetime.now(LOCAL_TZ).isoformat(timespec="seconds"),
         "python": sys.version.split()[0],
         "overall": "PASS" if ok_all else "FAIL",
         "passed": sum(1 for c in checks if c["pass"]),
@@ -91,14 +115,14 @@ def main():
     with open(os.path.join(OUT, "verify_report.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
 
-    print("=" * 60)
-    print("规审蜂群 SpecSwarm · 一键复现自检")
-    print("=" * 60)
+    _log("=" * 60)
+    _log("规审蜂群 SpecSwarm · 一键复现自检")
+    _log("=" * 60)
     for c in checks:
-        print("  %s %-32s %s" % ("✅" if c["pass"] else "❌", c["item"], c["detail"]))
-    print("-" * 60)
-    print("汇总：%d/%d 通过 ｜ 结论：%s" % (report["passed"], report["total"], report["overall"]))
-    print("详细报告：output/verify_report.json")
+        _log("  %s %-32s %s" % ("✅" if c["pass"] else "❌", c["item"], c["detail"]))
+    _log("-" * 60)
+    _log("汇总：%d/%d 通过 ｜ 结论：%s" % (report["passed"], report["total"], report["overall"]))
+    _log("详细报告：output/verify_report.json")
     return 0 if ok_all else 1
 
 
