@@ -158,8 +158,11 @@ async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, s
         _logging.disable(_logging.NOTSET)
         try:
             await asyncio.wait_for(client.disconnect(), timeout=5.0)
-        except Exception:  # noqa: BLE001 - asyncio.TimeoutError 亦是 Exception 子类
-            pass
+        except Exception as exc:  # noqa: BLE001 - asyncio.TimeoutError 亦是 Exception 子类
+            logger.debug(
+                "handlers.mcp._pre_check_mcp_server ignored pre-check disconnect error: %s",
+                type(exc).__name__,
+            )
 
 
 async def _pre_check_mcp_http_auth(server_payload: dict[str, Any]) -> tuple[bool, str]:

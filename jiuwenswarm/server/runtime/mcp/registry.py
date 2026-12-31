@@ -172,8 +172,11 @@ def is_stale_marketplace_record(
     try:
         if _resolve_package(n) is not None:
             return False
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "registry.is_stale_marketplace_record ignored package resolve error: %s",
+            type(exc).__name__,
+        )
     if n in _LEGACY_BUILTIN_PACKAGE_IDS:
         return True
     if record is None:
@@ -422,8 +425,11 @@ def _connected_server_names() -> set[str]:
             n = str(rec.get("name", "") or "").strip()
             if n:
                 names.add(n)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "registry._connected_server_names ignored state read error: %s",
+            type(exc).__name__,
+        )
     return names
 
 
@@ -446,8 +452,11 @@ def _connecting_server_names() -> set[str]:
             n = str(rec.get("name", "") or "").strip()
             if n:
                 names.add(n)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "registry._connecting_server_names ignored state read error: %s",
+            type(exc).__name__,
+        )
     return names
 
 

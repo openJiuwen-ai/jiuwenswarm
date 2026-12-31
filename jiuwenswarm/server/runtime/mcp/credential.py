@@ -97,8 +97,11 @@ def _get_machine_id() -> str:
                     mid = fp.read_text(encoding="utf-8", errors="replace").strip()
                     if mid:
                         return mid
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug(
+            "credential._get_machine_id ignored machine id lookup error: %s",
+            type(exc).__name__,
+        )
     return _FALLBACK_MACHINE_ID
 
 
@@ -115,8 +118,11 @@ def _get_user_sid() -> str:
         user = os.environ.get("USER", "")
         if uid or user:
             return f"{uid}:{user}"
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug(
+            "credential._get_user_sid ignored OSError: %s",
+            type(exc).__name__,
+        )
     return _FALLBACK_USER_SID
 
 
@@ -406,8 +412,11 @@ class CredentialStore:
             try:
                 if "tmp_path" in locals() and tmp_path.exists():
                     tmp_path.unlink()
-            except OSError:  # noqa: BLE001
-                pass
+            except OSError as cleanup_exc:  # noqa: BLE001
+                logger.debug(
+                    "credential._save ignored tmp cleanup error: %s",
+                    type(cleanup_exc).__name__,
+                )
 
     def save_token(self, name: str, key: str, value: str) -> None:
         data = self._load(name)
