@@ -457,7 +457,7 @@ async def test_plugin_plaza_prefer_cache_recovers_within_first_request(
 
 
 @pytest.mark.asyncio
-async def test_plugin_plaza_prefer_cache_recovers_after_persistent_failure(
+async def test_plugin_plaza_prefer_cache_respects_failure_backoff_between_requests(
     extension_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from jiuwenswarm.server.runtime.marketplace import hub_catalog_cache
@@ -476,18 +476,33 @@ async def test_plugin_plaza_prefer_cache_recovers_after_persistent_failure(
         first = await catalog.list_plugin_packages_with_hub(
             {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
         )
+        assert list(first) == []
+        assert first.cache["state"] == "error"
+        assert first.degraded is True
+        assert hub.list_calls == ["plugin", "plugin"]
+
+        # Inside the failure backoff window a new request returns quickly
+        # without probing the failing Hub again.
         second = await catalog.list_plugin_packages_with_hub(
             {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
         )
+        assert list(second) == []
+        assert second.cache["state"] == "error"
+        assert second.degraded is True
+        assert hub.list_calls == ["plugin", "plugin"]
+
+        # Once the backoff elapses the next request retries and recovers.
+        for key, (count, _deadline) in list(cache.failures.items()):
+            cache.failures[key] = (count, 0.0)
+        third = await catalog.list_plugin_packages_with_hub(
+            {"filter": "builtin+hub", "cache_mode": "prefer_cache"}, hub_port=hub
+        )
+        assert [card["id"] for card in third] == ["plugin-asset-uuid"]
+        assert third.cache["state"] == "fresh"
+        assert third.degraded is False
+        assert hub.list_calls == ["plugin", "plugin", "plugin"]
     finally:
         await cache.close()
-
-    assert list(first) == []
-    assert first.cache["state"] == "error"
-    assert first.degraded is True
-    assert [card["id"] for card in second] == ["plugin-asset-uuid"]
-    assert second.cache["state"] == "fresh"
-    assert second.degraded is False
 
 
 @pytest.mark.asyncio
