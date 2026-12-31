@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-import os
 import re
 import stat
 import zipfile
@@ -16,6 +15,8 @@ from typing import Awaitable, Callable, Protocol
 from urllib.parse import urlparse
 
 import httpx
+
+from jiuwenswarm.common.hub_env import hub_env
 
 
 class HubDownloadArtifact(Protocol):
@@ -38,7 +39,7 @@ _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
 
 def _allow_insecure_http() -> bool:
     return (
-        os.getenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", "").strip().lower()
+        hub_env("AGENTIC_HUB_ALLOW_INSECURE_HTTP").strip().lower()
         in _TRUE_VALUES
     )
 
@@ -82,7 +83,7 @@ class HubPackageDownloader:
         self.max_file_count = max_file_count or _MAX_FILE_COUNT
         self.verify_archive_crc = verify_archive_crc
         if allowed_download_hosts is None:
-            raw = os.getenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", "").strip()
+            raw = hub_env("AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS").strip()
             allowed_download_hosts = (
                 tuple(part.strip().lower() for part in raw.split(",") if part.strip())
                 if raw

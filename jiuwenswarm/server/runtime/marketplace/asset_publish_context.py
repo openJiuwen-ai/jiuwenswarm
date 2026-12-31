@@ -15,6 +15,8 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from jiuwenswarm.common.hub_env import hub_env
+
 PERSONAL_KEYCLOAK_PUBLISH_KINDS = frozenset({"skill", "agent_template", "agent_group"})
 SKILL_DB_ID_PREFIX = "skill-db-"
 SKILL_DB_ID_PATTERN = re.compile(SKILL_DB_ID_PREFIX + r"[a-f0-9]{32}")
@@ -26,14 +28,14 @@ class PublishContextError(ValueError):
 
 
 def publish_auth_mode() -> str:
-    mode = os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower()
+    mode = hub_env("AGENTIC_HUB_AUTH_MODE", "gitcode").strip().lower()
     if mode not in {"gitcode", "keycloak"}:
         raise PublishContextError("AUTH_MODE_UNSUPPORTED")
     return mode
 
 
 def keycloak_hub_url(value: str | None) -> str:
-    url = (value or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or "").strip().rstrip("/")
+    url = (value or hub_env("AGENTIC_HUB_BASE_URL") or "").strip().rstrip("/")
     try:
         parsed = urlsplit(url)
         host = parsed.hostname
@@ -41,7 +43,11 @@ def keycloak_hub_url(value: str | None) -> str:
         raise PublishContextError("INVALID_HUB_CONFIGURATION") from None
     if parsed.scheme != "https" or not host:
         raise PublishContextError("INVALID_HUB_CONFIGURATION")
-    if host.rstrip(".") == "swarmskills.openjiuwen.com" or any(
+    public_hub = host.rstrip(".") in {
+        "swarmskills.openjiuwen.com",
+        "agentichub.openjiuwen.com",
+    }
+    if public_hub or any(
         (parsed.username is not None, parsed.password is not None, parsed.query, parsed.fragment)
     ):
         raise PublishContextError("INVALID_HUB_CONFIGURATION")

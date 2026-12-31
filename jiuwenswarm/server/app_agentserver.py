@@ -238,7 +238,7 @@ async def _start_skill_publish_before_traffic() -> None:
         except PublishContextError:
             mode = None
         if mode != "keycloak":
-            logger.error("Enterprise Skill publishing requires TEAM_SKILLS_HUB_AUTH_MODE=keycloak")
+            logger.error("Enterprise Skill publishing requires AGENTIC_HUB_AUTH_MODE=keycloak")
             return
 
         from sqlalchemy.exc import SQLAlchemyError

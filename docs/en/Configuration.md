@@ -327,7 +327,7 @@ This section summarizes configuration for search and external services. All item
 | `serper_api_key` | Serper Search | [Serper](https://serper.dev/) |
 | `perplexity_api_key` | Perplexity | [Perplexity](https://www.perplexity.ai/) |
 | `github_token` | GitHub; SkillNet, etc. | [GitHub Tokens](https://github.com/settings/tokens) |
-| `teamskills_user_token` | TeamSkillsHub user token | [TeamSkillsHub](https://swarmskills.openjiuwen.com) |
+| `teamskills_user_token` | Agentic Hub user token | [Agentic Hub](https://agentichub.openjiuwen.com) |
 
 > ⚠️ **Note**: All optional. If unset, related features may be unavailable or fall back to degraded strategies; exact behavior depends on your product version.
 
@@ -344,7 +344,7 @@ Two additional related configuration groups:
   - Search rejects structurally invalid targets and candidates assessed as clearly unrelated. Fetch distinguishes `blocked`, `dynamic_shell`, `empty`, and `budget_exhausted` from usable content. HTTP 200 and `Content status: ok` do not prove factual accuracy or freshness. Verify dates and requested fields at the source; report missing fields instead of guessing. No second fetch is mandatory when evidence is sufficient.
   - These behaviors require the matching agent-core changes and a backend restart. Updating Swarm alone does not update an installed SDK. Rebuild the frontend to remove the retired source from an existing settings bundle.
   - If the optional SDK budget Rail cannot be loaded or constructed, Work/Code sessions still start and log a warning; this does not mean retrieval budgets are active. An SDK without the search-result hook returns an explicit search error instead of untracked results. Candidate Core/Gateway forks are for editable development only: wheel, sdist, and frozen builds are blocked until dependency declarations and the lockfile use one consistent official commit per dependency.
-- **Other TeamSkillsHub settings**: `teamskills_market_url` (marketplace URL), `teamskills_system_token` (system token), and `teamskills_allowed_download_hosts` (allowed download hosts), configured as needed.
+- **Other Agentic Hub settings**: `teamskills_market_url` (Hub URL), `teamskills_system_token` (system token), and `teamskills_allowed_download_hosts` (allowed download hosts), configured as needed. They are written to `.env` as `AGENTIC_HUB_BASE_URL`, `AGENTIC_HUB_SYSTEM_TOKEN`, and `AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS`; the legacy `TEAM_SKILLS_HUB_*` names are still accepted. See [Connecting to Agentic Hub](AgenticHubConfiguration.md) to use a self-hosted Hub.
 
 ---
 

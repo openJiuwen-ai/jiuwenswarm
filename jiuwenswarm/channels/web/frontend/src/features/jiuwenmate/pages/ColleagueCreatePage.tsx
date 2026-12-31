@@ -202,7 +202,7 @@ function ColleagueRefineForm({
   const skillDialogError = skillInstallError ?? skillRecommendations.error;
 
   const skillSourceLabel = (sourceName: string) => {
-    if (sourceName === 'teamskillshub') return 'SwarmSkillHub';
+    if (sourceName === 'teamskillshub') return 'Agentic Hub';
     if (sourceName === 'clawhub') return 'ClawHub';
     if (sourceName === 'skillnet') return 'SkillNet';
     return sourceName;

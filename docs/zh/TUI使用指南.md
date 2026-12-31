@@ -159,7 +159,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | `/review` | - | 审查 PR（TUI 发送聊天消息，Gateway 拦截注入 prompt） | `/review`、`/review 123` | 全部 |
 | `/resume` | `/continue` | 列出或恢复历史会话；无参 `/resume` 与 `/continue` 在 TUI 中可打开交互列表（见下） | `/resume list`、`/resume <id>` | 全部 |
 | `/skills` | - | 技能与市场源管理 | `/skills`、`/skills install ...` | 全部 |
-| `/teamskills` | - | TeamSkills Hub（初始化、校验、打包、搜索、安装等） | `/teamskills list` | 全部 |
+| `/teamskills` | - | Agentic Hub（初始化、校验、打包、搜索、安装等） | `/teamskills list` | 全部 |
 | `/model` | - | 查看/新增/切换模型 | `/model`、`/model add name k=v` | 全部 |
 | `/workspace` | `/workspace_dir`, `/workspace-dir` | 管理文件操作可信目录 | `/workspace add .` | 全部 |
 | `/export` | - | 导出当前会话到文件或剪贴板 | `/export`、`/export my-chat` | 全部 |

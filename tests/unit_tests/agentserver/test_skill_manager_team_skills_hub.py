@@ -57,9 +57,10 @@ def _build_skill_zip_bytes_flat_root(*, skill_name: str) -> bytes:
 
 
 def test_get_team_skills_hub_base_url_default(monkeypatch):
+    monkeypatch.delenv("AGENTIC_HUB_BASE_URL", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir="dummy")
-    assert manager.get_team_skills_hub_base_url() == "https://swarmskills.openjiuwen.com"
+    assert manager.get_team_skills_hub_base_url() == "https://agentichub.openjiuwen.com"
 
 
 def test_get_team_skills_hub_base_url_env_override(monkeypatch):
@@ -70,13 +71,15 @@ def test_get_team_skills_hub_base_url_env_override(monkeypatch):
 
 def test_get_team_skills_hub_base_url_default_without_override(monkeypatch):
     """未配置 TEAM_SKILLS_HUB_BASE_URL 时应回退默认值。"""
+    monkeypatch.delenv("AGENTIC_HUB_BASE_URL", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir="dummy")
-    assert manager.get_team_skills_hub_base_url() == "https://swarmskills.openjiuwen.com"
+    assert manager.get_team_skills_hub_base_url() == "https://agentichub.openjiuwen.com"
 
 
 @pytest.mark.asyncio
 async def test_handle_skills_team_skills_hub_info(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTIC_HUB_BASE_URL", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
@@ -287,7 +290,9 @@ async def test_handle_skills_swarm_skills_hub_recommend_enrich_skips_plugins(tmp
 async def test_handle_skills_swarm_skills_hub_recommend_unauth_posts_without_headers(
     tmp_path, monkeypatch
 ):
+    monkeypatch.delenv("AGENTIC_HUB_SYSTEM_TOKEN", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN", raising=False)
+    monkeypatch.delenv("AGENTIC_HUB_USER_TOKEN", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_USER_TOKEN", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
 
@@ -991,6 +996,7 @@ def test_team_skills_hub_allowed_download_hosts_support_wildcard_region(monkeypa
 
 
 def test_team_skills_hub_default_allowed_download_hosts_include_official_test_bucket(monkeypatch):
+    monkeypatch.delenv("AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir="dummy")
     manager.call_assert_team_skills_hub_download_url_allowed(

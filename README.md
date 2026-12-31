@@ -18,7 +18,7 @@
   ·
   <a href="https://openjiuwen.com/en/">Website</a>
   ·
-  <a href="https://swarmskills.openjiuwen.com/">Swarm Skills Hub</a>
+  <a href="https://agentichub.openjiuwen.com/">Agentic Hub</a>
   ·
   <a href="https://gitcode.com/openJiuwen/jiuwenswarm">GitCode</a>
 </p>
@@ -46,7 +46,7 @@
 | Distributed Agent Swarm         | Leader and Teammates deploy across processes and machines, coordinating at scale.                                                                         |
 | Swarmflow                       | Deterministic multi-stage workflows via Python scripts: the Leader hands off between stage agents; supports **HITL** (`human` / `human_session`), **team token budget**, TUI **`/swarmflows`** run-tree monitoring, opt-in **progressive tool exposure** for workers (`swarmflow_progressive_tool`), and **AgentGroup expert workers** (`agent_template`). |
 | Skill Self-Evolution            | Automatically detects error signals and user dissatisfaction, then optimizes Skill definitions                                                            |
-| Skill Hub Sharing               | Capability assets are built once and reused everywhere, search, install, remix, and publish Skills through the Swarm Skills Hub                           |
+| Skill Hub Sharing               | Capability assets are built once and reused everywhere, search, install, remix, and publish Skills through the Agentic Hub                           |
 | App Hub                         | Install apps from the Marketplace. To share a local app, choose **Publish to Hub** on its card, sign in, and review the files before submitting. |
 | Auto Harness                    | Evaluation drive end-to-end optimization of the Harness itself, which learns and improves in practice with no model-weight training                       |
 | AI Infrastructure Compatibility | Compatible with Huawei Cloud MaaS and other mainstream platforms, OpenAI-compatible APIs, and local models                                                |
@@ -195,7 +195,7 @@ We welcome developers to contribute to JiuwenSwarm. You can contribute in the fo
 
 - Report bugs, feature requests, or usage issues: [Issues](https://github.com/openJiuwen-ai/jiuwenswarm/issues)
 - Submit code, documentation, or examples: [Pull Requests](https://github.com/openJiuwen-ai/jiuwenswarm/pulls)
-- Share Skills: [Swarm Skills Hub](https://swarmskills.openjiuwen.com/)
+- Share Skills: [Agentic Hub](https://agentichub.openjiuwen.com/)
 
 Read the [Contributing Guide](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Contributing.md) first for the debugging workflow, code style, and commit conventions. The contribution map is on the [openJiuwen contribution page](https://openjiuwen.com/en/contribute).
 
@@ -209,7 +209,7 @@ Thanks to all developers who have contributed to JiuwenSwarm: [View Contributor 
 | ---------------- | ------------------------------------------------------------ | ------------------------------------------------------------- |
 | Website          | Product info, updates, and ecosystem                         | [Visit Website](https://openjiuwen.com/en/)                   |
 | SIG              | Technical roadmap, engineering practices, ecosystem building | [Join SIG](https://openjiuwen.com/en/community/sig-center)    |
-| Swarm Skills Hub | Browse, publish, and reuse JiuwenSwarm Skills                | [Visit Swarm Skills Hub](https://swarmskills.openjiuwen.com/) |
+| Agentic Hub | Browse, publish, and reuse JiuwenSwarm Skills                | [Visit Agentic Hub](https://agentichub.openjiuwen.com/) |
 
 ## License
 

@@ -11,6 +11,8 @@ import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from jiuwenswarm.common.hub_env import hub_env
+
 _PROVIDERS = frozenset({"gitcode", "github"})
 _ATTEMPT_TTL = 10 * 60
 _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
@@ -20,7 +22,7 @@ _attempts: dict[str, dict] = {}
 
 def _allow_insecure_http() -> bool:
     return (
-        os.getenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", "").strip().lower()
+        hub_env("AGENTIC_HUB_ALLOW_INSECURE_HTTP").strip().lower()
         in _TRUE_VALUES
     )
 
@@ -28,8 +30,8 @@ def _allow_insecure_http() -> bool:
 def _hub_base() -> str:
     base = (
         os.getenv("SKILLHUB_OAUTH_BASE_URL")
-        or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
-        or "https://swarmskills.openjiuwen.com"
+        or hub_env("AGENTIC_HUB_BASE_URL")
+        or "https://agentichub.openjiuwen.com"
     ).rstrip("/")
     parsed = urlsplit(base)
     if parsed.scheme == "https" and parsed.netloc and not parsed.path:
@@ -56,7 +58,7 @@ def _prune() -> None:
 
 
 def start(provider: str, host: str) -> tuple[int, dict]:
-    if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+    if hub_env("AGENTIC_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     if provider not in _PROVIDERS:
         return 400, {"error": "invalid_provider"}
@@ -129,7 +131,7 @@ def complete(query: dict[str, str]) -> tuple[int, dict]:
 
 
 def result(flow: str, claim: str) -> tuple[int, dict]:
-    if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+    if hub_env("AGENTIC_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     with _lock:
         _prune()

@@ -2,7 +2,7 @@
 
 对应 [Issue #8816](https://gitcode.com/openJiuwen/jiuwenswarm/issues/8816)。企业版 AgentServer 仅开放普通 Skill 发布，统一使用现有 Gateway 逻辑库中的 MariaDB 表。个人版继续使用 SQLite。升级前请单独归档旧发布数据，企业版不自动导入历史，也不创建、探测或读取旧的发布 SQLite 和 `scope.key`。
 
-- 企业版须配置 `TEAM_SKILLS_HUB_AUTH_MODE=keycloak`。未配置或使用其他模式时，发布不可用并返回 `AUTH_MODE_UNSUPPORTED`。
+- 企业版须配置 `AGENTIC_HUB_AUTH_MODE=keycloak`（旧变量名 `TEAM_SKILLS_HUB_AUTH_MODE` 仍然可用）。未配置或使用其他模式时，发布不可用并返回 `AUTH_MODE_UNSUPPORTED`。
 - AgentServer 直接拒绝模板、Agent 组等未开放的类型，返回 `INVALID_KIND`。旧草稿和任务 ID 返回 `not_found`，请重新执行发布检查。
 - MariaDB 连接、表结构检查或数据库查询失败时，发布接口返回 `PUBLISH_UNAVAILABLE`，不会切换到 SQLite。请先恢复数据库，再查询已有任务的状态。
 
@@ -38,7 +38,7 @@
 1. 正式支持同 UID 和不同 UID、同受信 GID 两种部署。各副本须挂载同一租户工作区，可遍历上级目录、读取已安装 Skill。保留租户隔离与归属校验。私有模式的草稿目录为 `0700`，ZIP 为 `0600`。
 2. 共享模式要求所有副本的主组或附加组包含受信 GID。已有发布根目录可为 `0770` 或 `2770`。若要自动创建，最近的已存在父目录（`uploads` 或工作区）须为该组所有且具有 `0770`、`2770` 或 `2775` 权限。普通 `0775` 不启用共享。已有私有 `0700` 根目录保留原权限，切换模式前请由属主核对并设置该目录的组和权限，禁止递归放宽权限。
 3. 先用测试会话上传安装。A 检查后，清理会话附件并修改已安装内容。由 B 提交，C 查状态，核对提交摘要与 A 返回的值一致。工作区接口拒绝整目录删除 `uploads` 和删除 `publishing` 子树，其他附件仍可单独删除。
-4. 仅回收过期未提交或已确定结束的发布 ZIP。上传中或结果未知时保留 ZIP。若状态为 `unknown`，由运维先按目标、版本和时间向 SkillHub 核实，保留证据并核对原状态及租约代次，禁止自动重发。
+4. 仅回收过期未提交或已确定结束的发布 ZIP。上传中或结果未知时保留 ZIP。若状态为 `unknown`，由运维先按目标、版本和时间向 Agentic Hub 核实，保留证据并核对原状态及租约代次，禁止自动重发。
 
 ### 跨 UID 权限与验收
 
@@ -340,7 +340,7 @@ SELECT operation_id, request_id_hash FROM skill_publish_requests LIMIT 0;
 
 2. 先启动一个新版 AgentServer 实例，核对目标库名、三表检查结果及发布模块就绪状态。结构已齐时，发布初始化不应再发出 CREATE、ALTER 或其他 DDL。若失败，按数据库错误码区分建表权限、索引权限、读写权限及连接问题，保留脱敏日志。不得自动改用 SQLite。
 3. 用测试租户打开普通 Skill 发布面板，检查包名和显示名能正常填入。实例 A 检查、实例 B 提交、实例 C 查状态，同一请求重试应取得同一操作 ID。使用另一租户验证记录不可见。受控测试仅使用允许上传的测试资产。
-4. 确认在途任务不受新实例启动影响。验证完成后扩容并恢复普通 Skill 发布流量。业务已返回待审核时，需向 SkillHub 核对审核结果。
+4. 确认在途任务不受新实例启动影响。验证完成后扩容并恢复普通 Skill 发布流量。业务已返回待审核时，需向 Agentic Hub 核对审核结果。
 5. 若升级失败，暂停新提交，保留新表、日志与 ZIP。先核对已提交和结果未知的任务，再按变更计划回退镜像与原配置。旧版无法读取新表历史。不得删除新表或将同一任务再次上传。
 
 ## 7. 开发与交付核对
@@ -353,7 +353,7 @@ SELECT operation_id, request_id_hash FROM skill_publish_requests LIMIT 0;
 
 ### 本地回归
 
-在 jiuwenswarm 仓库根目录执行以下命令。集成测试仅使用本机独立的临时 MariaDB，设置 `SKILL_TEST_MARIADB_PORT` 和 `SKILL_TEST_MARIADB_PASSWORD` 后才运行。测试使用回环地址和专用实例的 root 账号，临时创建并回收随机命名的数据库与受限用户。禁止指向业务实例。测试替代了外部 SkillHub，现场仍需完成真实认证、跨节点挂载及审核验证。
+在 jiuwenswarm 仓库根目录执行以下命令。集成测试仅使用本机独立的临时 MariaDB，设置 `SKILL_TEST_MARIADB_PORT` 和 `SKILL_TEST_MARIADB_PASSWORD` 后才运行。测试使用回环地址和专用实例的 root 账号，临时创建并回收随机命名的数据库与受限用户。禁止指向业务实例。测试替代了外部 Agentic Hub，现场仍需完成真实认证、跨节点挂载及审核验证。
 
 ```text
 python -m pytest tests/unit_tests/server/marketplace/test_asset_publish_enterprise.py tests/unit_tests/enterprise/workspace/test_workspace_path_delete.py

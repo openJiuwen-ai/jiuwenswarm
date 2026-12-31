@@ -32,6 +32,7 @@ def test_load_dotenv_runtime_loads_skillhub_hosts_when_not_injected(
         "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS=downloads.example.com\n",
         encoding="utf-8",
     )
+    monkeypatch.delenv("AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", raising=False)
 
     load_dotenv_runtime(env_file, override=True)
@@ -39,11 +40,36 @@ def test_load_dotenv_runtime_loads_skillhub_hosts_when_not_injected(
     assert os.environ["TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS"] == "downloads.example.com"
 
 
+@pytest.mark.parametrize(
+    ("injected", "stale", "value"),
+    [
+        # A legacy name injected by an unchanged ConfigMap beats a stale current name in .env.
+        ("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS", "injected.example.com"),
+        # An injected current name beats a stale legacy name in .env, even when it is empty.
+        ("AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS", "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", ""),
+    ],
+)
+def test_load_dotenv_runtime_injected_hub_name_beats_stale_other_name(
+    tmp_path: Path, monkeypatch, injected: str, stale: str, value: str
+):
+    from jiuwenswarm.common.hub_env import hub_env
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{stale}=stale.example.com\n", encoding="utf-8")
+    for name in (injected, stale):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(injected, value)
+
+    load_dotenv_runtime(env_file, override=True)
+
+    assert hub_env("AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS") == value
+
+
 def test_load_dotenv_runtime_preserves_skillhub_settings_from_template(
     tmp_path: Path, monkeypatch
 ):
     template = Path(__file__).resolve().parents[2] / "jiuwenswarm/resources/.env.template"
-    keys = ("TEAM_SKILLS_HUB_BASE_URL", "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS")
+    keys = ("AGENTIC_HUB_BASE_URL", "AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS")
     lines = [line for line in template.read_text(encoding="utf-8").splitlines()
              if any(line.startswith(f"{key}=") for key in keys)]
     assert len(lines) == len(keys)

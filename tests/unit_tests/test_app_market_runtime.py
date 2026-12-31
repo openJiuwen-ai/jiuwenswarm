@@ -271,6 +271,7 @@ def test_hub_start_script_accepts_known_wrappers_only(tmp_path):
 
 def test_invalid_hub_configuration_maps_to_a_market_error(monkeypatch):
     monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "http://hub.example.com")
+    monkeypatch.delenv("AGENTIC_HUB_ALLOW_INSECURE_HTTP", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
     with pytest.raises(AppMarketError) as error:
         AppMarketManager._hub_port()

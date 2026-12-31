@@ -26,6 +26,7 @@ generated: true
 | [builtin-skills](#module-builtin-skills) |
 | [cron](#module-cron) |
 | [desktop](#module-desktop) |
+| [enterprise-skills](#module-enterprise-skills) |
 | [extension-runtime](#module-extension-runtime) |
 | [extension-webui](#module-extension-webui) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
@@ -270,6 +271,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261211_1511_app-market-pending-open](jiuwenswarm/channels/desktop/B_20261211_1511_app-market-pending-open.md) | B | 应用市场重复打开等待原生窗口实际加载结果 | taozhenyu | 无独立 D：局部修复桌面窗口打开结果，沿用应用市场窗口和导航所有权规约。 |
 | [B_20261215_1230_electron-locked-dependencies](scripts/B_20261215_1230_electron-locked-dependencies.md) | B | 修复 Windows Electron 打包重复刷新 JiuwenMemory 导致的依赖校验失败 | XinchenZzz | 无独立 D：恢复既有锁文件约束，沿用外层依赖准备和冻结产物校验流程。 |
+
+<a id="module-enterprise-skills"></a>
+
+## enterprise-skills
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261230_1239_agentic-hub-naming](jiuwenswarm/server/runtime/B_20261230_1239_agentic-hub-naming.md) | B | Hub 默认地址与名称统一为 Agentic Hub，环境变量改名并兼容旧名 | yuzengjie01 | 无独立 D：默认地址、对外名称与环境变量名的对齐调整，旧变量名保持可用，无独立设计。 |
 
 <a id="module-extension-runtime"></a>
 
@@ -1678,6 +1687,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261214_1104_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/B_20261214_1104_taxonomy-build-budget.md) | B | 配置专家目录导致小规模分类索引构建 | lin-xiaoyu | 无独立 D：按 Issue 8177 确认技能与专家合计的构建预算，沿用既有 RPC，无独立设计文档。 |
+| [B_20261230_1239_agentic-hub-naming](jiuwenswarm/server/runtime/B_20261230_1239_agentic-hub-naming.md) | B | Hub 默认地址与名称统一为 Agentic Hub，环境变量改名并兼容旧名 | yuzengjie01 | 无独立 D：默认地址、对外名称与环境变量名的对齐调整，旧变量名保持可用，无独立设计。 |
 
 <a id="module-symphony-integration"></a>
 

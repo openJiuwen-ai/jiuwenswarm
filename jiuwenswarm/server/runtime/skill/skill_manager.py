@@ -48,6 +48,7 @@ from jiuwenswarm.common.builtin_skills import (
     catalog_capability_available,
     list_installed_catalog_capabilities,
 )
+from jiuwenswarm.common.hub_env import hub_env
 from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_skills_dir,
@@ -681,8 +682,8 @@ _SKILLNET_PROXY_ENV_KEYS = (
 _SKILLNET_NO_PROXY_ENV_KEYS = ("NO_PROXY", "no_proxy")
 _FREE_SEARCH_DEFAULT_NO_PROXY = "127.0.0.1,.huawei.com,localhost,local,.local,10.155.97.247,.myhuaweicloud.com"
 
-# Team Skills Hub（仅 TEAM_SKILLS_HUB_* 环境变量）
-_TEAM_SKILLS_HUB_MARKET_TIMEOUT: float = float(os.environ.get("TEAM_SKILLS_HUB_TIMEOUT", "60"))
+# Agentic Hub（AGENTIC_HUB_* 环境变量，旧名 TEAM_SKILLS_HUB_* 仍兼容）
+_TEAM_SKILLS_HUB_MARKET_TIMEOUT: float = float(hub_env("AGENTIC_HUB_TIMEOUT") or "60")
 _TEAM_SKILLS_HUB_BASE_URL_DEFAULT = DEFAULT_HUB_BASE_URL
 _TEAM_SKILLS_HUB_DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "openjiuwen-market.obs.*.myhuaweicloud.com",
@@ -4596,7 +4597,7 @@ class SkillManager:
                         return {"success": False, "detail": f"目标目录非空: {target_dir}"}
                     if not _safe_rmtree(target_dir) or _exists_long(target_dir):
                         logger.warning(
-                            "Team Skills Hub init failed to clear target directory: %s",
+                            "Agentic Hub init failed to clear target directory: %s",
                             target_dir,
                         )
                         return self._skill_remove_failed_result(skill_name)
@@ -4635,7 +4636,7 @@ class SkillManager:
             await self._refresh_agent_data_indexes_async()
             return {"success": True, "path": str(target_dir)}
         except Exception as exc:
-            logger.error("Team Skills Hub init 失败: %s", exc)
+            logger.error("Agentic Hub init 失败: %s", exc)
             return {"success": False, "detail": str(exc)[:500]}
 
     async def handle_skills_team_skills_hub_validate(self, params: dict) -> dict:
@@ -4774,11 +4775,11 @@ class SkillManager:
                 checksum = package.artifact_sha256
             return {"success": True, "path": str(zip_path), "checksum_sha256": checksum}
         except Exception as exc:
-            logger.error("Team Skills Hub pack 失败: %s", exc)
+            logger.error("Agentic Hub pack 失败: %s", exc)
             return {"success": False, "detail": str(exc)[:500]}
 
     async def handle_skills_team_skills_hub_info(self, params: dict) -> dict:
-        """查询 Team Skills Hub 技能版本详情（/api/v1/artifacts/{asset_id}）。"""
+        """查询 Agentic Hub 技能版本详情（/api/v1/artifacts/{asset_id}）。"""
         asset_id = str(params.get("asset_id", "")).strip()
         if not asset_id:
             return {"success": False, "detail": "缺少参数: asset_id"}
@@ -4797,11 +4798,11 @@ class SkillManager:
                 return {"success": False, "detail": "marketplace 返回数据格式错误"}
             return {"success": True, "asset_id": asset_id, "version": version, "data": detail}
         except Exception as exc:
-            logger.error("Team Skills Hub 详情查询失败: %s", exc)
+            logger.error("Agentic Hub 详情查询失败: %s", exc)
             return {"success": False, "detail": str(exc)[:500]}
 
     async def handle_skills_team_skills_hub_search(self, params: dict) -> dict:
-        """从 Team Skills Hub 搜索技能（/api/v1/plugins）。"""
+        """从 Agentic Hub 搜索技能（/api/v1/plugins）。"""
         query = str(params.get("q", "")).strip()
 
         page_size_raw = params.get("page_size", params.get("limit", 20))
@@ -4879,7 +4880,7 @@ class SkillManager:
                 is_team_skill = self._classify_team_skill_plugin_type(plugin_type)
                 if is_team_skill is None:
                     logger.warning(
-                        "忽略未知类型的 Team Skills Hub 搜索结果: asset_id=%s plugin_type=%r",
+                        "忽略未知类型的 Agentic Hub 搜索结果: asset_id=%s plugin_type=%r",
                         asset_id,
                         plugin_type,
                     )
@@ -4909,7 +4910,7 @@ class SkillManager:
         except Exception as exc:
             if params.get("_catalog_load"):
                 raise
-            logger.error("Team Skills Hub 搜索失败: %s", exc)
+            logger.error("Agentic Hub 搜索失败: %s", exc)
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -4917,7 +4918,7 @@ class SkillManager:
             }
 
     async def handle_skills_swarm_skills_hub_recommend(self, params: dict) -> dict:
-        """转发 Swarm Skills Hub 个性化推荐（POST /api/v1/recommend）。
+        """转发 Agentic Hub 个性化推荐（POST /api/v1/recommend）。
 
         有效 token / system_token（含环境变量）时带鉴权头，走个性化召回。
         缺凭证时仍 POST、不带鉴权头：SkillHub 按空 user_id 走 Redis 下载量 TopK。
@@ -5063,7 +5064,7 @@ class SkillManager:
         except Exception as exc:
             if params.get("_catalog_load"):
                 raise
-            logger.error("Swarm Skills Hub 推荐失败: %s", exc)
+            logger.error("Agentic Hub 推荐失败: %s", exc)
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -5071,7 +5072,7 @@ class SkillManager:
             }
 
     async def handle_skills_team_skills_hub_install(self, params: dict) -> dict:
-        """从 Team Skills Hub 安装技能（首次安装落盘完整版本副本）."""
+        """从 Agentic Hub 安装技能（首次安装落盘完整版本副本）."""
         asset_id = str(params.get("asset_id", "")).strip()
         if not asset_id:
             return {"success": False, "detail": "缺少参数: asset_id"}
@@ -5379,7 +5380,7 @@ class SkillManager:
         except SkillRpcError:
             raise
         except Exception as exc:
-            logger.error("Team Skills Hub 安装失败: %s", exc)
+            logger.error("Agentic Hub 安装失败: %s", exc)
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -5514,7 +5515,7 @@ class SkillManager:
         except SkillRpcError:
             raise
         except Exception as exc:
-            logger.error("Team Skills Hub 发布失败: %s", exc)
+            logger.error("Agentic Hub 发布失败: %s", exc)
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -5544,7 +5545,7 @@ class SkillManager:
             )
             return {"success": True, "skill_id": skill_id, "version": version}
         except Exception as exc:
-            logger.error("Team Skills Hub 删除失败: %s", exc)
+            logger.error("Agentic Hub 删除失败: %s", exc)
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -5564,7 +5565,7 @@ class SkillManager:
                 "code": ERROR_SKILLHUB_DETAIL_FAILED,
             }
 
-        # 普通页面不得覆盖 market_url / token；统一使用后端 Team Skills Hub 配置。
+        # 普通页面不得覆盖 market_url / token；统一使用后端 Agentic Hub 配置。
         base_url = self._get_team_skills_hub_base_url()
         auth = self._resolve_teamskills_hub_server_auth()
         try:
@@ -5582,7 +5583,7 @@ class SkillManager:
             if not resolved_version:
                 return {
                     "success": False,
-                    "detail": "SkillHub 资产无公开版本",
+                    "detail": "Agentic Hub 资产无公开版本",
                     "detail_key": _DETAIL_KEY_SKILLHUB_DETAIL_NOT_FOUND,
                     "code": ERROR_SKILLHUB_DETAIL_NOT_FOUND,
                 }
@@ -5599,7 +5600,7 @@ class SkillManager:
             if resp_asset_id != asset_id or resp_version != resolved_version:
                 return {
                     "success": False,
-                    "detail": "SkillHub 版本详情与解析结果不一致",
+                    "detail": "Agentic Hub 版本详情与解析结果不一致",
                     "detail_key": _DETAIL_KEY_SKILLHUB_DETAIL_FAILED,
                     "code": ERROR_SKILLHUB_DETAIL_FAILED,
                 }
@@ -5637,7 +5638,7 @@ class SkillManager:
             logger.error("SkillHub 详情查询失败: %s", exc)
             return {
                 "success": False,
-                "detail": "SkillHub 详情请求失败",
+                "detail": "Agentic Hub 详情请求失败",
                 "detail_key": _DETAIL_KEY_SKILLHUB_DETAIL_FAILED,
                 "code": ERROR_SKILLHUB_DETAIL_FAILED,
             }
@@ -8189,7 +8190,7 @@ class SkillManager:
         if fm_match:
             fm_text = fm_match.group(1)
             body = fm_match.group(2).strip()
-            # 优先完整 YAML（支持 description: >- 多行、嵌套等），与 Team Skills Hub register_skill 一致
+            # 优先完整 YAML（支持 description: >- 多行、嵌套等），与 Agentic Hub register_skill 一致
             try:
                 loaded, body = SkillManager._parse_skill_frontmatter(text)
                 loaded = SkillManager._convert_yaml_date(loaded)
@@ -9437,7 +9438,7 @@ class SkillManager:
 
     @staticmethod
     def _get_team_skills_hub_base_url(override_url: str | None = None) -> str:
-        raw = (override_url or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or _TEAM_SKILLS_HUB_BASE_URL_DEFAULT).strip()
+        raw = (override_url or hub_env("AGENTIC_HUB_BASE_URL") or _TEAM_SKILLS_HUB_BASE_URL_DEFAULT).strip()
         return raw.rstrip("/")
 
     @staticmethod
@@ -9460,26 +9461,26 @@ class SkillManager:
         if token or system_token:
             return SkillManager._resolve_teamskills_hub_auth(params)
 
-        env_system = str(os.getenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN") or "").strip()
+        env_system = str(hub_env("AGENTIC_HUB_SYSTEM_TOKEN") or "").strip()
         if env_system:
             return {"system_token": env_system}
-        env_user = str(os.getenv("TEAM_SKILLS_HUB_USER_TOKEN") or "").strip()
+        env_user = str(hub_env("AGENTIC_HUB_USER_TOKEN") or "").strip()
         if env_user:
             return {"token": env_user}
         return {
             "error": (
-                "未配置 Team Skills Hub 鉴权：请提供 token 或 system_token，"
-                "或设置 TEAM_SKILLS_HUB_SYSTEM_TOKEN / TEAM_SKILLS_HUB_USER_TOKEN"
+                "未配置 Agentic Hub 鉴权：请提供 token 或 system_token，"
+                "或设置 AGENTIC_HUB_SYSTEM_TOKEN / AGENTIC_HUB_USER_TOKEN"
             )
         }
 
     @staticmethod
     def _resolve_teamskills_hub_server_auth() -> dict[str, str]:
-        """从后端环境读取 Team Skills Hub 认证；不接受前端覆盖."""
-        system_token = (os.getenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN") or "").strip()
+        """从后端环境读取 Agentic Hub 认证；不接受前端覆盖."""
+        system_token = (hub_env("AGENTIC_HUB_SYSTEM_TOKEN") or "").strip()
         if system_token:
             return {"system_token": system_token}
-        user_token = (os.getenv("TEAM_SKILLS_HUB_USER_TOKEN") or "").strip()
+        user_token = (hub_env("AGENTIC_HUB_USER_TOKEN") or "").strip()
         if user_token:
             return {"token": user_token}
         return {}
@@ -9615,7 +9616,7 @@ class SkillManager:
         )
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
-            raise SkillRpcError(ERROR_SKILLHUB_DETAIL_FAILED, "SkillHub 资产列表响应格式错误")
+            raise SkillRpcError(ERROR_SKILLHUB_DETAIL_FAILED, "Agentic Hub 资产列表响应格式错误")
         matched: dict[str, Any] | None = None
         for item in items:
             if not isinstance(item, dict):
@@ -9624,7 +9625,7 @@ class SkillManager:
                 matched = item
                 break
         if matched is None:
-            raise SkillRpcError(ERROR_SKILLHUB_DETAIL_NOT_FOUND, "SkillHub 资产不存在")
+            raise SkillRpcError(ERROR_SKILLHUB_DETAIL_NOT_FOUND, "Agentic Hub 资产不存在")
         return matched
 
     async def _team_skills_hub_get_version_detail(
@@ -9650,7 +9651,7 @@ class SkillManager:
             not_found_code=ERROR_SKILLHUB_DETAIL_NOT_FOUND,
         )
         if not isinstance(data, dict):
-            raise SkillRpcError(ERROR_SKILLHUB_DETAIL_FAILED, "SkillHub 版本详情响应格式错误")
+            raise SkillRpcError(ERROR_SKILLHUB_DETAIL_FAILED, "Agentic Hub 版本详情响应格式错误")
         return data
 
     def _prepare_teamskills_publish_zip(
@@ -9806,8 +9807,8 @@ class SkillManager:
     def _normalize_teamskills_hub_http_error(resp: httpx.Response) -> str:
         detail = (resp.text or "").strip()[:300]
         if not detail:
-            return f"Team Skills Hub API 错误 HTTP {resp.status_code}"
-        return f"Team Skills Hub API 错误 HTTP {resp.status_code}: {detail}"
+            return f"Agentic Hub API 错误 HTTP {resp.status_code}"
+        return f"Agentic Hub API 错误 HTTP {resp.status_code}: {detail}"
 
     async def _teamskills_hub_publish_request(
         self,
@@ -9844,17 +9845,17 @@ class SkillManager:
             raise RuntimeError(self._normalize_teamskills_hub_http_error(resp))
         payload = resp.json()
         if not isinstance(payload, dict):
-            raise RuntimeError("Team Skills Hub API 响应格式错误")
+            raise RuntimeError("Agentic Hub API 响应格式错误")
         code = payload.get("code", 200)
         if int(code) != 200:
-            message = str(payload.get("message") or "").strip() or "Team Skills Hub API 返回失败"
+            message = str(payload.get("message") or "").strip() or "Agentic Hub API 返回失败"
             raise RuntimeError(message)
         data_payload = payload.get("data")
         if isinstance(data_payload, dict):
             return data_payload
         if data_payload is None:
             return {}
-        raise RuntimeError("Team Skills Hub API 响应 data 格式错误")
+        raise RuntimeError("Agentic Hub API 响应 data 格式错误")
 
     async def _teamskills_hub_delete_request(
         self,
@@ -9878,7 +9879,7 @@ class SkillManager:
 
     @staticmethod
     def _get_team_skills_hub_allowed_download_hosts() -> list[str]:
-        raw = (os.getenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
+        raw = hub_env("AGENTIC_HUB_ALLOWED_DOWNLOAD_HOSTS").strip()
         if not raw:
             return list(_TEAM_SKILLS_HUB_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
         hosts: list[str] = []
@@ -9906,10 +9907,10 @@ class SkillManager:
     def _assert_team_skills_hub_download_url_allowed(download_url: str) -> None:
         parsed = urlparse(download_url)
         if parsed.scheme not in {"http", "https"}:
-            raise RuntimeError("Team Skills Hub download_url 必须使用 HTTP 或 HTTPS")
+            raise RuntimeError("Agentic Hub download_url 必须使用 HTTP 或 HTTPS")
         host = (parsed.hostname or "").strip().lower()
         if not host:
-            raise RuntimeError("Team Skills Hub download_url 缺少主机名")
+            raise RuntimeError("Agentic Hub download_url 缺少主机名")
         for rule in SkillManager._get_team_skills_hub_allowed_download_hosts():
             # 支持 .example.com 后缀匹配与 * 单段通配（如 a.*.c.com）。
             if rule.startswith("."):
@@ -9918,7 +9919,7 @@ class SkillManager:
                 continue
             if SkillManager._team_skills_hub_host_matches_rule(host, rule):
                 return
-        raise RuntimeError(f"Team Skills Hub download_url host 不在白名单: {host}")
+        raise RuntimeError(f"Agentic Hub download_url host 不在白名单: {host}")
 
     @staticmethod
     def _assert_import_local_download_url_allowed(download_url: str) -> None:
@@ -10164,8 +10165,8 @@ class SkillManager:
             return await transport.get_data(path, params=params)
         except HubNotFoundError as exc:
             if not_found_code:
-                raise SkillRpcError(not_found_code, "SkillHub 资源不存在") from exc
-            raise RuntimeError("Team Skills Hub API 错误 HTTP 404") from exc
+                raise SkillRpcError(not_found_code, "Agentic Hub 资源不存在") from exc
+            raise RuntimeError("Agentic Hub API 错误 HTTP 404") from exc
 
     async def _team_skills_hub_http_post_data(
         self,
@@ -10183,29 +10184,29 @@ class SkillManager:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
                 resp = await client.post(req_url, json=json_body, headers=headers or {})
         except Exception as exc:
-            raise RuntimeError(f"无法连接 Team Skills Hub: {exc}") from exc
+            raise RuntimeError(f"无法连接 Agentic Hub: {exc}") from exc
 
         if not resp.is_success:
             detail = (resp.text or "").strip()[:300]
-            error = RuntimeError(f"Team Skills Hub API 错误 HTTP {resp.status_code}: {detail}")
+            error = RuntimeError(f"Agentic Hub API 错误 HTTP {resp.status_code}: {detail}")
             error.status_code = resp.status_code
             error.retry_after = resp.headers.get("Retry-After")
             raise error
         try:
             payload = resp.json()
         except Exception as exc:
-            raise RuntimeError(f"Team Skills Hub API 响应不是合法 JSON: {exc}") from exc
+            raise RuntimeError(f"Agentic Hub API 响应不是合法 JSON: {exc}") from exc
         if not isinstance(payload, dict):
-            raise RuntimeError("Team Skills Hub API 响应格式错误")
+            raise RuntimeError("Agentic Hub API 响应格式错误")
 
         code = payload.get("code", 200)
         if int(code) != 200:
-            message = str(payload.get("message", "")).strip() or "Team Skills Hub API 返回失败"
+            message = str(payload.get("message", "")).strip() or "Agentic Hub API 返回失败"
             raise RuntimeError(message)
 
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise RuntimeError("Team Skills Hub API 响应 data 格式错误")
+            raise RuntimeError("Agentic Hub API 响应 data 格式错误")
         return data
 
 

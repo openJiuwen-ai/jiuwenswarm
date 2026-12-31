@@ -57,12 +57,22 @@ def _catalog_payload() -> dict[str, Any]:
 def test_default_transport_uses_configured_swarmskills_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("AGENTIC_HUB_BASE_URL", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
 
     transport = HttpHubTransport()
 
-    assert transport.base_url == "https://swarmskills.openjiuwen.com"
+    assert transport.base_url == "https://agentichub.openjiuwen.com"
     assert transport.verify is True
+
+
+def test_transport_prefers_current_hub_url_over_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTIC_HUB_BASE_URL", "https://current.example.test")
+    monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "https://legacy.example.test")
+
+    assert HttpHubTransport().base_url == "https://current.example.test"
 
 
 def test_transport_and_client_accept_explicit_verify_flag() -> None:
@@ -90,6 +100,7 @@ def test_hub_client_default_verify_leaves_other_callers_unchanged() -> None:
 def test_transport_rejects_unsafe_base_urls(
     base_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("AGENTIC_HUB_ALLOW_INSECURE_HTTP", raising=False)
     monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
     with pytest.raises(ValueError, match="base_url"):
         HttpHubTransport(base_url=base_url)
