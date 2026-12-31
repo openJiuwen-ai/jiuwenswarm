@@ -1683,6 +1683,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261214_1104_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/B_20261214_1104_taxonomy-build-budget.md) | B | 配置专家目录导致小规模分类索引构建 | lin-xiaoyu | 无独立 D：按 Issue 8177 确认技能与专家合计的构建预算，沿用既有 RPC，无独立设计文档。 |
 | [B_20261230_1158_swarm-skill-expert-publish-check](jiuwenswarm/server/runtime/skill/B_20261230_1158_swarm-skill-expert-publish-check.md) | B | SwarmSkill 缺少专家依赖发布检查 | wangcan103 | 无独立 D：用户已在会话中确认只限制 SwarmSkill Python 脚本中的直接专家引用，本次小范围实现没有独立 D 文档。 |
+| [B_20261230_1758_skill-graph-polling](jiuwenswarm/server/runtime/skill/B_20261230_1758_skill-graph-polling.md) | B | 技能图谱面板轮询进度时反复扫描技能目录 | lin-xiaoyu | 无独立 D：沿用既有状态查询和构建日志，修复 Issue 7645，无独立设计文档。 |
 
 <a id="module-symphony-integration"></a>
 
@@ -1694,6 +1695,7 @@ generated: true
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
 | [B_20261216_1145_skill-retrieval-loop](jiuwenswarm/B_20261216_1145_skill-retrieval-loop.md) | B | 团队恢复期间 Skill 扫描占用业务事件循环 | lin-xiaoyu | 无独立 D：按用户已确认的跨仓修复方案实施，未独立创建 D 文档。 |
 | [B_20261222_1038_symphony-missing-graph-snapshot](jiuwenswarm/runtime/B_20261222_1038_symphony-missing-graph-snapshot.md) | B | 无图快照时跳过无效的 Symphony 演化提交 | lin-xiaoyu | D-20261221-1454-compose-experience（非本仓或待定位） |
+| [B_20261230_1758_skill-graph-polling](jiuwenswarm/server/runtime/skill/B_20261230_1758_skill-graph-polling.md) | B | 技能图谱面板轮询进度时反复扫描技能目录 | lin-xiaoyu | 无独立 D：沿用既有状态查询和构建日志，修复 Issue 7645，无独立设计文档。 |
 
 <a id="module-team-agent"></a>
 
@@ -1787,6 +1789,7 @@ generated: true
 | [B_20261230_1158_swarm-skill-expert-publish-check](jiuwenswarm/server/runtime/skill/B_20261230_1158_swarm-skill-expert-publish-check.md) | B | SwarmSkill 缺少专家依赖发布检查 | wangcan103 | 无独立 D：用户已在会话中确认只限制 SwarmSkill Python 脚本中的直接专家引用，本次小范围实现没有独立 D 文档。 |
 | [B_20261230_1450_external-expert-avatar-badge](jiuwenswarm/channels/web/frontend/B_20261230_1450_external-expert-avatar-badge.md) | B | SwarmFlow 第三方 Harness 专家缺少星标 | wangcan103 | 无独立 D：修复已有专家头像标识在外部运行时下的遗漏，不引入独立设计。 |
 | [B_20261231_1141_single-file-picker](jiuwenswarm/channels/desktop/B_20261231_1141_single-file-picker.md) | B | 修复单文件选择误开父目录并支持按后缀过滤 | lizhiyuan | 无独立 D：问题单 8759 修复现有单文件选择接口，未单独立项设计。 |
+| [B_20261230_1758_skill-graph-polling](jiuwenswarm/server/runtime/skill/B_20261230_1758_skill-graph-polling.md) | B | 技能图谱面板轮询进度时反复扫描技能目录 | lin-xiaoyu | 无独立 D：沿用既有状态查询和构建日志，修复 Issue 7645，无独立设计文档。 |
 | [RECHECK_20261209_live-stack-bugs](RECHECK_20261209_live-stack-bugs.md) | B | 真实栈复核 Bug 清单（2026-12-09） | douran | 待核实 |
 | [B_20261211_1425_archived-tasks-pagination-retry](jiuwenswarm/channels/web/frontend/B_20261211_1425_archived-tasks-pagination-retry.md) | B | 已归档任务加载更多失败后保留列表并重试当前页 | taozhenyu | 无独立 D：修复归档页的分页失败恢复，沿用现有列表协议与设置页控件。 |
 | [B_20261227_0617_quoted-mermaid-fences](jiuwenswarm/channels/web/frontend/B_20261227_0617_quoted-mermaid-fences.md) | B | Markdown 引用块内已闭合的 Mermaid 图只显示源码 | taozhenyu | 无独立 D：修复现有 Markdown 图表渲染器对围栏闭合状态的判断，沿用原有分派规则，无独立设计。 |

@@ -799,6 +799,7 @@ generated: true
 |---|---|---|---|---|
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 | [S_06_swarm-skill-publish-check](jiuwenswarm/server/runtime/skill/S_06_swarm-skill-publish-check.md) | S | SwarmSkill 发布时的专家引用检查 | wangcan103 | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-symphony-integration"></a>
 
@@ -809,6 +810,7 @@ generated: true
 | [S_01_compose-experience](jiuwenswarm/agents/harness/common/rails/symphony/S_01_compose-experience.md) | S | 单智能体编排经验发现与执行保护 | lin-xiaoyu | — |
 | [S_04_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_04_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-team-agent"></a>
 
@@ -839,6 +841,7 @@ generated: true
 | [S_02_single-file-picker](jiuwenswarm/channels/desktop/S_02_single-file-picker.md) | S | 本地单文件选择规约 | lizhiyuan | — |
 | [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
 | [S_06_swarm-skill-publish-check](jiuwenswarm/server/runtime/skill/S_06_swarm-skill-publish-check.md) | S | SwarmSkill 发布时的专家引用检查 | wangcan103 | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-worker-dispatch"></a>
 

@@ -3140,11 +3140,13 @@ class SkillManager:
 
     @staticmethod
     async def handle_skills_graph_status(params: dict) -> dict:
-        """Return Skill Graph build and freshness status."""
+        """Return build progress, including graph freshness unless progress_only is true."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
-        del params
-        return await get_swarm_symphony_service().graph_status()
+        service = get_swarm_symphony_service()
+        if (params or {}).get("progress_only") is True:
+            return await service.graph_build_progress()
+        return await service.graph_status()
 
     @staticmethod
     async def handle_skills_graph_get(params: dict) -> dict:

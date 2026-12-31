@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -1518,7 +1518,9 @@ async def test_start_refresh_graph_status_is_running_before_background_task_ente
     await probe_entered.wait()
     try:
         status = await service.graph_status()
+        progress = await service.graph_build_progress()
 
+        assert progress["build_progress"] == status["build_progress"]
         assert status["build_progress"]["status"] == "running"
         assert status["build_progress"]["stage"] == "model.probe.start"
         assert status["build_progress"]["percent"] == 5
@@ -1791,7 +1793,39 @@ def test_cancelled_graph_build_keeps_the_last_published_graph_for_planning():
 
 
 @pytest.mark.asyncio
-async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path):
+async def test_graph_build_progress_reads_live_logs_without_checking_inventory(monkeypatch, tmp_path):
+    config = _config(tmp_path)
+    graph_dir = Path(config.storage.artifact_root) / "graph"
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: config)
+    check_status = Mock(side_effect=AssertionError("Progress polling must skip inventory checks"))
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.graph_status", check_status)
+    service = SwarmSymphonyService()
+
+    idle = await service.graph_build_progress()
+    assert idle["success"] is True
+    assert idle["build_progress"]["status"] == "idle"
+    assert {"exists", "stale", "skill_count"}.isdisjoint(idle)
+
+    logger = _BuildProcessLogger(_build_log_path(graph_dir))
+    logger.record("update.done", success=True)
+    graph_dir.mkdir(parents=True, exist_ok=True)
+    usage = {"total": {"total_tokens": 42}}
+    (graph_dir / "llm_usage.json").write_text(json.dumps(usage), encoding="utf-8")
+    completed = await service.graph_build_progress()
+    assert completed["build_progress"]["status"] == "success"
+    assert completed["llm_token_usage"] == completed["build_progress"]["llm_token_usage"] == usage
+
+    logger.record("update.failed", detail="Model unavailable")
+    failed = await service.graph_build_progress()
+    assert failed["build_progress"]["status"] == "error"
+    assert failed["build_log"][-1]["stage"] == "update.failed"
+    assert failed["build_error"] == failed["detail"] == "Model unavailable"
+    check_status.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("progress_only", [False, True])
+async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path, progress_only):
     config = _config(tmp_path)
     graph_dir = (Path(config.storage.artifact_root) / "graph")
     _BuildProcessLogger(_build_log_path(graph_dir)).record("update.start")
@@ -1807,7 +1841,8 @@ async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path)
         ),
     )
 
-    result = await SwarmSymphonyService().graph_status()
+    service = SwarmSymphonyService()
+    result = await service.graph_build_progress() if progress_only else await service.graph_status()
 
     assert result["build_progress"]["status"] == "cancelled"
     assert result["build_log"][-1]["stage"] == "update.cancelled"
