@@ -291,6 +291,40 @@ async def test_colleague_permission_question_resumes_exact_tool_call(service, pu
     assert push.await_args.args[-1]["payload"]["request_id"] == pending["request_id"]
 
 
+@pytest.mark.asyncio
+async def test_colleague_permission_answer_holds_group_writer_lock(service, push, monkeypatch):
+    group = await create(service)
+    manager = Mock()
+    manager.is_swarmchat_approval_pending.return_value = True
+    manager.answer_swarmchat_approval = AsyncMock()
+    target = register_question_target(group["group_id"], "colleague-session", "advisor", manager)
+    store = GroupQuestions(group["group_id"])
+    await store.ask({"request_id": "approval-lock", "questions": [{
+        "question": "Approve operation?", "options": [
+            {"label": "Allow", "tool_call_id": "call-1"}, {"label": "Deny"},
+        ],
+    }]}, target, "advisor", None, source="colleague_permission")
+    pending, = store.pending()
+
+    # Keep a strong reference to the group's asyncio lock so the assertion is
+    # about ownership, not about WeakValueDictionary collection timing.
+    lock = gs._locks.setdefault(store.group_id, asyncio.Lock())
+    original_save = store.save
+    lock_states = []
+
+    def checked_save(records):
+        lock_states.append(lock.locked())
+        return original_save(records)
+
+    monkeypatch.setattr(store, "save", checked_save)
+    await store.answer(pending["request_id"], [{"question": "Approve operation?", "selected_options": ["Allow"]}])
+
+    # The per-question lock is not enough: ask() writes the same records dict
+    # under group_lock(group_id), so this read-modify-write must own that lock.
+    assert lock_states == [True]
+    assert store.read()[pending["request_id"]]["status"] == "answered"
+
+
 async def test_colleague_approval_shows_distinct_redacted_call_details(monkeypatch):
     import json
     from types import SimpleNamespace
