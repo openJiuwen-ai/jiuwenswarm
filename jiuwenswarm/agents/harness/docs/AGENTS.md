@@ -24,7 +24,6 @@ harness 目录下辖 claw / code / common / flash / team / work 七个子树（�
 | 企业版会话授权模式（默认权限 / 完全授权：存储、持久化、投影、RPC、cron 无人值守派生、前端状态约束） | [[S_29]] | 会话权限 |
 | send_file 会话级去重与收尾直发 | [[S_30]] | 文件投递 |
 | 会话级运行时资源与云浏览器扩展（runtime_resource / 租约闭环 / browser.resource_provider） | [[S_31]] | 会话资源 |
-| Flash 技能清单 manifest 契约（双产物解析 / 全量名集过滤 / 预算 / 降级白名单 / once 可观测性） | [[S_32]] | 技能清单 |
 
 ## 目录用途
 

@@ -1238,11 +1238,6 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             max_entries = catalog_config.get("catalog_max_entries")
             if isinstance(max_entries, int) and max_entries >= 1:
                 kwargs["catalog_max_entries"] = max_entries
-            fallback_skills = catalog_config.get("fallback_skills")
-            if isinstance(fallback_skills, (list, tuple)):
-                names = [str(n).strip() for n in fallback_skills if str(n).strip()]
-                if names:
-                    kwargs["fallback_skills"] = names
             try:
                 kwargs["skills_dirs"] = list(self._resolve_skill_dirs())
             except Exception:

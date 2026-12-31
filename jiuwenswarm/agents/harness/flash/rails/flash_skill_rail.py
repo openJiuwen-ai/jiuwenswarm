@@ -62,21 +62,13 @@ _DEFAULT_DESCRIPTION_MAX_LENGTH = 800
 _DEFAULT_MAX_ENTRIES = 100
 
 
-def _parse_manifest(
-    manifest_path: Path,
-) -> tuple[list[tuple[str, str]], frozenset[str]] | None:
-    """读取 manifest.yaml，一次解析返回 ``(启用条目, 全量名集)``。
+def _load_enabled_skills(manifest_path: Path) -> list[tuple[str, str]] | None:
+    """读取 manifest.yaml，返回 ``default_enabled: true`` 的 ``(name, description)`` 列表。
 
-    只读、不抛。返回 ``None`` 表示**解析失败/结构异常**（上层据此回退）；返回
-    ``([], frozenset())`` 表示**解析成功但没有启用技能**（上层照常接管，注入空
-    清单）。二者必须区分，不能像旧版那样都用空列表表示失败——否则上层无法判断
-    该回退还是接管。
-
-    全量名集是合并过滤的正确集合：manifest **已收录**（含 ``default_enabled:
-    false``）的技能都算「已覆盖」，不得经 fallback 回流成「已启用」；只有
-    manifest 根本没有名字的本地私有技能才允许合并进清单（评审 #3 本意）。
-    meta 非法（非 dict）的条目其有效名字同样计入名集——manifest 知道它存在
-    即视为已覆盖；空名/非字符串名跳过。
+    只读、不抛。返回 ``None`` 表示**解析失败/结构异常**（上层据此回退到原生
+    skills 段）；返回 ``[]`` 表示**解析成功但没有启用技能**（上层照常接管，
+    注入空清单）。二者必须区分，不能像旧版那样都用空列表表示失败——否则上层
+    无法判断该回退还是接管。
     """
     try:
         text = manifest_path.read_text(encoding="utf-8", errors="replace")
@@ -94,25 +86,16 @@ def _parse_manifest(
         return None
 
     enabled: list[tuple[str, str]] = []
-    all_names: set[str] = set()
     for name, meta in skills.items():
         if not isinstance(name, str) or not name.strip():
             continue
-        stripped = name.strip()
-        all_names.add(stripped)
         if not isinstance(meta, dict) or not meta.get("default_enabled"):
             continue
         description = meta.get("description")
         if not isinstance(description, str):
             description = ""
-        enabled.append((stripped, _one_line(description)))
-    return enabled, frozenset(all_names)
-
-
-def _load_enabled_skills(manifest_path: Path) -> list[tuple[str, str]] | None:
-    """兼容包装：仅返回启用条目。新代码请用 ``_parse_manifest`` 取双产物。"""
-    parsed = _parse_manifest(manifest_path)
-    return None if parsed is None else parsed[0]
+        enabled.append((name.strip(), _one_line(description)))
+    return enabled
 
 
 def _one_line(text: str) -> str:
@@ -318,7 +301,6 @@ class FlashSkillRail(DeepAgentRail):
         skills_dirs: Optional[list[str]] = None,
         catalog_description_max_length: int = _DEFAULT_DESCRIPTION_MAX_LENGTH,
         catalog_max_entries: int = _DEFAULT_MAX_ENTRIES,
-        fallback_skills: Optional[list[str]] = None,
         fallback_skills_provider: Any = None,
         config_provider: Any = None,
         disabled_tools_provider: Any = None,
@@ -332,40 +314,16 @@ class FlashSkillRail(DeepAgentRail):
             raise ValueError("skill-catalog: catalog_max_entries 必须 >= 1")
         self._description_max_length = catalog_description_max_length
         self._max_entries = catalog_max_entries
-        # 降级白名单（flash.skill_catalog.fallback_skills）：manifest 缺失/解析失败
-        # 时只展示白名单内的已加载技能。配置序 = 优先级。空（默认）= 保持旧行为
-        # （全部已加载技能）。注意它是 manifest 启用集的手工副本，relay 改
-        # default_enabled 时需同步维护（契约见 config.yaml 注释）。
-        whitelist: list[str] = []
-        for item in (fallback_skills or []):
-            name = str(item).strip()
-            if name and name not in whitelist:
-                whitelist.append(name)
-        self._fallback_whitelist: list[str] = whitelist
         self._fallback_skills_provider = fallback_skills_provider
         self._config_provider = config_provider
         self._disabled_tools_provider = disabled_tools_provider
 
         self._system_prompt_builder: Any = None
         # 缓存清单路径与解析结果；manifest 属于部署配置，会话内不变。解析结果按
-        # (mtime_ns, size) 缓存（值为 (启用条目, 全量名集) 双产物），避免每次
-        # before_model_call 同步重读/重解析大文件。
+        # (mtime_ns, size) 缓存，避免每次 before_model_call 同步重读/重解析大文件。
         self._resolved_manifest: Optional[Path] = None
         self._manifest_missing: bool = False
-        self._enabled_cache: (
-            Optional[tuple[tuple[int, int], tuple[list[tuple[str, str]], frozenset[str]]]]
-        ) = None
-        # 告警只打一次（每 rail 实例），避免逐轮刷屏；日志是给运维的信号，首轮
-        # 留痕即可，提示词尾注会持续提示模型。三个截断/失败标记各自独立：
-        # manifest 路径的私有补充截断、fallback 路径的全局截断、manifest 解析
-        # 失败——不能共用，否则「先补充截断、后 manifest 损坏」的罕见序列里
-        # 第二类日志会被吞掉。
-        self._extras_truncation_logged: bool = False
-        self._fallback_truncation_logged: bool = False
-        self._enabled_overrun_logged: bool = False
-        # manifest 存在但解析失败：None 不进缓存、每轮重试，ERROR 必须有 once
-        # 标记防逐轮刷屏；解析恢复后复位，下次失败重新留痕。
-        self._parse_fail_logged: bool = False
+        self._enabled_cache: Optional[tuple[tuple[int, int], list[tuple[str, str]]]] = None
 
     def _search_skill_visible(self) -> bool:
         """search_skill 是否对模型可见（未在 react.disabled_tools 黑名单）。
@@ -432,56 +390,23 @@ class FlashSkillRail(DeepAgentRail):
         language = self._resolve_language()
         manifest = self._resolve_manifest()
         manifest_entries: list[tuple[str, str]] | None = None
-        manifest_names: frozenset[str] = frozenset()
         if manifest is not None:
-            parsed = self._parse_manifest_cached(manifest)
-            if parsed is None:
-                if not self._parse_fail_logged:
-                    logger.error(
-                        "FlashSkillRail: manifest 解析失败（%s），回退本地已加载技能生成清单",
-                        manifest,
-                    )
-                    self._parse_fail_logged = True
-            else:
-                manifest_entries, manifest_names = parsed
-                # 解析恢复：复位失败标记，下次失败重新留痕。
-                self._parse_fail_logged = False
+            manifest_entries = self._load_enabled_skills_cached(manifest)
+            if manifest_entries is None:
+                logger.warning(
+                    "FlashSkillRail: manifest 解析失败（%s），回退本地已加载技能生成清单",
+                    manifest,
+                )
 
-        # 评审 #3：manifest 缺失/解析失败时用实际已加载技能兜底；manifest 存在时，
-        # 仅「manifest 完全未收录」的本地私有技能合并进清单。⚠️ 过滤集合必须是
-        # manifest 全量名集（含 default_enabled: false）——曾误用启用名集合，
-        # 导致 371 条 manifest 禁用技能经 fallback 回流、被当「已启用」展示并
-        # 撑爆清单（见回归测试 test_manifest_present_filters_disabled_backflow）。
+        # 评审 #3：manifest 缺失/解析失败时用实际已加载技能兜底；manifest 存在但
+        # 未覆盖的本地技能合并进清单，避免私有技能随接管消失。
         fallback = self._fallback_skills()
-        hidden_extra = 0
         if manifest_entries is None:
-            enabled = self._apply_fallback_whitelist(fallback)
+            enabled = fallback if fallback else None
         else:
-            extra = [(n, d) for n, d in fallback if n not in manifest_names]
-            # 预算语义：启用集是部署侧主动挑选的常驻集，永不截断；只有无上限的
-            # 本地私有补充按剩余预算截断（截断有 WARNING，见下）。
-            budget = max(0, self._max_entries - len(manifest_entries))
-            shown_extra = extra[:budget]
-            hidden_extra = len(extra) - len(shown_extra)
-            if len(manifest_entries) > self._max_entries and not self._enabled_overrun_logged:
-                logger.warning(
-                    "FlashSkillRail: manifest 启用集 %d 条已超清单预算 %d，启用集不截断、全部展示",
-                    len(manifest_entries),
-                    self._max_entries,
-                )
-                self._enabled_overrun_logged = True
-            if hidden_extra > 0 and not self._extras_truncation_logged:
-                logger.warning(
-                    "FlashSkillRail: 本地补充技能超预算截断：启用 %d + 补充 %d/%d，"
-                    "隐藏 %d（前 10 个隐藏名：%s）",
-                    len(manifest_entries),
-                    len(shown_extra),
-                    len(extra),
-                    hidden_extra,
-                    ", ".join(n for n, _ in extra[budget:budget + 10]),
-                )
-                self._extras_truncation_logged = True
-            enabled = list(manifest_entries) + shown_extra
+            names = {n for n, _ in manifest_entries}
+            extra = [(n, d) for n, d in fallback if n not in names]
+            enabled = list(manifest_entries) + extra
 
         # 撤下原生全量 skills 段（SkillUseRail 本轮已重建）。原生段在无技能命中时
         # 提示「用 read_file 读 SKILL.md」，与 skill_protocol「禁止 read_file、只走
@@ -527,15 +452,7 @@ class FlashSkillRail(DeepAgentRail):
         ))
         builder.add_section(PromptSection(
             name=_SECTION_CATALOG,
-            content={language: self._render_catalog(
-                enabled,
-                language,
-                # manifest 路径：裁剪已在合并点按预算完成（启用集永不截断），
-                # 渲染层不得再全局切片；fallback 路径（precut=False）保留
-                # 原有内部全局截断。
-                hidden=hidden_extra if manifest_entries is not None else None,
-                precut=manifest_entries is not None,
-            )},
+            content={language: self._render_catalog(enabled, language)},
             priority=_PRIORITY_CATALOG,
         ))
 
@@ -556,33 +473,11 @@ class FlashSkillRail(DeepAgentRail):
                 self._resolved_manifest = candidate
                 return candidate
 
-        # manifest 缺失的分级：
-        # - 配置了 manifest_path 却找不到（或 skills_dirs 解析异常导致候选为空）：
-        #   部署明确预期有 manifest，丢失 = 硬故障 → ERROR；
-        # - 未配置 manifest_path、环境本无 manifest（云端直挂技能目录是这种常态）：
-        #   清单走「全部已加载技能」，无 default_enabled 策展——这是受支持的
-        #   部署形态，不是故障 → WARNING 留痕即可。
-        # 两条都每 rail 一次（``_manifest_missing`` 缓存保证不刷屏）。
-        message = (
-            "FlashSkillRail: 未找到 %s，清单将使用全部已加载技能"
-            "（无 default_enabled 策展）。已搜索候选路径: %s"
-        )
-        args: tuple = (
-            _MANIFEST_FILENAME,
-            "; ".join(str(c) for c in candidates) or "<空：skills_dirs 为空或解析失败>",
-        )
-        expected = self._manifest_path is not None
-        if expected or not candidates:
-            logger.error(message + "（部署预期有 manifest，请检查挂载/路径）", *args)
-        else:
-            logger.warning(message, *args)
         self._manifest_missing = True
         return None
 
-    def _parse_manifest_cached(
-        self, manifest: Path
-    ) -> tuple[list[tuple[str, str]], frozenset[str]] | None:
-        """按 (mtime, size) 缓存 ``_parse_manifest`` 的双产物解析结果。
+    def _load_enabled_skills_cached(self, manifest: Path) -> list[tuple[str, str]] | None:
+        """按 (mtime, size) 缓存 ``_load_enabled_skills`` 的解析结果。
 
         解析失败（None）不缓存，下一轮重试；成功结果缓存到文件变化（部署侧更新
         manifest）为止，避免真实 manifest（16 万字符级）每轮同步重读重解析。
@@ -592,13 +487,13 @@ class FlashSkillRail(DeepAgentRail):
             key = (stat.st_mtime_ns, stat.st_size)
         except OSError:
             # stat 失败交给底层 read_text 处理（同样返回 None）。
-            return _parse_manifest(manifest)
+            return _load_enabled_skills(manifest)
 
         cached = self._enabled_cache
         if cached is not None and cached[0] == key:
             return cached[1]
 
-        result = _parse_manifest(manifest)
+        result = _load_enabled_skills(manifest)
         if result is not None:
             self._enabled_cache = (key, result)
         return result
@@ -621,54 +516,7 @@ class FlashSkillRail(DeepAgentRail):
             return []
         return [(str(n), str(d or "")) for n, d in result]
 
-    def _apply_fallback_whitelist(
-        self, fallback: list[tuple[str, str]]
-    ) -> list[tuple[str, str]] | None:
-        """manifest 缺失/解析失败时的降级白名单（flash.skill_catalog.fallback_skills）。
-
-        白名单非空：降级清单只含白名单内的已加载技能，按白名单顺序（配置序
-        = 优先级）——「失明时至少保底这些」，有界、显式、语义正确。白名单为
-        空（默认）保持旧行为（全部已加载技能，扫描序）。白名单命中为空或
-        fallback 本身为空 → 返回 None（渲染「清单不可用」；manifest 缺失的
-        ERROR 已另行留痕）。白名单里未加载的名字记 INFO，提示配置漂移。
-        """
-        if not self._fallback_whitelist:
-            return fallback if fallback else None
-        if not fallback:
-            return None
-        by_name = {name: desc for name, desc in fallback}
-        ordered: list[tuple[str, str]] = []
-        missing: list[str] = []
-        for name in self._fallback_whitelist:
-            if name in by_name:
-                ordered.append((name, by_name[name]))
-            else:
-                missing.append(name)
-        if missing:
-            logger.info(
-                "FlashSkillRail: 降级白名单 %d 项中 %d 项不在已加载技能中（配置漂移？）：%s",
-                len(self._fallback_whitelist),
-                len(missing),
-                ", ".join(missing[:10]),
-            )
-        return ordered or None
-
-    def _render_catalog(
-        self,
-        enabled: list[tuple[str, str]] | None,
-        language: str,
-        *,
-        hidden: int | None = None,
-        precut: bool = False,
-    ) -> str:
-        """渲染 740 清单。
-
-        ``precut=True``（manifest 路径）：``enabled`` 已在合并点按预算完成裁剪
-        （启用集永不截断、私有补充按剩余预算切），``hidden`` 由调用方传入——
-        本函数不得再全局切片，否则启用集自身超预算时会被切回。
-        ``precut=False``（fallback 路径）：保留原有内部全局截断（乱序清单切
-        哪都无语义差异），截断时打 WARNING。
-        """
+    def _render_catalog(self, enabled: list[tuple[str, str]] | None, language: str) -> str:
         header = (
             "# 技能清单\n\n已启用的技能（名称 + 一句话说明）。需要用某个技能时，"
             "用 skill_tool 加载其 SKILL.md。\n"
@@ -713,36 +561,8 @@ class FlashSkillRail(DeepAgentRail):
                     "Complete the task with base tools."
                 )
             return header + note
-        if precut:
-            # manifest 路径：调用方已按预算裁剪，hidden 为合并点算出的隐藏数。
-            shown = enabled
-            hidden = hidden or 0
-        else:
-            shown = enabled[: self._max_entries]
-            hidden = len(enabled) - len(shown)
-            if hidden > 0 and not self._fallback_truncation_logged:
-                if search_on:
-                    logger.warning(
-                        "FlashSkillRail: 技能清单全局截断（fallback 路径）：展示 %d / 总 %d，"
-                        "隐藏 %d（前 10 个隐藏名：%s）",
-                        len(shown),
-                        len(enabled),
-                        hidden,
-                        ", ".join(n for n, _ in enabled[self._max_entries:self._max_entries + 10]),
-                    )
-                else:
-                    # search_skill 不可见时清单是唯一的技能发现入口：被截掉的技能
-                    # 对模型彻底不可达（连检索兜底都没有），按硬故障报 ERROR。
-                    logger.error(
-                        "FlashSkillRail: 技能清单全局截断（fallback 路径，search_skill "
-                        "不可见）：展示 %d / 总 %d，隐藏 %d——被截技能对模型不可达"
-                        "（前 10 个隐藏名：%s）",
-                        len(shown),
-                        len(enabled),
-                        hidden,
-                        ", ".join(n for n, _ in enabled[self._max_entries:self._max_entries + 10]),
-                    )
-                self._fallback_truncation_logged = True
+        shown = enabled[: self._max_entries]
+        hidden = len(enabled) - len(shown)
         lines = [header]
         for name, description in shown:
             desc = _catalog_excerpt(description, self._description_max_length) if description else ""
@@ -753,16 +573,6 @@ class FlashSkillRail(DeepAgentRail):
                     f"\n其余 {hidden} 个技能未列出，需要时用 search_skill 检索。"
                     if language == "cn"
                     else f"\nThe other {hidden} skills are not listed; use search_skill to find them."
-                )
-            elif precut:
-                # 预算语义下被截的是本地私有补充，不是「前 N 条」全局切片。
-                tail = (
-                    f"\n本地补充技能超出清单预算，其余 {hidden} 个未列出。"
-                    if language == "cn"
-                    else (
-                        f"\nLocal supplementary skills exceed the catalog budget; "
-                        f"the other {hidden} are not listed."
-                    )
                 )
             else:
                 tail = (
@@ -781,6 +591,5 @@ __all__ = [
     "FlashSkillRail",
     "_load_enabled_skills",
     "_one_line",
-    "_parse_manifest",
     "_truncate",
 ]

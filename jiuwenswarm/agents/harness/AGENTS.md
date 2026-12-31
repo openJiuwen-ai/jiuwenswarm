@@ -1,5 +1,5 @@
 ---
-description: 给修改/检视 agents/harness 代码的 AI 助手与工程师：七子树地图、任务规划 / 可靠性 / subagent / 中断交互 / 事件流 / 原生多模态 / DeepResearch 日志 / 运行时技能目录 / 报告登记 / 团队外部记忆 / 用户画像刷新 / 企业版会话授权模式 / send_file 去重 / 会话级运行时资源与云浏览器扩展 / Flash 技能清单 manifest 契约 specs 索引（S_01~S_32）、公开入口、架构铁律、装配点与配置消费、测试与提交约束
+description: 给修改/检视 agents/harness 代码的 AI 助手与工程师：七子树地图、任务规划 / 可靠性 / subagent / 中断交互 / 事件流 / 原生多模态 / DeepResearch 日志 / 运行时技能目录 / 报告登记 / 团队外部记忆 / 用户画像刷新 / 企业版会话授权模式 / send_file 去重 / 会话级运行时资源与云浏览器扩展 specs 索引（S_01~S_31）、公开入口、架构铁律、装配点与配置消费、测试与提交约束
 ---
 
 # harness：代理执行挂件的多域聚合目录
@@ -15,7 +15,7 @@ common / code / flash——**spec 按改哪块机制切，不按目录树切**�
 
 **当前 specs 覆盖任务规划域（S_01~S_06）、可靠性域（S_07~S_10）、subagent 域
 （S_11~S_14）、中断交互域（S_15~S_19）、事件流域（S_20~S_21）与原生多模态图像输入
-（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）、团队外部记忆（S_27）、用户画像刷新（S_28）、企业版会话授权模式（S_29）、send_file 会话级去重与收尾直发（S_30）、会话级运行时资源与云浏览器扩展（S_31）与 Flash 技能清单 manifest 契约（S_32）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
+（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）、团队外部记忆（S_27）、用户画像刷新（S_28）、企业版会话授权模式（S_29）、send_file 会话级去重与收尾直发（S_30）与会话级运行时资源与云浏览器扩展（S_31）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
 只等于还没有契约文档；动这些域时
 同样遵循"机制横跨多个子树"的找代码方式（subagent 域横跨 openjiuwen SDK 机制主体与
 server 装配层；中断交互域的原语层在 agent-core `openjiuwen`、守卫与结算层在 server
@@ -27,7 +27,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 
 修改任何代码前先读对应 spec；改规约本身必须同步 specs（三条强制约束见文末）。
 
-## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 团队外部记忆 S_27 + 用户画像刷新 S_28 + 企业版会话授权模式 S_29 + send-file 去重 S_30 + 会话级运行时资源与云浏览器扩展 S_31 + Flash 技能清单 manifest 契约 S_32）
+## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 团队外部记忆 S_27 + 用户画像刷新 S_28 + 企业版会话授权模式 S_29 + send-file 去重 S_30 + 会话级运行时资源与云浏览器扩展 S_31）
 
 - `docs/specs/S_01_todo-storage-and-toolchain.md` — todo.json 整表存储、stock 四工具行为、代际 token、todo_compat monkeypatch 装配时序
 - `docs/specs/S_02_task-execution-rail.md` — TaskExecutionRail 全景：状态→事件映射、串行顺序约束、auto_advance / lazy_start、产物检测、代际过滤
@@ -60,7 +60,6 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_29_session-authorization-mode.md` — 企业版会话授权模式与 cron 无人值守派生：授权模式内存 / 会话目录持久化与 stat 复核、真实 tools / defaults 配置与 full_access 常规 ASK 宿主单次豁免、会话级任意 `rm` 确认规则、RPC 身份校验与失败语义、cron 红线 ASK 非交互拒绝、网关身份三元组、前端以后端为准与未知态。
 - `docs/specs/S_30_send-file-dedup-and-direct-delivery.md` — send_file 会话级去重（文件身份键/同请求单次投递闸/跨请求版本三元组/内容指纹副本收敛与并发预占）与 TurnFinalizerRail 收尾直发候选集契约、已投递文件改名后按新路径补发 [[S_30]]。
 - `docs/specs/S_31_session-runtime-resource-and-browser-extension.md` — 会话级运行时资源抽象（`runtime_resource`）、租约闭环与三方提示确认、`browser.resource_provider` 装配与四挂点、云端 `read_only_once` 防重发与受控临时 `--config` 安全契约 [[S_31]]。
-- `docs/specs/S_32_flash-skill-catalog-manifest-contract.md` — FlashSkillRail 740 技能清单构成契约：manifest 双产物解析、合并过滤 = 全量名集（禁用项 0 回流）、启用集永不截断的预算语义、`fallback_skills` 降级白名单、once 可观测性与 skills_dirs 异常留痕 [[S_32]]。
 
 ## 统一术语表
 

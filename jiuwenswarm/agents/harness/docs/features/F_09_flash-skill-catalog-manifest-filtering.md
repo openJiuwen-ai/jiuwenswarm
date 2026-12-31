@@ -6,7 +6,7 @@
 |---|---|
 | 日期 | 2026-12-31 |
 | 范围 | FlashSkillRail 740 技能清单构成契约（合并过滤 / 预算 / 白名单 / 可观测性），adapter 装配传参，config 模板 |
-| 关联 spec | [S_32 技能清单 manifest 契约](../specs/S_32_flash-skill-catalog-manifest-contract.md) |
+| 关联 spec | 无（S_32 已随当日回退移除；完整设计见本文与 git 历史） |
 | 提交 | `efdafd638` fix(flash): 技能清单改用 manifest 全量名集过滤 |
 
 ## 背景：一次验证环境暴露的真实缺陷
@@ -73,3 +73,18 @@ once 标记按路径独立（私有截断 / fallback 截断 / 解析失败三个
 - **有 manifest 的环境**（本地/tip）：dump = manifest 启用数（30）按 YAML 序、video-generator 在列、无尾注。
 - **云端（无 manifest）**：dump = 全部已加载技能（约 50 条，≤ 100 上限）、video-generator 可见、日志一条 WARNING 留痕而非 ERROR；只有已加载技能超过 100 才会出现「未列出」尾注。
 - 配置了 manifest_path 的环境若清单回落到全量技能 → 必有 ERROR 日志指路。
+
+
+## 回退记录（2026-12-31 当日三次修正：最小云端修复）
+
+完整方案（全量名集过滤 / 预算语义 / 白名单 / once 可观测性，提交 `efdafd638` + 云端适配 `766ecc856`，112 单测）当日回退，**只保留最小改动**：
+
+- `flash_skill_rail.py`：`_DEFAULT_MAX_ENTRIES` 50 → 100
+- `resources/config.yaml`：`flash.skill_catalog.catalog_max_entries` 50 → 100
+- `interface_flash.py`：保留 skills_dirs 吞异常的 exc_info 留痕一行（纯日志）；fallback_skills 透传随回退移除
+
+**回退原因**：用户决策——云端先最小化热修，PC/relay 端（有 manifest 的环境）另开专项提交修复。回退后效果：云端（约 70 个技能、无 manifest、清单=全部已加载技能）上限 100 全覆盖、video-generator（排位 ~60）可见；本地/relay 维持旧合并逻辑（371 条禁用回流为**已知未修缺陷**，待专项）。
+
+**PC 端重落指引**：完整实现与 +15 单测保存在提交历史 `efdafd638`（全量名集过滤 + 预算 + 白名单 + 日志）与 `766ecc856`（云端适配：白名单默认空 + 缺失分级 WARNING/ERROR），可直接 cherry-pick 后按本文「云端修正」节核对白名单默认值与日志分级，再补 S_32 归档。
+
+**遗留悬崖**：云端技能数逼近 100 时 v 开头技能会再次被切——长期解法是发布管线随技能目录下发 manifest.yaml，切到策展路径。
