@@ -621,12 +621,18 @@ Gateway 对下列 method **立即**返回 `res`（`accepted: true`）；Agent �
 
 | key            | 必填  | 类型     | 默认值  | 说明               |
 | -------------- | --- | ------ | ---- | ---------------- |
-| model_name     | 是   | string | —    | 展示名              |
+| model_name     | 是   | string | —    | 模型名（`model_client_config.model_name`） |
 | api_base       | 是   | string | —    | 模型 API 地址        |
 | api_key        | 是   | string | —    | 可能为加密态           |
 | model_provider | 是   | string | —    | ProviderType 枚举值 |
-| temperature    | 是   | float  | 0.95 | 采样温度，越大输出越随机     |
-| template_id    | 是   | string | `""` | 企业模板 ID          |
+| temperature    | 否   | float  | —    | 采样温度（来自 `model_config_obj`） |
+| reasoning_level | 否   | string | `""` | 思考档位（off/low/medium/high） |
+| is_default     | 是   | bool   | false | 是否为默认模型（同名多实例各自独立） |
+| alias          | 否   | string | `""` | 模型别名 |
+| model_key      | 是   | string | —    | 同名模型实例键 `{model_name}#{组内序号}`；凭证等价条目复用同一 key；无 `model_name` 时为空串 |
+| display_name   | 是   | string | —    | 展示名：优先 alias，缺失时退化为 `{model_name} #{组内序号}` |
+| origin_index   | 是   | int    | —    | 在 `models.defaults` 中的原始下标 |
+| context_window_tokens | 是   | int    | 0    | 上下文窗口 token 数（解析失败为 0） |
 
 
 ##### 4.5 `models.save`
