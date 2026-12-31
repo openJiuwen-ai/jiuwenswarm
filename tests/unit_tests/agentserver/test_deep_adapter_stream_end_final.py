@@ -585,6 +585,35 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
     assert result.payload["error"] == "ReadTimeout"
 
 
+async def test_delta_append_logs_at_debug_level_not_warning(monkeypatch, caplog):
+    """chat.delta 是正常流式事件：逐 delta 明细只落 DEBUG，不刷 WARNING。
+
+    tests/conftest.py 的 _jiuwenswarm_logs_reach_caplog 已把 jiuwenswarm 日志
+    转投 caplog（setup_logger 会关闭 propagate），这里无需再挂 handler。
+    """
+    import logging
+
+    adapter = _adapter_ready(monkeypatch)
+    chunks = [
+        SimpleNamespace(type="llm_output", payload={"content": "你"}),
+        SimpleNamespace(type="llm_output", payload={"content": "好"}),
+        _usage_chunk(),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        await _run_stream(adapter, chunks)
+    assert not [r for r in caplog.records if "run delta append" in r.getMessage()]
+
+    caplog.clear()
+    with caplog.at_level(
+        logging.DEBUG, logger="jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+    ):
+        await _run_stream(adapter, chunks)
+    records = [r for r in caplog.records if "run delta append" in r.getMessage()]
+    assert len(records) == 2
+    assert all(record.levelno == logging.DEBUG for record in records)
+
+
 async def _run_stream_with_inputs(adapter, inputs: dict) -> None:
     _install_stream(adapter, [
         SimpleNamespace(type="llm_output", payload={"content": "好"}),
