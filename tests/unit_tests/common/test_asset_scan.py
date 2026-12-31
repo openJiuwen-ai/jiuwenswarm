@@ -2437,6 +2437,127 @@ def test_skills_rescan_routes_and_handler(tmp_path: Path, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_skill_rescan_root_ids_filters_mcp_and_covers_future_roots(monkeypatch):
+    roots = [
+        RootSpec("mcp_bundled_skills", Path("/x/mcp/skills"), "mcp_skill_dirs"),
+        RootSpec("mcp.local", Path("/x/mcp_local"), "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
+        RootSpec("project_skills:default:.claude/skills", Path("/x/proj/.claude/skills"), "skill_dirs"),
+        RootSpec("agent_skills", Path("/x/agent/skills"), "skill_dirs"),
+        RootSpec("future_skill_root", Path("/x/future/skills"), "skill_dirs"),
+        RootSpec("bundled_skills", Path("/x/bundled/skills"), "skill_dirs"),
+    ]
+    monkeypatch.setattr(mod, "discover_roots", lambda: roots)
+    monkeypatch.setattr(
+        mod,
+        "skill_scan_root_ids",
+        lambda: (
+            "agent_skills",
+            "mcp_bundled_skills",
+            "project_skills:default:.claude/skills",
+            "future_skill_root",
+        ),
+    )
+    assert mod.skill_rescan_root_ids() == (
+        "agent_skills",
+        "project_skills:default:.claude/skills",
+        "future_skill_root",
+    )
+
+
+def test_skills_rescan_falls_back_to_project_roots_and_isolates_mcp(tmp_path: Path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+
+    agent_root = tmp_path / "agent_skills"
+    project_dir = tmp_path / "project"
+    agents_root = project_dir / ".agents" / "skills"
+    claude_root = project_dir / ".claude" / "skills"
+    bundled_root = tmp_path / "mcp" / "skills"
+    mcp_local = tmp_path / "mcp" / "mcp_local"
+
+    def write_skill(base: Path, name: str) -> Path:
+        skill_dir = base / name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: test\n---\n# {name}\n", encoding="utf-8"
+        )
+        return skill_dir
+
+    write_skill(agent_root, "shared-skill")
+    write_skill(agents_root, "shared-skill")
+    write_skill(agents_root, "proj-skill")
+    write_skill(claude_root, "claude-skill")
+    write_skill(bundled_root, "bundled-skill")
+    pkg = mcp_local / "mcp-only"
+    pkg.mkdir(parents=True)
+    (pkg / "manifest.json").write_text(json.dumps({"name": "mcp-only", "version": "1.0.0"}), encoding="utf-8")
+    (pkg / "mcp.json").write_text(json.dumps({"name": "mcp-only"}), encoding="utf-8")
+
+    roots = [
+        RootSpec("mcp.local", mcp_local, "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
+        RootSpec("mcp_bundled_skills", bundled_root, "mcp_skill_dirs"),
+        RootSpec("project_skills:test:.claude/skills", claude_root, "skill_dirs"),
+        RootSpec("project_skills:test:.agents/skills", agents_root, "skill_dirs"),
+        RootSpec("agent_skills", agent_root, "skill_dirs"),
+    ]
+    monkeypatch.setattr(mod, "discover_roots", lambda: roots)
+    monkeypatch.setattr(
+        mod,
+        "skill_scan_root_ids",
+        lambda: (
+            "agent_skills",
+            "mcp_bundled_skills",
+            "project_skills:test:.claude/skills",
+            "project_skills:test:.agents/skills",
+        ),
+    )
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg())
+    calls: list[tuple[str, str]] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append((discovered.root_id, discovered.asset_id))
+        return _clean_payload()
+
+    svc = _service(tmp_path, roots, scanner)
+    monkeypatch.setattr(mod, "get_scan_service", lambda: svc)
+    fake = SimpleNamespace(
+        _resolve_local_skill_dir=lambda name: agent_root / name if name == "shared-skill" else None
+    )
+
+    async def scenario():
+        for name in ("bundled-skill", "mcp-only", "unknown-skill"):
+            missing = await SkillManager.handle_skills_rescan(fake, {"name": name})
+            assert missing["success"] is False and missing["error_code"] == "skill_not_found"
+
+        shared = await SkillManager.handle_skills_rescan(fake, {"name": "shared-skill"})
+        assert shared["success"] is True and shared["root_id"] == "agent_skills"
+        assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "shared-skill")["status"] == "pending"
+        assert svc.ledger.get_record(
+            ASSET_KIND_SKILL, "project_skills:test:.agents/skills", "shared-skill"
+        ) is None
+
+        project = await SkillManager.handle_skills_rescan(fake, {"name": "proj-skill"})
+        assert project["success"] is True and project["root_id"] == "project_skills:test:.agents/skills"
+        pending = svc.ledger.get_record(
+            ASSET_KIND_SKILL, "project_skills:test:.agents/skills", "proj-skill"
+        )
+        assert pending["status"] == "pending" and pending["scan_reason"] == "manual_rescan"
+
+        claude = await SkillManager.handle_skills_rescan(fake, {"name": "claude-skill"})
+        assert claude["success"] is True and claude["root_id"] == "project_skills:test:.claude/skills"
+        assert svc.ledger.get_record(
+            ASSET_KIND_SKILL, "project_skills:test:.claude/skills", "claude-skill"
+        )["scan_reason"] == "manual_rescan"
+
+        await svc.wait_idle(timeout=5)
+        assert set(calls) == {
+            ("agent_skills", "shared-skill"),
+            ("project_skills:test:.agents/skills", "proj-skill"),
+            ("project_skills:test:.claude/skills", "claude-skill"),
+        }
+
+    asyncio.run(scenario())
+
+
 # ── Manual rescan (mcp.rescan) ─────────────────────────────────────────────
 
 
