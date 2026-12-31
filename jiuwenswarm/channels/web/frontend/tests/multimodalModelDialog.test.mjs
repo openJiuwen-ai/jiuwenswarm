@@ -933,3 +933,99 @@ for (const language of ['zh', 'en']) {
     assert.equal(deleteButton.getAttribute('title'), i18n.t('common.delete'));
   });
 }
+
+for (const language of ['zh', 'en']) {
+  test(`multimodal model card tests the saved connection and shows a success toast (${language})`, async (t) => {
+    await i18n.changeLanguage(language);
+    const calls = [];
+    const request = async (method, params) => {
+      calls.push({ method, params });
+      if (method === 'multimodal.models.list') return {
+        schema_version: 1,
+        models: [{
+          model_id: 'mm_card', display_name: 'Card model', purpose: 'understanding', capabilities: ['vision'],
+          provider: 'OpenAI', protocol: 'openai', model_name: 'qwen-vl',
+          api_base: 'https://vision.example/v1', api_key_configured: true, references: [],
+        }],
+        tools: {},
+      };
+      if (method === 'multimodal.models.get') return {
+        model: {
+          model_id: 'mm_card', display_name: 'Card model', purpose: 'understanding', capabilities: ['vision'],
+          connection: {
+            provider: 'OpenAI', protocol: 'openai', api_base: 'https://vision.example/v1',
+            api_key: 'saved-key', model_name: 'qwen-vl',
+          },
+        },
+        references: [],
+      };
+      if (method === 'multimodal.models.test_connection') return { connected: true };
+      return {};
+    };
+    const root = createRoot(document.getElementById('root'));
+    t.after(async () => { await act(async () => root.unmount()); });
+    await act(async () => root.render(
+      createElement(I18nextProvider, { i18n },
+        createElement(SettingsServicesProvider, { isConnected: true, connectionState: 'connected', request },
+          createElement(MultimodalModelsSettings),
+        ),
+      ),
+    ));
+    const testButton = get('settings-multimodal-test-btn');
+    assert.equal(testButton.getAttribute('aria-label'), i18n.t('settingsPanel.models.testConnection'));
+    await act(async () => testButton.click());
+    assert.ok(calls.some((call) => call.method === 'multimodal.models.get'));
+    const testCall = calls.find((call) => call.method === 'multimodal.models.test_connection');
+    assert.ok(testCall);
+    assert.equal(testCall.params.purpose, 'understanding');
+    assert.equal(testCall.params.connection.api_key, 'saved-key');
+    assert.equal(testCall.params.connection.model_name, 'qwen-vl');
+    const toast = get('settings-multimodal-toast');
+    assert.equal(toast.getAttribute('data-variant'), 'success');
+    assert.equal(toast.textContent, i18n.t('settingsPanel.models.validationOk'));
+  });
+}
+
+test('multimodal model card test shows the translated failure code', async (t) => {
+  await i18n.changeLanguage('zh');
+  const request = async (method) => {
+    if (method === 'multimodal.models.list') return {
+      schema_version: 1,
+      models: [{
+        model_id: 'mm_card', display_name: 'Card model', purpose: 'generation', capabilities: ['visual_gen'],
+        provider: 'OpenAI', protocol: 'openai', model_name: 'img', api_base: 'https://gen.example/v1',
+        api_key_configured: true, references: [],
+      }],
+      tools: {},
+    };
+    if (method === 'multimodal.models.get') return {
+      model: {
+        model_id: 'mm_card', display_name: 'Card model', purpose: 'generation', capabilities: ['visual_gen'],
+        connection: {
+          provider: 'OpenAI', protocol: 'openai', api_base: 'https://gen.example/v1',
+          api_key: 'saved-key', model_name: 'img',
+        },
+      },
+      references: [],
+    };
+    if (method === 'multimodal.models.test_connection') {
+      throw Object.assign(new Error('unreachable'), {
+        code: 'MM_TEST_UNREACHABLE', payload: { code: 'MM_TEST_UNREACHABLE' },
+      });
+    }
+    return {};
+  };
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => { await act(async () => root.unmount()); });
+  await act(async () => root.render(
+    createElement(I18nextProvider, { i18n },
+      createElement(SettingsServicesProvider, { isConnected: true, connectionState: 'connected', request },
+        createElement(MultimodalModelsSettings),
+      ),
+    ),
+  ));
+  await act(async () => get('settings-multimodal-test-btn').click());
+  const toast = get('settings-multimodal-toast');
+  assert.equal(toast.getAttribute('data-variant'), 'error');
+  assert.equal(toast.textContent, i18n.t('settingsPanel.multimodal.errors.MM_TEST_UNREACHABLE'));
+});

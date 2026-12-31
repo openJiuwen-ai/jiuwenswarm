@@ -11,6 +11,7 @@ from jiuwenswarm.common.multimodal_store import MultimodalStore
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter
+from jiuwenswarm.server.runtime.multimodal_connection_probe import probe_multimodal_connection
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,7 @@ class MultimodalConfigAdapter(GatewayAdapter):
     methods = frozenset({
         ReqMethod.MULTIMODAL_MODELS_LIST.value, ReqMethod.MULTIMODAL_MODELS_GET.value,
         ReqMethod.MULTIMODAL_MODELS_UPSERT.value, ReqMethod.MULTIMODAL_MODELS_DELETE.value,
+        ReqMethod.MULTIMODAL_MODELS_TEST_CONNECTION.value,
         ReqMethod.MULTIMODAL_TOOLS_UPDATE.value, ReqMethod.MULTIMODAL_CONFIG_APPLY.value,
     })
 
@@ -38,6 +40,8 @@ class MultimodalConfigAdapter(GatewayAdapter):
                 if not isinstance(model_id, str) or not model_id:
                     raise MultimodalError("MM_VALIDATION_FAILED")
                 payload = self._store.read(model_id)
+            elif operation == "models.test_connection":
+                payload = await self._test_connection(params)
             else:
                 async with self._save_lock:
                     # Match ConfigAdapter: finish the small synchronous file
@@ -63,3 +67,12 @@ class MultimodalConfigAdapter(GatewayAdapter):
             code = "MM_STORAGE_FAILED"
             return AgentResponse(request_id=request.request_id, channel_id=request.channel_id, ok=False,
                                  payload=MultimodalError(code).payload, metadata=request.metadata)
+
+    async def _test_connection(self, params: dict) -> dict:
+        """Probe a model connection; no save lock or persistence."""
+        purpose = params.get("purpose")
+        connection = params.get("connection")
+        if not isinstance(purpose, str) or not isinstance(connection, dict):
+            raise MultimodalError("MM_VALIDATION_FAILED")
+        await probe_multimodal_connection(purpose, connection)
+        return {"connected": True}

@@ -5,9 +5,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 import json
 import logging
 import importlib
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect, WebSocketState
@@ -134,6 +137,55 @@ async def check_realtime_connection(connection: dict) -> None:
                 raise ValueError(f"The provider rejected the session: {error[1]}")
             if event.get("type") == connection["ready_event"]:
                 return
+
+
+def build_realtime_probe_connection(connection: Mapping[str, Any]) -> dict:
+    """Build a handshake dict for a saved qwen_omni / doubao connection.
+
+    Mirrors the providers' ``connection_settings()`` from the explicit
+    connection fields instead of environment settings, so the model card can
+    probe the stored model. The handshake carries no audio or video data.
+    """
+    provider = str(connection.get("provider") or "").strip()
+    api_base = str(connection.get("api_base") or "").strip()
+    api_key = str(connection.get("api_key") or "").strip()
+    model = str(connection.get("model_name") or "").strip()
+    voice = str(connection.get("voice") or "").strip() or _default_voice(provider)
+    if provider == "qwen_omni":
+        parsed = urlsplit(api_base)
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        query["model"] = model
+        url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+        return {
+            "url": url, "key": api_key,
+            "headers": {"Authorization": f"Bearer {api_key}"},
+            "model": model, "voice": voice,
+            "initialize": {"type": "session.update", "session": {
+                "modalities": ["audio", "text"], "voice": voice,
+            }},
+            "ready_event": "session.updated",
+        }
+    if provider == "doubao":
+        return {
+            "url": api_base, "key": api_key,
+            "headers": {"X-Api-Key": api_key},
+            "model": model, "voice": voice,
+            "initialize": {"type": "session.create", "session": {
+                "model": model,
+                "audio": {
+                    "input": {"format": {"type": "pcm", "rate": 16000}},
+                    "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": voice},
+                },
+            }},
+            "ready_event": "session.created",
+        }
+    raise ValueError(f"Unknown realtime provider: {provider}")
+
+
+def _default_voice(provider: str) -> str:
+    from jiuwenswarm.common.realtime_model_defaults import REALTIME_FIELD_DEFAULTS
+
+    return str(REALTIME_FIELD_DEFAULTS.get(f"{provider}_voice") or "")
 
 
 async def close_stateless_provider(_manager) -> None:

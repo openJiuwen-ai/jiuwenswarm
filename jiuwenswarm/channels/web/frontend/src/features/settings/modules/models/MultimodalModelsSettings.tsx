@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { settingsActionIcons } from '../../../../assets/settings';
 import { Button, Loading, Tag } from '../../../../components/ui';
@@ -19,7 +20,34 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
   const [opening, setOpening] = useState(false);
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const [error, setError] = useState('');
-  const blocked = disabled || !isConnected || saving || loading || opening || !snapshot;
+  const [testingModelId, setTestingModelId] = useState<string | null>(null);
+  const [validationToast, setValidationToast] = useState<{ success: boolean; message: string } | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const blocked = disabled || !isConnected || saving || loading || opening || !snapshot || testingModelId !== null;
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+  }, []);
+  const showValidationToast = useCallback((toast: { success: boolean; message: string }) => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    setValidationToast(toast);
+    toastTimer.current = window.setTimeout(() => {
+      setValidationToast(null);
+      toastTimer.current = null;
+    }, 3000);
+  }, []);
+  const testModel = async (model: PublicMultimodalModel) => {
+    if (testingModelId !== null || !isConnected) return;
+    setTestingModelId(model.model_id);
+    try {
+      const loaded = await store.getModel(model.model_id);
+      await store.testConnection(loaded.model.purpose, { ...loaded.model.connection });
+      showValidationToast({ success: true, message: t('settingsPanel.models.validationOk') });
+    } catch (failure) {
+      showValidationToast({ success: false, message: multimodalErrorMessage(failure, t) });
+    } finally {
+      setTestingModelId(null);
+    }
+  };
   const edit = async (modelId: string) => {
     setOpening(true);
     setError('');
@@ -74,6 +102,12 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
             <p data-testid="settings-multimodal-model-capabilities">{model.capabilities.map((tool) => t(`settingsPanel.multimodal.tools.${tool}`)).join(t('settingsPanel.multimodal.separator'))}</p>
           </div>
           <div className="settings-model-card__actions">
+            <Button icon={<settingsActionIcons.test aria-hidden />} disabled={blocked}
+              loading={testingModelId === model.model_id}
+              aria-label={t('settingsPanel.models.testConnection')}
+              title={t('settingsPanel.models.testConnection')}
+              onClick={() => void testModel(model)} data-testid="settings-multimodal-test-btn"
+              data-variant={model.model_id} />
             <Button icon={<settingsActionIcons.edit aria-hidden />} disabled={blocked} aria-label={t('common.modify')}
               title={t('common.modify')} onClick={() => void edit(model.model_id)} data-testid="settings-multimodal-edit-btn" />
             <Button icon={<settingsActionIcons.delete aria-hidden />} disabled={blocked} aria-label={t('common.delete')}
@@ -88,5 +122,17 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
       message={<MultimodalReferenceMessage tools={deletion?.tools ?? []} operation="delete" />}
       confirming={saving} error={error || undefined} confirmVariant="danger" confirmLabel={t('settingsPanel.multimodal.confirmDelete')}
       onConfirm={() => void remove()} onCancel={() => { if (!saving) { setDeletion(null); setError(''); } }} />
+    {validationToast ? (
+      <div
+        className={`settings-models__toast settings-models__toast--${validationToast.success ? 'success' : 'error'}`}
+        role={validationToast.success ? 'status' : 'alert'}
+        aria-live="polite"
+        data-testid="settings-multimodal-toast"
+        data-variant={validationToast.success ? 'success' : 'error'}
+      >
+        {validationToast.success ? <Check aria-hidden /> : null}
+        <span>{validationToast.message}</span>
+      </div>
+    ) : null}
   </>;
 }

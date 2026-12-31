@@ -256,3 +256,25 @@ test('the multimodal list labels a custom generation model as custom, not the st
   );
 });
 
+
+test('connection test sends the draft connection through the test_connection RPC without changing state', async () => {
+  const calls = [];
+  const store = new MultimodalSettingsStore(async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'multimodal.models.test_connection') return { connected: true };
+    return snapshot();
+  }, new SettingsSaveQueue());
+  await store.load();
+  const connection = {
+    provider: 'OpenAI', protocol: 'openai', api_base: 'https://vision.example/v1',
+    api_key: 'draft-key', model_name: 'qwen-vl',
+  };
+  const result = await store.testConnection('understanding', connection);
+  assert.deepEqual(result, { connected: true });
+  assert.deepEqual(calls.at(-1), {
+    method: 'multimodal.models.test_connection',
+    params: { purpose: 'understanding', connection },
+  });
+  assert.deepEqual(store.getSnapshot().snapshot, snapshot());
+  assert.equal(store.getSnapshot().error, null);
+});

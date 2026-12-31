@@ -154,6 +154,11 @@ export class MultimodalSettingsStore {
     this.publish({ notice: { tool } });
   }
 
+  /** Connectivity probe of a model connection; never persists state. */
+  testConnection(purpose: MultimodalPurpose, connection: Record<string, unknown>): Promise<{ connected: boolean }> {
+    return this.request('multimodal.models.test_connection', { purpose, connection }, { timeoutMs: 60_000 });
+  }
+
   async write(
     operation: 'models.upsert' | 'models.delete' | 'tools.update' | 'config.apply',
     params: Record<string, unknown>,

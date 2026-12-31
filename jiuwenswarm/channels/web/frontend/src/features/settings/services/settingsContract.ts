@@ -318,6 +318,7 @@ export const OPEN_SOURCE_SETTINGS_REQUEST_METHODS = [
   'multimodal.models.get',
   'multimodal.models.upsert',
   'multimodal.models.delete',
+  'multimodal.models.test_connection',
   'multimodal.tools.update',
   'multimodal.config.apply',
   'config.get',

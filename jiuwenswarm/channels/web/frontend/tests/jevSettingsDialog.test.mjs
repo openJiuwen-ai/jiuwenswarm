@@ -51,7 +51,7 @@ await build({
           ? 'const t = key => key; export const useTranslation = () => ({ t }); export const initReactI18next = { type: "3rdParty", init() {} };'
           : path.endsWith('assets/settings')
             ? `import { createElement } from 'react';
-               export const settingsActionIcons = { edit: () => createElement('svg'), delete: () => createElement('svg') };
+               export const settingsActionIcons = { edit: () => createElement('svg'), delete: () => createElement('svg'), test: () => createElement('svg') };
                export const settingsNavigationIcons = { browser: () => null, experimental: () => null };
                export const settingsCustomModelIcon = () => null;
                export const settingsEmptyBoxIllustration = 'empty.svg';`
@@ -128,6 +128,7 @@ async function mount(run, rejectSave = false, options = {}) {
         ...browser,
         jev_key_configured: Boolean(browser.decision_provider && config[JEV_PRESETS[browser.decision_provider].keyField]),
       };
+      if (method === 'config.validate_model') return { ok: true };
       throw new Error(`Unexpected ${method}`);
     },
   };
@@ -416,3 +417,19 @@ test('adding ignores the provider and connection left behind by earlier deletion
 });
 
 test.after(() => dom.window.close());
+
+test('decision model card tests the saved connection without sending a credential', async () => {
+  await mount(async ({ calls }) => {
+    await click('settings-models-jev-test-btn');
+    const call = calls.find((item) => item.method === 'config.validate_model');
+    assert.deepEqual(call.params, {
+      operation: 'validate_decision',
+      provider: 'openrouter',
+      model: 'typesafe/jev-1.13',
+      api_base: 'https://openrouter.ai/api/alpha',
+    });
+    const toast = get('settings-models-jev-toast');
+    assert.equal(toast.getAttribute('data-variant'), 'success');
+    assert.equal(toast.textContent, 'settingsPanel.models.validationOk');
+  }, false, { openDialog: false });
+});
