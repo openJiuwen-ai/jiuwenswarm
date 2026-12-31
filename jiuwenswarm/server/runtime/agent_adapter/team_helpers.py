@@ -6962,14 +6962,12 @@ async def _process_team_message_stream(
                 "has_interactive_waiter",
                 None,
             )
+            # Runtime may have classified this request before the first waiter registered.
             needs_interactive_waiter = (
-                waiter_kind is TeamWaiterKind.PERSISTENT
-                if has_execution_context
-                else (
-                    not is_bounded_round
-                    and callable(has_interactive_waiter)
-                    and not has_interactive_waiter(session_id)
-                )
+                not is_bounded_round
+                and (not has_execution_context or waiter_kind is TeamWaiterKind.PERSISTENT)
+                and callable(has_interactive_waiter)
+                and not has_interactive_waiter(session_id)
             )
             from jiuwenswarm.enterprise.edition import is_enterprise
             from jiuwenswarm.enterprise.team.session_live import (
