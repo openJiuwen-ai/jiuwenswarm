@@ -5803,20 +5803,35 @@ class SkillManager:
             return 0
         size_cd = int.from_bytes(eocd[12:16], "little")
         offset_cd = int.from_bytes(eocd[16:20], "little")
+        # 对齐 zipfile._EndRecData64：无论普通 EOCD 字段是否为 sentinel，只要
+        # EOCD 前紧邻合法 locator 与 ZIP64 EOCD，就以 ZIP64 的 size_cd/offset_cd
+        # 为准（zipfile 同样覆盖普通 EOCD 声明）。结构异常时 fail-closed 拒绝，
+        # 不能返回 0 放行 —— 否则 zipfile 仍会按 ZIP64 声明物化整个中央目录。
+        locator = read_at(location - _ZIP64_LOCATOR_FIXED_SIZE, _ZIP64_LOCATOR_FIXED_SIZE)
+        has_locator = (
+            len(locator) == _ZIP64_LOCATOR_FIXED_SIZE and locator[:4] == _ZIP64_LOCATOR_SIG
+        )
         zip64_extra = 0
-        if size_cd == 0xFFFFFFFF or offset_cd == 0xFFFFFFFF:
-            locator = read_at(location - _ZIP64_LOCATOR_FIXED_SIZE, _ZIP64_LOCATOR_FIXED_SIZE)
-            if len(locator) == _ZIP64_LOCATOR_FIXED_SIZE and locator[:4] == _ZIP64_LOCATOR_SIG:
-                zip64_pos = location - _ZIP64_LOCATOR_FIXED_SIZE - _ZIP64_EOCD_FIXED_SIZE
-                zip64_eocd = read_at(zip64_pos, _ZIP64_EOCD_FIXED_SIZE)
-                if len(zip64_eocd) == _ZIP64_EOCD_FIXED_SIZE and zip64_eocd[:4] == _ZIP64_EOCD_SIG:
-                    size_cd = int.from_bytes(zip64_eocd[40:48], "little")
-                    offset_cd = int.from_bytes(zip64_eocd[48:56], "little")
-                    zip64_extra = _ZIP64_LOCATOR_FIXED_SIZE + _ZIP64_EOCD_FIXED_SIZE
+        if has_locator:
+            diskno = int.from_bytes(locator[4:8], "little")
+            disks = int.from_bytes(locator[16:20], "little")
+            if diskno != 0 or disks > 1:
+                raise RuntimeError("ZIP 多卷归档不支持")
+            zip64_pos = location - _ZIP64_LOCATOR_FIXED_SIZE - _ZIP64_EOCD_FIXED_SIZE
+            zip64_eocd = read_at(zip64_pos, _ZIP64_EOCD_FIXED_SIZE)
+            if len(zip64_eocd) != _ZIP64_EOCD_FIXED_SIZE or zip64_eocd[:4] != _ZIP64_EOCD_SIG:
+                # locator 与 ZIP64 EOCD 不紧邻（如 reloff 指向间隔布局）：各 zipfile
+                # 版本定位语义不一致，无法确定实际物化范围时按非法归档拒绝。
+                raise RuntimeError("ZIP ZIP64 结构非法")
+            size_cd = int.from_bytes(zip64_eocd[40:48], "little")
+            offset_cd = int.from_bytes(zip64_eocd[48:56], "little")
+            zip64_extra = _ZIP64_LOCATOR_FIXED_SIZE + _ZIP64_EOCD_FIXED_SIZE
+        elif size_cd == 0xFFFFFFFF or offset_cd == 0xFFFFFFFF:
+            raise RuntimeError("ZIP ZIP64 结构非法")
         concat = location - size_cd - offset_cd - zip64_extra
         cd_start = offset_cd + concat
         if cd_start < 0:
-            return 0
+            raise RuntimeError("ZIP 中央目录偏移非法")
         cd_end = min(cd_start + size_cd, file_size)
         pos = cd_start
         count = 0
