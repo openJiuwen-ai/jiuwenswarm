@@ -50,6 +50,7 @@ from jiuwenswarm.agents.harness.observability_runtime import (
     observability_state_lock,
     remember_observability_demand,
     sync_observability_export_policy,
+    trace_file_export_blocked,
 )
 
 from jiuwenswarm.common.config import (
@@ -241,7 +242,15 @@ def _sync_agent_observability_locked(*, force: bool) -> None:
 
     config = get_config()
     section = resolve_observability_section(config)
-    sync_observability_export_policy(is_observability_enabled(section))
+    # The file soft-disable applies when the config selects file OR when the
+    # provider this process already installed was built with it: OTel keeps
+    # the first exporter, so a hot switch to another backend must not reopen
+    # the gate on top of a still-installed file exporter.
+    file_trace_export = trace_file_export_blocked(section)
+    sync_observability_export_policy(
+        is_observability_enabled(section),
+        file_blocked=file_trace_export,
+    )
     cfg = observability_export_settings(section)
     trajectory_settings = load_trajectory_store_settings(config)
     evolution_requested = (
@@ -254,11 +263,17 @@ def _sync_agent_observability_locked(*, force: bool) -> None:
     # ``TrajectorySpanProcessor`` and the trajectory store through the record
     # processor; neither consumes the exporter, so both only need the provider
     # up and must not open the export gate. Only the explicit observability
-    # switch and a debug force request export.
+    # switch and a debug force request export. The file trace exporter is
+    # soft-disabled: with ``exporter: file`` every export demand — including
+    # the debug force and its sticky flag — reads as "gate closed", so no
+    # trace jsonl is written; capture (SQLite trajectory, evolution) and the
+    # telemetry-logs file exporter are unaffected. Switching the exporter
+    # away from file at runtime does not lift the block until the process
+    # restarts: the provider keeps its first exporter.
     export_wanted = (
-        is_observability_enabled(section)
-        or force
-        or _force_ever_enabled
+        (is_observability_enabled(section) and not file_trace_export)
+        or (force and not file_trace_export)
+        or (_force_ever_enabled and not file_trace_export)
     )
     want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
     if force:
@@ -282,6 +297,14 @@ def _sync_agent_observability_locked(*, force: bool) -> None:
         )
         provider_existed = acquire_observability(obs_cfg, export=export_wanted)
         remember_observability_demand("agent", force_export=_force_ever_enabled)
+        # The acquire path may have (re)built the provider; the exporter it
+        # installed is now authoritative. Re-read the file block so a rebuild
+        # onto a non-file exporter exports again, while a still-installed
+        # file exporter keeps the gate closed.
+        sync_observability_export_policy(
+            is_observability_enabled(section),
+            file_blocked=trace_file_export_blocked(section),
+        )
         was_active = _agent_observability_active
         _agent_observability_active = True
         try:
