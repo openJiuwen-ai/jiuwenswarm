@@ -218,7 +218,9 @@ def _compact_wire_metadata_value(value: Any) -> Any:
     return _truncate_string_by_bytes(str(value), _HISTORY_WIRE_METADATA_STRING_LIMIT)
 
 
-def _sanitize_history_wire_value(value: Any, *, depth: int = 0) -> Any:
+def _sanitize_history_wire_value(
+    value: Any, *, depth: int = 0, unlimited_list: bool = False
+) -> Any:
     """Recursively bound a value for the wire: strings, lists, depth."""
     if depth > _HISTORY_WIRE_DEPTH_LIMIT:
         return "<truncated>"
@@ -226,18 +228,19 @@ def _sanitize_history_wire_value(value: Any, *, depth: int = 0) -> Any:
         return _truncate_string_by_bytes(value, _HISTORY_WIRE_STRING_LIMIT)
     if isinstance(value, dict):
         return {
-            str(key): _sanitize_history_wire_value(item, depth=depth + 1)
+            str(key): _sanitize_history_wire_value(
+                item,
+                depth=depth + 1,
+                # 计划正文已经按段切好，段数就是正文长度，不再受列表条数限制。
+                unlimited_list=key == _PLAN_CONTENT_PARTS_FIELD,
+            )
             for key, item in value.items()
         }
-    if isinstance(value, list):
+    limit = None if unlimited_list else _HISTORY_WIRE_LIST_LIMIT
+    if isinstance(value, (list, tuple)):
         return [
             _sanitize_history_wire_value(item, depth=depth + 1)
-            for item in value[:_HISTORY_WIRE_LIST_LIMIT]
-        ]
-    if isinstance(value, tuple):
-        return [
-            _sanitize_history_wire_value(item, depth=depth + 1)
-            for item in value[:_HISTORY_WIRE_LIST_LIMIT]
+            for item in (value if limit is None else value[:limit])
         ]
     return value
 
@@ -327,14 +330,87 @@ def is_restorable_history_record(record: Any) -> bool:
     return history_assistant_event_is_restorable(record)
 
 
+_PLAN_CONTENT_PARTS_FIELD = "plan_content_parts"
+
+
+def _split_text_by_bytes(value: str, max_bytes: int) -> list[str]:
+    """Split ``value`` into UTF-8 chunks of at most ``max_bytes`` bytes."""
+    parts: list[str] = []
+    current: list[str] = []
+    used = 0
+    for char in value:
+        size = len(char.encode("utf-8"))
+        if used + size > max_bytes and current:
+            parts.append("".join(current))
+            current = []
+            used = 0
+        current.append(char)
+        used += size
+    if current:
+        parts.append("".join(current))
+    return parts
+
+
+def _plan_approval_container(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the mapping that carries a plan approval's fields.
+
+    ``chat.ask_user_question`` history rows keep their fields flat, but a row
+    wrapped in ``payload`` (older history shape) carries them one level down.
+    """
+    payload = record.get("payload")
+    if isinstance(payload, dict) and payload.get("plan_approval_kind") == "plan_approval":
+        return payload
+    if record.get("plan_approval_kind") == "plan_approval":
+        return record
+    return None
+
+
+def _prepare_plan_approval_plan_content(record: dict[str, Any]) -> dict[str, Any]:
+    """Keep the whole plan body on the wire by splitting it into ordered parts.
+
+    计划审批的正文要作为对话气泡整篇展示，和 ``chat.final`` 的正文一样是用户直接
+    阅读的内容，不能按单字段上限截断。超长时切成多段放进 ``plan_content_parts``，
+    由前端按顺序拼回；连分段也放不进单条 record 预算时保持原样，沿用截断。
+    """
+    if record.get("event_type") != "chat.ask_user_question":
+        return record
+    container = _plan_approval_container(record)
+    if container is None:
+        return record
+    plan_content = container.get("plan_content")
+    if not isinstance(plan_content, str) or not plan_content:
+        return record
+    if len(plan_content.encode("utf-8")) <= _HISTORY_WIRE_STRING_LIMIT:
+        return record
+    parts = _split_text_by_bytes(plan_content, _HISTORY_WIRE_STRING_LIMIT)
+    if len(parts) <= 1:
+        return record
+    if container is record:
+        return {**record, "plan_content": "", _PLAN_CONTENT_PARTS_FIELD: parts}
+    return {
+        **record,
+        "payload": {**container, "plan_content": "", _PLAN_CONTENT_PARTS_FIELD: parts},
+    }
+
+
 def _sanitize_history_record_for_wire(record: Any) -> dict[str, Any]:
     """Sanitize one history record, collapsing if it exceeds the per-record budget."""
     if not isinstance(record, dict):
         return {"content": _sanitize_history_wire_value(record), "truncated": True}
+    record = _prepare_plan_approval_plan_content(record)
     sanitized = _sanitize_history_wire_value({key: value for key, value in record.items() if key != "_session_append"})
     if not isinstance(sanitized, dict):
         return {"content": str(sanitized), "truncated": True}
     _restore_mcp_app_block(record, sanitized)
+    parts_container = (
+        sanitized["payload"]
+        if isinstance(sanitized.get("payload"), dict)
+        and _PLAN_CONTENT_PARTS_FIELD in sanitized["payload"]
+        else sanitized
+    )
+    if _PLAN_CONTENT_PARTS_FIELD in parts_container:
+        # 计划正文已按段切好，整条 record 不再按普通记录的 64KB 上限折叠。
+        return sanitized
     if _json_wire_size(sanitized) <= _HISTORY_WIRE_RECORD_MAX_BYTES:
         return sanitized
     return _collapse_oversized_history_record(sanitized)
