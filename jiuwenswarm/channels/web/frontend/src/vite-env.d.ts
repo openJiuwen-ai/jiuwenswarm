@@ -73,9 +73,11 @@ interface Window {
         allowMultiple?: boolean,
         initialDir?: string | null,
       ) => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+      supports_file_dialog_extensions?: () => Promise<boolean> | boolean;
       select_local_file_path?: (
         initialPath?: string | null,
         title?: string | null,
+        extensions?: string[] | null,
       ) => Promise<string | null> | string | null;
       describe_local_files?: (
         paths: string[],

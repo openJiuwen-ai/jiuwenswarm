@@ -2598,6 +2598,28 @@ function expandHomePath(input) {
   return trimmed;
 }
 
+function singleFileExtensions(extensions) {
+  if (extensions == null) return [];
+  if (!Array.isArray(extensions)) throw new TypeError('Invalid file extensions');
+  const suffixes = new Set();
+  for (const item of extensions) {
+    const suffix = typeof item === 'string' ? item.trim().replace(/^\./, '').toLowerCase() : '';
+    if (!/^[a-z0-9][a-z0-9_+-]*$/.test(suffix)) throw new TypeError('Invalid file extension');
+    suffixes.add(suffix);
+  }
+  return [...suffixes];
+}
+
+async function singleFileDirectory(initialPath) {
+  const candidate = expandHomePath(initialPath);
+  if (!candidate) return app.getPath('home');
+  const stat = await fs.stat(candidate).catch(() => null);
+  if (stat?.isDirectory()) return candidate;
+  const parent = path.dirname(candidate);
+  const parentStat = await fs.stat(parent).catch(() => null);
+  return parentStat?.isDirectory() ? parent : app.getPath('home');
+}
+
 async function readRememberedPickerDir() {
   // 与 file_picker.get_last_file_picker_dir 一致: 目录不存在时返回 null。
   try {
@@ -3236,13 +3258,18 @@ function registerIpcHandlers() {
     if (picks.length) await rememberPickerDir(picks[0].path || result.filePaths[0]);
     return picks;
   });
-  registerHandler('desktop:select-local-file-path', async (initialPath, title) => {
+  registerHandler('desktop:select-local-file-path', async (initialPath, title, extensions) => {
+    const suffixes = singleFileExtensions(extensions);
     const options = {
-      defaultPath: expandHomePath(initialPath) || app.getPath('home'),
+      defaultPath: suffixes.length
+        ? await singleFileDirectory(initialPath)
+        : expandHomePath(initialPath) || app.getPath('home'),
       properties: ['openFile'],
     };
     if (typeof title === 'string' && title.trim()) options.title = title.trim();
-    if (process.platform === 'win32') {
+    if (suffixes.length) {
+      options.filters = [{ name: 'Allowed files', extensions: suffixes }];
+    } else if (process.platform === 'win32') {
       options.filters = [
         { name: 'Executable files', extensions: ['exe'] },
         { name: 'All files', extensions: ['*'] },
@@ -3250,7 +3277,11 @@ function registerIpcHandlers() {
     }
     const result = await dialog.showOpenDialog(mainWindow, options);
     if (result.canceled || !result.filePaths.length) return null;
-    return path.resolve(result.filePaths[0]);
+    const selected = path.resolve(result.filePaths[0]);
+    if (suffixes.length && !suffixes.includes(path.extname(selected).slice(1).toLowerCase())) {
+      throw new Error('Selected file does not match the requested extensions');
+    }
+    return selected;
   });
   registerHandler('desktop:describe-local-files', async paths => {
     const list = typeof paths === 'string' ? [paths]

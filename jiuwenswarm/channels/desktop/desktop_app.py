@@ -8,6 +8,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -450,6 +451,32 @@ def attachment_open_file_types() -> tuple[str, ...]:
     """
     patterns = ";".join(f"*{ext}" for ext in ATTACHMENT_DIALOG_EXTENSIONS)
     return (f"Allowed files ({patterns})",)
+
+
+def _single_file_extensions(extensions: list[str] | None) -> tuple[str, ...]:
+    if extensions is None:
+        return ()
+    if not isinstance(extensions, list):
+        raise ValueError("Invalid file extensions")
+    normalized: dict[str, None] = {}
+    for item in extensions:
+        suffix = item.strip().removeprefix(".").lower() if isinstance(item, str) else ""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_+-]*", suffix):
+            raise ValueError("Invalid file extension")
+        normalized[suffix] = None
+    return tuple(normalized)
+
+
+def _single_file_types(extensions: tuple[str, ...]) -> tuple[str, ...]:
+    if not extensions:
+        return ("Executable files (*.exe)", "All files (*.*)") if sys.platform == "win32" else ()
+    # pywebview only accepts word characters in each suffix.
+    if any("+" in suffix or "-" in suffix for suffix in extensions):
+        raise ValueError("UNSUPPORTED_FILE_FILTER")
+    patterns = [f"*.{suffix}" for suffix in extensions]
+    if sys.platform.startswith("linux"):
+        patterns.extend(f"*.{suffix.upper()}" for suffix in extensions if suffix.upper() != suffix)
+    return (f"Allowed files ({';'.join(patterns)})",)
 
 
 def _format_ports_for_log(ports: dict[str, int]) -> str:
@@ -930,7 +957,6 @@ class _WindowApi:
         前端保持手动粘贴。
         """
         import html as html_module
-        import re
         import urllib.request
         from urllib.parse import parse_qs
 
@@ -1055,15 +1081,24 @@ class _WindowApi:
             initial_dir=initial_dir,
         )
 
+    @classmethod
+    def supports_file_dialog_extensions(cls) -> bool:
+        """Tell newer clients that this bridge accepts single-file filters."""
+        return True
+
     def select_local_file_path(
         self,
         initial_path: str | None = None,
         title: str | None = None,
+        extensions: list[str] | None = None,
     ) -> str | None:
         """Open a native file picker and return the selected absolute path."""
+        if extensions is None or extensions == []:
+            return self._runtime.select_local_file_path(initial_path=initial_path, title=title)
         return self._runtime.select_local_file_path(
             initial_path=initial_path,
             title=title,
+            extensions=extensions,
         )
 
     def describe_local_files(self, paths: list[str] | None = None) -> list[dict[str, Any]]:
@@ -2589,20 +2624,24 @@ class DesktopRuntime:
         self,
         initial_path: str | None = None,
         title: str | None = None,
+        extensions: list[str] | None = None,
     ) -> str | None:
         """Open a native file picker and return the selected absolute path."""
+        suffixes = _single_file_extensions(extensions)
+        file_types = _single_file_types(suffixes)
         if self.window is None or not hasattr(self.window, "create_file_dialog"):
             logger.error("[desktop] local file path picker unavailable")
+            if suffixes:
+                raise RuntimeError("UNSUPPORTED_FILE_FILTER")
             return None
 
         initial_dir = str(Path.home())
         if isinstance(initial_path, str) and initial_path.strip():
             candidate = Path(initial_path.strip()).expanduser()
-            parent = candidate.parent if candidate.name else candidate
-            if parent.is_dir():
-                initial_dir = str(parent)
+            directory = candidate if candidate.is_dir() else candidate.parent
+            if directory.is_dir():
+                initial_dir = str(directory)
 
-        file_types = ("Executable files (*.exe)", "All files (*.*)") if sys.platform == "win32" else ()
         try:
             selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
@@ -2611,16 +2650,22 @@ class DesktopRuntime:
                 file_types=file_types,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("[desktop] local file path picker failed: %s", exc)
+            logger.error("[desktop] local file path picker failed: %s", type(exc).__name__)
+            if suffixes:
+                # pywebview sends the traceback to JavaScript. Native errors can contain private paths.
+                raise RuntimeError("FILE_DIALOG_FAILED") from None
             return None
 
         if not selected_paths:
             return None
         selected_path = selected_paths if isinstance(selected_paths, (str, Path)) else selected_paths[0]
         try:
-            return str(Path(selected_path).expanduser().resolve())
+            path = Path(selected_path).expanduser().resolve()
         except Exception:  # noqa: BLE001
-            return str(Path(selected_path).expanduser())
+            path = Path(selected_path).expanduser()
+        if suffixes and path.suffix[1:].lower() not in suffixes:
+            raise ValueError("Selected file does not match the requested extensions")
+        return str(path)
 
     @staticmethod
     def _describe_local_file(raw_path: str | Path) -> dict[str, Any] | None:
