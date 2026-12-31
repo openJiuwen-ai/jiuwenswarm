@@ -21,7 +21,7 @@ related:
 - D-20261106-1713-jiuwenmate-workspace-resources-and-knowledge
 - D-20261106-1713-jiuwenmate-employee-permissions-and-approvals
 - D-20261106-1713-jiuwenmate-request-dispatch-and-control
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-agent-mail-runtime
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md

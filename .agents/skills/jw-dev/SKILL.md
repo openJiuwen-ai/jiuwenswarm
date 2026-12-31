@@ -50,6 +50,7 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
 
 ## 命名
 
+- 新 P 平铺在 `.agents/agent-docs/development-plans/P_YYYYMMDD_HHMM_<topic>.md`，用实际创建时间（Asia/Singapore）和小写短横线主题，id 与文件名去掉扩展名后相同。模块关系写在 modules。历史迁移保留原 ID、作者及时间精度，不补造日期或分钟。
 - 新 F：稳定 id 为 `F_YYYYMMDD_HHMM_<slug>`；文件平铺于 `feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`，唯一归属一个本仓 D，并与 D 建立正文双链。
 - 新 bugfix：`B_YYYYMMDD_HHMM_<slug>.md`。
 - 时间使用 Asia/Singapore，精确到分钟，创建后修订不改名。

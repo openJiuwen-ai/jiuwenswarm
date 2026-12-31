@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from html.parser import HTMLParser
 import html
 import stat
@@ -35,9 +36,9 @@ if TYPE_CHECKING:
     from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
-_SECTIONS = ("architecture", "designs", "features", "feature-impl", "bugfix", "specs")
-_NAMES = {"designs": "设计 D", "features": "实施与决策 F", "feature-impl": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
-_TYPES = {"designs": "D", "features": "F", "feature-impl": "F", "bugfix": "B", "specs": "S"}
+_SECTIONS = ("architecture", "designs", "features", "feature-impl", "bugfix", "specs", "development-plans")
+_NAMES = {"designs": "设计 D", "features": "实施与决策 F", "feature-impl": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S", "development-plans": "开发计划 P"}
+_TYPES = {"designs": "D", "features": "F", "feature-impl": "F", "bugfix": "B", "specs": "S", "development-plans": "P"}
 _MODULE_PREFIX = ""
 
 
@@ -219,6 +220,13 @@ def prepare_metadata(
 ) -> dict:
     """Prepare selected source metadata while preserving historical attribution."""
     data = migrate_attribution(doc)
+    if doc.section == "development-plans" and data.get("author_pending") is True:
+        # Existing plans retain their original IDs and date precision.
+        match = re.fullmatch(r"P_(\d{8}_\d{4})_[a-z0-9]+(?:-[a-z0-9]+)*", doc.path.stem)
+        if (doc.path.parent.name != "development-plans" or not match
+                or data.get("id") != doc.path.stem or data.get("type", "P") != "P"):
+            raise ValueError(f"{doc.path}: expected development-plans/P_YYYYMMDD_HHMM_<topic>.md with matching id")
+        datetime.strptime(match.group(1), "%Y%m%d_%H%M")
     if doc.section == "features" and data.get("author_pending") is True:
         legacy_root = next((parent for parent in doc.path.parents if parent.name == "features"), None)
         if legacy_root is not None and (legacy_root.parent / "feature-impl").is_dir():
@@ -326,7 +334,7 @@ def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     label = cell(data.get("id", doc.path.stem))
     stated_author = data.get("author") or data.get("owner")
     author = cell(public_author(stated_author)) if isinstance(stated_author, str) and stated_author else "待确认"
-    relation = design_links(doc, parent, designs) if doc.section in ("features", "feature-impl", "bugfix") else "—"
+    relation = design_links(doc, parent, designs) if doc.section in ("features", "feature-impl", "bugfix", "development-plans") else "—"
     fields = [
         f"[{label}]({relative_link(doc.path, parent)})",
         cell(data.get("type", "说明")),
@@ -406,6 +414,9 @@ def planned_outputs(
     writes: dict[Path, str] = {}
     for doc in docs:
         if selected is None or doc.path in selected:
+            if (doc.section == "development-plans" and doc.metadata.get("author_pending") is True
+                    and doc.path.parent != root / "development-plans"):
+                raise ValueError(f"{doc.path}: new plans belong directly in development-plans")
             metadata = prepare_metadata(doc, identity, current, adopt_legacy_author, preview=preview)
             writes[doc.path] = updated_text(doc, metadata)
             doc.metadata = metadata
@@ -427,12 +438,12 @@ def planned_outputs(
         # Preserve empty navigation targets on first creation, even for a scoped sync.
         return index_sections is None or section in index_sections or (not has_sources and not path.exists())
 
-    for section in ("features", "feature-impl", "bugfix", "specs"):
+    for section in ("features", "feature-impl", "bugfix", "specs", "development-plans"):
         if section == "features" and managed_root:
             continue
         if section == "features" and (root / "feature-impl").is_dir() and not any(doc.section == "features" for doc in docs):
             continue
-        if section == "feature-impl" and not (root / section).is_dir():
+        if section in ("feature-impl", "development-plans") and not (root / section).is_dir():
             continue
         path = root / section / "INDEX.md"
         section_docs = [doc for doc in docs if doc.section == section]
@@ -446,7 +457,7 @@ def planned_outputs(
         if (root / "architecture/MODULES.yaml").is_file():
             writes[root_index] = module_indexes.render_document_mapping(root_index, root_docs, designs, identity)
         else:
-            writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
+            writes[root_index] = render_index(root_index, "D/F/B/S/P 文档总索引", root_docs, designs, identity)
     design_root = root / "designs"
     has_designs = any(doc.section == "designs" for doc in docs)
     if design_root.is_dir() and needs_index("designs", design_root / "INDEX.md", has_designs):
@@ -515,7 +526,7 @@ def synchronize(
         if sections - {"testing"}:
             sections.add("root")
         if "designs" in sections:
-            sections.update(("features", "feature-impl", "bugfix"))
+            sections.update(("features", "feature-impl", "bugfix", "development-plans"))
     docs, writes = planned_outputs(
         root, identity, current_document, adopt_legacy_author,
         metadata_paths=selected, index_sections=sections,
