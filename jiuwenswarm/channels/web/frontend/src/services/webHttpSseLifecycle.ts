@@ -28,10 +28,22 @@ export function isSteerReceiptSseTerminal(event: WsEvent): boolean {
   );
 }
 
+/** 出站队列溢出只结束这条回复连接，不代表会话已经空闲。 */
+export function isSseOutboundOverflow(event: WsEvent): boolean {
+  return (
+    event.event === 'chat.error' &&
+    isRecord(event.payload) &&
+    event.payload.code === 'SSE_OUTBOUND_OVERFLOW'
+  );
+}
+
 export function isChatSseTerminal(event: WsEvent): boolean {
   // STEER 短回执：runtime.accepted(input_boundary=stream) 后本 SSE 不再承载正文，
   // 必须结束泵流，否则会一直等 processing_status(false)（Gateway 对 STEER 不发）。
   if (isSteerReceiptSseTerminal(event)) {
+    return true;
+  }
+  if (isSseOutboundOverflow(event)) {
     return true;
   }
   // 仅企业版使用任务级 SSE 生命周期：chat.final 只是回复段结束，
