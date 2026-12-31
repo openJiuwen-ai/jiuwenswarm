@@ -11,6 +11,7 @@ import {
   previewWorkspaceFile,
   resolveWorkspaceExpandSubmitError,
 } from '../../features/workspace/workspaceApi';
+import { createWorkspaceDirLoader } from '../../features/workspace/workspaceDirLoad';
 import {
   listApproverCandidates,
   type ApprovalApprover,
@@ -45,27 +46,16 @@ interface WorkspacePanelProps {
 
 const ROOT_KEY = '';
 
-/** 可清理 zone 的根路径（相对租户根）；筛选时保留其祖先目录以便导航。 */
-const DELETABLE_ZONE_ROOTS = [
-  'agent/workspace/projects',
-  'agent/workspace/todo',
-  'agent/workspace/prompt_attachment',
-  'agent/workspace/received_files',
-  'agent/workspace/uploads',
-] as const;
-
-/** 打开「仅可删除」时预展开并拉取的路径（含中间祖先）。 */
+/** 打开「仅可删除」时预展开的固定路径。会话列表返回后只展开会话目录，露出 uploads。筛选本身由后端完成。 */
 const DELETABLE_FILTER_EXPAND_PATHS = [
   'agent',
   'agent/workspace',
   'agent/sessions',
-  ...DELETABLE_ZONE_ROOTS,
+  'agent/workspace/projects',
+  'agent/workspace/todo',
+  'agent/workspace/prompt_attachment',
+  'agent/workspace/received_files',
 ] as const;
-
-/** ``agent/sessions/<sid>``（单层会话目录）。 */
-function isSessionDir(path: string): boolean {
-  return /^agent\/sessions\/[^/]+$/.test(path);
-}
 
 type ChildrenCache = Record<string, WorkspaceEntry[]>;
 
@@ -89,51 +79,6 @@ function zoneLabel(zone: string, t: (key: string) => string): string {
   return translated === key ? zone : translated;
 }
 
-/**
- * 会话目录是否「下面确有可删内容」：存在 ``uploads`` 子目录，且其中至少有一个条目。
- * ``null`` 表示子树尚未拉齐，暂不展示以免把空会话刷出来。
- */
-function sessionHasDeletableUploads(
-  sessionPath: string,
-  childrenCache: ChildrenCache,
-): boolean | null {
-  const kids = childrenCache[sessionPath];
-  if (kids === undefined) return null;
-  const uploads = kids.find((k) => k.is_dir && k.name === 'uploads');
-  if (!uploads) return false;
-  const uploadKids = childrenCache[uploads.relative_path];
-  if (uploadKids === undefined) return null;
-  return uploadKids.length > 0;
-}
-
-/** 条目本身可删，或目录是通往可删 zone 的祖先 / 落在可删 zone 内。 */
-function keepUnderDeletableFilter(
-  entry: WorkspaceEntry,
-  childrenCache: ChildrenCache,
-): boolean {
-  if (entry.deletable) return true;
-  if (!entry.is_dir) return false;
-  const path = entry.relative_path.replace(/\/+$/, '');
-  if (!path) return false;
-
-  // 会话列表：只保留下面真有 uploads 内容的 sid；未探明的先藏。
-  if (path === 'agent/sessions') {
-    const kids = childrenCache[path];
-    if (kids === undefined) return true;
-    return kids.some((k) => {
-      if (!k.is_dir || !isSessionDir(k.relative_path)) return false;
-      return sessionHasDeletableUploads(k.relative_path, childrenCache) === true;
-    });
-  }
-  if (isSessionDir(path)) {
-    return sessionHasDeletableUploads(path, childrenCache) === true;
-  }
-
-  return DELETABLE_ZONE_ROOTS.some(
-    (zoneRoot) => zoneRoot === path || zoneRoot.startsWith(`${path}/`),
-  );
-}
-
 export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
   const { t } = useTranslation();
   const enterprise = useEnterpriseContext();
@@ -146,6 +91,20 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<WorkspaceEntry | null>(null);
   const [deletableOnly, setDeletableOnly] = useState(false);
+  const deletableOnlyRef = useRef(false);
+  const [sessionsHasMore, setSessionsHasMore] = useState(false);
+  const sessionsNextOffsetRef = useRef(0);
+  const treeEpochRef = useRef(0);
+  const dirLoaderRef = useRef(
+    createWorkspaceDirLoader((path) =>
+      fetchWorkspaceTree(path, sessionId, { deletableOnly: deletableOnlyRef.current }),
+    ),
+  );
+  const loadDirRef = useRef<(
+    relativePath: string,
+    force?: boolean,
+    opts?: { offset?: number; append?: boolean },
+  ) => Promise<WorkspaceEntry[]>>(async () => []);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -183,15 +142,66 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
     }
   }, [sessionId]);
 
-  const loadDir = useCallback(async (relativePath: string, force = false) => {
-    if (!force && childrenCacheRef.current[relativePath] !== undefined) {
-      return;
+  useEffect(() => {
+    deletableOnlyRef.current = deletableOnly;
+    treeEpochRef.current += 1;
+    dirLoaderRef.current = createWorkspaceDirLoader((path) =>
+      fetchWorkspaceTree(path, sessionId, { deletableOnly }),
+    );
+  }, [deletableOnly, sessionId]);
+
+  const expandDeletableSessions = useCallback(async (
+    sessions: WorkspaceEntry[],
+    epoch: number,
+  ) => {
+    if (!deletableOnlyRef.current || epoch !== treeEpochRef.current) return;
+    const sessionDirs = sessions.filter((entry) => entry.is_dir);
+    if (sessionDirs.length === 0) return;
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      for (const session of sessionDirs) {
+        next.add(session.relative_path);
+      }
+      return next;
+    });
+    await Promise.all(sessionDirs.map((session) => loadDirRef.current(session.relative_path)));
+  }, []);
+
+  const loadDir = useCallback(async (
+    relativePath: string,
+    force = false,
+    opts?: { offset?: number; append?: boolean },
+  ): Promise<WorkspaceEntry[]> => {
+    if (!force && !opts?.append && childrenCacheRef.current[relativePath] !== undefined) {
+      return childrenCacheRef.current[relativePath];
     }
+    const epoch = treeEpochRef.current;
     setLoadingDirs((prev) => new Set(prev).add(relativePath));
     try {
-      const data = await fetchWorkspaceTree(relativePath, sessionId);
-      setChildrenCache((prev) => ({ ...prev, [relativePath]: data.entries }));
+      const data = opts?.append
+        ? await fetchWorkspaceTree(relativePath, sessionId, {
+            deletableOnly: deletableOnlyRef.current,
+            offset: opts.offset ?? 0,
+          })
+        : await dirLoaderRef.current.load(relativePath, force);
+      if (epoch !== treeEpochRef.current) {
+        return childrenCacheRef.current[relativePath] || [];
+      }
+      const entries = opts?.append
+        ? [...(childrenCacheRef.current[relativePath] || []), ...data.entries]
+        : data.entries;
+      setChildrenCache((prev) => {
+        const next = { ...prev, [relativePath]: entries };
+        childrenCacheRef.current = next;
+        return next;
+      });
+      if (relativePath === 'agent/sessions' && deletableOnlyRef.current) {
+        sessionsNextOffsetRef.current = data.next_offset ?? (data.offset ?? 0) + data.entries.length;
+        setSessionsHasMore(Boolean(data.has_more));
+        void expandDeletableSessions(opts?.append ? data.entries : entries, epoch);
+      }
       setLoadError(null);
+      return entries;
     } catch (err) {
       const message = err instanceof Error ? err.message : t('agent.errors.loadFailed');
       const code =
@@ -205,12 +215,20 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
         /path not found/i.test(message) ||
         /\b404\b/.test(message)
       ) {
-        setChildrenCache((prev) => ({ ...prev, [relativePath]: [] }));
+        if (epoch !== treeEpochRef.current) {
+          return childrenCacheRef.current[relativePath] || [];
+        }
+        setChildrenCache((prev) => {
+          const next = { ...prev, [relativePath]: [] };
+          childrenCacheRef.current = next;
+          return next;
+        });
         setLoadError(null);
-        return;
+        return [];
       }
       console.error('[WorkspacePanel] tree failed', err);
       setLoadError(message);
+      return childrenCacheRef.current[relativePath] || [];
     } finally {
       setLoadingDirs((prev) => {
         const next = new Set(prev);
@@ -218,50 +236,29 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
         return next;
       });
     }
-  }, [sessionId, t]);
+  }, [expandDeletableSessions, sessionId, t]);
+  loadDirRef.current = loadDir;
 
   useEffect(() => {
-    // 首次进入空间页强制 du：进程内用量缓存可能仍为 0（尚未校准），
-    // 否则用量条会短暂/一直显示空用量，与树上真实内容不符。
-    void loadUsage({ forceRefresh: true });
+    // 首次进入走 Gateway 用量缓存；缓存未命中时 Gateway 再向 Agent 查询。
+    void loadUsage();
+  }, [loadUsage]);
+
+  useEffect(() => {
+    setChildrenCache({});
+    childrenCacheRef.current = {};
+    setSessionsHasMore(false);
+    sessionsNextOffsetRef.current = 0;
     void loadDir(ROOT_KEY, true);
-  }, [loadDir, loadUsage]);
-
-  const refreshAll = useCallback(async () => {
-    setActionError(null);
-    const openPaths = Array.from(expanded);
-    // 用户点击刷新：强制 du 校准用量缓存。
-    await loadUsage({ forceRefresh: true });
-    await Promise.all(openPaths.map((path) => loadDir(path, true)));
-    if (selected) {
-      const parent = selected.is_dir ? selected.relative_path : parentPath(selected.relative_path);
-      try {
-        const entries = (await fetchWorkspaceTree(parent, sessionId)).entries;
-        setChildrenCache((prev) => ({ ...prev, [parent]: entries }));
-        setSelected(entries.find((e) => e.relative_path === selected.relative_path) || null);
-      } catch {
-        setSelected(null);
+    if (!deletableOnly) {
+      for (const path of expanded) {
+        if (path !== ROOT_KEY) void loadDir(path, true);
       }
+      return;
     }
-  }, [expanded, loadDir, loadUsage, selected, sessionId]);
-  const visibleEntries = useCallback(
-    (path: string): WorkspaceEntry[] => {
-      let entries = childrenCache[path] || [];
-      if (deletableOnly) {
-        entries = entries.filter((e) => keepUnderDeletableFilter(e, childrenCache));
-      }
-      return [...entries].sort((a, b) => {
-        if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-        return a.name.localeCompare(b.name, 'zh-Hans-CN');
-      });
-    },
-    [childrenCache, deletableOnly],
-  );
-
-  useEffect(() => {
-    if (!deletableOnly) return;
     setExpanded((prev) => {
       const next = new Set(prev);
+      next.add(ROOT_KEY);
       for (const path of DELETABLE_FILTER_EXPAND_PATHS) {
         next.add(path);
       }
@@ -272,22 +269,35 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
     }
   }, [deletableOnly, loadDir]);
 
-  // 「仅可删除」：探明每个会话是否真有 uploads 内容，避免空 sid 占满列表。
-  useEffect(() => {
-    if (!deletableOnly) return;
-    const sessions = childrenCache['agent/sessions'];
-    if (!sessions) return;
-    for (const entry of sessions) {
-      if (!entry.is_dir || !isSessionDir(entry.relative_path)) continue;
-      void loadDir(entry.relative_path);
-      const kids = childrenCache[entry.relative_path];
-      if (!kids) continue;
-      const uploads = kids.find((k) => k.is_dir && k.name === 'uploads');
-      if (uploads) {
-        void loadDir(uploads.relative_path);
+  const refreshAll = useCallback(async () => {
+    setActionError(null);
+    const openPaths = Array.from(expanded);
+    // 用户点击刷新：强制 du 校准用量缓存。
+    await loadUsage({ forceRefresh: true });
+    const loaded = new Map<string, WorkspaceEntry[]>();
+    await Promise.all(openPaths.map(async (path) => {
+      loaded.set(path, await loadDir(path, true));
+    }));
+    if (selected) {
+      const parent = selected.is_dir ? selected.relative_path : parentPath(selected.relative_path);
+      try {
+        const entries = loaded.get(parent) ?? await loadDir(parent, true);
+        setSelected(entries.find((e) => e.relative_path === selected.relative_path) || null);
+      } catch {
+        setSelected(null);
       }
     }
-  }, [deletableOnly, childrenCache, loadDir]);
+  }, [expanded, loadDir, loadUsage, selected]);
+  const visibleEntries = useCallback(
+    (path: string): WorkspaceEntry[] => {
+      const entries = childrenCache[path] || [];
+      return [...entries].sort((a, b) => {
+        if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+        return a.name.localeCompare(b.name, 'zh-Hans-CN');
+      });
+    },
+    [childrenCache],
+  );
 
   const toggleDir = (entry: WorkspaceEntry) => {
     const key = entry.relative_path;
@@ -377,6 +387,10 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
       setSelected(null);
       setDeleteConfirmOpen(false);
       await loadDir(parent, true);
+      if (deletableOnly) {
+        await loadDir('agent', true);
+        await loadDir('agent/sessions', true);
+      }
       await loadUsage();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t('agent.errors.deleteFailed'));
@@ -420,7 +434,7 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
         </div>,
       ];
     }
-    return entries.map((entry) => {
+    const rows = entries.map((entry) => {
       const isExpanded = expanded.has(entry.relative_path);
       const selectedRow = selected?.relative_path === entry.relative_path;
       return (
@@ -478,6 +492,26 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
         </div>
       );
     });
+    if (path === 'agent/sessions' && deletableOnly && sessionsHasMore) {
+      rows.push(
+        <button
+          key="load-more-sessions"
+          type="button"
+          className="btn !px-3 !py-1.5 text-xs"
+          style={{ marginLeft: `${depth * 14 + 8}px` }}
+          disabled={loadingDirs.has(path)}
+          onClick={() => {
+            void loadDir('agent/sessions', true, {
+              append: true,
+              offset: sessionsNextOffsetRef.current,
+            });
+          }}
+        >
+          {loadingDirs.has(path) ? t('common.loading') : t('agent.loadMoreSessions')}
+        </button>,
+      );
+    }
+    return rows;
   };
 
   const openExpandDialog = useCallback(() => {
@@ -580,7 +614,7 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
     <>
       {expandOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop-strong"
           onClick={() => {
             if (!expandBusy) setExpandOpen(false);
           }}
@@ -673,7 +707,7 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
       ) : null}
       {expandSuccessOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop-strong"
           onClick={() => setExpandSuccessOpen(false)}
         >
           <div

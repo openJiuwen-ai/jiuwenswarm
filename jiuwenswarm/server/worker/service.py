@@ -22,12 +22,7 @@ from jiuwenswarm.server.ipc.session import IpcSessionSource
 from jiuwenswarm.server.ipc.stream import IpcConnection
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
-from jiuwenswarm.server.worker.diagnostics import (
-    LoopBeat,
-    arm_stall_dump,
-    cancel_stall_dump,
-    heartbeat_reply,
-)
+from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
 from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
 from jiuwenswarm.server.worker.signals import RuntimeSignalSink
 
@@ -84,11 +79,25 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
+    loaded: dict[str, Any] = {"runtime": None}
+    start_notified = False
 
     async def mark_ready() -> None:
+        nonlocal start_notified
         if before_admission is not None:
             dispatcher.idle_maintenance = before_admission()
         await dispatcher.mark_ready()
+        if start_notified or dispatcher.shutdown_requested:
+            return
+
+        from jiuwenswarm.server.worker.runtime_host import WorkerRuntime
+
+        runtime = loaded["runtime"]
+        if isinstance(runtime, WorkerRuntime) and not runtime.stop_event.is_set():
+            from jiuwenswarm.extensions_v2.assembly import notify_server_start
+
+            start_notified = True
+            runtime.spawn(notify_server_start(), name="server-start")
 
     signals = RuntimeSignalSink(holder, on_ready=mark_ready)
     server = session_source
@@ -104,7 +113,6 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         clock = trace_state.get("clock")
         if clock is not None:
             clock.mark("ipc_listening")
-    loaded: dict[str, Any] = {"runtime": None}
     runtime_task: asyncio.Task | None = None
     beat_task = asyncio.create_task(_beat_loop(beat), name="worker-loop-beat")
     instance = bridge.events.instance
@@ -203,15 +211,16 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         # capped at the short drain limit.
         shutdown_started = time.monotonic()
         business_deadline = shutdown_started + 20.0
-        beat_task.cancel()
-        await asyncio.gather(beat_task, return_exceptions=True)
-        lifecycle = _trace_lifecycle(trace_state)
-        if lifecycle is not None:
-            # A startup root still open means startup never completed; close it
-            # before opening the shutdown root (the two never overlap).
-            lifecycle.close_open_startup_root()
-            lifecycle.start_shutdown_root()
+        lifecycle = None
         try:
+            beat_task.cancel()
+            await asyncio.gather(beat_task, return_exceptions=True)
+            lifecycle = _trace_lifecycle(trace_state)
+            if lifecycle is not None:
+                # A startup root still open means startup never completed; close it
+                # before opening the shutdown root (the two never overlap).
+                lifecycle.close_open_startup_root()
+                lifecycle.start_shutdown_root()
             try:
                 if fatal is None:
                     await _close_worker(
@@ -235,6 +244,21 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if shutdown_conn is not None and fatal is None:
                 await shutdown_conn.send({"kind": KIND_SHUTDOWN_DONE, "ok": True})
         finally:
+            # Drain, load or cancellation can bypass runtime.shutdown. A graceful
+            # shutdown already released the owner, so no child is stopped twice.
+            try:
+                from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+                stop_task = asyncio.create_task(asyncio.to_thread(local_memory_service.force_stop))
+                # A late stop signal must not replace WorkerForceExit or skip IPC and trace teardown.
+                while not stop_task.cancelled():
+                    try:
+                        await asyncio.shield(stop_task)
+                        break
+                    except asyncio.CancelledError:
+                        cancelled = True
+            except Exception:
+                logger.exception("[Worker] failed to stop owned LocalServer before exit")
             beat.close_tracking()
             if conn is not None:
                 await conn.close()
@@ -280,7 +304,6 @@ def _install_heartbeat_fast_path(conn: IpcConnection, beat: LoopBeat) -> None:
 
     def respond(message: dict[str, Any]) -> None:
         age = beat.age
-        arm_stall_dump(beat_age=age)
         # Sample before the 30s warning: its watchdog tick can precede the
         # concurrent pong, so the preceding 10/20s pongs must carry attribution.
         context = beat.stall_context() if age >= 5.0 else None
@@ -579,14 +602,12 @@ async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bo
     async def receive() -> bool:
         while True:
             message = await conn.recv()
-            arm_stall_dump()
             if not await dispatcher.handle(message, conn):
                 return False
 
     replies = dispatcher.completion_replies(conn)
     receiver = asyncio.create_task(receive(), name="runtime-ipc-dispatch")
     clean_shutdown = False
-    arm_stall_dump()
     try:
         done, _ = await asyncio.wait({receiver, replies.failure}, return_when=asyncio.FIRST_COMPLETED)
         if receiver in done:
@@ -598,4 +619,3 @@ async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bo
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         await dispatcher.retire_completion_replies(replies.generation, flush=clean_shutdown)
-        cancel_stall_dump()

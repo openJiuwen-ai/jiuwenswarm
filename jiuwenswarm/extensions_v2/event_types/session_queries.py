@@ -196,7 +196,9 @@ def _metadata(value: object) -> bool:
 
     if value is None:
         return True
-    if not isinstance(value, Mapping) or set(value) != set(METADATA_FIELDS):
+    if not isinstance(value, Mapping) or set(value) - {"extension_data"} != set(METADATA_FIELDS):
+        return False
+    if "extension_data" in value and not isinstance(value["extension_data"], Mapping):
         return False
     for field in (
         "session_id", "title", "mode", "work_mode", "project_id", "channel_id", "project_dir",
@@ -228,7 +230,9 @@ def valid_query_output(event_type: str, value: object) -> bool:
     if set(value) != {"value"}:
         return False
     answer = value["value"]
-    if not _plain_data(answer):
+    # Count extension_data from depth zero, just as update_metadata does on write.
+    depth = -1 if event_type == "session.metadata" else 0
+    if not _plain_data(answer, depth):
         return False
     if event_type in ("session.cwd", "session.root"):
         return answer is None or _path(answer)

@@ -15,7 +15,7 @@ modules:
 legacy_module_refs:
 - jiuwenswarm/server/jiuwenmate
 scope: 包含 ConfigSnapshot、Core 执行上下文、HostCommitPort、SessionWindowBackend 和 HostBudgetPort；不承担请求调度策略或真实渠道投递。
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1641-jiuwenmate-persistent-agent-host-integration
 files: []
 related:
 - D-20261106-1713-jiuwenmate-colleague-configuration-and-connections

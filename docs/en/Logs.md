@@ -59,7 +59,8 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
    │  ├─ runtime-worker-<ID>[-<owner>].stderr.log
    │  ├─ latest-worker-error.log
    │  ├─ supervisor-<PID>-<time>.txt
-   │  └─ worker-<PID>-<time>.fault.log      Thread stacks captured on a Worker crash or stall
+   │  ├─ worker-<PID>-<time>.fault.log      Python stack of the thread that encountered the native fault
+   │  └─ worker-<PID>-<time>.fault.log.1    One backup of the last 5 MiB when the fault log exceeds 5 MiB
    ├─ channel/                              Web, command-line, and desktop clients
    │  ├─ channel.log
    │  ├─ web/
@@ -99,7 +100,7 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
       └─ web_<PID>_<time>.txt
 ```
 
-`gateway/gateway.log` records JiuwenSwarm gateway activity. `gateway/agent_gateway/` holds the Gateway package's component logs. Its `full.log` aggregates records from the package's other components.
+`gateway/gateway.log` only records messages from `gateway`, `agent_gateway`, and their child loggers. Apart from channel and permission routing, `jiuwenswarm` and its child loggers (including the launcher and shared modules) default to `server/agent_server.log`. `gateway/agent_gateway/` holds the Gateway package's component logs. Its `full.log` aggregates records from the package's other components.
 
 `.jsonl` files store one structured record per line. Startup reports, thread stacks, and diagnostic snapshots help investigate startup failures, crashes, and stalls. See Section 1.5 for Worker stderr and Supervisor diagnostic snapshots.
 
@@ -245,7 +246,7 @@ When a handler fails to write or close, the background thread counts failures an
 
 A log message or exception text longer than 65,536 characters is replaced entirely with `[log payload omitted: ...]` before masking. JSON records use a valid JSON summary containing `log_payload_omitted`. This bounds large-payload work on the business thread. The log limit does not apply to session history. INFO timing records for `llm_stream_output` callbacks keep the first record per source each minute and summarize repeats. DEBUG and WARNING records retain their normal behavior.
 
-Windows named pipes use a dedicated reader thread. Unix domain sockets and loopback TCP establish, authenticate, continuously read, write and close connections on a process-local I/O thread. Heartbeats are answered there even when a stalled business loop receives additional session requests or delivery acknowledgements. Business messages remain ordered in a buffer capped at 256 messages and 64 MiB; exceeding either bound reports an IPC backlog error. Pongs report business-loop age, so a live transport does not hide a sustained stall. A stalled loop still produces a native thread stack dump in Worker stderr after about 25 seconds; off-loop heartbeats do not postpone it. The Supervisor uses a 30-second transport timeout and restarts a Worker after 180 seconds of sustained stalling.
+Windows named pipes use a dedicated reader thread. Unix domain sockets and loopback TCP establish, authenticate, continuously read, write and close connections on a process-local I/O thread. Heartbeats are answered there even when a stalled business loop receives additional session requests or delivery acknowledgements. Business messages remain ordered in a buffer capped at 256 messages and 64 MiB; exceeding either bound reports an IPC backlog error. Pongs report business-loop age, so a live transport does not hide a sustained stall. Once the loop has stalled for five seconds, heartbeat replies include the active business stack when available. The Supervisor uses a 30-second transport timeout and restarts a Worker after 180 seconds of sustained stalling.
 
 The 30-second business-stall warning and 180-second restart log include `business`: the running task, method, request/session/channel/dispatch identifiers, and at most 16 file/line/function locations. Background child tasks inherit diagnostic request identity. Supervisor diagnostic snapshots retain the same data in `worker_stall_context` for correlation with Worker stderr. Parameters, prompts, tool results, local variables and source text are excluded. Unattributed tasks and event-loop callbacks are identified explicitly; other concurrent requests are not named as the cause. Thread isolation cannot guarantee responses while an extension holds the GIL indefinitely or the process cannot be scheduled.
 
@@ -387,7 +388,9 @@ logging:
       gateway.log: WARNING
 ```
 
-In this example, the gateway uses `gateway-logs/gateway/` within the data directory. The service name is appended when the configured directory does not end in that name. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux or `'D:\jiuwenswarm\logs'` on Windows. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
+In this example, the gateway uses `gateway-logs/gateway/` within the data directory. The service name is appended when the configured directory does not end in that name. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
+
+For `logging.unified_dir` and each service's `dir`, double-quoted Windows drive and UNC paths such as `"D:\jiuwenswarm\logs"` and `"\\server\share\logs"` can use bare backslashes as path separators. For Windows relative paths, use single quotes (`'logs\gateway'`), forward slashes (`logs/gateway`), or standard YAML escaping (`"logs\\gateway"`). To use a YAML Unicode escape in a drive or UNC path, escape every backslash used as a separator, for example `"C:\\logs\\\u4e2d"`.
 
 A usable service `dir` takes precedence over the default subdirectory within the log root. If a service directory is unavailable, the service reports it on the console and uses its default subdirectory. If `unified_dir` is unavailable, the log root is `logs/` in the data directory. Electron tries the channel directory, the unified log root, and the default path in that order. Existing logs stay at their original paths.
 

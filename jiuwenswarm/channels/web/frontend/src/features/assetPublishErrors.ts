@@ -1,4 +1,5 @@
 const SAFE_FAILURE_KEYS = {
+  INVALID_PARAMETERS: 'invalidParameters',
   INVALID_PLUGIN_STRUCTURE: 'invalidPluginStructure',
   PLUGIN_NOT_FOUND: 'pluginNotFound',
   SESSION_EXCHANGE_FAILED: 'sessionExchangeFailed',
@@ -17,6 +18,7 @@ const SAFE_FAILURE_KEYS = {
   UNDEFINED_PLACEHOLDER: 'undefinedPlaceholder',
   INVALID_AGENT_MCP: 'invalidAgentMcp',
   INVALID_PACKAGE: 'invalidPackage',
+  SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED: 'swarmSkillExpertReference',
   APP_INVALID_ENTRY: 'appInvalidEntry',
   APP_ENTRY_HEAD_TOO_LARGE: 'appEntryHeadTooLarge',
   APP_CONVERT_REQUIRED: 'appConvertRequired',

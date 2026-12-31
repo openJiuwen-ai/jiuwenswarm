@@ -36,6 +36,7 @@ from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation, is_normal_mode
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
 from jiuwenswarm.common.paths import get_agent_sessions_dir
+from jiuwenswarm.server.runtime.distributed_organization import new_organization_session_settings
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,
@@ -174,7 +175,7 @@ def _merge_pending_fields(metadata: dict[str, Any], pending: dict, cached: dict 
     merged = metadata.copy()
     revision = _history_revision(metadata)
     for field, value in pending.items():
-        if field in {"history_revision", "tags"}:
+        if field in {"history_revision", "tags", "extension_data"}:
             continue
         field_revision = value[2] if len(value) > 2 else 0
         if field in _HISTORY_PROJECTION_FIELDS and field_revision < revision:
@@ -222,6 +223,26 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     written = _write_metadata_sync(session_id, metadata, options)
     _refresh_written_cache(session_id, written, options)
     return written
+
+
+def patch_extension_data(session_id: str, fields: dict[str, Any]) -> None:
+    """Merge shared extension fields into the latest stored session under its lifecycle locks."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    project_id = lc.project_id_for(lc.raw_metadata(session_id))
+    with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
+        lc.guard(session_id, project_id)
+        lc.write_guard(session_id)
+        path = lc.resolve_session(session_id) / "metadata.json"
+        with _FILE_LOCK:
+            current = lc.read_json(path)
+            if not current:
+                raise FileNotFoundError(f"session not found: {session_id}")
+            if lc.project_id_for(current) != project_id:
+                raise RuntimeError("session project changed during metadata update")
+            current.setdefault("extension_data", {}).update(fields)
+            _atomic_write_metadata(path, current)
+        invalidate_session_metadata_view(session_id)
 
 
 def record_session_turn_error(
@@ -334,22 +355,16 @@ def mode_switch_channel_owns(metadata: dict[str, Any], channel_id: str | None) -
     return str(metadata.get("channel_id") or "").strip() == channel_id
 
 
-def mode_switch_session_visible_to(
+def mode_switch_metadata_matches(
     metadata: dict[str, Any],
     *,
     channel_id: str | None,
-    user_id: str,
+    expected_creator: str,
 ) -> bool:
-    """Whether a mode-switch caller may address the Session these metadata describe.
-
-    Only the recorded owner may. A blank owner is the anonymous user, so it
-    matches only an anonymous caller (the single-user edition); an identified
-    caller cannot address an ownerless Session.
-    """
+    """Match the channel and recorded creator, including an anonymous creator."""
     if not mode_switch_channel_owns(metadata, channel_id):
         return False
-    stored_user_id = str(metadata.get("user_id") or "").strip()
-    return stored_user_id == str(user_id or "").strip()
+    return str(metadata.get("user_id") or "").strip() == str(expected_creator or "").strip()
 
 
 def session_mode_switch_blocker(metadata: dict[str, Any]) -> str | None:
@@ -379,7 +394,7 @@ def compare_and_set_session_mode(
     expected_mode: str | None,
     *,
     channel_id: str,
-    user_id: str,
+    expected_creator: str,
     recheck_team_plan: Callable[[], None] | None = None,
 ) -> tuple[str | None, dict[str, Any], bool]:
     """Commit a mode change while keeping the Session's project index fixed."""
@@ -395,8 +410,8 @@ def compare_and_set_session_mode(
             current = lc.raw_metadata(session_id)
             if not current:
                 raise FileNotFoundError(f"session not found: {session_id}")
-            if not mode_switch_session_visible_to(
-                current, channel_id=channel_id, user_id=user_id,
+            if not mode_switch_metadata_matches(
+                current, channel_id=channel_id, expected_creator=expected_creator,
             ):
                 raise FileNotFoundError(f"session not found: {session_id}")
             if lc.project_id_for(current) != project_id:
@@ -1009,10 +1024,14 @@ def _read_metadata_with_status(
     if transient is not None:
         return transient, False
     if lifecycle_state is None:
-        lifecycle_state = lc.state("session", session_id)
+        # Only the read path reuses the stamped lifecycle image; a cache-busting
+        # read goes to disk for the lifecycle state as it does for the metadata.
+        lifecycle_state = (
+            lc.state("session", session_id) if cache_bust else lc.session_state_image(session_id)
+        )
     generation = lifecycle_state.get("generation", 0)
     if lifecycle_state.get("write_blocked") or (
-        lc.session_paths(session_id)[1].exists() if archived is None else archived
+        lc.session_location(session_id).archived_exists if archived is None else archived
     ):
         # lifecycle 保护路径有独立的 raw_metadata 语义，此处不判定损坏。
         return lc.raw_metadata(session_id), False
@@ -1452,6 +1471,9 @@ def _write_metadata_unfenced(
         # Recheck after merging so partial writes follow the current binding.
         to_write = to_write.copy()
         if current:
+            # A queued platform snapshot may predate a plugin update.
+            if "extension_data" in current:
+                to_write["extension_data"] = current["extension_data"]
             same_project = current.get("project_id") == to_write.get("project_id")
             if same_project and options.merge_fields is None and current.get("workspace_snapshot"):
                 to_write["workspace_snapshot"] = current["workspace_snapshot"]
@@ -1919,6 +1941,8 @@ def init_session_metadata(
     permission_selection: dict[str, Any] | None = None,
     session_equipment: dict[str, Any] | None = None,
     workspace_snapshot: dict[str, Any] | None = None,
+    extension_data: dict[str, Any] | None = None,
+    tags: list[str] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
 
@@ -1959,6 +1983,11 @@ def init_session_metadata(
         "status": "idle",
         "work_mode": resolved_work_mode,
     }
+    previous = _read_metadata(session_id)
+    metadata["organization_runtime"] = (
+        previous.get("organization_runtime", {"mode": "inprocess"})
+        if previous else new_organization_session_settings()
+    )
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
     if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
@@ -2001,6 +2030,10 @@ def init_session_metadata(
         metadata["workspace_snapshot"] = workspace_snapshot
     if session_equipment is not None:
         metadata["session_equipment"] = copy.deepcopy(session_equipment)
+    if extension_data:
+        metadata["extension_data"] = extension_data
+    if tags:
+        metadata["tags"] = list(tags)
     # 配额门禁：metadata.json 落盘前检查（对齐 !7494；覆盖 designer/rename 等
     # 不经 session.create bootstrap 预检的调用方）。
     try:
@@ -2170,6 +2203,7 @@ def update_session_metadata(
             "title": title or auto_title,
             "message_count": 1 if increment_message_count else 0,
             "mode": mode if mode is not None else "unknown",
+            "organization_runtime": new_organization_session_settings(),
             "team_name": team_name or "",
             "team_template_id": team_template_id or "",
             "agent_group_name": agent_group_name or "",
@@ -2461,6 +2495,7 @@ def sync_session_request_metadata(
             "title": "",
             "message_count": 0,
             "mode": mode if mode is not None and (explicit_mode_provided or single_use) else "unknown",
+            "organization_runtime": new_organization_session_settings(),
             "team_name": "",
             "team_template_id": "",
             "round_id": 0,
@@ -2584,8 +2619,7 @@ def sync_session_request_metadata(
         ):
             metadata["channel_id"] = channel_id
         # user_id：只在创建时记录（见上方新建分支），已有会话不再由请求补写。
-        # 归属者为空即匿名用户；若在此补写，任意已识别用户发一条消息就能
-        # 成为无归属会话的归属者，绕过 mode.set 的归属校验。
+        # A later chat must not claim a session created anonymously.
         # last_message_at：仅 chat 轮次刷新。语义为「agent 最后输出时间」，
         # 只读 RPC 无 agent 输出，不应刷新——否则只读查询会把历史会话的排序时间
         # 刷新成「现在」，导致旧会话被置顶。
@@ -2711,8 +2745,10 @@ def get_session_metadata(
     transient = eval_sessions.read(session_id)
     if transient is not None:
         return transient
-    lifecycle_state = lc.state("session", session_id)
-    if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
+    lifecycle_state = (
+        lc.state("session", session_id) if cache_bust else lc.session_state_image(session_id)
+    )
+    if lifecycle_state.get("write_blocked") or lc.session_location(session_id).archived_exists:
         metadata = lc.raw_metadata(session_id)
         if isinstance(metadata, dict) and metadata and not metadata.get("session_id"):
             metadata = {**metadata, "session_id": session_id}
@@ -3431,8 +3467,7 @@ def get_all_sessions_metadata(
         # list must hide the Session while cleanup runs in the background.
         if lc.logically_deleted(state) or lc.logically_archived(state):
             continue
-        archived = lc.session_paths(session_id)[1].exists()
-        if archived:
+        if lc.session_paths(session_id)[1].exists():
             continue
         metadata, metadata_read_failed = _read_metadata_with_status(
             session_id, lifecycle_state=state, archived=False

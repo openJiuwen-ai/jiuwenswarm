@@ -671,9 +671,16 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                     for key in ("input_tokens", "output_tokens", "total_tokens", "cache_tokens"):
                         summary[key] = getattr(usage, key, 0)
                     self._role_context_usage = summary
+                    payload: dict[str, Any] = {
+                        "event_type": "chat.usage_summary",
+                        "session_id": sid,
+                        "usage": summary,
+                    }
+                    if request.request_id:
+                        payload["request_id"] = request.request_id
                     yield AgentResponseChunk(
                         request_id=request.request_id, channel_id=request.channel_id,
-                        payload={"event_type": "chat.usage_summary", "session_id": sid, "usage": summary},
+                        payload=payload,
                     )
                 yield AgentResponseChunk(
                     request_id=request.request_id, channel_id=request.channel_id,

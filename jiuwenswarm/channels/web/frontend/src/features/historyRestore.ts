@@ -1484,6 +1484,8 @@ function parseSessionHistoryTimelineEntry(
       errContent,
       (key, params) => i18n.t(key, params),
     );
+    const errorRequestId =
+      pickFirstString(record, ['request_id', 'rid']) ?? pickFirstString(payload, ['request_id', 'rid']);
     return {
       kind: 'message',
       terminalError: true,
@@ -1493,6 +1495,7 @@ function parseSessionHistoryTimelineEntry(
         content: errorMsg,
         timestamp: at,
         ...(!extractAutomation(payload) && !extractAutomation(record) ? { turnError: errorMsg } : {}),
+        ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
         ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
       },
     };
@@ -1752,6 +1755,13 @@ function parseSessionHistoryTimelineEntry(
     if (!requestId) {
       return null;
     }
+    // 超长计划正文在 history wire 上按段下发，这里按顺序拼回整篇。
+    const planContentParts = payload.plan_content_parts;
+    const restoredPlanContent = Array.isArray(planContentParts)
+      && planContentParts.length > 0
+      && planContentParts.every((part): part is string => typeof part === 'string')
+      ? planContentParts.join('')
+      : (typeof payload.plan_content === 'string' ? payload.plan_content : undefined);
     const pendingPayload: AskUserQuestionPayload = {
       request_id: requestId,
       questions,
@@ -1762,8 +1772,8 @@ function parseSessionHistoryTimelineEntry(
       ...(typeof payload.plan_approval_kind === 'string'
         ? { planApprovalKind: payload.plan_approval_kind }
         : {}),
-      ...(typeof payload.plan_content === 'string'
-        ? { planContent: payload.plan_content }
+      ...(typeof restoredPlanContent === 'string'
+        ? { planContent: restoredPlanContent }
         : {}),
       ...(payload.plan_language === 'cn' || payload.plan_language === 'en'
         ? { planLanguage: payload.plan_language }

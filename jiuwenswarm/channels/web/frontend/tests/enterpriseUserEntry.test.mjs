@@ -146,12 +146,42 @@ test('ambiguous or revoked links wait for an explicit Agent before mounting the 
     await render(twoAgents, (calls, getContext, redirects) => {
       assert.equal(getContext(), undefined);
       assert.ok(!calls.some(([url]) => url.endsWith('/active-cluster')));
+      assert.deepEqual(redirects, []);
+      assert.equal(
+        document.querySelector('[data-testid="enterprise-entry-reason"]').textContent,
+        i18n.t(query ? 'enterpriseEntry.unavailable' : 'enterpriseEntry.ambiguous'),
+      );
       document.querySelector('[data-testid="enterprise-entry-agent"][data-variant="second"]').click();
       const target = new URL(redirects[0], window.location.origin);
       assert.equal(target.pathname, `${appBase}/chat/history`);
       assert.deepEqual(Object.fromEntries(target.searchParams), second);
     }, true, false, '/chat/history' + query);
   }
+});
+
+test('the picker localizes only the reserved group and preserves same-name Agent identities', async () => {
+  const unassigned = { ...context, group_id: '__none__', group_name: '无组织', agent_name: 'Atlas' };
+  const named = { ...context, group_name: '无组织', agent_name: 'Atlas' };
+  await render((url) => url.endsWith('/agent-contexts')
+    ? [200, { code: 200, data: { contexts: [unassigned, named] } }]
+    : success(url), async (calls, _context, redirects) => {
+    const agents = document.querySelectorAll('[data-testid="enterprise-entry-agent"]');
+    assert.equal(agents.length, 2);
+    assert.match(agents[0].textContent, /Atlas \| No organization/);
+    assert.match(agents[1].textContent, /Atlas \| 无组织/);
+    const requests = calls.length;
+    try {
+      await act(async () => { await i18n.changeLanguage('zh'); });
+      assert.match(agents[0].textContent, /Atlas \| 无组织/);
+      assert.equal(document.querySelector('[data-testid="enterprise-entry-reason"]').textContent,
+        i18n.t('enterpriseEntry.ambiguous'));
+      assert.equal(calls.length, requests);
+      agents[1].click();
+      assert.deepEqual(Object.fromEntries(new URL(redirects[0], window.location.origin).searchParams), context);
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  }, true, false, '/chat/history?bot_id=b');
 });
 
 test('legacy Agent selection preserves allowed launch fields without carrying credentials or a different identity', async () => {
@@ -274,6 +304,8 @@ test('no authorized context shows the original grant hint', async () => {
     (url) => (url.endsWith('/agent-contexts') ? [200, { code: 200, data: { contexts: [] } }] : success(url)),
     () => {
       assert.equal(document.querySelector('[data-testid="probe"]'), null);
+      assert.equal(document.querySelector('[data-testid="enterprise-entry-search"]'), null);
+      assert.equal(document.querySelector('[data-testid="enterprise-entry-reason"]'), null);
       assert.match(
         document.querySelector('[data-testid="enterprise-entry-status"]').textContent,
         /grant access in the Manager console/i,

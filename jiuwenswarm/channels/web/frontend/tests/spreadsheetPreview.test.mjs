@@ -144,6 +144,13 @@ test('converts spreadsheet coordinates without truncating the Excel range', () =
   assert.equal(MAX_SPREADSHEET_PREVIEW_BYTES, 50 * 1024 * 1024);
 });
 
+test('accepts single-cell ranges but rejects incomplete or reversed references', () => {
+  assert.deepEqual(parseCellRange('$B$2'), { top: 2, left: 2, bottom: 2, right: 2 });
+  for (const ref of ['B0', 'B2:', ':B2', 'B2:A2', 'B2:B1']) {
+    assert.throws(() => parseCellRange(ref), /Invalid spreadsheet range/);
+  }
+});
+
 test('maps signed chart values from the zero baseline on either axis', () => {
   const horizontalBaseline = linearPosition(0, -40, 100, 0, 140);
   assert.deepEqual(spanFromBaseline(linearPosition(100, -40, 100, 0, 140), horizontalBaseline), { start: 40, size: 100 });
@@ -176,6 +183,75 @@ function renderPiePaths(values) {
   const markup = renderToStaticMarkup(createElement(WorkbookChart, { chart, style: {} }));
   return Array.from(JSDOM.fragment(markup).querySelectorAll('svg path'), path => path.getAttribute('d'));
 }
+
+async function renderScatterFixture(chartIndex, sheetIndex = 0, date1904 = false) {
+  let buffer = await readFile(new URL('./fixtures/scatter-x-values.xlsx', import.meta.url));
+  if (date1904) {
+    const zip = await JSZip.loadAsync(buffer);
+    const xml = await zip.file('xl/workbook.xml').async('string');
+    assert.match(xml, /<workbookPr\/>/);
+    zip.file('xl/workbook.xml', xml.replace('<workbookPr/>', '<workbookPr date1904="1"/>'));
+    buffer = await zip.generateAsync({ type: 'nodebuffer' });
+  }
+  const workbook = await parseSpreadsheetWorkbook(buffer);
+  const chart = workbook.sheets[sheetIndex].charts[chartIndex];
+  const markup = renderToStaticMarkup(createElement(WorkbookChart, { chart, style: {} }));
+  return JSDOM.fragment(markup).querySelector('svg');
+}
+
+test('places marker-only scatter points at their numeric X values', async () => {
+  const svg = await renderScatterFixture(0);
+  const xs = Array.from(svg.querySelectorAll('circle'), point => Number(point.getAttribute('cx')));
+  assert.equal(xs.length, 3);
+  assert.ok(Math.abs((xs[2] - xs[1]) / (xs[1] - xs[0]) - 99) < 1e-8);
+  assert.equal(svg.querySelector('polyline'), null);
+});
+
+test('pairs each scatter series by row on one X axis when reference cells are blank', async () => {
+  const svg = await renderScatterFixture(1);
+  const lines = [...svg.querySelectorAll('polyline')].map(line =>
+    line.getAttribute('points').trim().split(/\s+/).map(point => point.split(',').map(Number)),
+  );
+  assert.deepEqual(lines.map(points => points.length), [3, 2]);
+  const [first, second] = lines;
+  assert.equal(second[0][0], first[2][0]); // X = 100 in both series.
+  assert.deepEqual(second[1], first[1]); // X = 1, Y = 4 after a blank X cell.
+});
+
+for (const [date1904, first, last] of [[false, '2024-01-01', '2024-04-10'], [true, '2028-01-02', '2028-04-11']]) {
+  test(`plots date X references using the ${date1904 ? 1904 : 1900} workbook date system`, async () => {
+    const svg = await renderScatterFixture(0, 1, date1904);
+    assert.ok(svg, 'a date scatter chart should remain visible');
+    const xs = Array.from(svg.querySelectorAll('circle'), point => Number(point.getAttribute('cx')));
+    assert.equal(xs.length, 3);
+    assert.ok(Math.abs((xs[2] - xs[1]) / (xs[1] - xs[0]) - 99) < 1e-8);
+    const labels = [...svg.querySelectorAll('text')].map(node => node.textContent);
+    assert.ok(labels.includes(first));
+    assert.ok(labels.includes(last));
+  });
+}
+
+test('keeps text-only scatter series visible at their original row positions', async () => {
+  const svg = await renderScatterFixture(0, 2);
+  assert.ok(svg);
+  const xs = Array.from(svg.querySelectorAll('circle'), point => Number(point.getAttribute('cx')));
+  assert.equal(xs.length, 3);
+  assert.ok(Math.abs((xs[1] - xs[0]) / (xs[2] - xs[1]) - 2) < 1e-8);
+});
+
+test('uses the same date ticks and positions for a cached X range and an uncached one', async () => {
+  const referenced = await renderScatterFixture(0, 1);
+  const cached = await renderScatterFixture(1, 1);
+  const positions = svg => [...svg.querySelectorAll('circle')].map(point => point.getAttribute('cx'));
+  const labels = svg => [...svg.querySelectorAll('text')].map(label => label.textContent);
+  assert.ok(referenced && cached);
+  assert.deepEqual(positions(cached), positions(referenced));
+  assert.deepEqual(labels(cached), labels(referenced));
+});
+
+test('does not invent numeric pairs when every referenced X cell is empty', async () => {
+  assert.equal(await renderScatterFixture(0, 3), null);
+});
 
 test('renders identical pie slices for proportional fractional and integer values', () => {
   const whole = renderPiePaths([2, 3]);
@@ -371,6 +447,28 @@ test('applies common conditional-formatting rules without recalculating formulas
   const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
   const highCell = parsed.sheets[0].rows.flatMap(row => row.cells).find(cell => cell.row === 2 && cell.column === 1);
   assert.equal(parsed.styles[highCell.styleId].backgroundColor, '#F4CCCC');
+});
+
+test('applies conditional formatting to a single cell alongside a rectangular range', async () => {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Inventory');
+  for (const address of ['B2', 'B3', 'B4', 'B5']) sheet.getCell(address).value = 9;
+  sheet.addConditionalFormatting({
+    ref: 'B2 B4:B5',
+    rules: [
+      {
+        type: 'cellIs',
+        operator: 'greaterThan',
+        formulae: ['5'],
+        style: { fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4CCCC' } } },
+      },
+    ],
+  });
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const cells = parsed.sheets[0].rows.flatMap(row => row.cells);
+  const backgrounds = cells.map(cell => parsed.styles[cell.styleId].backgroundColor);
+  assert.deepEqual(backgrounds, ['#F4CCCC', undefined, '#F4CCCC', '#F4CCCC']);
 });
 
 test('preserves opaque OOXML colours and embedded images', async () => {

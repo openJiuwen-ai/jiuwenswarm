@@ -36,7 +36,13 @@
     "back": "Back to sign in"
   },
   "enterpriseEntry": {
-    "chooseAgent": "Select the Agent for this conversation",
+    "workspace": "Enterprise workspace",
+    "chooseAgent": "Select an Agent",
+    "unavailable": "The Agent linked to this conversation is no longer available. Select another Agent.",
+    "ambiguous": "This link matches multiple Agents. Select the one used for this conversation.",
+    "search": "Search by Agent name",
+    "clearSearch": "Clear search",
+    "noResults": "No matching Agents. Try a different name.",
     "invalidIdentity": "Identity returned no user ID.",
     "emptyTitle": "No Agent Available",
     "backToLogin": "Back to Sign in",
@@ -190,6 +196,7 @@
     "rea": "Reverse engineering",
     "connectorMarket": "Extensions",
     "more": "More",
+    "restoreDefaultMenu": "Restore default menu",
     "settings": "Settings",
     "logs": "Logs",
     "update": "Updates",
@@ -282,7 +289,7 @@
     "installedBadge": "Installed",
     "installConfirm": "Install {{name}} v{{version}}{{size}}?",
     "updateConfirm": "Update {{name}} to v{{version}}{{size}}?",
-    "updateNotice": "Running instances will stop. The full current working directory, including local edits, will be backed up. data/ and the Git repository will be copied to the new version.",
+    "updateNotice": "Updating stops running instances, keeps data/ and .git, and replaces other files. Back up uncommitted changes and untracked files first, as they may be lost.",
     "installServerWarning": "This app ships scripts/app_server.py and will start a local service process.",
     "installPermissions": "Declared permissions: {{list}}",
     "installProjectNote": "Installation creates or links an app project for runtime and editor sessions.",
@@ -297,7 +304,6 @@
     "installTimeout": "Install timed out; check the app list shortly",
     "installSuccess": "Installed {{name}}",
     "updateSuccess": "Updated {{name}}",
-    "updateBackupSuccess": "Updated {{name}}. The old working directory is backed up at {{path}}",
     "runDisabled": "This deployment does not allow server scripts from Hub apps.",
     "projectUnavailable": "Could not link an available project to this app. Check the project and retry.",
     "alreadyInstalled": "This version is already installed",
@@ -330,7 +336,6 @@
     "reinstall": "Reinstall",
     "reinstallConfirm": "The install directory for {{name}} is missing. Remove its registration and reinstall from the market?",
     "reinstallHint": "Stale registration removed; reinstall it from the market tab.",
-    "uninstallRemoveFiles": "Also delete program files? OK = delete files and archive data/ and .git; Cancel = keep files.",
     "gitHint": "Use Git for fine-grained versioning; the market never commits automatically.",
     "gitUnavailableHint": "Git is not available; editing still works, but fine-grained versioning is unavailable.",
     "start": "Start",
@@ -370,11 +375,9 @@
     "deleteCleanFiles": "Delete and clean files",
     "removeKeepSuccess": "Removed from App Market; local files kept",
     "deleteCleanSuccess": "App deleted and local files cleaned",
-    "deleteCleanArchived": "App deleted and local files cleaned. data and .git were archived to {{directory}}.",
-    "deleteCleanConfirm": "Delete “{{name}}” and clean its application directory? Files other than archived data and .git will be permanently deleted and cannot be restored.",
+    "deleteCleanConfirm": "Delete “{{name}}” and permanently remove all files in {{directory}}, including data/ and .git? This cannot be undone. Data the app stores outside this directory is not removed.",
     "cleanupFailed": "The app was removed from App Market. Could not fully clean up {{directory}}: {{error}}",
     "cleanupFilesystemBusy": "The app was removed from App Market. {{directory}} is in use and could not be fully cleaned up. Please check the directory.",
-    "cleanupWithArchive": "{{message}} Archive location: {{directory}}",
     "cleanupKeptUnverified": "Local files were kept because the application directory could not be verified: {{directory}}",
     "cleanupKeptProtected": "Local files were kept because the directory is protected: {{directory}}",
     "cleanupKeptInUse": "Local files were kept because the directory is still used by another application: {{directory}}",
@@ -1454,6 +1457,7 @@
       }
     },
     "models": {
+      "reasoningProfileInvalid": "Invalid reasoning configuration. Check the template and API value.",
       "affinityCapability": "This service supports Ascend KV-Cache affinity",
       "affinityCapabilityDescription": "Only for custom services implementing the agent_hint protocol. This is a manual declaration; connection tests do not verify affinity support.",
       "affinityAutoDisabled": "Model configuration saved. KV-Cache affinity was automatically disabled because a control model no longer supports it. Restart if required.",
@@ -1610,6 +1614,29 @@
       },
       "reasoning": {
         "auto": "Use default",
+        "template": "Reasoning template",
+        "apiValue": "API value",
+        "preview": "Reasoning parameter preview",
+        "loading": "Generating preview…",
+        "previewFailed": "Preview unavailable. Close and reopen the preview to retry.",
+        "templateHint": "Provider names identify request formats. Available levels depend on your model and endpoint.",
+        "templates": {
+          "openai": "OpenAI",
+          "deepseek": "DeepSeek",
+          "zai": "Z.ai GLM",
+          "qwen": "Alibaba Cloud Model Studio",
+          "openrouter": "OpenRouter",
+          "together": "Together AI",
+          "vllm": "vLLM",
+          "thinking-budget": "Alibaba Cloud Model Studio (token budget)",
+          "string-thinking": "Legacy (thinking)",
+          "anthropic": "Anthropic",
+          "anthropic-deepseek": "DeepSeek",
+          "anthropic-zai": "Z.ai GLM",
+          "anthropic-budget": "Anthropic (token budget)",
+          "anthropic-qwen": "Alibaba Cloud Model Studio (compatible)",
+          "anthropic-qwen-budget": "Alibaba Cloud Model Studio (token budget)"
+        },
         "options": {
           "off": "Off",
           "on": "On",
@@ -1659,6 +1686,10 @@
         "vendorSelectionRequired": "Select a model provider. Re-select the provider plan for a historical configuration that has no plan data",
         "vendorSelectionInvalid": "This provider plan is not in the server catalog. Select it again",
         "anthropicUnavailable": "This provider plan does not support the Anthropic protocol. Use OpenAI or select another provider",
+        "anthropicBudgetInvalid": "Enter a whole number from 1024 to 999999999.",
+        "reasoningBudgetTooLarge": "The reasoning budget must be less than the maximum output tokens.",
+        "reasoningBudgetInvalid": "Enter a whole number from 1 to 999999999.",
+        "reasoningValueInvalid": "Enter 1 to 64 characters using letters A–Z or a–z, digits, periods, underscores or hyphens.",
         "reasoningUnsupported": "The reasoning option “{{value}}” is unsupported. Select another option or use the default",
         "reasoningUnavailable": "Reasoning options have not loaded. Retry before saving",
         "contextWindowInvalid": "Enter a valid positive context window, such as 256K, 1M, or 1310720",
@@ -2098,7 +2129,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
-        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+        "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Trajectory data is always recorded automatically; this switch only controls whether the entry is shown. When off, trajectory pages are hidden, and recorded data can still be diagnosed after re-enabling."
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",
@@ -2557,9 +2588,10 @@
     "subtitle": "View existing teams, or stop and delete them",
     "teamList": "Existing teams",
     "count": "{{count}} team(s)",
-    "quota": "{{used}} used / {{limit}} limit (default {{default}})",
+    "quota": "{{used}} used / {{limit}} limit",
     "orgQuota": "Org {{used}} used / {{limit}} limit",
     "quotaUnavailable": "Quota status unavailable",
+    "unlimited": "unlimited",
     "createUserFull": "Create failed. A user can have at most {{limit}} teams",
     "createOrgFull": "Create failed. An organization can have at most {{limit}} teams",
     "sessionCount": "{{count}} session(s)",
@@ -2572,8 +2604,6 @@
     "deleteTeam": "Delete team",
     "deleting": "Deleting...",
     "deleteConfirm": "Delete team {{team}}?\nThis will delete the team runtime, linked sessions, and directory.",
-    "stopTeam": "Stop",
-    "stopping": "Stopping...",
     "humanMembers": "{{count}} human member(s)",
     "status": {
       "creating": "Creating",
@@ -2587,7 +2617,6 @@
       "loadTeams": "Failed to load teams",
       "partialLoad": "Some team data failed to load. Showing available data",
       "deleteTeam": "Failed to delete team: {{team}}",
-      "stopTeam": "Failed to stop team",
       "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
       "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
       "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid.",
@@ -2627,6 +2656,7 @@
     "members": "Team Members",
     "quotaUsage": "Teams {{used}}/{{limit}}",
     "orgQuotaUsage": "Org {{used}}/{{limit}}",
+    "unlimited": "unlimited",
     "membersTab": "Team",
     "statusTab": "Status",
     "filesTab": "Files",
@@ -2933,6 +2963,12 @@
       "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
       "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
+      "uploadDisabled": "Expert package upload is not enabled for this Agent template",
+      "uploadUnauthorized": "Your session has expired. Sign in again before uploading",
+      "uploadForbidden": "You cannot access this Agent context",
+      "uploadPolicyUnavailable": "The upload policy could not be verified. Try again later",
+      "kindRequired": "Enterprise import requires an asset kind",
+      "kindNotAllowed": "Enterprise import only allows Experts or Expert Teams, and the kind must match the package",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
       "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
@@ -3064,6 +3100,9 @@
     "sessionArchived": "This session has been archived. Restore it or start a new session to continue.",
     "sessionDeleted": "This session has been deleted and can no longer be used.",
     "sessionOperationInProgress": "An archive or delete operation is in progress for this session. Please try again later.",
+    "expertBusy": "This expert team is still working. Wait for its reply before sending another message.",
+    "expertInteractionExpired": "This question is no longer active. Refresh the page and check the expert team's latest reply.",
+    "expertUnavailable": "The expert team is unavailable. Check the connection to its node and try again.",
     "placeholderAwaitingApproval": "Please respond to the pending confirmation above",
     "placeholderProcessing": "Processing, enter to interrupt...",
     "placeholderProcessingQueue": "Processing, new input will join the queue...",
@@ -5690,6 +5729,7 @@
     "download": "Download",
     "emptyDeletable": "Nothing deletable (cleanup zones are empty)",
     "filterDeletable": "Deletable only",
+    "loadMoreSessions": "Load more sessions",
     "meta": {
       "zone": "Zone",
       "size": "Size",
@@ -6024,9 +6064,11 @@
         "definitionUnavailable": "This Expert Team definition is incomplete and cannot be used.",
         "membersInvalid": "The Expert Team members are invalid. Choose a leader and distinct members.",
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
+        "memberDeleted": "Expert \"{{name}}\" has been deleted. Remove it and try again.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
         "createdPending": "Created \"{{name}}\". Connect {{connectors}} in Extensions, then install from team details.",
+        "updateSuccess": "Saved. Changes take effect the next time the team starts.",
         "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
         "connectorsPending": "Installation failed. Connect {{connectors}} in Extensions, then retry from team details.",
@@ -6052,6 +6094,7 @@
       },
       "form": {
         "title": "Create manually",
+        "editTitle": "Edit Expert Team",
         "createAgentTab": "Create Expert",
         "createGroupTab": "Create Expert Team",
         "basic": "Basic information",
@@ -6070,6 +6113,8 @@
         "changeLeader": "Change leader",
         "membersFieldLabel": "Members",
         "addMember": "Add member",
+        "leaderUnavailableHint": "The leader Expert has been deleted or is unavailable. Choose a new leader.",
+        "memberUnavailableHint": "This Expert has been deleted or is unavailable. Remove it before saving.",
         "removeMember": "Remove member {{name}}",
         "skillsLabel": "Expert Team skill configuration (optional)",
         "chooseSkills": "Choose skills",
@@ -6105,6 +6150,13 @@
         "install": "Install",
         "installing": "Installing…",
         "loading": "Loading Expert information…"
+      },
+      "memberSync": {
+        "title": "Members will be synced to the latest source experts",
+        "message": "These source experts have been updated since this team was created:",
+        "leaderItem": "{{name}} (Leader)",
+        "hint": "After you continue, the personas and settings of these members will be synced to the current versions of their source experts. Unchanged members are not affected.",
+        "confirm": "Confirm and save"
       }
     }
   },
@@ -6123,6 +6175,8 @@
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
     "skillApproval": {
+      "leader": "Leader · {{name}}",
+      "teammate": "Teammate · {{name}}",
       "title": "Skill load approval",
       "trustBuiltin": "builtin",
       "trustPrebuilt": "enterprise prebuilt",
@@ -6442,6 +6496,8 @@
     "connectionClosedWithCode": "Connection closed ({{code}})",
     "connectionClosed": "Connection closed",
     "workerExecutionInterrupted": "The runtime restarted and interrupted this task. Check its results before starting another run.",
+    "workerRecoveryChecking": "The runtime restarted and interrupted the foreground connection. Checking team recovery status...",
+    "workerRecoveryContinued": "The runtime restarted and interrupted the foreground connection. The team has recovered and is continuing execution.",
     "connectionUnavailable": "Connection unavailable",
     "requestTimeout": "Request timed out",
     "requestAborted": "Request aborted",
@@ -6804,7 +6860,15 @@
       "sourceFolders": "Source folders",
       "addDirectory": "Add folder",
       "waitingForFolder": "Choose a folder in the system window…",
-      "browseDirectory": "Browse for directory",
+      "browseDirectory": "Choose folder",
+      "enterPath": "Enter path manually",
+      "addPath": "Add",
+      "checkingDirectory": "Checking…",
+      "directoryUnavailable": "Folder not found or inaccessible. Check the path on the machine running the service.",
+      "directoryCheckFailed": "Unable to check the folder. Try again later.",
+      "collapsePath": "Collapse path input",
+      "pathHint": "Enter an absolute path on the machine running the service. Press Enter to add another folder.",
+      "duplicateDirectory": "This folder has already been added. Enter a different path.",
       "removeDirectory": "Remove directory",
       "chooseProjectDirectory": "Choose project directory",
       "directoryPickerUnsupported": "This environment cannot open the system directory picker. Enter the project name and path manually.",
@@ -7162,7 +7226,13 @@
       "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
-      "connectFailed": "Connection failed. Check the configuration and retry"
+      "connectFailed": "Connection failed. Check the configuration and retry",
+      "nameConflict": "This name is already in use. Choose a different name and retry",
+      "nameConflictNamed": "Connector \"{{name}}\" conflicts with an existing preset or local connector. Choose a different name and retry"
+    },
+    "presetConflict": {
+      "tag": "Disabled",
+      "notice": "An administrator has delivered a preset connector with the same name. The preset is in use. Uninstall or delete the local item before using another source."
     },
     "card": {
       "connect": "Connect",
@@ -7192,15 +7262,6 @@
         "hint": "Enter the full MCP service URL and API key, then save to reconnect to the memory service.",
         "url": "MCP service URL",
         "key": "API key"
-      },
-      "memoryAccess": {
-        "managedHttp": "Built-in HTTP service",
-        "serviceRunning": "Service running",
-        "serviceStopped": "Service not running",
-        "localService": "Local memory service",
-        "localConfigured": "Configured. The service starts when memory is used.",
-        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
-        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
       },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
@@ -7258,6 +7319,7 @@
       "mcp": "No connectors available",
       "plugin": "No plugins available",
       "searchNoResult": "No matches found",
+      "sourceUnavailable": "This source is temporarily unavailable",
       "loadingPlugin": "Loading plugins...",
       "loadingMcp": "Loading connectors...",
       "loadingMyPlugin": "Loading my plugins...",
@@ -7372,6 +7434,30 @@
       "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
       "installIdentityMismatch": "The package ID or version does not match the selection for “{{id}}”. Nothing was installed.",
       "conflictTitle": "System plugin conflict",
+      "cycleTitle": "System plugin dependency cycle",
+      "cycleAffected": "Also affected",
+      "cycleDepends": " · Requires {{names}}",
+      "cycleSeparator": ", ",
+      "cycleRetained": "Version {{version}} will keep running",
+      "cycleState": {
+        "enabled": "Enabled, not loaded",
+        "disabled": "Already off",
+        "running": "Running, unchanged",
+        "builtin": "Built-in",
+        "enabling": "Trying to enable",
+        "installing": "Pending installation"
+      },
+      "cycleWillRemove": "Will uninstall",
+      "cycleKeepOff": "Keep off",
+      "cycleDisableAll": "Disable all {{total}} plugins",
+      "cycleChoose": "Select to uninstall",
+      "cycleUninstallOne": "Uninstall plugin",
+      "cycleBack": "Back",
+      "cycleSelect": "Uninstall {{name}}",
+      "cycleSelectHint": "Select what to uninstall. The other affected plugins will be disabled. Already disabled or running versions stay unchanged.",
+      "cycleRemoveSome": "Uninstall {{total}} and disable {{remaining}}",
+      "cycleRemoveWithBundle": "Uninstall and disable {{remaining}} others",
+      "cycleRemoveSelected": "Uninstall selected",
       "conflictInvolved": "Plugins involved",
       "conflictChoose": "Choose a plugin to resolve",
       "conflictDisableHint": "Disable to keep the plugin, or uninstall to remove the conflicting version.",
@@ -7561,7 +7647,10 @@
       },
       "interval": {
         "label": "Every",
-        "unit": "minutes, return to this session"
+        "unit": "minutes, return to this session",
+        "required": "Enter an interval in minutes",
+        "invalid": "Enter a whole number of minutes",
+        "minHint": "Interval must be at least {{min}} minutes"
       },
       "cron": {
         "hint": "Supports 5 fields (minute hour day month weekday) or the same 7-field format used by Cron tasks (second minute hour day month weekday year)."
@@ -8289,6 +8378,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8299,6 +8389,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"
@@ -9532,6 +9624,7 @@
     },
     "errors": {
       "desktopNotReady": "Desktop browser support is not ready yet. Try again.",
+      "swarmSkillExpertReference": "This SwarmSkill script uses agent_template and cannot be published yet. Remove the expert reference and try again.",
       "popupBlocked": "The browser blocked the authorization window. Allow new tabs and try again.",
       "openBrowserFailed": "Could not open the system browser. Try again.",
       "oauthUnavailable": "OAuth sign-in is unavailable"
@@ -9598,8 +9691,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

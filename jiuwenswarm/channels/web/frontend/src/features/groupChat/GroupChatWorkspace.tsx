@@ -1,6 +1,6 @@
 import { generateUuidV4 } from '../../utils/uuid';
 import { colleaguePortrait, customAvatarHue } from '../jiuwenmate/colleaguePortraits';
-import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AtSign, Bot, ChevronLeft, Folder, MessagesSquare, PencilLine, Plus, Search, Send, Settings, UserMinus, UserRound, X,
 } from 'lucide-react';
@@ -27,9 +27,10 @@ import { ExecutionCard } from './ExecutionCard';
 import { useWebUIPanels } from '../webui';
 import { webUIPluginPanelIcon } from '../webui/react/webuiPanelIcon';
 import { GroupFilePreviewPanel, GroupFileRow, groupFileTarget, type GroupFile } from './GroupFileRow';
+import { AuthorizationPrompt } from '../../components/InteractionSlot/AuthorizationPrompt';
 import { InteractionPrompt } from '../../components/InteractionSlot/InteractionPrompt';
 import '../../components/InteractionSlot/InteractionSlot.css';
-import { FINISHED_EXECUTIONS, autoReplyNotice, filterGroupMembers, groupModelLocked, groupSessionSentIds, executionResult, groupTimeline, matchesMemberQuery, memberHasActiveWork, mentionExecutionPhase, pendingMentionReplies, type PendingMentionReply, renameAttachment, updateAttachments, isBackgroundRefreshTimeout, isGroupNotFoundError, mergeExecutions, mergeMessages, selectedMentions } from './state';
+import { FINISHED_EXECUTIONS, autoReplyNotice, filterGroupMembers, groupModelLocked, groupSessionSentIds, executionResult, groupTimeline, isGroupPermissionQuestion, isGroupQuestionEvent, matchesMemberQuery, memberHasActiveWork, mentionExecutionPhase, pendingMentionReplies, type PendingMentionReply, renameAttachment, updateAttachments, isBackgroundRefreshTimeout, isGroupNotFoundError, mergeExecutions, mergeMessages, selectedMentions } from './state';
 import './groupChat.css';
 
 function Attachment({ file, onPreview }: { file: GroupFile; onPreview: (file: GroupFile) => void }) {
@@ -165,6 +166,15 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   const historyStart = useRef<number | null>(null);
   const historyTotal = useRef<number | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const nextMentionCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    // Restore the caret after React commits the controlled draft value.
+    const caret = nextMentionCaret.current;
+    if (caret === null) return;
+    nextMentionCaret.current = null;
+    textarea.current?.focus();
+    textarea.current?.setSelectionRange(caret, caret);
+  }, [input, mentionMenu]);
   const scroll = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const knownMessages = useRef(new Set<string>());
@@ -323,8 +333,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
         void refresh();
         return;
       }
-      if (type === 'chat.ask_user_question'
-        && (payload.source === 'ask_user_interrupt' || payload.source === 'colleague_permission')) {
+      if (type === 'chat.ask_user_question' && isGroupQuestionEvent(payload, groupId)) {
         const pending = payload as unknown as GroupQuestion;
         if (answeredQuestions.current.has(pending.request_id)) return;
         setQuestions((current) => [...current.filter((item) => item.request_id !== pending.request_id), pending]);
@@ -485,11 +494,15 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
 
   function mention(memberName: string) {
     const member = group?.members.find((item) => item.member_name === memberName);
-    if (!member) return;
-    setInput((value) => `${value.replace(/@$/, '')}@${member.display_name || member.member_name} `);
+    const composer = textarea.current;
+    if (!member || !composer) return;
+    const { selectionStart, selectionEnd } = composer;
+    const start = input[selectionStart - 1] === '@' ? selectionStart - 1 : selectionStart;
+    const insertion = `@${member.display_name || member.member_name} `;
+    nextMentionCaret.current = start + insertion.length;
+    setInput(input.slice(0, start) + insertion + input.slice(selectionEnd));
     setMentions((value) => [...new Set([...value, member.member_name])]);
     setMentionMenu(false);
-    textarea.current?.focus();
   }
 
   async function handleControlTask(executionId: string, action: GroupTaskControlAction) {
@@ -758,8 +771,10 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
                 (member) => member.member_name === questions[0].member_name,
               )?.display_name || questions[0].member_name || group.name })}
             </p>
-            <InteractionPrompt key={questions[0].request_id} pending={questions[0]} echoAnswer={false} variant="composer"
-              onSubmit={answerQuestion} />
+            {isGroupPermissionQuestion(questions[0])
+              ? <AuthorizationPrompt key={questions[0].request_id} pending={questions[0]} onSubmit={answerQuestion} />
+              : <InteractionPrompt key={questions[0].request_id} pending={questions[0]} echoAnswer={false} variant="composer"
+                onSubmit={answerQuestion} />}
           </div>}
           {!questions[0] && <form className="group-chat-composer" data-testid="group-chat-composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
             <textarea ref={textarea} value={input} maxLength={20000}
@@ -767,9 +782,10 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
               aria-controls={mentionMenu ? 'group-chat-mention-list' : undefined}
               aria-activedescendant={mentionMenu ? `group-chat-mention-${mentionIndex}` : undefined}
               onChange={(event) => {
-                setInput(event.target.value);
+                const { value, selectionStart, selectionEnd } = event.currentTarget;
+                setInput(value);
                 setMentionIndex(0);
-                setMentionMenu(event.target.value.endsWith('@'));
+                setMentionMenu(selectionStart === selectionEnd && value[selectionStart - 1] === '@');
               }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
@@ -924,8 +940,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
           {!showSelf && !visibleMembers.length && <p className="group-chat-muted" data-testid="group-chat-no-member-match">
             {t('groupChat.noMemberMatch')}</p>}
         </div>
-        {/* 自动判断回复本版本暂不暴露；恢复时将下面开关改为 true 即可。 */}
-        {Boolean(false) && group && <AutoReplySettings group={group} disabled={!connected} onSaved={setGroup} onError={report} />}
+        {group && <AutoReplySettings group={group} disabled={!connected} onSaved={setGroup} onError={report} />}
         {/* 清空聊天记录 / 删除会话入口暂时不暴露；恢复时把下面的 JSX 注释解开即可。 */}
         {/* <footer className="group-chat-panel-footer">
           <button type="button" className="group-chat-outline-button" disabled={clearing}

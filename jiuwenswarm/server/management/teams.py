@@ -22,6 +22,10 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
+from jiuwenswarm.enterprise.team.session_cleanup import (
+    purge_team_control_plane_after_delete,
+    resolve_team_delete_via_control_plane,
+)
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
 from jiuwenswarm.common.paths import get_agent_sessions_dir
@@ -549,50 +553,23 @@ class TeamsManagement:
                 metadata=request.metadata,
             )
         else:
+            # 网关（租户 query keys）与直连调用方都可能带 user_id；归属
+            # 校验把兜底改写与清行限定在行主自己的残留行上。
+            owner_user_id = str(params.get("user_id") or "").strip()
             try:
                 result = await host._execution_runtime().delete_team(
                     team_name=team_name, channel_id=request.channel_id
                 )
-                # Purge team/quota rows for deleted Sessions on the control-plane
-                # HTTP path too (same contract as handlers/team.py). A partial
-                # delete keeps the entity for survivors, so only the removed
-                # Sessions' rows are purged; the name fallback is safe on a
-                # full delete.
-                session_only = not result.deleted
-                purges: list[tuple[str, str]] = [
-                    (sid, "") for sid in result.session_ids
-                ]
-                if not purges and result.deleted:
-                    purges = [("", team_name)]
-                try:
-                    from jiuwenswarm.enterprise.team.session_cleanup import (
-                        purge_team_for_deleted_session,
-                    )
-
-                    from jiuwenswarm.infrastructure.db.team_store_actor import (
-                        run_team_store,
-                    )
-                except Exception:
-                    logger.exception(
-                        "[Team] quota release after delete failed: %s", team_name
-                    )
-                else:
-                    for sid, purge_name in purges:
-                        try:
-                            await run_team_store(
-                                purge_team_for_deleted_session,
-                                session_id=sid,
-                                team_name=purge_name,
-                                session_only=session_only,
-                            )
-                        except Exception:
-                            logger.exception(
-                                "[Team] quota release after delete failed: %s "
-                                "session_id=%s team_name=%s",
-                                team_name,
-                                sid or "-",
-                                purge_name or "-",
-                            )
+                # 控制面兜底与删除后清行抽到 session_cleanup 共享实现，
+                # 与 dispatch 表 handlers 版（HTTP 路径）保持同一语义：
+                # runtime 只看本地资源，控制面行才是存在性权威；行在
+                # 即视为可删，成功删除立即清行，不依赖后台任务延迟清理。
+                result = await resolve_team_delete_via_control_plane(
+                    result, team_name=team_name, owner_user_id=owner_user_id
+                )
+                await purge_team_control_plane_after_delete(
+                    result, team_name=team_name, owner_user_id=owner_user_id
+                )
                 payload = {
                     "team_name": result.team_name,
                     "session_ids": list(result.session_ids),
@@ -801,6 +778,12 @@ class TeamsManagement:
                 persisted = await host._load_persisted_organization(session_id, team_id)
                 if persisted is None:
                     error = "target expert team does not belong to the owner's organization"
+                elif persisted[0] is None:
+                    logger.warning(
+                        "Cannot restore expert without a Team database: session=%s team=%s", session_id, team_id,
+                    )
+                    error = "target expert team is unavailable or busy"
+                    error_code = "TEAM_DATABASE_UNAVAILABLE"
                 else:
                     from jiuwenswarm.agents.harness.team.expert_org.launcher import (
                         JiuwenExpertTeamLauncher,
@@ -969,6 +952,24 @@ class TeamsManagement:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+        if channel_id == "web" and session_id and not params.get("message_ids"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                pending_team_skill_cards,
+            )
+            from jiuwenswarm.server.runtime.team_recovery import pending_tool_cards
+
+            try:
+                tools = await asyncio.to_thread(pending_tool_cards, session_id)
+                if tools:
+                    payload["pending_tool_approvals"] = tools
+            except Exception:
+                logger.warning("Team tool approval snapshot unavailable", exc_info=True)
+            try:
+                cards = await asyncio.to_thread(pending_team_skill_cards, session_id)
+                if cards:
+                    payload["pending_skill_approvals"] = cards
+            except Exception:
+                logger.warning("Team skill approval snapshot unavailable", exc_info=True)
         if session_id:
             from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
             from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
@@ -1177,7 +1178,8 @@ class TeamsManagement:
                 team = None
                 identity = {}
                 try:
-                    team = await db.team.get_team(leader.team_id)
+                    if db is not None:
+                        team = await db.team.get_team(leader.team_id)
                 except Exception:
                     logger.warning(
                         "[AgentWebSocketServer] historical Team details unavailable: session=%s team=%s",

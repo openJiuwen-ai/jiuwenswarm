@@ -57,6 +57,28 @@ async def test_history_membership(monkeypatch, owner, org_ids, members, target, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["available", "missing", "failed"])
+async def test_shared_history_keeps_membership_and_initializes_local_team_db(monkeypatch, state):
+    context = object()
+    db = SimpleNamespace(initialize=AsyncMock()) if state != "missing" else None
+    if state == "failed":
+        db.initialize.side_effect = OSError("cannot open database")
+    org = SimpleNamespace(leaders=[SimpleNamespace(team_id="owner")])
+    lookup = AsyncMock(return_value=["org"])
+    monkeypatch.setattr(history, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(history, "resolve_org_db_context", lambda _: context)
+    monkeypatch.setattr(history, "_history_database", lambda metadata, owner: db)
+    monkeypatch.setattr(history.OrgTaskManager, "find_organization_ids_for_team", lookup)
+    manager = SimpleNamespace(get_organization=AsyncMock(return_value=org))
+    monkeypatch.setattr(history, "TeamOrganizationManager", Mock(return_value=manager))
+
+    assert await history.load_persisted_organization("session") == (db if state == "available" else None, org)
+    lookup.assert_awaited_once_with(None, "owner", db_context=context, session_id="session")
+    if db is not None:
+        db.initialize.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
 async def test_empty_session_does_not_read_metadata(monkeypatch):
     metadata = Mock()
     monkeypatch.setattr(history, "get_session_metadata", metadata)

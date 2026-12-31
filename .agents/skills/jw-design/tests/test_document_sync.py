@@ -1183,57 +1183,45 @@ def test_standalone_design_index_tolerates_only_unrelated_baseline_errors(sync_m
     assert metadata(index)["author_email"] == "writer@example.invalid"
 
 
-def test_real_repository_documents_support_scoped_and_index_only_operations(sync_module, tmp_path, monkeypatch):
-    """Exercise the shipped corpus with its actual pending metadata and old links."""
-    import os
-    import shutil
-
-    repository = Path(__file__).resolve().parents[4]
-    actual = repository / ".agents/agent-docs"
+def test_scoped_and_index_only_operations_preserve_unselected_sources(sync_module, tmp_path, monkeypatch):
+    """Exercise real sync operations without making unrelated repository content a UT prerequisite."""
     root = tmp_path / "repo/.agents/agent-docs"
-    if os.name == "nt":
-        actual = Path("\\\\?\\" + str(actual.resolve()))
-        root = Path("\\\\?\\" + str(root.resolve()))
-    def copy_bytes(source, destination):
-        Path(destination).write_bytes(Path(source).read_bytes())
-        return destination
-
-    shutil.copytree(actual, root, copy_function=copy_bytes)
-    # Migrated records verify fixed blobs; copied files need a real object store.
-    import subprocess
-
-    git = shutil.which("git")
-    assert git
-    objects = subprocess.check_output(
-        [git, "-C", str(repository), "rev-parse", "--git-path", "objects"],
-        text=True,
-    ).strip()
-    subprocess.run([git, "init", "-q", "--template=", str(root.parents[1])], check=True)
-    alternates = root.parents[1] / ".git/objects/info/alternates"
-    # Git 2.27 in CI lacks --path-format. Resolve relative paths against the source checkout.
-    alternates.write_text((repository / objects).resolve(strict=True).as_posix() + "\n", encoding="utf-8", newline="\n")
-    corpus = [sync_module.read_document(path, root) for path in sync_module.source_document_paths(root)]
-    assert sync_module.feature_records.findings(root, corpus) == []
+    write_doc(
+        root, "designs/proposals/SDD-0001-checkpoint/design.md",
+        "---\nid: SDD-0001\ntitle: Checkpoint\nslug: checkpoint\nstatus: draft\nstage: proposals\n"
+        "modules: [runtime]\n---\n\n# Checkpoint\n\n[Record](../../../feature-impl/F_20261221_1200_checkpoint.md)\n",
+    )
+    write_doc(
+        root, "feature-impl/F_20261221_1200_checkpoint.md",
+        "---\nid: F_20261221_1200_checkpoint\ntype: F\nauthor: Original\nmodules: [runtime]\n"
+        "designs: [SDD-0001]\n---\n\n# Record\n\n[Design](../designs/proposals/SDD-0001-checkpoint/design.md)\n",
+    )
+    write_doc(root, "bugfix/B_01_previous.md", "---\nauthor: Previous\nmodules: [runtime]\n---\n\n# Previous\n")
     pending = write_doc(root, "specs/S_01_pending-regression.md", "# Pending regression\n[Old](missing-regression.md)\n")
-    current = write_doc(root, "specs/S_01_scope-regression.md", "---\nauthor: null\nmodules: [regression-fixture]\n---\n\n# Scoped regression\n")
-    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    monkeypatch.setattr(sync_module, "git_identity", lambda path: document_identity(sync_module, "Regression fixture"))
+    current = write_doc(
+        root, "specs/S_01_scope-regression.md",
+        "---\nauthor: null\nmodules: [regression-fixture]\n---\n\n# Scoped regression\n",
+    )
+    identity = document_identity(sync_module, "Regression fixture")
+    monkeypatch.setattr(sync_module, "git_identity", lambda _: identity)
+    before = {p: p.read_bytes() for p in root.rglob("*.md")}
     assert sync_module.main(["--root", str(root), "--document", str(current)]) == 0
-    allowed = {current, root / "INDEX.md", root / "specs/INDEX.md"}
-    assert all(p.read_bytes() == value for p, value in before.items() if p not in allowed)
-    assert metadata(current)["author"] == "Regression fixture"
-    assert metadata(current)["author_email"] == "writer@example.invalid"
-    sources = {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and p.name != "INDEX.md"}
+    assert metadata(current)["author"] == identity.name
+    assert metadata(current)["author_email"] == identity.email
+    assert all(p.read_bytes() == content for p, content in before.items() if p != current)
+    assert current.name in (root / "specs/INDEX.md").read_text(encoding="utf-8")
+    assert not (root / "designs/INDEX.md").exists()
+
+    sources = {p: p.read_bytes() for p in before}
     assert sync_module.main(["--root", str(root)]) == 0
-    assert all(p.read_bytes() == value for p, value in sources.items())
+    assert all(p.read_bytes() == content for p, content in sources.items())
+    assert (root / "feature-impl/INDEX.md").is_file()
     generator = importlib.import_module("generate_index")
     assert generator.main(["--root", str(root / "designs")]) == 0
-    assert all(p.read_bytes() == value for p, value in sources.items())
-    findings = sync_module.check_documents(root, document_identity(sync_module, "Regression fixture"))[3]
+    assert all(p.read_bytes() == content for p, content in sources.items())
+    findings = sync_module.check_documents(root, identity)[3]
     assert any("Needs synchronization" in item and pending.name in item for item in findings)
     assert any("missing target" in item and "missing-regression.md" in item for item in findings)
-
-
 
 
 def test_unlocated_preflight_errors_cannot_be_ignored_as_unrelated_history(sync_module, tmp_path, monkeypatch):
@@ -1639,3 +1627,52 @@ def test_terminal_legacy_fields_leave_no_blank_line(sync_module, tmp_path):
     doc = write_doc(tmp_path, "guide.md", "---\ntitle: Guide\nowner: Original\nowner_email: old@example.invalid\n---\n# Guide\n")
     sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["guide.md"])
     assert "title: Guide\n---\n# Guide" in doc.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", [
+    "P_20261223_1030_local-record",
+    "module/P_20261223_1030_local-record",
+    "P_20261223_2185_invalid-time",
+    "P_20261223_missing-minute",
+    "P_20261223_1030_wrong-id",
+])
+def test_new_development_plans_template_path(sync_module, tmp_path, name):
+    """Check the new layout without imposing new precision on existing records."""
+    identifier = Path(name).name if not name.endswith("wrong-id") else "other"
+    fields = {"id": identifier, "type": "P", "author_pending": True, "modules": []}
+    content = "---\n" + yaml.safe_dump(fields) + "---\n# Record\n"
+    path = write_doc(tmp_path, "development-plans/" + name + ".md", content)
+    doc = sync_module.read_document(path, tmp_path)
+    if name == "P_20261223_1030_local-record":
+        assert sync_module.prepare_metadata(doc, None, None, False, preview=True)["id"] == identifier
+    else:
+        with pytest.raises(ValueError):
+            sync_module.prepare_metadata(doc, None, None, False, preview=True)
+
+
+def test_development_plans_historic_precision(sync_module, tmp_path):
+    path = write_doc(tmp_path, "development-plans/P_historical.md", "---\nid: old\ntype: P\n---\n# History\n")
+    doc = sync_module.read_document(path, tmp_path)
+    assert sync_module.prepare_metadata(doc, None, None, False, preview=True)["id"] == "old"
+
+
+@pytest.mark.parametrize("folder, kind", [
+    ("development-plans", None),
+    ("development-plans", "D"),
+    ("development-plans/development-plans", "P"),
+])
+def test_new_plan_template_layout_and_type(sync_module, tmp_path, folder, kind):
+    identifier = "P_20261231_1148_local-example"
+    fields = {"id": identifier, "author_pending": True}
+    if kind:
+        fields["type"] = kind
+    path = write_doc(tmp_path, f"{folder}/{identifier}.md", "---\n" + yaml.safe_dump(fields) + "---\n# Plan\n")
+    identity = document_identity(sync_module, "Editor")
+    if kind is None:
+        sync_module.synchronize(tmp_path, identity, paths=[path.relative_to(tmp_path).as_posix()])
+        assert sync_module.read_document(path, tmp_path).metadata["type"] == "P"
+    else:
+        before = path.read_bytes()
+        with pytest.raises(ValueError, match="development-plans"):
+            sync_module.synchronize(tmp_path, identity, paths=[path.relative_to(tmp_path).as_posix()])
+        assert path.read_bytes() == before

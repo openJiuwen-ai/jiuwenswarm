@@ -272,15 +272,11 @@ def test_mode_set_preserves_project_index_and_blocks_stale_write(mode_session, s
     assert len(markers) == 1
 
 
-def test_mode_set_rejects_stale_expectation_busy_and_foreign_user(mode_session, session_channel):
+def test_mode_set_rejects_stale_expectation_and_busy_session(mode_session, session_channel):
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
     with pytest.raises(SessionModeSwitchError) as conflict:
         _switch(runtime, session_channel, "team.work.normal", "agent.work.normal")
     assert conflict.value.code == "MODE_CONFLICT"
-
-    with pytest.raises(SessionModeSwitchError) as denied:
-        _switch(runtime, session_channel, "agent.work.normal", "agent.code.normal", user_id="user-2")
-    assert denied.value.code == "NOT_FOUND"
 
     runtime.begin_chat_request("one-session", "in-flight")
     with pytest.raises(SessionModeSwitchError) as busy:
@@ -293,16 +289,14 @@ def test_mode_set_rejects_stale_expectation_busy_and_foreign_user(mode_session, 
     )["mode"] == "agent.code.normal"
 
 
-def test_mode_get_reads_persisted_mode_and_checks_user(mode_session, session_channel):
+def test_personal_mode_get_reads_persisted_mode_across_users(mode_session, session_channel):
     project_id, _project_dir = mode_session
     assert _get_mode(session_channel, user_id="user-1") == {
         "mode": "agent.code.normal",
         "work_mode": "code",
         "project_id": project_id,
     }
-    with pytest.raises(SessionModeSwitchError) as denied:
-        _get_mode(session_channel, user_id="user-2")
-    assert denied.value.code == "NOT_FOUND"
+    assert _get_mode(session_channel, user_id="user-2") == _get_mode(session_channel)
 
 
 def test_mode_set_is_refused_in_the_enterprise_edition(mode_session, session_channel, monkeypatch):
@@ -348,9 +342,9 @@ def test_unknown_mode_requires_explicit_repair(mode_session, session_channel, mo
     assert json.loads(metadata_path.read_text(encoding="utf-8")) == stored
 
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
-    with pytest.raises(SessionModeSwitchError) as denied:
-        _switch(runtime, session_channel, "team.work.normal", "agent.code.normal", user_id="user-2")
-    assert denied.value.code == "NOT_FOUND"
+    with pytest.raises(SessionModeSwitchError) as other:
+        _get_mode(session_channel, user_id="user-2")
+    assert other.value.code == "MODE_UNKNOWN"
 
     runtime.begin_chat_request("one-session", "in-flight")
     with pytest.raises(SessionModeSwitchError) as busy:
@@ -359,7 +353,7 @@ def test_unknown_mode_requires_explicit_repair(mode_session, session_channel, mo
     assert json.loads(metadata_path.read_text(encoding="utf-8")) == stored
     runtime.end_chat_request("one-session", "in-flight")
 
-    result = _switch(runtime, session_channel, "team.work.normal", "agent.code.normal")
+    result = _switch(runtime, session_channel, "team.work.normal", "agent.code.normal", user_id="user-2")
     assert result["mode"] == "team.work.normal"
     assert result["previous_mode"] is None
     assert result["changed"] is True
@@ -482,7 +476,7 @@ async def test_cold_chat_reclassifies_after_remote_switch_before_claim(mode_sess
     async def claim_after_remote_commit(_request):
         session_metadata.compare_and_set_session_mode(
             "one-session", "team.work.normal", "agent.code.normal",
-            channel_id=session_channel, user_id="user-1",
+            channel_id=session_channel, expected_creator="user-1",
         )
         lifecycle.claim_runtime("one-session")
 
@@ -1034,7 +1028,7 @@ def test_mode_requests_for_an_unknown_session_are_not_found(mode_session, sessio
     assert read.value.code == "NOT_FOUND"
 
 
-# --- Only the recorded owner may switch; a blank owner is the anonymous user ------
+# --- Personal Web shares controls; enterprise reads still check the creator. ---
 
 def _set_stored_owner(owner):
     metadata_path = session_metadata.get_agent_sessions_dir() / "one-session" / "metadata.json"
@@ -1058,37 +1052,42 @@ def _stored_owner():
     ("", "user-1", False),
     (" ", "user-1", False),
 ])
-def test_mode_switch_caller_must_be_the_recorded_owner(session_channel, stored, caller, visible):
-    """A blank owner is the anonymous user: only an anonymous caller (the single-user edition) matches it."""
-    metadata = {"channel_id": session_channel, "user_id": stored}
-    assert session_metadata.mode_switch_session_visible_to(
-        metadata, channel_id=session_channel, user_id=caller,
-    ) is visible
+def test_enterprise_mode_get_checks_creator(mode_session, session_channel, monkeypatch, stored, caller, visible):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _set_stored_owner(stored)
+    before = lifecycle.raw_metadata("one-session")
+    if visible:
+        assert _get_mode(session_channel, user_id=caller)["mode"] == before["mode"]
+    else:
+        with pytest.raises(SessionModeSwitchError) as denied:
+            _get_mode(session_channel, user_id=caller)
+        assert denied.value.code == "NOT_FOUND"
+    assert lifecycle.raw_metadata("one-session") == before
 
 
-def test_identified_caller_cannot_switch_or_read_an_ownerless_session(mode_session, session_channel, monkeypatch):
-    monkeypatch.setattr(session_history, "append_session_mode_changed", lambda **item: None)
-    _set_stored_owner("")
+@pytest.mark.parametrize("stored, caller", [
+    ("user-1", "user-2"), ("", "user-2"), ("user-1", ""), ("", ""),
+])
+def test_personal_mode_switch_keeps_creator(mode_session, session_channel, monkeypatch, stored, caller):
+    markers = []
+    monkeypatch.setattr(session_history, "append_session_mode_changed", lambda **item: markers.append(item))
+    _set_stored_owner(stored)
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
-
-    with pytest.raises(SessionModeSwitchError) as switch:
-        _switch(runtime, session_channel, "team.work.normal", "agent.code.normal", user_id="user-1")
-    assert switch.value.code == "NOT_FOUND"
-    with pytest.raises(SessionModeSwitchError) as read:
-        _get_mode(session_channel, user_id="user-1")
-    assert read.value.code == "NOT_FOUND"
-    assert _persisted_mode()[0] == "agent.code.normal"
-
-    # The single-user edition's anonymous caller still owns its own Sessions.
-    switched = _switch(runtime, session_channel, "team.work.normal", "agent.code.normal", user_id="")
-    assert switched["mode"] == "team.work.normal"
-    assert _get_mode(session_channel, user_id="")["mode"] == "team.work.normal"
+    current = _get_mode(session_channel, user_id=caller)["mode"]
+    target = "team.code.normal"
+    assert _switch(runtime, session_channel, target, current, user_id=caller)["changed"]
+    assert not _switch(runtime, session_channel, target, current, user_id=caller)["changed"]
+    assert _get_mode(session_channel, user_id=caller)["mode"] == target
+    assert _switch(runtime, session_channel, current, target, user_id=caller)["changed"]
+    assert _stored_owner() == stored
+    assert _persisted_mode() == (current, 2)
+    assert [item["mode"] for item in markers] == [target, current]
 
 
 def test_a_prompt_from_an_identified_user_does_not_claim_an_ownerless_session(
     mode_session, session_channel, monkeypatch,
 ):
-    """Owners are fixed at creation; a prompt cannot grant what mode.set would have refused."""
+    """Neither a chat nor a personal mode switch may claim an anonymous session."""
     from jiuwenswarm.runtime.request import sync_chat_request_metadata
 
     monkeypatch.setattr(session_history, "append_session_mode_changed", lambda **item: None)
@@ -1102,9 +1101,143 @@ def test_a_prompt_from_an_identified_user_does_not_claim_an_ownerless_session(
     assert _stored_owner() == ""
 
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
-    with pytest.raises(SessionModeSwitchError) as switch:
-        _switch(runtime, session_channel, "team.work.normal", "agent.code.normal", user_id="user-2")
-    assert switch.value.code == "NOT_FOUND"
+    assert _switch(runtime, session_channel, "team.work.normal", "agent.code.normal", user_id="user-2")["changed"]
+    assert _stored_owner() == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+async def test_enterprise_controls_isolate_same_session_id(tmp_path, monkeypatch):
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+    from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    sid = "one-session"
+    tenants = {"first": "agent.code.normal", "second": "team.work.normal"}
+    snapshots = {}
+    for group, mode in tenants.items():
+        key = build_tenant_key(group, "bot", "user-1")
+        with TenantContext.scoped(key, group_id=group, bot_id="bot", user_id="user-1"):
+            path = session_metadata.get_agent_sessions_dir() / sid / "metadata.json"
+            assert path.is_relative_to(tmp_path) and not path.exists()
+            lifecycle.atomic_json(path, {
+                "session_id": sid, "channel_id": "web", "user_id": "user-1", "mode": mode,
+                "project_id": group, "work_mode": mode.split(".")[1], "mode_revision": 7,
+            })
+            snapshots[path] = path.read_bytes()
+            assert session_metadata.get_session_metadata(sid, enable_writeback=False)["mode"] == mode
+
+    for group, mode in tenants.items():
+        key = build_tenant_key(group, "bot", "user-1")
+        with TenantContext.scoped(key, group_id=group, bot_id="bot", user_id="user-1"):
+            assert session_metadata.get_session_metadata(sid, enable_writeback=False)["mode"] == mode
+            assert _get_mode("web") == {"mode": mode, "project_id": group, "work_mode": mode.split(".")[1]}
+            with pytest.raises(SessionModeSwitchError) as denied:
+                _get_mode("web", user_id="user-2")
+            assert denied.value.code == "NOT_FOUND"
+            with pytest.raises(SessionModeSwitchError) as refused:
+                _switch(runtime, "web", "agent.work.normal", mode)
+            assert refused.value.code == "BAD_REQUEST"
+            for method in (ReqMethod.SESSION_PERMISSION_GET, ReqMethod.SESSION_PERMISSION_SET):
+                request = AgentRequest(
+                    request_id="enterprise", session_id=sid, channel_id="web", user_id="user-1",
+                    req_method=method, params={"session_id": sid, "profile": "full_access", "revision": None},
+                )
+                with pytest.raises(SessionModeSwitchError) as unavailable:
+                    await runtime.control_session_permission(request, commit=method == ReqMethod.SESSION_PERMISSION_SET)
+                assert unavailable.value.code == "BAD_REQUEST"
+            session_metadata.flush_pending_writes()
+            session_metadata.remove_session_metadata_cache(sid)
+    assert len(snapshots) == 2
+    for path, before in snapshots.items():
+        assert path.read_bytes() == before
+        assert not path.with_name("history.jsonl").exists()
+
+
+@pytest.mark.parametrize("field, value", [("user_id", "changed"), ("channel_id", "acp")])
+def test_mode_set_rechecks_initial_metadata_before_cas(mode_session, session_channel, monkeypatch, field, value):
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    _set_stored_owner("")
+    changed = lifecycle.raw_metadata("one-session")
+    changed[field] = value
+    path = session_metadata.get_agent_sessions_dir() / "one-session" / "metadata.json"
+
+    def change_before_cas(sid):
+        lifecycle.atomic_json(path, changed)
+        return None
+
+    monkeypatch.setattr(runtime, "_session_mode_switch_busy_reason", change_before_cas)
+    with pytest.raises(SessionModeSwitchError) as denied:
+        _switch(runtime, session_channel, "team.code.normal", "agent.code.normal", user_id="changed")
+    assert denied.value.code == "NOT_FOUND"
+    assert lifecycle.raw_metadata("one-session") == changed
+    assert not path.with_name("history.jsonl").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("race", [None, "creator", "already_switched"])
+async def test_personal_team_plan_preserves_preparation_snapshot(mode_session, session_channel, monkeypatch, race):
+    from jiuwenswarm.runtime import team_plan_admission
+    from jiuwenswarm.server import agent_ws_server
+
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    _set_stored_owner("")
+    path = session_metadata.get_agent_sessions_dir() / "one-session" / "metadata.json"
+    target = "team.code.plan"
+    expected = lifecycle.raw_metadata("one-session")
+    responses = []
+    markers = []
+
+    async def check_approval(sid, snapshot):
+        if race:
+            expected["user_id"] = "user-2"
+            lifecycle.atomic_json(path, expected)
+
+    async def send_wire(_ws, payload):
+        responses.append(payload)
+
+    async def prepare(*, session_id, target_mode, channel_id, user_id):
+        proof = await original_prepare(
+            session_id=session_id, target_mode=target_mode, channel_id=channel_id, user_id=user_id,
+        )
+        if race == "already_switched":
+            expected["mode"] = target
+            lifecycle.atomic_json(path, expected)
+        return proof
+
+    original_prepare = runtime.prepare_team_plan_switch
+    monkeypatch.setattr(runtime, "prepare_team_plan_switch", prepare)
+    monkeypatch.setattr(team_plan_admission, "_check_approval_mode", check_approval)
+    monkeypatch.setattr(team_plan_admission, "get_existing_team_manager", lambda: None)
+    monkeypatch.setattr(session_history, "append_session_mode_changed", lambda **item: markers.append(item))
+    server = object.__new__(agent_ws_server.AgentWebSocketServer)
+    server._mode_request_locks = WeakValueDictionary()
+    monkeypatch.setattr(server, "_execution_runtime", lambda: runtime)
+    monkeypatch.setattr(agent_ws_server, "send_wire_payload", send_wire)
+    monkeypatch.setattr(agent_ws_server, "encode_agent_response_for_wire", lambda response, response_id=None: response)
+    request = AgentRequest(
+        request_id="plan", session_id="one-session", channel_id=session_channel, user_id="user-2",
+        req_method=ReqMethod.MODE_SET,
+        params={"session_id": "one-session", "mode": target, "expected_mode": expected["mode"]},
+    )
+    try:
+        await server._handle_mode_set(None, request, asyncio.Lock())
+    finally:
+        await runtime.close()
+    assert len(responses) == 1
+    if race:
+        assert expected["user_id"] == "user-2"
+        assert not responses[0].ok and responses[0].payload["code"] == "NOT_FOUND"
+        assert lifecycle.raw_metadata("one-session") == expected
+        assert not markers
+    else:
+        assert responses[0].ok and responses[0].payload["changed"]
+        assert _stored_owner() == ""
+        assert _persisted_mode() == (target, 1)
+        assert len(markers) == 1
 
 
 def test_a_session_created_by_a_request_still_records_its_owner(mode_session, session_channel):
@@ -1301,9 +1434,12 @@ def test_exact_grant_reads_host_selection_after_prewarm(mode_session, monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owner,caller", [("user-1", "user-1"), ("user-1", "user-2"), ("", "user-2"), ("user-1", "")])
 @pytest.mark.parametrize("legacy_profile", ["automatic", "full_access"])
 @pytest.mark.parametrize("mode", ["agent.code.normal", "team.code.normal"])
-async def test_permission_control_cas_busy_and_scope(mode_session, session_channel, monkeypatch, legacy_profile, mode):
+async def test_permission_control_cas_busy_and_scope(
+    mode_session, session_channel, monkeypatch, legacy_profile, mode, owner, caller,
+):
     from types import SimpleNamespace
 
     from jiuwenswarm import enterprise
@@ -1312,19 +1448,23 @@ async def test_permission_control_cas_busy_and_scope(mode_session, session_chann
         pytest.skip("permission controls currently belong to the personal Web channel")
     monkeypatch.setattr(enterprise, "is_enterprise", lambda: False)
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    _set_stored_owner(owner)
     installed = {"profile": legacy_profile, "busy": False, "isolated": False}
     session_metadata.patch_session_metadata("one-session", {"mode": mode})
     manager = SimpleNamespace(get_session_permission_status=lambda *_: installed)
     monkeypatch.setattr(runtime, "_get_request_manager", AsyncMock(return_value=manager))
     request = AgentRequest(
-        request_id="selection", session_id="one-session", channel_id="web", user_id="user-1",
+        request_id="selection", session_id="one-session", channel_id="web", user_id=caller,
         req_method=ReqMethod.SESSION_PERMISSION_GET, params={"session_id": "one-session"},
     )
     initial = await runtime.control_session_permission(request, commit=False)
     assert initial["permission_selection"]["profile"] == legacy_profile
+    assert initial["permission_selection"]["revision"] == 1
+    request.req_method = ReqMethod.SESSION_PERMISSION_SET
     request.params.update(profile="full_access", revision=initial["permission_selection"]["revision"])
     changed = await runtime.control_session_permission(request, commit=True)
     assert changed["permission_selection"]["profile"] == "full_access"
+    assert changed["permission_selection"]["revision"] == 2
     assert changed["ready"] and not changed["read_only"]
     with pytest.raises(SessionModeSwitchError) as conflict:
         await runtime.control_session_permission(request, commit=True)
@@ -1340,10 +1480,60 @@ async def test_permission_control_cas_busy_and_scope(mode_session, session_chann
         session_metadata.patch_session_metadata("one-session", {"message_count": 1})
         with pytest.raises(SessionModeSwitchError, match="read-only"):
             await runtime.control_session_permission(request, commit=True)
-    request.user_id = "someone-else"
-    with pytest.raises(SessionModeSwitchError) as foreign:
-        await runtime.control_session_permission(request, commit=False)
-    assert foreign.value.code == "NOT_FOUND"
+    assert _stored_owner() == owner
+    assert request.user_id == caller
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit", [False, True])
+@pytest.mark.parametrize("case,code", [
+    ("enterprise", "BAD_REQUEST"),
+    ("non_web", "BAD_REQUEST"),
+    ("missing", "NOT_FOUND"),
+    ("foreign_channel", "NOT_FOUND"),
+    ("channel_changed", "NOT_FOUND"),
+    ("creator_changed", "NOT_FOUND"),
+])
+async def test_permission_control_rejects_unavailable_or_changed_session(
+    mode_session, monkeypatch, commit, case, code,
+):
+    from types import SimpleNamespace
+
+    from jiuwenswarm import enterprise
+
+    monkeypatch.setattr(enterprise, "is_enterprise", lambda: case == "enterprise")
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    sid = "one-session"
+    path = session_metadata.get_agent_sessions_dir() / sid / "metadata.json"
+    expected = lifecycle.raw_metadata(sid)
+    if case == "foreign_channel":
+        expected["channel_id"] = "acp"
+        lifecycle.atomic_json(path, expected)
+
+    async def get_manager(request):
+        # Change the stored identity between the initial read and lock acquisition.
+        if case == "channel_changed":
+            expected["channel_id"] = "acp"
+        elif case == "creator_changed":
+            expected["user_id"] = "new-owner"
+        else:
+            pytest.fail("the initial visibility check must reject this request")
+        lifecycle.atomic_json(path, expected)
+        return SimpleNamespace(get_session_permission_status=lambda *_: None)
+
+    monkeypatch.setattr(runtime, "_get_request_manager", get_manager)
+    target = "missing-session" if case == "missing" else sid
+    request = AgentRequest(
+        request_id="selection", session_id=target, channel_id="acp" if case == "non_web" else "web",
+        user_id="user-1", req_method=ReqMethod.SESSION_PERMISSION_SET if commit else ReqMethod.SESSION_PERMISSION_GET,
+        params={"session_id": target, "profile": "full_access", "revision": None},
+    )
+    with pytest.raises(SessionModeSwitchError) as rejected:
+        await runtime.control_session_permission(request, commit=commit)
+    assert rejected.value.code == code
+    assert lifecycle.raw_metadata(sid) == expected
+    if case == "missing":
+        assert not lifecycle.raw_metadata(target)
 
 
 @pytest.mark.parametrize("method", [ReqMethod.SESSION_PERMISSION_GET, ReqMethod.SESSION_PERMISSION_SET])
@@ -1395,9 +1585,16 @@ async def test_unbound_team_permission_get_reports_assembly_pending(mode_session
     metadata = session_metadata.get_session_metadata("one-session", cache_bust=True, enable_writeback=False)
     selected = session_metadata.commit_session_permission_selection("one-session", "automatic", None, metadata)
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
-    result = await runtime.control_session_permission(AgentRequest(
-        request_id="pending", channel_id="web", session_id="one-session", user_id="user-1",
+    request = AgentRequest(
+        request_id="pending", channel_id="web", session_id="one-session", user_id="user-2",
         req_method=ReqMethod.SESSION_PERMISSION_GET, params={"session_id": "one-session"},
-    ), commit=False)
+    )
+    result = await runtime.control_session_permission(request, commit=False)
+    assert result["read_only"]
     assert result["permission_selection"] == selected
     assert not result["ready"] and result["reason"] == "team_not_bound"
+    request.req_method = ReqMethod.SESSION_PERMISSION_SET
+    request.params.update(profile="full_access", revision=selected["revision"])
+    with pytest.raises(SessionModeSwitchError, match="read-only"):
+        await runtime.control_session_permission(request, commit=True)
+    assert lifecycle.raw_metadata("one-session")["permission_selection"] == selected

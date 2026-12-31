@@ -489,7 +489,7 @@ def _read_manifest_extension_name(package: Path) -> tuple[str, Path]:
     manifest = _find_manifest(package)
     try:
         if manifest.name == "manifest.json":
-            payload = json.loads(manifest.read_text(encoding="utf-8")) or {}
+            payload = json.loads(manifest.read_text(encoding="utf-8-sig")) or {}
         else:
             payload = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
     except (OSError, UnicodeError, yaml.YAMLError) as exc:

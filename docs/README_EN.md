@@ -190,7 +190,7 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
     </tr>
     <tr>
       <td width="22%"><strong>Agent Team</strong></td>
-      <td width="28%"><a href="en/AgentTeam.md">Agent Teams</a> / <a href="en/TeamOrganization.md">Team Organization</a> / <a href="en/SwarmChatGroupOrganization.md">SwarmChat group organization</a> / <a href="en/SwarmSkills.md">Swarm Skills</a> / <a href="en/DistributedTeam.md">Distributed Team</a></td>
+      <td width="28%"><a href="en/AgentTeam.md">Agent Teams</a> / <a href="en/SwarmOrganization.md">Swarm Organization</a> / <a href="en/SwarmChatGroupOrganization.md">SwarmChat group organization</a> / <a href="en/SwarmSkills.md">Swarm Skills</a> / <a href="en/DistributedTeam.md">Distributed Team</a></td>
       <td width="50%">Supports multi-agent team collaboration, team-level skill orchestration and reuse, and multi-process distributed Team runtime mode.</td>
     </tr>
     <tr>
@@ -225,6 +225,11 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
       <td width="22%"><strong>Developer Documentation</strong></td>
       <td width="28%"><a href="en/developer_guide.md">Developer Guide</a></td>
       <td width="50%">Source setup, debugging flow, and secondary development materials.</td>
+    </tr>
+    <tr>
+      <td width="22%"><strong>Submitting PRs</strong></td>
+      <td width="28%"><a href="en/LocalUTWorkflow.md">Local UT and PR Workflow</a></td>
+      <td width="50%">Environment setup, local full UT, fixing failures, evidence upload, and CI verification before a PR.</td>
     </tr>
     <tr>
       <th colspan="3" align="left" bgcolor="#f3f4f6"><h3>🛠️ Development Practices</h3></th>

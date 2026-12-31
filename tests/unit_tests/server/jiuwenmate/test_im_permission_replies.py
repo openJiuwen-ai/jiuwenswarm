@@ -3,7 +3,7 @@
 from dataclasses import replace
 import asyncio
 from datetime import timedelta
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -341,11 +341,25 @@ async def test_cancel_accepted_during_preflight_wins_over_saved_im_approval(host
         proceed.set()
     await settle(lambda: _requests(host)[0].outcome == "cancelled")
     assert not resumed
-    schedule = Mock()
-    monkeypatch.setattr(host.manager, "_schedule_permission_resume", schedule)
-    await host.manager.decide_permission_approval(
-        approval.approval_id, decision="approve", access=_requests(host)[0].record.access,
-        channel=approval.route.channel, target_id=approval.route.target_id, app_id=approval.route.app_id,
-        tool_call_id="call-1",
-    )
-    schedule.assert_not_called()
+
+    # Background recovery uses the same scheduler to discard the cancelled request's confirmation.
+    replay_task = asyncio.current_task()
+    original_schedule = host.manager._schedule_permission_resume
+
+    def check_schedule(saved_approval):
+        assert asyncio.current_task() is not replay_task, "Duplicate approval scheduled a resume"
+        original_schedule(saved_approval)
+
+    monkeypatch.setattr(host.manager, "_schedule_permission_resume", check_schedule)
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(host.manager._recover_permission_approvals(notify=False))
+        view = await host.manager.decide_permission_approval(
+            approval.approval_id, decision="approve", access=_requests(host)[0].record.access,
+            channel=approval.route.channel, target_id=approval.route.target_id, app_id=approval.route.app_id,
+            tool_call_id="call-1",
+        )
+    assert view.state.outcome == "cancelled"
+    approvals = PermissionApprovalRepository(host.db)
+    await settle(lambda: approvals.get(approval.approval_id).status == "consumed")
+    assert not resumed
+    assert _requests(host)[0].outcome == "cancelled"

@@ -22,6 +22,12 @@ The configuration panel is organized into three tabs:
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
 
+### Default request timeout for User Web
+
+HTTP and WebSocket requests default to 60 seconds. Set `WEB_REQUEST_TIMEOUT_SECONDS=90` in the deployment tool’s `.env.custom` or in the Web server environment. Redeploy Web and refresh the page. Valid values are integers from 1 to 2147483 in seconds. Missing, blank, or invalid values fall back to 60 seconds.
+
+A timeout specified by an individual request takes precedence. For ordinary HTTP chat requests, the timer stops when the SSE response headers arrive. Streaming can continue beyond 60 seconds. This setting leaves WebSocket connection, proxy, and model timeouts unchanged.
+
 ### Project instructions
 
 Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
@@ -216,7 +222,8 @@ Each model entry contains the following fields:
 | `api_base` | `api_base` | Yes | API endpoint for this model |
 | `api_key` | `api_key` | Yes | API key for this model |
 | `model_provider` | `client_provider` | Yes | Provider (e.g., `OpenAI`, `DeepSeek`) |
-| `reasoning_level` | `reasoning_level` | No | Reasoning intensity; optional `off` / `low` / `medium` / `high`; leave empty to unset |
+| `reasoning_level` | `model_config_obj.reasoning_level` | No | Reasoning level for a preset provider. Available levels depend on the model and protocol. |
+| `extensions.reasoning_profile` | `model_client_config.extensions.reasoning_profile` | No | Reasoning template, level, and API value for a custom model using OpenAI or Anthropic. |
 | `temperature` | `temperature` | No | Sampling temperature, default `0.95` |
 
 **`alias` Rules**:
@@ -225,6 +232,40 @@ Each model entry contains the following fields:
 - When switching models (Web dropdown / CLI `/model <name>`), you can use either `alias` or `model_name` as the identifier.
 
 The model marked with `is_default: true` is the default-used model; you can switch the default flag via the "Set as Default" button.
+
+#### Reasoning templates for custom models
+
+In the personal edition’s web model settings, set **Model provider** to **Custom**. Select **OpenAI** or **Anthropic** under **Protocol** to match the endpoint. **Reasoning** starts at **Use default**, which hides the extra controls. To clear a saved template and let the server control reasoning, select **Use default** again and save.
+
+1. Under **Reasoning**, select **Off**, **Low**, **Medium**, or **High**. A single row appears with **Reasoning template** and **API value**.
+2. Choose a template that matches the fields your gateway accepts. Provider names identify request formats. Each model can have its own template, and choosing one leaves the API URL and key intact.
+3. Check or edit the API value, then expand **Reasoning parameter preview**. For example, select the OpenAI protocol, the OpenAI template, and **High**. Change `high` to `max`. The preview should show `{"reasoning_effort":"max"}`. Confirm the fields and save.
+
+Editing the model name or API URL in the web app keeps the reasoning level, template, and API value. If you change services, check that the new endpoint supports the selected template.
+
+**Switching protocols keeps the level** and resets the template and API value to the defaults for the new protocol. In the example above, switching to Anthropic keeps **High**, selects the Anthropic template, and resets the API value to `high`. Previewing does not call the model. A successful connection test confirms that the gateway accepted the request. The server determines how it applies the setting.
+
+| Protocol | Reasoning template | Request fields for Low, Medium, and High |
+|---|---|---|
+| OpenAI | OpenAI | `reasoning_effort` |
+| OpenAI | DeepSeek | `thinking.type` set to `enabled` and `reasoning_effort` |
+| OpenAI | Z.ai GLM | The DeepSeek fields for this protocol plus `thinking.clear_thinking: false` |
+| OpenAI | Alibaba Cloud Model Studio | `enable_thinking: true` and `reasoning_effort` |
+| OpenAI | OpenRouter | `reasoning.effort` |
+| OpenAI | Together AI | `reasoning.enabled: true` and `reasoning_effort` |
+| OpenAI and Anthropic | Alibaba Cloud Model Studio (token budget) | `thinking_budget` as a positive integer below the maximum output tokens. Low, Medium and High default to 1024, 4096 and 8192. |
+| Anthropic | Anthropic | `thinking.type` set to `adaptive` and `output_config.effort` |
+| Anthropic | DeepSeek | `thinking.type` set to `enabled` and `output_config.effort` |
+| Anthropic | Z.ai GLM | `thinking.type` set to `enabled` and `reasoning_effort` |
+| Anthropic | Anthropic (token budget) | `thinking.type` set to `enabled` and `thinking.budget_tokens`. The budget must be at least 1024 and less than the maximum output tokens. |
+
+**Off** explicitly requests that the server disable reasoning. The list shows each distinct off format once. Anthropic defaults to `{"thinking":{"type":"disabled"}}`. Select **Alibaba Cloud Model Studio (compatible)** to send `{"enable_thinking":false}`. Under the OpenAI protocol, the OpenAI and OpenRouter templates default to `none` and allow edits. DeepSeek and Z.ai GLM share the DeepSeek option. Alibaba Cloud Model Studio and Together AI each use a fixed switch. vLLM sends `{"chat_template_kwargs":{"enable_thinking":false}}`.
+
+A budget caps the number of reasoning tokens. The model may finish earlier. Choose the format your endpoint supports. Some gateways accept the top-level `thinking_budget` field, while the native Anthropic budget uses `thinking.budget_tokens`.
+
+For model groups, keep the budget below the effective output limit of each route. Route settings take precedence over group settings. Remove legacy controls such as `thinking_strategy` before selecting a custom template. In the TUI, changing the connection or setting a generic reasoning level clears the old template. Renaming the alias preserves it.
+
+**Editing older settings** displays `minimal` as **Low** and `xhigh` or `max` as **High**, preserving the saved API value. Existing `string-thinking` profiles remain editable under **Legacy (thinking)**. New models do not offer this template.
 
 ### 2.4 Multimodal Model Usage Examples
 
@@ -647,6 +688,15 @@ Generally, from highest to lowest: **values you save in the web Configuration UI
 
 In an enterprise `full` deployment, `JIUWENSWARM_LINK_MTLS_MODE=enforce` uses mutual TLS for internal HTTP/SSE traffic. The user and management planes share Gateway port `19000`. When `enforce` is set, AgentServer requires an explicit edition. For the enterprise edition, AgentServer requires its TLS identity, and the user Web backend rejects WebSocket upgrades. Enterprise `off` and the personal edition follow their existing transport settings.
 
+### Enterprise built-in skill auto-install
+
+When the enterprise AgentServer starts, it copies the whitelisted built-in skills into the tenant workspace by default. The copy runs while a new tenant workspace is first initialized and adds seconds to that user's first request. To skip it, set `JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL=1` in the AgentServer process environment.
+
+- `true`, `yes`, `on` and `enabled` behave the same as `1`.
+- Unset, empty, or any other value (such as `0` or `false`) keeps the existing behavior: the skills are copied.
+- Only the startup copy is affected. Built-in skills already in a workspace stay as they are.
+- Restart AgentServer after changing the variable. The personal edition is not affected.
+
 ## 11. Skill Sync Configuration (Split Server / Client Deployment)
 
 When the Server and the Client are deployed separately, each side keeps its own skill library (`~/.jiuwenswarm/agent/workspace/skills/`). The skill sync API (`/skill-sync/*`: diff / package / apply) lets a client synchronize its local skills with the server. The capability is **off by default** and must be enabled explicitly.
@@ -681,6 +731,12 @@ skill_sync:
 For the protocol details (SkillDigest format, diff state machine, error codes, the `checksum_algo_version` algorithm-version alignment requirement, and the pull-only rule for builtin skills), see the "Split Server / Client Deployment: Skill Sync API" section of the [Skills doc](Skills.md).
 
 ---
+
+## Publishing keys and MCP credentials
+
+The first use of marketplace publishing or access to an MCP credential migrates its legacy file. After migration, `marketplace/publishing/scope.key` and `mcp/credentials/<name>.json` contain only references. Keep the original machine and user account available until legacy encrypted credentials have been migrated.
+
+Linux and macOS use Security Gateway Vault. Windows uses current-user DPAPI. The default storage directory is `security-gateway/vault` under the data root. Set `JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR` to override it. Use the same directory and account across processes. References are bound to workspace file paths. Protect the store when backing up the workspace and restore it at the original paths. If storage is unavailable, the original files remain in place and new secrets cannot be saved in plaintext.
 
 ## FAQ
 
@@ -733,13 +789,15 @@ demand. Turning it off preserves capture needed by evolution or plugins.
 Explicit debug force and externally initialized providers retain their own
 export intent.
 
-The SQLite writer is enabled when either `trajectory_ui.enabled` or
-`trajectory_ui.diagnosis_enabled` is true. Disable both to stop new writes on
-the next request, including writes previously enabled by another mode. Existing
-files remain available on disk and queued records may drain during shutdown.
-Re-enabling the switch starts the writer again. Saving the file alone does not
-synchronously stop an idle process's provider or writer. Code shares the Agent
-lifecycle; it does not introduce a separate observability switch.
+The SQLite trajectory data plane records unconditionally: neither
+`trajectory_ui` switch controls recording. `diagnosis_enabled` toggles the
+Diagnosis and Attribution entry, the diagnosis service and the trajectory
+read API (queries answer 503 `TRAJECTORY_DISABLED` while it is off); `enabled`
+is a legacy key kept for compatibility. The writer follows process/owner
+lifecycle and stops only on shutdown; recorded files are unaffected by the
+switches. Saving the file alone does not synchronously change an idle
+process's provider or writer state. Code shares the Agent lifecycle; it does
+not introduce a separate observability switch.
 
 ## Starting local JiuwenBox from configuration
 

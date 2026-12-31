@@ -112,6 +112,14 @@ def _validate_yaml_structure(data: Any, path: Path) -> dict:
     instances_data = data.get("instances")
     if instances_data is None:
         data["instances"] = {}
+    elif not isinstance(instances_data, dict):
+        # A list/string here used to reach .items() and raise a bare AttributeError,
+        # bypassing the InstancesYamlError contract the CLI depends on (#7819).
+        raise InstancesYamlError(
+            f"Invalid 'instances' section: expected a mapping, got {type(instances_data).__name__}\n"
+            f"  Path: {path}\n"
+            f"  Write 'instances: {{}}' for an empty registry, and nest each instance entry under it."
+        )
 
     return data
 

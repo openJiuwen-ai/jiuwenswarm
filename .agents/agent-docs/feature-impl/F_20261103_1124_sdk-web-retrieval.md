@@ -93,8 +93,12 @@ Work/默认 Code 使用 SDK Web 工具，但 `TrustedWebFreeSearchTool` 复制�
   不操作真实配置、用户日志或当前服务；未加入付费回退或隐式浏览器回退。
 - 中英文产品文档说明来源切换、内容状态、可用性与事实性的区别，以及配套 SDK 和重启要求。
 
-当前应用契约见 `S_02_web-retrieval`。底层实现与验证记忆在
-`D:/agent-core/.agents/agent-docs/features/F_20261103_1124_web-retrieval-quality.md`。
+应用侧契约见 [SDK Web 检索接入与免费来源配置](../specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md)。
+
+### SDK 历史记录来源
+
+原稿引用本地 editable Core 的 `F_20261103_1124_web-retrieval-quality.md`，原路径为
+`D:/agent-core/.agents/agent-docs/features/F_20261103_1124_web-retrieval-quality.md`。Core 的受管 `features/` 目录已退役，在 `cf7b5eefe` 中未找到该标识对应的现行记录。下文两处引用沿用原稿的章节名，供追溯原始材料。
 
 ## 验证和交接
 
@@ -175,8 +179,7 @@ SDK 之前误报 empty，现改 blocked；历史失败未存原响应，不能�
 12 组查询同响应重放：Jina 摘要 0/119→119/119，保留候选 77→98；DDG HTML 88→96；Bing 22→25。
 其中 uncertain 分别为 5、4、2 条，不应把增加的候选当作正确答案。Bing 8/12 项的原始结果列表已跑题，
 另 1 项无结果；360 两次遇到验证码后停止，其余查询未测试，不能做完整质量排名。
-详细逐查询表、原始响应与过滤损失拆分、边界及复现方法见：
-`D:/agent-core/.agents/agent-docs/features/F_20261103_1124_web-retrieval-quality.md` 的“召回损失跟进”。
+原稿将详细逐查询表、原始响应与过滤损失拆分、边界及复现方法记在 [SDK 历史记录](#sdk-历史记录来源) 的“召回损失跟进”中。
 
 验证：SDK Web 测试 152 项通过；Swarm 的 `test_trusted_web_search.py` 与 `test_free_search_settings.py` 独立运行，
 新增待核验候选来源测试后 **47 passed**。两个仓库不可直接合并为同一次默认 pytest 调用，否则 tests.conftest 同名冲突。
@@ -191,8 +194,7 @@ SDK 之前误报 empty，现改 blocked；历史失败未存原响应，不能�
 也不能把小样本改善当稳定性保证。最终网络归因仍缺少独立出口对照。
 
 全部矩阵、首页表单/请求头控制、浏览器初始响应与最终 URL 差异、排除的探针失败及本地证据路径，
-统一续写在 `D:/agent-core/.agents/agent-docs/features/F_20261103_1124_web-retrieval-quality.md`
-的“Bing 请求路径对照”。本轮未改生产代码、前端设置、真实配置或默认来源/市场，未重启服务；
+据原稿记载，均收录在 [SDK 历史记录](#sdk-历史记录来源) 的“Bing 请求路径对照”。本轮未改生产代码、前端设置、真实配置或默认来源/市场，未重启服务；
 未重新执行上文 UT，不把既有通过数当成本轮实测结果。本次独立浏览器已关闭。
 
 ## Bing 市场路由交付跟进（2026-11-03）

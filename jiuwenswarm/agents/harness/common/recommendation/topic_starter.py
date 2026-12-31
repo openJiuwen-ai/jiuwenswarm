@@ -88,6 +88,8 @@ _EVENT_KEEP_NEWEST = {
     "background_generation_abstained": 12,
     "v4_behavior_mapping": 20,
     "v4_memory_curation": 20,
+    "v4_history_rewrite": 20,
+    "v4_generation_deadline": 12,
     "provider_invocation": 40,
     "external_invocation_attempt": 20,
     "rid_decision": 12,

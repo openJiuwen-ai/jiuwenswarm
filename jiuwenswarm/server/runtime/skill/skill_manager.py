@@ -757,8 +757,9 @@ _BUILTIN_SKILL_UI_WHITELIST = frozenset(
         "workswarm-builtin",
     }
 )
-# 企业场景内置自动安装范围（个人版 UI 白名单不变）：
-# 对应 builtin_skills_catalog 第 1/2/3 类。
+# 企业场景内置技能范围（个人版 UI 白名单不变）：对应 builtin_skills_catalog 第 1/2/3 类。
+# 企业版启动时按这份名单自动安装内置技能；设置了下方的跳过开关后不再安装，
+# 名单只用于启动清理时保留对应的 builtin 记录。
 _ENTERPRISE_CREATOR_BUILTIN_SKILLS = frozenset(
     {
         "skill-creator",
@@ -796,6 +797,8 @@ _ENTERPRISE_BUILTIN_AUTO_INSTALL = (
     | _ENTERPRISE_OFFICE_BUILTIN_SKILLS
     | _ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS
 )
+# 企业版启动时是否跳过自动安装内置技能：不设置（默认）照旧安装，取肯定值才跳过。
+_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV = "JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL"
 _SKILL_DISPLAY_KEYS = (
     "display_name_zh",
     "description_zh",
@@ -1752,6 +1755,8 @@ class SkillManager:
         self._source_registry = SourceRegistry()
         self._enterprise_source_ensure_lock = asyncio.Lock()
         self._enterprise_skill_source_fingerprint: str | None = None
+        self._applied_skill_source_signature: str | None = None
+        self._skill_source_apply_lock = asyncio.Lock()
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -1795,8 +1800,15 @@ class SkillManager:
         except Exception:  # noqa: BLE001
             logger.debug("[SkillManager] builtin skill source registration skipped", exc_info=True)
         if is_enterprise():
-            # 白名单内置自动装进租户工作区；非白名单旧 builtin 账本仍清理。
-            self._sync_enterprise_builtin_skills()
+            if _env_bool(_ENTERPRISE_SKIP_BUILTIN_AUTO_INSTALL_ENV, default=False):
+                # 企业版不自动安装内置技能：逐个拷进共享卷上的租户工作区会让新用户的
+                # 首条请求多等数秒。已装的不动，非白名单旧 builtin 账本仍清理。
+                self._remove_enterprise_builtin_skills(
+                    keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
+                )
+            else:
+                # 白名单内置自动装进租户工作区；非白名单旧 builtin 账本仍清理。
+                self._sync_enterprise_builtin_skills()
             self._register_unmanaged_local_skills()
         # SkillNet 异步安装：install 立即返回 install_id，后台下载；完成后调用 hook 重载 Agent
         self._skillnet_install_complete_hook: Callable[[], Awaitable[None]] | None = None
@@ -1880,8 +1892,8 @@ class SkillManager:
         await asyncio.to_thread(self._register_unmanaged_local_skills)
         language = _knowledge_skill_language()
         local = self._scan_local_skills(language=language)
-        # 企业版：白名单内置已在启动时装进租户工作区，由 local 扫描带出；
-        # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
+        # 企业版：工作区里已有的内置技能由 local 扫描带出；未安装的包内目录技能
+        # 不直接挂到列表（与可执行集一致）。
         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
         return local + builtin + marketplace
@@ -4757,6 +4769,7 @@ class SkillManager:
                     PublishIdentity("skill", skill_name, plugin_version),
                     {"description": description, "display_name": display_name}, Path(staging),
                     exclude_paths=(zip_path,),
+                    for_publish=False,
                 )
                 shutil.copyfile(package.artifact_path, zip_path)
                 checksum = package.artifact_sha256
@@ -5424,6 +5437,8 @@ class SkillManager:
 
     async def handle_skills_team_skills_hub_publish(self, params: dict) -> dict:
         """发布 TeamSkills；成功后仅写入本地远端发布元数据."""
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_adapters import PublishValidationError
+
         auth = self._resolve_teamskills_hub_auth(params)
         if auth.get("error"):
             return {"success": False, "detail": str(auth["error"])}
@@ -5503,6 +5518,15 @@ class SkillManager:
             raise
         except Exception as exc:
             logger.error("Team Skills Hub 发布失败: %s", exc)
+            if isinstance(exc, PublishValidationError) and exc.code == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED":
+                from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+                return {
+                    "success": False,
+                    "detail": t("skills.publish.expert_reference_unsupported", language=resolved_runtime_language()),
+                    "detail_key": "assetPublish.errors.swarmSkillExpertReference",
+                    "code": exc.code,
+                }
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -9891,6 +9915,22 @@ class SkillManager:
         return hosts or list(_IMPORT_LOCAL_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
 
     @staticmethod
+    def _skill_allowed_download_hosts_configured() -> bool:
+        raw = (os.getenv("SKILL_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
+        return any(token.strip() for token in raw.split(","))
+
+    @staticmethod
+    def _get_skill_allowed_download_hosts() -> list[str]:
+        raw = (os.getenv("SKILL_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
+        hosts: list[str] = []
+        for token in raw.split(","):
+            host = token.strip().lower()
+            if not host:
+                continue
+            hosts.append(host)
+        return hosts
+
+    @staticmethod
     def _assert_team_skills_hub_download_url_allowed(download_url: str) -> None:
         parsed = urlparse(download_url)
         if parsed.scheme not in {"http", "https"}:
@@ -9924,6 +9964,51 @@ class SkillManager:
             if SkillManager._team_skills_hub_host_matches_rule(host, rule):
                 return
         raise RuntimeError(f"远程导入 URL host 不在白名单: {host}")
+
+    @staticmethod
+    def _assert_legacy_skill_download_url_allowed(download_url: str) -> None:
+        """旧环境未配置 SKILL_ALLOWED_DOWNLOAD_HOSTS 时，沿用 import-local / TeamSkillsHub 白名单。"""
+        errors: list[str] = []
+        for checker in (
+            SkillManager._assert_import_local_download_url_allowed,
+            SkillManager._assert_team_skills_hub_download_url_allowed,
+        ):
+            try:
+                checker(download_url)
+                return
+            except RuntimeError as exc:
+                errors.append(str(exc))
+        host = (urlparse(download_url).hostname or "").strip().lower() or "unknown"
+        raise RuntimeError(
+            f"skill 下载 URL 主机不在白名单: {host}"
+            + (f" ({errors[0]})" if errors else "")
+            + "，请在 SKILL_ALLOWED_DOWNLOAD_HOSTS 中配置该主机"
+        )
+
+    @staticmethod
+    def _assert_skill_env_download_url_allowed(download_url: str) -> None:
+        if not SkillManager._skill_allowed_download_hosts_configured():
+            SkillManager._assert_legacy_skill_download_url_allowed(download_url)
+            return
+        parsed = urlparse(str(download_url or "").strip())
+        if parsed.scheme != "https":
+            raise RuntimeError("skill 下载 URL 必须使用 HTTPS")
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            raise RuntimeError("skill 下载 URL 缺少主机名")
+        if parsed.username or parsed.password:
+            raise RuntimeError("skill 下载 URL 不能包含用户信息")
+        for rule in SkillManager._get_skill_allowed_download_hosts():
+            if rule.startswith("."):
+                if host.endswith(rule):
+                    return
+                continue
+            if SkillManager._team_skills_hub_host_matches_rule(host, rule):
+                return
+        raise RuntimeError(
+            f"skill 下载 URL 主机不在白名单: {host}"
+            "，请在 SKILL_ALLOWED_DOWNLOAD_HOSTS 中配置该主机"
+        )
 
     @staticmethod
     def _get_import_local_forbidden_roots() -> list[Path]:
@@ -12371,27 +12456,14 @@ class SkillManager:
     ) -> list[dict[str, Any]] | None:
         """Return enabled ``kind=skill`` entries from enterprise source_config.
 
-        ``None`` means the skill kind is absent and the registry stays unchanged.
-        A list (including empty) means apply that kind from the slot.
+        ``None`` means the skill kind is absent. A list (including empty) means
+        apply that kind from the slot.
         """
-        if source_config is None:
-            return None
-        kind_rows: list[dict[str, Any]] = []
-        for row in source_config:
-            if not isinstance(row, dict):
-                continue
-            if str(row.get("kind") or "").strip().lower() == "skill":
-                kind_rows.append(row)
-        if not kind_rows:
-            return None
-        entries: list[dict[str, Any]] = []
-        for row in kind_rows:
-            if not bool(row.get("enabled", True)):
-                continue
-            entry = row.get("source_entry")
-            if isinstance(entry, dict):
-                entries.append(entry)
-        return entries
+        from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+            source_entries_from_source_config,
+        )
+
+        return source_entries_from_source_config(source_config, "skill")
 
     @staticmethod
     def _skill_sources_fingerprint(raw_sources: list[dict[str, Any]]) -> str:
@@ -12406,7 +12478,8 @@ class SkillManager:
         depend on that chat. When the bound-source fingerprint is unchanged,
         already-registered sources stay in place so a list call keeps live
         Providers. Chat and plaza callers share that fingerprint through
-        ``apply_skill_source_configs``.
+        ``apply_skill_source_configs``. A loaded snapshot with no skill-source
+        slot clears previously applied sources.
         """
         if not is_enterprise() or request is None:
             return
@@ -12419,11 +12492,14 @@ class SkillManager:
                 load_effective_enterprise_config,
             )
             from jiuwenswarm.enterprise.config.effective.schemas import (
-                SOURCE_CONFIG_SLOT,
+                DEFAULT_AGENT_LOAD_SLOTS,
+            )
+            from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+                enterprise_skill_sources_to_apply,
             )
 
             loaded = await load_effective_enterprise_config(
-                request, frozenset({SOURCE_CONFIG_SLOT})
+                request, DEFAULT_AGENT_LOAD_SLOTS
             )
         except Exception:  # noqa: BLE001
             logger.warning(
@@ -12431,11 +12507,7 @@ class SkillManager:
                 exc_info=True,
             )
             return
-        if loaded is None:
-            return
-        entries = self._skill_source_entries_from_source_config(
-            getattr(loaded, "source_config", None)
-        )
+        entries = enterprise_skill_sources_to_apply(loaded)
         if entries is None:
             return
         fingerprint = self._skill_sources_fingerprint(entries)
@@ -12490,31 +12562,41 @@ class SkillManager:
                 "source_count": len(self._source_registry.list()),
             }
 
-        configs = [self._parse_source_config(item) for item in raw_sources]
-        candidate = SourceRegistry()
-        configured_ids = {config.source_id for config in configs}
-        # 默认源由扩展工厂自决是否提供（含企业版门控），与配置源同表绑定。
-        self._register_default_sources(candidate, skip=configured_ids)
+        signature = json.dumps(raw_sources, sort_keys=True, default=str)
+        async with self._skill_source_apply_lock:
+            if signature == self._applied_skill_source_signature:
+                return {
+                    "applied": True,
+                    "source_count": len(self._source_registry.list()),
+                    "unchanged": True,
+                }
 
-        for config in configs:
-            extension = self._get_skill_source_extension(config.provider_type)
-            if extension is None:
-                raise SourceRegistryError(
-                    "source_misconfigured",
-                    f"provider_type is not registered: {config.provider_type}",
-                )
-            try:
-                candidate.bind_extension(config, extension)
-            except ValueError as exc:
-                raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+            configs = [self._parse_source_config(item) for item in raw_sources]
+            candidate = SourceRegistry()
+            configured_ids = {config.source_id for config in configs}
+            # 默认源由扩展工厂自决是否提供（企业版内置源关闭），与配置源同表绑定。
+            self._register_default_sources(candidate, skip=configured_ids)
 
-        previous = self._source_registry
-        self._source_registry = candidate
-        await previous.close()
-        self._enterprise_skill_source_fingerprint = self._skill_sources_fingerprint(
-            raw_sources
-        )
-        return {"applied": True, "source_count": len(candidate.list())}
+            for config in configs:
+                extension = self._get_skill_source_extension(config.provider_type)
+                if extension is None:
+                    raise SourceRegistryError(
+                        "source_misconfigured",
+                        f"provider_type is not registered: {config.provider_type}",
+                    )
+                try:
+                    candidate.bind_extension(config, extension)
+                except ValueError as exc:
+                    raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+
+            previous = self._source_registry
+            self._source_registry = candidate
+            self._applied_skill_source_signature = signature
+            self._enterprise_skill_source_fingerprint = self._skill_sources_fingerprint(
+                raw_sources
+            )
+            await previous.close()
+            return {"applied": True, "source_count": len(candidate.list())}
 
     def register_skill_source_provider(
         self,
@@ -13469,7 +13551,12 @@ class SkillManager:
         *,
         allowed_hosts: tuple[str, ...] | None = None,
     ) -> None:
-        """校验 SkillHub / 远程归档下载 URL 的协议和主机白名单。"""
+        """校验 SkillHub / 远程归档下载 URL 的协议和主机白名单。
+
+        传入 ``allowed_hosts`` 时按技能源 ``download_policy`` 校验（SPI）。
+        未传入时优先按 ``SKILL_ALLOWED_DOWNLOAD_HOSTS`` 校验；该变量未配置时
+        回落 import-local / TeamSkillsHub 白名单，兼容旧环境升级。
+        """
         if allowed_hosts:
             parsed = urlparse(str(download_url or "").strip())
             host = (parsed.hostname or "").strip().lower()
@@ -13488,22 +13575,7 @@ class SkillManager:
                     "，请在来源 download_policy.allowed_hosts 中配置该主机"
                 )
             return
-        errors: list[str] = []
-        for checker in (
-            self._assert_import_local_download_url_allowed,
-            self._assert_team_skills_hub_download_url_allowed,
-        ):
-            try:
-                checker(download_url)
-                return
-            except RuntimeError as exc:
-                errors.append(str(exc))
-        host = (urlparse(download_url).hostname or "").strip().lower() or "unknown"
-        raise RuntimeError(
-            f"skill 下载 URL 主机不在白名单: {host}"
-            + (f" ({errors[0]})" if errors else "")
-            + "，请在来源 download_policy.allowed_hosts 中配置该主机"
-        )
+        self._assert_skill_env_download_url_allowed(download_url)
 
     @staticmethod
     def _normalize_skill_permissions(skill_dir: Path) -> None:
@@ -14138,7 +14210,7 @@ class SkillManager:
         """定位包内置技能源目录：顶层扁平布局，或 workswarm-builtin/capabilities。
 
         仓库资源已收敛为单一目录 Skill（``workswarm-builtin/references/capabilities/<name>``），
-        企业版自动安装仍按扁平名复制进租户工作区；二者都要能解析到源。
+        显式安装仍按扁平名复制进工作区；二者都要能解析到源。
         """
         builtin_dir = get_builtin_skills_dir()
         if not _exists_long(builtin_dir):

@@ -125,6 +125,7 @@ class TenantAgentPool:
         self._cache_max_size = resolved_max_size
         self._cache_ttl = resolved_ttl
         self._agent_wrappers = self._new_agent_wrappers()
+        self._heartbeat_service: Any | None = None
         self._locks: dict[Hashable, asyncio.Lock] = {}
         self._lock_loops: dict[Hashable, asyncio.AbstractEventLoop] = {}
         self._global_lock = asyncio.Lock()
@@ -158,6 +159,28 @@ class TenantAgentPool:
     def peek_instance(cls) -> "TenantAgentPool | None":
         """返回已初始化的单例；若尚未创建则返回 None（不触发构造）."""
         return cls._instance
+
+    def set_heartbeat_service(self, service: Any | None) -> None:
+        """Bind the process-owned Heartbeat service to every pooled Manager.
+
+        New, adopted and LRU-rebuilt Managers inherit the binding so
+        non-default tenants expose the same Team admission/round ownership as
+        the bootstrap default tenant.  Eviction/cleanup must not unbind the
+        process-level service: that would clear it for other live Managers.
+        """
+        self._heartbeat_service = service
+        for manager in list(self._agent_wrappers.snapshot_values_nowait()):
+            self._apply_heartbeat_service(manager, service)
+
+    @staticmethod
+    def _apply_heartbeat_service(manager: Any, service: Any | None) -> None:
+        setter = getattr(manager, "set_heartbeat_service", None)
+        if callable(setter):
+            setter(service)
+
+    def _bind_heartbeat_if_configured(self, manager: Any) -> None:
+        if self._heartbeat_service is not None:
+            self._apply_heartbeat_service(manager, self._heartbeat_service)
 
     def reset_runtime_state(self) -> None:
         """清空 LRU 与创建锁（测试 / 单例重置用公开入口）."""
@@ -355,6 +378,7 @@ class TenantAgentPool:
                 await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
 
             manager = AgentManager()
+            self._bind_heartbeat_if_configured(manager)
             await self._agent_wrappers.put(cache_key, manager)
 
             # keys() 会触发过期淘汰和 cleanup，放在全局锁外，避免占住其它租户创建。
@@ -393,6 +417,7 @@ class TenantAgentPool:
             cached = await self._agent_wrappers.get(key)
             if cached is not None:
                 return cached
+            self._bind_heartbeat_if_configured(manager)
             await self._agent_wrappers.put(key, manager)
             return manager
 
@@ -409,6 +434,7 @@ class TenantAgentPool:
         # 接受 duck-typed Manager（单测 fake），不强制 isinstance(AgentManager)。
         if cached is not None:
             return cached
+        self._bind_heartbeat_if_configured(manager)
         evicted = self._agent_wrappers.put_nowait(key, manager)
         self._schedule_dispose_evicted(evicted)
         return manager

@@ -61,6 +61,7 @@ from e2a.logging_config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_context import correlation_keys
 from jiuwenswarm.common.log_exception import format_log_exception
+from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
 from jiuwenswarm.common.windows_upgrade_config import (
     is_windows_installer_restore,
@@ -253,7 +254,7 @@ _CONSOLE_LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message
 def _log_categories_from_logger_name(name: str | None) -> tuple[str, ...]:
     """按 logger 名（``logging.getLogger(__name__)``）判断一条日志属于哪几个 jiuwenswarm 日志。
 
-    名字不在 jiuwenswarm 名下的日志不属于任何一个，返回空元组。
+    未匹配的第三方日志不属于任何类别，返回空元组。
     """
     if not name:
         return ()
@@ -263,14 +264,11 @@ def _log_categories_from_logger_name(name: str | None) -> tuple[str, ...]:
         return ("permissions", "agent_server")
     if name.startswith("openjiuwen.harness.security") or name.startswith("openjiuwen.harness.rails.security"):
         return ("permissions", "agent_server")
-    if name.startswith("jiuwenswarm.agents") or name.startswith("jiuwenswarm.server"):
+    if name == "jiuwenswarm" or name.startswith("jiuwenswarm."):
         return ("agent_server",)
-    in_jiuwenswarm = (
-        name == "jiuwenswarm" or name.startswith("jiuwenswarm.")
-        or name == "gateway" or name.startswith("gateway.")
-        or name == "agent_gateway" or name.startswith("agent_gateway.")
-    )
-    return ("gateway",) if in_jiuwenswarm else ()
+    if name in ("gateway", "agent_gateway") or name.startswith(("gateway.", "agent_gateway.")):
+        return ("gateway",)
+    return ()
 
 
 def _stamp_log_categories(record: logging.LogRecord) -> None:
@@ -463,7 +461,7 @@ def _resolve_preferred_language(
         try:
             rt = YAML()
             with open(config_yaml_dest, "r", encoding="utf-8") as f:
-                data = rt.load(f) or {}
+                data = rt.load(normalize_logging_paths_yaml(f.read())) or {}
             lang = str(data.get("preferred_language") or "zh").strip().lower()
             if lang in ("zh", "en"):
                 return lang
@@ -481,7 +479,7 @@ def _uses_jiuwen_memory(config_path: Path) -> bool:
         return False
     try:
         with config_path.open(encoding="utf-8") as config_file:
-            config = YAML(typ="safe").load(config_file) or {}
+            config = YAML(typ="safe").load(normalize_logging_paths_yaml(config_file.read())) or {}
         return str(config["memory"]["builtin"]["provider"]).strip() == "jiuwen"
     except (KeyError, TypeError, ValueError, OSError, YAMLError):
         return False
@@ -847,7 +845,7 @@ def _read_previous_external_cli_state(config_path: Path) -> dict[str, Any]:
     import yaml
 
     with config_path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
+        data = yaml.safe_load(normalize_logging_paths_yaml(handle.read())) or {}
     team = ((data.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     agents = team.get("external_cli_agents")
     histories = team.get("external_cli_path_histories")
@@ -909,7 +907,7 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
         yaml_rt = YAML()
         yaml_rt.preserve_quotes = True
         with config_path.open("r", encoding="utf-8") as handle:
-            data = yaml_rt.load(handle) or {}
+            data = yaml_rt.load(normalize_logging_paths_yaml(handle.read())) or {}
         modes = data.setdefault("modes", {})
         team = modes.setdefault("team", {})
         jiuwen_team = team.setdefault("jiuwen_team", {})
@@ -1030,7 +1028,7 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
 
     if not path.is_file():
         return {}
-    data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    data = YAML(typ="safe").load(normalize_logging_paths_yaml(path.read_text(encoding="utf-8")))
     return data if isinstance(data, dict) else {}
 
 
@@ -4039,6 +4037,34 @@ _NAMED_SENSITIVE_KEY_PATTERN = re.compile(
     r"credential|private[_-]?key|user[_-]?id|userid|project[_-]?id|"
     r"amap[_-]?key|map[_-]?ak)"
 )
+# 匹配连接串 URL 内嵌凭据（scheme://user:password@host），仅掩码密码并保留
+# scheme 和用户名；用户名可以为空（scheme://:password@host）。
+# 用户/密码段排除空白和 URL 分隔符 : @ / ? #，其余字符（含引号、反斜杠、
+# 方括号/花括号）允许出现。各段长度设上限，避免超长输入在每个起点回溯到串尾：
+# scheme ≤ 32、用户名 ≤ 256、密码 ≤ 512。
+# 分组：1) scheme://用户名（用户名可为空）；2) 密码本体（用于算指纹）。
+_URL_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:@/?#]{0,256})"
+    r":([^\s@/?#]{1,512})@"
+)
+# 在解析 JSON 片段前先对整段文本预脱敏，避免密码里的 JSON 样式片段（如 [1]）
+# 被拆成独立 JSON 容器后 URL 不再连续。原始文本里引号/反斜杠可能属于 JSON
+# 语法或转义：预扫描排除 JSON 转义起始的反斜杠，并排除形似 JSON 字符串边界的
+# 引号序列；JSON 字符串值解码后再由完整规则处理。
+_URL_CREDENTIAL_PRESCAN_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://"
+    r"(?:\x5c(?![\x5c\"/bfnrtu])|[^\s:@/?#\"'\x5c]){0,256})"
+    r":((?:\x5c(?![\x5c\"/bfnrtu])|(?![\"'][,}\]:])[^\s@/?#\x5c]){1,512})@"
+)
+# JSON 字符串值解码后已无原始转义，反斜杠按普通密码字符处理；仍避开形似 JSON
+# 字符串边界的引号序列，防止字符串里嵌套的 JSON 文本被跨字段误匹配。
+_URL_CREDENTIAL_DECODED_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:@/?#\"']{0,256})"
+    r":((?:(?![\"'][,}\]:])[^\s@/?#]){1,512})@"
+)
 # 匹配 Authorization Bearer 令牌，保留 "Bearer " 前缀，仅掩码后面的令牌值。
 # 分组：1) "Bearer " 前缀；2) 令牌值本体（用于算指纹）。
 _BEARER_SENSITIVE_PATTERN = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)")
@@ -4125,6 +4151,13 @@ def _masked_with_fp(value: Any) -> str:
     return f"{_SENSITIVE_MASK}(fp:{fp})"
 
 
+def _mask_url_credentials(text: str, pattern: re.Pattern[str]) -> str:
+    """Mask URL credential passwords, preserving scheme, username and host."""
+    return pattern.sub(
+        lambda m: f"{m.group(1)}:{_masked_with_fp(m.group(2))}@", text
+    )
+
+
 def _mask_named_sensitive_kv(text: str) -> str:
     """Mask quoted values whose key contains a sensitive keyword.
 
@@ -4209,6 +4242,9 @@ def _sanitize_log_text(text: str) -> str:
     Metrics can contain 18 decimal digits; applying an identity-number regex to
     serialized JSON corrupts them. Plain text retains the existing redaction.
     """
+    # Mask URL credentials before JSON scanning so JSON-like password content is
+    # kept inside the URL instead of being split out as a separate fragment.
+    text = _mask_url_credentials(text, _URL_CREDENTIAL_PRESCAN_PATTERN)
     decoder = None
     start_pattern = re.compile(r'[\{\[]')
     # Repeated SDK diagnostics can contain thousands of identical fragments.
@@ -4287,7 +4323,9 @@ def _sanitize_log_value(value: Any, *, mask_values: bool = False) -> Any:
     if mask_values:
         return _masked_with_fp(value)
     if isinstance(value, str):
-        return _sanitize_log_text(value)
+        return _sanitize_log_text(
+            _mask_url_credentials(value, _URL_CREDENTIAL_DECODED_PATTERN)
+        )
     if _is_plain_int(value) and any(
         pattern.fullmatch(str(value)) for pattern in _SENSITIVE_PII_PATTERNS
     ):
@@ -4321,6 +4359,8 @@ def _sanitize_plain_log_text(text: str) -> str:
 
     masked = protected
     masked = _DATA_IMAGE_PATTERN.sub("data:image/*;base64,******", masked)
+    # 连接串内嵌凭据先于 KV 正则处理，避免密码被后续规则当作普通文本或邮箱误伤。
+    masked = _mask_url_credentials(masked, _URL_CREDENTIAL_PATTERN)
     # _KV_SENSITIVE_PATTERN: 组1=键名, 组2=分隔符, 组4=值（组3/5 为可选引号）。
     masked = _KV_SENSITIVE_PATTERN.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
@@ -4501,9 +4541,9 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
 
     各模块应使用 ``logging.getLogger(__name__)``，按 logger 名分文件：
     - ``jiuwenswarm.channels.*`` → ``logs/channel/channel.log``
-    - ``jiuwenswarm.agents.*``、``jiuwenswarm.server.*`` → ``logs/server/agent_server.log``
+    - ``gateway``、``agent_gateway`` 及其子 logger → ``gateway.log``
     - 权限相关的日志 → ``logs/server/permissions.log``，同时写进 ``agent_server.log``
-    - 其余 ``jiuwenswarm.*``（含 ``jiuwenswarm.app``、gateway、evolution、utils 等）→ ``gateway.log``
+    - 其余 ``jiuwenswarm`` 及其子 logger → ``logs/server/agent_server.log``
 
     这四个文件的 handler 由 agentcore 的 LogManager 创建，写入 ``数据目录/logs/`` 下各自的
     目录；每个日志从空文件开始写，行格式和轮转规则与其他主要日志相同。

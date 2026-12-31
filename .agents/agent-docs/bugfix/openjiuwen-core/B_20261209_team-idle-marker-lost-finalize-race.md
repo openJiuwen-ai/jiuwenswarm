@@ -1,3 +1,20 @@
+---
+id: B_20261209_team-idle-marker-lost-finalize-race
+title: Team 轮次未提交带版本的空闲状态，客户端持续显示执行中
+type: B
+author: douran
+author_email: douran1@huawei.com
+author_note: 本仓首次新增此文档的提交为 47c558fdc，作者为 douran。
+modules: [agent-server, session-management]
+files:
+  - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
+  - jiuwenswarm/runtime/session/coordinator.py
+  - jiuwenswarm/runtime/session/execution_registry.py
+designs: null
+design_note: 原文关联的是实施记录中的复核场景和复核清单 BUG-2，未直接声明修复归属的设计。
+related: [F_20261207_1601_session_state_demolition, RECHECK_20261209_live-stack-bugs]
+---
+
 # [Bug] team.idle 标记与 leader 答复双双未出站，team 轮次永久卡在「执行中」（根因待定）
 
 - **组件**：jiuwenswarm agentserver（team 收敛路径 × 版本契约集成断层）；~~openjiuwen core~~（已排除）
@@ -143,8 +160,8 @@ core 插桩（部署版 stream_controller/kernel 加 `[DIAG]`）+ team_helpers �
 
 ## 关联
 
-- jiuwenswarm 侧复核记录：`features/F_20261207_1601_session_state_demolition.md`
-  「2026-12-09 真实栈全量 issue 复核」与 `bugfix/RECHECK_20261209_live-stack-bugs.md` BUG-2
+- jiuwenswarm 侧复核记录：[F_20261207_1601_session_state_demolition](../../feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md)
+  「2026-12-09 真实栈全量 issue 复核」与 [真实栈复核 Bug 清单](../RECHECK_20261209_live-stack-bugs.md) BUG-2
 - 复跑脚本：`scripts/recheck_issues.py S13_team_two_rounds`
 - 复核修订记录：2026-12-09 第二轮复核推翻原"finalize 先拆队"因果链（证据：计时器未被打断地触发、
   coordination 存活至 10:07、gateway 出站判定为权威、team_helpers INFO 日志在本部署不可见）

@@ -1,4 +1,4 @@
-import { humanMemberDeliveries, withArtifactReferences } from '../../features/humanMemberDeliveries';
+import { humanMemberDeliveries } from '../../features/humanMemberDeliveries';
 /**
  * ChatPanel 组件
  *
@@ -39,7 +39,6 @@ import {
   useWorkspaceStore,
 } from '../../stores';
 import {
-  AgentMode,
   MediaItem,
   type ChatInputProvenance,
   type ChatSendOptions,
@@ -65,6 +64,7 @@ import { ContextCompressionLines } from './MessageItem';
 import { resolveTailCommandOutputScroll } from './commandOutputScroll';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
+import { useChatModeMenu, type SwitchChatMode } from './useChatModeMenu';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
 import { WelcomeHeading, WelcomeMascot } from './WelcomeBrand';
 import ChatOverviewIcon from '../../assets/chat-overview.svg?react';
@@ -113,7 +113,7 @@ import { useDesktopLocalFilePickerReady, useWelcomeBubblePosition } from '../../
 import { flushApplicationConversationHistory } from '../../applicationPlugins/ApplicationPluginOutlet';
 import { beginPromptSubmit, endPromptSubmit, queueDrainsInMode } from '../../features/sessionMode/modeSwitchGate';
 import { toast } from '../ui/Toast/toastStore';
-import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+import { useOrganizationConversationKey, useQuestionConversation } from '../../features/teamOrganization/conversation';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
 import { requestLogin, useAuthStore } from '../../stores/authStore';
 import type { PromptSuggestionBox } from '../../hooks/usePromptSuggestionBox';
@@ -191,8 +191,7 @@ interface ChatPanelProps {
   onDiscardMedia?: (sessionId: string, path: string) => Promise<unknown>;
   onInterrupt: (newInput?: string) => void;
   onCancel: () => void;
-  /** Resolves true only when the current Session itself switched to `mode`. */
-  onSwitchMode: (mode: AgentMode) => Promise<boolean>;
+  onSwitchMode: SwitchChatMode;
   isProcessing: boolean;
   isConnected: boolean;
   onUserAnswer: (
@@ -342,14 +341,6 @@ function ActiveTeamGroupEntry({
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
   );
-  useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
-    const chat = useChatStore.getState();
-    for (const message of messages) {
-      const normalized = withArtifactReferences(message);
-      if (normalized !== message) chat.updateMessage(activeSessionId, message.id, normalized);
-    }
-  }, [activeSessionId, mode, messages]);
   const hasVisibleMembers = teamMembers.some(
     (m) => m.member_id && m.member_id !== 'user' && !isTeamLeaderMember(m.member_id),
   );
@@ -460,17 +451,22 @@ export function AgentActivityCard({
     if (sid) {
       const task = useChatStore.getState().getRuntime(sid)?.taskQueue.find((item) => item.id === taskId);
       if (!task || task.status === 'sending') return;
-      // Editing restores only the text into the input; attachments cannot follow
-      // and will be removed together with the task — confirm first.
+      // Attachments cannot follow the draft and will be removed with the task.
       if (mediaItemCount > 0 && !window.confirm(t('chat.editTaskDropAttachments', { count: mediaItemCount }))) {
         return;
       }
       // Queue rows store agent-facing 【上传文档】 blocks; restore only the query
       // text (do not invent a filename placeholder into the composer).
-      const editText = stripUploadDocumentBlocks(content);
-      setInputValue(sid, editText);
+      const draft = task.skillDraft;
+      const editText = draft?.text ?? stripUploadDocumentBlocks(content);
+      const session = useSessionStore.getState();
+      session.clearSelectedSkills(sid);
+      setInputValue(sid, editText, draft?.positions ?? []);
+      draft?.selectedSkills.forEach((name) => session.addSelectedSkill(sid, name));
       removeFromTaskQueue(sid, taskId);
-      window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId: sid, value: editText } }));
+      window.dispatchEvent(new CustomEvent('chat-input-sync', {
+        detail: { sessionId: sid, value: editText, skillPositions: draft?.positions ?? [] },
+      }));
     }
   };
 
@@ -1181,6 +1177,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const contextCompressionSummary = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.contextCompressionSummary);
   const moaPhase = useChatStore((s) => activeMoaPhase(s.runtimes[activeSessionId ?? '']?.moaOperations));
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
+  const chatModeMenu = useChatModeMenu(mode, workMode, npcSession);
   const storedTeamGroupIdentity = useSessionStore(
     (s) => s.runtimes[conversationId]?.teamGroupIdentity ?? null,
   );
@@ -1230,9 +1227,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const stickToBottomUntilStableRef = useRef(false);
   const [isSending, setIsSending] = React.useState(false);
   const isDesktopAttachmentDropEnabled = useDesktopLocalFilePickerReady();
-  const hasPendingQuestion = useChatStore(
-    (s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]),
-  );
+  const hasPendingQuestion = Boolean(useQuestionConversation(activeSessionId, conversationId).pending);
   const hasTimelineContent = messages.length > 0 || toolExecutionOrder.length > 0;
   // 还在等你点选时，不能退回首页欢迎语。提问卡片要留在普通聊天页里。
   const hasConversation = Boolean(
@@ -2360,6 +2355,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       onDragOver={handleDesktopFileDragOver}
       onDrop={handleDesktopFileDrop}
     >
+      {chatModeMenu.localViews}
       {turnChangeNotice ? (
         <div
           className="code-turn-change-toast"
@@ -2673,7 +2669,9 @@ export const ChatPanel = React.memo(function ChatPanel({
                 <InteractionSlot onSubmit={onUserAnswer} />
                 <InputArea
                   ref={inputAreaRef}
+                  chatModeMenu={chatModeMenu}
                   workContextActions={workContextActions}
+                  hasConversation={hasConversation}
                   onSubmit={handleSendMessage}
                   onEnsureSession={onEnsureSession}
                   onForkSession={onForkSession}
@@ -2770,7 +2768,9 @@ export const ChatPanel = React.memo(function ChatPanel({
           )}
           <InputArea
             ref={inputAreaRef}
+            chatModeMenu={chatModeMenu}
             workContextActions={workContextActions}
+            hasConversation={hasConversation}
             onSubmit={handleSendMessage}
             onEnsureSession={onEnsureSession}
             onForkSession={onForkSession}

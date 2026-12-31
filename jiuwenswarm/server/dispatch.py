@@ -104,8 +104,11 @@ from jiuwenswarm.server.handlers.session import (
     handle_session_unarchive,
 )
 from jiuwenswarm.server.handlers.assets import (
+    handle_agent_groups_export_local,
+    handle_agent_templates_export_local,
     handle_assets_export,
     handle_assets_import,
+    handle_assets_stage_url,
 )
 from jiuwenswarm.server.handlers.session_assets import handle_session_assets_request
 from jiuwenswarm.server.handlers.team import (
@@ -235,6 +238,10 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # agent_templates.import_local（同为 WS-only）暴露面一致。
     ReqMethod.ASSETS_EXPORT: handle_assets_export,
     ReqMethod.ASSETS_IMPORT: handle_assets_import,
+    ReqMethod.ASSETS_STAGE_URL: handle_assets_stage_url,
+    # v0.2.11 发布说明公示的专家/专家团导出方法名，与 assets.export 共用编排层。
+    ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL: handle_agent_templates_export_local,
+    ReqMethod.AGENT_GROUPS_EXPORT_LOCAL: handle_agent_groups_export_local,
     # 企业版 HTTP：与 WS ``_handle_lifecycle_request`` 同契约，否则
     # Gateway mapped 路由南向落到 agentserver 时 HANDLERS 缺项 → HTTP_METHOD_NOT_HANDLED。
     ReqMethod.SESSION_ARCHIVE: handle_session_archive,
@@ -311,6 +318,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # download 与 tree/preview 等同走 WorkspaceFileAdapter；漏登会导致
     # Gateway→Pod HTTP 回 HTTP_METHOD_NOT_HANDLED（对齐 !7494）。
     ReqMethod.WORKSPACE_DOWNLOAD: handle_gateway_adapter,
+    ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH: handle_gateway_adapter,
     # 语言配置在 AgentServer 的 ConfigAdapter。企业版 runtime 客户端会转发到这里。
     ReqMethod.MEMORY_PORTAL_OPEN: handle_gateway_adapter,
     ReqMethod.LOCALE_GET_CONF: handle_gateway_adapter,

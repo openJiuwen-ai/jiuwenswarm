@@ -182,6 +182,23 @@ test('enterprise keeps answered and revised plans without duplicating replayed a
   assert.ok(messages.indexOf(summaries[0]) < messages.findIndex((message) => message.id === 'plan-approve-plan-2'));
 });
 
+test('a long plan body split for the history wire is restored as one bubble', () => {
+  const first = '# 冒泡排序实现计划\n\n';
+  const tail = '\n\n## 测试用例\n- 新增5条测试用例';
+  const plan = {
+    ...ask,
+    request_id: 'approve-plan-long',
+    plan_approval_kind: 'plan_approval',
+    plan_content: '',
+    plan_content_parts: [first, tail],
+    plan_language: 'cn',
+  };
+  const { messages, pending } = restore([user, plan, pause]);
+  const bubble = messages.find((message) => message.id === 'plan-approve-plan-long');
+  assert.equal(bubble?.content, first + tail);
+  assert.equal(pending[0].payload.planContent, first + tail);
+});
+
 test('saved plan decisions keep the action without repeating the plan or exposing sensitive feedback', () => {
   const body = 'Update the API key';
   const plan = {

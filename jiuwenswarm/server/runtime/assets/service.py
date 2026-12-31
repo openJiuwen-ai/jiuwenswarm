@@ -44,9 +44,11 @@ from jiuwenswarm.server.runtime.assets.contract import (
     AssetKind,
     build_export_filename,
     is_windows_reserved_stem,
+    normalize_asset_kind,
     parse_export_params,
     parse_import_params,
     parse_stage_local_params,
+    parse_stage_url_params,
     sanitize_export_stem,
     validate_asset_id,
 )
@@ -236,6 +238,58 @@ def export_asset(
     }
 
 
+_ENTERPRISE_IMPORT_KINDS = frozenset({AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP})
+
+# v0.2.11 发布说明公示的专家/专家团导出方法名：与统一资产导出 assets.export
+# 等价。保留为薄别名，避免按发行说明调用的客户端收到不支持的方法。
+EXPORT_ALIAS_KINDS: dict[str, str] = {
+    "agent_templates.export_local": "agent_template",
+    "agent_groups.export_local": "agent_group",
+}
+
+
+def _normalize_export_alias_params(kind: str, params: Any) -> dict[str, Any]:
+    """把 ``*.export_local`` 入参归一为 ``assets.export`` 契约。
+
+    别名已锁定 kind，入参里的 ``kind`` 若与别名不一致则拒绝；``id`` 是包管理
+    目录 RPC 的惯用键，兼容为统一契约的 ``local_id``。
+
+    ``kind: null``（显式传 null）等同未传：客户端把可选字段无脑序列化时会带
+    出 null，按缺省处理不拒绝；只有显式传了**不同**的 kind 才报 mismatch。
+    """
+    if not isinstance(params, dict):
+        raise ValueError(f"kind={kind} export params must be an object")
+    normalized = dict(params)
+    if "local_id" not in normalized and "id" in normalized:
+        normalized["local_id"] = normalized.pop("id")
+    declared_kind = normalized.pop("kind", None)
+    if declared_kind is not None and normalize_asset_kind(declared_kind) is not AssetKind(kind):
+        raise ValueError(f"{kind} export kind mismatch: {declared_kind!r}")
+    normalized["kind"] = kind
+    return normalized
+
+
+def export_asset_alias(
+    method: str,
+    params: Any,
+    *,
+    session_id: str = "",
+    user_id: str = "",
+) -> dict[str, Any]:
+    """执行 ``agent_templates.export_local`` / ``agent_groups.export_local``。
+
+    与 ``assets.export`` 共用定位、打包、短效下载签发与错误收敛，只固定 kind。
+    """
+    kind = EXPORT_ALIAS_KINDS.get(method)
+    if kind is None:
+        raise ValueError(f"unsupported export alias method: {method}")
+    return export_asset(
+        _normalize_export_alias_params(kind, params),
+        session_id=session_id,
+        user_id=user_id,
+    )
+
+
 def import_asset(params: Any) -> dict[str, Any]:
     """执行 assets.import，返回 ``{kind, id, pending_connectors?}``。"""
     parsed = parse_import_params(params)
@@ -251,7 +305,7 @@ def import_asset(params: Any) -> dict[str, Any]:
                 "资产包必须为单层根目录结构（<id>/…）",
             )
         package_dir = work_dir / "unpacked" / extracted.root_name
-        kind = kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+        kind = _resolve_import_kind(kind_hint, package_dir)
         adapter = get_asset_adapter(kind)
         if adapter is None:
             # kind 显式给定但未注册（如预留的 plugin）：包本身合法，
@@ -282,6 +336,34 @@ def import_asset(params: Any) -> dict[str, Any]:
             discard_staged_package(str(staged_path))
         except OSError:
             logger.warning("[assets_import] staged package discard failed: %s", staged_path)
+
+
+def stage_url_asset(params: Any, request: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
+    """执行 assets.stage_url：从本租户 OBS 预签名 URL 拉取资产包并写入暂存根。"""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "assets.stage_url is only available in enterprise edition",
+        )
+    parsed = parse_stage_url_params(params)
+    from jiuwenswarm.common.obs_files import AttachmentStore, object_prefix
+    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_triple
+
+    try:
+        prefix = object_prefix(*extract_triple(request))
+        data = AttachmentStore.from_env().read(parsed["url"], prefix)
+    except ValueError as exc:
+        raise AssetError(AssetErrorCode.UNSAFE_PATH, str(exc) or "attachment URL rejected") from exc
+
+    def _write(dest: Path) -> None:
+        dest.write_bytes(data)
+
+    dest = store_staged_package(
+        filename=parsed["name"], size_bytes=len(data), write=_write, limits=limits
+    )
+    return {"path": dest.as_posix()}
 
 
 def stage_local_asset(params: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
@@ -354,6 +436,39 @@ def _resolve_upload_path(raw_path: Path) -> Path:
             "上传文件不存在或已过期，请重新上传",
         )
     return resolved
+
+
+def _resolve_import_kind(
+    kind_hint: AssetKind | None,
+    package_dir: Path,
+) -> AssetKind:
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        return kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+    if kind_hint is None:
+        raise AssetError(AssetErrorCode.KIND_REQUIRED, "enterprise assets.import requires kind")
+    if kind_hint not in _ENTERPRISE_IMPORT_KINDS:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            f"enterprise assets.import does not allow kind {kind_hint.value}",
+            details={"kind": kind_hint.value},
+        )
+    try:
+        sniffed = _sniff_kind(package_dir)
+    except AssetError as exc:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "package content does not match the declared kind",
+            details={"kind": kind_hint.value},
+        ) from exc
+    if sniffed != kind_hint:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "package content does not match the declared kind",
+            details={"kind": kind_hint.value, "sniffed": sniffed.value},
+        )
+    return kind_hint
 
 
 def _sniff_kind(package_dir: Path) -> AssetKind:

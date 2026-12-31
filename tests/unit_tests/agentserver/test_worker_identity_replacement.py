@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,47 @@ from jiuwenswarm.server.lifecycle import Readiness
 from jiuwenswarm.server.supervisor.identity import code_identity, data_scope, deployment_scope
 from jiuwenswarm.server.supervisor import resident_lifecycle as lifecycle
 from jiuwenswarm.server.supervisor import runtime_supervisor as module
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "denied"])
+@pytest.mark.parametrize("lease_held", [False, True])
+async def test_unconfirmed_local_exit_does_not_block_worker_retirement(
+    tmp_path, monkeypatch, caplog, failure, lease_held,
+):
+    path = str(tmp_path / "worker")
+    retirement = Path(path + ".retiring.json")
+    worker, stuck, exited = Mock(pid=100), Mock(pid=101), Mock(pid=102)
+    pending, finished = Mock(), Mock()
+    record = {"socket_path": path, "pid": worker.pid, "windows_birth": 42, "process_created": 1.0}
+    Path(path + ".worker.json").write_text(json.dumps(record), encoding="utf-8")
+    # Simulate a live Worker handle followed by confirmed exit after TerminateProcess.
+    api = Mock(SYNCHRONIZE=1, WAIT_TIMEOUT=258, WAIT_OBJECT_0=0)
+    api.WaitForSingleObject.side_effect = [api.WAIT_TIMEOUT, api.WAIT_OBJECT_0]
+    monkeypatch.setitem(sys.modules, "_winapi", api)
+    monkeypatch.setattr(lifecycle, "worker_process", lambda *_: (worker, 1.0))
+    monkeypatch.setattr(lifecycle, "windows_process_birth_time", lambda handle: 42)
+    monkeypatch.setattr(lifecycle, "_worker_is_idle", lambda *_: True)
+    monkeypatch.setattr(lifecycle, "_alive", lambda process, born: process is not exited)
+    children = {(stuck.pid, 2.0): (stuck, pending), (exited.pid, 3.0): (exited, finished)}
+    monkeypatch.setattr(lifecycle, "_memory_children", lambda process: children)
+    stop = Mock(side_effect=psutil.AccessDenied(stuck.pid) if failure == "denied" else None)
+    monkeypatch.setattr(lifecycle, "force_stop_orphan", stop)
+    lease = FileLock(path + ".owner.lock", timeout=0, thread_local=False)
+    if lease_held:
+        lease.acquire()
+    try:
+        # An exhausted budget makes both waits for the stuck child expire immediately.
+        deadline = time.monotonic()
+        retired = await lifecycle.retire_unresponsive_worker(path, (worker.pid, 42), deadline=deadline)
+        assert retired is not lease_held
+        assert retirement.exists() == lease_held
+        stop.assert_called_once_with(stuck, pending, deadline=deadline)
+        pending.reconcile.assert_not_called()
+        finished.reconcile.assert_called_once_with(deadline=deadline)
+        assert "Local memory exit unconfirmed pid=101" in caplog.text
+    finally:
+        lease.release()
 
 
 @pytest.mark.asyncio

@@ -50,6 +50,10 @@ PRESET_COLORS = (
 INPUT_PROPS = {"disabled": BOOL, "ariaLabel": TEXT, "size": SIZE, "variant": VARIANT,
                "status": token("error", "warning")}
 OPTION_VALUE = union(TEXT, NUMBER)
+SELECT_ITEM_PROPS = {
+    "value": OPTION_VALUE, "label": LOCALIZED_TEXT, "description": LOCALIZED_TEXT,
+    "icon": token(*WEBUI_ICON_NAMES), "order": NUMBER, "disabled": BOOL,
+}
 SELECTION = union(TEXT, NIL, array(TEXT))
 NO_DATA = obj({})
 VALUE_TEXT = obj({"value": TEXT}, "value")
@@ -256,18 +260,28 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "props": {"name": token(*WEBUI_ICON_NAMES), "size": SIZE, "aria-label": TEXT},
         "required": ("name",),
     },
+    "SelectItem": {
+        "props": SELECT_ITEM_PROPS,
+        "required": ("value", "label"),
+        "events": {"ui.change": obj({
+            "value": OPTION_VALUE, "option": obj(SELECT_ITEM_PROPS, "value", "label"),
+        }, "value", "option")},
+    },
     "ModeItem": {
         "props": {
             "title": LOCALIZED_TEXT,
             "description": LOCALIZED_TEXT,
             "icon": token(*WEBUI_ICON_NAMES),
             "disabled": BOOL,
+            "openPage": BOOL,
         },
         "required": ("title",),
         "events": {"ui.click": NO_DATA},
     },
     "MenuItem": {
         "props": {
+            "appModes": array(token("personal", "team")),
+            "visible": BOOL,
             "title": LOCALIZED_TEXT,
             "icon": token(*WEBUI_ICON_NAMES),
             "order": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
@@ -284,11 +298,19 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
                     "builtin",
                     "order",
                 )),
+                "visibilityOverrides": array(obj(
+                    {
+                        "builtin": {"kind": "string", "maxBytes": 200},
+                        "visible": BOOL,
+                    },
+                    "builtin",
+                    "visible",
+                )),
                 "priority": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
             }),
             "extra": {"kind": "record", "value": _JSON_VALUE},
         },
-        "required": ("title", "icon"),
+        "required": (),
         "events": {"ui.click": NO_DATA},
     },
 }
@@ -400,6 +422,19 @@ def submits_form(props: Mapping[str, Any]) -> bool:
 
 def _unique(values: list[Any]) -> bool:
     return len(set(values)) == len(values)
+
+
+def _valid_menu_builtin_overrides(overrides: Sequence[Mapping[str, Any]]) -> bool:
+    builtins = [entry["builtin"] for entry in overrides]
+    return (
+        all(
+            name.strip()
+            and name.strip() == name
+            and name not in ("__proto__", "constructor", "prototype")
+            for name in builtins
+        )
+        and _unique(builtins)
+    )
 
 
 def _tree_options(items: list[Any] | tuple[Any, ...], *, depth: int = 1) -> list[Mapping[str, Any]]:
@@ -652,24 +687,37 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     if component == "Panel" and not props["title"].strip():
         return "title is required"
     if component == "MenuItem":
-        title = props["title"]
-        titles = [title] if isinstance(title, str) else list(title.values())
-        if any(not value.strip() or len(value.encode("utf-8")) > 200 for value in titles):
-            return "invalid menu item title"
+        app_modes = props.get("appModes")
+        if app_modes is not None and (not app_modes or not _unique(list(app_modes))):
+            return "invalid menu item appModes"
+        visible = props.get("visible", True)
+        if visible is not False and ("title" not in props or "icon" not in props):
+            return "required component prop missing"
+        if "title" in props:
+            title = props["title"]
+            titles = [title] if isinstance(title, str) else list(title.values())
+            if any(not value.strip() or len(value.encode("utf-8")) > 200 for value in titles):
+                return "invalid menu item title"
         menu_policy = props.get("menuPolicy")
-        overrides = menu_policy.get("orderOverrides") if isinstance(menu_policy, Mapping) else None
-        if overrides is not None:
-            builtins = [entry["builtin"] for entry in overrides]
-            if (
-                any(
-                    not name.strip()
-                    or name.strip() != name
-                    or name in ("__proto__", "constructor", "prototype")
-                    for name in builtins
-                )
-                or not _unique(builtins)
-            ):
-                return "invalid menu item menuPolicy.orderOverrides"
+        if isinstance(menu_policy, Mapping):
+            for field_name in ("orderOverrides", "visibilityOverrides"):
+                overrides = menu_policy.get(field_name)
+                if overrides is not None and not _valid_menu_builtin_overrides(overrides):
+                    return f"invalid menu item menuPolicy.{field_name}"
+        if visible is False:
+            has_effective_policy = isinstance(menu_policy, Mapping) and (
+                "enableOverflow" in menu_policy
+                or "maxVisible" in menu_policy
+                or bool(menu_policy.get("orderOverrides"))
+                or bool(menu_policy.get("visibilityOverrides"))
+            )
+            if not has_effective_policy:
+                return "hidden menu item requires menuPolicy"
+    if component == "SelectItem":
+        label = props["label"]
+        labels = label.values() if isinstance(label, Mapping) else (label,)
+        if any(not text.strip() for text in labels):
+            return "SelectItem label is required"
     if component == "ModeItem":
         title = props["title"]
         titles = [title] if isinstance(title, str) else list(title.values())
@@ -806,6 +854,9 @@ def validate_event_data(component: str, event: str, data: Mapping[str, Any], pro
         return bool(data["changedValues"])
     if props.get("disabled") or props.get("loading", False) is not False:
         return False
+    if component == "SelectItem":
+        option = data["option"]
+        return data["value"] == option["value"] and validate_props(component, option) is None
     if component == "Button":
         return submits_form(props) or not data
     if component in ("Input", "Input.Password", "TextArea"):

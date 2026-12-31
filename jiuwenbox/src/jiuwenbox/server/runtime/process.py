@@ -95,6 +95,7 @@ from jiuwenbox.supervisor.filesystem import materialize_directories, materialize
 configure_logging()
 logger = logging.getLogger(__name__)
 SERVER_PROTECT_PORTS_ENV = "JIUWENBOX_SERVER_PROTECT_PORTS"
+ENV_ALLOW_UNPROTECTED_HOST_NETWORK = "JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK"
 # Host-level firewall protection: for ``network.mode: host`` sandboxes we
 # attempt to install an iptables OUTPUT block by-sandbox-uid against the
 # box-server's own HTTP port, so untrusted code running inside the sandbox
@@ -105,14 +106,14 @@ SERVER_PROTECT_PORTS_ENV = "JIUWENBOX_SERVER_PROTECT_PORTS"
 # ``JIUWENBOX_LISTEN`` is UDS or unparseable we fall back to the
 # historical default of port 8321 so existing setups behave unchanged. The list can
 # still be overridden via ``JIUWENBOX_SERVER_PROTECT_PORTS=...``
-# (comma-separated integers) or disabled entirely by exporting empty.
+# (comma-separated integers); an empty value disables host firewall rules only
+# when an API token is configured or the explicit unsafe opt-out below is set.
 #
-# The install path needs root for ``iptables -L OUTPUT`` and ``-I OUTPUT``;
-# when jiuwenbox runs unprivileged (e.g. the code-agent setup from
-# ``configs/code-agent-policy.yaml``) those calls return EPERM. In that case
-# we log a warning and **continue** sandbox creation without installing the
-# rule rather than aborting - the user picked an unprivileged deployment and
-# explicitly accepted that the box-server has no host-level protection.
+# The install path needs root for ``iptables -L OUTPUT`` and ``-I OUTPUT``.
+# Host mode is fail-closed: when the rule cannot be installed and the
+# management API has no ``JIUWENBOX_API_TOKEN`` authentication, sandbox
+# creation is rejected unless the operator explicitly sets
+# ``JIUWENBOX_ALLOW_UNPROTECTED_HOST_NETWORK=1`` to accept the risk.
 LISTEN_URI_ENV = "JIUWENBOX_LISTEN"
 DEFAULT_SERVER_PROTECT_PORTS: tuple[int, ...] = (8321,)
 
@@ -1700,6 +1701,51 @@ class ProcessRuntime(RuntimeAdapter):
             return
         self._host_firewall_refcounts[key] = current_count - 1
 
+    @staticmethod
+    def _allow_unprotected_host_network() -> bool:
+        raw = os.environ.get(ENV_ALLOW_UNPROTECTED_HOST_NETWORK, "")
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+    def _handle_unprotected_host_network(
+        self,
+        sandbox_id: str,
+        ports: list[int],
+        reason: str,
+    ) -> None:
+        """Fail closed unless the management API has another protection layer."""
+        from jiuwenbox.server.auth import get_configured_token
+
+        if get_configured_token() is not None:
+            logger.warning(
+                "Host firewall protection is unavailable for sandbox %s (%s); "
+                "continuing because JIUWENBOX_API_TOKEN authentication is "
+                "configured for the management API (port(s) %s).",
+                sandbox_id,
+                reason,
+                ports,
+            )
+            return
+        if self._allow_unprotected_host_network():
+            logger.warning(
+                "Host firewall protection is disabled for sandbox %s (%s) and "
+                "JIUWENBOX_API_TOKEN is not configured; the box-server's port(s) "
+                "%s remain reachable from the sandbox host netns because %s is "
+                "enabled.",
+                sandbox_id,
+                reason,
+                ports,
+                ENV_ALLOW_UNPROTECTED_HOST_NETWORK,
+            )
+            return
+        raise runtime_errors.SandboxCreateError(
+            "Host network mode cannot protect the jiuwenbox management API: "
+            f"{reason}. Configure iptables/CAP_NET_ADMIN so the host firewall "
+            "rule can be installed, configure JIUWENBOX_API_TOKEN to require "
+            "Bearer authentication, or explicitly accept the risk by setting "
+            f"{ENV_ALLOW_UNPROTECTED_HOST_NETWORK}=1.",
+            diagnostic=reason,
+        )
+
     def _install_sandbox_host_firewall_rules(
         self,
         sandbox_id: str,
@@ -1708,30 +1754,24 @@ class ProcessRuntime(RuntimeAdapter):
         if policy.network.mode != NetworkMode.HOST:
             return
 
-        if not network_module.policy_has_network_rules(policy.network):
-            # The operator declared ``mode: host`` and did not list any
-            # egress/ingress entries, so they have explicitly opted out of
-            # all network restrictions. Skip the implicit iptables-based
-            # box-server self-protection in that case: it lets jiuwenbox
-            # run on hosts that do not ship ``iptables`` / ``iptables-nft``
-            # at all, matching the behavior promised by the policy.
-            logger.debug(
-                "Skipping host firewall install for sandbox %s "
-                "(policy declares no egress/ingress rules)",
-                sandbox_id,
-            )
-            return
-
         ports = self._server_protect_ports()
         if not ports:
-            # ``JIUWENBOX_SERVER_PROTECT_PORTS=""`` lets operators turn the
-            # default off explicitly. Debug-only breadcrumb (info-level would
-            # spam production logs under heavy sandbox churn).
-            logger.debug(
-                "Skipping host firewall install for sandbox %s "
-                "(%s set to empty; mode=host has no host-level uid blocks)",
+            listen_ports = list(_derive_protect_ports_from_listen())
+            if not listen_ports:
+                logger.debug(
+                    "Skipping host firewall install for sandbox %s "
+                    "(no TCP management listener to protect)",
+                    sandbox_id,
+                )
+                return
+            # ``JIUWENBOX_SERVER_PROTECT_PORTS=""`` with a TCP listener is an
+            # explicit operator override, but it still needs an authentication
+            # layer or the unsafe opt-out before host-mode sandboxes are allowed.
+            self._handle_unprotected_host_network(
                 sandbox_id,
-                SERVER_PROTECT_PORTS_ENV,
+                listen_ports,
+                f"{SERVER_PROTECT_PORTS_ENV} is empty while TCP port(s) "
+                f"{listen_ports} are configured",
             )
             return
 
@@ -1741,23 +1781,12 @@ class ProcessRuntime(RuntimeAdapter):
                 for port in ports:
                     installed.append(self._install_host_firewall_rule(uid, port))
         except network_module.NetworkSetupError as exc:
-            # Most common cause: jiuwenbox runs unprivileged so ``iptables``
-            # returns ``Permission denied (you must be root)``. Roll back any
-            # partial install but DO NOT raise - the deployment explicitly
-            # chose to run without root, and the alternative (failing sandbox
-            # creation) would make even fully-local-only policies unusable.
             for installed_uid, installed_port in reversed(installed):
                 self._remove_host_firewall_rule(installed_uid, installed_port)
-            logger.warning(
-                "Skipping host firewall install for sandbox %s; the "
-                "box-server's port(s) %s remain reachable from the sandbox "
-                "host netns (iptables unavailable: %s). Re-run jiuwenbox "
-                "with sufficient privileges or set %s='' to silence this "
-                "warning.",
+            self._handle_unprotected_host_network(
                 sandbox_id,
                 ports,
-                exc,
-                SERVER_PROTECT_PORTS_ENV,
+                f"failed to install host firewall rules: {str(exc).rstrip().rstrip('.')}",
             )
             return
         except Exception:
@@ -2243,6 +2272,14 @@ class ProcessRuntime(RuntimeAdapter):
                 self._warm_pool_skip_reason,
             )
             return
+        if template.network.mode == NetworkMode.HOST:
+            self._warm_pool_skip_reason = "disabled (host network mode)"
+            logger.info(
+                "Warm pool %s; host-network creates stay on the cold path so "
+                "per-sandbox management firewall checks run",
+                self._warm_pool_skip_reason,
+            )
+            return
         try:
             network_module.install_shared_host_firewall(
                 template.network,
@@ -2279,8 +2316,23 @@ class ProcessRuntime(RuntimeAdapter):
 
     def replace_warm_pool_template(self, template: SecurityPolicy) -> None:
         """Retarget parked sandboxes after the server default policy changes."""
+        if template.network.mode == NetworkMode.HOST:
+            # Host-network creates must run the per-sandbox management-port
+            # firewall check and fail-closed policy on the cold path. Never
+            # let a hot-updated default policy retarget parked sandboxes.
+            self._warm_pool_skip_reason = "disabled (host network mode)"
+            logger.info(
+                "Warm pool %s; stopping parked sandboxes so host-network "
+                "creates stay on the cold path",
+                self._warm_pool_skip_reason,
+            )
+            self.stop_warm_pool()
+            return
         pool = self._warm_pool
         if pool is None:
+            # A host-mode default skipped/stopped the pool; when the default
+            # switches back to an isolated mode, start it again if enabled.
+            self.start_warm_pool(template)
             return
         pool.replace_template(template)
 
@@ -2922,7 +2974,11 @@ class ProcessRuntime(RuntimeAdapter):
         with perf_trace.span("create.policy_binds", sandbox_id):
             self._policy_binds_for_sandbox(sandbox_id, policy)
         with perf_trace.span("create.host_firewall", sandbox_id):
-            self._install_sandbox_host_firewall_rules(sandbox_id, policy)
+            try:
+                self._install_sandbox_host_firewall_rules(sandbox_id, policy)
+            except Exception:
+                self._cleanup_sandbox_artifacts(sandbox_id, netns_name)
+                raise
 
         # Pre-build expensive per-sandbox artifacts so subsequent ``exec``
         # calls only have to allocate a fresh seccomp memfd and assemble the

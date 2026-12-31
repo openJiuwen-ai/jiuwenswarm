@@ -50,6 +50,26 @@ test('CLI backend names are normalized before matching', () => {
   assert.equal(resolveTeamMemberAvatar('cli-9', { cliAgent: '' }).kind, 'member');
 });
 
+test('CLI experts keep their brand avatar and gain the existing expert badge', () => {
+  for (const cliAgent of ['claude', 'codex']) {
+    const plain = resolveTeamMemberAvatar('ux-expert', { cliAgent });
+    for (const expertIdentity of [{ agentTemplate: 'design/ux-expert' }, { packageMember: true }]) {
+      const expert = resolveTeamMemberAvatar('ux-expert', { cliAgent, ...expertIdentity });
+      assert.equal(expert.kind, 'cli');
+      assert.equal(expert.src, plain.src);
+      assert.equal(expert.backgroundColor, plain.backgroundColor);
+      assert.equal(expert.badge, 'expert');
+    }
+    assert.equal(plain.badge, undefined);
+  }
+});
+
+test('an expert with an unknown harness still gets the expert badge', () => {
+  const expert = resolveTeamMemberAvatar('ux-expert', { cliAgent: 'custom-harness', agentTemplate: 'ux-expert' });
+  assert.equal(expert.kind, 'expert');
+  assert.equal(expert.badge, 'expert');
+});
+
 test('CLI identity wins over human identity', () => {
   // 一个成员不可能既是真人又是 CLI，但真出现脏数据时优先认 CLI，避免拿人类头像
   // 去代表一个进程。

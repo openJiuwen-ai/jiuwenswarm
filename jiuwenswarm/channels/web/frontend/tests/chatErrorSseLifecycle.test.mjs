@@ -60,7 +60,7 @@ const error = frame('chat.error', { error: 'retry exhausted' });
 const final = frame('chat.final', { content: '' });
 const end = frame('chat.processing_status', { is_processing: false });
 
-async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEvent, failRead = false, paused = false, prepare } = {}) {
+async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEvent, failRead = false, paused = false, prepare, waitInflight = false } = {}) {
   globalThis.window = {
     __JIUWENSWARM_EDITION__: edition,
     setTimeout: (...args) => globalThis.setTimeout(...args),
@@ -100,6 +100,12 @@ async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEv
     await client.pumpSse(new Response(stream), 'r1', kind, abort, 's1');
   } finally {
     warningMock.mock.restore();
+  }
+  if (waitInflight) {
+    const deadline = Date.now() + 500;
+    while (client.getInflightCount() > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
   }
   assert.equal(client.getInflightCount(), 0);
   assert.equal(client.sseInflight.size, 0);
@@ -147,6 +153,73 @@ test('error EOF emits exactly one scoped fallback, including an unterminated fin
     assert.equal(chatErrors[0].payload.code, undefined);
     assert.ok(events.indexOf(chatErrors[0]) < events.indexOf(statuses[0]));
     assert.equal(events[0].payload.error, 'retry exhausted');
+  }
+});
+
+test('enterprise overflow ends the reply stream without synthesizing session idle', async () => {
+  const overflow = frame('chat.error', {
+    error: 'SSE outbound queue overflow',
+    code: 'SSE_OUTBOUND_OVERFLOW',
+  });
+  const interruptCalls = [];
+  const metadataCalls = [];
+  const snapshots = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.includes('/actions/interrupt')) {
+      interruptCalls.push({ url: href, body: init?.body });
+    }
+    if (href.includes('/sessions/s1') && !href.includes('/actions/')) {
+      metadataCalls.push(href);
+      return new Response(JSON.stringify({
+        ok: true,
+        payload: {
+          runtime: {
+            revision: 11,
+            is_processing: true,
+            recovery_pending: false,
+          },
+        },
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    interruptCalls.length = 0;
+    const { events, cancelled } = await pump([overflow], {
+      waitInflight: true,
+      prepare: (client) => {
+        client.state = 'ready';
+        client.on('runtime.snapshot', event => snapshots.push(event));
+      },
+    });
+    assert.deepEqual(events.map(e => e.event), ['chat.error']);
+    assert.equal(events[0].payload.code, 'SSE_OUTBOUND_OVERFLOW');
+    assert.equal(
+      events.some(e => e.event === 'chat.processing_status'),
+      false,
+    );
+    assert.equal(cancelled, true);
+    const deadline = Date.now() + 200;
+    while (snapshots.length === 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(interruptCalls.length, 0);
+    assert.equal(metadataCalls.length, 1);
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].payload.session_id, 's1');
+    assert.equal(snapshots[0].payload.revision, 11);
+    assert.equal(snapshots[0].payload.is_processing, true);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -751,6 +824,60 @@ test('enterprise permission resumes retire only the matching stream after tool e
       assert.equal(first.aborted, true);
       for (const signal of [other, child, otherQuestion, next, failed]) assert.equal(signal.aborted, false);
       for (const controller of sources) controller.enqueue(new TextEncoder().encode(end));
+    },
+  );
+});
+
+test('team live results release only the completed member approval reader', async () => {
+  const sources = [];
+  await withMockedChatSse(
+    () => new ReadableStream({ start(controller) { sources.push(controller); } }),
+    async (client) => {
+      const send = async (callId, extra = {}, teamApprovalOwner) => {
+        let id;
+        await client.request('chat.send', {
+          session_id: 's1', mode: 'team.work.normal', query: '', request_id: callId,
+          source: 'permission_interrupt', interrupt_id: 'i-' + callId, ...extra,
+        }, { teamApprovalOwner, onRequestId: (rid) => { id = rid; } });
+        return client.sseInflight.get(id).controller.signal;
+      };
+      const emit = (callId, event = 'chat.tool_result', sessionId = 's1') =>
+        client.releaseTeamApprovalReader('s1', {
+          event, payload: { session_id: sessionId, tool_call_id: callId },
+        });
+      const other = await send('a', { session_id: 's2' });
+      const single = await send('a', { mode: 'agent' });
+      const sibling = await send('b');
+      const first = await send('a');
+      emit('a', 'chat.tool_call');
+      emit('a', 'chat.tool_result', 's2');
+      emit(undefined);
+      assert.equal(first.aborted, false);
+      emit('a');
+      assert.equal(first.aborted, true);
+      const alice = await send('load', { interrupt_id: 'one' }, 'alice');
+      const bob = await send('load', { interrupt_id: 'two' }, 'bob');
+      const done = (fields) => client.releaseTeamApprovalReader('s1', {
+        event: 'chat.tool_result', payload: { session_id: 's1', tool_call_id: 'load', ...fields },
+      });
+      done({});
+      done({ member_name: 'alice', interrupt_id: 'two' });
+      assert.equal(alice.aborted, false);
+      assert.equal(bob.aborted, false);
+      done({ member_name: 'alice' });
+      done({ member_name: 'alice' });
+      assert.equal(alice.aborted, true);
+      assert.equal(bob.aborted, false);
+      done({ interrupt_id: 'two' });
+      assert.equal(bob.aborted, true);
+      for (let i = 0; i < 8; i++) {
+        const next = await send('c' + i);
+        emit('c' + i);
+        assert.equal(next.aborted, true);
+      }
+      assert.equal(client.sseInflight.size, 3);
+      for (const signal of [other, single, sibling]) assert.equal(signal.aborted, false);
+      for (const source of sources) source.enqueue(new TextEncoder().encode(end));
     },
   );
 });

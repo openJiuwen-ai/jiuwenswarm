@@ -322,3 +322,435 @@ async def test_colleague_approval_shows_distinct_redacted_call_details(monkeypat
     assert second["tool_call_id"] == "call-2" and "Fetch summary" in second["description"]
     assert "secret-value" not in second["description"]
     assert "tool_call_id" not in reject
+
+
+@pytest.mark.asyncio
+async def test_group_permission_rail_publishes_card_and_resumes_owner(service, push, monkeypatch):
+    from openjiuwen.core.runner.callback import AbortError
+    from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+    from openjiuwen.core.single_agent.interrupt.response import ToolCallInterruptRequest
+    from jiuwenswarm.agents.swarm.group_questions import GroupPermissionInterruptRail
+    from jiuwenswarm.server.runtime import group_questions as gq_mod
+
+    monkeypatch.setattr(gq_mod, "is_enterprise", lambda: False)
+    group = await create(service)
+    owner = QuestionOwner()
+    context = SimpleNamespace(session_id=group["group_id"], member_name="advisor", language="cn")
+    request = ToolCallInterruptRequest(
+        tool_call_id="perm-call-1",
+        tool_name="write_file",
+        message="Allow writing /tmp/demo.txt?",
+    )
+
+    class FakePermissionRail:
+        priority = 90
+
+        def init(self, agent):
+            self.agent = agent
+
+        def get_callbacks(self):
+            from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+
+            return {AgentCallbackEvent.BEFORE_TOOL_CALL: self.before_tool_call}
+
+        async def before_tool_call(self, ctx):
+            raise AbortError(
+                "permission required",
+                cause=ToolInterruptException(request=request, tool_call=ctx.inputs.tool_call),
+                is_error=False,
+            )
+
+    rail = GroupPermissionInterruptRail(FakePermissionRail(), context)
+    rail.init(owner)
+    call = ToolCall(id="perm-call-1", type="function", name="write_file", arguments="{}")
+    ctx = SimpleNamespace(agent=owner, inputs=SimpleNamespace(tool_call=call))
+    with pytest.raises(AbortError):
+        await rail.before_tool_call(ctx)
+
+    pending = service.get(group["group_id"], user_id="owner", channel_id="web")["pending_questions"]
+    assert len(pending) == 1
+    card = pending[0]
+    assert card["source"] == "permission_interrupt"
+    assert card["member_name"] == "advisor"
+    assert card["request_id"] != call.id
+    pushed = push.await_args.args[0]["payload"]
+    assert pushed["event_type"] == "chat.ask_user_question"
+    assert pushed["source"] == "permission_interrupt"
+    assert pushed["group_id"] == group["group_id"]
+
+    question_text = card["questions"][0]["question"]
+    store = GroupQuestions(group["group_id"])
+    result = await store.answer(
+        card["request_id"],
+        [{"question": question_text, "selected_options": ["allow_once"]}],
+    )
+    assert result["accepted"] is True
+    owner.send.assert_awaited_once()
+    native = owner.send.await_args.args[0]
+    assert native.user_inputs["perm-call-1"] == {
+        "approved": True,
+        "auto_confirm": False,
+        "feedback": "",
+    }
+    assert store.pending() == []
+    assert push.await_args.args[0]["payload"]["event_type"] == "chat.ask_user_answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choice", "custom_input", "enterprise", "expected"),
+    [
+        ("allow_once", "", False, {"approved": True, "auto_confirm": False, "feedback": ""}),
+        ("session_allow", "", False, {"approved": True, "auto_confirm": True, "persist_allow": False, "feedback": ""}),
+        ("always_allow", "", False, {"approved": True, "auto_confirm": True, "persist_allow": True, "feedback": ""}),
+        ("always_allow", "", True, {"approved": True, "auto_confirm": True, "persist_allow": False, "feedback": ""}),
+        ("reject", "Not needed", False, {"approved": False, "auto_confirm": False, "feedback": "Not needed"}),
+    ],
+)
+async def test_group_permission_answer_maps_decisions_and_enterprise_policy(
+    service, push, monkeypatch, choice, custom_input, enterprise, expected,
+):
+    from jiuwenswarm.server.runtime import group_questions as gq_mod
+
+    monkeypatch.setattr(gq_mod, "is_enterprise", lambda: enterprise)
+    group = await create(service)
+    owner = QuestionOwner()
+    target = register_question_target(group["group_id"], group["group_id"], "advisor", owner)
+    store = GroupQuestions(group["group_id"])
+    payload = {
+        "request_id": "perm-native",
+        "questions": [{
+            "question": "Allow command?",
+            "options": [
+                {"value": "allow_once", "label": "Allow once"},
+                {"value": "session_allow", "label": "Session allow"},
+                {"value": "always_allow", "label": "Always allow"},
+                {"value": "reject", "label": "Reject"},
+            ],
+        }],
+    }
+    await store.ask(payload, target, "advisor", None, source="permission_interrupt")
+    card = store.pending()[0]
+    answer_item = {"question": "Allow command?", "selected_options": [choice]}
+    if custom_input:
+        answer_item["custom_input"] = custom_input
+    await store.answer(card["request_id"], [answer_item])
+    native = owner.send.await_args.args[0]
+    assert native.user_inputs["perm-native"] == expected
+
+
+@pytest.mark.asyncio
+async def test_group_permission_rail_rebinds_owner_on_cold_recovery(service, push, monkeypatch):
+    from jiuwenswarm.agents.swarm.group_questions import GroupPermissionInterruptRail
+    from jiuwenswarm.server.runtime import group_questions as questions
+
+    group = await create(service)
+    context = SimpleNamespace(session_id=group["group_id"], member_name="advisor", language="cn")
+    owner = QuestionOwner()
+    target = register_question_target(group["group_id"], group["group_id"], "advisor", owner)
+    store = GroupQuestions(group["group_id"])
+    await store.ask(
+        {
+            "request_id": "perm-restored",
+            "questions": [{
+                "question": "Allow write?",
+                "options": [
+                    {"value": "allow_once", "label": "Allow once"},
+                    {"value": "reject", "label": "Reject"},
+                ],
+            }],
+        },
+        target,
+        "advisor",
+        None,
+        source="permission_interrupt",
+    )
+    monkeypatch.delitem(questions._targets, target)
+    assert store.pending() == []
+
+    restored = QuestionOwner()
+    rail = GroupPermissionInterruptRail(SimpleNamespace(priority=90, init=lambda agent: None), context)
+    rail.init(restored)
+    pending = store.pending()
+    assert len(pending) == 1
+    await store.answer(
+        pending[0]["request_id"],
+        [{"question": "Allow write?", "selected_options": ["allow_once"]}],
+    )
+    restored.send.assert_awaited_once()
+    owner.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["empty", "unoffered", "unknown", "resume_error"])
+async def test_group_permission_answer_rejects_invalid_and_rolls_back(service, push, case):
+    group = await create(service)
+    owner = QuestionOwner()
+    target = register_question_target(group["group_id"], group["group_id"], "advisor", owner)
+    store = GroupQuestions(group["group_id"])
+    await store.ask(
+        {
+            "request_id": "perm-invalid",
+            "questions": [{
+                "question": "Allow command?",
+                "options": [
+                    {"value": "allow_once", "label": "Allow once"},
+                    {"value": "reject", "label": "Reject"},
+                ],
+            }],
+        },
+        target,
+        "advisor",
+        None,
+        source="permission_interrupt",
+    )
+    card = store.pending()[0]
+    if case == "empty":
+        answers = [{"question": "Allow command?", "selected_options": []}]
+    elif case == "unoffered":
+        answers = [{"question": "Allow command?", "selected_options": ["always_allow"]}]
+    elif case == "unknown":
+        answers = [{"question": "Allow command?", "selected_options": ["bogus"]}]
+    else:
+        answers = [{"question": "Allow command?", "selected_options": ["allow_once"]}]
+        owner.send.side_effect = RuntimeError("owner disconnected")
+
+    with pytest.raises((gs.GroupError, RuntimeError)):
+        await store.answer(card["request_id"], answers)
+    assert store.read()[card["request_id"]]["status"] == "pending"
+    if case != "resume_error":
+        owner.send.assert_not_awaited()
+
+
+def test_build_permission_interrupt_wraps_only_group_chat_targets(monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers
+    from jiuwenswarm.agents.swarm.group_questions import GroupPermissionInterruptRail
+    from jiuwenswarm.agents.swarm.providers.code_rails import build_permission_interrupt
+
+    fake_rail = SimpleNamespace(priority=90)
+    monkeypatch.setattr(interrupt_helpers, "build_permission_rail", lambda **kwargs: fake_rail)
+    monkeypatch.setattr(interrupt_helpers, "apply_permission_trusted_dirs", lambda *args, **kwargs: None)
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+
+    def _ctx(request_metadata, session_id="group-1"):
+        return SimpleNamespace(
+            session_id=session_id,
+            channel_id="web",
+            mode="team.work.normal",
+            member_name="advisor",
+            role="teammate",
+            model_name="test-model",
+            permissions_config={"enabled": True},
+            trusted_dirs=(),
+            project_dir=None,
+            config={},
+            request_metadata=request_metadata,
+        )
+
+    outer = build_permission_interrupt({}, _ctx({"type": "group_chat", "group_members": []}))
+    assert isinstance(outer, GroupPermissionInterruptRail)
+    assert outer.group_id == "group-1"
+
+    dynamic_member = build_permission_interrupt({}, _ctx({"mode": "team.work.normal", "group_members": []}))
+    assert isinstance(dynamic_member, GroupPermissionInterruptRail)
+    assert dynamic_member.group_id == "group-1"
+
+    private_child = build_permission_interrupt(
+        {"group_id": "group-1", "group_member_name": "proxy-expert", "group_execution_id": "exec-1"},
+        _ctx({"type": "group_chat"}, session_id="group-run-child"),
+    )
+    assert isinstance(private_child, GroupPermissionInterruptRail)
+    assert private_child.group_id == "group-1"
+    assert private_child.member_name == "proxy-expert"
+    assert private_child.execution_id == "exec-1"
+
+    unscoped_child = build_permission_interrupt({}, _ctx({"type": "group_chat"}, session_id="group-run-child"))
+    assert unscoped_child is fake_rail
+
+    normal_team = build_permission_interrupt({}, _ctx({}))
+    assert normal_team is fake_rail
+
+
+def test_is_group_chat_team_spec_identifies_group_chat_only():
+    from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _is_group_chat_team_spec
+
+    assert _is_group_chat_team_spec(SimpleNamespace(conversation_mode="group_chat")) is True
+    assert _is_group_chat_team_spec(SimpleNamespace(metadata={"group_members": []})) is True
+    assert _is_group_chat_team_spec(
+        SimpleNamespace(metadata={}, build_context=SimpleNamespace(request_metadata={"type": "group_chat"}))
+    ) is True
+    assert _is_group_chat_team_spec(
+        SimpleNamespace(metadata={}, build_context=SimpleNamespace(request_metadata={}))
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_real_permission_rail_interrupt_and_resume_roundtrip(service, push, monkeypatch):
+    from openjiuwen.core.foundation.llm import AssistantMessage
+    from openjiuwen.core.runner.callback import AbortError
+    from openjiuwen.core.single_agent.interrupt.handler import ToolInterruptHandler
+    from openjiuwen.core.single_agent.interrupt.state import (
+        RESUME_INTERRUPT_ANSWERS_KEY,
+        ToolInterruptEntry,
+        ToolInterruptionState,
+        issue_interrupt_id,
+    )
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
+    from jiuwenswarm.agents.swarm.group_questions import GroupPermissionInterruptRail
+    from jiuwenswarm.agents.swarm.providers.code_rails import build_permission_interrupt
+    from jiuwenswarm.server.runtime import group_questions as gq_mod
+
+    monkeypatch.setattr(gq_mod, "is_enterprise", lambda: False)
+    group = await create(service)
+    owner = QuestionOwner()
+    build_ctx = SimpleNamespace(
+        session_id=group["group_id"],
+        channel_id="web",
+        mode="team.work.normal",
+        member_name="advisor",
+        role="teammate",
+        model_name="gpt-4",
+        permissions_config={"enabled": True, "tools": {"bash": "ask"}},
+        trusted_dirs=(),
+        project_dir=None,
+        config={"permissions": {"enabled": True, "tools": {"bash": "ask"}}},
+        request_metadata={"type": "group_chat", "group_members": [{"member_name": "advisor"}]},
+    )
+    rail = build_permission_interrupt(
+        {"permissions_config": {"enabled": True, "tools": {"bash": "ask"}}},
+        build_ctx,
+    )
+    assert isinstance(rail, GroupPermissionInterruptRail)
+    rail.init(owner)
+
+    # Inner ReActAgent does not expose .send(); init() target must stay bound to the outer owner.
+    inner_agent = SimpleNamespace()
+    tool_call = ToolCall(id="call_real_bash", type="function", name="bash", arguments=json.dumps({"command": "ls"}))
+    cb_ctx = AgentCallbackContext(
+        agent=inner_agent,
+        inputs=ToolCallInputs(tool_call=tool_call, tool_name="bash", tool_args={"command": "ls"}),
+    )
+    with pytest.raises(AbortError) as exc_info:
+        await rail.before_tool_call(cb_ctx)
+
+    req = (getattr(exc_info.value, "cause", None) or getattr(exc_info.value, "__cause__", None)).request
+    issue_interrupt_id(req, tool_call.id, {})
+    state = ToolInterruptionState(
+        ai_message=AssistantMessage(content="", tool_calls=[tool_call]),
+        iteration=0,
+        interrupted_tools={tool_call.id: ToolInterruptEntry(tool_call=tool_call, interrupt_requests={tool_call.id: req})},
+    )
+
+    store = GroupQuestions(group["group_id"])
+    card, = store.pending()
+    assert card["source"] == "permission_interrupt"
+    await store.answer(
+        card["request_id"],
+        [{"question": card["questions"][0]["question"], "selected_options": ["allow_once"]}],
+    )
+    owner.send.assert_awaited_once()
+    interactive_input = owner.send.await_args.args[0]
+    fresh = ToolInterruptHandler._attribute_answers(state, interactive_input)
+    assert len(fresh) == 1
+    call_answers = {tool_call.id: {ans.owner: ans for ans in fresh.values()}}
+    resume_ctx = AgentCallbackContext(
+        agent=inner_agent,
+        inputs=ToolCallInputs(tool_call=tool_call, tool_name="bash", tool_args={"command": "ls"}),
+        extra={RESUME_INTERRUPT_ANSWERS_KEY: call_answers},
+    )
+    await rail.before_tool_call(resume_ctx)
+    assert resume_ctx.extra.get("_skip_tool") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("selected", "expected"),
+    [
+        ("allow_once", {"approved": True, "auto_confirm": False, "feedback": ""}),
+        ("本次允许", {"approved": True, "auto_confirm": False, "feedback": ""}),
+        ("reject", {"approved": False, "auto_confirm": False, "feedback": "User rejected the tool call."}),
+        ("拒绝", {"approved": False, "auto_confirm": False, "feedback": "User rejected the tool call."}),
+    ],
+)
+async def test_group_confirm_interrupt_accepts_value_and_label(service, push, selected, expected):
+    group = await create(service)
+    owner = QuestionOwner()
+    target = register_question_target(group["group_id"], group["group_id"], "advisor", owner)
+    store = GroupQuestions(group["group_id"])
+    payload = {
+        "request_id": "confirm-native",
+        "questions": [{
+            "question": "Confirm action?",
+            "options": [
+                {"value": "allow_once", "label": "本次允许"},
+                {"value": "reject", "label": "拒绝"},
+            ],
+        }],
+    }
+    await store.ask(payload, target, "advisor", None, source="confirm_interrupt")
+    card, = store.pending()
+    assert card["source"] == "confirm_interrupt"
+    await store.answer(
+        card["request_id"],
+        [{"question": "Confirm action?", "selected_options": [selected]}],
+    )
+    owner.send.assert_awaited_once()
+    native = owner.send.await_args.args[0]
+    assert native.user_inputs["confirm-native"] == expected
+
+
+@pytest.mark.asyncio
+async def test_group_permission_rail_wraps_actual_registered_callbacks_and_preserves_identity(service, push):
+    from openjiuwen.core.runner.callback import AbortError
+    from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+    from openjiuwen.core.single_agent.interrupt.response import ToolCallInterruptRequest
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+    from jiuwenswarm.agents.swarm.group_questions import GroupPermissionInterruptRail
+
+    group = await create(service)
+    owner = QuestionOwner()
+    context = SimpleNamespace(session_id=group["group_id"], member_name="advisor", language="cn")
+    request = ToolCallInterruptRequest(
+        tool_call_id="custom-cb-call",
+        tool_name="write_file",
+        message="Allow writing file?",
+    )
+    invoke_seen = []
+
+    class CustomCallbackRail:
+        priority = 90
+
+        def get_callbacks(self):
+            return {
+                AgentCallbackEvent.BEFORE_INVOKE: self._refresh_policy,
+                AgentCallbackEvent.BEFORE_TOOL_CALL: self._guard_tool,
+            }
+
+        async def _refresh_policy(self, ctx):
+            invoke_seen.append(ctx)
+
+        async def _guard_tool(self, ctx):
+            raise AbortError(
+                "permission required",
+                cause=ToolInterruptException(request=request, tool_call=ctx.inputs.tool_call),
+                is_error=False,
+            )
+
+    rail = GroupPermissionInterruptRail(CustomCallbackRail(), context)
+    first_cbs = rail.get_callbacks()
+    second_cbs = rail.get_callbacks()
+    assert first_cbs[AgentCallbackEvent.BEFORE_INVOKE] is second_cbs[AgentCallbackEvent.BEFORE_INVOKE]
+    assert first_cbs[AgentCallbackEvent.BEFORE_TOOL_CALL] is second_cbs[AgentCallbackEvent.BEFORE_TOOL_CALL]
+
+    invoke_ctx = SimpleNamespace(agent=owner)
+    await first_cbs[AgentCallbackEvent.BEFORE_INVOKE](invoke_ctx)
+    assert invoke_seen == [invoke_ctx]
+
+    call = ToolCall(id="custom-cb-call", type="function", name="write_file", arguments="{}")
+    tool_ctx = SimpleNamespace(agent=SimpleNamespace(), inputs=SimpleNamespace(tool_call=call))
+    with pytest.raises(AbortError):
+        await first_cbs[AgentCallbackEvent.BEFORE_TOOL_CALL](tool_ctx)
+
+    pending = GroupQuestions(group["group_id"]).pending()
+    assert len(pending) == 1
+    assert pending[0]["source"] == "permission_interrupt"

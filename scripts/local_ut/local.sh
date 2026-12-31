@@ -26,8 +26,8 @@ export PYTHONPATH=.:${PYTHONPATH:-}
 source "$framework/runner.sh"
 ut_runner_check_resources
 platform=$(ut_runner_platform)
-image=$(ut_runner_image "$framework" "$platform")
-[ -n "$image" ] || { echo 'Missing approved runner image.' >&2; exit 1; }
+dockerfile="$root/.agents/skills/local-ut/assets/Dockerfile"
+image=$(ut_runner_image "$dockerfile" "$platform")
 output="$root/outputs/local-ut/$source_sha/$base_sha"
 mkdir -p "$output"
 exchange=$(mktemp -d)
@@ -43,7 +43,7 @@ docker run --rm --platform "$platform" \
     --mount type=volume,source=swarm-ut-uv-cache,target=/root/.cache/uv \
     "$image" bash -c 'uv venv /workspace/.venv && source /workspace/.venv/bin/activate && export PYTHONPATH=.:${PYTHONPATH:-} && python /framework/proof.py "$@"' _ \
     run --bundle /input/source.bundle --source "$source_sha" --base "$base_sha" --target "$target" \
-    --fork "$fork" --policy /framework/policy.json --image "$image" --output "/evidence/$run_id"
+    --fork "$fork" --policy /framework/policy.json --output "/evidence/$run_id"
 echo "Evidence: $output/$run_id"
 if [ "$mode" = publish ]; then
     # Keep Git credential access on the host; never mount credentials into the test container.

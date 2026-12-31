@@ -5,7 +5,7 @@ Design reference: LiteRuntime implementation design v4, section 11.
 
 The adapter is the only jiuwenbox code that talks to the engine, and it does
 so exclusively through the ``LiteSandboxEngine`` contract. All per-sandbox
-runtime state (policy, lock, inflight count, cancel event) lives here; the
+runtime state (policy, active cancellation events) lives here; the
 SandboxManager never sees it. Four methods (exec + three file helpers plus
 search) are the only paths that call ``engine.run()``.
 """
@@ -14,27 +14,38 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import logging
 import binascii
+import hashlib
 import json
+import logging
 import os
 import posixpath
 import shutil
+import stat
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
 
-from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
+from jiuwenbox.enclio._policy import (
+    CompiledPlan,
+    compile_plan_from_snapshot,
+    snapshot_deployment,
+    snapshot_policy,
+    validate_persistent_policy,
+)
 from jiuwenbox.enclio import (
     CommandRequest,
     Deployment,
     EgressRules,
+    FileOpRequest,
+    InstanceCoordinator,
     LiteSandboxEngine,
     Mount,
     Network,
@@ -60,6 +71,7 @@ from jiuwenbox.server.runtime.errors import (
     SandboxNotFoundError,
     SandboxStateError,
 )
+from jiuwenbox.server.workspace import JIUWENBOX_HOME
 from jiuwenbox.supervisor.network import ResolutionSession, build_network_rules
 
 # How long cleanup waits for an in-flight run to drain before it gives up and
@@ -122,14 +134,50 @@ MAX_READ_BYTES = 64 * 1024 * 1024
 # The engine's PolicyEngine reserves the whole ~/.jiuwenbox tree (both the
 # workspace subtree and the server home) as un-referenceable host paths. Our
 # /workspace bind source therefore must live OUTSIDE that tree. The default
-# backing root uses the temp dir, scoped by uid, which matches the engine's
-# "per-run temporary storage" semantics and is overridable by the operator.
+# backing root uses the temp dir, scoped by uid and by the server instance's
+# JIUWENBOX_HOME, so two instances sharing a host uid cannot collide on the
+# same sandbox_id. Multi-worker launchers give every worker its own
+# JIUWENBOX_HOME under <root>/workers/<index>; workers of one group must share
+# the group-level root because requests for one sandbox can reach any worker.
+# It is overridable by the operator.
 _DEFAULT_BACKING_SUBDIR = "jiuwenbox-lite-runs"
+_INSTANCE_KEY_HEX_LEN = 12
+_LEGACY_WARNING_PATHS: set[str] = set()
+_LEGACY_WARNING_LOCK = threading.Lock()
+
+
+def _legacy_default_backing_root() -> str:
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return str(Path(tempfile.gettempdir()) / f"{_DEFAULT_BACKING_SUBDIR}-{uid}")
+
+
+def _backing_root_instance_key() -> str:
+    """Return the JIUWENBOX_HOME that identifies the backing-root group.
+
+    Launcher workers use ``<root>/workers/<index>``. Collapse that path back to
+    ``<root>`` so all workers launched for one server share one backing root;
+    unrelated server instances keep distinct roots.
+    """
+    home = Path(JIUWENBOX_HOME)
+    if home.parent.name == "workers" and home.name.isdigit():
+        home = home.parent.parent
+    return str(home)
 
 
 def _default_backing_root() -> str:
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    return str(Path(tempfile.gettempdir()) / f"{_DEFAULT_BACKING_SUBDIR}-{uid}")
+    instance_digest = hashlib.sha256(
+        _backing_root_instance_key().encode("utf-8")
+    ).hexdigest()
+    return str(
+        Path(tempfile.gettempdir())
+        / f"{_DEFAULT_BACKING_SUBDIR}-{uid}-{instance_digest[:_INSTANCE_KEY_HEX_LEN]}"
+    )
+
+
+def _explicit_backing_root(deployment: Deployment | None = None) -> str | None:
+    root = getattr(deployment, "backing_root", None) if deployment is not None else None
+    return root or os.getenv("JIUWENBOX_LITE_BACKING_ROOT")
 
 
 def _backing_root(deployment: Deployment | None = None) -> str:
@@ -138,8 +186,41 @@ def _backing_root(deployment: Deployment | None = None) -> str:
     Must stay outside JIUWENBOX_HOME: the engine rejects any policy host path
     inside that tree, and our /workspace bind source derives from here.
     """
-    root = getattr(deployment, "backing_root", None) if deployment is not None else None
-    return root or os.getenv("JIUWENBOX_LITE_BACKING_ROOT") or _default_backing_root()
+    return _explicit_backing_root(deployment) or _default_backing_root()
+
+
+def _warn_legacy_backing_path(path: Path, sandbox_id: str) -> None:
+    key = str(path)
+    with _LEGACY_WARNING_LOCK:
+        if key in _LEGACY_WARNING_PATHS:
+            return
+        _LEGACY_WARNING_PATHS.add(key)
+    logger.warning(
+        "Using legacy Lite backing path %s for sandbox %s because the "
+        "instance-scoped root has no entry; move it manually or set "
+        "JIUWENBOX_LITE_BACKING_ROOT to reuse the legacy root",
+        path,
+        sandbox_id,
+    )
+
+
+def _backing_path(kind: str, sandbox_id: str, deployment: Deployment | None = None) -> str:
+    """Resolve a per-sandbox directory, falling back to legacy shared data.
+
+    The pre-instance-scoped default root was shared by every instance and
+    worker under the same uid, so ownership of its entries cannot be
+    determined safely. Leave that tree in place and resolve existing sandbox
+    entries from it when the new instance-scoped root has no entry yet.
+    """
+    explicit = _explicit_backing_root(deployment)
+    root = Path(explicit) if explicit else Path(_default_backing_root())
+    candidate = root / kind / sandbox_id
+    if not explicit and not (candidate.exists() or candidate.is_symlink()):
+        legacy = Path(_legacy_default_backing_root()) / kind / sandbox_id
+        if legacy.exists() or legacy.is_symlink():
+            _warn_legacy_backing_path(legacy, sandbox_id)
+            return str(legacy)
+    return str(candidate)
 
 
 def _workspace_of(sandbox_id: str, deployment: Deployment | None = None) -> str:
@@ -149,7 +230,7 @@ def _workspace_of(sandbox_id: str, deployment: Deployment | None = None) -> str:
     the engine's PolicyEngine rejects bind sources inside the reserved
     workspace subtree before a sandbox can start.
     """
-    return str(Path(_backing_root(deployment)) / "workspaces" / sandbox_id)
+    return _backing_path("workspaces", sandbox_id, deployment)
 
 
 def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None) -> str:
@@ -162,24 +243,92 @@ def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None)
     keeps managed directories isolated while still letting repeated runs of
     one sandbox reuse the same storage.
     """
-    return str(Path(_backing_root(deployment)) / "sandboxes" / sandbox_id)
+    return _backing_path("sandboxes", sandbox_id, deployment)
+
+
+async def _acquire_serial_lock(lock: asyncio.Lock, cancel: asyncio.Event) -> bool:
+    """Acquire *lock* while staying cancellable via *cancel*; never leaks *lock*."""
+    if cancel.is_set():
+        return False
+    acquire_task = asyncio.create_task(lock.acquire())
+    cancel_task = asyncio.create_task(cancel.wait())
+    acquired = False
+    try:
+        done, _ = await asyncio.wait(
+            (acquire_task, cancel_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if acquire_task in done and not acquire_task.cancelled():
+            if not cancel.is_set():
+                acquired = True
+                return True
+        return False
+    finally:
+        cancel_task.cancel()
+        if not acquired:
+            if not acquire_task.done():
+                acquire_task.cancel()
+                try:
+                    await acquire_task
+                except asyncio.CancelledError:
+                    pass
+                else:
+                    lock.release()
+            elif not acquire_task.cancelled():
+                lock.release()
 
 
 @dataclass
 class _LiteState:
     """Per-sandbox adapter state. Object identity is the generation token."""
 
-    inflight: int = 0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    cancel: asyncio.Event | None = None
+    active: set[asyncio.Event] = field(default_factory=set)
+    cleanup_failed: bool = False
     resolution: ResolutionSession | None = None
+    execution_mode: str = "persistent"
+    generation_id: str = field(default_factory=lambda: "gen-" + uuid.uuid4().hex)
+    # Used only when execution_mode == "persistent" (one_shot stays concurrent).
+    serial_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    starting: bool = False
+    start_cancel: asyncio.Event | None = None
     # Once closing, no new command is accepted, but the object stays in
-    # _states until cleanup confirms the in-flight run was reclaimed.
+    # _states until all calls drain. _pending guards workspace reuse.
     closing: bool = False
+
+    @property
+    def inflight(self) -> int:
+        """Count running/queued calls plus any in-flight persistent startup."""
+        return len(self.active) + (1 if self.starting else 0)
+
+    def close(self) -> None:
+        """Close admission and signal both running, queued, and starting calls."""
+        self.closing = True
+        if self.resolution is not None:
+            self.resolution.cancelled = True
+        if self.start_cancel is not None:
+            self.start_cancel.set()
+        for event in self.active:
+            event.set()
+
+
+def _state_ready(state: _LiteState | None) -> bool:
+    if state is None or state.closing:
+        return False
+    return state.resolution is None and not state.starting
+
+
+def _engine_needs_close(engine: object | None, state: _LiteState | None = None) -> bool:
+    if engine is None:
+        return False
+    if state is not None and state.execution_mode == "persistent":
+        return True
+    if getattr(engine, "has_live_instance", False) or getattr(engine, "_instance", None) is not None:
+        return True
+    return bool(getattr(engine, "_pending_mounts", None))
 
 
 class LiteRuntime(RuntimeAdapter):
-    """Runtime adapter for one-shot Lite sandboxes."""
+    """Runtime adapter for Enclio zero-privilege Lite sandboxes."""
 
     def __init__(
         self,
@@ -189,7 +338,9 @@ class LiteRuntime(RuntimeAdapter):
         # Host facts are built lazily when no deployment is injected.
         self._deployment = deployment if deployment is not None else build_default_deployment()
         self._injected_engine = engine
+        self._coordinator = InstanceCoordinator(self._deployment.max_resident_instances)
         self._policies: dict[str, SandboxPolicy] = {}
+        self._prepared_plans: dict[str, tuple[bytes | None, CompiledPlan]] = {}
         self._states: dict[str, _LiteState] = {}
         # Per-sandbox engine instances. The engine snapshots its deployment
         # (including backing_root) at construction, so isolation requires one
@@ -205,12 +356,23 @@ class LiteRuntime(RuntimeAdapter):
             backing_root=_sandbox_backing_root(sandbox_id, self._deployment),
         )
 
+    def _existing_engine(self, sandbox_id: str) -> LiteSandboxEngine | None:
+        if self._injected_engine is not None:
+            return self._injected_engine
+        return self._engines.get(sandbox_id)
+
     def _engine_for(self, sandbox_id: str) -> LiteSandboxEngine:
         if self._injected_engine is not None:
             return self._injected_engine
         eng = self._engines.get(sandbox_id)
         if eng is None:
-            eng = LiteSandboxEngine(self._deployment_for(sandbox_id))
+            eng = LiteSandboxEngine(
+                self._deployment_for(sandbox_id),
+                coordinator=self._coordinator,
+            )
+            prepared = self._prepared_plans.get(sandbox_id)
+            if prepared is not None:
+                eng.load_prepared_policy(*prepared)
             self._engines[sandbox_id] = eng
         return eng
 
@@ -270,6 +432,7 @@ class LiteRuntime(RuntimeAdapter):
         # identity serves as the generation token: we install it before DNS
         # starts and verify it is still current before publishing the policy.
         mode = spec.network.mode.value
+        execution_mode = spec.lite.execution_mode
 
         # Pre-check workspace and inflight state before the (possibly slow)
         # DNS resolution. This matches the pre-existing ordering and ensures
@@ -288,22 +451,89 @@ class LiteRuntime(RuntimeAdapter):
                 "run(s); refusing to open a new generation before reclamation"
             )
 
-        # Reserve the new generation before DNS and retire any pending start.
+        # Determine whether a prior physical instance or pending mount must be reclaimed.
+        prev_engine = self._existing_engine(sandbox_id) if previous is not None else self._engines.get(sandbox_id)
+        candidate_close = getattr(prev_engine, "close_instance", None) if prev_engine is not None else None
+        needs_reclaim = callable(candidate_close) and _engine_needs_close(prev_engine, previous)
+        prev_close_fn = candidate_close if needs_reclaim else None
+
+        # Reserve the new generation before any await (instance reclamation or DNS).
+        # If reclaiming a live predecessor, close its intake immediately so no exec()
+        # can enter while close_instance() is in flight.
         previous_resolution = previous.resolution if previous is not None else None
         if previous_resolution is not None:
             previous_resolution.cancelled = True
+        if needs_reclaim and previous is not None:
+            previous.close()
         session = ResolutionSession(timeout=DNS_RESOLUTION_BUDGET) if mode == "isolated" else None
-        generation = _LiteState(resolution=session)
+        generation = _LiteState(
+            resolution=session,
+            execution_mode=execution_mode,
+            starting=needs_reclaim or execution_mode == "persistent",
+        )
         self._states[sandbox_id] = generation
+        try:
+            return await self._finish_create(
+                sandbox_id,
+                spec,
+                env,
+                ws=ws,
+                execution_mode=execution_mode,
+                previous=previous,
+                previous_resolution=previous_resolution,
+                prev_close_fn=prev_close_fn,
+                needs_reclaim=needs_reclaim,
+                session=session,
+                generation=generation,
+            )
+        finally:
+            generation.starting = False
+            generation.start_cancel = None
 
+    async def _finish_create(
+        self,
+        sandbox_id: str,
+        spec: SecurityPolicy,
+        env: dict[str, str] | None,
+        *,
+        ws: str,
+        execution_mode: str,
+        previous: _LiteState | None,
+        previous_resolution: ResolutionSession | None,
+        prev_close_fn,
+        needs_reclaim: bool,
+        session: ResolutionSession | None,
+        generation: _LiteState,
+    ) -> None:
         def _rollback_generation() -> None:
-            """Restore a settled predecessor if this generation still owns the slot."""
+            """Restore an untouched settled predecessor if this generation still owns the slot."""
             if self._states.get(sandbox_id) is not generation or generation.closing:
                 return
-            if previous is not None and previous_resolution is None:
+            if previous is not None and previous_resolution is None and not needs_reclaim:
                 self._states[sandbox_id] = previous
             else:
                 self._states.pop(sandbox_id, None)
+
+        if needs_reclaim and prev_close_fn is not None:
+            try:
+                reclaimed = await prev_close_fn()
+            except BaseException:
+                self._pending[ws] = sandbox_id
+                _rollback_generation()
+                raise
+            if not reclaimed:
+                self._pending[ws] = sandbox_id
+                _rollback_generation()
+                raise SandboxStateError(
+                    f"previous physical instance for sandbox '{sandbox_id}' could not be reclaimed"
+                )
+            if self._states.get(sandbox_id) is not generation or generation.closing:
+                raise SandboxStateError(
+                    f"sandbox '{sandbox_id}' was stopped or replaced during create; "
+                    "the stale generation is discarded"
+                )
+            if execution_mode != "persistent":
+                generation.starting = False
 
         rules: EgressRules | None = None
         if session is not None:
@@ -357,86 +587,191 @@ class LiteRuntime(RuntimeAdapter):
 
         try:
             policy = to_sandbox_policy(spec, sandbox_id, env, self._deployment, rules=rules)
-            check_deployment(policy, self._deployment_for(sandbox_id))
+            prepared = check_deployment(policy, self._deployment_for(sandbox_id))
+            if execution_mode == "persistent":
+                try:
+                    validate_persistent_policy(policy, prepared[1])
+                except ValueError as exc:
+                    raise PolicyValidationError(str(exc)) from exc
         except Exception:
             _rollback_generation()
             raise
-        self._policies[sandbox_id] = policy
-        generation.resolution = None
+
+        def _publish_policy() -> None:
+            """Atomically publish policy, prepared plan, and engine cache for this generation."""
+            self._policies[sandbox_id] = policy
+            if prepared is not None:
+                self._prepared_plans[sandbox_id] = prepared
+            else:
+                self._prepared_plans.pop(sandbox_id, None)
+            existing_engine = self._existing_engine(sandbox_id)
+            if existing_engine is not None:
+                invalidate = getattr(existing_engine, "invalidate_policy_cache", None)
+                if callable(invalidate):
+                    invalidate()
+                if prepared is not None:
+                    load = getattr(existing_engine, "load_prepared_policy", None)
+                    if callable(load):
+                        load(*prepared)
+
+        if execution_mode == "persistent":
+            engine = self._engine_for(sandbox_id)
+            start_fn = getattr(engine, "start_instance", None)
+            if not callable(start_fn):
+                _rollback_generation()
+                raise PolicyValidationError("configured engine does not support persistent mode")
+            start_cancel = asyncio.Event()
+            generation.starting = True
+            generation.start_cancel = start_cancel
+            generation.resolution = None
+            try:
+                await start_fn(policy, generation.generation_id, cancel=start_cancel)
+            except BaseException as exc:
+                if getattr(engine, "_cleanup_failed", False):
+                    generation.cleanup_failed = True
+                    generation.close()
+                    self._pending[ws] = sandbox_id
+                else:
+                    _rollback_generation()
+                if isinstance(exc, (PolicyValidationError, SandboxStateError, TimeoutError, asyncio.CancelledError)):
+                    raise
+                raise SandboxStateError(f"failed to start persistent sandbox '{sandbox_id}': {exc}") from exc
+
+            if self._states.get(sandbox_id) is not generation or generation.closing:
+                close_fn = getattr(engine, "close_instance", None)
+                if callable(close_fn) and not await close_fn():
+                    self._pending[ws] = sandbox_id
+                raise SandboxStateError(
+                    f"sandbox '{sandbox_id}' was stopped or replaced during create; "
+                    "the stale generation is discarded"
+                )
+            _publish_policy()
+        else:
+            _publish_policy()
+            generation.resolution = None
         return None
 
     # ------------------------------------------------------------------ #
     # 2. stop
     # ------------------------------------------------------------------ #
     async def stop(self, sandbox_id: str, timeout: float = 10.0) -> None:
-        """Close intake, cancel, and wait for the in-flight run to drain.
-
-        Manager's restart calls stop() then immediately create(). Without the
-        wait here (codex #5) create() sees ``inflight > 0`` and the sandbox is
-        left in ERROR until a second Start. Waiting here — with no adapter
-        lock held — lets the following create() succeed as soon as the engine
-        confirms reclamation. The state object is deliberately KEPT in
-        ``_states`` with ``closing`` set so cleanup() can still observe an
-        unconfirmed run; on timeout we return without dropping it.
-        """
+        """Close intake, cancel, wait for inflight to drain, and destroy physical instance."""
         state = self._states.get(sandbox_id)
         if state is None:
             return
-        state.closing = True
-        resolution = state.resolution
-        if resolution is not None:
-            resolution.cancelled = True
-        if state.cancel is not None:
-            state.cancel.set()
+        state.close()
         deadline = time.monotonic() + min(timeout, CLEANUP_WAIT_SECONDS)
         while state.inflight > 0 and time.monotonic() < deadline:
             await asyncio.sleep(CLEANUP_POLL_SECONDS)
+        if self._states.get(sandbox_id) is not state:
+            return
+        workspace = _workspace_of(sandbox_id, self._deployment)
+        engine = self._existing_engine(sandbox_id)
+        needs_close = _engine_needs_close(engine, state)
+        if state.inflight > 0:
+            if needs_close:
+                state.cleanup_failed = True
+                self._pending[workspace] = sandbox_id
+                raise SandboxStateError(
+                    f"stop for persistent sandbox '{sandbox_id}' timed out with "
+                    f"{state.inflight} run(s) still in flight; physical instance not confirmed destroyed"
+                )
+            return
+        if needs_close:
+            close_fn = getattr(engine, "close_instance", None)
+            if callable(close_fn):
+                remaining = max(0.1, deadline - time.monotonic())
+                if not await close_fn(timeout=remaining):
+                    state.cleanup_failed = True
+                    self._pending[workspace] = sandbox_id
+                    raise SandboxStateError(
+                        f"stop for persistent sandbox '{sandbox_id}' failed to confirm "
+                        "physical instance destruction"
+                    )
+                if self._states.get(sandbox_id) is state:
+                    state.cleanup_failed = False
+                    self._pending.pop(workspace, None)
 
     # ------------------------------------------------------------------ #
     # 3. is_running
     # ------------------------------------------------------------------ #
     async def is_running(self, sandbox_id: str) -> bool:
         """Whether this logical sandbox can still accept commands (memory only)."""
-        state = self._states.get(sandbox_id)
-        return state is not None and not state.closing and state.resolution is None
+        return _state_ready(self._states.get(sandbox_id))
 
     # ------------------------------------------------------------------ #
-    # 4. exec — the only direct engine.run() call site
+    # 4. exec — persistent (serial) and one_shot (concurrent) dispatch
     # ------------------------------------------------------------------ #
-    async def exec(self, sandbox_id: str, request: RuntimeExecRequest) -> ExecResult:
-        """Run one command: serialize per sandbox, re-check state, count inflight."""
-        state = self._states.get(sandbox_id)
-        if state is None or state.closing or state.resolution is not None:
-            raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
-
-        async with state.lock:
-            if self._states.get(sandbox_id) is not state or state.closing:
+    async def _run_persistent_dispatch(
+        self,
+        sandbox_id: str,
+        state: _LiteState,
+        *,
+        command: CommandRequest | None = None,
+        file_op: FileOpRequest | None = None,
+    ) -> RunResult:
+        ev = asyncio.Event()
+        state.active.add(ev)
+        locked = False
+        try:
+            locked = await _acquire_serial_lock(state.serial_lock, ev)
+            if not locked or self._states.get(sandbox_id) is not state or state.closing:
                 raise SandboxStateError(
                     f"sandbox '{sandbox_id}' was stopped or replaced while queued"
                 )
-            ev = asyncio.Event()
-            state.cancel = ev
-            state.inflight += 1
-            try:
-                result = await self._engine_for(sandbox_id).run(
-                    self._policies[sandbox_id],
-                    CommandRequest(
-                        argv=tuple(request.command),
-                        cwd=request.workdir,
-                        env=dict(request.env or {}),
-                        stdin=request.stdin_data or b"",
-                        timeout_seconds=request.timeout,
-                    ),
-                    cancel=ev,
-                )
-                if _status_value(result.status) == "cleanup_error":
-                    # Reclamation was NOT confirmed: close intake and mark the
-                    # workspace pending so no later run can overlap leftovers.
-                    state.closing = True
-                    self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
-            finally:
-                state.inflight -= 1
-                state.cancel = None
+            result = await self._engine_for(sandbox_id).run_persistent(
+                self._policies[sandbox_id],
+                state.generation_id,
+                command=command,
+                file_op=file_op,
+                cancel=ev,
+            )
+            if _status_value(result.status) == "cleanup_error" or not result.cleanup_complete:
+                state.cleanup_failed = True
+                state.close()
+                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                if _status_value(result.status) != "cleanup_error":
+                    raise SandboxStateError(f"run {result.run_id} cleanup unconfirmed")
+            return result
+        finally:
+            if locked:
+                state.serial_lock.release()
+            state.active.discard(ev)
+
+    async def exec(self, sandbox_id: str, request: RuntimeExecRequest) -> ExecResult:
+        """Run one command: persistent serializes via serial_lock; one_shot stays concurrent."""
+        state = self._states.get(sandbox_id)
+        if not _state_ready(state):
+            raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
+
+        cmd = CommandRequest(
+            argv=tuple(request.command),
+            cwd=request.workdir,
+            env=dict(request.env or {}),
+            stdin=request.stdin_data or b"",
+            timeout_seconds=request.timeout,
+        )
+        if state.execution_mode == "persistent":
+            result = await self._run_persistent_dispatch(sandbox_id, state, command=cmd)
+            return to_exec_result(result)
+
+        # one_shot: preserve existing lock-free same-sandbox concurrency (9aa904c1c).
+        ev = asyncio.Event()
+        state.active.add(ev)
+        try:
+            result = await self._engine_for(sandbox_id).run(
+                self._policies[sandbox_id],
+                cmd,
+                cancel=ev,
+            )
+            if _status_value(result.status) == "cleanup_error" or not result.cleanup_complete:
+                state.cleanup_failed = True
+                state.close()
+                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                if _status_value(result.status) != "cleanup_error":
+                    raise SandboxStateError(f"run {result.run_id} cleanup unconfirmed")
+        finally:
+            state.active.remove(ev)
         return to_exec_result(result)
 
     # ------------------------------------------------------------------ #
@@ -471,36 +806,67 @@ class LiteRuntime(RuntimeAdapter):
         """Cancel, wait for inflight to drain, then drop cached state.
 
         Never deletes the workspace — that is the user's project directory.
-        The engine already reclaimed its per-run temp resources. The state is
-        removed only once inflight reaches zero; otherwise it is kept so the
-        unconfirmed run remains observable via ``_pending``.
+        Keep live calls registered until they drain. After that, logical
+        deletion can finish even if the engine could not confirm reclamation.
+        In that case _pending continues to block workspace reuse.
         """
+        workspace = _workspace_of(sandbox_id, self._deployment)
         state = self._states.get(sandbox_id)
         if state is not None:
-            state.closing = True
-            resolution = state.resolution
-            if resolution is not None:
-                resolution.cancelled = True
-            if state.cancel is not None:
-                state.cancel.set()
+            state.close()
             deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
             while state.inflight > 0 and time.monotonic() < deadline:
                 await asyncio.sleep(CLEANUP_POLL_SECONDS)
+            if self._states.get(sandbox_id) is not state:
+                return
             if state.inflight > 0:
-                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                self._pending[workspace] = sandbox_id
                 raise SandboxStateError(
                     f"cleanup for sandbox '{sandbox_id}' unconfirmed: "
                     f"{state.inflight} run(s) still in flight"
                 )
-            # Reclamation is confirmed: honour create()'s promise that the
-            # workspace becomes reusable once the previous run is reclaimed.
-            self._pending.pop(_workspace_of(sandbox_id, self._deployment), None)
+            engine = self._existing_engine(sandbox_id)
+            if _engine_needs_close(engine, state):
+                close_fn = getattr(engine, "close_instance", None)
+                if callable(close_fn):
+                    remaining = max(0.1, deadline - time.monotonic())
+                    if not await close_fn(timeout=remaining):
+                        state.cleanup_failed = True
+                        self._pending[workspace] = sandbox_id
+                    elif self._states.get(sandbox_id) is state:
+                        state.cleanup_failed = False
+            if self._states.get(sandbox_id) is not state:
+                return
+            if state.cleanup_failed:
+                # exec()/close_instance() already fenced this workspace. Let Manager finish deletion.
+                logger.warning(
+                    "Lite sandbox %s drained with unconfirmed cleanup; workspace reuse blocked",
+                    sandbox_id,
+                )
+            else:
+                # A prior drain timeout is now resolved.
+                self._pending.pop(workspace, None)
             self._states.pop(sandbox_id, None)
+            self._policies.pop(sandbox_id, None)
+            self._prepared_plans.pop(sandbox_id, None)
+            self._engines.pop(sandbox_id, None)
+            return
+
+        engine = self._engines.get(sandbox_id)
+        if _engine_needs_close(engine):
+            close_fn = getattr(engine, "close_instance", None)
+            if callable(close_fn):
+                if not await close_fn():
+                    self._pending[workspace] = sandbox_id
+        if self._states.get(sandbox_id) is not None:
+            return
         self._policies.pop(sandbox_id, None)
-        self._engines.pop(sandbox_id, None)
+        self._prepared_plans.pop(sandbox_id, None)
+        if self._engines.get(sandbox_id) is engine:
+            self._engines.pop(sandbox_id, None)
 
     # ------------------------------------------------------------------ #
-    # 11-14. file methods — implemented via exec()/engine.run() in sandbox
+    # 11-14. file methods — native in-sandbox worker (persistent) / helper (one_shot)
     # ------------------------------------------------------------------ #
     async def _run_helper(
         self,
@@ -510,11 +876,25 @@ class LiteRuntime(RuntimeAdapter):
         stdin: bytes = b"",
         timeout: float | None = None,
     ) -> ExecResult:
-        """Single file-op entry: reuse exec so lock/recheck/inflight apply."""
+        """Single file-op entry for one_shot mode."""
         return await self.exec(
             sandbox_id,
             RuntimeExecRequest(command=argv, stdin_data=stdin, timeout=timeout),
         )
+
+    async def _run_native_file_op(
+        self,
+        sandbox_id: str,
+        op: FileOpRequest,
+    ) -> RunResult:
+        state = self._states.get(sandbox_id)
+        if not _state_ready(state):
+            raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
+        return await self._run_persistent_dispatch(sandbox_id, state, file_op=op)
+
+    def _is_persistent_sandbox(self, sandbox_id: str) -> bool:
+        state = self._states.get(sandbox_id)
+        return state is not None and state.execution_mode == "persistent"
 
     async def write_file(
         self,
@@ -527,17 +907,32 @@ class LiteRuntime(RuntimeAdapter):
     ) -> RuntimeFileOpResult:
         policy = self._policies.get(sandbox_id)
         _check_path(sandbox_path, policy)
-        script = (
-            'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
-            if mkdir_parents
-            else 'cat > "$1"'
-        )
-        if mode is not None:
-            script += f' && chmod {mode:o} "$1"'
+        if self._is_persistent_sandbox(sandbox_id):
+            try:
+                res = await self._run_native_file_op(
+                    sandbox_id,
+                    FileOpRequest(
+                        operation="write_file",
+                        path=sandbox_path,
+                        content=content,
+                        mkdir_parents=mkdir_parents,
+                        mode=mode,
+                    ),
+                )
+                r = to_exec_result(res)
+            except TimeoutError as exc:
+                return RuntimeFileOpResult(ok=False, error="timeout", detail=str(exc))
+            except SandboxStateError as exc:
+                return RuntimeFileOpResult(ok=False, error="sandbox_state", detail=str(exc))
+            return _map_write_error(r)
         try:
             r = await self._run_helper(
                 sandbox_id,
-                ["bash", "-c", script, "lite-write", sandbox_path],
+                [
+                    "python3", "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+                    sandbox_path, "1" if mkdir_parents else "0",
+                    f"{mode:o}" if mode is not None else "", str(len(content)),
+                ],
                 stdin=content,
             )
         except SandboxStateError as exc:
@@ -549,6 +944,25 @@ class LiteRuntime(RuntimeAdapter):
     ) -> RuntimeFileOpResult:
         policy = self._policies.get(sandbox_id)
         _check_path(sandbox_path, policy)
+        if self._is_persistent_sandbox(sandbox_id):
+            try:
+                res = await self._run_native_file_op(
+                    sandbox_id,
+                    FileOpRequest(operation="read_file", path=sandbox_path),
+                )
+                status = _status_value(res.status)
+                if status == "exited" and res.exit_code == 0:
+                    if len(res.stdout) > MAX_READ_BYTES:
+                        return RuntimeFileOpResult(
+                            ok=False, error="too_large", detail="read result exceeds MAX_READ_BYTES"
+                        )
+                    return RuntimeFileOpResult(ok=True, content=res.stdout)
+                r = to_exec_result(res)
+            except TimeoutError as exc:
+                return RuntimeFileOpResult(ok=False, error="timeout", detail=str(exc))
+            except SandboxStateError as exc:
+                return RuntimeFileOpResult(ok=False, error="sandbox_state", detail=str(exc))
+            return _map_file_error(r)
         try:
             r = await self._run_helper(
                 sandbox_id,
@@ -584,6 +998,25 @@ class LiteRuntime(RuntimeAdapter):
     ) -> RuntimeFileOpResult:
         policy = self._policies.get(sandbox_id)
         _check_path(sandbox_path, policy)
+        if self._is_persistent_sandbox(sandbox_id):
+            try:
+                res = await self._run_native_file_op(
+                    sandbox_id,
+                    FileOpRequest(
+                        operation="list_dir",
+                        path=sandbox_path,
+                        recursive=recursive,
+                        max_depth=max_depth,
+                        include_files=include_files,
+                        include_dirs=include_dirs,
+                    ),
+                )
+                r = to_exec_result(res)
+            except TimeoutError as exc:
+                return RuntimeFileOpResult(ok=False, error="timeout", detail=str(exc))
+            except SandboxStateError as exc:
+                return RuntimeFileOpResult(ok=False, error="sandbox_state", detail=str(exc))
+            return _map_list_result(r)
         script = _LIST_DIR_SCRIPT
         argv = [
             "python3", "-S", "-c", script, sandbox_path,
@@ -608,6 +1041,23 @@ class LiteRuntime(RuntimeAdapter):
     ) -> RuntimeFileOpResult:
         policy = self._policies.get(sandbox_id)
         _check_path(sandbox_path, policy)
+        if self._is_persistent_sandbox(sandbox_id):
+            try:
+                res = await self._run_native_file_op(
+                    sandbox_id,
+                    FileOpRequest(
+                        operation="search_files",
+                        path=sandbox_path,
+                        patterns=tuple(patterns),
+                        exclude_patterns=tuple(exclude_patterns or ()),
+                    ),
+                )
+                r = to_exec_result(res)
+            except TimeoutError as exc:
+                return RuntimeFileOpResult(ok=False, error="timeout", detail=str(exc))
+            except SandboxStateError as exc:
+                return RuntimeFileOpResult(ok=False, error="sandbox_state", detail=str(exc))
+            return _map_list_result(r)
         argv = [
             "python3", "-S", "-c", _SEARCH_FILES_SCRIPT, sandbox_path,
             json.dumps(list(patterns)),
@@ -648,6 +1098,7 @@ def _egress_rules_from_policy(
     resolved = build_network_rules(spec.network.egress, session)
     return EgressRules(
         default_deny=resolved.default_deny,
+        allow_dns=resolved.allow_dns,
         allowed_ips=tuple(resolved.allowed_ips),
         blocked_ips=tuple(resolved.blocked_ips),
         allowed_ports=tuple(resolved.allowed_ports),
@@ -697,7 +1148,9 @@ def to_sandbox_policy(
     )
 
 
-def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
+def check_deployment(
+    policy: SandboxPolicy, deployment: Deployment,
+) -> tuple[bytes | None, CompiledPlan]:
     """Reject policies this host cannot honour, before any command runs."""
     # A bwrap path that merely looks absolute is not enough: a missing
     # binary would surface as setup_error on the first exec (codex #4).
@@ -733,7 +1186,10 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
     # CIDR format and budget (E18).
     try:
         package_root = str(Path(__file__).resolve().parents[2])
-        compile_plan(policy, snapshot_deployment(deployment, package_root))
+        dep_snapshot = snapshot_deployment(deployment, package_root)
+        policy_snap = snapshot_policy(policy, dep_snapshot)
+        plan = compile_plan_from_snapshot(policy_snap, dep_snapshot)
+        cache_key = policy_snap.key
     except ValueError as exc:
         raise PolicyValidationError(
             f"Lite policy cannot be compiled by the engine: {exc}"
@@ -751,6 +1207,7 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
                 "cgroup limits are configured but no writable cgroup backend is "
                 "available; Lite cannot run sandboxes with resource limits here"
             )
+    return cache_key, plan
 
 
 # ---------------------------------------------------------------------- #
@@ -873,6 +1330,60 @@ def _map_list_result(r: ExecResult) -> RuntimeFileOpResult:
 # ---------------------------------------------------------------------- #
 # Sandbox-side helper scripts (python3 -S, stdlib only)
 # ---------------------------------------------------------------------- #
+_WRITE_FILE_SCRIPT = r'''
+import os, stat, sys, tempfile
+
+_, path, parents, mode, size = sys.argv[1:]
+if mode and not 0 <= int(mode, 8) <= 0o777:
+    sys.exit("only ordinary permission bits are supported")
+parent = os.path.dirname(path)
+if parents == "1":
+    os.makedirs(parent, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=parent, prefix=".lite-write-")
+try:
+    with os.fdopen(fd, "wb") as out:
+        if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(fd):
+            sys.exit("atomic replacement with an inherited ACL is not supported")
+        remaining = int(size)
+        while remaining:
+            chunk = sys.stdin.buffer.read(min(remaining, 65536))
+            if not chunk:
+                sys.exit("incomplete file upload")
+            out.write(chunk)
+            remaining -= len(chunk)
+        out.flush()
+        # Another upload may have replaced the destination while stdin was streaming.
+        try:
+            old = os.lstat(path)
+        except FileNotFoundError:
+            old = None
+        if old is not None:
+            if stat.S_ISDIR(old.st_mode):
+                sys.exit(45)
+            if not stat.S_ISREG(old.st_mode) or old.st_nlink != 1:
+                sys.exit("atomic write requires a regular file with one link")
+            if not os.access(path, os.W_OK):
+                sys.exit(13)
+
+            if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(path):
+                sys.exit("atomic replacement of a file with an ACL is not supported")
+
+            created = os.fstat(fd)
+            if (created.st_uid, created.st_gid) != (old.st_uid, old.st_gid):
+                os.fchown(fd, old.st_uid, old.st_gid)
+            permissions = old.st_mode & 0o777
+        else:
+            mask = os.umask(0o077)
+            os.umask(mask)
+            permissions = 0o666 & ~mask
+        os.fchmod(fd, int(mode, 8) if mode else permissions)
+    os.replace(tmp, path)
+    tmp = None
+finally:
+    if tmp is not None:
+        os.unlink(tmp)
+'''
+
 # Explicit exit-code protocol for read: 44 missing, 45 is-directory. The
 # caller strips base64 whitespace before strict decoding (GNU base64 folds
 # at 76 columns by default).

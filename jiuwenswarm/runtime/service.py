@@ -3111,9 +3111,13 @@ class AgentRuntime:
 
                     team_manager = get_team_manager(request.channel_id)
 
+                    def team_round_active(session_id: str, generation: int) -> bool:
+                        del generation
+                        return bool(team_manager.is_round_active(session_id))
+
                     def team_work_active(session_id: str, generation: int) -> bool:
                         return (
-                            team_manager.is_round_active(session_id)
+                            team_round_active(session_id, generation)
                             or team_manager.has_stream_task(
                                 session_id, generation=generation,
                             )
@@ -3167,6 +3171,7 @@ class AgentRuntime:
                         channel_id=request.channel_id or "default",
                         permission_delivery=team_permission_delivery(request),
                         team_work_active=team_work_active,
+                        team_round_active=team_round_active,
                     )
                 else:
                     def operation() -> AsyncIterator[RuntimeEvent]:
@@ -4086,12 +4091,13 @@ class AgentRuntime:
 
     async def prepare_team_plan_switch(
         self, *, session_id: str, target_mode: str, channel_id: str, user_id: str,
-    ) -> Callable[[], None] | None:
+    ) -> tuple[str, Callable[[], None]] | None:
+        """Carry the original creator across the asynchronous Team Plan admission check."""
         from jiuwenswarm.enterprise.edition import is_enterprise
         from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError, prepare_team_plan_admission
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
-            mode_switch_session_visible_to,
+            mode_switch_channel_owns,
             normalize_switchable_session_mode,
             session_mode_switch_blocker,
         )
@@ -4100,14 +4106,16 @@ class AgentRuntime:
                 or normalize_switchable_session_mode(target_mode) != target_mode or is_enterprise()):
             return None  # switch_session_mode owns the existing input checks.
         metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
-        if not metadata or not mode_switch_session_visible_to(metadata, channel_id=channel_id, user_id=user_id):
+        if not metadata or not mode_switch_channel_owns(metadata, channel_id):
             return None
         if normalize_switchable_session_mode(metadata.get("mode")) == target_mode:
             return None
         if session_mode_switch_blocker(metadata) is not None or self._session_mode_switch_busy_reason(session_id):
             return None
+        initial_creator = str(metadata.get("user_id") or "").strip()
         try:
-            return await prepare_team_plan_admission(session_id, lambda: self._team_plan_generation(session_id))
+            recheck = await prepare_team_plan_admission(session_id, lambda: self._team_plan_generation(session_id))
+            return initial_creator, recheck
         except TeamPlanAdmissionError as exc:
             raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
 
@@ -4124,7 +4132,8 @@ class AgentRuntime:
         from jiuwenswarm.server.runtime.session.session_metadata import (
             commit_session_permission_selection,
             get_session_metadata,
-            mode_switch_session_visible_to,
+            mode_switch_channel_owns,
+            mode_switch_metadata_matches,
             session_mode_switch_blocker,
         )
 
@@ -4132,9 +4141,7 @@ class AgentRuntime:
         if is_enterprise() or request.channel_id != "web":
             raise SessionModeSwitchError("permission control unavailable", code="BAD_REQUEST")
         metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
-        if not metadata or not mode_switch_session_visible_to(
-            metadata, channel_id=request.channel_id, user_id=request.user_id or "",
-        ):
+        if not metadata or not mode_switch_channel_owns(metadata, request.channel_id):
             raise SessionModeSwitchError("session not found", code="NOT_FOUND")
 
         def team_permission_locked(record: dict[str, Any]) -> bool:
@@ -4172,6 +4179,8 @@ class AgentRuntime:
                          and selected.get("bound_team_name") == metadata["team_name"])
             return {"permission_selection": selected, "ready": ready, "read_only": True,
                     "reason": None if ready else "team_not_bound"}
+        # Personal Web shares permission controls. Only guard against a change of creator while waiting.
+        initial_creator = str(metadata.get("user_id") or "").strip()
         manager = await self._get_request_manager(request)
         live = manager.get_session_permission_status(request.channel_id, sid)
         if live and live["isolated"]:
@@ -4179,8 +4188,8 @@ class AgentRuntime:
         with lc.resource_lock("project", lc.project_id_for(metadata)), lc.resource_lock("session", sid):
             lc.write_guard(sid, None)
             current = lc.raw_metadata(sid)
-            if not current or not mode_switch_session_visible_to(
-                current, channel_id=request.channel_id, user_id=request.user_id or "",
+            if not current or not mode_switch_metadata_matches(
+                current, channel_id=request.channel_id, expected_creator=initial_creator,
             ):
                 raise SessionModeSwitchError("session not found", code="NOT_FOUND")
             if team_permission_locked(current) or current.get("mode") != metadata.get("mode"):
@@ -4213,7 +4222,7 @@ class AgentRuntime:
         expected_mode: str | None,
         channel_id: str,
         user_id: str,
-        recheck_team_plan: Callable[[], None] | None = None,
+        recheck_team_plan: tuple[str, Callable[[], None]] | None = None,
     ) -> dict[str, Any]:
         """Synchronously commit a Session route while retaining project ownership."""
         from jiuwenswarm.enterprise.edition import is_enterprise
@@ -4226,7 +4235,7 @@ class AgentRuntime:
             SessionModeConflictError,
             compare_and_set_session_mode,
             get_session_metadata,
-            mode_switch_session_visible_to,
+            mode_switch_channel_owns,
             normalize_switchable_session_mode,
             session_mode_switch_blocker,
         )
@@ -4240,10 +4249,14 @@ class AgentRuntime:
         metadata = get_session_metadata(
             session_id, cache_bust=True, enable_writeback=False,
         )
-        if not metadata or not mode_switch_session_visible_to(
-            metadata, channel_id=channel_id, user_id=user_id,
-        ):
+        if not metadata or not mode_switch_channel_owns(metadata, channel_id):
             raise SessionModeSwitchError("session not found", code="NOT_FOUND")
+        initial_creator = str(metadata.get("user_id") or "").strip()
+        recheck = None
+        if recheck_team_plan is not None:
+            prepared_creator, recheck = recheck_team_plan
+            if initial_creator != prepared_creator:
+                raise SessionModeSwitchError("session not found", code="NOT_FOUND")
         blocker = session_mode_switch_blocker(metadata)
         if blocker is not None:
             raise SessionModeSwitchError(blocker, code="BAD_REQUEST")
@@ -4259,7 +4272,7 @@ class AgentRuntime:
         try:
             previous_mode, written, changed = compare_and_set_session_mode(
                 session_id, target_mode, expected_mode,
-                channel_id=channel_id, user_id=user_id, recheck_team_plan=recheck_team_plan,
+                channel_id=channel_id, expected_creator=initial_creator, recheck_team_plan=recheck,
             )
         except (SessionModeConflictError, TeamPlanAdmissionError) as exc:
             raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
@@ -4288,18 +4301,24 @@ class AgentRuntime:
     @staticmethod
     def get_session_mode(*, session_id: str, channel_id: str, user_id: str) -> dict[str, Any]:
         """Return the persisted Session route for an uncertain client retry."""
+        from jiuwenswarm.enterprise.edition import is_enterprise
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
-            mode_switch_session_visible_to,
+            mode_switch_channel_owns,
+            mode_switch_metadata_matches,
             normalize_switchable_session_mode,
         )
 
         metadata = get_session_metadata(
             session_id, cache_bust=True, enable_writeback=False,
         )
-        if not metadata or not mode_switch_session_visible_to(
-            metadata, channel_id=channel_id, user_id=user_id,
-        ):
+        if not metadata:
+            raise SessionModeSwitchError("session not found", code="NOT_FOUND")
+        if is_enterprise():
+            visible = mode_switch_metadata_matches(metadata, channel_id=channel_id, expected_creator=user_id)
+        else:
+            visible = mode_switch_channel_owns(metadata, channel_id)
+        if not visible:
             raise SessionModeSwitchError("session not found", code="NOT_FOUND")
         mode = normalize_switchable_session_mode(metadata.get("mode"))
         if mode is None:
@@ -5569,6 +5588,20 @@ class AgentRuntime:
 
         manager = get_team_manager(request.channel_id)
         session_id = request.session_id or "default"
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            # Enterprise session-live forwards the round output without owning an
+            # execution. Probing interactive waiters would demote every chat to
+            # NONE, so the round loses its persistent busy owner and a short
+            # interaction handoff pushes is_processing=false early (#9035).
+            # Key on the persistent execution instead: the first real user chat
+            # becomes the persistent owner, and later chats act as follow-ups.
+            return (
+                TeamWaiterKind.NONE
+                if self._session_coordinator.has_active_persistent_team_owner(session_id)
+                else TeamWaiterKind.PERSISTENT
+            )
         return (
             TeamWaiterKind.NONE
             if manager.has_interactive_waiter(session_id)
@@ -5998,6 +6031,18 @@ class AgentRuntime:
             from jiuwenswarm.server.runtime.session.end_notifications import ExtensionSessionEndParticipant
 
             self._participant_registry.register_host_run_end(ExtensionSessionEndParticipant())
+        # Reconcile interrupted swaps before any enumeration/install: heal
+        # crash-left backups (invalid target -> rollback, valid -> clear)
+        # and sweep stale staging dirs.
+        try:
+            from jiuwenswarm.server.runtime.extension_package_manager import (
+                reconcile_interrupted_package_swaps,
+            )
+
+            for kind in ("agent_groups", "agent_templates"):
+                reconcile_interrupted_package_swaps(kind)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("interrupted package swap reconcile skipped: %s", exc)
         # Shipped AgentGroups must be usable on first start; a bad package only warns.
         try:
             from jiuwenswarm.server.runtime.extension_package_manager import (

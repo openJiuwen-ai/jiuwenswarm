@@ -1,11 +1,40 @@
 """Exercise TUI RPC scope, file access and persisted plugin selection."""
 
+import json
+from dataclasses import replace
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 import yaml
 
 from jiuwenswarm.agents.harness.common.memory import document_rpc as rpc
 from jiuwenswarm.server.runtime import extension_package_manager as packages
 from jiuwenswarm.server.runtime import managed_memory_http as managed
+
+
+@pytest.mark.parametrize("method", ["memory.status", "memory.list", "memory.edit"])
+async def test_disabled_managed_local_never_starts_for_documents(monkeypatch, method):
+    from jiuwenswarm.common import config as host_config
+    from jiuwenswarm.server.runtime import memory_service
+
+    config = {"memory": {"plugin": {"enabled": False}, "builtin": {"jiuwen": {"mode": "local", "managed": True}}}}
+    monkeypatch.setattr(host_config, "get_config_raw", lambda: config)
+    monkeypatch.setattr(rpc, "get_config", lambda: config)
+    monkeypatch.setattr(rpc, "get_session_metadata", lambda *a, **kw: {"mode": "agent.code.normal"})
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+    monkeypatch.setattr(managed, "bundled_memory_http_config", lambda: (config, {}))
+    monkeypatch.setattr(managed, "bundled_memory_uses_local", lambda _: True)
+    owner = memory_service.BundledMemoryService()
+    monkeypatch.setattr(memory_service, "bundled_memory_service", owner)
+    start = AsyncMock()
+    monkeypatch.setattr(owner, "_start", start)
+    request = rpc.handle_document_memory(method, "", {"session_id": "tui"})
+    if method == "memory.status":
+        assert "disabled" in (await request)["document_error"]
+    else:
+        with pytest.raises(ValueError, match="disabled"):
+            await request
+    start.assert_not_awaited()
 
 
 @pytest.fixture(params=["managed", "local"])
@@ -24,9 +53,12 @@ def environment(monkeypatch, tmp_path, request):
     use_local = request.param == "local"
     monkeypatch.setattr(managed, "bundled_memory_uses_local", lambda config: use_local)
     if use_local:
-        pytest.skip("Local transport retained but disabled during HTTP 0.2.2 rollback")
+        pytest.importorskip("jiuwen_memory_entry.local.install")
         from jiuwen_memory_entry.local import client, discovery
+        from jiuwenswarm.common import config as host_config
 
+        config["memory"]["builtin"]["jiuwen"].update(mode="local", managed=False, install_id="swarm-test")
+        monkeypatch.setattr(host_config, "get_config_raw", lambda: config)
         home = tmp_path / "local-home"
         home.mkdir()
         root = tmp_path / "local-documents"
@@ -36,14 +68,16 @@ def environment(monkeypatch, tmp_path, request):
         token = home / "installs" / "swarm-test" / "token"
         token.parent.mkdir(parents=True)
         token.write_text("test-token")
+        token.with_name("install.json").write_text(json.dumps({
+            "host": "jiuwenswarm", "state": "connected", "connector_id": "swarm-connector",
+        }), encoding="utf-8")
         monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(home))
-        monkeypatch.setattr(managed, "bundled_memory_plugin_options", lambda config: {
-            "install_id": "swarm-test", "agent_id": "main_agent",
-        })
-        monkeypatch.setattr(discovery, "ensure_service", lambda home: discovery.Discovery(
+        monkeypatch.setattr(discovery, "ensure_service", Mock(side_effect=AssertionError("Unexpected start")))
+        monkeypatch.setattr(discovery, "live_discovery", lambda home: discovery.Discovery(
             port=12345, pid=1, instance_nonce="test", protocol=1, home=home.canonical, started_at=0,
         ))
         monkeypatch.setattr(client.ServiceClient, "status", lambda self: {
+            "connector_id": "swarm-connector", "instance_nonce": "test",
             "collective_document": True, "actor": {"agent": ""},
         })
     return metadata, saved
@@ -148,6 +182,36 @@ async def test_unavailable_documents_do_not_block_plugin_selection(environment, 
 
 
 @pytest.mark.parametrize("environment", ["local"], indirect=True)
+@pytest.mark.parametrize("case", ["host", "disconnected", "connector", "nonce", "offline", "invalid_id", "empty_token"])
+async def test_local_documents_require_live_swarm_identity(environment, tmp_path, monkeypatch, case):
+    from jiuwen_memory_entry.local import discovery
+
+    directory = tmp_path / "local-home/installs/swarm-test"
+    record = directory / "install.json"
+    if case in {"host", "disconnected", "connector"}:
+        changes = {"host": {"host": "other"}, "disconnected": {"state": "disconnected"},
+                   "connector": {"connector_id": "another-connector"}}
+        data = json.loads(record.read_text(encoding="utf-8"))
+        record.write_text(json.dumps({**data, **changes[case]}), encoding="utf-8")
+    elif case == "nonce":
+        instance = discovery.live_discovery
+        monkeypatch.setattr(discovery, "live_discovery", lambda home: replace(instance(home), instance_nonce="stale"))
+    elif case == "offline":
+        monkeypatch.setattr(discovery, "live_discovery", lambda home: None)
+    elif case == "invalid_id":
+        rpc.get_config()["memory"]["builtin"]["jiuwen"]["install_id"] = 123
+    else:
+        (directory / "token").write_text("", encoding="utf-8")
+    params = {"session_id": "tui"}
+    status = await rpc.handle_document_memory("memory.status", "", params)
+    assert "document_error" in status and "document_root" not in status
+    for method in ("memory.list", "memory.edit"):
+        with pytest.raises(ValueError):
+            await rpc.handle_document_memory(method, "", params)
+    discovery.ensure_service.assert_not_called()
+
+
+@pytest.mark.parametrize("environment", ["local"], indirect=True)
 def test_local_identity_and_scope_follow_the_configured_install(environment, monkeypatch, tmp_path):
     from jiuwen_memory_entry.local import client
     from jiuwenswarm.agents.harness.common.memory import local_documents
@@ -155,6 +219,7 @@ def test_local_identity_and_scope_follow_the_configured_install(environment, mon
     metadata, _ = environment
     metadata["mode"] = "team.code.normal"
     monkeypatch.setattr(client.ServiceClient, "status", lambda self: {
+        "connector_id": "swarm-connector", "instance_nonce": "test",
         "collective_document": True, "actor": {"agent": "fixed-agent"},
     })
     scope = rpc.resolve_document_scope({"session_id": "tui", "project": "untrusted", "team": "untrusted"})
@@ -164,7 +229,7 @@ def test_local_identity_and_scope_follow_the_configured_install(environment, mon
     home = tmp_path / "local-home"
     (home / "installs/swarm-test/token").unlink()
     with pytest.raises(FileNotFoundError):
-        local_documents.local_document_binding({})
+        local_documents.local_document_binding(rpc.get_config())
 
 
 @pytest.mark.parametrize("root", ["", "relative/path"])
@@ -177,7 +242,7 @@ def test_local_invalid_root_never_falls_back_to_managed(environment, tmp_path, r
         "markdown_store": {"default": {"target": "local", "params": {"root": root}}},
     }}))
     with pytest.raises(ValueError, match="root"):
-        local_documents.local_document_binding({})
+        local_documents.local_document_binding(rpc.get_config())
 
 
 @pytest.mark.parametrize("environment", ["local"], indirect=True)
@@ -185,9 +250,11 @@ def test_local_rejects_non_document_service(environment, monkeypatch):
     from jiuwen_memory_entry.local import client
     from jiuwenswarm.agents.harness.common.memory import local_documents
 
-    monkeypatch.setattr(client.ServiceClient, "status", lambda self: {"collective_document": False})
+    monkeypatch.setattr(client.ServiceClient, "status", lambda self: {
+        "connector_id": "swarm-connector", "instance_nonce": "test", "collective_document": False,
+    })
     with pytest.raises(ValueError, match="document scenes"):
-        local_documents.local_document_binding({})
+        local_documents.local_document_binding(rpc.get_config())
 
 
 async def test_forbidden_toggle_does_not_resolve_documents(environment, monkeypatch):
@@ -221,7 +288,7 @@ def test_bad_local_configuration_does_not_echo_secrets(environment, tmp_path):
 
     (tmp_path / "local-home/service.yaml").write_text('api_key: [test-secret, {')
     with pytest.raises(ValueError, match="check service.yaml") as error:
-        local_documents.local_document_binding({})
+        local_documents.local_document_binding(rpc.get_config())
     assert "test-secret" not in str(error.value)
 
 

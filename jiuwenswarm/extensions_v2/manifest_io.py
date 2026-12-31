@@ -60,7 +60,7 @@ def read_manifest_document(root: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ValueError(f"{MANIFEST_NAME} is missing under {Path(root)}")
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read {path.name}: {exc}") from exc
     if not isinstance(raw, Mapping):

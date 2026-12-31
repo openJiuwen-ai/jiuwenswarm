@@ -528,9 +528,11 @@ async def test_workspace_lock_exact_absolute_key_and_root_drift(tmp_path):
     from openjiuwen.core.runner.callback import AbortError
 
     ws, alice, bob = _members(tmp_path)
-    root = tmp_path.as_posix()
+    # The rail accepts POSIX metadata keys regardless of the host's filesystem.
+    root = f"/{tmp_path.name}"
     ws.workspace_path = root
-    path = f"{root}/artifacts/acceptance-report.md"
+    relative = "artifacts/acceptance-report.md"
+    path = f"{root}/{relative}"
     lock = {"action": "lock", "path": path}
     unlock = dict(lock, action="unlock")
     try:
@@ -543,11 +545,14 @@ async def test_workspace_lock_exact_absolute_key_and_root_drift(tmp_path):
         ws.workspace_path = root
         assert (await alice.run(lock)).data == {"locked": path}
         assert ws.get_lock(path).holder_id == "alice"
-        assert ws.get_lock("artifacts/acceptance-report.md") is None
+        assert ws.get_lock(relative) is ws.get_lock(path)
+        assert not (await bob.run(dict(lock, path=relative))).success
         assert (await bob.run(unlock)).data == {"released": False}
         assert (await alice.run(unlock)).data == {"released": True}
+        assert ws.get_lock(relative) is None
         with pytest.raises(AbortError):
             await alice.run(lock, before_execute=lambda: setattr(ws, "workspace_path", root + "-other"))
+        ws.workspace_path = root
         assert ws.get_lock(path) is None
     finally:
         alice.abilities.teardown_tools()

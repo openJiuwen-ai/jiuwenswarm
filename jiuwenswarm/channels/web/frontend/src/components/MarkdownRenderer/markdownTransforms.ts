@@ -18,14 +18,42 @@ function isClosingFence(line: string, fence: OpenFence): boolean {
   return pattern.test(line);
 }
 
+function isEscapedPipe(text: string, index: number): boolean {
+  let backslashCount = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) {
+    backslashCount += 1;
+  }
+  return backslashCount % 2 === 1;
+}
+
+function splitOnUnescapedPipes(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== '|' || isEscapedPipe(text, index)) continue;
+    parts.push(text.slice(start, index));
+    start = index + 1;
+  }
+
+  parts.push(text.slice(start));
+  return parts;
+}
+
 function splitCollapsedTableRows(line: string): string[] {
   const rows: string[] = [];
   let rowStart = 0;
+  let pendingPipe = -1;
 
-  for (const boundary of line.matchAll(/\|\s*\|/g)) {
-    const boundaryStart = boundary.index;
-    rows.push(line.slice(rowStart, boundaryStart + 1));
-    rowStart = boundaryStart + boundary[0].length - 1;
+  for (let index = 0; index < line.length; index += 1) {
+    if (line[index] !== '|' || isEscapedPipe(line, index)) continue;
+    if (pendingPipe >= 0 && /^\s*$/.test(line.slice(pendingPipe + 1, index))) {
+      rows.push(line.slice(rowStart, pendingPipe + 1));
+      rowStart = index;
+      pendingPipe = -1;
+      continue;
+    }
+    pendingPipe = index;
   }
 
   rows.push(line.slice(rowStart));
@@ -33,10 +61,7 @@ function splitCollapsedTableRows(line: string): string[] {
 }
 
 function getTableCells(row: string): string[] {
-  return row
-    .slice(1, -1)
-    .split('|')
-    .map(cell => cell.trim());
+  return splitOnUnescapedPipes(row.slice(1, -1)).map(cell => cell.trim());
 }
 
 function isDelimiterRow(cells: string[]): boolean {

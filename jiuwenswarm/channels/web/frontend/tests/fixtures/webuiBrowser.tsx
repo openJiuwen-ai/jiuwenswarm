@@ -13,6 +13,7 @@ import { createComponentRendererRegistry } from '../../src/features/webui/render
 import { createWebUIAppRuntime } from '../../src/features/webui/assembly/createWebUIAppRuntime';
 import { WebUIEntryHost } from '../../src/features/webui/react/WebUIEntryHost';
 import { WebUIProvider } from '../../src/features/webui/react/WebUIProvider';
+import { ApplicationMenuProvider } from '../../src/features/webui/react/useApplicationMenu';
 import { browserClientCapabilities } from '../../src/features/webui/client/browserClient';
 import { useChatStore } from '../../src/stores/chatStore';
 import { useSessionStore } from '../../src/stores/sessionStore';
@@ -60,10 +61,12 @@ function LifecycleProbe() {
 createRoot(document.getElementById('root')!).render(lifecycle
   ? <WebUIAppRoot><LifecycleProbe /></WebUIAppRoot>
   : <WebUIProvider runtime={app!.runtime} registry={registry}>
-    <WebUIEntryHost>
-      <SessionSidebar activeNav="chat" onNavigate={() => undefined} onNewSession={() => undefined} showNewSession={false} />
-      <main><button data-testid="webui-fixture-underlying" onClick={() => { underlyingClicks++; }}>Workspace action</button></main>
-    </WebUIEntryHost>
+    <ApplicationMenuProvider appMode="personal">
+      <WebUIEntryHost>
+        <SessionSidebar activeNav="chat" onNavigate={() => undefined} onNewSession={() => undefined} showNewSession={false} />
+        <main><button data-testid="webui-fixture-underlying" onClick={() => { underlyingClicks++; }}>Workspace action</button></main>
+      </WebUIEntryHost>
+    </ApplicationMenuProvider>
   </WebUIProvider>,
 );
 void webClient.connect();

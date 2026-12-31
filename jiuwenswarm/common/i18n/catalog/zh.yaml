@@ -1,5 +1,7 @@
 # 工具 / 中断用户可见模板。key 集合须与 en.yaml 一致。
 
+skills.publish.expert_reference_unsupported: "该 SwarmSkill 的脚本使用了 agent_template，暂不支持发布，请移除专家引用后重试。"
+
 team.smart_permission.mixed_fallback: "本团队的成员或混合能力不支持智能审批，将保留原配置并沿用普通审批。全局智能审批偏好保持不变。"
 
 tools.send_file.silent_forbidden: "静默模式禁止 send_file_to_user；请直接用文件写入工具生成 Skill 目录，不要投递文件给用户。"
@@ -11,6 +13,7 @@ tools.send_file.team_copy_failed: "发送文件失败：无法将团队交付文
 tools.send_file.all_missing: "发送文件失败：所有文件均不存在"
 tools.send_file.duplicate_skipped: "文件已在本次会话发送过，跳过重复投递："
 tools.send_file.missing: "以下文件不存在，未发送："
+tools.send_file.blocked_path: "以下文件不允许发送（软链接、系统目录或凭据文件），未发送："
 tools.send_file.none: "没有可发送的文件"
 tools.send_file.sent: "成功发送 {count} 个文件"
 tools.send_file.copied_to_project: "最终交付文件已位于当前项目目录："

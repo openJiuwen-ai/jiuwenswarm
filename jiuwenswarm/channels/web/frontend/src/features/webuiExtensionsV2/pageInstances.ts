@@ -11,6 +11,7 @@
  */
 
 import { pageComponentCatalog } from '../webui/catalog/componentCatalog';
+import { pageRequestParams } from '../webui/client/requestParams';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import {
   webUIInstanceKey,
@@ -32,9 +33,10 @@ import { requestService } from './serviceRequest';
 import type { ExtensionActivation, Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
-/** Slots whose instance key is the request id of an assistant reply the conversation shows. */
+/** Slots whose instance key is the request id of a reply or a failed turn the conversation shows. */
 export const MESSAGE_SLOTS: readonly string[] = [
   'message.assistant.meta', 'conversation.turn.footer.actions', 'conversation.session.content.after',
+  'message.error.actions',
 ];
 
 export type WebUIRenderFailure =
@@ -251,6 +253,14 @@ export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunnin
     if (!isRunning()) throw new DOMException('WebUI action is no longer current', 'AbortError');
   };
   return {
+    requestParams:
+      !host?.enterWorkspace && (caller.scope === 'application' || (caller.scope === 'session' && caller.sessionId))
+        ? pageRequestParams(
+            caller.activation.signal,
+            combineSignals(signal, caller.activation.signal),
+            caller.scope === 'session' ? caller.sessionId : undefined,
+          )
+        : undefined,
     ...(self.view.activation.extension.httpServices?.length
       ? {
           serviceRequest: (id: string, request: ServiceRequest, lifetime: AbortSignal) => {

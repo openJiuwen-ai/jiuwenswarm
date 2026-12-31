@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { yieldBrowserTask } from '../../utils/yieldBrowserTask';
 import { LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Message, ToolExecution } from '../../types';
-import { MessageItem } from './MessageItem';
+import { ContentAfterSlotHost, MessageItem } from './MessageItem';
 import { ToolGroupDisplay } from './ToolGroupDisplay';
 import { useNow, formatDurationPrecise } from './chatTimelineClock';
 import { useAppearancePart, useBrandImage } from '../../features/webui/react/appearanceBrand';
@@ -12,7 +12,8 @@ import { TeamLeaderAvatar, TimelineAvatar, type ReplyState } from '../TeamMember
 import WaitingStatusIcon from '../../assets/work-mode/status-waiting.svg?react';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
 import { AgentAvatar } from '../AgentAvatar';
-import { useChatStore, useSessionStore } from '../../stores';
+import { parseConversationKey, useChatStore, useSessionStore } from '../../stores';
+import { WebUIHost } from '../../features/webui/react/WebUIHost';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useConversationLeaderIdentity } from '../../features/teamOrganization/leaderIdentity';
 import type { AgentGroupIdentity } from '../../features/agentManagement';
@@ -431,6 +432,103 @@ function CompletedWorkChip({
   );
 }
 
+const REASONING_FOLLOW_THRESHOLD_PX = 32;
+// Start a new text node once the tail grows past this size. No content is truncated.
+const REASONING_TEXT_NODE_SIZE = 8192;
+
+function ReasoningBody({ body, live }: { body: string; live: boolean }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const renderedText = useRef('');
+  const autoScrollRef = useRef(true);
+
+  useLayoutEffect(() => {
+    const text = textRef.current;
+    const previous = renderedText.current;
+    if (!text || previous === body) return;
+
+    const render = () => {
+      renderedText.current = body;
+      if (!body.startsWith(previous)) {
+        text.textContent = body;
+        return;
+      }
+      // This container owns only text nodes. Keep the laid-out prefix intact.
+      const tail = text.lastChild as Text | null;
+      const delta = body.slice(previous.length);
+      if (tail && tail.length < REASONING_TEXT_NODE_SIZE) tail.appendData(delta);
+      else text.append(delta);
+    };
+    if (!previous || !live || typeof requestAnimationFrame === 'undefined') {
+      render();
+      return;
+    }
+    // Multiple mutations before one layout can force a full paragraph reshape in Chromium.
+    const frame = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(frame);
+  }, [body, live]);
+
+  useEffect(() => {
+    const viewport = bodyRef.current;
+    const text = textRef.current;
+    if (!live || !viewport || !text || typeof ResizeObserver === 'undefined') return;
+
+    let lastTop = viewport.scrollTop;
+    let viewportHeight = 0;
+    let textHeight = 0;
+    const bottom = () => Math.max(0, textHeight - viewportHeight);
+    const updateFollow = () => {
+      const top = viewport.scrollTop;
+      if (top < lastTop) {
+        autoScrollRef.current = false;
+      } else if (top > lastTop && bottom() - top <= REASONING_FOLLOW_THRESHOLD_PX) {
+        autoScrollRef.current = true;
+      }
+      lastTop = top;
+    };
+    const handleWheel = (event: WheelEvent) => {
+      // The bottom can move between a wheel gesture and its scroll event.
+      if (event.defaultPrevented || event.ctrlKey || event.shiftKey || event.deltaMode !== event.DOM_DELTA_PIXEL) {
+        return;
+      }
+      if (event.deltaY > 0 && lastTop + event.deltaY >= bottom()) {
+        autoScrollRef.current = true;
+      }
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      // Compare user movement with the previous layout before accounting for newly wrapped lines.
+      const previousBottom = bottom();
+      updateFollow();
+      for (const entry of entries) {
+        if (entry.target === viewport) viewportHeight = entry.contentRect.height;
+        else textHeight = entry.contentRect.height;
+      }
+      // Reflow can clamp scrollTop to a smaller bottom without a user scroll.
+      if (bottom() < previousBottom && lastTop >= bottom() - 1) autoScrollRef.current = true;
+      if (autoScrollRef.current) {
+        viewport.scrollTop = textHeight;
+        lastTop = viewport.scrollTop;
+      }
+    });
+    viewport.addEventListener('scroll', updateFollow);
+    viewport.addEventListener('wheel', handleWheel, { passive: true });
+    observer.observe(viewport);
+    observer.observe(text);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', updateFollow);
+      viewport.removeEventListener('wheel', handleWheel);
+    };
+  }, [live]);
+
+  return (
+    <div ref={bodyRef} className="reasoning-panel__body" data-testid="chat-panel-reasoning-panel-body">
+      <div ref={textRef} data-testid="chat-panel-reasoning-panel-text" />
+    </div>
+  );
+}
+
 function ReasoningSegmentBlock({
   segment,
   agentTemplateName,
@@ -452,8 +550,6 @@ function ReasoningSegmentBlock({
   const userToggledRef = useRef(userToggled);
   userToggledRef.current = userToggled;
   const prevClosedRef = useRef(segment.closed);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const autoScrollRef = useRef(true);
 
   useEffect(() => {
     if (!prevClosedRef.current && segment.closed && !userToggledRef.current) {
@@ -470,17 +566,6 @@ function ReasoningSegmentBlock({
   }, [segment.closed, setOpen]);
 
   const body = segment.text.replace(/\n{3,}/g, '\n\n').trim();
-
-  useEffect(() => {
-    if (!open || segment.closed) {
-      return;
-    }
-    const el = bodyRef.current;
-    if (!el || !autoScrollRef.current) {
-      return;
-    }
-    el.scrollTop = el.scrollHeight;
-  }, [open, segment.closed, body]);
 
   if (!body) {
     return null;
@@ -530,20 +615,7 @@ function ReasoningSegmentBlock({
       </button>
       <div className={clsx('reasoning-panel__collapse', open && 'is-open')}>
         <div className="reasoning-panel__collapse-inner">
-          <div
-            ref={bodyRef}
-            className="reasoning-panel__body"
-            data-testid="chat-panel-reasoning-panel-body"
-            onScroll={() => {
-              const el = bodyRef.current;
-              if (!el) {
-                return;
-              }
-              autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-            }}
-          >
-            {body}
-          </div>
+          <ReasoningBody body={body} live={open && running} />
         </div>
       </div>
     </div>
@@ -696,6 +768,64 @@ export function ChatTimelineList({
     }
     return names;
   }, [renderItems]);
+  const contentAfterSessionId =
+    staticTimeline || workItems
+      ? ''
+      : conversationId
+        ? parseConversationKey(conversationId).sessionId
+        : (sessionId ?? activeSessionId ?? '');
+  const contentAfterRequestIdByTurn = useMemo(() => {
+    const requestIdByTurn = new Map<number, string>();
+    if (!contentAfterSessionId) {
+      return requestIdByTurn;
+    }
+    for (const item of renderItems) {
+      if (
+        item.turnId < 0 ||
+        item.type === 'turnSummary' ||
+        (item.type === 'message' && item.message.isCommandOutput)
+      ) {
+        continue;
+      }
+      let requestId: string | undefined;
+      if (item.type === 'reasoning') {
+        requestId = item.segment.outputOrder?.requestId;
+      } else if (item.type === 'toolGroup') {
+        for (let i = item.executions.length - 1; i >= 0; i -= 1) {
+          const execRequestId = item.executions[i].outputOrder?.requestId;
+          if (execRequestId) {
+            requestId = execRequestId;
+            break;
+          }
+        }
+      } else if (
+        item.type === 'message' &&
+        (item.message.role === 'assistant' || item.message.role === 'system')
+      ) {
+        requestId = item.message.outputOrder?.requestId ?? item.message.teamStream?.requestId;
+      }
+      if (requestId) {
+        requestIdByTurn.set(item.turnId, requestId);
+      }
+    }
+    return requestIdByTurn;
+  }, [contentAfterSessionId, renderItems]);
+  // Keep only the latest turn's mountOnly owner outside VirtualTimeline (at most 1) so an active turn
+  // and its trailing chat.usage_summary survive viewport scrolling without mounting all historical turns.
+  const latestContentAfterRequestId = useMemo(() => {
+    if (!contentAfterSessionId || contentAfterRequestIdByTurn.size === 0) {
+      return undefined;
+    }
+    let latestTurnId = -1;
+    let latestRequestId: string | undefined;
+    for (const [turnId, requestId] of contentAfterRequestIdByTurn) {
+      if (turnId >= latestTurnId) {
+        latestTurnId = turnId;
+        latestRequestId = requestId;
+      }
+    }
+    return latestRequestId;
+  }, [contentAfterSessionId, contentAfterRequestIdByTurn]);
   const timelineScope = staticTimeline ? 'static' : (sessionId ?? 'interactive');
   const persistViewport = !staticTimeline && Boolean(sessionId);
   const resetSessionId = workItems ? timelineScope : activeSessionId;
@@ -763,6 +893,17 @@ export function ChatTimelineList({
       ),
     [renderItems, turnWorkMeta, turnFoldAnchorKeys, streaksForRender, expandedTurns, expandedStreaks],
   );
+  const lastVisibleKeyByTurn = useMemo(() => {
+    const lastKeys = new Map<number, string>();
+    for (const row of displayItems) {
+      if (row.item.turnId < 0) continue;
+      // Slash command outputs (including hidden isCompactTaskStatus records) are standalone
+      // timeline entries and must not steal a turn's trailing content.after slot.
+      if (row.item.type === 'message' && row.item.message.isCommandOutput) continue;
+      lastKeys.set(row.item.turnId, row.item.key);
+    }
+    return lastKeys;
+  }, [displayItems]);
   const incrementallyRenderItems = staticTimeline && incrementalStaticRendering;
   const [staticRenderItemCount, setStaticRenderItemCount] = useState(1);
   const visibleRenderItemCount = incrementallyRenderItems
@@ -868,6 +1009,10 @@ export function ChatTimelineList({
     if (item.type === 'message') {
       const state = emptyReplyStates.get(item.key);
       const src = state && (defaultReply?.[state] ?? defaultReply?.default);
+      const messageContentAfterRequestId =
+        contentAfterSessionId && lastVisibleKeyByTurn.get(item.turnId) === item.key
+          ? contentAfterRequestIdByTurn.get(item.turnId)
+          : undefined;
       // 正文始终展示；hideMeta 只控制时间与操作栏，不参与思考/工具折叠。
       return (
         <Fragment key={`${timelineScope}/${item.key}`}>
@@ -875,6 +1020,11 @@ export function ChatTimelineList({
             message={item.message}
             showAvatar={item.showAvatar}
             hideMeta={item.hideMeta}
+            contentAfterRequestId={messageContentAfterRequestId}
+            contentAfterOwnedExternally={
+              Boolean(messageContentAfterRequestId) && messageContentAfterRequestId === latestContentAfterRequestId
+            }
+            errorActionsSessionId={contentAfterSessionId}
             disableA2UIInteraction={disableA2UIInteraction}
             disableCollapse={disableCollapse}
             enableAssistantAvatar={!isTeamMode}
@@ -1019,42 +1169,70 @@ export function ChatTimelineList({
 
   const renderWithAvatar = (row: TimelineDisplayItem) => {
     const state = replyStates.get(row.item.turnId) ?? 'done';
+    const turnId = row.item.turnId;
+    const turnRequestId = contentAfterSessionId ? contentAfterRequestIdByTurn.get(turnId) : undefined;
+    const isBottomDisplay =
+      Boolean(turnRequestId) &&
+      row.item.type !== 'message' &&
+      lastVisibleKeyByTurn.get(turnId) === row.item.key;
     return (
       <TimelineAvatar.Provider value={{ team: isTeamMode, state, conversationId }}>
         {renderDisplayItem(row)}
+        {isBottomDisplay && turnRequestId ? (
+          <ContentAfterSlotHost
+            key={`${contentAfterSessionId}/${turnRequestId}`}
+            sessionId={contentAfterSessionId}
+            requestId={turnRequestId}
+            ownedExternally={turnRequestId === latestContentAfterRequestId}
+          />
+        ) : null}
       </TimelineAvatar.Provider>
     );
   };
 
+  const contentAfterMountOwner =
+    latestContentAfterRequestId && contentAfterSessionId ? (
+      <WebUIHost
+        key={`content-after-owner/${contentAfterSessionId}/${latestContentAfterRequestId}`}
+        slotId="conversation.session.content.after"
+        sessionId={contentAfterSessionId}
+        instanceKey={latestContentAfterRequestId}
+        mountOnly
+      />
+    ) : null;
+
   if (virtualized) {
     return (
-      <VirtualTimeline
-        key={timelineScope}
-        items={displayItems}
-        renderItem={(item) => (
-          <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
-            {renderWithAvatar(item)}
-          </TimelineRowStateProvider>
-        )}
-        viewportSessionId={persistViewport ? timelineScope : null}
-        initialState={
-          persistViewport
-            ? getSessionTimelineViewport(timelineScope)
-            : viewportByScopeRef.current.get(timelineScope)
-        }
-        onSaveState={(state, token) => {
-          if (persistViewport) {
-            // This cleanup still sees the old session DOM; ChatPanel's shared ref may already show the next one.
-            saveSessionScrollTop(token, state.offset, state.atBottom ?? false);
-            saveSessionTimelineViewport(token, state);
-          } else {
-            viewportByScopeRef.current.set(timelineScope, state);
+      <>
+        {contentAfterMountOwner}
+        <VirtualTimeline
+          key={timelineScope}
+          items={displayItems}
+          renderItem={(item) => (
+            <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
+              {renderWithAvatar(item)}
+            </TimelineRowStateProvider>
+          )}
+          viewportSessionId={persistViewport ? timelineScope : null}
+          initialState={
+            persistViewport
+              ? getSessionTimelineViewport(timelineScope)
+              : viewportByScopeRef.current.get(timelineScope)
           }
-        }}
-        canLoadOlderHistory={canLoadOlderHistory}
-        onLoadOlderHistory={onLoadOlderHistory}
-        historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
-      />
+          onSaveState={(state, token) => {
+            if (persistViewport) {
+              // This cleanup still sees the old session DOM; ChatPanel's shared ref may already show the next one.
+              saveSessionScrollTop(token, state.offset, state.atBottom ?? false);
+              saveSessionTimelineViewport(token, state);
+            } else {
+              viewportByScopeRef.current.set(timelineScope, state);
+            }
+          }}
+          canLoadOlderHistory={canLoadOlderHistory}
+          onLoadOlderHistory={onLoadOlderHistory}
+          historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
+        />
+      </>
     );
   }
   return (
@@ -1065,6 +1243,7 @@ export function ChatTimelineList({
         incrementallyRenderItems ? (staticRenderComplete ? 'complete' : 'pending') : undefined
       }
     >
+      {contentAfterMountOwner}
       {visibleRenderItems.map((item) => (
         <Fragment key={`${timelineScope}/${item.key}`}>{renderWithAvatar(item)}</Fragment>
       ))}

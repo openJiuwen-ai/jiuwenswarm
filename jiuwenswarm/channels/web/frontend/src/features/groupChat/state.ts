@@ -440,3 +440,20 @@ export function updateAttachments<T extends { attachments?: Record<string, unkno
     return { ...record, attachments };
   });
 }
+
+const GROUP_PERMISSION_SOURCES = new Set(['permission_interrupt', 'confirm_interrupt']);
+
+/** Whether a pending group question should render the permission approval bar instead of InteractionPrompt. */
+export function isGroupPermissionQuestion(question: { source?: string } | null | undefined): boolean {
+  return Boolean(question?.source && GROUP_PERMISSION_SOURCES.has(question.source));
+}
+
+/**
+ * Whether an incoming `chat.ask_user_question` payload belongs to this group's question queue.
+ * Permission/confirm cards require an explicit `group_id` match so raw team-stream frames are ignored.
+ */
+export function isGroupQuestionEvent(payload: Record<string, unknown>, groupId: string): boolean {
+  const source = typeof payload.source === 'string' ? payload.source : '';
+  if (source === 'ask_user_interrupt' || source === 'colleague_permission') return true;
+  return GROUP_PERMISSION_SOURCES.has(source) && payload.group_id === groupId;
+}

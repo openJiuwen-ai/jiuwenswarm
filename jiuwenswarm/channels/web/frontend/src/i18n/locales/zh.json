@@ -36,12 +36,18 @@
     "back": "返回登录"
   },
   "enterpriseEntry": {
-    "chooseAgent": "请选择此会话所属的 Agent",
+    "workspace": "企业工作空间",
+    "chooseAgent": "为此会话选择 Agent",
+    "unavailable": "原会话的 Agent 当前不可用，请选择其他 Agent。",
+    "ambiguous": "此链接与多个 Agent 匹配，请选择原会话使用的 Agent。",
+    "search": "搜索 Agent 名称",
+    "clearSearch": "清空搜索",
+    "noResults": "未找到匹配的 Agent，请尝试其他名称。",
     "invalidIdentity": "Identity 未返回用户标识。",
     "emptyTitle": "暂无可用 Agent",
     "backToLogin": "返回登录页",
     "language": "界面语言",
-    "noContext": "当前账号没有可用的Agent，请先在管理面完成授权。",
+    "noContext": "当前账号没有可用的 Agent，请先在管理面完成授权。",
     "loadFailed": "加载 Agent 上下文失败。",
     "switchFailed": "切换身份失败。",
     "noOrganization": "无组织",
@@ -190,6 +196,7 @@
     "rea": "逆向工程",
     "connectorMarket": "扩展",
     "more": "更多",
+    "restoreDefaultMenu": "恢复默认菜单",
     "settings": "设置",
     "logs": "日志",
     "update": "更新",
@@ -282,7 +289,7 @@
     "installedBadge": "已安装",
     "installConfirm": "安装 {{name}} v{{version}}{{size}}？",
     "updateConfirm": "更新 {{name}} 到 v{{version}}{{size}}？",
-    "updateNotice": "将停止正在运行的实例，备份当前完整工作目录（含本地编辑），并将 data/ 和 Git 仓库复制到新版本。",
+    "updateNotice": "更新将停止运行中的实例，保留 data/ 和 .git，并替换其他文件。未提交的本地修改和未跟踪文件可能丢失，请先备份。",
     "installServerWarning": "该应用包含 scripts/app_server.py，将在本机启动服务进程。",
     "installPermissions": "声明权限：{{list}}",
     "installProjectNote": "安装时会为应用创建或绑定项目，供运行和编辑会话使用。",
@@ -297,7 +304,6 @@
     "installTimeout": "安装超时，请稍后在应用列表中确认状态",
     "installSuccess": "已安装 {{name}}",
     "updateSuccess": "已更新 {{name}}",
-    "updateBackupSuccess": "已更新 {{name}}。旧工作目录备份在 {{path}}",
     "runDisabled": "当前部署禁止运行 Hub 应用随包携带的服务器脚本。",
     "projectUnavailable": "无法为应用绑定可用项目，请检查项目后重试。",
     "alreadyInstalled": "该版本已安装",
@@ -330,7 +336,6 @@
     "reinstall": "重新安装",
     "reinstallConfirm": "{{name}} 的安装目录已缺失。删除现有登记并从市场重新安装？",
     "reinstallHint": "已移除失效登记，请在市场页签重新安装。",
-    "uninstallRemoveFiles": "同时删除应用程序文件？（确定=删除程序文件并归档 data/ 与 .git；取消=保留文件）",
     "gitHint": "建议使用 Git 进行细粒度版本管理；市场不会自动提交。",
     "gitUnavailableHint": "当前未检测到可用的 Git；编辑不受影响，但无法做细粒度版本管理。",
     "start": "启动",
@@ -370,11 +375,9 @@
     "deleteCleanFiles": "删除并清理文件",
     "removeKeepSuccess": "已下架，本地文件已保留",
     "deleteCleanSuccess": "应用已删除并清理本地文件",
-    "deleteCleanArchived": "应用已删除并清理本地文件，data 和 .git 已归档到 {{directory}}。",
-    "deleteCleanConfirm": "删除应用“{{name}}”并清理其应用目录？除 data 和 .git 会先归档外，目录内文件将被永久删除，无法恢复。",
+    "deleteCleanConfirm": "确定删除应用“{{name}}”及目录 {{directory}} 中的全部文件（包括 data/ 和 .git）？文件将永久删除，无法恢复。应用存放在该目录之外的数据不会被删除。",
     "cleanupFailed": "应用已下架，目录 {{directory}} 未能完全清理：{{error}}",
     "cleanupFilesystemBusy": "应用已下架，目录 {{directory}} 被占用，未能完全清理，请确认。",
-    "cleanupWithArchive": "{{message}} 归档位置：{{directory}}",
     "cleanupKeptUnverified": "本地文件未删除：应用目录无法核验，已保留：{{directory}}",
     "cleanupKeptProtected": "本地文件未删除：该目录受保护，已保留：{{directory}}",
     "cleanupKeptInUse": "本地文件未删除：该目录仍被其他应用使用，已保留：{{directory}}",
@@ -1454,6 +1457,7 @@
       }
     },
     "models": {
+      "reasoningProfileInvalid": "当前推理配置无效，请检查推理参数和 API 参数值。",
       "affinityCapability": "此服务支持 Ascend KV-Cache 算力亲和",
       "affinityCapabilityDescription": "仅适用于已适配 agent_hint 协议的自定义服务。此项是人工声明，普通连通性测试不验证亲和能力。",
       "affinityAutoDisabled": "模型配置已保存；控制模型不再支持算力亲和，已自动关闭。若提示需要重启，请重启后使用。",
@@ -1610,6 +1614,29 @@
       },
       "reasoning": {
         "auto": "使用默认值",
+        "template": "推理参数",
+        "apiValue": "API 参数值",
+        "preview": "推理参数预览",
+        "loading": "正在生成预览…",
+        "previewFailed": "暂时无法预览，请重新展开重试。",
+        "templateHint": "厂商名称仅代表参数格式。可用档位以当前模型和服务接口为准。",
+        "templates": {
+          "openai": "OpenAI",
+          "deepseek": "DeepSeek",
+          "zai": "智谱 GLM",
+          "qwen": "阿里云百炼",
+          "openrouter": "OpenRouter",
+          "together": "Together AI",
+          "vllm": "vLLM",
+          "thinking-budget": "阿里云百炼（Token 预算）",
+          "string-thinking": "兼容格式（thinking）",
+          "anthropic": "Anthropic",
+          "anthropic-deepseek": "DeepSeek",
+          "anthropic-zai": "智谱 GLM",
+          "anthropic-budget": "Anthropic（Token 预算）",
+          "anthropic-qwen": "阿里云百炼（兼容）",
+          "anthropic-qwen-budget": "阿里云百炼（Token 预算）"
+        },
         "options": {
           "off": "关闭",
           "on": "开启",
@@ -1659,6 +1686,10 @@
         "vendorSelectionRequired": "请选择模型提供商；历史配置缺少套餐信息时需要重新选择提供商套餐",
         "vendorSelectionInvalid": "当前提供商套餐不在服务端目录中，请重新选择",
         "anthropicUnavailable": "当前提供商套餐不支持 Anthropic 协议，请切换为 OpenAI 协议或重新选择提供商",
+        "anthropicBudgetInvalid": "请输入 1024 到 999999999 的整数。",
+        "reasoningBudgetTooLarge": "推理预算必须小于最大输出 Token 数。",
+        "reasoningBudgetInvalid": "请输入 1 到 999999999 的整数。",
+        "reasoningValueInvalid": "请输入 1 到 64 个字符，仅支持英文字母、数字、点、下划线和连字符。",
         "reasoningUnsupported": "当前推理选项“{{value}}”不受支持，请重新选择或使用默认值",
         "reasoningUnavailable": "推理选项尚未加载，请重试后保存",
         "contextWindowInvalid": "请输入有效的正整数上下文窗口，例如 256K、1M 或 1310720",
@@ -2098,7 +2129,7 @@
       },
       "trajectory_ui_diagnosis_enabled": {
         "title": "启用轨迹诊断",
-        "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。开启后会自动记录轨迹数据；仅能诊断开启之后产生的记录。关闭后不再显示轨迹相关页面。"
+        "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。轨迹数据始终自动记录，此开关只控制入口是否展示；关闭后不再显示轨迹相关页面，已记录的数据仍可在重新开启后诊断。"
       },
       "team_message_delivery_enabled": {
         "title": "启用团队消息投递模式",
@@ -2557,9 +2588,10 @@
     "subtitle": "查看已有团队，或停止、删除团队",
     "teamList": "已有团队",
     "count": "当前 {{count}} 个团队",
-    "quota": "已用 {{used}} / 上限 {{limit}}（默认 {{default}}）",
+    "quota": "已用 {{used}} / 上限 {{limit}}",
     "orgQuota": "组织已用 {{used}} / 上限 {{limit}}",
     "quotaUnavailable": "配额状态不可用",
+    "unlimited": "不限制",
     "createUserFull": "创建失败，一个用户最多有{{limit}}个团队",
     "createOrgFull": "创建失败，一个组织最多有{{limit}}个团队",
     "sessionCount": "{{count}} 个会话",
@@ -2572,8 +2604,6 @@
     "deleteTeam": "删除团队",
     "deleting": "删除中...",
     "deleteConfirm": "确认删除团队 {{team}} ?\n将删除团队运行时、关联会话及目录。",
-    "stopTeam": "停止",
-    "stopping": "停止中...",
     "humanMembers": "{{count}} 位人类成员",
     "status": {
       "creating": "创建中",
@@ -2587,7 +2617,6 @@
       "loadTeams": "团队列表加载失败",
       "partialLoad": "部分团队数据加载失败，已显示可获取的数据",
       "deleteTeam": "删除团队失败：{{team}}",
-      "stopTeam": "停止团队失败",
       "teamMigrationLinkedPathUnsupported": "团队数据迁移失败：团队目录中存在指向团队主目录之外的链接路径，暂不支持该链接。",
       "teamMigrationPathLeavesHome": "团队数据迁移失败：存在超出团队目录的路径。",
       "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。",
@@ -2627,6 +2656,7 @@
     "members": "团队成员",
     "quotaUsage": "团队 {{used}}/{{limit}}",
     "orgQuotaUsage": "组织 {{used}}/{{limit}}",
+    "unlimited": "不限制",
     "membersTab": "团队",
     "statusTab": "状态",
     "filesTab": "文件",
@@ -2933,6 +2963,12 @@
       "alreadyExistsAgent": "同 id 专家已存在，请先删除或改名",
       "alreadyExistsGroup": "同 id 专家团已存在，请先删除或改名",
       "builtinReadOnly": "与系统内置资产冲突，不可覆盖",
+      "uploadDisabled": "当前 Agent 模板未开启专家包上传",
+      "uploadUnauthorized": "登录已失效，请重新登录后再上传",
+      "uploadForbidden": "无权访问该 Agent 上下文",
+      "uploadPolicyUnavailable": "无法校验上传开关，请稍后重试",
+      "kindRequired": "企业版导入必须指定资产类型",
+      "kindNotAllowed": "企业版仅允许导入专家或专家团，且类型须与包内容一致",
       "uploadFailed": "文件上传失败，请重试",
       "downloadFailed": "导出包下载失败，请重新导出或稍后重试",
       "checksumMismatch": "导出文件完整性校验失败，内容可能已损坏，请重新导出",
@@ -3064,6 +3100,9 @@
     "sessionArchived": "该会话已归档，无法继续对话。请恢复会话或新建会话。",
     "sessionDeleted": "该会话已被删除，无法继续对话。",
     "sessionOperationInProgress": "该会话正在执行归档或删除操作，请稍后再试。",
+    "expertBusy": "该专家团仍在处理上一条消息，请等它回复后再发送。",
+    "expertInteractionExpired": "该问题已失效，请刷新页面查看专家团的最新回复。",
+    "expertUnavailable": "暂时无法访问该专家团，请检查节点连接后重试。",
     "placeholderAwaitingApproval": "请先处理上方待确认项",
     "placeholderProcessing": "处理中，输入新指令可中断...",
     "placeholderProcessingQueue": "处理中，输入新指令将加入等待队列...",
@@ -5687,6 +5726,7 @@
     "download": "下载",
     "emptyDeletable": "暂无可删除内容（清理区为空）",
     "filterDeletable": "仅可删除",
+    "loadMoreSessions": "加载更多会话",
     "meta": {
       "zone": "分区",
       "size": "大小",
@@ -6021,9 +6061,11 @@
         "definitionUnavailable": "该专家团定义不完整，暂时无法使用。",
         "membersInvalid": "专家团成员信息无效，请选择唯一的负责人和成员。",
         "memberUnavailable": "所选专家不可用或不兼容团队。",
+        "memberDeleted": "专家「{{name}}」已被删除，请将其移除后重试。",
         "packageValidationError": "专家团包校验失败：{{reason}}",
         "createSuccess": "专家团「{{name}}」已创建。",
         "createdPending": "专家团「{{name}}」已创建，尚未安装。请在「扩展」中连接 {{connectors}}，再到专家团详情页安装。",
+        "updateSuccess": "保存成功，变更将在团队下次启动时生效。",
         "installSuccess": "专家团「{{name}}」已安装。",
         "uploadSuccess": "专家团包 {{id}} 已导入，请在我的专家团中查看。",
         "connectorsPending": "安装失败。请在「扩展」中连接 {{connectors}}，再到专家团详情页重试。",
@@ -6049,6 +6091,7 @@
       },
       "form": {
         "title": "手动创建",
+        "editTitle": "编辑专家团",
         "createAgentTab": "创建专家",
         "createGroupTab": "创建专家团",
         "basic": "基本信息",
@@ -6067,6 +6110,8 @@
         "changeLeader": "更换负责人",
         "membersFieldLabel": "成员",
         "addMember": "添加成员",
+        "leaderUnavailableHint": "负责人专家已被删除或不可用，请重新选择负责人",
+        "memberUnavailableHint": "该专家已被删除或不可用，请移除后再保存",
         "removeMember": "移除成员 {{name}}",
         "skillsLabel": "专家团技能配置（可选）",
         "chooseSkills": "选择技能",
@@ -6102,6 +6147,13 @@
         "install": "安装",
         "installing": "安装中…",
         "loading": "专家信息加载中…"
+      },
+      "memberSync": {
+        "title": "成员内容将同步为源专家最新版本",
+        "message": "检测到以下源专家在本团创建后有更新：",
+        "leaderItem": "{{name}}（负责人）",
+        "hint": "继续保存后，这些成员的人设与配置将同步为源专家的当前版本；未变更的成员不受影响。",
+        "confirm": "确认并保存"
       }
     }
   },
@@ -6120,6 +6172,8 @@
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
     "skillApproval": {
+      "leader": "队长 · {{name}}",
+      "teammate": "成员 · {{name}}",
       "title": "Skill 加载审批",
       "trustBuiltin": "内置",
       "trustPrebuilt": "企业预置",
@@ -6439,6 +6493,8 @@
     "connectionClosedWithCode": "连接已关闭 ({{code}})",
     "connectionClosed": "连接已关闭",
     "workerExecutionInterrupted": "运行进程已重启，原任务已中断。请检查执行结果后重新发起。",
+    "workerRecoveryChecking": "运行进程已重启，原前台连接中断，正在核对团队自动恢复状态…",
+    "workerRecoveryContinued": "运行进程已重启，原前台连接中断；团队已自动恢复，正在继续执行。",
     "connectionUnavailable": "连接不可用",
     "requestTimeout": "请求超时",
     "requestAborted": "请求已取消",
@@ -6801,7 +6857,15 @@
       "sourceFolders": "源文件夹",
       "addDirectory": "添加文件夹",
       "waitingForFolder": "请在系统窗口中选择文件夹…",
-      "browseDirectory": "选择目录",
+      "browseDirectory": "选择文件夹",
+      "enterPath": "手动输入路径",
+      "addPath": "添加",
+      "checkingDirectory": "检查中…",
+      "directoryUnavailable": "目录不存在或无法访问，请检查服务所在机器上的路径。",
+      "directoryCheckFailed": "暂时无法检查目录，请稍后重试。",
+      "collapsePath": "收起路径输入框",
+      "pathHint": "请输入服务所在机器上的绝对路径，按回车可连续添加。",
+      "duplicateDirectory": "该目录已添加，请输入其他路径。",
       "removeDirectory": "移除目录",
       "chooseProjectDirectory": "选择项目目录",
       "directoryPickerUnsupported": "当前环境无法打开系统目录选择器，请手动填写项目名和路径",
@@ -7159,7 +7223,13 @@
       "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
-      "connectFailed": "连接失败，请检查配置后重试"
+      "connectFailed": "连接失败，请检查配置后重试",
+      "nameConflict": "该名称已被占用，请换一个名称后重试",
+      "nameConflictNamed": "连接器「{{name}}」与已有预置或本地连接器重名，请换一个名称后重试"
+    },
+    "presetConflict": {
+      "tag": "已停用",
+      "notice": "管理员已下发同名预置连接器，当前使用预置。请卸载或删除本地同名项后再使用其他来源。"
     },
     "card": {
       "connect": "连接",
@@ -7189,15 +7259,6 @@
         "hint": "填写完整的 MCP 服务 URL 和 API Key，保存后重新连接记忆服务。",
         "url": "MCP 服务 URL",
         "key": "API Key"
-      },
-      "memoryAccess": {
-        "managedHttp": "内置 HTTP 服务",
-        "serviceRunning": "服务运行中",
-        "serviceStopped": "服务未启动",
-        "localService": "本机记忆服务",
-        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
-        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
-        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
       },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",
@@ -7255,6 +7316,7 @@
       "mcp": "暂无可用的连接器",
       "plugin": "暂无可用的插件",
       "searchNoResult": "没有找到匹配的结果",
+      "sourceUnavailable": "该来源暂时无法加载",
       "loadingPlugin": "加载插件中...",
       "loadingMcp": "加载连接器中...",
       "loadingMyPlugin": "加载我的插件中...",
@@ -7369,6 +7431,30 @@
       "builtinId": "插件 ID “{{id}}” 已被内置系统插件使用，请修改 manifest.json 中的 package.id 后重新安装。",
       "installIdentityMismatch": "插件“{{id}}”的安装包与所选 ID 或版本不一致，本次未安装任何插件。",
       "conflictTitle": "检测到系统插件冲突",
+      "cycleTitle": "检测到系统插件循环依赖",
+      "cycleAffected": "同时受影响的插件",
+      "cycleDepends": " · 依赖{{names}}",
+      "cycleSeparator": "、",
+      "cycleRetained": "继续使用当前版本 {{version}}",
+      "cycleState": {
+        "enabled": "已开启，未加载",
+        "disabled": "已关闭",
+        "running": "运行中，保持不变",
+        "builtin": "内置插件",
+        "enabling": "本次尝试开启",
+        "installing": "待安装"
+      },
+      "cycleWillRemove": "将卸载",
+      "cycleKeepOff": "保持关闭",
+      "cycleDisableAll": "关闭这 {{total}} 个插件",
+      "cycleChoose": "选择卸载",
+      "cycleUninstallOne": "卸载该插件",
+      "cycleBack": "返回",
+      "cycleSelect": "卸载{{name}}",
+      "cycleSelectHint": "勾选要卸载的插件。其余受影响的插件将关闭，已关闭或正在运行的版本保持不变。",
+      "cycleRemoveSome": "卸载 {{total}} 个插件并关闭其余 {{remaining}} 个",
+      "cycleRemoveWithBundle": "确认卸载并关闭其余 {{remaining}} 个插件",
+      "cycleRemoveSelected": "确认卸载所选项",
       "conflictInvolved": "涉及插件",
       "conflictChoose": "选择要处理的插件",
       "conflictDisableHint": "关闭会保留插件，卸载会移除冲突版本。",
@@ -7558,7 +7644,10 @@
       },
       "interval": {
         "label": "每隔",
-        "unit": "分钟回到当前会话"
+        "unit": "分钟回到当前会话",
+        "required": "请输入间隔分钟数",
+        "invalid": "请输入整数分钟",
+        "minHint": "间隔不能小于 {{min}} 分钟"
       },
       "cron": {
         "hint": "支持 5 段（分 时 日 月 周）或与普通 Cron 任务相同的 7 段格式（秒 分 时 日 月 周 年）。"
@@ -8288,6 +8377,7 @@
     "expandParams": "展开 {{name}} 的参数",
     "collapseParams": "收起 {{name}} 的参数",
     "permissionScope": "授权范围",
+    "recursiveScope": "含所有子目录",
     "selectedCount": "已选 {{selected}} / {{total}} 项",
     "readyRange": "将按所选权限授权",
     "emptySelection": "请至少选择一项权限，或拒绝本次授权",
@@ -8298,6 +8388,8 @@
       "bash": "执行 Shell 命令",
       "mcpExecCommand": "执行命令",
       "createTerminal": "创建终端",
+      "listFiles": "浏览目录",
+      "readFile": "读取文件",
       "writeFile": "写入文件",
       "editFile": "编辑文件",
       "acpChat": "与 Agent 对话"
@@ -9531,6 +9623,7 @@
     },
     "errors": {
       "desktopNotReady": "桌面浏览器功能尚未就绪，请重试。",
+      "swarmSkillExpertReference": "该 SwarmSkill 的脚本使用了 agent_template，暂不支持发布，请移除专家引用后重试。",
       "popupBlocked": "浏览器阻止了授权窗口，请允许打开新标签页。",
       "openBrowserFailed": "无法打开系统浏览器，请重试。",
       "oauthUnavailable": "OAuth 登录不可用"
@@ -9597,8 +9690,11 @@
       "cancelled": "已撤回"
     },
     "business": {
-      "workspace_quota_expand": "工作区扩容"
+      "workspace_quota_expand": "工作区扩容",
+      "skill_upload": "技能上传"
     },
+    "workspaceExpandTitle": "工作区扩容",
+    "skillUploadTitle": "上传技能 {{name}}",
     "summary": {
       "quotaExpand": "申请配额 {{size}}"
     }

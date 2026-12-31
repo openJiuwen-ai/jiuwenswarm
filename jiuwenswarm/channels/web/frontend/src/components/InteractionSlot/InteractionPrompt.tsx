@@ -29,6 +29,8 @@ const MAX_PAGES = 4;
 
 interface InteractionPromptProps {
   pending: AskUserQuestionPayload;
+  conversationId?: string;
+  teamLabel?: string;
   echoAnswer?: boolean;
   variant?: 'composer';
   onSubmit: (requestId: string, answers: UserAnswer[], source?: string) => Promise<boolean>;
@@ -57,7 +59,38 @@ function emptyPage(): PageState {
   return { selected: [], custom: '', customActive: false };
 }
 
-export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, variant, legacyCardAnchors = false }: InteractionPromptProps) {
+// Some ask_user calls put choices in the query instead of supplying options.
+// Keep the original question as the answer key; split only its presentation.
+// Models also often wrap choices in Markdown emphasis/list markers.
+const CHOICE_LINE_RE = /^[A-Z][.．、:：)）]\s*\S/;
+function normalizeChoiceLine(raw: string): string | undefined {
+  let line = raw.trim().replace(/^[-*+]\s+/, '').trim();
+  line = line.replace(/^(\*\*|__|\*|_|`)(.+?)\1$/, '$2').trim();
+  line = line.replace(/^(\*\*|__|\*|_|`)([A-Z][.．、:：)）])(\*\*|__|\*|_|`)\s*/, '$2 ');
+  line = line.replace(/\*\*|__|`/g, '').trim();
+  line = line.replace(/(^|\s)[*_]([^*_\s][^*_]*)[*_](?=\s|$)/g, '$1$2').trim();
+  return CHOICE_LINE_RE.test(line) ? line : undefined;
+}
+function inlineChoices(text: string) {
+  const lines = text.trimEnd().split(/\r?\n/);
+  const choices: Question['options'] = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].trim()) continue;
+    const label = normalizeChoiceLine(lines[i]);
+    if (!label) break;
+    choices.unshift({ label });
+    if (choices.length > 4) return;
+    if (label.startsWith('A')) {
+      const stem = lines.slice(0, i).join('\n').trimEnd();
+      if (!stem || choices.length < 2 || !choices.every((o, j) => o.label[0] === 'ABCD'[j])) return;
+      return { stem, options: [...choices, { label: CUSTOM_OPTION_LABEL }] };
+    }
+  }
+}
+
+export function InteractionPrompt({
+  pending, onSubmit, conversationId, teamLabel, echoAnswer = true, variant, legacyCardAnchors = false,
+}: InteractionPromptProps) {
   const { t } = useTranslation();
   const addMessage = useChatStore((s) => s.addMessage);
   const isSwarmflowHuman = pending.source === 'swarmflow_human';
@@ -89,14 +122,14 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
   const st = states[page] ?? emptyPage();
   const isLast = page >= total - 1;
 
-  const hasCustomOption = useMemo(
-    () => (current?.options ?? []).some((o) => o.label === CUSTOM_OPTION_LABEL),
-    [current],
-  );
-  const normalOptions = useMemo(
-    () => (current?.options ?? []).filter((o) => o.label !== CUSTOM_OPTION_LABEL),
-    [current],
-  );
+  const inline = useMemo(() => (
+    (!pending.source || pending.source === 'ask_user_interrupt') && current && !current.options?.length && !isSkillPackage
+      ? inlineChoices(current.question)
+      : undefined
+  ), [pending.source, current, isSkillPackage]);
+  const options = inline?.options ?? current?.options ?? [];
+  const hasCustomOption = options.some((o) => o.label === CUSTOM_OPTION_LABEL);
+  const normalOptions = options.filter((o) => o.label !== CUSTOM_OPTION_LABEL);
   const isMulti = !!current?.multi_select;
   const isFreeInput = normalOptions.length === 0; // 无选项 → 纯输入题
   const skillPackageActions = useMemo(() => {
@@ -151,8 +184,17 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
   }, [submitting, patch]);
 
   const setCustomText = useCallback(
-    (text: string) => patch((prev) => ({ ...prev, custom: text, skippedNoSelection: false })),
-    [patch],
+    (text: string) => patch((prev) => {
+      if (isMulti || !hasCustomOption) return { ...prev, custom: text, skippedNoSelection: false };
+      return {
+        ...prev,
+        custom: text,
+        customActive: prev.customActive || !!text.trim(),
+        selected: [],
+        skippedNoSelection: false,
+      };
+    }),
+    [isMulti, hasCustomOption, patch],
   );
 
   /**
@@ -266,7 +308,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
       setSubmitting(true);
       const nextStates = overrides ?? statesRef.current;
       if (withEcho && echoAnswer) {
-        const sid = useChatStore.getState().activeSessionId;
+        const sid = conversationId ?? useChatStore.getState().activeSessionId;
         if (sid) {
           const message: Message = {
             id: `qa-summary-${pending.request_id || Date.now()}`,
@@ -283,7 +325,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
         pending.source,
       ).finally(() => setSubmitting(false));
     },
-    [submitting, pending, buildSummary, buildAnswers, addMessage, onSubmit, echoAnswer],
+    [submitting, pending, buildSummary, buildAnswers, addMessage, onSubmit, echoAnswer, conversationId],
   );
 
   const goPrev = useCallback(() => setPage((p) => Math.max(0, p - 1)), []);
@@ -364,6 +406,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
         <div className="ix-prompt__title" data-testid="interaction-slot-ix-title">
           <FileText size={15} strokeWidth={2} className="ix-prompt__title-icon" data-testid="interaction-slot-ix-title-icon" />
           <span data-testid="interaction-slot-ix-title-text">
+            {teamLabel && `${teamLabel} · `}
             {swarmflowPrefix}{variant === 'composer' ? t('interactionPrompt.title') : current.header || t('interactionPrompt.title')}
           </span>
         </div>
@@ -410,7 +453,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
 
       <div className="ix-prompt__body" data-testid="interaction-slot-ix-body">
         <div className="ix-prompt__question chat-text" data-testid="interaction-slot-ix-question">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{current.question}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{inline?.stem ?? current.question}</ReactMarkdown>
         </div>
 
         {!isSkillPackage && (
@@ -464,7 +507,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
           )}
 
           {/* 自定义输入框：纯输入题 / 多选题常驻；单选题选中自定义后出现 */}
-          {(isFreeInput || (hasCustomOption && (isMulti || st.customActive))) && (
+          {(isFreeInput || !!inline || (hasCustomOption && (isMulti || st.customActive))) && (
             <textarea
               className="ix-prompt__custom"
               value={st.custom}

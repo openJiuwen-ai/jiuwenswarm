@@ -267,9 +267,18 @@ class CommandsManagement:
             await asyncio.to_thread(sync_agent_observability)
             execution_subject = None
             if is_team_mode(canonical_mode):
-                from jiuwenswarm.agents.harness.team import get_team_manager
+                from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                    ensure_team_agent_for_compaction,
+                )
 
-                team_agent = get_team_manager(channel_id).get_team_agent(session_id)
+                team_agent = await ensure_team_agent_for_compaction(
+                    agent,
+                    session_id,
+                    channel_id=channel_id,
+                    mode=canonical_mode,
+                    request_id=request.request_id,
+                    request=request,
+                )
                 if team_agent is not None:
                     execution_subject = team_agent.observability_execution_subject(
                         session_id

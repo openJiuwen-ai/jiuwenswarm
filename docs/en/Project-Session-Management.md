@@ -51,7 +51,12 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 
 ### Use multiple folders in one project
 
-Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name and select **Add folder**. The first folder becomes the primary working directory. You can add more folders or provide only a name to have WorkSwarm create a default directory.
+Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name. The first folder you add becomes the primary working directory. If you provide only a name, WorkSwarm creates a default directory.
+
+- **Choose folder** opens the system picker on the machine running the service.
+- **Enter path manually** accepts an absolute path on that machine, such as `/srv/projects/api` on a remote server. Press Enter or select **Add**. The server checks that the folder exists before adding it to the list. If the path is invalid or the check fails, the field keeps your input so you can edit it or retry. **Create project** and **Save** also check any path still in the field before submitting.
+
+If the picker does not appear, switch directly to **Enter path manually**. Any later result from the previous picker is ignored.
 
 ![Edit project with the promotion action visible on the hovered folder](../images/web-project-folders.png)
 
@@ -99,6 +104,8 @@ Used by `ProjectInfo.git` and Git status-style responses.
 
 For Web clients, `session.list`, `project.get_sessions`, `project.pinned_sessions` and `project.get_cron_sessions` return this structure for each session. `session.archived.list` adds archive details to each entry. These lists omit internal fields such as `delivery_context` and `channel_metadata`.
 
+All five lists include `tags` and `extension_data`. In `{"tags":["pending"],"extension_data":{"tags":["billing"],"review_stage":"pending"}}`, the top-level `tags` are session labels. The plugin field `extension_data.tags` is independent of those labels.
+
 In the Web session list, if a stored `message_count` or `pin_order` cannot be converted to an integer, only that field defaults to `0`. Pinned sessions use the same default for sorting. Listing sessions does not write this default back to storage.
 
 | Field | Type | Description |
@@ -106,6 +113,7 @@ In the Web session list, if a stored `message_count` or `pin_order` cannot be co
 | `session_id` | string | Unique session ID |
 | `title` | string | Session title |
 | `tags` | string[] | Session tags in stored order. Missing or invalid tags yield `[]` for that session only. |
+| `extension_data` | object | Shared fields saved by plugins through `ops.session.update_metadata()`. A missing or invalid object yields `{}` for that session only. The read leaves stored data unchanged. |
 | `created_at` | number | Creation timestamp |
 | `last_message_at` | number | Last message timestamp |
 | `message_count` | integer | Message count |
@@ -147,7 +155,7 @@ In the Web session list, if a stored `message_count` or `pin_order` cannot be co
 
 ### session.list - List sessions
 
-Flat paginated session list.
+Returns a page of `SessionInfo` entries.
 
 **Request params:**
 
@@ -160,7 +168,7 @@ Flat paginated session list.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `sessions` | object[] | Full session metadata list, including `work_mode` |
+| `sessions` | object[] | Session entries including `work_mode`, `tags` and `extension_data` |
 | `total` | integer | Total session count |
 | `limit` | integer | Actual limit |
 | `offset` | integer | Actual offset |
@@ -292,6 +300,8 @@ Returns non-pinned sessions for a project. `default` returns unbound/fallback wo
 ---
 
 ### project.create - Create project
+
+To check a directory, send `{ "validate_only": true, "project_dir": "/srv/projects/api" }` without a project name. AgentServer requires an absolute path and returns `{ "available": true }` or `{ "available": false }`. This check does not create a directory, register a project or initialize Git. Project creation checks the directory again.
 
 Creates a project with an optional working directory. A directory may be shared by several projects within the same work mode, and names need not be unique, so same-name projects in different directories can coexist. Only a visible project with the same name and directory in the same work mode returns CONFLICT.
 

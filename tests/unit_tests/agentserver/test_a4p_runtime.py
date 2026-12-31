@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 from contextlib import closing
+from pathlib import Path
 import inspect
 import json
 import sqlite3
@@ -72,6 +73,7 @@ def _activate_execution_context(
     session_id: str = "session-1",
     channel_id: str = "web",
     request_id: str = "request-1",
+    user_id: str = "",
     metadata: dict[str, Any] | None = None,
 ) -> AuthorizerRoute | None:
     route = (
@@ -88,6 +90,7 @@ def _activate_execution_context(
         AuthorizationExecutionContext(
             request_id=request_id,
             session_id=session_id,
+            user_id=user_id,
             channel_id=channel_id,
             agent_id="agent-1",
             metadata=dict(metadata or {}),
@@ -193,7 +196,8 @@ async def test_a4p_tool_rejects_nondefault_permissions(monkeypatch, permissions)
     assert result["code"] == "A4P_DISABLED"
 
 
-def test_a4p_tool_schema_exposes_only_security_critical_params() -> None:
+def test_a4p_tool_schema_exposes_only_security_critical_params(monkeypatch) -> None:
+    monkeypatch.setattr(a4p_tools_module, "resolved_runtime_language", lambda: "en")
     tool_card = get_tools()[0].card
     assert tool_card.exposure is ToolExposure.DIRECT
     assert "exposure" in tool_card.model_fields_set
@@ -201,6 +205,9 @@ def test_a4p_tool_schema_exposes_only_security_critical_params() -> None:
     actions_schema = tool_card.input_params["properties"]["actions"]
     action_schema = actions_schema["items"]
     properties = action_schema["properties"]
+    assert properties["name"]["enum"] == list(a4p_tools_module.get_a4p_supported_action_names())
+    assert len(properties["name"]["enum"]) == 10
+    assert "cron_toggle_job" not in properties["name"]["enum"]
 
     for guidance in (
         "Before reading, listing, searching, writing or running Shell commands",
@@ -251,6 +258,14 @@ def test_a4p_tool_schema_exposes_only_security_critical_params() -> None:
     assert "file_path must be a concrete filename or a filename glob under a fixed directory" in params_description
     assert "a directory path alone is invalid" in params_description
     assert "Other ordinary call parameters are allowed automatically" in params_description
+    assert "/project/**" in params_description
+    assert "/project/**/*.md" in params_description
+    assert "all subdirectories" in params_description
+    assert "cron_get_job" in params_description
+    assert "runtime.paths.projectless_tasks_root" in params_description
+    assert "project_id" in params_description and "default_code" in params_description
+    assert "workspace.tasks_root" not in params_description
+    assert "/projects/**/1.txt" in params_description
     assert "authorize each complete exact command by default" in params_description
     assert "cannot absorb whitespace, Shell operators, redirections, or extra arguments" in params_description
     assert "Never use a bare * as the entire parameter" in params_description
@@ -271,6 +286,35 @@ def test_a4p_tool_schema_exposes_only_security_critical_params() -> None:
     assert "cron_toggle_job" not in cron_description
     reason_description = get_tools()[0].card.input_params["properties"]["reason"]["description"]
     assert reason_description == "Optional display-only explanation; it does not constrain the token."
+
+
+def test_a4p_file_scope_description_uses_turn_language(monkeypatch) -> None:
+    monkeypatch.setattr(a4p_tools_module, "resolved_runtime_language", lambda: "cn")
+    actions = get_tools()[0].card.input_params["properties"]["actions"]
+    description = actions["items"]["properties"]["params"]["description"]
+    assert "全部子目录" in description
+    assert "cron_get_job" in description
+    assert "runtime.paths.projectless_tasks_root" in description
+    assert "project_id" in description and "default_code" in description
+    assert "workspace.tasks_root" not in description
+    assert "/projects/**/1.txt" in description
+    assert "/project/**/*.md" in description
+    assert "执行时使用具体路径" in description
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language, guidance", [("cn", "固定绝对目录"), ("en", "fixed absolute directory")])
+async def test_invalid_recursive_scope_reports_localized_guidance(monkeypatch, language, guidance):
+    monkeypatch.setattr(a4p_tools_module, "resolved_runtime_language", lambda: language)
+    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: {"a4p": {"enabled": True}})
+    _activate_execution_context()
+    result = await request_a4p_intent_authorization(
+        [{"name": "write_file", "params": {"file_path": "reports/**/*.md"}}], _session_id="session-1",
+    )
+    assert result["code"] == "A4P_ACTION_SCOPE_INVALID"
+    assert result["actionIndex"] == 0
+    assert guidance in result["error"]
+    assert "reports/" not in result["error"]
 
 
 @pytest.mark.asyncio
@@ -1114,6 +1158,102 @@ async def test_a4p_cron_authorization_target_includes_job_description(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recursive", [True, False])
+async def test_cron_file_scope_in_new_session_matches_only_the_submitted_pattern(monkeypatch, tmp_path, recursive):
+    from openjiuwen.harness.tools.cron import CronToolContext
+
+    from jiuwenswarm.agents.harness.common.tools.cron import cron_tools
+    from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import CronRuntimeBridge
+    from jiuwenswarm.common.runtime_workspace import bind_session_runtime_workspace
+
+    root = tmp_path.resolve() / "tenant" / "projects"
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(root))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(tmp_path / "registry"))
+    config = {"a4p": {"enabled": True}}
+    runtime = A4PRuntime(config)
+    metadata = {
+        "user_id": "owner", "routing": {"group_id": "group", "bot_id": "bot"},
+        "project_id": "another-project", "project_dir": str(tmp_path / "unrelated"),
+    }
+    _activate_execution_context(session_id="new-session", user_id="owner", metadata=metadata)
+    stored = {
+        "id": "daily", "name": "Report", "user_id": "owner", "enabled": False, "project_id": "default",
+        "session_id": "creation-session", "description": "Write 11 to 1.txt",
+    }
+    queries = []
+    displayed = []
+
+    async def gateway(payload: dict) -> bool:
+        body = payload["body"]
+        assert payload["metadata"]["_jiuwenswarm_cron_owner_user_id"] == "owner"
+        if body["action"] == "list":
+            cron_tools.resolve_gateway_cron_command_ack(body["command_id"], {"data": [stored]})
+            return True
+        assert body["action"] == "get" and body["data"]["job_id"] == "daily"
+        authoritative = bool(body["data"].get("authoritative"))
+        if not authoritative:
+            assert body["data"] == {"job_id": "daily", "group_id": "group", "bot_id": "bot"}
+        queries.append((payload["session_id"], authoritative))
+        data = {"status": "found", "job": stored} if authoritative else stored
+        cron_tools.resolve_gateway_cron_command_ack(body["command_id"], {"data": data})
+        return True
+
+    async def approve(request: WebAuthorizationRequest) -> UserAuthorizationResponse:
+        displayed.extend(action["params"] for action in request.original_actions)
+        return UserAuthorizationResponse(approved=True, signedMandate=approve_user_mandate(request.mandate))
+
+    monkeypatch.setattr(cron_tools, "send_runtime_push", gateway)
+    monkeypatch.setattr(runtime.authorizer, "request_authorization", approve)
+    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: config)
+    monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: runtime)
+    tools = CronRuntimeBridge().build_tools(
+        context=CronToolContext(channel_id="web", session_id="new-session", metadata=metadata),
+        agent_id="agent-1",
+    )
+    by_name = {tool.card.name: tool for tool in tools}
+    jobs = await by_name["cron_list_jobs"].invoke({})
+    target = next(item for item in jobs if item["name"] == "Report")
+    assert target["enabled"] is False
+    job = await by_name["cron_get_job"].invoke({"job_id": target["id"]})
+    assert job["project_id"] == "default"
+    assert "workspace" not in job
+    assert "workspace" not in stored
+
+    # Simulate the Agent's explicit choice. A bare filename must stay relative.
+    pattern = str(root / "**" / "1.txt") if recursive else "1.txt"
+    actions = [{"name": "write_file", "params": {"file_path": pattern}}]
+    grant = await get_tools("new-session")[0].invoke({"actions": actions, "cronJobId": job["id"]})
+    assert queries == [("new-session", False), ("new-session", True)]
+    assert displayed == [{"file_path": pattern}]
+    assert grant["permittedActions"] == actions
+
+    reloaded = A4PRuntime(config)
+    summary = await reloaded.cron_intent_authorization_summary("daily")
+    assert summary["actions"][0]["params"]["file_path"] == pattern
+
+    async def permitted(path: str | Path, job_id: str = "daily") -> bool:
+        return await reloaded.find_valid_cron_intent_token(
+            cron_job_id=job_id, identity=A4PIdentity(agent_id="agent-1"), action="write_file",
+            params={"file_path": str(path), "content": "11"},
+        ) is not None
+
+    runs = [
+        bind_session_runtime_workspace(
+            internal_workspace_dir=tmp_path / "internal", project_dir=None, session_id=session_id,
+        )
+        for session_id in ("cron-run-1", "cron-run-2")
+    ]
+    assert runs[0].cwd != runs[1].cwd
+    for run in runs:
+        assert await permitted(run.cwd / "1.txt") is recursive
+        assert await permitted(run.outputs_dir / "1.txt") is recursive
+        assert not await permitted(run.cwd / "2.txt")
+        assert not await permitted(run.cwd / "1.txt", "another-job")
+    assert await permitted("1.txt") is not recursive
+    assert not await permitted(tmp_path / "1.txt")
+
+
+@pytest.mark.asyncio
 async def test_a4p_tool_rejects_unknown_cron_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1163,8 +1303,9 @@ async def test_a4p_tool_rejects_enabled_cron_job(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
 async def test_a4p_cron_authorization_success_requires_explicit_enable(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, partial: bool,
 ) -> None:
     async def _disabled_target(cron_job_id: str, **kwargs):
         return {
@@ -1179,10 +1320,11 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
             return {
                 "requestId": "request-1",
                 "approved": True,
+                "partial": partial,
                 "intentToken": {
                     "tokenId": "token-1",
                     "subject": {"type": "agent", "id": "agent:agent-1"},
-                    "intent": {"actions": kwargs["actions"]},
+                    "intent": {"actions": kwargs["actions"][:1]},
                     "expireAt": "2099-01-01T00:00:00Z",
                 },
             }
@@ -1195,8 +1337,11 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
     )
     monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: _Runtime())
     _activate_execution_context()
+    actions = [{"name": "bash", "params": {"command": "pwd"}}]
+    if partial:
+        actions.append({"name": "write_file", "params": {"file_path": "1.txt"}})
     result = await request_a4p_intent_authorization(
-        actions=[{"name": "bash", "params": {"command": "pwd"}}],
+        actions=actions,
         cron_job_id="disabled-job",
         _session_id="session-1",
     )
@@ -1206,6 +1351,10 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
         {"name": "bash", "params": {"command": "pwd"}}
     ]
     assert result["cronJobEnabled"] is False
+    if partial:
+        assert result["unapprovedActions"] == actions[1:]
+        assert "nextAction" not in result
+        return
     assert result["nextAction"] == {
         "tool": "cron_toggle_job",
         "arguments": {"job_id": "disabled-job", "enabled": True},
@@ -1899,6 +2048,74 @@ async def test_a4p_authorization_push_uses_session_channel(monkeypatch: pytest.M
     assert sent[0]["payload"]["mandate"]["type"] == "a4p/v1/intent-mandate"
     assert sent[0]["payload"]["mandate"]["mandateId"] == "req-1"
     assert sent[0]["payload"]["signingOptions"] == {"signatureMethod": "test"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cron", [False, True])
+async def test_recursive_grant_partial_approval_and_reuse(monkeypatch, tmp_path, cron):
+    config = {"a4p": {"enabled": True}}
+    runtime = A4PRuntime(config)
+    route = _activate_execution_context()
+    requests = asyncio.Queue()
+
+    async def send(request, *, event_type, terminal=None):
+        if terminal is None:
+            await requests.put(request)
+
+    async def cron_target(job_id, *, user_id, request_id, session_id):
+        return {"cronJobId": job_id, "enabled": False}
+
+    async def ask(session_id, action):
+        return "ask"
+
+    monkeypatch.setattr(runtime.authorizer, "_send_push", send)
+    monkeypatch.setattr(a4p_tools_module, "get_config", lambda: config)
+    monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: runtime)
+    monkeypatch.setattr(a4p_tools_module, "_resolve_cron_authorization_target", cron_target)
+    monkeypatch.setattr(a4p_tools_module, "evaluate_action", ask)
+    pattern = str(tmp_path.resolve() / "**" / "*.md")
+    actions = [
+        {"name": name, "params": {"file_path": pattern}}
+        for name in ("write_file", "edit_file")
+    ]
+    tool = get_tools("session-1")[0]
+    arguments = {"actions": actions}
+    if cron:
+        arguments["cronJobId"] = "recursive-job"
+    task = asyncio.create_task(tool.invoke(arguments))
+    initial = await asyncio.wait_for(requests.get(), 2)
+    assert [a["params"]["file_path"] for a in initial.original_actions] == [pattern, pattern]
+    assert (await runtime.authorizer.reprepare(initial.request_id, route, [1]))["ok"]
+    replacement = await asyncio.wait_for(requests.get(), 2)
+    assert replacement.original_actions == initial.original_actions
+    assert runtime.authorizer.complete(replacement.request_id, route)["ok"]
+    result = await asyncio.wait_for(task, 2)
+    assert result["partial"]
+    assert result["permittedActions"] == actions[1:]
+    assert result["unapprovedActions"] == actions[:1]
+    assert result["token"]["intent"]["actions"] == actions[1:]
+
+    target = {"file_path": str(tmp_path / "nested" / "note.md")}
+    identity = A4PIdentity(agent_id="agent-1")
+    if cron:
+        reloaded = A4PRuntime(config)
+        summary = await reloaded.cron_intent_authorization_summary("recursive-job")
+        assert summary["actions"][0]["params"]["file_path"] == pattern
+        assert await reloaded.find_valid_cron_intent_token(
+            cron_job_id="recursive-job", identity=identity, action="edit_file", params=target,
+        )
+        assert await reloaded.find_valid_cron_intent_token(
+            cron_job_id="recursive-job", identity=identity, action="write_file", params=target,
+        ) is None
+    else:
+        concrete = [{"name": "edit_file", "params": target}]
+        reused = await asyncio.wait_for(tool.invoke({"actions": concrete}), 2)
+        assert reused["permittedActions"] == concrete
+        assert not reused["authorizationRequired"]
+        assert requests.empty()
+        assert await runtime.find_valid_intent_token(
+            session_id="session-1", identity=identity, action="write_file", params=target,
+        ) is None
 
 
 async def _start_partial_authorization(monkeypatch, *, cron=False, timeout=300):

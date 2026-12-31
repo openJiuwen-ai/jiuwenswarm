@@ -227,6 +227,41 @@ def test_reasoning_resource_round_trip_and_reset(catalog_state, level):
     assert detail["model_config_obj"]["reasoning_level"] == level
 
 
+def test_custom_reasoning_persists_atomically_and_preserves_sibling_extensions(catalog_state):
+    import io
+
+    import yaml
+    from ruamel.yaml import YAML
+
+    entry = catalog_state["models"]["defaults"][0]
+    entry["model_client_config"]["extensions"] = {"kv_cache": {"mode": "none"}}
+    profile = {"template": "qwen", "level": "off", "value": "false"}
+
+    def save(value):
+        return config_module.upsert_model_resource({
+            "model_id": "mdl_a",
+            "model_client_config": {"extensions": {"reasoning_profile": value}},
+        })
+
+    saved = save(profile)
+    buffer = io.StringIO()
+    YAML().dump(saved, buffer)
+    extensions = yaml.safe_load(buffer.getvalue())["model_client_config"]["extensions"]
+    assert extensions == {"kv_cache": {"mode": "none"}, "reasoning_profile": profile}
+    config_module.upsert_model_resource({"model_id": "mdl_a", "alias": "renamed"})
+    detail = ModelCatalog(catalog_state).get_public_model_detail("mdl_a")
+    assert detail["model_client_config"]["extensions"] == extensions
+    with pytest.raises(ModelSelectionError):
+        save({"level": "low"})
+    cleared = save(None)
+    assert cleared["model_client_config"]["extensions"] == {"kv_cache": {"mode": "none"}}
+    save(profile)
+    changed = config_module.upsert_model_resource({
+        "model_id": "mdl_a", "model_client_config": {"api_base": "https://elsewhere.test"},
+    })
+    assert "reasoning_profile" not in changed["model_client_config"]["extensions"]
+
+
 def test_output_tokens_resource_round_trip_and_unlimited_clear(catalog_state):
     catalog_state["models"]["defaults"][0]["model_config_obj"] = {"max_tokens": 32 * 1024}
 

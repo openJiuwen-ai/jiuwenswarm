@@ -608,9 +608,11 @@ class ExecutionRequests:
                 )
                 if guarded_method == "team.list":
                     guard_session_id = self._team_list_guard_session_id(request)
-                elif guarded_method in self._TEAM_CONTROL_PLANE_GUARD_METHODS:
-                    # 控制面只认显式业务 session_id；网关附带的信封
-                    # 亲和号不得把请求拦成已删除会话。
+                elif guarded_method in self._TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS:
+                    guard_session_id = self._team_control_plane_guard_session_id(
+                        request
+                    )
+                elif guarded_method in self._TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS:
                     guard_session_id = str(
                         guarded_params.get("session_id") or ""
                     ).strip()
@@ -1881,16 +1883,23 @@ class ExecutionRequests:
                     on_control_event=_send_control_event,
                 )
 
-            for event in events:
+            failure_reported = False
+            for position, event in enumerate(events):
                 outcome_tracker.observe(event)
                 await self._persist_repeated_session_question(event, resume_state)
-                await self._send_runtime_event(
+                sent_original = await self._send_runtime_event(
                     ws,
                     event,
                     send_lock,
                     streaming=False,
                     sequence=0,
                 )
+                if sent_original and not failure_reported:
+                    # Same rule as the stream path: report only when the error
+                    # frame itself reached the client, not a size fallback.
+                    failure_reported = self._report_turn_failure(
+                        request, event, started=position > 0, streaming=False,
+                    )
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             resume_outcome = outcome_tracker.outcome()
@@ -2810,6 +2819,7 @@ class ExecutionRequests:
                 self._expert_stream_requests[current_task] = request
 
         chunk_count = 0
+        failure_reported = False
         outcome_tracker = _TurnOutcomeTracker()
         keepalive = _StreamKeepalive(
             ws,
@@ -2883,6 +2893,13 @@ class ExecutionRequests:
                         request.request_id,
                     )
                     return
+                if sent_original and not failure_reported:
+                    # The error frame reached the client: report the failed turn
+                    # to extensions. An error sent as the first frame is a
+                    # refusal before the turn started and is not reported.
+                    failure_reported = self._report_turn_failure(
+                        request, event, started=chunk_count > 1, streaming=True,
+                    )
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             resume_outcome = outcome_tracker.outcome()
@@ -3131,6 +3148,12 @@ class ExecutionRequests:
         streaming: bool,
         sequence: int,
     ) -> bool:
+        """Send one runtime event to the client.
+
+        Returns whether the frame reached the client as encoded. A frame that
+        is too large for the transport is replaced by a short fallback, in
+        which case the client did not receive this event.
+        """
         if event.event_type == PLAN_MODE_EXITED_EVENT_TYPE:
             await self.send_push(
                 {
@@ -3213,6 +3236,88 @@ class ExecutionRequests:
             )
         async with send_lock:
             return await self.services.send(ws, wire)
+
+    def _report_turn_failure(
+        self, request: AgentRequest, event: RuntimeEvent, *, started: bool, streaming: bool
+    ) -> bool:
+        """Report a failed turn to extensions once its error reached the client.
+
+        Returns whether a notification was scheduled, so one request reports
+        its first terminal error only. A heartbeat run and a turn that failed
+        before it started are not reported.
+
+        ``streaming`` says which path sent the error frame. The payload is
+        built by the same rules as ``_send_runtime_event`` for that path, so
+        extensions see the error text and code the client was given.
+        """
+
+        from jiuwenswarm.extensions_v2.event_types.session_turn_failure import (
+            build_turn_failure,
+            notify_turn_failure,
+        )
+
+        if not started or self._is_heartbeat_request(request):
+            return False
+        payload = self._client_error_payload(event, streaming=streaming)
+        failure = build_turn_failure(
+            session_id=str(event.session_id or request.session_id or ""),
+            request_id=str(event.request_id or request.request_id or ""),
+            channel_id=str(event.channel_id or request.channel_id or ""),
+            event_type=str(event.event_type or ""),
+            ok=bool(event.ok),
+            payload=payload,
+        )
+        if failure is None:
+            return False
+        return notify_turn_failure(failure, metadata=self._turn_failure_metadata(request)) is not None
+
+    def _client_error_payload(self, event: RuntimeEvent, *, streaming: bool) -> dict[str, Any]:
+        """Return the error payload the client was given for ``event``.
+
+        Mirrors the three branches of ``_send_runtime_event``: a failed
+        ``runtime.error`` is answered with ``error``, ``code`` and ``mcp_names``
+        only; a streamed failure becomes ``chat.error`` with the model error
+        classified; a failure on the unary path is sent as it is.
+        """
+        if not event.ok and event.event_type == "runtime.error":
+            source = event.payload if isinstance(event.payload, dict) else {}
+            error_value = source.get("error")
+            payload = {
+                "error": str(error_value if error_value is not None else "Runtime execution failed"),
+            }
+            code = source.get("code")
+            if isinstance(code, str) and code:
+                payload["code"] = code
+            return payload
+        payload = dict(event.payload) if isinstance(event.payload, dict) else {}
+        if streaming:
+            if not event.ok:
+                payload["event_type"] = "chat.error"
+                payload.setdefault("error", "Runtime execution failed")
+            if payload.get("event_type") == "chat.error":
+                self._annotate_model_error(payload, event.session_id)
+        return payload
+
+    @staticmethod
+    def _is_heartbeat_request(request: AgentRequest) -> bool:
+        """Whether the request runs a scheduled heartbeat job."""
+
+        params = request.params if isinstance(request.params, dict) else {}
+        automation = params.get("automation")
+        return isinstance(automation, dict) and automation.get("kind") == "heartbeat"
+
+    @staticmethod
+    def _turn_failure_metadata(request: AgentRequest) -> dict[str, Any]:
+        """Host facts handed to plugins with a turn failure."""
+
+        metadata: dict[str, Any] = {}
+        if request.channel_id:
+            metadata["channel_id"] = request.channel_id
+        request_metadata = getattr(request, "metadata", None)
+        ws_id = str(request_metadata.get("ws_id") or "").strip() if isinstance(request_metadata, dict) else ""
+        if ws_id:
+            metadata["ws_id"] = ws_id
+        return metadata
 
     async def _try_start_heartbeat_runtime(self) -> bool:
         """Best-effort idempotent recovery after checkpointer readiness."""
@@ -4304,23 +4409,61 @@ class ExecutionRequests:
             return str(request.session_id or "").strip()
         return ""
 
-    # 企业团队目录/绑定/控制面：目标由 params.team_id / team_name 决定，
-    # 网关信封亲和号不参与语义；guard 只认 params 显式业务 session_id
-    # （带显式会话号的绑定操作仍按目标会话存活校验，属正确行为）。
-    # team.delete 走专属处理器（拥有本地运行时清理职责），同一口径放行。
-    _TEAM_CONTROL_PLANE_GUARD_METHODS = frozenset({
+    @classmethod
+    def _team_control_plane_guard_session_id(cls, request: AgentRequest) -> str:
+        """Pick the session ID control-plane liveness guard must validate.
+
+        Explicit params.session_id is always a real business session. The
+        gateway may attach a shared-route affinity session (shared_user_* /
+        webhttp_*) to the envelope; ignore only that synthetic ID. Any other
+        non-empty envelope session is a real business session and must stay
+        guarded because downstream handlers fall back to request.session_id.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        explicit = str(params.get("session_id") or "").strip()
+        if explicit:
+            return explicit
+        envelope = str(request.session_id or "").strip()
+        if not envelope or cls._is_gateway_affinity_session(envelope):
+            return ""
+        return envelope
+
+    # 企业团队控制面守卫按 handler 的数据依赖分两组；组员 = 下游 handler
+    # 实际读取的会话号来源，handler 改动时必须同步调整分组（防漂移）：
+    # 1) 信封兜底组：handler 以 params.session_id or request.session_id 解析
+    #    目标会话——enterprise/team/handlers.py 的 handle_team_create /
+    #    handle_team_get / handle_team_stop / handle_team_member_join /
+    #    handle_team_member_leave / handle_team_members_list，以及
+    #    handlers/team.py::handle_team_session_bind 与
+    #    management/teams.py::_handle_team_session_bind 两条 bind 路径，
+    #    加上 handle_team_snapshot / handle_team_members_get（看板快照与
+    #    /join 席位查询，WS 与 dispatch 两路径同款读法）。
+    #    死信封会话会被当作操作目标（如往已删除会话写绑定），必须按存活
+    #    校验：显式业务号必校验，非亲和信封真实会话号也校验，仅忽略空
+    #    信封或 shared_user_* / webhttp_* 亲和号（与 team.list 同口径）。
+    #    team.mq.publish 例外：信封就是外部事件的投递目标，属默认分支，
+    #    不入本组。
+    _TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS = frozenset({
         "team.create",
         "team.get",
         "team.stop",
         "team.member.join",
         "team.member.leave",
         "team.members.list",
+        "team.snapshot",
+        "team.members.get",
+        "team.session.bind",
+    })
+    # 2) 目录/恢复组：handler 只用 params.team_id / team_name 定位目标，不
+    #    读信封会话号（management/teams.py 的 templates/bindings 目录四件
+    #    套）；team.delete 是残留清理的恢复路径，死信封不得在专属处理器
+    #    之前拦死删除。仅显式 params.session_id 参与存活校验。
+    _TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS = frozenset({
         "team.delete",
         "team.templates.list",
         "team.bindings.list",
         "team.binding.create",
         "team.binding.generate",
-        "team.session.bind",
     })
 
     _SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES = (

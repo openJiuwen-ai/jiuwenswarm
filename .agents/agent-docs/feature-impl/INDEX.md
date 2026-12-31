@@ -4,8 +4,8 @@ author: yangzequ
 author_email: yangzequ1@huawei.com
 # author: huangyuzhe
 # author_email: huangyuzhe6@huawei.com
-author: y00841611
-author_email: yangweimin5@huawei.com
+# author: y00841611
+# author_email: yangweimin5@huawei.com
 generated: true
 ---
 
@@ -118,6 +118,7 @@ generated: true
 | [model-management](#module-model-management) |
 | [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [protocol-contracts](#module-protocol-contracts) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
 | [symphony-integration](#module-symphony-integration) |
@@ -127,9 +128,11 @@ generated: true
 | [tests/unit_tests](#module-tests-unit_tests) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
 | [web-channel](#module-web-channel) |
+| [web-gateway](#module-web-gateway) |
 | [web-ui](#module-web-ui) |
 | [work-agent](#module-work-agent) |
 | [worker-dispatch](#module-worker-dispatch) |
+| [未分类](#module-unclassified) |
 
 <a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
 
@@ -146,9 +149,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
-| [agent-runtime](#module-agent-runtime) |
-| [code-agent](#module-code-agent) |
-| [extension-runtime](#module-extension-runtime) |
 
 <a id="module-agent-harness"></a>
 
@@ -158,9 +158,11 @@ generated: true
 |---|---|---|---|---|
 | [F_20261215_2023_enterprise-http-memory](F_20261215_2023_enterprise-http-memory.md) | F | 企业版单人会话接入集群 HTTP 记忆服务 | xy3pe | 无独立 D：按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。 |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2008_trusted-intent-limits](F_20261223_2008_trusted-intent-limits.md) | F | 扩大智能审批单轮可信指令窗口 | nypdmax | 无独立 D：沿用根上下文和已安装的自动审批策略，直接落实已确认的容量调整。 |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261228_2206_subagent-roster](F_20261228_2206_subagent-roster.md) | F | Work 和 Code 的子代理扩展构建顺序 | cycong_1 | 无独立 D：依据用户确认的 SubAgent 方案，删除和注册保持独立，共用名单输出，重名由宿主校验。 |
 
 <a id="module-agent-plugin-runtime"></a>
 
@@ -169,7 +171,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261215_2023_enterprise-http-memory](F_20261215_2023_enterprise-http-memory.md) | F | 企业版单人会话接入集群 HTTP 记忆服务 | xy3pe | 无独立 D：按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。 |
-| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -179,6 +180,8 @@ generated: true
 |---|---|---|---|---|
 | [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：2026-12-15 确认 chat.params 方案，2026-12-21 确认用 ops.request.params() 读取本次请求的最终扩展参数。 |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
+| [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
 
 <a id="module-agent-runtime-applications-manager-identity_center"></a>
 
@@ -196,6 +199,9 @@ generated: true
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
+| [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+| [F_20261225_1156_skill-publish-mariadb](F_20261225_1156_skill-publish-mariadb.md) | F | 企业版普通 Skill 发布迁移至 MariaDB | waunlee | 无独立 D：依据仓外《企业版 Skill 发布存储改造设计（MariaDB）》V1.1 实施，无仓内 D 编号。 |
 
 <a id="module-agent_gateway-channel_manager-web"></a>
 
@@ -220,6 +226,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode_ptc-mode-p0.md) | F | PTC 模式 P0 与跨脚本状态、输出治理特性实施 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
+
 <a id="module-app-market"></a>
 
 ## app-market
@@ -227,7 +234,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261224_1642_app-market-env-check](F_20261224_1642_app-market-env-check.md) | F | 应用安装与运行前环境检测解耦 | kdgmpw | 无独立 D：根据本次会话中用户指定的整合方案实施，无独立设计文档。 |
-| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 
 <a id="module-code-agent"></a>
 
@@ -236,8 +242,10 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261228_2206_subagent-roster](F_20261228_2206_subagent-roster.md) | F | Work 和 Code 的子代理扩展构建顺序 | cycong_1 | 无独立 D：依据用户确认的 SubAgent 方案，删除和注册保持独立，共用名单输出，重名由宿主校验。 |
 
 <a id="module-deploy-adx-conf"></a>
 
@@ -304,6 +312,9 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_1258_enterprise-web-compact](F_20261216_1258_enterprise-web-compact.md) | F | 企业版 Web 斜杠命令目录与 /compact（批次一） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
+| [F_20261221_1722_enterprise-web-mcp](F_20261221_1722_enterprise-web-mcp.md) | F | 企业版 Web /mcp 命令（批次二） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
+| [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+| [F_20261225_1156_skill-publish-mariadb](F_20261225_1156_skill-publish-mariadb.md) | F | 企业版普通 Skill 发布迁移至 MariaDB | waunlee | 无独立 D：依据仓外《企业版 Skill 发布存储改造设计（MariaDB）》V1.1 实施，无仓内 D 编号。 |
 
 <a id="module-enterprise-language-preferences"></a>
 
@@ -312,7 +323,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
-| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 
 <a id="module-extension-runtime"></a>
 
@@ -325,8 +335,13 @@ generated: true
 | [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：2026-12-15 确认 chat.params 方案，2026-12-21 确认用 ops.request.params() 读取本次请求的最终扩展参数。 |
 | [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin-system-plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
 | [F_20261219_1650_webui_plugin_conflicts](F_20261219_1650_webui_plugin_conflicts.md) | F | WebUI 系统插件冲突检测与处理 | lizhiyuan | 无独立 D：沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。 |
+| [F_20261223_1005_session-turn-failed](F_20261223_1005_session-turn-failed.md) | F | 会话执行失败通知事件与内置反馈插件的报错反馈 | Ziliang_Zhou | [D-20261222-1000-session-turn-failed](../designs/archive/D_20261222_1000_session-turn-failed/design.md) |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
+| [F_20261226_1731_server-start](F_20261226_1731_server-start.md) | F | Worker 启动通知 server.start | 刘瑜 | [D-20261226-1731-server-start](../designs/active/D_20261226_1731_server-start/design.md) |
+| [F_20261228_2206_subagent-roster](F_20261228_2206_subagent-roster.md) | F | Work 和 Code 的子代理扩展构建顺序 | cycong_1 | 无独立 D：依据用户确认的 SubAgent 方案，删除和注册保持独立，共用名单输出，重名由宿主校验。 |
 
 <a id="module-extension-webui"></a>
 
@@ -338,6 +353,7 @@ generated: true
 | [F_20261219_1650_webui_plugin_conflicts](F_20261219_1650_webui_plugin_conflicts.md) | F | WebUI 系统插件冲突检测与处理 | lizhiyuan | 无独立 D：沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。 |
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
 | [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
+| [F_20261223_1005_session-turn-failed](F_20261223_1005_session-turn-failed.md) | F | 会话执行失败通知事件与内置反馈插件的报错反馈 | Ziliang_Zhou | [D-20261222-1000-session-turn-failed](../designs/archive/D_20261222_1000_session-turn-failed/design.md) |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -1150,6 +1166,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
+| [F_20261229_1823_custom-model-reasoning](F_20261229_1823_custom-model-reasoning.md) | F | 自定义模型推理参数的预览与发送 | lizhiyuan | [D-20261229-1823-custom-model-reasoning](../designs/active/D_20261229_1823_custom-model-reasoning/design.md) |
 
 <a id="module-observability"></a>
 
@@ -1158,6 +1175,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261208_0202_logs-by-service-and-agentcore-handlers](F_20261208_0202_logs-by-service-and-agentcore-handlers.md) | F | 服务日志与配置 | hh0205 | 无独立 D：服务日志的目录、格式、轮转和配置方法见日志指南。 |
+| [F_20261223_1037_trajectory-always-record](F_20261223_1037_trajectory-always-record.md) | F | 轨迹数据面恒记录与导出默认关闭实施记录 | zhanglongmin | 无独立 D：配置语义收敛型变更（开关职责拆分），方案与取舍在 2026-12-23 会话中与用户确认，无独立 D。 |
 
 <a id="module-packages-ptc-v8-native"></a>
 
@@ -1167,6 +1185,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode_ptc-mode-p0.md) | F | PTC 模式 P0 与跨脚本状态、输出治理特性实施 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
 | [F_20261218_1559_ptc-helper-streaming](F_20261218_1559_ptc-helper-streaming.md) | F | PTC helpers 按完成顺序流式产出 | yangzequ | D-20261217-1531-ptc-mode-design（非本仓或待定位） |
+
+<a id="module-protocol-contracts"></a>
+
+## protocol-contracts
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 
 <a id="module-scripts"></a>
 
@@ -1188,6 +1214,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
 
 <a id="module-symphony-integration"></a>
 
@@ -1205,6 +1232,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 
 <a id="module-tenant-management"></a>
 
@@ -1247,6 +1275,14 @@ generated: true
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
 | [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
 
+<a id="module-web-gateway"></a>
+
+## web-gateway
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+
 <a id="module-web-ui"></a>
 
 ## web-ui
@@ -1257,7 +1293,13 @@ generated: true
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
 | [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
+| [F_20261221_1722_enterprise-web-mcp](F_20261221_1722_enterprise-web-mcp.md) | F | 企业版 Web /mcp 命令（批次二） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
+| [F_20261223_1005_session-turn-failed](F_20261223_1005_session-turn-failed.md) | F | 会话执行失败通知事件与内置反馈插件的报错反馈 | Ziliang_Zhou | [D-20261222-1000-session-turn-failed](../designs/archive/D_20261222_1000_session-turn-failed/design.md) |
+| [F_20261223_1037_trajectory-always-record](F_20261223_1037_trajectory-always-record.md) | F | 轨迹数据面恒记录与导出默认关闭实施记录 | zhanglongmin | 无独立 D：配置语义收敛型变更（开关职责拆分），方案与取舍在 2026-12-23 会话中与用户确认，无独立 D。 |
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
+| [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+| [F_20261229_1823_custom-model-reasoning](F_20261229_1823_custom-model-reasoning.md) | F | 自定义模型推理参数的预览与发送 | lizhiyuan | [D-20261229-1823-custom-model-reasoning](../designs/active/D_20261229_1823_custom-model-reasoning/design.md) |
 
 <a id="module-work-agent"></a>
 
@@ -1276,4 +1318,13 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
-| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
+| [F_20261223_1005_session-turn-failed](F_20261223_1005_session-turn-failed.md) | F | 会话执行失败通知事件与内置反馈插件的报错反馈 | Ziliang_Zhou | [D-20261222-1000-session-turn-failed](../designs/archive/D_20261222_1000_session-turn-failed/design.md) |
+| [F_20261226_1731_server-start](F_20261226_1731_server-start.md) | F | Worker 启动通知 server.start | 刘瑜 | [D-20261226-1731-server-start](../designs/active/D_20261226_1731_server-start/design.md) |
+
+<a id="module-unclassified"></a>
+
+## 未分类
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_2142_local-ut-evidence](F_20261214_2142_local-ut-evidence.md) | F | 本地全量 UT 证明与 fork 证据分支门禁 | alan_cheng | 无独立 D：方案在用户会话中确认，直接授权实现；无独立设计文档。 |

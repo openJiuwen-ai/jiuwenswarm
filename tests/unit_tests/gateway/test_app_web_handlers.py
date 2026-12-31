@@ -29,7 +29,7 @@ from agent_gateway.channel_manager.web.app_web_handlers import (
 )
 from agent_gateway.channel_manager.web.web_connect import WebChannel
 from agent_gateway.heartbeat import HeartbeatServiceUnavailableError
-from agent_gateway.runtime.cron import factory as _cron_factory_module
+from agent_gateway.cron import factory as _cron_factory_module
 
 from tests.unit_tests.gateway.config_routing_harness import (
     make_config_routing_client,

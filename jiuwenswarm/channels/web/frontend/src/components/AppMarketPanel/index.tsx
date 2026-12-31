@@ -762,12 +762,8 @@ export function AppMarketPanel({
         : await webRequest<{ job_id: string }>('app_market.install', {
             asset_id: assetId, install_dir: directory.trim(), ...version,
           });
-      const job = start.job_id ? await waitForInstallJob(start.job_id, detail) : undefined;
-      const backup = job?.result?.backup_dir;
-      const name = detail.display_name;
-      showNotice(typeof backup === 'string'
-        ? t('appMarket.updateBackupSuccess', { name, path: backup })
-        : t(updateId ? 'appMarket.updateSuccess' : 'appMarket.installSuccess', { name }));
+      if (start.job_id) await waitForInstallJob(start.job_id, detail);
+      showNotice(t(updateId ? 'appMarket.updateSuccess' : 'appMarket.installSuccess', { name: detail.display_name }));
       // Refresh before invalidating so the next detail request sees the new version.
       await Promise.all([fetchApps(), fromInstalled ? fetchInstances() : fetchMarket()]);
       invalidateMarketDetail(assetId);
@@ -1042,14 +1038,16 @@ export function AppMarketPanel({
 
   const handleRemove = async (app: AppInfo, removeFiles: boolean) => {
     if (actionLocks.current.has(app.app_id)) return;
-    if (removeFiles && !window.confirm(t('appMarket.deleteCleanConfirm', { name: app.name }))) return;
+    if (removeFiles) {
+      const message = t('appMarket.deleteCleanConfirm', { name: app.name, directory: appDirectory(app) });
+      if (!window.confirm(message)) return;
+    }
     if (!beginAction(app.app_id, 'deleting')) return;
     try {
       const result = await webRequest<{
         cleanup_warning?: string;
         cleanup_code?: string;
         work_dir?: string;
-        preserved_dir?: string;
       }>(
         app.source === 'hub' ? 'app_market.uninstall' : 'app_market.delete',
         {
@@ -1071,10 +1069,7 @@ export function AppMarketPanel({
         const message = cleanupKey
           ? t(cleanupKey, { directory })
           : t('appMarket.cleanupFailed', { directory, error: cleanupError });
-        const archive = result?.preserved_dir;
-        showNotice(archive ? t('appMarket.cleanupWithArchive', { message, directory: archive }) : message, 'error');
-      } else if (removeFiles && result?.preserved_dir) {
-        showNotice(t('appMarket.deleteCleanArchived', { directory: result.preserved_dir }), 'success');
+        showNotice(message, 'error');
       } else {
         showNotice(t(removeFiles ? 'appMarket.deleteCleanSuccess' : 'appMarket.removeKeepSuccess'), 'success');
       }

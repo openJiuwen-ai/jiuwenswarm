@@ -66,6 +66,31 @@ def params(**kwargs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("force", [False, True])
+async def test_swarm_expert_reference_blocks_prepare_before_upload(api, force):
+    server, publisher, tmp_path = api
+    source = tmp_path / "resources"
+    (source / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo\nkind: swarm-skill\n---\nbody", encoding="utf-8",
+    )
+    (source / "workflow.py").write_text('options = {"agent_template": "reviewer"}', encoding="utf-8")
+    original = (source / "SKILL.md").read_bytes()
+    try:
+        with pytest.raises(PublishAPIError) as error:
+            await server.call("prepare", params(
+                kind="skill", local_id="demo", force=force,
+                metadata={"asset_name": "demo", "version": "1.0.0"},
+            ), gateway_user="browser-user")
+        assert error.value.code == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED"
+        assert error.value.field == "workflow.py"
+        assert publisher.calls == 0
+        assert not list((tmp_path / "state").rglob("artifact.zip"))
+        assert (source / "SKILL.md").read_bytes() == original
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("declares_roles", [False, True])
 @pytest.mark.parametrize("use_pack", [False, True])
 async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_checks(
@@ -861,3 +886,35 @@ async def test_expired_pack_cannot_be_claimed_after_restart(tmp_path):
     AppMarketManager(str(tmp_path))
     assert not pack_directory(tmp_path, "b" * 32).exists()
     assert claim_pack(tmp_path, "c" * 32, "binding").is_dir()
+
+
+def test_scope_key_migration_preserves_history_and_rejects_foreign_reference(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.marketplace.asset_publish_api import WorkspaceSecret, _load_scope_key
+
+    path = tmp_path / "scope.key"
+    original = bytes(range(32))
+    path.write_bytes(original)
+    with monkeypatch.context() as context:
+        context.setattr(WorkspaceSecret, "write", _fail_write)
+        with pytest.raises(PublishAPIError):
+            _load_scope_key(path)
+        assert path.read_bytes() == original
+    assert _load_scope_key(path) == original
+    reference = path.read_bytes()
+    assert reference == WorkspaceSecret(path, "marketplace_scope_key").reference.encode()
+    assert _load_scope_key(path) == original
+    path.unlink()
+    assert _load_scope_key(path) == original
+    foreign = tmp_path / "other.key"
+    foreign.write_bytes(reference)
+    with pytest.raises(PublishAPIError):
+        _load_scope_key(foreign)
+    assert foreign.read_bytes() == reference
+    WorkspaceSecret(path, "marketplace_scope_key").delete()
+    with pytest.raises(PublishAPIError):
+        _load_scope_key(path)
+    assert path.read_bytes() == reference
+
+
+def _fail_write(self, value):
+    raise OSError("storage unavailable")

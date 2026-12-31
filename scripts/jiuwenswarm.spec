@@ -273,6 +273,13 @@ if not memory_prompt_datas:
         raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
 datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+memory_local_available = importlib.util.find_spec("jiuwen_memory_entry.local") is not None
+if memory_local_available:
+    # Local home initialization reads the template beside the frozen module.
+    memory_local_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
+    if not memory_local_datas:
+        raise SystemExit("PyInstaller could not collect jiuwen_memory_entry/local/service_template.yaml")
+    datas += memory_local_datas
 # Newer Memory packages ship an optional onboarding skill; HTTP 0.2.2 does not require it.
 memory_skill_datas = collect_data_files(
     "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
@@ -295,6 +302,22 @@ if os.name == "posix":
     if not _core_posix_helper_datas:
         raise SystemExit("PyInstaller could not collect the Core POSIX command helper from openjiuwen")
     datas += _core_posix_helper_datas
+# core 子进程以 [sys.executable, <script.py>] 形式重入的 personal_context 辅助脚本：
+# 冻结态 .py 不落盘，exe 入口的 runpy 分支找不到文件会静默空转（容量提交、本地文档
+# 解析全部失效）。按包内相对路径落盘，使 __file__ 相邻引用（with_name）能命中；
+# 重入形态跨平台存在，Windows 冻结包同样需要。POSIX 进程组守护的 _posix_command.py
+# 已由上方收集并经 exe 入口早期分发（_dispatch_core_posix_command）处理，不重复列。
+_personal_context_helper_datas = collect_data_files(
+    "openjiuwen",
+    include_py_files=True,
+    includes=[
+        "harness/personal_context/_capacity_commit.py",
+        "harness/personal_context/fetch/local_markdown.py",
+    ],
+)
+if not _personal_context_helper_datas:
+    raise SystemExit("PyInstaller could not collect the personal_context re-invocation helpers from openjiuwen")
+datas += _personal_context_helper_datas
 datas += collect_data_files(
     "a2ui",
     include_py_files=False,
@@ -358,6 +381,9 @@ http2_submodules = [
 lazy_runtime_submodules = []
 memory_bundle = runpy.run_path(os.path.join(project_root, "scripts", "memory_bundle.py"))
 lazy_runtime_submodules += list(memory_bundle["MEMORY_RUNTIME_MODULES"])
+if memory_local_available:
+    # The launcher names this module in a subprocess command instead of importing it.
+    lazy_runtime_submodules.append("jiuwen_memory_entry.local.service")
 for memory_package in memory_bundle["MEMORY_RUNTIME_PACKAGES"]:
     lazy_runtime_submodules += collect_submodules(memory_package, on_error="raise")
 
@@ -424,7 +450,7 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     "websockets",
     # The extension loader opens extension.py from disk in frozen builds.
     *collect_submodules("jiuwenswarm.extensions.app_market"),
-    "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
+    "jiuwenswarm.extensions.rea_setup.handlers",
     "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
     "jiuwenswarm.gateway.channel_manager.web.updater_handlers",
     "jiuwenswarm.common.service_errors",

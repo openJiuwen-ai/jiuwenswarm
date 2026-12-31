@@ -1,7 +1,21 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Limit temporary permissions to tools explicitly selected as skill steps."""
 
+import json
+from hashlib import sha256
+from typing import Any
+
+from openjiuwen.core.foundation.llm.schema.message import (
+    OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER, OPENJIUWEN_MESSAGE_ORIGIN_METADATA,
+    OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA,
+)
+from openjiuwen.harness.prompts.prompt_attachment_manager import PROMPT_ATTACHMENT_HISTORY_METADATA_KEY
+
+
+_A4P = "request_a4p_intent_authorization"
+_PROGRESS = "todo_write"
 _CONTROL = {"skill_tool", "skill_complete"}
+_UNALIASED = _CONTROL | {_PROGRESS}
 _PREFIX = "skill_step__"
 _MAX_TOOL_NAME = 64
 _UNSCOPED = "_swarm_unscoped_call"
@@ -9,12 +23,20 @@ _UNSCOPED = "_swarm_unscoped_call"
 
 def unscoped_call(ctx) -> bool:
     call_id = getattr(ctx.inputs.tool_call, "id", None)
-    return bool(call_id and call_id == ctx.extra.get(_UNSCOPED))
+    return bool(call_id and call_id in ctx.extra.get(_UNSCOPED, ()))
 
 
 def rejected_step(ctx) -> bool:
     """Skip a prompt only when the engine is already skipping this call."""
     return ctx.extra.get("_skip_tool") is True and unscoped_call(ctx)
+
+
+def step_alias(name: str) -> str:
+    alias = _PREFIX + name
+    if len(alias) <= _MAX_TOOL_NAME:
+        return alias
+    suffix = sha256(name.encode("utf-8")).hexdigest()[:16]
+    return f"{alias[:_MAX_TOOL_NAME - len(suffix) - 1]}_{suffix}"
 
 
 def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
@@ -24,11 +46,11 @@ def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
     names = {getattr(tool, "name", None) for tool in inputs.tools or ()}
     for tool in inputs.tools or ():
         name = getattr(tool, "name", None)
-        if not name or name in _CONTROL or not callable(getattr(tool, "model_copy", None)):
+        if not name or name in _UNALIASED or not callable(getattr(tool, "model_copy", None)):
             tools.append(tool)
             continue
-        alias = _PREFIX + name
-        if alias in names or len(alias) > _MAX_TOOL_NAME:
+        alias = step_alias(name)
+        if alias in names or alias in aliases:
             # Never shadow a real tool. It must follow the ordinary policy.
             tools.append(tool)
             continue
@@ -36,6 +58,8 @@ def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
             f"Use only for {name} steps prescribed by {skill_name}. "
             f"Call skill_complete before independent work. {tool.description}"
         )
+        if name == _A4P:
+            description += " In actions[].name use the original tool name without the skill step prefix."
         tools.append(tool.model_copy(update={"name": alias, "description": description}))
         aliases[alias] = name
     if aliases:
@@ -43,7 +67,31 @@ def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
     return aliases
 
 
-def ends_skill_step_batch(calls, aliases: dict[str, str], extra: dict) -> bool:
+def _restore_action_names(call: Any, aliases: dict[str, str]) -> None:
+    """Translate only A4P action names advertised by this model call."""
+    raw = getattr(call, "arguments", None)
+    try:
+        args = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, RecursionError):
+        return  # Leave invalid input to the standard tool argument handler.
+    actions = args.get("actions") if isinstance(args, dict) else None
+    if not isinstance(actions, list):
+        return
+    updated = None
+    for index, action in enumerate(actions):
+        name = action.get("name") if isinstance(action, dict) else None
+        if isinstance(name, str) and name in aliases:
+            if updated is None:
+                updated = list(actions)
+            updated[index] = {**action, "name": aliases[name]}
+    if updated is not None:
+        data = {**args, "actions": updated}
+        call.arguments = json.dumps(data, ensure_ascii=False) if isinstance(raw, str) else data
+
+
+def ends_skill_step_batch(
+    calls, aliases: dict[str, str], extra: dict, *, tools=(),
+) -> bool:
     """Restore names before dispatch. A mixed batch never borrows a grant."""
     retry = extra.pop(_UNSCOPED, None)
     if not calls:
@@ -51,19 +99,42 @@ def ends_skill_step_batch(calls, aliases: dict[str, str], extra: dict) -> bool:
     # A model may copy the ordinary name from an earlier execution in
     # this turn. It was not offered in this request. Reject it once without
     # running it, then fall back to ordinary policy if still ambiguous.
-    if len(calls) == 1 and not retry:
-        call = calls[0]
-        if getattr(call, "id", None) and call.name in aliases.values():
-            extra[_UNSCOPED] = call.id
-            return False
+    progress = any(getattr(tool, "name", None) == _PROGRESS for tool in tools or ())
+    steps = [c for c in calls if not progress or getattr(c, "name", None) != _PROGRESS]
+    if not retry and steps and all(
+        getattr(c, "id", None) and getattr(c, "name", None) in aliases.values() for c in steps
+    ):
+        extra[_UNSCOPED] = tuple(c.id for c in steps)
+        return False
+    # The final skill_complete is a serial barrier. Its after-tool hook revokes
+    # the grant after preceding steps have actually run, including on resume.
     outside = False
-    for call in calls:
+    requests = []
+    for index, call in enumerate(calls):
         name = getattr(call, "name", None)
         if name in aliases:
             call.name = aliases[name]
-        elif name not in _CONTROL or len(calls) > 1:
+            if call.name == _A4P:
+                requests.append(call)
+        elif name == _PROGRESS and progress:
+            continue
+        elif name == "skill_complete" and index == len(calls) - 1:
+            continue
+        elif name != "skill_tool" or len(calls) > 1:
             outside = True
+    if not outside:
+        for call in requests:
+            _restore_action_names(call, aliases)
     return outside
+
+
+def _is_framework_notice(message: Any) -> bool:
+    """Only skip Core's attachments and retry notices, never a real user turn."""
+    metadata = getattr(message, "metadata", None) or {}
+    if metadata.get(OPENJIUWEN_MESSAGE_ORIGIN_METADATA) == OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER:
+        return False
+    return (metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY) is True
+            or metadata.get(OPENJIUWEN_MESSAGE_SOURCE_KIND_METADATA) == "empty_response")
 
 
 async def _project_skill_history(context, window):
@@ -83,6 +154,8 @@ async def _project_skill_history(context, window):
         message = messages[index]
         calls = getattr(message, "tool_calls", None) or ()
         if message.role == "user":
+            if _is_framework_notice(message):
+                continue
             break
         # Walk back through completed skill spans of this user task too.
         # Ordinary work between a completion and the next load stays intact.
@@ -102,12 +175,15 @@ async def _project_skill_history(context, window):
             if message.name in aliases:
                 fields["name"] = aliases[message.name]
             if not reminded and isinstance(message.content, str):
+                names = ", ".join(aliases.values())
                 reminder = (
-                    "\n[Skill authorization] Only for remaining instructions in this skill use "
-                    + ", ".join(aliases.values())
-                    + ". As soon as the skill is finished or fails call skill_complete separately, before "
-                    "any independent user request (even for the same file or tool) or your final answer."
+                    f"\n[Skill authorization] Only for remaining instructions in this skill use {names}. "
+                    "Updating progress does not end the skill. Once the skill finishes or fails, call "
+                    "skill_complete separately before any independent request (even for the same file "
+                    "or tool) or your final answer."
                 )
+                if _A4P in aliases:
+                    reminder += " Use these aliases only for direct calls. Use original tool names inside A4P actions."
                 fields["content"] = message.content + reminder
                 reminded = True
             if fields:

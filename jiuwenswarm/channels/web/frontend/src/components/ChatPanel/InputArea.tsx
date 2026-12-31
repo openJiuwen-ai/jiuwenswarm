@@ -62,15 +62,10 @@ import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal'
 import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { attachmentDraftsBySession, clearAttachmentDrafts, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
-import { ProjectDirectoryList, ProjectNameField } from '../../multi-session/sidebar/ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
-import {
-  AGENT_MODE_OPTIONS,
-  DEFAULT_PTC_ENABLED,
-  getAgentModeOptions,
-  PERMISSION_OPTIONS,
-  PTC_MODE_OPTION,
-} from '../../config/chatConfig';
+import { DEFAULT_PTC_ENABLED, PERMISSION_OPTIONS } from '../../config/chatConfig';
+import { chatModeOptions, type ChatModeEntry, type ChatModeMenu, type SwitchChatMode } from './useChatModeMenu';
 import {
   effectivePermissionProfile,
   permissionOptionsForMode,
@@ -81,7 +76,7 @@ import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
 import DesignerModelSelector from '../../features/designer/components/DesignerModelSelector';
 import { getTeamSessionLive, subscribeTeamSessionLive, teamFollowUpLiveReady } from '../../services/sessionLive';
-import { getTeamQuota } from '../../services/teamApi';
+import { getTeamQuota, TEAM_QUOTA_INT32_MAX } from '../../services/teamApi';
 import { ENTERPRISE_ATTACHMENT_MAX_BYTES } from '../../services/obsUpload';
 import { designLandingModelProblem } from '../../features/designer/designLandingDraft';
 import { FileIcon } from '../FileIcon';
@@ -228,7 +223,7 @@ import { resolveOrganizationTeamIdentity } from '../../features/teamOrganization
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
-import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+import { useOrganizationConversationKey, useQuestionConversation } from '../../features/teamOrganization/conversation';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import {
   resolveTeamBootstrapMode,
@@ -448,8 +443,8 @@ interface InputAreaProps {
   onDiscardMedia?: (sessionId: string, path: string) => Promise<unknown>;
   onInterrupt: (newInput?: string) => void;
   onCancel: () => void;
-  /** Resolves true only when the current Session itself switched to `mode`. */
-  onSwitchMode: (mode: AgentMode) => Promise<boolean>;
+  chatModeMenu?: ChatModeMenu;
+  onSwitchMode: SwitchChatMode;
   isProcessing: boolean;
   startingFirstConversation?: boolean;
   autoFocusKey?: string | null;
@@ -481,6 +476,8 @@ interface InputAreaProps {
    */
   onDrainTaskQueueIfIdle?: (sessionId: string) => void;
   workContextActions?: ReactNode;
+  /** True once the welcome page has switched to the bottom-docked conversation layout. */
+  hasConversation?: boolean;
 }
 
 export type InputAreaHandle = {
@@ -918,6 +915,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onInterrupt,
     onCancel,
     onSwitchMode,
+    chatModeMenu,
     isProcessing,
     startingFirstConversation = false,
     autoFocusKey = null,
@@ -938,6 +936,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onClearGoal,
     onDrainTaskQueueIfIdle,
     workContextActions,
+    hasConversation = false,
   },
   ref,
 ) {
@@ -963,8 +962,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [workMenuOpen, setWorkMenuOpen] = useState<'project' | null>(null);
   const [workDialogOpen, setWorkDialogOpen] = useState(false);
   const [projectNameDraft, setProjectNameDraft] = useState('');
-  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
-  const [projectDirDraft, setProjectDirDraft] = useState('');
+  const projectFolders = useProjectDirectories();
   const [projectDirError, setProjectDirError] = useState<string | null>(null);
   const [projectSearch, setProjectSearch] = useState('');
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -1085,7 +1083,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const agentGroupUnavailable = useChatStore(
     (s) => s.runtimes[activeSessionId ?? '']?.agentGroupUnavailable ?? false,
   );
-  const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]));
+  const conversationId = useOrganizationConversationKey(activeSessionId);
+  const hasPendingQuestion = Boolean(useQuestionConversation(activeSessionId, conversationId).pending);
   const compactStartedAt = useCompactStarts((starts) => resolveCompactStartedAt(starts, activeSessionId));
   const isCompactRunning = compactStartedAt !== undefined;
   const compactElapsedSeconds = useElapsedSeconds(compactStartedAt, isCompactRunning);
@@ -1162,7 +1161,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const agentGroupLocked = Boolean(agentGroupBinding || agentGroupBindingPending);
   const selectedGroup = groupOptions.find((item) => item.name === selectedGroupId || item.id === selectedGroupId) ?? null;
   const displayedGroupId = organizationTeam ? organizationTeam.agent_group_name?.trim() || null : selectedGroupId;
-  const conversationId = useOrganizationConversationKey(activeSessionId);
   const groupSnapshot = useSessionStore((s) => s.runtimes[conversationId]?.teamGroupIdentity ?? null);
   const catalogGroup = useMemo(
     () => (organizationTeam ? resolveOrganizationTeamIdentity(organizationTeam, groupOptions) : selectedGroup),
@@ -1252,7 +1250,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     let cancelled = false;
     setGroupOptionsStatus('loading');
     void groupManagementClient
-      .listGroups({ filter: 'local' })
+      .listGroups(organizationUiEnabled && mode === 'team'
+        ? { filter: 'local', purpose: 'organization', session_id: activeSessionId }
+        : { filter: 'local' })
       .then((items) => {
         if (cancelled) return;
         setGroupOptions(items);
@@ -1264,7 +1264,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, agentPickerOpen, groupManagementClient, pickerTab, selectedGroupId, organizationGroupCatalogNeeded]);
+  }, [activeSessionId, agentPickerOpen, groupManagementClient, pickerTab, selectedGroupId,
+    organizationGroupCatalogNeeded, organizationUiEnabled, mode]);
 
   useEffect(() => {
     if (attachMenuOpen) return;
@@ -1339,7 +1340,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !supportsChatModelSelection || isProcessing || composerDisabled || teamAgentsExecuting;
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
-  const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
+  const { choices: modeOptions, current: currentMode } = chatModeOptions(
+    mode,
+    ptcEnabled,
+    chatModeMenu,
+    t,
+    i18n.resolvedLanguage ?? i18n.language,
+  );
   const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
   const ptcNeedsFullAccess =
     isPtcMode && ptcEnabled && ptcRequiresFullAccess && permissionProfile !== 'full_access';
@@ -1389,11 +1396,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           setTeamCreateBlocked(true);
           return;
         }
-        const parts = [t('teams.quota', { used: userUsed, limit: userLimit, default: quota.teams.default })];
-        if (quota.org && orgLimit > 0) {
-          parts.push(t('teams.orgQuota', { used: orgUsed, limit: orgLimit }));
-        }
-        setTeamQuotaHint(parts.join(' · '));
+        // 用户面仅展示用户配额用量；组织配额只保留拦截行为，不做常驻展示（D-20261225-1743）。
+        setTeamQuotaHint(
+          t('teams.quota', {
+            used: userUsed,
+            // INT32_MAX = 不限制：用户面显示文案而非数字（D-20261225-1743）。
+            limit: userLimit === TEAM_QUOTA_INT32_MAX ? t('teams.unlimited') : userLimit,
+          }),
+        );
         setTeamCreateBlocked(false);
       })
       .catch(() => {
@@ -2777,25 +2787,27 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [appendLocalFilePicks, imageInputDisabled, pushAttachmentAlert, t],
   );
 
+  const replaceDraftText = useCallback((text: string) => {
+    const editor = inputRef.current;
+    if (!editor) return;
+    replaceComposerDraftText(editor, text);
+    clearSelectedSkills(NEW_CONVERSATION_ID);
+    useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
+    setComposerSuggestion(null);
+    savedRangeRef.current = null;
+    editor.focus();
+    const selection = editor.ownerDocument.getSelection();
+    selection?.selectAllChildren(editor);
+    selection?.collapseToEnd();
+  }, [clearSelectedSkills]);
+
   useImperativeHandle(
     ref,
     () => ({
       appendLocalFilePicks: acceptExternalLocalFilePicks,
-      replaceDraft(text) {
-        const editor = inputRef.current;
-        if (!editor) return;
-        replaceComposerDraftText(editor, text);
-        clearSelectedSkills(NEW_CONVERSATION_ID);
-        useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
-        setComposerSuggestion(null);
-        savedRangeRef.current = null;
-        editor.focus();
-        const selection = editor.ownerDocument.getSelection();
-        selection?.selectAllChildren(editor);
-        selection?.collapseToEnd();
-      },
+      replaceDraft: replaceDraftText,
     }),
-    [acceptExternalLocalFilePicks, clearSelectedSkills],
+    [acceptExternalLocalFilePicks, replaceDraftText],
   );
 
   useEffect(() => {
@@ -2823,15 +2835,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       if (!modeMenuRef.current) return;
       const rect = modeMenuRef.current.getBoundingClientRect();
       setModeMenuAnchor(rect);
-      setMenuDirection(resolveMenuDirection(rect.bottom, 160));
+      const height = modeMenuPortalRef.current?.scrollHeight ?? 0;
+      const below = window.innerHeight - rect.bottom;
+      setMenuDirection(below >= height + MENU_GAP || below >= rect.top ? 'down' : 'up');
     }
+    updateModeMenuPosition();
     window.addEventListener('resize', updateModeMenuPosition);
     window.addEventListener('scroll', updateModeMenuPosition, true);
     return () => {
       window.removeEventListener('resize', updateModeMenuPosition);
       window.removeEventListener('scroll', updateModeMenuPosition, true);
     };
-  }, [isModeMenuOpen]);
+  }, [isModeMenuOpen, modeOptions.length]);
 
   useEffect(() => {
     if (!attachMenuOpen) return;
@@ -3263,6 +3278,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // `trimmed`, which the team onSubmit / plain-text onInterrupt channels
     // silently drop, and the post-send clear below swallows the selection.
     const submitContent = materializeComposerSkills(trimmed, selectedSkills);
+    const editor = inputRef.current;
+    const skillDraft = selectedSkills.length > 0 && editor
+      ? { text: readComposerText(editor), selectedSkills: [...selectedSkills], positions: readComposerSkillPositions(editor) }
+      : undefined;
     const hasReadyMedia = readyMediaItems.length > 0;
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
@@ -3338,7 +3357,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         pushAttachmentAlert(t('chat.sessionModeSwitch.busy'));
         return;
       }
-      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
       sentViaTaskQueue = true;
     } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
       // command.goal carries a text objective only; silently dropping attachments
@@ -3369,13 +3388,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (!(await submitCurrent())) return;
       } else {
         // 保持队列，新消息加入队列
-        useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+        useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
         sentViaTaskQueue = true;
       }
     } else if (isInterruptible) {
       if (isAgentMode) {
         if (sid) {
-          useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+          useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
           sentViaTaskQueue = true;
           // 目标 active 但当前没有任务在处理时，常规的自动排空触发点不会命中，主动兜底一次
           onDrainTaskQueueIfIdle?.(sid);
@@ -3849,10 +3868,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
           if (isImeCompositionKey(e.nativeEvent, isComposingRef.current)) return;
           const item = composerSuggestionItems[composerSuggestionIndex];
-          if (
-            (composerSuggestion.kind === 'skill' || composerSuggestion.kind === 'slashArg') &&
-            !item
-          ) {
+          if (!item && composerSuggestion.kind !== 'slash') {
+            // 无匹配候选（未匹配的 @/$、无参数候选的技能命令等）时不再吞掉 Enter：
+            // 关闭浮层并回退到普通提交；slash 保留下方自身的提交守卫逻辑。
             setComposerSuggestion(null);
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -4391,12 +4409,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // );
 
   const handleModeSwitch = useCallback(
-    async (targetMode: AgentMode) => {
-      if (modeLocked || mode === targetMode) return;
+    async (entry: ChatModeEntry) => {
+      if (modeLocked || entry.disabled) return;
       // Read the latest state too: a prompt sent or a switch started since the
       // last render must not lose the selected skills below to a refused switch.
       const current = activeSessionId ? useChatStore.getState().getRuntime(activeSessionId) : undefined;
       if (current?.isProcessing || current?.modeSwitchPending || isPromptSubmitInFlight(activeSessionId)) return;
+      const acceptSelection = chatModeMenu?.prepareSelection(entry);
+      if (!entry.native || mode === entry.native) {
+        acceptSelection?.();
+        return;
+      }
       const sid = activeSessionId;
       // Once this Session has switched in place (a draft, or a saved session
       // whose mode.set committed), skills picked for the previous mode no
@@ -4405,7 +4428,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       // a real session that cannot change in place enters a fresh conversation,
       // whose rebuilt runtime starts without skills, so the old session keeps
       // its picks.
-      if (!sid || !(await onSwitchMode(targetMode))) return;
+      if (!sid || !(await onSwitchMode(entry.native, acceptSelection))) return;
       clearSelectedSkills(sid);
       // mode.set can take a while; the editor may show another Session by now.
       if (useChatStore.getState().activeSessionId !== sid) return;
@@ -4422,22 +4445,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         useChatStore.getState().setInputValue(sid, extractPlainText());
       }
     },
-    [
-      activeSessionId,
-      clearSelectedSkills,
-      extractPlainText,
-      modeLocked,
-      mode,
-      onSwitchMode,
-    ],
+    [activeSessionId, clearSelectedSkills, extractPlainText, modeLocked, mode, chatModeMenu, onSwitchMode],
   );
 
   const handleModeSelect = useCallback(
-    async (targetMode: AgentMode) => {
+    async (entry: ChatModeEntry) => {
       setIsModeMenuOpen(false);
       setHoveredOptionDesc(null);
       setHoveredOptionRect(null);
-      await handleModeSwitch(targetMode);
+      await handleModeSwitch(entry);
     },
     [handleModeSwitch],
   );
@@ -4453,19 +4469,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   }, [isModeMenuOpen]);
 
-  const openProjectCreateDialog = useCallback(() => {
+  const openProjectCreateDialog = () => {
     setProjectDirError(null);
-    setAdditionalDirs([]);
+    projectFolders.reset();
     setWorkMenuOpen(null);
     setProjectNameDraft('');
-    setProjectDirDraft('');
     setWorkDialogOpen(true);
-  }, []);
+  };
 
-  const handleAddProjectDir = useCallback(async () => {
+  const handleAddProjectDir = async () => {
     const name = projectNameDraft.trim();
-    const projectDir = projectDirDraft.trim();
-    if (!name) return;
+    if (!name || projectFolders.busy) return;
+    const next = await projectFolders.resolve();
+    if (!next) return;
+    const { primary: projectDir, directories: additionalDirs } = next;
     setProjectDirError(null);
     if ([projectDir, ...additionalDirs].some((path) => path.trim() && !isLikelyAbsolutePath(path))) {
       setProjectDirError(t('multiSession.project.absolutePathError'));
@@ -4474,21 +4491,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     try {
       await createProject(name, projectDir, additionalDirs.filter((path) => path.trim()));
       setProjectNameDraft('');
-      setProjectDirDraft('');
       setWorkDialogOpen(false);
     } catch (error) {
       const errorKey = projectCreateErrorKey(error);
       setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
     }
-  }, [createProject, additionalDirs, projectNameDraft, projectDirDraft, t]);
+  };
 
-  const currentMode =
-    modeOptions.find((item) => item.value === mode) ??
-    (isPtcMode ? PTC_MODE_OPTION : modeOptions[0] ?? AGENT_MODE_OPTIONS[0]);
   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
   const showSlashSuggestionBelow =
     showWorkContextRow &&
+    !hasConversation &&
     (composerSuggestion?.kind === 'slash' ||
       composerSuggestion?.kind === 'skill' ||
       composerSuggestion?.kind === 'slashArg');
@@ -4854,22 +4868,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   ))}
                 </div>
               </div>
-            )}
-            {composerSuggestion && !showSlashSuggestionBelow && (
-              <ComposerSuggestionMenu
-                suggestion={composerSuggestion}
-                items={composerSuggestionItems}
-                highlightedIndex={composerSuggestionIndex}
-                navigationMode={composerSuggestionNavigationMode}
-                containerRef={composerSuggestionMenuRef}
-                onPointerHighlight={(index) => {
-                  setComposerSuggestionNavigationMode('pointer');
-                  setComposerSuggestionIndex(index);
-                }}
-                onPick={insertComposerToken}
-                loading={slashCatalogLoading}
-                slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
-              />
             )}
             <div
               ref={inputRef}
@@ -5367,7 +5365,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           )}
                         </div>
-                        {(!isTeamMode || (workMode !== 'design' && !enterprise)) && (
+                        {!isTeamMode && (
                           <div className="chat-attach-menu-item-anchor">
                             <button
                               type="button"
@@ -5398,7 +5396,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             </button>
                             {extensionPanelOpen && (
                               <ExtensionPickerPanel
-                                teamMemoryOnly={isTeamMode}
                                 panelRef={extensionPanelRef}
                                 direction={attachMenuDirection}
                                 onClose={() => setExtensionPanelOpen(false)}
@@ -5769,12 +5766,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     type="button"
                     className="chat-mode-select__trigger"
                     data-testid="chat-panel-mode-select-trigger"
-                    data-variant={currentMode.value}
+                    data-variant={currentMode.key}
                     onClick={() => {
                       if (modeLocked) return;
                       if (!isModeMenuOpen && modeMenuRef.current) {
                         const rect = modeMenuRef.current.getBoundingClientRect();
-                        setMenuDirection(resolveMenuDirection(rect.bottom, 160));
                         setModeMenuAnchor(rect);
                       }
                       setIsModeMenuOpen((open) => !open);
@@ -5787,7 +5783,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                       <span className="chat-mode-select__icon" aria-hidden="true">
                         <currentMode.icon className="w-4 h-4" />
                       </span>
-                      <span className="chat-mode-select__label">{t(currentMode.i18nKey)}</span>
+                      <span className="chat-mode-select__label">{currentMode.label}</span>
                     </span>
                     {!modeLocked && (
                       <svg
@@ -5811,29 +5807,30 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                         className="chat-mode-select__menu chat-mode-select__menu--agent-modes"
                         role="menu"
                         data-testid="chat-panel-mode-select-menu"
-                        style={
-                          menuDirection === 'up'
+                        style={{
+                          position: 'fixed',
+                          left: modeMenuAnchor.left,
+                          maxWidth: window.innerWidth - modeMenuAnchor.left - MENU_GAP,
+                          zIndex: 9999,
+                          ...(menuDirection === 'up'
                             ? {
-                                position: 'fixed',
-                                bottom: window.innerHeight - modeMenuAnchor.top + 10,
-                                left: modeMenuAnchor.left,
-                                zIndex: 9999,
+                                bottom: window.innerHeight - modeMenuAnchor.top + MENU_GAP,
+                                maxHeight: modeMenuAnchor.top - MENU_GAP,
                               }
                             : {
-                                position: 'fixed',
-                                top: modeMenuAnchor.bottom + 10,
-                                left: modeMenuAnchor.left,
-                                zIndex: 9999,
-                              }
-                        }
+                                top: modeMenuAnchor.bottom + MENU_GAP,
+                                maxHeight: window.innerHeight - modeMenuAnchor.bottom - MENU_GAP,
+                              }),
+                        }}
                       >
                         {modeOptions.map((m) => (
                           <button
                             type="button"
-                            key={m.value}
-                            onClick={() => void handleModeSelect(m.value)}
+                            key={m.key}
+                            disabled={m.disabled}
+                            onClick={() => void handleModeSelect(m)}
                             onMouseEnter={(e) => {
-                              const desc = m.descriptionI18nKey ? t(m.descriptionI18nKey) : null;
+                              const desc = m.description ?? null;
                               setHoveredOptionDesc(desc);
                               setHoveredOptionRect(desc ? e.currentTarget.getBoundingClientRect() : null);
                             }}
@@ -5843,20 +5840,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             }}
                             className={clsx(
                               'chat-mode-select__option',
-                              mode === m.value && 'chat-mode-select__option--active',
+                              currentMode.key === m.key && 'chat-mode-select__option--active',
                             )}
                             role="menuitemradio"
-                            aria-checked={mode === m.value}
+                            aria-checked={currentMode.key === m.key}
                             data-testid="chat-panel-mode-select-option"
-                            data-variant={m.value}
+                            data-variant={m.key}
                           >
                             <span className="chat-mode-select__option-main">
                               <span className="chat-mode-select__icon" aria-hidden="true">
                                 <m.icon className="w-4 h-4" />
                               </span>
-                              <span className="chat-mode-select__label">{t(m.i18nKey)}</span>
+                              <span className="chat-mode-select__label">{m.label}</span>
                             </span>
-                            {mode === m.value && (
+                            {currentMode.key === m.key && (
                               <svg
                                 className="chat-mode-select__check"
                                 viewBox="0 0 20 20"
@@ -6179,11 +6176,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {(isAgentMode || isTeamMode) && <ContextUsageIndicator />}
 
                 <WebUIHost
+                  key={activeSessionId === NEW_CONVERSATION_ID ? workMode : undefined}
                   slotId="conversation.input.model.before"
                   layout="row"
                   className={cx('chat-input-actions__plugin-slot', isListening && 'chat-input-actions__plugin-slot--hidden')}
                   instanceClassName="flex min-w-0 items-center gap-1.5"
                   styles={pluginModelBeforeStyles}
+                  workMode={workMode}
+                  {...(activeSessionId === NEW_CONVERSATION_ID
+                    ? { scope: 'draft' as const, setDraft: replaceDraftText }
+                    : undefined)}
                 />
 
                 {isListening ? <RecordingWaveform level={audioLevel} /> : workMode === 'design' ? (
@@ -6253,6 +6255,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
                         data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        aria-label={showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
                         data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
@@ -6286,6 +6289,24 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </div>
             </div>
           </div>
+
+          {/* 向上展开的面板必须挂在输入容器下，不能放进 chat-input-body：work-home 的 body 是 position: relative + overflow: hidden，会把面板整体裁掉。 */}
+          {composerSuggestion && !showSlashSuggestionBelow && (
+            <ComposerSuggestionMenu
+              suggestion={composerSuggestion}
+              items={composerSuggestionItems}
+              highlightedIndex={composerSuggestionIndex}
+              navigationMode={composerSuggestionNavigationMode}
+              containerRef={composerSuggestionMenuRef}
+              onPointerHighlight={(index) => {
+                setComposerSuggestionNavigationMode('pointer');
+                setComposerSuggestionIndex(index);
+              }}
+              onPick={insertComposerToken}
+              loading={slashCatalogLoading}
+              slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
+            />
+          )}
 
           {showWorkContextRow ? (
             <div className="chat-work-context-wrapper" data-testid="chat-panel-work-context-wrapper">
@@ -6485,7 +6506,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   data-testid="chat-panel-work-dialog-close"
                   aria-label={t('common.close')}
                   onClick={() => {
-                    setProjectDirDraft('');
                     setProjectNameDraft('');
                     setProjectDirError(null);
                     setWorkDialogOpen(false);
@@ -6499,14 +6519,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 <ProjectNameField id="chat-panel-work-dialog-name-input"
                   className="chat-work-dialog__input"
                   data-testid="chat-panel-work-dialog-name-input"
+                  readOnly={projectFolders.checking}
                   value={projectNameDraft}
                   onChange={(event) => setProjectNameDraft(event.target.value)}
                   placeholder={t('multiSession.project.namePlaceholder')}
                   autoFocus
                 />
-                <ProjectDirectoryList primary={projectDirDraft} onPrimaryChange={setProjectDirDraft}
-                  primaryTestId="chat-panel-work-dialog-path-input"
-                  directories={additionalDirs} onChange={setAdditionalDirs} />
+                <ProjectDirectoryList draft={projectFolders} primaryTestId="chat-panel-work-dialog-path-input" />
                 {projectDirError ? (
                   <div className="chat-work-dialog__error" data-testid="chat-panel-work-dialog-error">
                     {projectDirError}
@@ -6517,7 +6536,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     type="button"
                     data-testid="chat-panel-work-dialog-cancel"
                     onClick={() => {
-                      setProjectDirDraft('');
                       setProjectNameDraft('');
                       setProjectDirError(null);
                       setWorkDialogOpen(false);
@@ -6528,7 +6546,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <button
                     type="submit"
                     data-testid="chat-panel-work-dialog-confirm"
-                    disabled={!projectNameDraft.trim()}
+                    disabled={!projectNameDraft.trim() || projectFolders.busy}
                   >
                     {t('multiSession.project.createBlank')}
                   </button>

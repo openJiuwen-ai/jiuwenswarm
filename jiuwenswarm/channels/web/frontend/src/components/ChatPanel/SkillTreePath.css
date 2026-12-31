@@ -33,8 +33,8 @@
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
-  color: var(--color-action-primary, #6366f1);
-  background: var(--color-action-primary-subtle, rgba(99, 102, 241, 0.12));
+  color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
 }
 
 .skill-path__query {
@@ -108,18 +108,18 @@
 }
 
 .skill-path-tree__node:hover {
-  border-color: var(--color-action-primary, #6366f1);
-  box-shadow: 0 0 0 2px var(--color-action-primary-subtle, rgba(99, 102, 241, 0.14));
+  border-color: var(--color-action-primary);
+  box-shadow: 0 0 0 2px var(--color-action-primary-subtle);
 }
 
 .skill-path-tree__node--skill {
-  border-color: rgba(37, 99, 235, 0.32);
-  background: rgba(37, 99, 235, 0.06);
+  border-color: rgba(var(--color-action-primary-rgb), 0.32);
+  background: rgba(var(--color-action-primary-rgb), 0.06);
 }
 
 .skill-path-tree__node--skill.is-viewed {
-  border-color: rgba(16, 185, 129, 0.42);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(var(--color-feedback-success-rgb), 0.42);
+  background: rgba(var(--color-feedback-success-rgb), 0.08);
 }
 
 .skill-path-tree__node.is-peeked {
@@ -149,26 +149,26 @@
 .skill-path-tree__type {
   padding: 1px 5px;
   border-radius: 999px;
-  color: var(--color-action-primary, #6366f1);
-  background: var(--color-action-primary-subtle, rgba(99, 102, 241, 0.1));
+  color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
 }
 
 .skill-path-tree__node--skill .skill-path-tree__type {
-  color: #2563eb;
-  background: rgba(37, 99, 235, 0.12);
+  color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
 }
 
 .skill-path-tree__node--skill .skill-path-tree__label {
-  color: #1d4ed8;
+  color: var(--color-action-primary);
 }
 
 .skill-path-tree__node--skill.is-viewed .skill-path-tree__type {
-  color: #059669;
-  background: rgba(16, 185, 129, 0.14);
+  color: var(--color-tag-success-text);
+  background: rgba(var(--color-feedback-success-rgb), 0.14);
 }
 
 .skill-path-tree__node--skill.is-viewed .skill-path-tree__label {
-  color: #047857;
+  color: var(--color-tag-success-text);
 }
 
 .skill-path-tree__state {
@@ -216,22 +216,22 @@
 }
 
 .skill-path-tree__more:hover {
-  color: var(--color-action-primary, #6366f1);
-  border-color: var(--color-action-primary, #6366f1);
-  background: var(--color-action-primary-subtle, rgba(99, 102, 241, 0.08));
+  color: var(--color-action-primary);
+  border-color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
 }
 
 @keyframes skill-path-node-enter {
   0% {
     opacity: 0;
     transform: translateY(-4px);
-    box-shadow: 0 0 0 2px var(--color-action-primary-subtle, rgba(99, 102, 241, 0.14));
+    box-shadow: 0 0 0 2px var(--color-action-primary-subtle);
   }
 
   55% {
     opacity: 1;
     transform: translateY(0);
-    box-shadow: 0 0 0 2px var(--color-action-primary-subtle, rgba(99, 102, 241, 0.14));
+    box-shadow: 0 0 0 2px var(--color-action-primary-subtle);
   }
 
   100% {

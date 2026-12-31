@@ -95,6 +95,43 @@ def test_cached_decryption_observes_provider_replacement(config_path, monkeypatc
     assert config.get_config()["key"] == "second"
 
 
+def test_credential_config_borrows_the_parse_without_exposing_it(config_path, monkeypatch):
+    config_path.write_text(
+        "channels: {}\nmodels: {}\nkey: ${API_KEY}\n"
+        "nested:\n  items: [1, {a: 2}]\n"
+        "mcp:\n  servers:\n  - name: local\n    transport: sse\n    url: http://127.0.0.1\n"
+        "    headers:\n      Authorization: 'Bearer ${MCP_TOKEN}'\n"
+        "    env:\n      TOKEN: ${MCP_TOKEN}\n"
+        "sandbox:\n  type: jiuwenbox\n  env: {A: '1'}\n  image_env: {B: '2'}\n", encoding="utf-8")
+    monkeypatch.setenv("API_KEY", "encrypted")
+    monkeypatch.setenv("MCP_TOKEN", "process-token")
+    scans = []
+    derive = config._config_env_names
+
+    def counted(value):
+        scans.append(isinstance(value, dict) and "nested" in value)    # True only for a whole-tree walk
+        return derive(value)
+
+    def containers(value):
+        children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        found = {id(value)} if isinstance(value, (dict, list)) else set()
+        for child in children:
+            found |= containers(child)
+        return found
+
+    monkeypatch.setattr(config, "_config_env_names", counted)
+    first, second = config.get_config(), config.get_config()
+    assert scans.count(True) == 1
+
+    cached = containers(config._YAML_PARSE_CACHE[str(config_path)].tree)
+    assert not containers(first) & cached and not containers(second) & cached
+    assert not containers(first) & containers(second)
+    first["nested"]["items"][1]["a"] = 3
+    second["nested"]["items"].append(4)
+    assert config.get_config()["nested"]["items"] == [1, {"a": 2}]
+    assert config.get_config()["sandbox"]["env"] == {"B": "2", "A": "1"}
+
+
 def test_decryption_observes_extension_registration_through_stable_bridge(config_path, monkeypatch):
     from agent_gateway.extensions import base_crypto
     from agent_gateway.extensions.registry import ExtensionRegistry

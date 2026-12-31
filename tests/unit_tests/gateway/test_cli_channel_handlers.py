@@ -988,6 +988,55 @@ async def test_command_model_add_rejects_opencode_go_with_other_provider(monkeyp
     assert store["data"]["models"]["defaults"] == []
 
 
+def _profile_entry() -> dict:
+    return {
+        "model_client_config": {
+            "model_name": "gpt-5", "client_provider": "OpenAI",
+            "api_base": "https://api.openai.com", "api_key": "test",
+            "timeout": 1800, "verify_ssl": False,
+            "extensions": {
+                "reasoning_profile": {"template": "thinking-budget", "level": "low", "value": "1024"},
+                "kv_cache": {"mode": "none"},
+            },
+        },
+        "model_config_obj": {"max_tokens": 4096},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"model_name": "gpt-5.1"}, {"provider": "DeepSeek"}, {"vendor_key": "opencode-go"},
+    {"api_base": "https://example.test/v1"}, {"reasoning_level": "high"}, {"reasoning_level": ""},
+])
+async def test_command_model_update_clears_previous_custom_reasoning(
+    monkeypatch: pytest.MonkeyPatch, change: dict,
+):
+    server, store = _command_model_store(monkeypatch, [_profile_entry()])
+    await _call_command_model(server, "edit", {"action": "update_model", "index": 0, "config": change})
+
+    assert server.responses[-1]["ok"] is True
+    saved = store["data"]["models"]["defaults"][0]
+    assert saved["model_client_config"]["extensions"] == {"kv_cache": {"mode": "none"}}
+    assert saved["model_config_obj"].get("reasoning_level", "") == change.get("reasoning_level", "")
+
+
+@pytest.mark.asyncio
+async def test_command_model_update_preserves_custom_reasoning_and_rejects_invalid_budget(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    entry = _profile_entry()
+    server, store = _command_model_store(monkeypatch, [entry])
+    edit = {"action": "update_model", "index": 0}
+    await _call_command_model(server, "alias", {**edit, "config": {"alias": "renamed"}})
+    assert server.responses[-1]["ok"] is True
+    assert store["data"]["models"]["defaults"] == [{**entry, "alias": "renamed"}]
+
+    await _call_command_model(server, "limit", {**edit, "config": {"max_tokens": 1024}})
+    assert server.responses[-1]["ok"] is False
+    assert server.responses[-1]["code"] == "MODEL_REASONING_INVALID"
+    assert store["data"]["models"]["defaults"] == [{**entry, "alias": "renamed"}]
+
+
 @pytest.mark.asyncio
 async def test_command_model_update_rejects_opencode_go_with_other_provider(monkeypatch):
     defaults = [

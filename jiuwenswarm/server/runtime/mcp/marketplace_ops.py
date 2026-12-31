@@ -156,6 +156,7 @@ async def execute_show(
             raise ValueError("mcp id or name is required")
         show_kwargs: dict[str, Any] = {
             "source_id": str(params.get("source_id") or "").strip() or None,
+            "source": str(params.get("source") or "").strip() or None,
             "metadata": metadata,
             "request": request,
         }
@@ -193,12 +194,13 @@ async def execute_install(
     *,
     metadata: dict[str, Any] | None = None,
     manager: Any | None = None,
+    request: Any | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Download, install, and connect a Hub MCP. Returns ``(ok, payload)``."""
     try:
         from jiuwenswarm.server.runtime.mcp.connection_ops import run_mcp_connect_flow
         from jiuwenswarm.server.runtime.mcp.marketplace import install_hub_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError, McpRegistryError
 
         params = params or {}
         asset_id = str(params.get("id") or "").strip()
@@ -207,6 +209,7 @@ async def execute_install(
             "version_id": str(params.get("version_id") or "").strip() or None,
             "package_name": str(params.get("package_name") or "").strip() or None,
             "metadata": metadata,
+            "request": request,
         }
         if manager is not None:
             install_kwargs["manager"] = manager
@@ -238,6 +241,12 @@ async def execute_install(
                 "name": name,
             }
         return True, {"type": "installed", "item": item, "connect": connect}
+    except McpRegistryError as exc:
+        return False, {
+            "type": "install_failed",
+            "error": str(exc),
+            "code": exc.code,
+        }
     except (KeyError, ValueError) as exc:
         return False, {
             "type": "install_failed",
@@ -339,7 +348,11 @@ async def _uninstall_one(
     name = str(identifier or "").strip()
     if not name:
         return {"id": name, "ok": False, "code": "MCP_BAD_REQUEST", "error": "empty id"}
-    if preset_names and name in preset_names:
+    package = registry.resolve_package(name)
+    local_record = get_mcp_record(name)
+    is_enterprise_preset = bool(preset_names) and name in preset_names
+    has_no_local_copy = package is None and local_record is None
+    if is_enterprise_preset and has_no_local_copy:
         return {
             "id": name,
             "package_name": name,
@@ -348,7 +361,6 @@ async def _uninstall_one(
             "code": "MCP_BUILTIN_NOT_REMOVABLE",
             "error": "enterprise connector cannot be removed",
         }
-    package = registry.resolve_package(name)
     source = ""
     package_name = name
     dir_pending = False

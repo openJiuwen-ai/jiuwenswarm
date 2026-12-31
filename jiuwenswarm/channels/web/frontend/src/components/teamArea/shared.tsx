@@ -143,7 +143,7 @@ export const BOARD_COLUMNS: Array<{
     {
       key: 'completed',
       labelKey: 'team.planning.columns.completed',
-      pillClassName: 'bg-[var(--color-team-status-completed-surface)] text-[var(--color-team-status-completed)]',
+      pillClassName: 'bg-[var(--color-status-success-surface)] text-[var(--color-team-status-completed)]',
       dotClassName: 'bg-[var(--color-team-status-completed)]',
     },
     {
@@ -220,10 +220,10 @@ export const getMemberAvatarKey = (member: TeamMember): string => {
 export const getMemberAvatarIdentity = (
   member: TeamMember,
 ): { cliAgent?: string; role?: string; mode?: string; agentTemplate?: string } => {
-  if (member.cli_agent) return { cliAgent: member.cli_agent };
+  const expertIdentity = member.agent_template ? { agentTemplate: member.agent_template } : {};
+  if (member.cli_agent) return { cliAgent: member.cli_agent, ...expertIdentity };
   if (member.role === 'human_agent' || member.mode === 'human') return { role: 'human_agent' };
-  if (member.agent_template) return { agentTemplate: member.agent_template };
-  return {};
+  return expertIdentity;
 };
 
 /** 名册辅助行：专家显示"展示名（成员名）"；普通成员无。 */
@@ -368,13 +368,13 @@ export const getMemberStatusKey = (member: TeamMember): string => {
 
 export const getMemberStatusDotClass = (member: TeamMember): string => {
   const key = getMemberStatusKey(member);
-  if (key === 'running') return 'bg-blue-500';
-  if (key === 'idle') return 'bg-emerald-500';
-  if (key === 'error') return 'bg-red-500';
-  if (key === 'restarting') return 'bg-amber-500';
-  if (key === 'shutdown') return 'bg-gray-400';
-  if (key === 'dormant') return 'bg-indigo-300';
-  return 'bg-slate-300';
+  if (key === 'running') return 'bg-accent';
+  if (key === 'idle') return 'bg-ok';
+  if (key === 'error') return 'bg-danger';
+  if (key === 'restarting') return 'bg-warn';
+  if (key === 'shutdown') return 'bg-text-disabled';
+  if (key === 'dormant') return 'bg-team-dormant';
+  return 'bg-border-strong';
 };
 
 export const getTaskStatusLabel = (status: TaskStatus): string => {

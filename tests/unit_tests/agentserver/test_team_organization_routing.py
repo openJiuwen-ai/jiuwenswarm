@@ -603,7 +603,8 @@ async def test_team_list_owner_identity_is_scoped_to_session_and_team(owner_iden
 
 
 @pytest.mark.asyncio
-async def test_team_list_merges_history_without_downgrading_live_team(monkeypatch):
+@pytest.mark.parametrize("has_db", [True, False])
+async def test_team_list_merges_history_without_downgrading_live_team(monkeypatch, caplog, has_db):
     server = object.__new__(AgentWebSocketServer)
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.team.get_team_manager", lambda _: team_manager_marker()
@@ -627,9 +628,10 @@ async def test_team_list_merges_history_without_downgrading_live_team(monkeypatc
         leaders=[SimpleNamespace(team_id=name, leader_id=f"leader-{name}", capabilities=["analysis"])
                  for name in ("owner", "expert", "summary")],
     )
-    db = SimpleNamespace(team=SimpleNamespace(get_team=AsyncMock(return_value=None)))
+    db = SimpleNamespace(team=SimpleNamespace(get_team=AsyncMock(return_value=None))) if has_db else None
     monkeypatch.setattr(server, "_load_persisted_organization", AsyncMock(return_value=(db, organization)))
     teams = {team["team_id"]: team for team in await server._team_list_entries("session", "web")}
+    assert "historical Team details unavailable" not in caplog.text
     assert set(teams) == {"owner", "expert", "summary"}
     assert teams["owner"]["is_owner"] is True
     assert teams["summary"]["state"] == "configured"
@@ -738,19 +740,26 @@ async def test_cold_expert_request_recovers_target_without_running_owner(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_cold_expert_recovery_error_returns_terminal_status(monkeypatch):
+@pytest.mark.parametrize("db", [object(), None], ids=["missing-package", "missing-database"])
+async def test_cold_expert_recovery_error_returns_terminal_status(monkeypatch, db):
     from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
 
     server = object.__new__(AgentWebSocketServer)
     monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda *args: None)
-    monkeypatch.setattr(server, "_load_persisted_organization", AsyncMock(return_value=(object(), SimpleNamespace(organization_id="org"))))
-    monkeypatch.setattr(JiuwenExpertTeamLauncher, "restore", AsyncMock(side_effect=ValueError("package unavailable")))
+    lookup = AsyncMock(return_value=(db, SimpleNamespace(organization_id="org")))
+    monkeypatch.setattr(server, "_load_persisted_organization", lookup)
+    restore = AsyncMock(side_effect=ValueError("package unavailable"))
+    monkeypatch.setattr(JiuwenExpertTeamLauncher, "restore", restore)
     run = AsyncMock()
     monkeypatch.setattr(JiuwenExpertTeamLauncher, "run_organization_turn", run)
     chunks = [chunk async for chunk in server._targeted_expert_response_stream(request())]
-    assert "package unavailable" in chunks[0].payload["error"]
+    if db is None:
+        restore.assert_not_awaited()
+        assert chunks[0].payload["code"] == "TEAM_DATABASE_UNAVAILABLE"
+    else:
+        assert "package unavailable" in chunks[0].payload["error"]
     assert chunks[-1].payload["is_processing"] is False
     assert chunks[-1].payload["success"] is False
     run.assert_not_awaited()

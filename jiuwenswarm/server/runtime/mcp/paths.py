@@ -37,7 +37,7 @@ def load_json(path: Path) -> dict[str, Any] | None:
     as "no data", not a hard failure (e.g. an MCP with no mcp.json).
     """
     try:
-        with path.open("r", encoding="utf-8") as fh:
+        with path.open("r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else None
     except (OSError, json.JSONDecodeError) as exc:

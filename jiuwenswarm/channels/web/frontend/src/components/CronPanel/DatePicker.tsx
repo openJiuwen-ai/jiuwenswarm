@@ -142,7 +142,7 @@ export default function DatePicker({ value, onChange, placeholder, ariaLabel, cl
         />
       </div>
       {open && panelView === 'day' && (
-        <div className="absolute left-0 top-[calc(100%+4px)] z-30 flex w-96 overflow-hidden rounded-lg border border-border bg-card shadow-lg">
+        <div className="absolute left-0 top-[calc(100%+4px)] z-30 flex w-96 overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
           <div className="w-16 shrink-0 max-h-72 overflow-y-auto border-r border-border py-1">
             {monthList.map((m, idx) => (
               <div key={`${m.year}-${m.month}`}>
@@ -248,7 +248,7 @@ export default function DatePicker({ value, onChange, placeholder, ariaLabel, cl
         </div>
       )}
       {open && panelView === 'year' && (
-        <div className="absolute left-0 top-[calc(100%+4px)] z-30 w-72 rounded-lg border border-border bg-card p-4 shadow-lg">
+        <div className="absolute left-0 top-[calc(100%+4px)] z-30 w-72 rounded-lg border border-border bg-popover p-4 shadow-lg">
           <div className="mb-3 flex items-center justify-between">
             <button
               type="button"

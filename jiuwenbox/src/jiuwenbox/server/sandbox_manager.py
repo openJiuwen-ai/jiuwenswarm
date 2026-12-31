@@ -192,6 +192,7 @@ class SandboxExecRequest:
     env: dict[str, str] | None = None
     stdin_data: bytes | None = None
     timeout: float | None = None
+    execution_mode: str = "serial"
 
 
 @dataclass(frozen=True)
@@ -268,6 +269,10 @@ class SandboxManager:
         self._sandboxes: dict[str, SandboxRef] = {}
         self._policies: dict[str, SecurityPolicy] = {}
         self._inflight_ops: dict[str, int] = {}
+        # Per-sandbox serialization for exec/background-launch operations.
+        # Sandboxes remain independent of each other; only operations targeting
+        # the same sandbox_id share a lock.
+        self._exec_locks: dict[str, asyncio.Lock] = {}
         # 空闲沙箱淘汰: 后台 reaper task 句柄 + stop event。``None`` 表示当前没有
         # reaper 在跑 (idle_timeout 未配置 / 已被禁用 / 服务尚未 startup)。
         self._idle_reaper_task: asyncio.Task | None = None
@@ -682,6 +687,9 @@ class SandboxManager:
         async with self._lock:
             self._sandboxes.pop(sandbox_id, None)
             self._policies.pop(sandbox_id, None)
+            # Retain the per-ID exec lock entry: a concurrent exec may still
+            # hold or wait on it, and recreating the same sandbox_id must
+            # reuse that lock so old and new executions stay serialized.
             self._delete_state(sandbox_id)
 
     def _collect_idle_candidates_unlocked(
@@ -946,6 +954,33 @@ class SandboxManager:
             if current is ref and current.phase == SandboxPhase.READY:
                 self._mark_active(current)
 
+    def _exec_lock_for(self, sandbox_id: str) -> asyncio.Lock:
+        """Return the per-sandbox execution lock, creating it lazily on the loop.
+
+        Entries are retained across delete/recreate so old and new executions
+        for the same sandbox_id continue to share the same lock.
+        """
+        lock = self._exec_locks.get(sandbox_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._exec_locks[sandbox_id] = lock
+        return lock
+
+    @asynccontextmanager
+    async def _execution_guard(
+        self,
+        sandbox_id: str,
+        execution_mode: str = "serial",
+    ) -> AsyncIterator[None]:
+        """Serialize mutating exec work per sandbox unless parallel is requested."""
+        if execution_mode not in ("serial", "parallel"):
+            raise ValueError(f"Invalid execution_mode: {execution_mode!r}")
+        if execution_mode == "parallel":
+            yield
+            return
+        async with self._exec_lock_for(sandbox_id):
+            yield
+
     def _is_sandbox_ready_for_restart(self, sandbox_id: str) -> bool:
         """Return whether a sandbox is still active and eligible for IPC-failure restart."""
         ref = self._sandboxes.get(sandbox_id)
@@ -986,17 +1021,29 @@ class SandboxManager:
             )
             self._sandboxes[sandbox_id] = ref
 
-        # The gate covers only the blocking checkout. Registration stays on
-        # the loop, and the disk write waits until the sandbox is ready.
+        # The gate covers policy preparation and runtime start. Blocking
+        # ProcessRuntime checkouts and ConchRuntime creates stay on the worker
+        # thread, while LiteRuntime awaits create() on the long-lived event loop
+        # so persistent child processes and PDEATHSIG bind to the service thread.
         try:
             async with self._ensure_create_semaphore():
-                deleted, pid = await asyncio.to_thread(
+                deleted, pid, async_create = await asyncio.to_thread(
                     self._prepare_and_start,
                     ref,
                     spec,
                     policy_data,
                     policy_mode,
                 )
+                if not deleted and async_create is not None:
+                    async_runtime, async_policy_path = async_create
+                    with perf_trace.span("api.runtime_create", sandbox_id):
+                        pid = await async_runtime.create(
+                            sandbox_id=sandbox_id,
+                            policy_path=async_policy_path,
+                            env=ref.env,
+                            stdout=ref.stdout,
+                            stderr=ref.stderr,
+                        )
         except _RegistrationRolledBack as rolled_back:
             cause = rolled_back.__cause__
             if cause is None:
@@ -1117,8 +1164,8 @@ class SandboxManager:
         spec: SandboxSpec,
         policy_data: SecurityPolicy | Mapping[str, object] | None,
         policy_mode: PolicyMode,
-    ) -> tuple[bool, int | None]:
-        """Resolve the policy and start the runtime on this worker thread.
+    ) -> tuple[bool, int | None, tuple[RuntimeAdapter, Path] | None]:
+        """Resolve the policy and either start a blocking runtime or defer async create.
 
         The first value is true when a concurrent delete won and nothing
         should be marked ready. Prepare failures remove the registration
@@ -1149,7 +1196,7 @@ class SandboxManager:
             raise _RegistrationRolledBack() from exc
 
         if ref.phase == SandboxPhase.DELETING or self._sandboxes.get(sandbox_id) is not ref:
-            return True, None
+            return True, None, None
         runtime = self._runtime_for(ref)
         blocking = getattr(runtime, "create_blocking", None)
         # Process checkout receives the policy object. Conch and Lite read the
@@ -1160,6 +1207,8 @@ class SandboxManager:
             except Exception as exc:
                 self._discard_registration(ref)
                 raise _RegistrationRolledBack() from exc
+            if ref.runtime == RUNTIME_LITE:
+                return False, None, (runtime, policy_path)
         with perf_trace.span("api.runtime_create", sandbox_id):
             if blocking is not None:
                 pid = blocking(
@@ -1179,7 +1228,7 @@ class SandboxManager:
                     stdout=ref.stdout,
                     stderr=ref.stderr,
                 ))
-        return False, pid
+        return False, pid, None
 
     async def get_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
@@ -1379,12 +1428,13 @@ class SandboxManager:
             require_ready=True,
             action_desc="exec in",
         ) as (_, runtime, runtime_name):
-            return await self._exec_in_sandbox_tracked(
-                sandbox_id,
-                request,
-                runtime,
-                runtime_name,
-            )
+            async with self._execution_guard(sandbox_id, request.execution_mode):
+                return await self._exec_in_sandbox_tracked(
+                    sandbox_id,
+                    request,
+                    runtime,
+                    runtime_name,
+                )
 
     async def _exec_in_sandbox_tracked(
         self,
@@ -1455,11 +1505,12 @@ class SandboxManager:
             require_ready=True,
             action_desc="exec in",
         ) as (_, runtime, _):
-            return await self._exec_background_in_sandbox_tracked(
-                sandbox_id,
-                request,
-                runtime,
-            )
+            async with self._execution_guard(sandbox_id):
+                return await self._exec_background_in_sandbox_tracked(
+                    sandbox_id,
+                    request,
+                    runtime,
+                )
 
     async def _exec_background_in_sandbox_tracked(
         self,

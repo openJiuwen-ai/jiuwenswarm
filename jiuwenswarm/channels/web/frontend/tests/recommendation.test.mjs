@@ -565,6 +565,55 @@ test('downward slash suggestions raise the input container above welcome topics'
   }
 });
 
+test('slash suggestions stay above the composer after draft commands add timeline content', async () => {
+  const panel = await mountWelcome('new', { holdResponses: true });
+  try {
+    // Local commands such as /extension can add a result message to the draft
+    // session and switch the panel to the bottom-docked layout without creating
+    // a real session. The composer must then open slash suggestions upward
+    // instead of extending below the clipped bottom edge.
+    await react.act(async () => {
+      useChatStore.getState().addMessage('new', {
+        id: 'local-extension-result',
+        role: 'system',
+        content: 'Extension command help',
+        timestamp: new Date().toISOString(),
+      });
+      await settle();
+    });
+    assert.equal(document.querySelector('[data-testid="chat-panel-welcome"]'), null);
+    assert.ok(document.querySelector('[data-testid="chat-panel-compose"]'));
+
+    await react.act(async () => {
+      const input = editor();
+      input.focus();
+      input.textContent = '/';
+      const range = document.createRange();
+      range.selectNodeContents(input);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await react.act(settle);
+
+    const menu = document.querySelector('[data-testid="chat-panel-composer-suggestion"]');
+    assert.ok(menu);
+    assert.equal(menu.classList.contains('chat-composer-suggestion--below'), false);
+    const container = document.querySelector('[data-testid="chat-panel-input-container"]');
+    const body = document.querySelector('[data-testid="chat-panel-input-body"]');
+    assert.ok(menu.parentElement === container, 'suggestion menu must be a direct child of the input container');
+    assert.equal(body.contains(menu), false);
+    assert.ok(container.contains(menu));
+    assert.equal(menu.closest('[data-testid="chat-panel-work-context-wrapper"]'), null);
+    assert.ok(container.classList.contains('chat-input-container--suggestion-open'));
+  } finally {
+    await panel.unmount();
+    useChatStore.getState().removeRuntime('new');
+  }
+});
+
 test('a pool that answers at once is shown without a static entrance first', async () => {
   const panel = await mountWelcome('sess-no-flash', { holdResponses: true });
   try {
@@ -1418,6 +1467,25 @@ test('returning to a conversation recovers a missed suggestion in the composer',
     assert.ok(editor().getAttribute('data-placeholder').includes('Recover the next question from the backend'));
     assert.equal(await pressInComposer('Tab'), true);
     assert.equal(useChatStore.getState().runtimes[SESSION].inputValue, 'Recover the next question from the backend');
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test('typing or sending in another conversation keeps the previous suggestion', async () => {
+  const panel = await mountConversation();
+  try {
+    const id = await pushSuggestion();
+    assert.ok(editor().getAttribute('data-placeholder').includes(SUGGESTION));
+    await panel.navigate(OTHER_SESSION);
+    await setComposer(OTHER_SESSION, '你好啊');
+    assert.equal(outcomes().some(([eventType, suggestionId]) => eventType === 'ignored' && suggestionId === id), false);
+    await send();
+    assert.equal(outcomes().some(([eventType, suggestionId]) => eventType === 'ignored' && suggestionId === id), false);
+    await panel.navigate(SESSION);
+    assert.ok(editor().getAttribute('data-placeholder').includes(SUGGESTION));
+    assert.equal(await pressInComposer('Tab'), true);
+    assert.equal(useChatStore.getState().runtimes[SESSION].inputValue, SUGGESTION);
   } finally {
     await panel.unmount();
   }

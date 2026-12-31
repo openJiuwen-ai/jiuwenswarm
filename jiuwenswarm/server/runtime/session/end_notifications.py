@@ -30,6 +30,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SESSION_END_TIMEOUT_SECONDS = 1.5
+# Only explicit permanent-close reasons emit session_closed; RESUME,
+# PROMPT_INPUT_EXIT and OTHER (normal shutdown/resource release) must not wipe
+# saved right-panel tab preferences in the browser.
+# Note: Runtime callers currently emit OTHER by default and do not yet emit
+# CLEAR/LOGOUT; this branch is proactive wiring and takes effect once callers
+# start passing those explicit reasons.
+_WEBUI_DROP_SESSION_END_REASONS = frozenset({
+    SessionRunEndReason.CLEAR,
+    SessionRunEndReason.LOGOUT,
+})
 
 
 class ExtensionSessionEndParticipant:
@@ -70,10 +80,13 @@ class ExtensionSessionEndParticipant:
         reason = SessionRunEndReason(event.reason)
         if self._attempted.get(session_id, 0) >= event.generation:
             return
+        drop_webui = reason in _WEBUI_DROP_SESSION_END_REASONS
         bus, manager = get_extension_bus(), get_extension_manager()
         if bus is None or manager is None or not manager.initialized:
             if self._release_attachments is not None:
                 await self._release_attachments(event)
+            if drop_webui:
+                self._schedule_webui_drop(session_id)
             return
         value = SessionEndInput(
             reason=reason.value, sessionId=session_id, resume=SessionResume(session_id),
@@ -96,6 +109,11 @@ class ExtensionSessionEndParticipant:
             state.active = False
             task.cancel()
             logger.warning("[ExtensionsV2] session.end timed out; Runtime release continues: session_id=%s", session_id)
+            if drop_webui:
+                # A plugin may still hold a WebUI resource writer lock; run
+                # cleanup in the background so it cannot bypass the timeout or
+                # hang Runtime release.
+                self._schedule_webui_drop(session_id)
             return
         try:
             task.result()
@@ -109,6 +127,18 @@ class ExtensionSessionEndParticipant:
                 session_id,
                 exc_info=True,
             )
+        if drop_webui:
+            self._schedule_webui_drop(session_id)
+
+    def _schedule_webui_drop(self, session_id: str) -> None:
+        from jiuwenswarm.extensions_v2.assembly import drop_webui_session
+
+        cleanup = asyncio.create_task(
+            drop_webui_session(session_id, permanent=False),
+            name="extension-session-end-webui-drop",
+        )
+        self._tasks.add(cleanup)
+        cleanup.add_done_callback(self._task_done)
 
     async def _dispatch(
         self,

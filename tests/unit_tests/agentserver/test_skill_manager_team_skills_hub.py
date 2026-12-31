@@ -5,6 +5,7 @@ import json
 import shutil
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -859,6 +860,31 @@ async def test_handle_skills_team_skills_hub_publish_writes_remote_metadata(tmp_
     assert index["last_published_version"] == "1.0.0"
     assert index["current_version"] is None
     assert index["installed_asset_id"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_swarm_expert_scripts_can_pack_locally_but_cannot_publish(tmp_path, monkeypatch, language):
+    manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
+    skill = tmp_path / "skills" / "pub-demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: pub-demo\ndescription: Demo\nkind: swarm-skill\n---\nbody", encoding="utf-8",
+    )
+    (skill / "workflow.py").write_text('options = {"agent_template": "reviewer"}', encoding="utf-8")
+    remote = AsyncMock()
+    monkeypatch.setattr(manager, "_teamskills_hub_publish_request", remote)
+    monkeypatch.setattr("jiuwenswarm.common.i18n.resolved_runtime_language", lambda: language)
+    packed = await manager.handle_skills_team_skills_hub_pack({"path": str(skill), "output": str(tmp_path / "out")})
+    assert packed["success"] is True
+    result = await manager.handle_skills_team_skills_hub_publish({
+        "path": str(skill), "version": "1.0.0", "token": "synthetic-token", "force": True,
+    })
+    assert result["success"] is False
+    assert result["code"] == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED"
+    assert result["detail_key"] == "assetPublish.errors.swarmSkillExpertReference"
+    assert ("暂不支持发布" if language == "cn" else "cannot be published") in result["detail"]
+    remote.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,3 @@
-import { withArtifactReferences } from '../features/humanMemberDeliveries';
 /**
  * 聊天状态管理（多 session 版本）
  *
@@ -53,6 +52,7 @@ import {
   isAnsweredAskUserQuestion,
   isQuestionAnswered,
   markQuestionsAnswered as markQueuedQuestionsAnswered,
+  markTeamApprovalAnswered,
 } from './pendingQuestionQueue';
 
 const TOOL_TIMEOUT_MS = 12_000_000;
@@ -146,6 +146,12 @@ interface TaskItem {
   error?: string;
   /** Persisted attachments (images/documents, incl. PDF); dispatched with the message when the queued task is sent */
   mediaItems?: MediaItem[];
+  /** Original editor state for selected skills. Literal markers in content carry no selection. */
+  skillDraft?: {
+    text: string;
+    selectedSkills: string[];
+    positions: { name: string; offset: number }[];
+  };
 }
 
 export interface QueuedSessionMessage {
@@ -362,8 +368,7 @@ function assignMessageRenderKeys(
 ): { messages: Message[]; messageRenderKeySeq: number } {
   let messageRenderKeySeq = runtime.messageRenderKeySeq;
   return {
-    messages: messages.map((rawMessage) => {
-      const message = withArtifactReferences(rawMessage);
+    messages: messages.map((message) => {
       if (message.renderKey) {
         return message;
       }
@@ -401,7 +406,7 @@ interface ChatState {
   replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
-  appendStreamContent: (sessionId: string, content: string, streamKey?: string) => void;
+  appendStreamContent: (sessionId: string, content: string, streamKey?: string, snapshot?: boolean) => void;
   appendReasoning: (
     sessionId: string,
     content: string,
@@ -489,7 +494,12 @@ interface ChatState {
   clearMessages: (sessionId: string) => void;
   clearCurrentTurnData: (sessionId: string, requestId?: string) => void;
   prependMessages: (sessionId: string, olderFirst: Message[]) => void;
-  addToTaskQueue: (sessionId: string, content: string, mediaItems?: MediaItem[]) => void;
+  addToTaskQueue: (
+    sessionId: string,
+    content: string,
+    mediaItems?: MediaItem[],
+    skillDraft?: TaskItem['skillDraft'],
+  ) => void;
   claimQueuedTask: (sessionId: string, taskId?: string) => TaskItem | undefined;
   claimTaskInput: (sessionId: string, taskId: string) => TaskItem | undefined;
   bindTaskInputRequest: (sessionId: string, taskId: string, requestId: string) => void;
@@ -507,7 +517,7 @@ interface ChatState {
   removeFromTaskQueue: (sessionId: string, id: string) => void;
   reorderTaskQueue: (sessionId: string, fromIndex: number, toIndex: number) => void;
   enqueuePendingQuestion: (sessionId: string, question: AskUserQuestionPayload) => void;
-  consumePendingQuestion: (sessionId: string, question: AskUserQuestionPayload) => void;
+  consumePendingQuestion: (sessionId: string, question: AskUserQuestionPayload, settled?: boolean) => void;
   /** 登记已答的 ask_user request_id，并移除队列中对应的过期问题。 */
   markQuestionsAnswered: (sessionId: string, requestIds: Iterable<string>) => void;
   clearPendingQuestions: (sessionId: string) => void;
@@ -749,7 +759,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             messages: runtime.messages.map((msg) =>
-              msg.id === id ? withArtifactReferences({ ...msg, ...updates }) : msg
+              msg.id === id ? { ...msg, ...updates } : msg
             ),
           },
         },
@@ -757,13 +767,13 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  appendStreamContent: (sessionId, content, streamKey = 'default') => {
+  appendStreamContent: (sessionId, content, streamKey = 'default', snapshot = false) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime || !runtime.currentStreamId) return state;
 
       const existingBuffer = runtime.streamBuffers.get(streamKey) || '';
-      const nextContent = foldEnterpriseStreamText(existingBuffer, content);
+      const nextContent = foldEnterpriseStreamText(existingBuffer, content, snapshot);
 
       return {
         runtimes: {
@@ -2032,7 +2042,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addToTaskQueue: (sessionId, content, mediaItems) => {
+  addToTaskQueue: (sessionId, content, mediaItems, skillDraft) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -2049,6 +2059,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
                 timestamp: Date.now(),
                 status: 'queued',
                 ...(mediaItems && mediaItems.length > 0 ? { mediaItems } : {}),
+                ...(skillDraft ? { skillDraft } : {}),
               },
             ],
           },
@@ -2299,11 +2310,14 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  consumePendingQuestion: (sessionId, question) => {
+  consumePendingQuestion: (sessionId, question, settled = false) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       const pendingQuestions = consumeQueuedQuestion(runtime.pendingQuestions, question);
+      if (settled && pendingQuestions.length < runtime.pendingQuestions.length) {
+        markTeamApprovalAnswered(sessionId, question);
+      }
       return {
         runtimes: {
           ...state.runtimes,

@@ -230,11 +230,11 @@ async def test_ensure_clears_sources_when_skill_kind_disabled(
 
 
 @pytest.mark.asyncio
-async def test_ensure_leaves_registry_when_skill_kind_absent(
+async def test_ensure_clears_registry_when_skill_kind_absent(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager = SkillManager(workspace_dir=str(tmp_path / "tenant"))
-    apply = _mock_apply(manager, monkeypatch)
+    apply = _mock_apply(manager, monkeypatch, source_count=0)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.skill.skill_manager.is_enterprise",
         lambda: True,
@@ -243,7 +243,8 @@ async def test_ensure_leaves_registry_when_skill_kind_absent(
         "jiuwenswarm.enterprise.config.effective.load_effective_enterprise_config",
         AsyncMock(
             return_value=SimpleNamespace(
-                source_config=[{"kind": "connector", "enabled": True}]
+                source_config=[{"kind": "connector", "enabled": True}],
+                template_ref={"source_config": ["mcp-src"]},
             )
         ),
     )
@@ -252,7 +253,9 @@ async def test_ensure_leaves_registry_when_skill_kind_absent(
         _source_request(ReqMethod.SKILLS_SOURCE_PROVIDERS)
     )
 
-    apply.assert_not_awaited()
+    apply.assert_awaited_once_with(
+        [{"custom_config": {"skill_sources": []}}]
+    )
 
 
 @pytest.mark.asyncio

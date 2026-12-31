@@ -29,6 +29,8 @@ await build({
 
 const bootstrapDom = new JSDOM('<!doctype html>', { url: 'http://localhost' });
 globalThis.window = bootstrapDom.window;
+// d3 checks touch support when the workflow graph mounts on Node 20.
+globalThis.navigator ??= bootstrapDom.window.navigator;
 globalThis.document = bootstrapDom.window.document;
 const {
   TaskPlanningPanel, useTaskPlanningMetrics, useChatStore, useSessionStore,
@@ -198,6 +200,45 @@ test('phase summaries load through the base session and update the matching runt
       params.workflow_id === 'run' && params.phase_id === 'phase'));
     assert.equal(store.getRuntime(sessionId).workflowRuns[0].phases[0].agents[0].name, 'Loaded worker');
     assert.match(document.body.textContent, /0 \/ 1 ended/);
+  });
+});
+
+test('board restores missing phase cards and reconciles late mirrors without duplicating tasks', async () => {
+  await withPanel(async ({ root, sessionId, click, select }) => {
+    const store = useSessionStore.getState();
+    const update = (status) => store.applyWorkflowUpdate(sessionId, {
+      id: 'run', name: 'Research', status, agent_count: 2, completed_agent_count: status === 'running' ? 1 : 2,
+      phases: [
+        { id: 'research', name: 'Parallel research', status, agents: [] },
+        { id: 'report', name: 'Report', status: 'completed', agents: [] },
+      ],
+    });
+    update('running');
+    store.ensureRuntime(sessionId + '::expert');
+    function Panel() {
+      const { teamTasks, totalTasks, completedTasks } = useTaskPlanningMetrics();
+      return createElement(TaskPlanningPanel, {
+        variant: 'expanded', tasks: teamTasks, metricTasks: teamTasks, members: [], totalTasks, completedTasks,
+      });
+    }
+    await act(async () => root.render(createElement(Panel)));
+    await click('team-area-task-planning-view-board-button');
+    const titles = (column) => [...document.querySelectorAll(
+      '[data-testid="team-area-task-planning-board-column"][data-variant="' + column + '"] [data-testid="team-area-task-planning-board-task-title"]',
+    )].map((node) => node.textContent.trim()).sort();
+    assert.deepEqual(titles('running'), ['Parallel research']);
+    assert.deepEqual(titles('completed'), ['Report']);
+    assert.equal(store.getRuntime(sessionId).teamTasks.length, 0);
+    await act(async () => store.setTeamTasks(sessionId, [
+      task('ordinary', 'completed'),
+      { ...task('run:report', 'completed'), workflow_run_id: 'run', title: 'Final report' },
+    ]));
+    assert.deepEqual(titles('completed'), ['Final report', 'ordinary']);
+    await act(async () => update('completed'));
+    assert.deepEqual(titles('running'), []);
+    assert.deepEqual(titles('completed'), ['Final report', 'Parallel research', 'ordinary']);
+    await select('expert');
+    assert.deepEqual(titles('completed'), []);
   });
 });
 

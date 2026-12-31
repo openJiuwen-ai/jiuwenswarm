@@ -2,11 +2,19 @@
  * Enterprise Team control-plane API (phase 1).
  *
  * Thin typed wrappers over the Gateway Web RPC methods
- * `team.create / team.get / team.list / team.stop / team.member.join /
+ * `team.create / team.get / team.list / team.member.join /
  * team.member.leave / team.members.list`. Works over both WebSocket and the
  * enterprise HTTP transport (see `webHttpClient.ROUTES`).
  */
 import { webRequest } from './webClient';
+
+/**
+ * Team quota unlimited sentinel (D-20261225-1743-team-quota-int32max).
+ * Aligned with the backend `team_quota_selection.INT32_MAX`; a limit equal to
+ * this value means "no cap" and the user-facing UI renders it as text
+ * ("不限制" / "unlimited") instead of a number.
+ */
+export const TEAM_QUOTA_INT32_MAX = 2147483647;
 
 export type TeamStatus = 'creating' | 'running' | 'paused' | 'stopping' | 'stopped' | 'deleted';
 export type MembershipStatus = 'pending' | 'active' | 'left' | 'revoked' | 'expired';
@@ -48,26 +56,12 @@ export interface TeamMembership {
   updated_at: number;
 }
 
-export interface TeamLookup {
-  team_id?: string;
-  session_id?: string;
-  team_name?: string;
-}
-
 export async function listTeams(includeDeleted = false): Promise<TeamEntity[]> {
   const payload = await webRequest<{ teams: TeamEntity[]; count: number }>(
     'team.list',
     includeDeleted ? { include_deleted: true } : {},
   );
   return Array.isArray(payload?.teams) ? payload.teams : [];
-}
-
-export async function stopTeam(lookup: TeamLookup): Promise<TeamEntity> {
-  const payload = await webRequest<{ team: TeamEntity; runtime_stopped: boolean }>(
-    'team.stop',
-    lookup as Record<string, unknown>,
-  );
-  return payload.team;
 }
 
 export interface TeamQuotaSlice {

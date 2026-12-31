@@ -193,7 +193,7 @@ async def test_goal_approval_resume_stops_only_its_blocked_original_goal(monkeyp
     monkeypatch.setattr(inner, "_railed_model_call", model)
     monkeypatch.setattr(inner.ability_manager, "_execute_single_tool_call", tool)
     monkeypatch.setattr(outer, "prepare_interaction_task_loop", AsyncMock(
-        return_value=(outer.loop_coordinator, SimpleNamespace()),
+        return_value=(outer.loop_coordinator, SimpleNamespace(drain_follow_up=lambda: [])),
     ))
     monkeypatch.setattr(outer, "_sync_expert_role_attachment", AsyncMock())
     write_result = AsyncMock()

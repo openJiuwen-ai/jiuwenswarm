@@ -1,12 +1,33 @@
 # Coding Memory
 
-The built-in AgentServer plugin `agent-memory` handles Work and Code turns. Team creates member memory Rails directly.
+The built-in AgentServer plugin `agent-memory` handles Work and Code turns and eligible Team member turns.
 
 ## Configuration
 
-Swarm automatically installs and loads this built-in package. It is hidden from the ordinary plugin list. Automatic memory defaults to on. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
+Swarm registers the built-in package at startup and asynchronously warms an enabled Swarm-managed memory service without delaying Worker readiness. Toggle it under **Extensions → My Extensions → Plugins** (`memory.plugin.enabled`). Turning it on starts the service immediately. The first memory request and managed Portal reuse the background preparation. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
 
-`turn.start` recalls once per turn; `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Disable waits for accepted captures and removes owned tools.
+You can enable the memory plugin only when it has loaded from the built-in package directory. If enabling fails, check the package's load status. When saving the switch, Swarm creates missing or null `memory` and `memory.plugin` sections. If either section contains a string or list, change it to a mapping first.
+
+On the first upgrade, Swarm backs up legacy `sdk`, `http`, or template-placeholder configurations, logs the backup path, and switches to Worker-managed Local. It preserves the old connection fields. New and upgraded configurations include `memory.builtin.jiuwen.transport_migrated: true`. Keep this marker so later edits to `mode` and `managed` survive restarts.
+
+Local requires an agent-memory version providing `local.swarm.SwarmLocalService`. If support is missing, the Worker skips prewarming and the session logs a dependency error while the conversation continues. Deployments can enable external HTTP with `JIUWEN_MEMORY_EXTERNAL_ENABLED=true`.
+
+```yaml
+memory:
+  builtin:
+    jiuwen:
+      mode: local
+      home: D:/JiuwenData/swarm-memory
+      managed: true
+```
+
+Set `home` to pin the service directory. If you omit it, a managed service uses `memory/agent-memory` under the workspace. An unmanaged connection uses `JIUWEN_MEMORY_HOME` if set, otherwise the JiuwenMemory default directory. Swarm leaves these automatically resolved paths out of the saved configuration.
+
+The same directory rules apply to team enrollment, membership revocation and document management. Before accessing Local documents, Swarm checks the installation owner, connection state and service instance. If verification fails, check that `install_id` identifies a connected Swarm installation in the selected directory.
+
+`managed: true` requires a dedicated home and allows Swarm to create or repair its installation binding. It also authorizes the plugin to save user prompts and final answers under the memory policy. Worker refuses to adopt an existing service or independent configuration. With `managed: false`, Swarm only releases its connection and lease at shutdown. Existing memory data is not migrated or deleted automatically. When enabled, the Worker prewarms Local in the background and does not wait for it before becoming ready; a failed prewarm is logged and can retry when memory is used.
+
+`turn.start` recalls once per turn and `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Turning off the plugin for the whole app or exiting the Worker drains accepted captures, removes owned tools and stops the managed service. Worker `server.end` completes before handlers are withdrawn. Local shutdown verifies both the instance acknowledgement and actual process exit. On timeout, the Worker can terminate its own surviving LocalServer through the original process handle. Forced termination can lose pending writes.
 
 `modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`; the Portal option only controls its management page.
 
@@ -40,7 +61,7 @@ Work and Code use the same project key: the canonical path's directory name plus
 | Jiuwen project | `{root}/memory/{project_key}/MEMORY.md`, `daily_memory/YYYY-MM-DD.md` |
 | Jiuwen shadow index | `{root}/memory/.shadow/shadow.db` |
 
-`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP libraries are not automatically migrated or deleted.
+`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP data are not automatically migrated or deleted.
 
 ## Relationship to legacy memory
 

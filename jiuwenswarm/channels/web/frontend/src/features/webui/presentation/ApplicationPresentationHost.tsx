@@ -1,11 +1,11 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast, type ToastVariant } from '../../../components/ui/Toast/toastStore.ts';
 import { useChatStore, useSessionStore, useWorkspaceStore } from '../../../stores/index.ts';
 import { WebUIHost } from '../react/WebUIHost.tsx';
 import { PresentationHostContext, surfaceAvailable, type PresentationDeclaration } from './hostContext.ts';
 import { PresentationLauncher } from './PresentationLauncher.tsx';
-import '../renderer/adapters/webuiApplicationSurface/WebUIApplicationSurface.css';
 import { presentationConversations } from './conversations.ts';
 import { selectConversationModel } from '../../../multi-session/state/modelSelectionActions.ts';
 import { createPresentationReplyReader } from './reply.ts';
@@ -83,7 +83,19 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
   const requestLedgers = useRef(new Map<string, ReturnType<typeof createPresentationRequests>>());
   const pendingStart = useRef<PresentationDeclaration | null>(null);
   const [revision, setRevision] = useState(0);
-  const [notice, setNotice] = useState('');
+  const noticeKey = useRef<number | null>(null);
+  const showNotice = useCallback((content: string, variant: ToastVariant = 'error') => {
+    noticeKey.current = toast.open({
+      id: 'webui-presentation-notice',
+      testId: 'webui-presentation-notice',
+      content,
+      variant,
+    });
+  }, []);
+  const clearNotice = useCallback(() => {
+    if (noticeKey.current !== null) toast.close(noticeKey.current);
+    noticeKey.current = null;
+  }, []);
   const [themeVersion, setThemeVersion] = useState(0);
   const [available, setAvailable] = useState(new Map<string, PresentationDeclaration>());
   // Rerenders must not restart a form that was already attempted, closed, or failed.
@@ -188,9 +200,9 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
       return;
     }
     void runtime.notifyClosed(declaration.key, reportedReason, declaration.revision, id).then((receipt) => {
-      if (!receipt?.accepted) setNotice(words.current('webuiPresentation.updateFailed'));
+      if (!receipt?.accepted) showNotice(words.current('webuiPresentation.updateFailed'));
     });
-  }, [runtime]);
+  }, [runtime, showNotice]);
   const port = useMemo(() => ({
     async activate(declaration: PresentationDeclaration) {
       if (!surfaceAvailable(declaration, callbacks.current.connected)) fail('DISCONNECTED');
@@ -216,7 +228,7 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
         activeApi.current = api!;
         latest.current = readSnapshotRef.current();
         setIsActive(true);
-        setNotice('');
+        clearNotice();
         // Register the activation before open can synchronously close a previous in-app surface.
         pending = Promise.resolve().then(() => {
           if (pendingStart.current !== attempt) fail('STALE_REQUEST');
@@ -270,11 +282,15 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
       const api = activeApi.current;
       if (active.current.mode !== declaration.mode || active.current.src !== declaration.src) {
         clearActive();
-        if (api) void closeSurface(api, declaration.key).catch(() => setNotice(words.current('webuiPresentation.updateFailed')));
+        if (api) {
+          void closeSurface(api, declaration.key).catch(() => showNotice(words.current('webuiPresentation.updateFailed')));
+        }
         return;
       }
       active.current = declaration;
-      void api?.update(declaration.key, { config: declaration.config }).catch(() => setNotice(words.current('webuiPresentation.updateFailed')));
+      void api
+        ?.update(declaration.key, { config: declaration.config })
+        .catch(() => showNotice(words.current('webuiPresentation.updateFailed')));
     },
     release(key: string) {
       autoStartAttempts.current.delete(key);
@@ -286,9 +302,9 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
       if (active.current?.key !== key) return;
       const api = activeApi.current;
       clearActive();
-      if (api) void closeSurface(api, key).catch(() => setNotice(words.current('webuiPresentation.updateFailed')));
+      if (api) void closeSurface(api, key).catch(() => showNotice(words.current('webuiPresentation.updateFailed')));
     },
-  }), [desktopApi, overlay, fail, clearActive, closeSurface, closePendingSurface, reportClosed]);
+  }), [desktopApi, overlay, fail, clearActive, closeSurface, closePendingSurface, reportClosed, showNotice, clearNotice]);
 
   useEffect(() => {
     for (const declaration of available.values()) {
@@ -301,21 +317,21 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
       if (starting.current) break;
       autoStartAttempts.current.set(declaration.key, declaration);
       if (active.current && active.current.key !== declaration.key) {
-        setNotice(words.current('webuiPresentation.autoStartBusy'));
+        showNotice(words.current('webuiPresentation.autoStartBusy'), 'warning');
         continue;
       }
       if (declaration.mode !== 'overlay' && !desktopApi) {
         reportClosed(declaration, allocatePresentationId(), 'open_failed');
-        setNotice(words.current('webuiPresentation.desktopRequired'));
+        showNotice(words.current('webuiPresentation.desktopRequired'), 'warning');
         continue;
       }
       void port.activate(declaration).catch(() => {
         if (autoStartAttempts.current.get(declaration.key) === declaration) {
-          setNotice(words.current('webuiPresentation.openFailed'));
+          showNotice(words.current('webuiPresentation.openFailed'));
         }
       });
     }
-  }, [available, port, props.connected, opening, desktopApi, reportClosed]);
+  }, [available, port, props.connected, opening, desktopApi, reportClosed, showNotice]);
 
   useEffect(() => () => {
     const declaration = active.current;
@@ -332,7 +348,8 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
     const shutdown = declaration && api ? closeSurface(api, declaration.key) : closePendingSurface();
     void shutdown.catch((error) => console.error('Presentation shutdown failed', error));
     overlay.dispose();
-  }, [overlay, closeSurface, closePendingSurface]);
+    clearNotice();
+  }, [overlay, closeSurface, closePendingSurface, clearNotice]);
 
   useEffect(() => {
     if (!presentationCommands) return;
@@ -342,9 +359,9 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
       result: presentationCommands.reportResult,
     });
     return presentationCommands.onStart((payload) => {
-      void handle(payload).catch(() => setNotice(words.current('webuiPresentation.openFailed')));
+      void handle(payload).catch(() => showNotice(words.current('webuiPresentation.openFailed')));
     });
-  }, [desktopApi, i18n, port, presentationCommands, runtime]);
+  }, [desktopApi, i18n, port, presentationCommands, runtime, showNotice]);
 
   useEffect(() => {
     const ledgers = requestLedgers.current;
@@ -494,7 +511,7 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
           ledgers.set(envelope.generation, ledger);
         }
         void ledger!(request).then((result) => api.respond(envelope.generation, result))
-          .catch(() => setNotice(words.current('webuiPresentation.actionFailed')));
+          .catch(() => showNotice(words.current('webuiPresentation.actionFailed')));
       });
       const offClosed = api.onClosed(async (event) => {
         if (childWindows.current.get(event.key)?.generation === event.generation) {
@@ -514,13 +531,17 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
         clearActive();
         if (!['replaced', 'shutdown'].includes(event.reason)) reportClosed(declaration, closedId, event.reason);
         if (mode === 'overlay') {
-          if (['ready_timeout', 'render_failed'].includes(event.reason)) setNotice(words.current('webuiPresentation.openFailed'));
-        } else if (!['workspace', 'replaced', 'shutdown'].includes(event.reason)) setNotice(words.current('webuiPresentation.restored'));
+          if (['ready_timeout', 'render_failed'].includes(event.reason)) {
+            showNotice(words.current('webuiPresentation.openFailed'));
+          }
+        } else if (!['workspace', 'replaced', 'shutdown'].includes(event.reason)) {
+          showNotice(words.current('webuiPresentation.restored'), 'info');
+        }
       });
       return () => { offRequest(); offClosed(); };
     });
     return () => releases.forEach((release) => release());
-  }, [desktopApi, overlay, fail, clearActive, reportClosed]);
+  }, [desktopApi, overlay, fail, clearActive, reportClosed, showNotice]);
 
   useEffect(() => {
     const declaration = active.current;
@@ -528,17 +549,16 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
     if (!api || !declaration || !snapshot) return;
     if (!surfaceAvailable(declaration, snapshot.connected)) {
       clearActive();
-      void closeSurface(api, declaration.key).catch(() => setNotice(t('webuiPresentation.updateFailed')));
+      void closeSurface(api, declaration.key).catch(() => showNotice(t('webuiPresentation.updateFailed')));
       return;
     }
-    void api.update(declaration.key, { state: snapshot }).catch(() => setNotice(t('webuiPresentation.updateFailed')));
-  }, [snapshot, t, clearActive, closeSurface]);
+    void api.update(declaration.key, { state: snapshot }).catch(() => showNotice(t('webuiPresentation.updateFailed')));
+  }, [snapshot, t, clearActive, closeSurface, showNotice]);
 
-  const handleClearNotice = useCallback(() => setNotice(''), []);
   const handleActivateManual = useCallback((declaration: PresentationDeclaration) => {
-    setNotice('');
-    void port.activate(declaration).catch(() => setNotice(words.current('webuiPresentation.openFailed')));
-  }, [port]);
+    clearNotice();
+    void port.activate(declaration).catch(() => showNotice(words.current('webuiPresentation.openFailed')));
+  }, [port, clearNotice, showNotice]);
 
   return (
     <PresentationHostContext.Provider value={port}>
@@ -550,9 +570,8 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
         desktopAvailable={!!desktopApi}
         candidates={manualCandidates}
         onActivate={handleActivateManual}
-        onMenuOpen={handleClearNotice}
+        onMenuOpen={clearNotice}
       />
-      {notice ? <div role="status" className="webui-presentation-notice" data-testid="webui-presentation-notice">{notice}</div> : null}
     </PresentationHostContext.Provider>
   );
 }

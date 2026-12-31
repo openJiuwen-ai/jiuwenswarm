@@ -44,14 +44,15 @@ export function resolveOrganizationTeamLabel(
   );
 }
 
-/** The organization panel loads the installed directory only while it is displaying an organization. */
-export function useOrganizationGroupCatalog(enabled: boolean): AgentGroupCatalogItem[] {
+/** Use the same session-scoped directory as the composer, including remote Teams. */
+export function useOrganizationGroupCatalog(sessionId: string | null): AgentGroupCatalogItem[] {
   const [groups, setGroups] = useState<AgentGroupCatalogItem[]>([]);
   useEffect(() => {
-    if (!enabled) return;
+    setGroups([]);
+    if (!sessionId) return;
     let cancelled = false;
     void createAgentGroupManagementClient()
-      .listGroups({ filter: 'local' })
+      .listGroups({ filter: 'local', purpose: 'organization', session_id: sessionId })
       .then(
         (items) => {
           if (!cancelled) setGroups(items);
@@ -63,6 +64,6 @@ export function useOrganizationGroupCatalog(enabled: boolean): AgentGroupCatalog
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
+  }, [sessionId]);
   return groups;
 }

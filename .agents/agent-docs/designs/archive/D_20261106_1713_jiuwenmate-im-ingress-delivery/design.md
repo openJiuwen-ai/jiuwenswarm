@@ -25,7 +25,7 @@ related:
 - D-20261106-1713-jiuwenmate-employee-permissions-and-approvals
 - agent-core/D-20261106-1713-persistent-agent-output-and-file-handoff
 - agent-core/D-20261106-1713-persistent-agent-group-participation
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md

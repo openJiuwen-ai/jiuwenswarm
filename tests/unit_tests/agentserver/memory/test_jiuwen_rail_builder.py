@@ -2,7 +2,7 @@
 
 """Unit tests for jiuwen_rail_builder (builtin jiuwen memory variant).
 
-Covers both mount modes (http / sdk) by stubbing the site-packages rail /
+Covers all three modes (local / http / sdk) by stubbing the site-packages rail /
 provider classes at call time. The adapter is imported ONCE at module level
 (skip the whole module when absent) and only its class attribute is swapped
 per test — the builder's lazy dotted from-import is flaky when the module
@@ -138,8 +138,8 @@ def _cfg(jiuwen: dict) -> dict:
 # mode resolution
 # ---------------------------------------------------------------------------
 
-def test_default_mode_is_sdk():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
+def test_default_mode_is_local():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "local"
 
 
 def test_sdk_mode_selected_from_config():
@@ -151,8 +151,35 @@ def test_sdk_mode_env_override(monkeypatch):
     assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
 
 
-def test_unknown_mode_falls_back_to_sdk():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "sdk"
+def test_unknown_mode_falls_back_to_local():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "local"
+
+
+@pytest.mark.asyncio
+async def test_local_video_tool_uses_host_session(monkeypatch):
+    from jiuwenswarm.server.runtime.attachments import memory_video
+
+    provider = jrb._instantiate_memory_provider(
+        _cfg({}), options={"connection": "local"}, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+    client, scope = object(), object()
+    monkeypatch.setattr(provider, "_video_tools_enabled", lambda: True)
+    monkeypatch.setattr(provider, "_ensure_client", lambda: client)
+    monkeypatch.setattr(provider, "bound_scope", lambda: scope, raising=False)
+    submit = AsyncMock(return_value='{"job_id":"job"}')
+    monkeypatch.setattr(memory_video, "submit_chat_video", submit)
+    args = {"uri": "file:///video.mp4", "session_id": "untrusted"}
+    with provider.bind_system_memory_turn("web_one", "turn"):
+        result = await provider.handle_tool_call("agent_memory_video_submit", args)
+    submit.assert_awaited_once_with(
+        client, scope, "web_one", {**args, "project": "default"}, local_home=None,
+    )
+    assert json.loads(result) == {"job_id": "job"}
+    monkeypatch.setattr(jrb, "memory_tool_allowed", lambda name: False)
+    denied = await provider.handle_tool_call("agent_memory_video_submit", args)
+    assert json.loads(denied)["success"] is False
+    assert submit.await_count == 1
 
 
 @pytest.mark.asyncio

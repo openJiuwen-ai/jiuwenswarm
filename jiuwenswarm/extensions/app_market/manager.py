@@ -911,7 +911,12 @@ class AppMarketManager:
             create_default_hub_asset_port,
         )
 
-        return create_default_hub_asset_port()
+        try:
+            return create_default_hub_asset_port()
+        except ValueError as exc:
+            # An unusable Hub configuration must reach the client as a market error,
+            # not as an unhandled exception on the install and update paths.
+            raise AppMarketError("hub_unavailable", f"Hub 配置无效: {exc}") from exc
 
     def _hub_installations(
         self, owner_id: str, hub_url: str
@@ -982,9 +987,11 @@ class AppMarketManager:
         try:
             return await awaitable
         except HubNotFoundError as exc:
-            raise AppMarketError("not_found", f"Hub 上找不到该应用: {exc}") from exc
+            logger.warning("Hub asset lookup failed: %s", exc)
+            raise AppMarketError("not_found", "Hub 上找不到该应用") from exc
         except HubProtocolError as exc:
-            raise AppMarketError("hub_unavailable", f"无法访问 Hub: {exc}") from exc
+            logger.warning("Hub request failed: %s", exc)
+            raise AppMarketError("hub_unavailable", "无法访问 Hub") from exc
 
     async def market_list(
         self,
@@ -1534,7 +1541,7 @@ class AppMarketManager:
     async def stop_app(self, instance_id: str, owner_id: str = "") -> bool:
         instance = self._service.get_instance(instance_id)
         if not instance or instance.owner_id != owner_id:
-            return False
+            raise AppMarketError("not_found", "Application instance not found")
         return await self._service.stop_app(instance_id)
 
     async def _stop_active_instances(self, app_id: str) -> None:
@@ -1554,8 +1561,8 @@ class AppMarketManager:
     ) -> dict[str, Any]:
         """Remove an app from the market, optionally deleting its program files.
 
-        A local app directory may also be its project directory, so ``data`` and
-        ``.git`` are archived but the remaining project files are deleted. A
+        A local app directory may also be its project directory, so deleting it
+        removes all project files, including ``data`` and ``.git``. A
         ``remove_files`` request must therefore name that directory in
         ``confirm_work_dir``. Filesystem failures are reported after deregistration.
         Project and editor session records themselves are not modified, except
@@ -1567,7 +1574,7 @@ class AppMarketManager:
         async with self._operation_lock(app_id):
             app = self._service.get_app(app_id)
             if not app or app.owner_id != owner_id:
-                return {"deleted": False}
+                raise AppMarketError("not_found", "Application not found")
             if remove_files and app.source != "hub" and not _confirmed_work_dir(app, confirm_work_dir):
                 raise AppMarketError(
                     "app_delete_confirm_required",
@@ -1579,14 +1586,15 @@ class AppMarketManager:
                 await self._hide_removed_project(app, str(result.get("removed_dir") or ""), project_request)
                 return {"deleted": True, **result}
             if not await self._service.delete_app(app_id) or self._service.get_app(app_id) is not None:
+                # Deregistration failed, so the files must stay untouched.
                 return {"deleted": False}
 
-            removed_dir = preserved_dir = cleanup_warning = cleanup_code = ""
+            removed_dir = cleanup_warning = cleanup_code = ""
             if remove_files:
                 async with self._local_work_dirs_lock:
                     cleanup = asyncio.create_task(asyncio.to_thread(cleanup_local_app_files, app, self.storage))
                     try:
-                        removed_dir, preserved_dir, cleanup_warning, cleanup_code = await asyncio.shield(cleanup)
+                        removed_dir, cleanup_warning, cleanup_code = await asyncio.shield(cleanup)
                     except asyncio.CancelledError:
                         # Keep both locks until the filesystem work finishes.
                         await cleanup
@@ -1598,7 +1606,7 @@ class AppMarketManager:
             "deleted": True,
             "removed_files": bool(removed_dir),
             "removed_dir": removed_dir,
-            "preserved_dir": preserved_dir,
+            "preserved_dir": "",
             "project_retained": project_retained,
             "project_files_removed": bool(removed_dir) and not project_retained,
             "work_dir": app.work_dir,

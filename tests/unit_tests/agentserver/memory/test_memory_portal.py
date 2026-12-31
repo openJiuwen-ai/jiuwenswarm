@@ -68,6 +68,49 @@ async def test_offline_managed_portal_does_not_fall_back_to_sdk(config):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['local', 'http', 'sdk'])
+@pytest.mark.parametrize('failure', [None, 'missing_key', 'wrong_origin'])
+async def test_deployment_http_portal_bypasses_personal_services(config, monkeypatch, mode, failure):
+    import httpx
+    from jiuwenswarm.server.runtime import managed_memory_http as managed
+
+    monkeypatch.setenv('JIUWENSWARM_EDITION', 'personal')
+    monkeypatch.setenv('JIUWEN_MEMORY_EXTERNAL_ENABLED', 'true')
+    monkeypatch.setenv('JIUWEN_MEMORY_BASE_URL', 'https://memory.example.test')
+    monkeypatch.setenv('JIUWEN_MEMORY_API_KEY', '' if failure == 'missing_key' else 'deployment-key')
+    config['memory']['builtin']['jiuwen'].update(
+        mode=mode, managed=True, base_url='http://127.0.0.1:8137', agent_id='writer',
+    )
+    origin = 'https://wrong.example.test' if failure == 'wrong_origin' else 'https://memory.example.test'
+    url = origin + '/portal/#access=one-use'
+    response = httpx.Response(200, json={'portal_url': url}, request=httpx.Request('POST', origin))
+    post = AsyncMock(return_value=response)
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    monkeypatch.setattr(managed, 'supports_managed_memory_portal', lambda: False)
+    monkeypatch.setattr(managed.managed_memory_http, 'ensure_portal_endpoint', lambda *_: pytest.fail('loopback'))
+    service = MemoryPortalService(
+        ProviderRegistry(), lambda *_: pytest.fail('unexpected local provider'),
+        managed_open=managed.open_bundled_memory_portal,
+    )
+    try:
+        result = await service.open(config)
+        if failure:
+            assert result == {'mode': 'http', 'status': 'unavailable', 'code': 'portal_unavailable'}
+        else:
+            assert result == {'mode': 'http', 'status': 'ready', 'agent': 'writer', 'url': url}
+        if failure == 'missing_key':
+            post.assert_not_awaited()
+        else:
+            post.assert_awaited_once_with(
+                'https://memory.example.test/portal/api/launch',
+                headers={'Origin': 'https://memory.example.test', 'Authorization': 'Bearer deployment-key'},
+                json={'write_target': {'space': '', 'agent': 'writer', 'session': ''}},
+            )
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_explicit_external_http_portal_keeps_existing_provider(config):
     config['memory']['builtin']['jiuwen'].update(mode='http', base_url='http://127.0.0.1:8137')
     launch = AsyncMock()
@@ -82,14 +125,19 @@ async def test_explicit_external_http_portal_keeps_existing_provider(config):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Local transport retained but disabled during HTTP 0.2.2 rollback")
-async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
+@pytest.mark.parametrize("configured_home", [False, True])
+async def test_personal_local_portal_uses_operator_session(config, monkeypatch, tmp_path, configured_home):
     from unittest.mock import Mock, create_autospec
 
-    from jiuwen_memory_entry.local.home import resolve_home
+    pytest.importorskip("jiuwen_memory_entry.local.portal_agents")
+    from jiuwen_memory_entry.local.home import MemoryHome
     from jiuwen_memory_entry.local.portal_agents import operator_url
 
-    config['memory']['builtin']['jiuwen'].update(connection='local', install_id='jiuwenswarm-test')
+    settings = config["memory"]["builtin"]["jiuwen"]
+    settings.update(mode="local", connection="local", install_id="jiuwenswarm-test", managed=True)
+    home = MemoryHome(tmp_path / ("swarm-memory" if configured_home else "memory/agent-memory"))
+    if configured_home:
+        settings["local_home"] = str(home.root)
     launch = create_autospec(
         operator_url,
         return_value='http://127.0.0.1:12345/portal/?tab=agents&source=swarm#access=operator-once',
@@ -112,7 +160,7 @@ async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
         }
         assert provider.links == 0
         launch.assert_called_once_with(
-            resolve_home(),
+            home,
             target_install_id='jiuwenswarm-test',
             agent=agent_id,
         )

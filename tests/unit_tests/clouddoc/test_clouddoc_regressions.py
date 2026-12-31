@@ -6,25 +6,41 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import re
 
 import pytest
 
 from jiuwenswarm.clouddoc.providers.base import DocProvider
 
-# --- from test_dark.py ---
+# --- the package's callers ---
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 
 
-def test_no_caller_outside_the_package_yet():
+# The only places outside the package that may name it: the agent adapter and the
+# permission rail, each through ``clouddoc.host``. A new caller is a new hook into
+# the core and belongs on this list on purpose, not by drift.
+HOOK_FILES = frozenset({
+    "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py",
+    "jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py",
+})
+
+
+def test_only_the_hook_points_call_into_the_package():
     offenders = []
-    for root in (REPO / "jiuwenswarm", REPO / "tests"):
-        for path in root.rglob("*.py"):
-            rel = path.relative_to(REPO).as_posix()
-            if rel.startswith(("jiuwenswarm/clouddoc/", "tests/unit_tests/clouddoc/")):
-                continue
-            if "jiuwenswarm.clouddoc" in path.read_text(encoding="utf-8", errors="replace"):
-                offenders.append(rel)
+    for path in (REPO / "jiuwenswarm").rglob("*.py"):
+        rel = path.relative_to(REPO).as_posix()
+        if rel.startswith("jiuwenswarm/clouddoc/"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "jiuwenswarm.clouddoc" not in text:
+            continue
+        if rel not in HOOK_FILES:
+            offenders.append(rel)
+            continue
+        named = set(re.findall(r"jiuwenswarm\.clouddoc\.[\w.]+", text))
+        if any(not name.startswith("jiuwenswarm.clouddoc.host.") for name in named):
+            offenders.append(f"{rel}: {sorted(named)}")
     assert offenders == []
 
 # --- from test_layering.py ---

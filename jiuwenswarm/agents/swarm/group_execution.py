@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 from openjiuwen.agent_teams.harness.manifest import ElementKind, harness_element
@@ -13,12 +14,26 @@ from openjiuwen.agent_teams.rails.team_tool_rail import declare_team_tool_direct
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, RailSpec
 
+from jiuwenswarm.agents.swarm.group_turn import ToolBinding
 from jiuwenswarm.server.runtime.group_execution import GroupExecutions
 from jiuwenswarm.server.runtime.group_service import GroupError, read_group
 
 START_TASK = "swarm.group_start_task"
 TASK_POLICY = "swarm.group_task_policy"
 _CONTROL_EPOCH = "swarm_group_control_epoch"
+# Bind the validated round only for the duration of the tool call.
+_ROUND: ContextVar[ToolBinding[tuple[str, str, int]] | None] = ContextVar("swarm_group_round", default=None)
+_ROUND_TOKEN = "swarm_group_round_token"
+
+
+def _invocation_epoch(session_id: str, execution_id: str) -> int:
+    binding = _ROUND.get()
+    snapshot = binding.value if binding is not None else None
+    if snapshot is None or snapshot[:2] != (session_id, execution_id):
+        return 0
+    return snapshot[2]
+
+
 # Temporary public-group leader mute set; see GroupTaskPolicyRail.before_tool_call.
 _LEADER_MUTED_TOOLS = frozenset({"group_send_message", "send_file_to_user"})
 _LEADER_MUTE_ERROR = (
@@ -275,7 +290,7 @@ class GroupMessageTool(GroupSendMessageTool):
                 raise GroupError("CONFLICT", "private team owns result publication")
             result = await store.finish(
                 inputs["execution_id"], self.backend, inputs.get("content"), inputs.get("attachments", []),
-                expected_control_epoch=record.get("control_epoch", 0),
+                expected_control_epoch=_invocation_epoch(self.context.session_id, inputs["execution_id"]),
             )
             return ToolOutput(success=True, data=result)
         except (ValueError, OSError) as exc:
@@ -286,6 +301,7 @@ class GroupTaskPolicyRail(DeepAgentRail):
     def __init__(self, context):
         super().__init__()
         self.context = context
+        self._assigned_epoch = 0
         # Set once run_team hands this turn's request to the private team; the group reply then comes from it.
         self._delegated = False
         # Set when this model step tried a file delivery that cannot reach the group.
@@ -333,6 +349,9 @@ class GroupTaskPolicyRail(DeepAgentRail):
         from openjiuwen.harness.prompts import PromptSection
         from jiuwenswarm.agents.swarm.group_turn import TURN_KEY
 
+        # The inner ReAct loop can run on a separate task. Its tool contexts copy
+        # this first model call's extra, even when the outer agent has moved on.
+        ctx.extra.setdefault(_CONTROL_EPOCH, self._assigned_epoch)
         self._file_undelivered = False
         turn = getattr(ctx, "extra", {}).get(TURN_KEY)
         if turn is not None and turn.route == "unknown":
@@ -436,6 +455,7 @@ class GroupTaskPolicyRail(DeepAgentRail):
     async def before_invoke(self, ctx):
         from openjiuwen.harness.prompts import PromptSection
 
+        self._assigned_epoch = 0
         self._delegated = False
         self._organization_decision = False
         group = read_group(self.context.session_id)
@@ -484,9 +504,10 @@ class GroupTaskPolicyRail(DeepAgentRail):
                 active = await store.update(
                     active["execution_id"], expected_status="queued", status="running", phase="executing",
                 )
-            # A task created by start_group_task during this invocation also starts at epoch zero.
-            if active.get("control_epoch"):
-                ctx.extra[_CONTROL_EPOCH] = active["control_epoch"]
+            epoch = active.get("control_epoch", 0)
+            if epoch:
+                ctx.extra[_CONTROL_EPOCH] = epoch
+                self._assigned_epoch = epoch
             content += "\nAssigned execution (use this ID; do not create another task): " + json.dumps({
                 "execution_id": active["execution_id"], "task": active["task"],
             }, ensure_ascii=False)
@@ -667,8 +688,12 @@ class GroupTaskPolicyRail(DeepAgentRail):
                 except ValueError:
                     arguments = None
             if isinstance(arguments, dict) and arguments.get("execution_id") == active["execution_id"]:
-                if active.get("control_epoch", 0) != ctx.extra.get(_CONTROL_EPOCH, 0):
+                epoch = ctx.extra.get(_CONTROL_EPOCH, 0)
+                if active.get("control_epoch", 0) != epoch:
                     _reject_tool(ctx, "This execution has moved to another round. Do not publish the previous result.")
+                elif epoch:
+                    snapshot = (self.context.session_id, active["execution_id"], epoch)
+                    ctx.extra[_ROUND_TOKEN] = ToolBinding(_ROUND, snapshot)
                 return
         if active.get("presentation", "card") != "card":
             return
@@ -736,6 +761,9 @@ class GroupTaskPolicyRail(DeepAgentRail):
     def _reset_group_turn(ctx):
         from jiuwenswarm.agents.swarm.group_turn import TOKEN_KEY, reset_group_turn
 
+        token = getattr(ctx, "extra", {}).pop(_ROUND_TOKEN, None)
+        if token is not None:
+            token.close()
         token = getattr(ctx, "extra", {}).pop(TOKEN_KEY, None)
         if token is not None:
             reset_group_turn(token)

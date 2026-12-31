@@ -4,9 +4,8 @@
  * Redesigned sidebar with logo and navigation.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis } from 'lucide-react';
 import './SessionSidebar.css';
 import PlusIcon from '../../assets/sidebar/plus.svg?react';
 import SettingsIcon from '../../assets/settings/app-navigation/settings.svg?react';
@@ -25,12 +24,12 @@ import type {
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
 import {
-  AnchoredMenu,
   WebUIHost,
   useAppearancePart,
-  useApplicationMenu,
   type UnifiedMenuItem,
+  type WebUIPageTarget,
 } from '../../features/webui';
+import { ApplicationSidebar } from '../ApplicationSidebar';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPluginNavKey;
@@ -38,6 +37,7 @@ type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPlugi
 interface SessionSidebarProps {
   webUIReady?: boolean;
   activeNav: MainNavKey;
+  openWebUIPage?: WebUIPageTarget | null;
   onNavigate: (nav: MainNavKey) => void;
   onNewSession?: () => void;
   showNewSession?: boolean;
@@ -55,9 +55,8 @@ interface NavItem {
   label?: string;
   icon: React.ReactNode;
   position?: number;
+  legacyPlugin?: boolean;
 }
-
-const MAX_VISIBLE_NAV_ITEMS = 8;
 
 // "扩展"（连接器市场：插件+MCP）导航图标——和 plugin.svg（Harness 插件管理，纯命名撞车、
 // 业务无关）故意区分开，用网格/市场的视觉隐喻而不是拼图块。
@@ -164,6 +163,7 @@ const mainNavItems: NavItem[] = [
 export function SessionSidebar({
   webUIReady = true,
   activeNav,
+  openWebUIPage,
   onNavigate,
   onNewSession,
   showNewSession = true,
@@ -176,8 +176,6 @@ export function SessionSidebar({
   const { t } = useTranslation();
   const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const footerMountOptions = useMemo(() => ({ notifyReady: webUIReady }), [webUIReady]);
-  const [overflowOpen, setOverflowOpen] = useState(false);
-  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
 
   const handleNewSession = useCallback(() => {
     onNavigate('chat');
@@ -203,6 +201,7 @@ export function SessionSidebar({
         label: plugin.title,
         icon: <PluginIcon aria-hidden />,
         position: plugin.position ?? mainNavItems.length + index,
+        legacyPlugin: true,
       }));
     const allNavItems: NavItem[] = [
       ...mainNavItems.map((item, index) => ({ ...item, position: index })),
@@ -232,6 +231,7 @@ export function SessionSidebar({
           testId: 'session-sidebar-nav-item',
           multilineLabel: item.key === 'personalContext',
           guideTarget: item.key === 'settings' ? 'settings' : undefined,
+          legacyPlugin: item.legacyPlugin,
           onPointerDownCapture: () => onNavItemPointerDownCapture?.(item.key),
           onMouseEnter: () => onNavItemHover?.(item.key),
           onMouseLeave: () => onNavItemHover?.(null),
@@ -247,139 +247,41 @@ export function SessionSidebar({
     onNavItemHover,
   ]);
 
-  const {
-    visibleItems,
-    overflowItems,
-    hasActiveOverflow,
-    policy,
-    markDisplayed,
-    localViews,
-  } = useApplicationMenu({
-    builtinItems: builtinMenuItems,
-    defaultMaxVisible: MAX_VISIBLE_NAV_ITEMS,
-  });
-
-  const showOverflow = policy.enableOverflow && overflowItems.length > 0;
-  const closeOverflow = useCallback(() => setOverflowOpen(false), []);
-
-  useEffect(() => {
-    if (!showOverflow) setOverflowOpen(false);
-  }, [showOverflow]);
-
-  // Acknowledge plugin MenuItem frames only after their respective host surface has committed.
-  useEffect(() => {
-    const visiblePluginKeys = visibleItems
-      .filter((item) => item.source === 'plugin')
-      .map((item) => item.id);
-    if (visiblePluginKeys.length > 0) {
-      markDisplayed(visiblePluginKeys);
-    }
-  }, [visibleItems, markDisplayed]);
-
-  useEffect(() => {
-    if (!overflowOpen) return;
-    const overflowPluginKeys = overflowItems
-      .filter((item) => item.source === 'plugin')
-      .map((item) => item.id);
-    if (overflowPluginKeys.length > 0) {
-      markDisplayed(overflowPluginKeys);
-    }
-  }, [overflowOpen, overflowItems, markDisplayed]);
-
-  const renderMenuItem = (item: UnifiedMenuItem, inOverflow = false) => (
-    <button
-      key={`${item.source}:${item.id}`}
-      type="button"
-      role={inOverflow ? 'menuitem' : undefined}
-      disabled={item.disabled}
-      className={`icon-rail-nav-item disabled:cursor-not-allowed disabled:opacity-50${item.active ? ' icon-rail-nav-item--active' : ''}`}
-      onClick={() => {
-        if (item.disabled) return;
-        if (inOverflow) setOverflowOpen(false);
-        item.onSelect();
-      }}
-      onPointerDownCapture={item.meta?.onPointerDownCapture}
-      onMouseEnter={item.meta?.onMouseEnter}
-      onMouseLeave={item.meta?.onMouseLeave}
-      aria-label={item.label}
-      title={item.label}
-      data-testid={item.meta?.testId ?? 'session-sidebar-nav-item'}
-      data-variant={item.meta?.variant ?? item.id}
-      data-model-setup-guide-target={item.meta?.guideTarget}
-    >
-      <span className="icon-rail-nav-item__icon">{item.icon}</span>
-      <span className={`icon-rail-nav-item__label${item.meta?.multilineLabel ? ' icon-rail-nav-item__label--multiline' : ''}`}>
-        {item.label}
-      </span>
-    </button>
-  );
-
   return (
-    <aside style={sidebarStyle} className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
-      {localViews}
-      <div className="icon-rail-logo" data-testid="session-sidebar-logo">
-        <SidebarBrandLogo />
-      </div>
-      <div className="icon-rail-scroll">
-        {showNewSession && (
-          <button
-            className="icon-rail-nav-item"
-            onClick={handleNewSession}
-            data-testid="session-sidebar-new-session-button"
-          >
-            <span className="icon-rail-nav-item__icon">
-              <PlusIcon aria-hidden width="16" height="16" />
-            </span>
-            <span className="icon-rail-nav-item__label">{t('chat.newSession')}</span>
-          </button>
-        )}
-
-        {visibleItems.map((item) => renderMenuItem(item))}
-
-        {showOverflow && (
-          <div className="icon-rail-overflow">
-            <button
-              ref={overflowTriggerRef}
-              type="button"
-              className={`icon-rail-nav-item icon-rail-overflow-trigger${hasActiveOverflow ? ' icon-rail-nav-item--active' : ''}`}
-              onClick={() => setOverflowOpen((open) => !open)}
-              aria-label={t('nav.more')}
-              title={t('nav.more')}
-              aria-expanded={overflowOpen}
-              aria-haspopup="menu"
-              data-testid="session-sidebar-overflow-button"
-            >
-              <span className="icon-rail-nav-item__icon"><Ellipsis size={16} aria-hidden="true" /></span>
-              <span className="icon-rail-nav-item__label">{t('nav.more')}</span>
-            </button>
-            {overflowOpen && (
-              <AnchoredMenu
-                anchorRef={overflowTriggerRef}
-                onClose={closeOverflow}
-                className="icon-rail-overflow-menu"
-                style={sidebarStyle}
-                testId="session-sidebar-overflow-menu"
-              >
-                {overflowItems.map((item) => renderMenuItem(item, true))}
-              </AnchoredMenu>
-            )}
-          </div>
-        )}
-        <div className="icon-rail-spacer" />
-
-      </div>
-      {onToggleJiuwenMate ? (
-        <JiuwenMateModeSwitch
-          active={false}
-          label={t('jiuwenmate.mode.enter')}
-          onToggle={onToggleJiuwenMate}
-        />
+    <ApplicationSidebar
+      builtinItems={builtinMenuItems}
+      style={sidebarStyle}
+      openMenuPage={openWebUIPage}
+      testId="session-sidebar-rail"
+      logo={<SidebarBrandLogo />}
+      headerContent={showNewSession ? (
+        <button
+          className="icon-rail-nav-item"
+          onClick={handleNewSession}
+          data-testid="session-sidebar-new-session-button"
+        >
+          <span className="icon-rail-nav-item__icon">
+            <PlusIcon aria-hidden width="16" height="16" />
+          </span>
+          <span className="icon-rail-nav-item__label">{t('chat.newSession')}</span>
+        </button>
       ) : null}
-      <EnterpriseContextSwitcher />
-      <WebUIHost slotId="application.sidebar.footer" sessionId=""
-        mountOptions={footerMountOptions}
-        className="icon-rail-user-slot" instanceClassName="flex justify-center"
-      />
-    </aside>
+      footer={(
+        <>
+          {onToggleJiuwenMate ? (
+            <JiuwenMateModeSwitch
+              active={false}
+              label={t('jiuwenmate.mode.enter')}
+              onToggle={onToggleJiuwenMate}
+            />
+          ) : null}
+          <EnterpriseContextSwitcher />
+          <WebUIHost slotId="application.sidebar.footer" sessionId=""
+            mountOptions={footerMountOptions}
+            className="icon-rail-user-slot" instanceClassName="flex justify-center"
+          />
+        </>
+      )}
+    />
   );
 }

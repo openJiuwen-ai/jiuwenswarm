@@ -90,6 +90,17 @@
     "valid": true
   },
   {
+    "name": "popup surface token",
+    "appearance": {
+      "surface": "translucent",
+      "surfaceOpacity": 0.3,
+      "tokens": {
+        "--color-surface-popover": "rgba(246, 241, 255, 0.4)"
+      }
+    },
+    "valid": true
+  },
+  {
     "name": "empty object",
     "appearance": {},
     "valid": false
