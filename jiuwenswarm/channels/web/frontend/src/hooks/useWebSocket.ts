@@ -120,6 +120,7 @@ import {
 } from '../features/cron/cronLiveWatch';
 import { createStreamDeltaBatcher } from '../services/streamDeltaBatcher';
 import { createStreamDeltaStripper } from '../utils/toolProtocol';
+import { applyChatCancelled } from '../utils/chatCancelled';
 import {
   isMatchingSubagentApprovalExpiry,
   shouldHandleRequestEvent,
@@ -4377,6 +4378,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
         const retractRequestId = typeof event.payload.request_id === 'string' ? event.payload.request_id : undefined;
         useChatStore.getState().clearCurrentTurnData(sessionId, retractRequestId);
+      }),
+      // 显式停止/停机取消后后端补发的终态帧。正常停止仍由 chat.interrupt_result
+      // 收尾；这里做兜底：中断结果被请求过滤丢弃或未路由到本 tab 时仍能收口。
+      webClient.on('chat.cancelled', (event) => {
+        const payload = event.payload;
+        const sessionId = resolveEventSessionId(payload);
+        if (!sessionId) return;
+        if (!shouldHandleCurrentRequestEvent(event)) return;
+        if (shouldDropDuplicatedEvent('chat.cancelled', payload)) return;
+        applyChatCancelled(
+          {
+            flushPendingStreamDelta,
+            clearPauseBuffer,
+            store: useChatStore.getState(),
+            closeActiveTeamLeaderMessages,
+            clearActiveRequestId: () => {
+              activeRequestIdRef.current = undefined;
+            },
+          },
+          sessionId,
+        );
       }),
       webClient.on('chat.interrupt_result', (event) => {
         const payload = event.payload;

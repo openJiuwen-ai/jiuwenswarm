@@ -6,6 +6,7 @@ import {
   consumeSseBuffer,
   historyPageToEvents,
   interruptUnaryToEvents,
+  isChatSseTerminal,
   lookupWebRestRoute,
   RestAssemblyError,
   sseFrameToWsEvent,
@@ -400,5 +401,16 @@ test('interrupt unary maps only real interrupt_result, never forges success', ()
     session_id: 's1',
   });
   assert.equal(pause.payload.intent, 'pause');
+});
+
+test('chat.cancelled is a terminal SSE event regardless of edition', () => {
+  assert.equal(
+    isChatSseTerminal({ type: 'event', event: 'chat.cancelled', payload: { request_id: 'r1' } }),
+    true,
+  );
+  assert.equal(
+    isChatSseTerminal({ type: 'event', event: 'message', payload: { request_id: 'r1' } }),
+    false,
+  );
 });
 
