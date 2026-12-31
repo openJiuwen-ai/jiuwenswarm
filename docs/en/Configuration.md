@@ -753,11 +753,16 @@ A: The system automatically detects and hot-reloads the file after saving (most 
 
 ## Observability and trajectory configuration
 
-The template enables `observability.enabled` by default. An explicitly configured
+The template keeps `observability.enabled` off by default (SQLite trajectory only,
+no export files). An explicitly configured
 `observability` mapping also defaults to enabled when the field is omitted. An
 absent, null or non-mapping section is disabled at runtime, so a minimal config
 does not start an exporter by itself. UI and evolution capture still work without
 this section; explicit debug force retains its separate export intent.
+`exporter: file` (the trace jsonl export) is soft-disabled: the value is still
+accepted, but the export gate reads as closed and no `traces-*.jsonl` is written
+regardless of the switch or debug force; the telemetry-logs file exporter is
+unaffected.
 
 `observability.enabled` controls export for Agent, Team and Code in the same
 AgentServer process. After editing `config.yaml`, the next request through any

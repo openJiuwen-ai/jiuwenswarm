@@ -51,6 +51,7 @@ from jiuwenswarm.agents.harness.observability_runtime import (
     observability_state_lock,
     remember_observability_demand,
     sync_observability_export_policy,
+    trace_file_export_blocked,
 )
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     has_pending_skill_evolution_approval,
@@ -278,7 +279,13 @@ def _sync_team_observability_locked() -> None:
     global _observability_active
     config = get_config()
     section = resolve_observability_section(config)
-    sync_observability_export_policy(is_observability_enabled(section))
+    # Same unified file block as the Agent side: config-selected file OR a
+    # provider this process already built with file keeps the gate closed.
+    file_trace_export = trace_file_export_blocked(section)
+    sync_observability_export_policy(
+        is_observability_enabled(section),
+        file_blocked=file_trace_export,
+    )
     cfg = observability_export_settings(section)
     trajectory_settings = load_trajectory_store_settings(config)
     evolution_requested = get_skill_evolution_enabled(
@@ -289,8 +296,10 @@ def _sync_team_observability_locked() -> None:
     # explicit switch off — capture only, the export gate stays closed.
     # Evolution is a capture demand too: it reads spans through
     # ``TrajectorySpanProcessor``, never the exporter. Only the explicit
-    # switch opens the export gate.
-    export_wanted = is_observability_enabled(section)
+    # switch opens the export gate. The file trace exporter is soft-disabled:
+    # with ``exporter: file`` the gate reads as closed and no trace jsonl is
+    # written; capture and the telemetry-logs file exporter are unaffected.
+    export_wanted = is_observability_enabled(section) and not file_trace_export
     want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
 
     # Always synchronize the trajectory store first (start when its setting is
@@ -317,6 +326,12 @@ def _sync_team_observability_locked() -> None:
             obs_cfg, export=export_wanted
         )
         remember_observability_demand("team")
+        # Same as the Agent side: the acquire may have (re)built the provider
+        # and the installed exporter is authoritative for the file block.
+        sync_observability_export_policy(
+            is_observability_enabled(section),
+            file_blocked=trace_file_export_blocked(section),
+        )
         was_active = _observability_active
         _observability_active = True
         if not was_active and not provider_existed:

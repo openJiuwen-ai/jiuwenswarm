@@ -31,6 +31,11 @@ def reset_observability_demands():
         agent_observability._agent_observability_active = False
         agent_observability._force_ever_enabled = False
         team_manager._observability_active = False
+        # The provider-exporter tracker is process-wide state: without this
+        # reset a file test that ran earlier would leave the soft-disable
+        # stuck to a provider this suite's tests never built.
+        observability_runtime._provider_exporter = None
+        observability_runtime._file_soft_disable_warned = False
         with observability_runtime.observability_state_lock:
             observability_runtime.forget_observability_demand("agent")
             observability_runtime.forget_observability_demand("team")

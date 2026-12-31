@@ -23,21 +23,32 @@ logger = logging.getLogger(__name__)
 # Serialize both platform entry points, including plugin leases and shutdown.
 # Never take an entry-point-specific lock while holding this lock.
 observability_state_lock = threading.RLock()
+# One-shot guard for the file soft-disable warning: the config builder runs on
+# every request, so an unfired dedupe would flood the log with one WARNING per
+# request for the whole process lifetime.
+_file_soft_disable_warned: bool = False
 # Only successfully acquired Swarm demands belong here. SDK callers outside
 # Swarm retain their own export intent. Values are independent debug overrides.
 _export_overrides: dict[str, bool] = {}
 
 
-def sync_observability_export_policy(enabled: bool) -> None:
+def sync_observability_export_policy(enabled: bool, *, file_blocked: bool = False) -> None:
     """Refresh every acquired Swarm demand from the shared config switch.
 
     Caller holds ``observability_state_lock`` through acquire/release as well,
     so another entry point cannot publish an older config halfway through sync.
+
+    Args:
+        enabled: The raw explicit-switch state, exactly as resolved from the
+            section (the caller does NOT pre-filter it for the file backend).
+        file_blocked: Whether the trace exporter is the soft-disabled file
+            backend. Applied here uniformly — after the debug force override
+            is OR-ed in — because the soft-disable is not bypassable.
     """
     from openjiuwen.extensions.observability.demand import set_export_demand
 
     for runtime, force_export in _export_overrides.items():
-        set_export_demand(runtime, enabled or force_export)
+        set_export_demand(runtime, (enabled or force_export) and not file_blocked)
 
 
 def remember_observability_demand(runtime: str, *, force_export: bool = False) -> None:
@@ -48,6 +59,61 @@ def remember_observability_demand(runtime: str, *, force_export: bool = False) -
 def forget_observability_demand(runtime: str) -> None:
     """Forget a successfully released demand under the shared state lock."""
     _export_overrides.pop(runtime, None)
+
+
+def is_trace_file_export(section: Mapping[str, Any]) -> bool:
+    """Return whether the trace ``exporter`` selects the retired file backend.
+
+    The file jsonl trace export is soft-disabled on this host: the value is
+    still accepted (existing configs keep loading) but it no longer opens the
+    export gate, so no ``traces-*.jsonl`` is written whatever the switch.
+    The telemetry-logs file exporter and the SQLite trajectory data plane are
+    separate signals and stay unaffected.
+    """
+    return str(section.get("exporter") or "").strip().lower() == "file"
+
+
+# Exporter the process's shared provider was FIRST built with. OTel allows no
+# processor removal, so hot-reloading the exporter value only refreshes the
+# export gate — the installed exporter stays until the process restarts. When
+# that installed exporter is the file backend, every export decision must keep
+# the gate closed: reopening it on a later config change would silently make
+# the still-installed file exporter write jsonl again (and send nothing over
+# OTLP). ``None`` until the first provider build is observed.
+_provider_exporter: str | None = None
+
+
+def provider_exporter_is_file() -> bool:
+    """Return whether the installed provider was built with the file backend."""
+    return _provider_exporter == "file"
+
+
+def trace_file_export_blocked(section: Mapping[str, Any]) -> bool:
+    """Return whether the file soft-disable applies to the export gate now.
+
+    True when either the current config selects the file backend or the
+    provider this process already installed was built with it (the exporter
+    cannot be swapped without a restart, so the soft-disable sticks to the
+    provider, not just to the config).
+    """
+    return is_trace_file_export(section) or provider_exporter_is_file()
+
+
+def remember_provider_exporter(exporter: Any) -> None:
+    """Record the exporter the shared provider is being built with.
+
+    Called from ``build_observability_config`` only while no provider exists
+    yet — the value it returns is what the SDK will install on the first
+    acquire. Later calls are no-ops: the installed exporter no longer follows
+    the config.
+    """
+    global _provider_exporter
+    from openjiuwen.extensions.observability.setup import is_initialized
+
+    if not is_initialized():
+        resolved = str(exporter or "").strip().lower() or None
+        if resolved != _provider_exporter:
+            _provider_exporter = resolved
 
 
 def build_observability_config(
@@ -76,6 +142,21 @@ def build_observability_config(
     )
     if telemetry_logs is not None:
         kwargs["telemetry_logs"] = telemetry_logs
+    global _file_soft_disable_warned
+    if is_trace_file_export(config) and not _file_soft_disable_warned:
+        # Soft-disable: the exporter value still reaches the SDK (it keeps the
+        # provider construction unchanged), but every export gate stays closed
+        # on this host, so the file backend never writes a jsonl line. Logged
+        # once per process: the builder is called on every request.
+        _file_soft_disable_warned = True
+        logger.warning(
+            "observability exporter 'file' for traces is disabled on this host "
+            "and no trace jsonl is exported; use otlp_grpc / otlp_http / "
+            "langfuse / console instead (telemetry logs are unaffected)"
+        )
+    # Track what the provider will actually be built with while none exists:
+    # the SDK installs the exporter of the first acquire and never swaps it.
+    remember_provider_exporter(config.get("exporter", default_exporter))
     return ObservabilityConfig(
         enabled=True,
         service_name=config.get("service_name", service_name),
