@@ -874,6 +874,8 @@ class McpServerRegistry:
             async with sem:
                 tools, params, error = await self._discover(name, config, scan_params)
                 if error:
+                    # 首次 add 失败不写 registry/config（既有契约），只留内部负缓存。
+                    await self._record_scan_failure(name, error)
                     return {"name": name, "ok": False, "error": error, "code": CODE_SCAN_FAILED}
                 now = time.monotonic()
                 entry = McpServerEntry(
@@ -950,14 +952,23 @@ class McpServerRegistry:
                 current = self._registry.get(name)
                 conflict = current is not None and _owner_conflict(current, owner_id)
                 existed = current is not None
+                purged = False
                 if existed and not conflict:
                     self._registry.pop(name, None)
                     self._cache.pop(name, None)
+                elif not existed:
+                    # 从未登记成功的负缓存（首次 add 失败）随删除清理，
+                    # 否则同名重建会残留旧 last_error 与累计失败次数。
+                    purged = self._cache.pop(name, None) is not None
             if conflict:
                 results.append(_failure(name, self._owner_conflict_error(name)))
                 continue
             if not existed:
-                results.append({"name": name, "ok": False, "error": "not found"})
+                results.append(
+                    {"name": name, "ok": True}
+                    if purged
+                    else {"name": name, "ok": False, "error": "not found"}
+                )
                 continue
             await self.worker_pool.retire_server(name, reason="server_removed")
             results.append({"name": name, "ok": True})
@@ -1025,6 +1036,8 @@ class McpServerRegistry:
                     continue
             tools, params, error = await self._discover(name, config, scan_params)
             if error:
+                # 更新时的重扫失败同样落账：旧工具/版本保留，只在状态字段上留痕。
+                await self._record_scan_failure(name, error)
                 results.append({"name": name, "ok": False, "error": error, "code": CODE_SCAN_FAILED})
                 continue
             now = time.monotonic()
@@ -1095,6 +1108,7 @@ class McpServerRegistry:
                         "version": cached.version if cached is not None else 0,
                         "last_scan_at": cached.last_scan_at if cached is not None else 0.0,
                         "last_scan_ok": cached.last_scan_ok if cached is not None else False,
+                        "last_error": cached.last_error if cached is not None else "",
                     }
                 )
             return items
@@ -1240,7 +1254,8 @@ class McpServerRegistry:
                         continue
                     entry = self._registry.get(name)
                     cached = self._cache.get(name)
-                    if entry is None or cached is None:
+                    # 只有失败记录的负缓存（connect_params 为空）不得让服务看起来可用。
+                    if entry is None or cached is None or not cached.connect_params:
                         unknown.append(name)
                         continue
                     if not entry.enabled:
@@ -1260,6 +1275,61 @@ class McpServerRegistry:
         if disabled:
             raise DisabledMcpServerError(disabled)
         return snapshots
+
+    def _record_scan_failure_locked(self, name: str, error: str) -> int:
+        """登记一次扫描失败，返回累计失败次数。必须持有 ``self._lock``。
+
+        首次 add / 手工 rescan / update / 周期扫描四类失败共用同一条落账路径。
+        无记录时建“负缓存”（``tools=[]``、``version=0``、``connect_params={}``），
+        有记录时只改状态字段——旧工具、版本与连接参数必须保留，一次失败不得清空
+        可用工具。负缓存不写 registry，因此不会出现在列表里，也不会让会话侧把它
+        当可用服务（见 ``snapshot_for_chat``）。
+        """
+
+        now = time.monotonic()
+        current = self._cache.get(name)
+        if current is None:
+            self._cache[name] = CachedServerRecord(
+                name=name,
+                tools=[],
+                version=0,
+                last_scan_at=now,
+                last_scan_ok=False,
+                last_error=str(error or ""),
+                connect_params={},
+                scan_fail_count=1,
+            )
+            return 1
+        current.last_scan_at = now
+        current.last_scan_ok = False
+        current.last_error = str(error or "")
+        current.scan_fail_count += 1
+        return current.scan_fail_count
+
+    async def _record_scan_failure(self, name: str, error: str) -> int:
+        async with self._lock:
+            return self._record_scan_failure_locked(name, error)
+
+    @staticmethod
+    def _cached_status(record: CachedServerRecord) -> dict[str, Any]:
+        return {
+            "tools_count": len(record.tools),
+            "version": record.version,
+            "last_scan_at": record.last_scan_at,
+            "last_scan_ok": record.last_scan_ok,
+            "last_error": record.last_error,
+        }
+
+    def list_cached_statuses(self) -> dict[str, dict[str, Any]]:
+        """只读缓存状态快照（``name -> 状态``）：不建连、不触发扫描。"""
+
+        return {name: self._cached_status(record) for name, record in self._cache.items()}
+
+    def get_cached_status(self, name: str) -> dict[str, Any] | None:
+        """单个服务的只读缓存状态；无缓存记录（含从未扫描）返回 ``None``。"""
+
+        record = self._cache.get(str(name or "").strip())
+        return self._cached_status(record) if record is not None else None
 
     def _commit_scan_locked(
         self, name: str, tools: list[dict[str, Any]], params: Mapping[str, Any] | None
@@ -1330,6 +1400,8 @@ class McpServerRegistry:
             if self._registry.get(name) is not entry:
                 return {"name": name, "ok": False, "error": "conflict: config changed concurrently"}
             if error:
+                # 手工 rescan 失败同样落账：工具/版本保留，只在状态字段上留痕。
+                self._record_scan_failure_locked(name, error)
                 return {"name": name, "ok": False, "error": error, "code": CODE_SCAN_FAILED}
             changed, version = self._commit_scan_locked(name, tools, params)
         return {
@@ -1457,15 +1529,9 @@ class McpServerRegistry:
                 async with self._lock:
                     if self._registry.get(entry.name) is not entry:
                         return
-                    current = self._cache.get(entry.name)
-                    now = time.monotonic()
                     if error:
-                        fail_count = (current.scan_fail_count + 1) if current is not None else 1
-                        if current is not None:
-                            current.last_scan_at = now
-                            current.last_scan_ok = False
-                            current.last_error = error
-                            current.scan_fail_count = fail_count
+                        # 周期扫描失败：从未成功扫描过的条目也要产生记录（负缓存）。
+                        fail_count = self._record_scan_failure_locked(entry.name, error)
                         if fail_count >= self.settings.scan_fail_threshold:
                             logger.error(
                                 "[McpServerRegistry] remote scan failed %s times: name=%s error=%s",

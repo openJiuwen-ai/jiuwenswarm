@@ -367,6 +367,135 @@ async def test_scanner_failure_keeps_tools(registry: McpServerRegistry, monkeypa
     assert got is not None
     assert got["last_scan_ok"] is False
     assert got["tools"][0]["name"] == "live"
+    assert got["last_error"]
+    assert got["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_add_scan_failure_records_negative_cache(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    async def fail_discover(name, config):
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_discover,
+    )
+    results = await registry.add_servers([_user_cfg()])
+    assert results[0]["ok"] is False
+    assert await registry.list_servers() == []
+
+    status = registry.get_cached_status("chrome-devtools")
+    assert status is not None
+    assert status["last_scan_ok"] is False
+    assert status["last_error"]
+    assert status["tools_count"] == 0
+    assert registry._cache["chrome-devtools"].scan_fail_count == 1
+
+
+@pytest.mark.asyncio
+async def test_rescan_failure_keeps_tools_and_marks_status(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        _ok_discover,
+    )
+    await registry.add_servers([_user_cfg()])
+
+    async def fail_discover(name, config):
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_discover,
+    )
+    results = await registry.rescan_servers(["chrome-devtools"])
+    assert results[0]["ok"] is False
+    got = await registry.get_server("chrome-devtools")
+    assert got is not None
+    assert got["last_scan_ok"] is False
+    assert got["last_error"]
+    assert got["tools"][0]["name"] == "chrome-devtools_tool"
+    assert got["version"] == 1
+    assert registry._cache["chrome-devtools"].scan_fail_count == 1
+
+
+@pytest.mark.asyncio
+async def test_scan_failure_then_success_resets_status(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    async def fail_discover(name, config):
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_discover,
+    )
+    await registry.add_servers([_user_cfg()])
+    assert registry._cache["chrome-devtools"].scan_fail_count == 1
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        _ok_discover,
+    )
+    results = await registry.add_servers([_user_cfg()])
+    assert results[0]["ok"] is True
+    got = await registry.get_server("chrome-devtools")
+    assert got is not None
+    assert got["last_scan_ok"] is True
+    assert got["last_error"] == ""
+    assert registry._cache["chrome-devtools"].scan_fail_count == 0
+
+
+@pytest.mark.asyncio
+async def test_periodic_scan_failure_creates_record_without_cache(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        _ok_discover,
+    )
+    await registry.add_servers([_remote_cfg()])
+    registry._cache.pop("qichacha", None)
+
+    async def fail_discover(name, config):
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_discover,
+    )
+    await registry.scan_once()
+    got = await registry.get_server("qichacha")
+    assert got is not None
+    assert got["last_scan_ok"] is False
+    assert got["last_error"]
+    assert got["tools"] == []
+    assert got["version"] == 0
+    assert registry._cache["qichacha"].scan_fail_count == 1
+    # 负缓存（connect_params 为空）不得被会话侧当成可用服务。
+    with pytest.raises(UnknownMcpServerError):
+        await registry.snapshot_for_chat(["qichacha"])
+
+
+@pytest.mark.asyncio
+async def test_remove_clears_negative_cache(registry: McpServerRegistry, monkeypatch) -> None:
+    async def fail_discover(name, config):
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_discover,
+    )
+    await registry.add_servers([_user_cfg()])
+    assert registry.get_cached_status("chrome-devtools") is not None
+
+    removed = await registry.remove_servers(["chrome-devtools", "chrome-devtools"])
+    assert removed[0] == {"name": "chrome-devtools", "ok": True}
+    assert removed[1]["error"] == "not found"
+    assert registry.get_cached_status("chrome-devtools") is None
 
 
 def test_redact_auth_headers() -> None:
