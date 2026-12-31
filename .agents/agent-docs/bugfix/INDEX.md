@@ -1789,6 +1789,7 @@ generated: true
 | [B_20261231_1141_single-file-picker](jiuwenswarm/channels/desktop/B_20261231_1141_single-file-picker.md) | B | 修复单文件选择误开父目录并支持按后缀过滤 | lizhiyuan | 无独立 D：问题单 8759 修复现有单文件选择接口，未单独立项设计。 |
 | [RECHECK_20261209_live-stack-bugs](RECHECK_20261209_live-stack-bugs.md) | B | 真实栈复核 Bug 清单（2026-12-09） | douran | 待核实 |
 | [B_20261211_1425_archived-tasks-pagination-retry](jiuwenswarm/channels/web/frontend/B_20261211_1425_archived-tasks-pagination-retry.md) | B | 已归档任务加载更多失败后保留列表并重试当前页 | taozhenyu | 无独立 D：修复归档页的分页失败恢复，沿用现有列表协议与设置页控件。 |
+| [B_20261227_0617_quoted-mermaid-fences](jiuwenswarm/channels/web/frontend/B_20261227_0617_quoted-mermaid-fences.md) | B | Markdown 引用块内已闭合的 Mermaid 图只显示源码 | taozhenyu | 无独立 D：修复现有 Markdown 图表渲染器对围栏闭合状态的判断，沿用原有分派规则，无独立设计。 |
 
 <a id="module-unclassified"></a>
 
