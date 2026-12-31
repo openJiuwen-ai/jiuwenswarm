@@ -28,35 +28,41 @@ _GROUP_OTHER_BITS = stat.S_IRWXG | stat.S_IRWXO
 _FILE_FORBIDDEN_BITS = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX | stat.S_IXUSR | _GROUP_OTHER_BITS
 
 
-def _windows_process_user_sid() -> object:
-    """Read the process identity without retaining the token during file checks."""
+def _windows_process_sids() -> tuple[object, object]:
+    """Read the user and default object owner from the same process token."""
     from contextlib import closing
 
     from win32api import GetCurrentProcess
     from win32con import TOKEN_QUERY
-    from win32security import GetTokenInformation, OpenProcessToken, TokenUser
+    from win32security import GetTokenInformation, OpenProcessToken, TokenOwner, TokenUser
 
     process = GetCurrentProcess()
     with closing(OpenProcessToken(process, TOKEN_QUERY)) as handle:
         sid, _ = GetTokenInformation(handle, TokenUser)
-        return sid
+        return sid, GetTokenInformation(handle, TokenOwner)
 
 
 def _check_windows_acl(path: Path) -> None:
     """Accept only the current user, LocalSystem and local administrators."""
     import win32security as security
 
-    user = _windows_process_user_sid()
+    user, default_owner = _windows_process_sids()
     descriptor = security.GetFileSecurity(
         str(path), security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION,
     )
+    admins = security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid, None)
+    owner = descriptor.GetSecurityDescriptorOwner()
     dacl = descriptor.GetSecurityDescriptorDacl()
-    if descriptor.GetSecurityDescriptorOwner() != user or dacl is None:
+    # An elevated process can create objects owned by its default administrators group.
+    trusted_owner = owner == user or owner == default_owner == admins
+    if dacl is None or not trusted_owner:
         raise PermissionError("audit_owner_or_dacl")
     trusted = (
         user,
         security.CreateWellKnownSid(security.WinLocalSystemSid, None),
-        security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid, None),
+        admins,
+        # Private Windows directories grant OWNER RIGHTS to the owner verified above.
+        security.CreateWellKnownSid(security.WinCreatorOwnerRightsSid, None),
     )
     for index in range(dacl.GetAceCount()):
         ace = dacl.GetAce(index)

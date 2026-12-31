@@ -211,6 +211,8 @@ With `permissions.auto.persistent_audit_enabled` enabled, the writer saves redac
 
 On Linux, new logs and lock files are owner-only (`0600`). Backups retain the original private permissions. Existing shared files receive only standard fields until rotation would be required, at which point writing stops. The current user must own the data root and audit directory. Neither directory may allow writes by the group or others.
 
+On Windows, the process user must own the data root, audit directory, logs and lock file. The local Administrators group can also own them if it is the process token’s default owner. Limit access to the process user, SYSTEM and local administrators. The writer accepts `OWNER RIGHTS` after verifying ownership.
+
 Oversized files, incomplete final lines, unsafe permissions and write failures trigger rate-limited warnings. Missed records are not backfilled. Approval decisions and standard permission logging are unaffected. To recover, stop all writers, check directory and file permissions, move affected files to a separate restricted directory, then restart the writers and verify that new records appear.
 
 ## What you will see

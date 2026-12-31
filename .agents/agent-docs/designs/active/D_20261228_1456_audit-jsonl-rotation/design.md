@@ -10,13 +10,20 @@ author: nypdmax
 author_email: chengkunck@gmail.com
 reviewers: [independent-reviewer]
 created: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-31
 domain: security
 modules: [agent-harness]
 files:
   - jiuwenswarm/agents/harness/common/rails/permissions/persistent_audit.py
   - jiuwenswarm/common/utils.py
   - jiuwenswarm/common/_jsonl.py
+  - jiuwenswarm/agents/harness/common/rails/permissions/_audit_files.py
+  - jiuwenswarm/agents/harness/common/rails/permissions/reviewer_redaction.py
+  - jiuwenswarm/extensions/video_duplex/tests/backend/test_task_diagnostics.py
+  - tests/system_tests/test_readonly_observation_live.py
+  - tests/unit_tests/agentserver/permissions/test_audit_rotation.py
+  - tests/unit_tests/agentserver/permissions/test_persistent_audit.py
+  - tests/unit_tests/agentserver/permissions/test_reviewer_local_audit.py
 tags: [smart-approval, audit, jsonl]
 scope: 独立审计文件的容量、私有性、脱敏和写入失败处理
 related: []

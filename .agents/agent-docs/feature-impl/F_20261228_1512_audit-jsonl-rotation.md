@@ -11,6 +11,11 @@ files:
   - jiuwenswarm/common/utils.py
   - jiuwenswarm/common/_jsonl.py
   - tests/unit_tests/agentserver/permissions/test_audit_rotation.py
+  - jiuwenswarm/agents/harness/common/rails/permissions/reviewer_redaction.py
+  - jiuwenswarm/extensions/video_duplex/tests/backend/test_task_diagnostics.py
+  - tests/system_tests/test_readonly_observation_live.py
+  - tests/unit_tests/agentserver/permissions/test_persistent_audit.py
+  - tests/unit_tests/agentserver/permissions/test_reviewer_local_audit.py
 designs: [D-20261228-1456-audit-jsonl-rotation]
 ---
 
@@ -39,3 +44,11 @@ designs: [D-20261228-1456-audit-jsonl-rotation]
 2026-12-28 基于 `cb453b0a1a` 迁入。保留 `common.paths` 的 Pod 本地数据根和 `logs/process_cli` 读取回退。为避免提前触发工作区迁移或日志初始化，将 JSONL 共用函数和容量常量移到轻量模块 `common/_jsonl.py`，进入写入锁时才导入 portalocker。普通调用仍通过 `common.utils.append_jsonl_log`。审计关闭时的独立进程导入与迁移前一致，没有加载 `common.utils` 或创建审计目录。
 
 cc-server 上使用独立的 Python 3.11 冻结环境。轮转候选树 `8e829f39d6efcbf19fb303f208c48e77a1d9a6d1` 通过 287 项测试，覆盖审批、日志目录、视频任务、直播和 Web 语音诊断。另用合成记录验证 24 次真实轮转后保留最新 21 份日志，共 420 MiB，文件及锁均为 0600。与智能审批配置修复叠加后，候选树 `a1acc8f3c5664833a736b12579cd10ac3d3a5310` 通过 321 项测试和 14 个模拟审批场景。以上候选树均不含开发文档和索引。默认超时保留 60 秒。未执行真实模型、界面全链路或非 Linux 原生验证。
+
+## 检视修订
+
+`39a29d7251` 修复了 Python 3.11.4 下 Reviewer 脱敏时可能吞掉嵌套命令前缀的问题。`reviewer_redaction.py` 用原子分组替换占有式重复，继续遮蔽敏感字面值，同时保留需要审批的命令证据。持久审计的字段白名单未变。
+
+Windows 首次创建私有目录时，DACL 可以通过 `OWNER RIGHTS` 授权属主。提权进程还可能以本机管理员组作为新对象的默认属主。旧检查会在这两种情况下误拒写入。现在同时读取 `TokenUser` 和 `TokenOwner`，按持久审计契约核实属主后再检查 DACL。
+
+在 Windows 上用 Python 3.13.15 分别复现了用户属主的 `audit_shared_dacl` 和管理员组默认属主的 `audit_owner_or_dacl`。修复后两种属主的 ACL 校验均通过，提权进程的首次写入、追加、20 MiB 轮转及备份权限校验也通过。Linux 模拟用例另覆盖非默认管理员组、任意其他组、额外共享授权和 NULL DACL。
