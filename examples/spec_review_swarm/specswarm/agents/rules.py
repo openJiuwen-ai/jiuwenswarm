@@ -52,7 +52,7 @@ def _is_express_or_class1(design):
     grade = str(design.get("公路等级", ""))
     project = str(design.get("项目", ""))
     speed = design.get("设计速度_kmh")
-    if "高速" in grade or "一级" in grade or "高速" in project or "一级" in project:
+    if any(kw in (grade + project) for kw in ("高速", "一级")):
         return True
     if not _missing(speed):
         try:
