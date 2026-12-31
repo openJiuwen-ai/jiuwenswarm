@@ -10,7 +10,6 @@ from typing import (
     Any,
     Callable,
 )
-from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.core.sys_operation import SysOperation
 from openjiuwen.harness.rails import (
     SkillUseRail,
@@ -567,17 +566,9 @@ class FallbackProgressRail(DeepAgentRail):
         await self._report_progress()
 
     async def _report_progress(self) -> None:
-        try:
-            update = {
-                "tool_name": "skill_acceleration_exec",
-                "tool_call_id": self._tool_call_id,
-                "status": "in_progress",
-            }
-            await self._session.write_stream(
-                OutputSchema(type="tool_update", index=0, payload={"tool_update": update})
-            )
-        except Exception:
-            logger.warning("[spawn_fallback] failed to report tool progress", exc_info=True)
+        from jiuwenswarm.server.runtime.skill_turbo.context_binding import report_tool_progress
+
+        await report_tool_progress(self._session, self._tool_call_id)
 
 
 class FallbackMcpToolsRail(RequestScopedMcpToolsRail):

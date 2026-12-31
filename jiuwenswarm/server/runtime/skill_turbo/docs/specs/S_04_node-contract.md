@@ -263,8 +263,9 @@ await node.stream_llm_collect(prompt, ...) -> str      # 协程（非 async gene
 3. before_invoke rail hook；每次调用独立重置重试计数（防整份 plan 共享重试额度）
 4. while True:                                            # 重试循环
      before_model_call → Semaphore 排队（llm_concurrency_limit，懒初始化绑定运行时事件循环；
-       排队 ≥1000ms 升 INFO 日志）→ client.invoke(messages, max_tokens=_DEFAULT_LLM_MAX_TOKENS
-       （env LLM_MAX_TOKENS，默认 65536）, **thinking_kwargs) → _run_stream_chunk_inspectors
+       排队 ≥1000ms 升 INFO 日志）→ call_llm 有外层主会话及 turbo_tool_call_id 时聚合 client.stream，
+       其他 call_llm 保留 client.invoke。两者沿用 LLM_MAX_TOKENS（默认 65536）及 thinking_kwargs
+       → _run_stream_chunk_inspectors
        （重复输出检测，异常上抛供重试消费）→ llm_usage（仅成功轮，N14）
      → llm_reasoning / llm_output（注入显示名 + source_id）
    异常分支:

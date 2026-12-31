@@ -26,6 +26,28 @@ _UNSET = object()
 _BIND_TOKENS_ATTR = "_jiuwenswarm_skill_turbo_bind_tokens"
 
 
+async def report_tool_progress(session: Any, tool_call_id: str, *, model_active: bool = False) -> None:
+    from openjiuwen.core.session.stream.base import OutputSchema
+    from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
+
+    update = {
+        "tool_name": "skill_acceleration_exec",
+        "tool_call_id": tool_call_id,
+        "status": "in_progress",
+    }
+    frames = [OutputSchema(type="tool_update", index=0, payload={"tool_update": update})]
+    if model_active:
+        # 单智能体 relay 过滤 tool_update，thinking 经 processing_status 传递到请求级看门狗。
+        frames.append(OutputSchema(type="thinking", index=0, payload={}))
+    for frame in frames:
+        try:
+            await session.write_stream(frame)
+        except AbortError:
+            raise
+        except Exception:
+            logger.warning("[SkillTurbo] failed to report %s", frame.type, exc_info=True)
+
+
 def skill_turbo_resume_answers(raw: Any, tool_call_id: str) -> Any:
     """外层授权由权限链消费，技能只接收本次调用的交互回答。"""
     user_inputs = getattr(raw, "user_inputs", None)
