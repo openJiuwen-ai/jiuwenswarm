@@ -21,7 +21,7 @@ related:
 - D-20261106-1713-jiuwenmate-workspace-resources-and-knowledge
 - D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery
 - D-20261106-1641-jiuwenmate-persistent-agent-host-integration
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-personal-data-cli-access
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md

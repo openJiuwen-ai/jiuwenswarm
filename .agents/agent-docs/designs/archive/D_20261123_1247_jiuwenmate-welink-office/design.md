@@ -18,7 +18,7 @@ tags:
 - welink
 - office
 scope: WeLink 本人邮件发送、日历查询与创建、视频会议创建的可信工具装配、身份与权限边界、持久化写回执和重试控制；不包含真实平台验收或未实现的读信、附件、修改删除能力。
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261123-1247-jiuwenmate-welink-office
 related:
 - D-20261106-1713-jiuwenmate-colleague-configuration-and-connections
 - D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery

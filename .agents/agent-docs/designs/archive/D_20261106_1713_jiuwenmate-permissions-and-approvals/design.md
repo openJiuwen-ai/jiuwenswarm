@@ -22,7 +22,7 @@ related:
 - D-20261106-1713-jiuwenmate-request-dispatch-and-control
 - agent-core/D-20261106-1713-persistent-agent-execution-and-confirmation
 - agent-core/D-20261106-1713-persistent-agent-group-history-and-sharing
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-employee-permissions-and-approvals
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md

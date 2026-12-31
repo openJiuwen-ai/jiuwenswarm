@@ -20,7 +20,7 @@ related:
 - D-20261106-1713-jiuwenmate-colleague-configuration-and-connections
 - D-20261106-1713-jiuwenmate-request-dispatch-and-control
 - D-20261106-1713-jiuwenmate-web-private-conversations
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-scheduled-requests
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md

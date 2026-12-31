@@ -21,7 +21,7 @@ related:
 - agent-core/D-20261106-1713-persistent-agent-group-history-and-sharing
 - agent-core/D-20261106-1713-persistent-agent-group-participation
 - D-20261106-1713-jiuwenmate-request-dispatch-and-control
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-group-records-search-and-sharing
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
