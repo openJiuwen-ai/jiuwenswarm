@@ -24,6 +24,7 @@ from jiuwenswarm.common.process_identity import (
     windows_process_birth_time,
 )
 from jiuwenswarm.server.ipc.stream import StreamConnection
+from jiuwenswarm.server.memory_shutdown import LocalShutdown, force_stop_orphan, prepare_child_shutdown
 from jiuwenswarm.server.supervisor.identity import data_scope, deployment_scope
 from jiuwenswarm.server.ipc.protocol import PROTOCOL_VERSION
 
@@ -298,6 +299,7 @@ async def retire_unresponsive_worker(
                 return False
             if not _worker_is_idle(socket_path, process.pid):
                 return False
+            memory_children = await asyncio.to_thread(_memory_children, process)
             retirement_path = Path(socket_path + ".retiring.json")
             previous = _read_retirement_record(retirement_path)
             new_request = previous != (process.pid, birth)
@@ -321,6 +323,10 @@ async def retire_unresponsive_worker(
                 if new_request and not signalled:
                     _clear_retirement_record(retirement_path)
             await _wait_windows_exit(handle, deadline)
+            # TerminateProcess only signals the Worker. Give Local time to observe
+            # the released Worker lease before forcing any surviving children.
+            grace = deadline - min(1.0, max(0.0, deadline - time.monotonic()) / 5)
+            await _finish_memory_children(memory_children, deadline, orphan_grace=grace)
             with FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False):
                 pass
             _clear_retirement_record(retirement_path)
@@ -332,6 +338,75 @@ async def retire_unresponsive_worker(
         logger.warning("Could not retire unresponsive resident Worker at %s: %s", socket_path, exc)
         return False
     return True
+
+
+_LocalChildren = dict[tuple[int, ProcessIdentity], tuple[psutil.Process, LocalShutdown]]
+
+
+def _memory_children(process: psutil.Process) -> _LocalChildren:
+    """Keep the identity even if the Worker dies between killing Local and cleaning its files."""
+    captured = {}
+    try:
+        children = process.children(recursive=False)
+    except (OSError, psutil.Error):
+        return captured
+    for child in children:
+        cleanup = prepare_child_shutdown(process.pid, child)
+        if cleanup is None:
+            continue
+        try:
+            born = read_process_identity(child.pid, process=child)
+            if _alive(child, born):
+                captured[child.pid, born] = child, cleanup
+        except (psutil.Error, OSError, RuntimeError):
+            continue
+    return captured
+
+
+async def _finish_memory_children(
+    children: _LocalChildren, deadline: float, *, orphan_grace: float | None = None,
+) -> None:
+    for (_, born), (child, cleanup) in children.items():
+        try:
+            if orphan_grace is None:
+                await _wait_exit(child, born, deadline)
+            else:
+                try:
+                    await _wait_exit(child, born, orphan_grace)
+                except TimeoutError:
+                    if _alive(child, born):
+                        await asyncio.to_thread(force_stop_orphan, child, cleanup, deadline=deadline)
+                    await _wait_exit(child, born, deadline)
+        except (psutil.Error, OSError, RuntimeError) as exc:
+            # Leave unconfirmed Local records intact and still verify the Worker's own lease.
+            logger.warning("Local memory exit unconfirmed pid=%s: %s", child.pid, exc)
+            continue
+        await asyncio.to_thread(cleanup.reconcile, deadline=deadline)
+
+
+def _force_worker_exit(process: psutil.Process, created: ProcessIdentity, memory_children: _LocalChildren) -> None:
+    """Only signal the freshly verified tree. Earlier snapshots are for file cleanup only."""
+    if not _alive(process, created):
+        return
+    try:
+        children = process.children(recursive=True)
+    except (psutil.Error, OSError):
+        # Failure to inspect descendants must not skip the owned root.
+        children = []
+    for child in reversed(children):
+        try:
+            born = read_process_identity(child.pid, process=child)
+            if not _alive(child, born):
+                continue
+            if (child.pid, born) not in memory_children:
+                cleanup = prepare_child_shutdown(process.pid, child)
+                if cleanup is not None:
+                    memory_children[child.pid, born] = child, cleanup
+            child.kill()
+        except (psutil.Error, OSError, RuntimeError):
+            continue
+    if _alive(process, created):
+        process.kill()
 
 
 async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: float,
@@ -352,6 +427,7 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
             connected_peer_pid=connected_peer_pid,
         )
     grace = deadline - min(1.0, max(0.0, deadline - time.monotonic()) / 5)
+    memory_children = await asyncio.to_thread(_memory_children, process)
     outcome = None
     error = None
     try:
@@ -371,22 +447,11 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
     try:
         await _wait_exit(process, created, grace)
     except TimeoutError:
-        if _alive(process, created):
-            try:
-                children = process.children(recursive=True)
-            except (psutil.Error, OSError):
-                # Failure to inspect descendants must not skip the owned root.
-                children = []
-            for child in reversed(children):
-                try:
-                    born = read_process_identity(child.pid, process=child)
-                    if _alive(child, born):
-                        child.kill()
-                except (psutil.Error, OSError, RuntimeError):
-                    continue
-            if _alive(process, created):
-                process.kill()
-        await _wait_exit(process, created, deadline)
+        await asyncio.to_thread(_force_worker_exit, process, created, memory_children)
+        try:
+            await _wait_exit(process, created, deadline)
+        finally:
+            await _finish_memory_children(memory_children, deadline)
         incomplete = "Worker forced to exit; graceful shutdown/persistence incomplete"
     if incomplete is None:
         if outcome is not None and outcome.get("ok") is not True:

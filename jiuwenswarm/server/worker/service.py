@@ -249,7 +249,14 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             try:
                 from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
 
-                local_memory_service.force_stop()
+                stop_task = asyncio.create_task(asyncio.to_thread(local_memory_service.force_stop))
+                # A late stop signal must not replace WorkerForceExit or skip IPC and trace teardown.
+                while not stop_task.cancelled():
+                    try:
+                        await asyncio.shield(stop_task)
+                        break
+                    except asyncio.CancelledError:
+                        cancelled = True
             except Exception:
                 logger.exception("[Worker] failed to stop owned LocalServer before exit")
             beat.close_tracking()
