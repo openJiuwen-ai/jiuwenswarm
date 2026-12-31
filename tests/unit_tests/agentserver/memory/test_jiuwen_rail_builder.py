@@ -92,6 +92,21 @@ class _FakeAgentMemoryProvider:
         }
 
     @staticmethod
+    def get_tool_schemas():
+        # Model the parameter shapes exposed by the pinned 0.2.2 adapter.
+        return [
+            {"name": name, "parameters": {"properties": fields}}
+            for name, fields in (
+                ("agent_memory_search", {"project": {}}),
+                ("agent_memory_conclude", {"project": {}}),
+                ("agent_memory_video_submit", {"project": {}}),
+                ("agent_memory_read_md_file", {"project": {}, "md_filename": {}}),
+                ("agent_memory_edit_md_file", {"project": {}, "md_filename": {}}),
+                ("agent_memory_delete_md_file", {"project": {}, "md_filename": {}}),
+            )
+        ]
+
+    @staticmethod
     def is_available() -> bool:
         return _FakeAgentMemoryProvider.available
 
@@ -156,7 +171,16 @@ def test_unknown_mode_falls_back_to_local():
 
 
 @pytest.mark.asyncio
-async def test_local_video_tool_uses_host_session(monkeypatch):
+@pytest.mark.parametrize("partial_sdk", [False, True])
+async def test_local_video_tool_uses_host_session(monkeypatch, partial_sdk):
+    if partial_sdk:
+        class PartialProvider(_FakeAgentMemoryProvider):
+            def __init__(self, *, tool_default_project="", **kwargs):
+                super().__init__(**kwargs)
+                self.default = tool_default_project
+
+        monkeypatch.setattr(adapter_mod, "AgentMemoryMemoryProvider", PartialProvider)
+
     from jiuwenswarm.server.runtime.attachments import memory_video
 
     config = _cfg({"mode": "local", "install_id": "test-install", "home": "test-home"})
@@ -777,6 +801,31 @@ async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatc
     pending = json.dumps({"status": "pending", "error": "Previous attempt failed"})
     tool.return_value = pending
     assert await provider.handle_tool_call("agent_memory_video_status", {"job_id": "ing-1"}) == pending
+
+
+@pytest.mark.asyncio
+async def test_project_aware_provider_owns_tool_description_and_arguments(monkeypatch):
+    call = AsyncMock(return_value='{"success":true}')
+
+    class HostedProvider(_FakeAgentMemoryProvider):
+        def __init__(self, *, tool_default_project="", **kwargs):
+            super().__init__(**kwargs)
+            self.default = tool_default_project
+
+        def get_tool_schemas(self):
+            return [{"name": "future_tool", "parameters": {
+                "properties": {"project": {"description": "Provider wording"}},
+            }}]
+
+        handle_tool_call = call
+
+    monkeypatch.setattr(adapter_mod, "AgentMemoryMemoryProvider", HostedProvider)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": "sdk"})).provider
+    assert provider.default == "default"
+    fields = provider.get_tool_schemas()[0]["parameters"]["properties"]
+    assert fields["project"]["description"] == "Provider wording"
+    await provider.handle_tool_call("future_tool", {})
+    call.assert_awaited_once_with("future_tool", {})
 
 
 @pytest.mark.asyncio

@@ -293,7 +293,8 @@ def test_local_model_updates_coalesce_on_worker_thread(monkeypatch):
     calls = []
     main_thread = get_ident()
 
-    def sync(settings):
+    def sync(settings, media):
+        assert not media
         assert get_ident() != main_thread
         calls.append(settings["model"])
         if len(calls) == 1:

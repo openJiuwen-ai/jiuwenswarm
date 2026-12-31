@@ -88,6 +88,8 @@ When switching to the SDK with a Swarm-managed Markdown root, Swarm archives a l
 
 For a selected project, Swarm derives its memory coordinate from the directory name and a hash of the normalized absolute path. Local long-term memory uses `memory/<directory-name>-<path-hash>/MEMORY.md`. Omit the memory tool's `project` argument to use the current session's coordinate. Existing memory stored under a bare directory name remains accessible by explicitly selecting that legacy coordinate.
 
+For Work, the rail passes the current project. Providers supporting `tool_default_project` supply defaults and descriptions for optional `project` parameters. With JiuwenMemory 0.2.2, Swarm uses the same schema information for compatibility without keeping a list of tool names.
+
 JiuwenSwarm defaults to **built-in memory** (`memory.engine: builtin`), based on local Markdown files; switching to JiuwenMemory uses remote structured backends. The key difference is not "tool names" but **how memory is triggered**:
 
 - **Built-in memory**: No auto-trigger. The Agent must **actively call** `memory_*` tools (`memory_search` / `write_memory`, etc.) to read or write memory — nothing happens if it doesn't call them.

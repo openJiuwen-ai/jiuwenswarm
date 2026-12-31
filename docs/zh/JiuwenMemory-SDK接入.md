@@ -88,6 +88,8 @@ Swarm 使用 JiuwenMemory 接入模式启动时不会预置 `MEMORY.md`。未选
 
 选中项目时，Swarm 用目录名和规范化绝对路径的哈希生成记忆项目坐标。本地长期记忆使用 `memory/<目录名>-<路径哈希>/MEMORY.md`。调用记忆工具时省略 `project` 参数即可使用当前会话的坐标。以前按目录名存放的记忆仍可通过显式指定旧坐标访问。
 
+Work 的当前项目由 Rail 传递。支持 `tool_default_project` 的 Provider 根据工具声明的可选 `project` 补充默认值和参数说明。使用 JiuwenMemory 0.2.2 时，Swarm 按同一参数声明兼容处理，无需维护工具名称列表。
+
 JiuwenSwarm 默认用**内置记忆**（`memory.engine: builtin`），基于本地 Markdown 文件；切到 JiuwenMemory 则是远程结构化后端。两者最本质的差别不在"工具名"，而在**记忆如何被触发**：
 
 - **内置记忆**：没有自动触发机制。Agent 需要在对话中**主动调用** `memory_*` 工具（`memory_search` / `write_memory` 等）来检索或写入记忆，不调用就不会发生记忆行为。
