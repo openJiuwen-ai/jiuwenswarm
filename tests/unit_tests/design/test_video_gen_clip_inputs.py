@@ -51,6 +51,20 @@ def test_wan3_references_include_the_first_frame(tmp_path: Path) -> None:
     assert [item["type"] for item in params["media"]] == ["reference_image", "reference_image"]
 
 
+def test_wan3_preserves_image_storyboard_only(tmp_path: Path) -> None:
+    image = _png(tmp_path / "reference.png")
+    model = "wan3.0-video"
+    shot = _wan_body(model, reference_images=[image], storyboard_shot=True)
+    assert shot["prompt_extend"] is False
+    assert shot["media"] == [{"type": "reference_image", "url": mg.image_uri(image)}]
+    assert "prompt_extend" not in _wan_body(model, reference_images=[image])
+    assert "prompt_extend" not in _wan_body(model, storyboard_shot=True)
+    assert "prompt_extend" not in _wan_body(model, first_frame=image, storyboard_shot=True)
+    document = _wan_body(model, reference_images=[image], storyboard_shot=True, file_url="oss://bucket/brief.pdf")
+    assert "prompt_extend" not in document
+    assert document["media"][-1]["type"] == "file"
+
+
 def test_wan3_lone_first_frame_is_image_to_video(tmp_path: Path) -> None:
     params = _wan_body("wan3.0-video", first_frame=_png(tmp_path / "shot1.png"))
     assert "img_url" not in params

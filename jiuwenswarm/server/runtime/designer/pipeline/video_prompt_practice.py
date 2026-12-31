@@ -172,11 +172,15 @@ def clip_scene_label(cfg: dict[str, Any] | None) -> str:
     return visual_place_name(specs.get("scene_name"))
 
 
-def active_video_family(model: str | None = None) -> str:
-    """wan | seedance | minimax, from the configured video model."""
+def _video_name(model: str | None) -> str:
     from jiuwenswarm.server.runtime.designer.pipeline.model_capacity import configured_video_model_id
 
-    text = (model or configured_video_model_id() or os.getenv("VIDEO_GEN_MODEL_NAME") or "").strip().lower()
+    return (model or configured_video_model_id() or os.getenv("VIDEO_GEN_MODEL_NAME") or "").strip().lower()
+
+
+def active_video_family(model: str | None = None) -> str:
+    """wan | seedance | minimax, from the configured video model."""
+    text = _video_name(model)
     if "wan2.6-r2v" in text:
         return "wan2-r2v"
     if "seedance" in text or "doubao-seedance" in text:
@@ -755,7 +759,8 @@ def _wardrobe_for(token: str, cfg: dict, graph: dict | None, lang: str = "en") -
     return ""
 
 
-def _cast_look(name: str, cfg: dict, graph: dict | None, *, partial: bool, attached: bool, lang: str) -> tuple[str, str]:
+def _cast_look(name: str, cfg: dict, graph: dict | None, *, partial: bool, attached: bool,
+               lang: str, match_exposed_skin: bool = False) -> tuple[str, str]:
     """Read one appearance from the cast record, restricted to this shot's visible region."""
     from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import appearance, normalize_clothing_parts
 
@@ -770,6 +775,11 @@ def _cast_look(name: str, cfg: dict, graph: dict | None, *, partial: bool, attac
         attrs = appearance(actor)
         selected = keys if isinstance(keys, list) else []
         identity = ", ".join(dict.fromkeys(attrs[k] for k in selected if isinstance(k, str) and k in attrs))
+        # A missing region selection must not restore a full face or costume.
+        tone = attrs.get("complexion") or attrs.get("skin_tone")
+        if partial and match_exposed_skin and tone and tone not in identity:
+            cue = f"如有皮肤露出，肤色为{tone}" if lang == "zh" else f"any exposed skin matches {tone}"
+            identity = list_separator(lang).join(filter(None, (identity, cue)))
     slots = state.get("visible_slots")
     if partial or (state.get("visible_parts") and state.get("excluded_parts")):
         if isinstance(slots, list):
@@ -1056,6 +1066,83 @@ def _story_cast_sentence(
     return out
 
 
+def _ensemble_opening(cfg, graph, references, names, partial, lang, slots, family):
+    """Bind the opening headcount and action cues to the actual numbered images."""
+    states = cfg.get("cast_states") or {}
+    if not references or ((cfg.get("occupancy") or {}).get("crowd_lock") or {}).get("present"):
+        return []
+    people = {(_name_for_id(cid, graph) or cid).casefold(): state
+              for cid, state in states.items() if isinstance(state, dict)}
+    marks = [people.get(name.casefold(), {}).get("mark_index") for name in names]
+    if (not names or any(type(i) is not int or i <= 0 for i in marks)
+            or len(set(marks)) != len(names)
+            or any(name.casefold() not in references for name in names + partial)):
+        return []
+    roster = []
+    zh = lang == "zh"
+    for mark, who in sorted(zip(marks, names)):
+        ref = references[who.casefold()]
+        _, outfit = _cast_look(who, cfg, graph, partial=False, attached=True, lang=lang)
+        roster.append(f"{mark}. {who} ({ref}{', ' + outfit if outfit else ''})")
+    title = (f"首帧必须且只能出现{len(names)}名完整人物，按站位编号各一人" if zh else
+             f"First frame: exactly {len(names)} distinct people in view, one at each numbered mark")
+    lines = [sentence(title + ": " + "; ".join(roster), lang)]
+    for slot in slots:
+        if not slot.panels:
+            continue
+        members = [p.label for p in slot.panels]
+        if not all(member in names for member in members):
+            continue
+        image = _image_word(slot.index, family)
+        subjects = list_separator(lang).join(members)
+        cue = (f"{image}中的{subjects}是不同的人，每人单独占一个站位" if zh else
+               f"{image} shows {len(members)} different people together: {subjects}. "
+               "Keep each in a separate visible position")
+        lines.append(sentence(cue, lang))
+    actions = {}
+    for cid in states:
+        who = _name_for_id(cid, graph)
+        if who in names:
+            action = _action_for(cid, cfg, graph, "")
+            if action:
+                actions.setdefault(action, []).append(who)
+    for action, actors in actions.items():
+        subject = list_separator(lang).join(actors)
+        if len(actors) == 1:
+            subject += f" ({references[actors[0].casefold()]})"
+        else:
+            subject += "：" if zh else " (each):"
+        lines.append(sentence(f"{subject} {action}", lang))
+    for who in partial:
+        state = people.get(who.casefold(), {})
+        part = state.get("visible_parts")
+        if not part:
+            return []
+        ref = references[who.casefold()]
+        outfit = state.get("wardrobe_override")
+        identity = ""
+        if family in {"wan", "seedance"}:
+            identity, _ = _cast_look(who, cfg, graph, partial=True, attached=True, lang=lang,
+                                     match_exposed_skin=True)
+        if zh:
+            rule = f"{who}（{ref}）不占站位，只拍{part}"
+            if outfit:
+                rule += f"，仅穿{outfit}，忽略参考图的服装"
+        else:
+            rule = f"{who} ({ref}) stays outside the lineup. Show only {str(part).removesuffix(' only')}"
+            if outfit:
+                rule += f". Visible wardrobe: {outfit}. Ignore the clothing in {ref}"
+        if identity:
+            rule += (f"。仅匹配{ref}中{who}的可见特征：{identity}" if zh else
+                     f". Match only the visible features of {who} in {ref}: {identity}")
+        excluded = state.get("excluded_parts")
+        if excluded:
+            rule += (f"。始终利用遮挡或画框边缘隐藏{excluded}" if zh else
+                     f". Keep these out of view throughout: {excluded}")
+        lines.append(sentence(rule, lang))
+    return lines
+
+
 def compose_practice_prompt(
     *,
     cfg: dict[str, Any] | None,
@@ -1074,7 +1161,8 @@ def compose_practice_prompt(
     The place itself is named by the reference binding appended at call time.
     """
     cfg = cfg if isinstance(cfg, dict) else {}
-    family = active_video_family(model or (cfg.get("discovered_reference_model") if slots is not None else None))
+    model_name = _video_name(model or (cfg.get("discovered_reference_model") if slots is not None else None))
+    family = active_video_family(model_name)
     gone_names = {n.casefold() for n in exited_names(cfg, graph)}
     tokens = [
         t
@@ -1124,7 +1212,23 @@ def compose_practice_prompt(
             return _image_word(position, family)
         return cast_references.get(who.casefold(), "")
 
-    sentences: list[str] = []
+    # Use one indexed cast description even if all the cards fit individually.
+    sentences = _ensemble_opening(cfg, graph, cast_references, names, partial, lang, slots, family)
+    numbered = bool(sentences)
+    continuous = numbered and (model_name.startswith("wan3.") or family == "seedance")
+    # Establish framing and the opening pose before describing changes. Leave
+    # other models' ordering and the user's own prompt untouched.
+    opening = []
+    continuity = _continuity_story_lines(cfg, lang)
+    cam = strip_phrase(camera or cfg.get("camera") or "")
+    if continuous:
+        if cam and not _internal_label(cam):
+            opening.append(sentence(("一个连续镜头，保持指定构图：" if zh else
+                                     "One continuous shot. Keep this framing throughout: ") + cam, lang))
+        pose = strip_phrase(str((cfg.get("start_state") or {}).get("pose") or ""))
+        if pose and sentence(pose, lang) in continuity:
+            continuity.remove(sentence(pose, lang))
+            opening.append(sentence(("开场姿态：" if zh else "Opening hold: ") + pose, lang))
     bible = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}
     objects = bible.get("objects") if isinstance(bible.get("objects"), list) else []
     props = [
@@ -1153,7 +1257,7 @@ def compose_practice_prompt(
     if props and keep_tod and not room_in_plate:
         sentences.append(phrase(_PHRASES, lang, "props_in_view", props=list_separator(lang).join(props)))
 
-    for line in _continuity_story_lines(cfg, lang):
+    for line in continuity:
         if line and line not in sentences:
             sentences.append(line)
 
@@ -1201,12 +1305,19 @@ def compose_practice_prompt(
             who = _name_for_id(cid, graph) if cid else props_by_id.get(owner, places.get(owner, owner))
             if cid and who.casefold() not in visible:
                 continue
-            ref = cast_references.get(who.casefold()) if cid else ""
+            ref = cast_references.get(who.casefold()) if cid and who not in partial else ""
             hand = (snapshot.get("prop_hands") or {}).get(prop) if cid else ""
+            if hand:
+                hand = str(hand).removeprefix(f"{cid} ").strip()
             details = [who, ref, hand_label(hand, zh) if hand else ""]
+            # Keep object orientation and location attached to the prop, not its holder.
+            label = props_by_id.get(prop, prop)
             if endpoint:
-                details.extend((snapshot.get(key) or {}).get(prop) for key in ("prop_states", "prop_locations"))
-            lines.append(f"{props_by_id.get(prop, prop)}: " + " ".join(
+                for key in ("prop_states", "prop_locations"):
+                    value = (snapshot.get(key) or {}).get(prop)
+                    if value:
+                        label += f" ({places.get(value, value)})"
+            lines.append(f"{label}: " + " ".join(
                 str(places.get(v, v)) for v in details if v
             ))
         if endpoint:
@@ -1215,12 +1326,12 @@ def compose_practice_prompt(
                              (snapshot.get(key) or {}).items() if prop not in owners and prop not in excluded)
         return lines
 
-    def owners_line(state: str, label: str) -> None:
+    def owners_line(state: str, label: str, destination: list[str]) -> None:
         snapshot = cfg.get(state) or {}
         lines = assignments(snapshot, endpoint=True)
         lines.extend(f"{name} {value}" for name, value in (snapshot.get("fixture_states") or {}).items())
         if lines:
-            sentences.append(f"{label}: {', '.join(lines)}.")
+            destination.append(f"{label}: {', '.join(lines)}.")
 
     from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import visible_region
 
@@ -1238,10 +1349,10 @@ def compose_practice_prompt(
         part = visible_region(item.get("visible_parts"))
         if part and who in partial:
             regions[who] = part
-        elif part:
+        elif part and not numbered:
             label = ("仅可见" if zh else "only visible") if item.get("excluded_parts") else ("可见" if zh else "visible")
             sentences.append(sentence(f"{who} {label}: {part}", lang))
-        if item.get("excluded_parts"):
+        if not numbered and item.get("excluded_parts"):
             sentences.append(sentence(f"{who} {'始终在画外' if zh else 'keep outside frame'}: {item['excluded_parts']}", lang))
     for place, group in positions.items():
         if len(group) > 1 and all(_mentions_name(place, name) for _, name in group):
@@ -1259,7 +1370,8 @@ def compose_practice_prompt(
     path = cfg.get("walk_path")
     if isinstance(path, str) and path.strip():
         sentences.append(sentence(path, lang))
-    owners_line("start_state", "开场道具归属" if zh else "Opening prop holders")
+    owners_line("start_state", "开场道具归属" if zh else "Opening prop holders", opening if continuous else sentences)
+    previous = assignments(cfg.get("start_state") or {}) if continuous else []
     for beat in cfg.get("state_beats") or []:
         if not isinstance(beat, dict):
             continue
@@ -1267,15 +1379,18 @@ def compose_practice_prompt(
         for cid, part in (beat["visible_parts"] if isinstance(beat.get("visible_parts"), dict) else {}).items():
             if visible_region(part) and _name_for_id(cid, graph).casefold() in visible:
                 details.append(f"{_name_for_id(cid, graph) or cid}: {part}")
-        details.extend(assignments(beat))
+        held = assignments(beat)
+        details.extend(item for item in held if item not in previous)
+        if continuous:
+            previous = held
         detail = ", ".join(filter(None, details))
         if detail:
-            sentences.append(f"{beat.get('time') or ''} {detail}.".strip())
-    owners_line("end_state", "结束道具归属" if zh else "Closing prop holders")
+            sentences.append(sentence(f"{beat.get('time') or ''} {detail}".strip(), lang))
+    owners_line("end_state", "结束道具归属" if zh else "Closing prop holders", sentences)
 
     turnaround = _turnaround_cast(graph)
     turnaround_words: list[str] = []
-    for index, token in enumerate(tokens + partial, start=1):
+    for index, token in enumerate([] if numbered else tokens + partial, start=1):
         who = _name_for_id(token, graph) or str(token)
         limited = index > len(tokens)
         if who.casefold() in gone_names or (not limited and who in partial):
@@ -1325,12 +1440,12 @@ def compose_practice_prompt(
             phrase(_PHRASES, lang, "offscreen_heard", who=who, in_scene=in_scene)
         )
 
-    cam = strip_phrase(camera or cfg.get("camera") or "")
     if cam and not _internal_label(cam):
         if scene_word and cfg.get("setting_id"):
             sentences.append((f"{scene_word}仅提供空间布局，按本镜头机位投影，只显示视野内的物体。" if zh else
                               f"Use {scene_word} for geography. Reproject fixed landmarks from this camera, "
                               "showing only those in view."))
+    if cam and not _internal_label(cam) and not continuous:
         if zh:
             sentences.append(phrase(_PHRASES, lang, "camera", cam=cam))
         elif cam.lower().startswith("the camera"):
@@ -1354,7 +1469,7 @@ def compose_practice_prompt(
     if look and not _internal_label(look):
         sentences.append(sentence(look, lang))
 
-    text = join_sentences([s for s in sentences if s and not _internal_label(s)], lang)
+    text = join_sentences([s for s in opening + sentences if s and not _internal_label(s)], lang)
     text = " ".join(text.split()).replace(" .", ".")
     text, _cov_notes = ensure_story_lock_coverage(text, cfg, graph=graph)
     return text

@@ -298,9 +298,22 @@ def _partial_entrances(shot: dict) -> set[str]:
     from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import visible_region
 
     outside = set(shot.get("offscreen") or [])
-    return {cid for cid, state in (shot.get("cast_states") or {}).items()
-            if isinstance(state, dict) and (state.get("presence") == "partial" or
-            (visible_region(state.get("visible_parts")) and (cid in outside or state.get("presence") == "offscreen")))}
+    partial = set()
+    states = shot.get("cast_states") or {}
+    numbered = any(isinstance(s, dict) and s.get("mark_index") for s in states.values())
+    for cid, state in states.items():
+        if not isinstance(state, dict):
+            continue
+        # A visible limb can be tagged on_screen by the planner. The explicit
+        # body-region limits take precedence over that coarse presence flag.
+        limited = (numbered and state.get("excluded_parts") and state.get("visible_identity_attributes") == []
+                   and not state.get("mark_index"))
+        if state.get("presence") == "partial" or (
+            visible_region(state.get("visible_parts"))
+            and (cid in outside or state.get("presence") == "offscreen" or limited)
+        ):
+            partial.add(cid)
+    return partial
 
 
 def pictured_ids(people: dict[str, str], cfg: dict) -> set[str] | None:

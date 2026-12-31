@@ -10,23 +10,42 @@ export function isActiveDesignerRun(status: string | undefined): boolean {
 
 // Provider wordings: MiniMax "1026 content blocked by moderation", DashScope
 // "DataInspectionFailed", ModelArk "*SensitiveContentDetected".
-const MODERATION_ERROR_PATTERN =
-  /content blocked|moderation|data_?inspection_?failed|sensitive_?content_?detected|sensitive content|PrivacyInformation|may contain (?:a )?real person/i;
+function flagsPrivacy(lower: string): boolean {
+  return lower.includes('privacyinformation') || lower.includes('may contain real person')
+    || lower.includes('may contain a real person');
+}
 
 export function isDesignerModerationError(message: string | null | undefined): boolean {
-  return MODERATION_ERROR_PATTERN.test(String(message || ''));
+  const lower = String(message || '').toLowerCase();
+  const code = lower.split('_').join('');
+  return flagsPrivacy(lower) || lower.includes('content blocked') || lower.includes('moderation')
+    || lower.includes('sensitive content') || code.includes('datainspectionfailed')
+    || code.includes('sensitivecontentdetected');
+}
+
+function decimalIndex(value: string): string {
+  return value && [...value].every(c => c >= '0' && c <= '9') ? value : '';
 }
 
 /** Expose only a local reference label, never a provider request or its IDs. */
 export function designerModerationDetails(message: string | null | undefined) {
-  const error = String(message || '');
-  const privacy = /PrivacyInformation|may contain (?:a )?real person/i.test(error);
-  const slot = error.match(/\bReference image (\d+): ([^\r\n]{1,160})\.\s*$/);
-  return {
-    privacy,
-    index: slot?.[1] ?? error.match(/\bcontent\[(\d+)\]/)?.[1] ?? '',
-    label: slot?.[2] ?? '',
-  };
+  const error = String(message || '').trimEnd();
+  const privacy = flagsPrivacy(error.toLowerCase());
+  const marker = 'Reference image ';
+  const start = error.lastIndexOf(marker);
+  if (start >= 0 && error.endsWith('.') && (!start || !error[start - 1].trim())) {
+    const tail = error.slice(start + marker.length, -1);
+    const separator = tail.indexOf(': ');
+    const index = separator > 0 ? decimalIndex(tail.slice(0, separator)) : '';
+    const label = tail.slice(separator + 2);
+    if (index && label && label.length <= 160 && !label.includes('\n') && !label.includes('\r')) {
+      return { privacy, index, label };
+    }
+  }
+  const offset = error.indexOf('content[');
+  const end = error.indexOf(']', offset);
+  const index = offset >= 0 && end > offset ? decimalIndex(error.slice(offset + 'content['.length, end)) : '';
+  return { privacy, index, label: '' };
 }
 
 /** Keep provider diagnostics out of both the canvas message and its tooltip. */

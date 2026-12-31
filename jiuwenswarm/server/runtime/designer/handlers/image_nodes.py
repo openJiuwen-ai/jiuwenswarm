@@ -27,7 +27,7 @@ from jiuwenswarm.server.runtime.designer.user_references import (
 )
 from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext, NodeResult
 from jiuwenswarm.server.runtime.designer.media_settings import image_settings
-from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import is_turnaround_sheet
+from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import has_turnaround_layout, is_turnaround_sheet
 
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ def _character_prompt(
             "Group sheet: the listed people side by side on one sheet, full bodies, "
             "plain blank background. Identity and costume only."
         )
-    else:
+    elif not has_turnaround_layout(cleaned, cleaned.partition("\n")[0]):
         lines.append(
             "Character reference sheet of one person only, four views in one row from left "
             "to right on one continuous pure white background: (1) a head-and-shoulders "

@@ -72,6 +72,15 @@ def apply_image_call_locks(
 
         if names:
             from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import on_screen_ids
+            from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import appearance
+
+            # Identity can be structured even when the brief has no standalone identity clause.
+            for actor in analysis.get("characters") or []:
+                if not isinstance(actor, dict) or actor.get("id") not in ids:
+                    continue
+                missing = [v for v in appearance(actor).values() if v.casefold() not in text.casefold()]
+                if missing:
+                    text += f"\n{actor.get('name') or actor['id']}: {', '.join(dict.fromkeys(missing))}."
 
             first_appearance = min((int(row.get("clip_index") or index)
                                     for index, row in enumerate(analysis.get("clips") or [], 1)

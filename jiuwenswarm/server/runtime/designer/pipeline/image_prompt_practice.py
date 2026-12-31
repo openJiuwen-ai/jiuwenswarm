@@ -242,6 +242,10 @@ def is_turnaround_sheet(cfg: dict[str, Any] | None) -> bool:
     return str(cfg.get("cast_form") or "").strip().lower() != "group"
 
 
+def has_turnaround_layout(source: str, name: str) -> bool:
+    return any(phrase(_PHRASES, lang, "one_person", name=name) in source for lang in _PHRASES)
+
+
 def compose_character_sheet_prompt(
     *,
     cfg: dict[str, Any] | None,

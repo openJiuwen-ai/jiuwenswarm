@@ -160,7 +160,7 @@ def shot_prop_lines(analysis: dict, cfg: dict, facts: list[dict]) -> list[str]:
         if type(quantity) is int and quantity > 0:
             details.append(f"quantity={quantity}")
         if any(details):
-            lines.append(f"{key}: " + ", ".join(dict.fromkeys(filter(None, details))))
+            lines.append(", ".join(dict.fromkeys(filter(None, details))))
     return lines
 
 
