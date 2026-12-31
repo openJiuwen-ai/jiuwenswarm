@@ -545,3 +545,140 @@ async def test_startup_uses_configured_recommendation_credentials(tmp_path, monk
     ]
     assert cache.db.execute('SELECT COUNT(*) FROM catalog').fetchone()[0] == 0
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_timeout_includes_semaphore_queue_wait(tmp_path, monkeypatch):
+    import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
+
+    cache = HubCatalogCache(tmp_path / 'queue-timeout.sqlite')
+    cache.semaphore = asyncio.Semaphore(1)
+    gate = asyncio.Event()
+
+    async def blocker():
+        async with cache.semaphore:
+            await gate.wait()
+
+    holder = asyncio.create_task(blocker())
+    await asyncio.sleep(0)
+    monkeypatch.setattr(module, 'HUB_CATALOG_REFRESH_TIMEOUT', 0.15)
+
+    async def loader():
+        yield {'items': [], 'complete': True}
+
+    started = asyncio.get_running_loop().time()
+    await cache._refresh('queued-key', loader, public=False, old=None)
+    elapsed = asyncio.get_running_loop().time() - started
+    assert elapsed < 0.6
+    assert 'queued-key' in cache.failures
+
+    gate.set()
+    await holder
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_request_budget_covers_semaphore_queue_wait(tmp_path, monkeypatch):
+    import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
+    from jiuwenswarm.server.runtime.marketplace.hub_asset_port import HubSearchPage
+
+    cache = HubCatalogCache(tmp_path / 'request-timeout.sqlite')
+    cache.semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(module, 'get_hub_catalog_cache', lambda: cache)
+    monkeypatch.setattr(module, 'HUB_CATALOG_REQUEST_TIMEOUT', 0.2)
+    monkeypatch.setattr(module, 'HUB_CATALOG_REFRESH_TIMEOUT', 5.0)
+    gate = asyncio.Event()
+
+    async def blocker():
+        async with cache.semaphore:
+            await gate.wait()
+
+    holder = asyncio.create_task(blocker())
+    await asyncio.sleep(0)
+
+    class Port:
+        base_url = None
+
+        def __init__(self):
+            self.calls = []
+
+        async def search_assets(self, request):
+            self.calls.append(request.page)
+            return HubSearchPage(items=(), total=0, page=request.page, page_size=request.page_size)
+
+    port = Port()
+    started = asyncio.get_running_loop().time()
+    items, state = await module.cached_asset_catalog(port, 'plugin', wait_on_miss=True)
+    elapsed = asyncio.get_running_loop().time() - started
+    assert elapsed < 1.0
+    assert items == []
+    assert state['refreshing'] is True
+    assert port.calls == []
+
+    gate.set()
+    await holder
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_returns_first_snapshot_before_thumbnails_and_next_page(
+    tmp_path, monkeypatch
+):
+    import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
+    from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
+        HubAssetSummary,
+        HubSearchPage,
+    )
+
+    cache = HubCatalogCache(tmp_path / 'first-snapshot.sqlite')
+    monkeypatch.setattr(module, 'get_hub_catalog_cache', lambda: cache)
+    fill_gate = asyncio.Event()
+    fill_started = asyncio.Event()
+
+    async def slow_fill(cards):
+        fill_started.set()
+        await fill_gate.wait()
+
+    monkeypatch.setattr(cache.avatars, 'fill', slow_fill)
+    page2_gate = asyncio.Event()
+    calls = []
+
+    def make_item(asset_id):
+        return HubAssetSummary(
+            kind='plugin',
+            asset_id=asset_id,
+            display_name=asset_id,
+            short_description='',
+            public_latest_version='1.0.0',
+            icon_uri=f'https://icons.example.test/{asset_id}.png',
+            tags=(),
+        )
+
+    class PagedPort:
+        base_url = 'https://hub.example.test'
+
+        async def search_assets(self, request):
+            calls.append(request.page)
+            if request.page == 1:
+                return HubSearchPage(items=(make_item('first'),), total=2, page=1, page_size=100)
+            await page2_gate.wait()
+            return HubSearchPage(items=(make_item('second'),), total=2, page=2, page_size=100)
+
+    port = PagedPort()
+    started = asyncio.get_running_loop().time()
+    items, state = await module.cached_asset_catalog(port, 'plugin', wait_on_miss=True)
+    elapsed = asyncio.get_running_loop().time() - started
+    assert [item.asset_id for item in items] == ['first']
+    assert state['refreshing'] is True
+    assert elapsed < 0.5
+    await asyncio.wait_for(fill_started.wait(), timeout=0.5)
+    assert calls == [1]
+
+    fill_gate.set()
+    page2_gate.set()
+    task = next(iter(cache.tasks.values()))
+    await asyncio.wait_for(task, timeout=2.0)
+    items, state = await module.cached_asset_catalog(port, 'plugin', wait_on_miss=True)
+    assert [item.asset_id for item in items] == ['first', 'second']
+    assert state['complete'] is True
+    await cache.close()
