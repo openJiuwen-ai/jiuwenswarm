@@ -4,7 +4,7 @@ import { toast } from '../components/ui/Toast/toastStore';
 import i18n from '../i18n';
 
 type Identity = { session_id: string; agent_id: string; run_generation: number };
-type Candidate = { turn_id: string; tool_call_id: string; tool_name: string };
+type Candidate = { turn_id: string; tool_call_id: string; tool_name: string; elapsed_ms?: number };
 type Task = {
   task_id: string;
   tool_name: string;
@@ -24,7 +24,7 @@ type Snapshot = Identity & { tasks: Task[]; candidates?: Candidate[] };
 type Operation = 'cancel' | 'remove' | 'move_to_background';
 type State = Identity & {
   tasks: BackgroundTask[];
-  candidates: Candidate[];
+  candidates: (Candidate & { observedAt: number })[];
   pending: string[];
   refreshTasks: () => Promise<void>;
   control: (operation: Operation, taskId?: string) => Promise<void>;
@@ -56,7 +56,7 @@ export function bindBackgroundTasks(sessionId: string) {
       agent_id: snapshot.agent_id,
       run_generation: snapshot.run_generation,
       tasks: snapshot.tasks.map(task => ({ ...task, observedAt })),
-      candidates: snapshot.candidates ?? [],
+      candidates: (snapshot.candidates ?? []).map(candidate => ({ ...candidate, observedAt })),
       pending: rebound ? [] : current.pending,
     });
     failed = false;

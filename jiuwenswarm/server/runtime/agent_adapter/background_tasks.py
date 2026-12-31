@@ -61,8 +61,11 @@ def _task(task: Any) -> dict[str, Any]:
     }
 
 
-def _candidate(task: Any) -> dict[str, str]:
-    return {"turn_id": task.origin_turn_id, "tool_call_id": task.tool_call_id, "tool_name": task.tool_name}
+def _candidate(task: Any, now_ms: int) -> dict[str, Any]:
+    return {
+        "turn_id": task.origin_turn_id, "tool_call_id": task.tool_call_id, "tool_name": task.tool_name,
+        "elapsed_ms": max(0, now_ms - task.started_at) if task.started_at is not None else 0,
+    }
 
 
 def supports_task_panel(mode: str | None) -> bool:
@@ -104,7 +107,8 @@ class BackgroundTaskSession:
         snapshot = {**self.identity(), "tasks": [_task(task) for task in state.tasks]}
         # Restore the shortcut after a reconnect without broadcasting call IDs.
         if state.candidates:
-            snapshot["candidates"] = [_candidate(task) for task in state.candidates]
+            now_ms = time.time_ns() // 1_000_000
+            snapshot["candidates"] = [_candidate(task, now_ms) for task in state.candidates]
         return snapshot
 
     def _on_change(self, change: Any) -> None:

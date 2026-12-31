@@ -80,11 +80,15 @@ test('foreign and stale events cannot refresh another instance, a new instance i
   webClient.injectEvent({ type: 'event', event: 'background_task.changed',
     payload: { session_id: 's', content: 'invalid' } });
   assert.equal(requests.length, 1);
-  next = snapshot([], { run_generation: 6, candidates: [candidate] });
+  const eligible = { ...candidate, elapsed_ms: 24_000 };
+  next = snapshot([], { run_generation: 6, candidates: [eligible] });
+  const before = performance.now();
   emit({ run_generation: 6, can_move_to_background: true }, 'chat.tool_update');
   assert.equal(state().run_generation, 5);
   await flush();
-  assert.deepEqual(state().candidates, [candidate]);
+  const [{ observedAt, ...rest }] = state().candidates;
+  assert.deepEqual(rest, eligible);
+  assert.ok(observedAt >= before && observedAt <= performance.now());
   assert.equal(state().run_generation, 6);
   emit();
   assert.equal(requests.length, 2);

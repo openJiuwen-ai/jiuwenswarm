@@ -132,12 +132,13 @@ async def test_read_and_push_are_redacted_and_dont_expose_handles(panel):
 
 
 @pytest.mark.asyncio
-async def test_foreground_candidates_restore_the_shortcut_but_never_become_rows(panel):
+async def test_foreground_candidates_restore_the_shortcut_but_never_become_rows(panel, monkeypatch):
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(time_ns=lambda: 31_000_000_000))
     panel.agent.list_background_tasks = lambda: SimpleNamespace(tasks=[], candidates=[panel.job])
     snapshot = (await _send(panel)).payload
     assert snapshot == {
         **panel.binding.identity(), "tasks": [],
-        "candidates": [{"turn_id": "turn", "tool_call_id": "tool", "tool_name": "bash"}],
+        "candidates": [{"turn_id": "turn", "tool_call_id": "tool", "tool_name": "bash", "elapsed_ms": 30_000}],
     }
 
 

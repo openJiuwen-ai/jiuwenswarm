@@ -3557,6 +3557,7 @@
   },
   "backgroundTasks": {
     "title": "Background tasks",
+    "moveHint": "Press Ctrl+B to run the current command in the background",
     "running": "Running",
     "finished": "Finished",
     "completed": "Completed",

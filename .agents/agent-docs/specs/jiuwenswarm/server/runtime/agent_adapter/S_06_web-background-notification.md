@@ -32,6 +32,8 @@ files:
 
 ## 后台任务面板
 
+- `background_task.list` 的前台候选以 `elapsed_ms` 表示从命令启动到快照时的运行毫秒数。Web 按当前轮可交接命令中最长的运行时长计算剩余等待时间。满 30 秒显示 Ctrl+B 文字，交接请求期间或不再符合条件时隐藏。快捷键本身仍立即可用。
+
 - 会话目录的 `background_tasks.json` 仅保存最近 128 条脱敏终态。查询按任务 ID 合并同一用户与 Agent 的历史和实时快照，以实时快照为准。无运行实例时，代次 0 允许查看、删除历史记录，不启动 Agent。删除与保存串行，删除不修改聊天历史或待发通知。
 
 - 原生单 Agent Web 会话复用运行中的 DeepAgent。按会话查询、定向终止、删除单条已结束记录和手动交接走 `background_task.list`、`cancel`、`remove`、`move_to_background` 四个独立请求。校验租户、用户、会话、Agent 与运行代次。交接额外校验当前轮和调用 ID。集群与其他渠道不接入。
