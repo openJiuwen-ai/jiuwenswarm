@@ -508,7 +508,10 @@ function isSseContentType(contentType: string | null | undefined): boolean {
   return Boolean(contentType && contentType.toLowerCase().includes('text/event-stream'));
 }
 
-function isChatSseTerminal(event: WsEvent): boolean {
+export function isChatSseTerminal(event: WsEvent): boolean {
+  // 显式停止的终态帧：Run 已被取消，不会再有正文，直接收流；
+  // 个人版/企业版都应在这一帧结束本次 chat.send 的读取。
+  if (event.event === 'chat.cancelled') return true;
   // 仅企业版使用任务级 SSE 生命周期：chat.final 只是回复段结束，
   // 必须继续读到 processing_status(false)，避免工具状态停在 pending。
   // 个人版保持原有 chat.final 即结束的协议，避免改变个人版行为。
