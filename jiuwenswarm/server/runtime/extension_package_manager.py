@@ -5951,9 +5951,9 @@ def install_agent_group(params: dict) -> None:
             logger.warning("Installed builtin agent_group %r but could not record its seed marker: %s", package_id, exc)
     if not already_installed:
         try:
-            from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+            from jiuwenswarm.agents.harness.common.memory.team_memory_members import restore_expert_group_memory
 
-            managed_memory_http.restore_group_members(package_id, templates)
+            restore_expert_group_memory(package_id, templates)
         except Exception as exc:
             logger.warning(
                 "Installed agent group %s, but could not schedule memory restoration (%s). "
@@ -6056,7 +6056,7 @@ async def install_agent_group_with_hub(
             downloader=downloader or _create_package_hub_downloader("agent_group"),
         )
         package_id = result.package_id
-    install_agent_group({"id": package_id})
+    await asyncio.to_thread(install_agent_group, {"id": package_id})
     if store.get(requested_id) or store.get_by_package_id(package_id):
         upsert_agent_group_marketplace_entry(package_id, installed=True, source="hub")
 

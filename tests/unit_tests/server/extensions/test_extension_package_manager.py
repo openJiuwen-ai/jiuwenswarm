@@ -1370,7 +1370,7 @@ class TestAgentGroupLifecycle:
         group = "review"
         source = _seed_valid_agent_group(tmp_path / "shelf/agent/workspace", group, under="resources")
         monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: source.parent)
-        config = {"memory": {"builtin": {"provider": "jiuwen"}}}
+        config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http"}}}}
         options = {"sdk": {"embedder": {"default": "hashing"}, "globals": {"embedder_dim": 64},
                            "llm": {"default": "echo"}, "extractor": {"default": "keyword"}}}
         fact = "Code review requires one approval before merge."
@@ -1501,10 +1501,12 @@ class TestAgentGroupLifecycle:
             lambda: resource_package.parent,
         )
 
-        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+        from jiuwenswarm.agents.harness.common.memory import team_memory_members
 
-        monkeypatch.setattr(managed_memory_http, "restore_group_members", Mock(side_effect=ValueError))
+        restore = Mock(side_effect=ValueError)
+        monkeypatch.setattr(team_memory_members, "restore_expert_group_memory", restore)
         assert catalog.ensure_builtin_agent_groups_installed() == ["designer"]
+        restore.assert_called_once()
         installed_copy = (
             extension_workspace.parent.parent
             / ".agent_teams"

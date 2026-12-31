@@ -261,6 +261,8 @@ Changing visibility only rewrites those two JSON documents — no file-system wo
 
 ### 2.5 Team Memory
 
+Uninstalling an expert group revokes access to its team memory. Reinstalling it under the same account and project restores access for the main agent and returning experts in the current package. If the Local service is offline, the team retries when it next connects with the same installation identity. A new installation identity does not inherit access from the pending roster. Installing an already enabled group again leaves manually removed members out of the team.
+
 **Round definition**: In Agent Team, a round is one complete team collaboration cycle, typically including task assignment, execution, reporting, and consolidation.
 
 In Agent Team mode, each team has two-layer memory: each member's own **personal memory** (independent read/write) and a shared **`TEAM_MEMORY.md`** (read-only to all members; the Leader writes it via an extractor agent at the end of each round).
