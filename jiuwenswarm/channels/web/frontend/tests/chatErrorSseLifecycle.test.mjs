@@ -60,7 +60,7 @@ const error = frame('chat.error', { error: 'retry exhausted' });
 const final = frame('chat.final', { content: '' });
 const end = frame('chat.processing_status', { is_processing: false });
 
-async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEvent, failRead = false, paused = false, prepare } = {}) {
+async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEvent, failRead = false, paused = false, prepare, waitInflight = false } = {}) {
   globalThis.window = {
     __JIUWENSWARM_EDITION__: edition,
     setTimeout: (...args) => globalThis.setTimeout(...args),
@@ -100,6 +100,12 @@ async function pump(chunks, { edition = 'enterprise', kind = 'sse', filter, onEv
     await client.pumpSse(new Response(stream), 'r1', kind, abort, 's1');
   } finally {
     warningMock.mock.restore();
+  }
+  if (waitInflight) {
+    const deadline = Date.now() + 500;
+    while (client.getInflightCount() > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
   }
   assert.equal(client.getInflightCount(), 0);
   assert.equal(client.sseInflight.size, 0);
@@ -147,6 +153,73 @@ test('error EOF emits exactly one scoped fallback, including an unterminated fin
     assert.equal(chatErrors[0].payload.code, undefined);
     assert.ok(events.indexOf(chatErrors[0]) < events.indexOf(statuses[0]));
     assert.equal(events[0].payload.error, 'retry exhausted');
+  }
+});
+
+test('enterprise overflow ends the reply stream without synthesizing session idle', async () => {
+  const overflow = frame('chat.error', {
+    error: 'SSE outbound queue overflow',
+    code: 'SSE_OUTBOUND_OVERFLOW',
+  });
+  const interruptCalls = [];
+  const metadataCalls = [];
+  const snapshots = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.includes('/actions/interrupt')) {
+      interruptCalls.push({ url: href, body: init?.body });
+    }
+    if (href.includes('/sessions/s1') && !href.includes('/actions/')) {
+      metadataCalls.push(href);
+      return new Response(JSON.stringify({
+        ok: true,
+        payload: {
+          runtime: {
+            revision: 11,
+            is_processing: true,
+            recovery_pending: false,
+          },
+        },
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    interruptCalls.length = 0;
+    const { events, cancelled } = await pump([overflow], {
+      waitInflight: true,
+      prepare: (client) => {
+        client.state = 'ready';
+        client.on('runtime.snapshot', event => snapshots.push(event));
+      },
+    });
+    assert.deepEqual(events.map(e => e.event), ['chat.error']);
+    assert.equal(events[0].payload.code, 'SSE_OUTBOUND_OVERFLOW');
+    assert.equal(
+      events.some(e => e.event === 'chat.processing_status'),
+      false,
+    );
+    assert.equal(cancelled, true);
+    const deadline = Date.now() + 200;
+    while (snapshots.length === 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(interruptCalls.length, 0);
+    assert.equal(metadataCalls.length, 1);
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].payload.session_id, 's1');
+    assert.equal(snapshots[0].payload.revision, 11);
+    assert.equal(snapshots[0].payload.is_processing, true);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
