@@ -20,6 +20,7 @@ The ``debug`` mode is a developer shortcut handled by
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import os
 import shutil
@@ -30,7 +31,11 @@ import time
 from pathlib import Path
 
 # --- Early --dotenv parsing (before jiuwenswarm imports) ---
-from jiuwenswarm.dotenv_early import parse_dotenv_early
+from jiuwenswarm.dotenv_early import (
+    get_parsed_dotenv,
+    load_dotenv_runtime,
+    parse_dotenv_early,
+)
 parse_dotenv_early("jiuwenswarm-start")
 
 # --- Now safe to import jiuwenswarm modules ---
@@ -961,6 +966,116 @@ def _print_port_banner(
     logging.info("")
 
 
+def _is_loopback_host(host: str) -> bool:
+    """Return whether a bind name reaches this machine only: ``localhost`` or a loopback IP literal."""
+    name = host.strip().lower()
+    if name == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _lan_origin_allowlist_hint(
+    frontend_host: str,
+    origin_check_enabled: bool,
+    allowed_origin_hosts: set[str],
+) -> list[str] | None:
+    """Return banner lines when other computers can open the Web UI but cannot chat.
+
+    The gateway rejects a browser WebSocket handshake unless the page's Origin
+    hostname is allowlisted, and a fresh ``.env`` only trusts this machine. A
+    Web UI bound to another computer's reach therefore serves its pages but
+    never connects. Nothing is returned when the check is off, the Web UI is
+    loopback-only, or the allowlist already names a host that is not loopback.
+
+    Args:
+        frontend_host: Address the Web UI process binds.
+        origin_check_enabled: Whether the gateway validates the Origin header.
+        allowed_origin_hosts: Hostnames on the gateway Origin allowlist.
+
+    Returns:
+        Lines to print after the access banner, or ``None`` when no hint applies.
+    """
+    if not origin_check_enabled or _is_loopback_host(frontend_host):
+        return None
+    if any(host != "none" and not _is_loopback_host(host) for host in allowed_origin_hosts):
+        return None
+    return [
+        "⚠ 局域网访问提示 / LAN access notice",
+        "  Web UI 已允许其他电脑访问，但 WebSocket 来源白名单只放行本机，",
+        "  其他电脑打开的页面会一直停在加载界面，无法对话。",
+        "  The Web UI accepts other computers, but the WebSocket Origin allowlist only trusts",
+        "  this machine: pages opened there stay on the loading screen and cannot chat.",
+        "  请把访问本机所用的 IP 或主机名加入白名单，然后重启：",
+        "  Add the IP or hostname used to reach this machine to the allowlist, then restart:",
+    ]
+
+
+def _resolve_gateway_origin_settings(env_file: Path) -> tuple[bool, set[str]]:
+    """Return the Origin check and allowlist as the gateway process will see them.
+
+    The gateway child loads the instance ``.env`` over the environment this
+    launcher hands down (``override=True``), so a setting that only lives in
+    that file is invisible to ``os.getenv`` here and the hint would contradict
+    the gateway's decision. Apply the same file for the lookup, then put the
+    launcher's own environment back: the services are already running on it.
+
+    Args:
+        env_file: Instance ``.env`` the gateway child loads.
+
+    Returns:
+        Whether the gateway validates the Origin header, and its allowlisted
+        hostnames.
+    """
+    # Imported only for a non-loopback launch: the loopback startup path must
+    # not pay for loading the gateway package.
+    from agent_gateway.common.security.ws_origin import (
+        get_allowed_origin_hosts,
+        is_origin_check_enabled,
+    )
+
+    launcher_env = dict(os.environ)
+    try:
+        load_dotenv_runtime(env_file, override=True)
+        return is_origin_check_enabled(), get_allowed_origin_hosts()
+    finally:
+        os.environ.clear()
+        os.environ.update(launcher_env)
+
+
+def _log_lan_origin_allowlist_hint(
+    processes: dict[str, subprocess.Popen[bytes]],
+) -> None:
+    """Print the LAN access hint when the launched Web UI is not loopback-only."""
+    web = processes.get("web")
+    if web is None or web.poll() is not None:
+        return
+    # The Web UI reads the bind address from the environment this launcher
+    # hands down (for the default instance it loads no .env of its own), so
+    # this must stay the launcher's own value rather than the one resolved for
+    # the gateway below.
+    frontend_host = os.getenv("FRONTEND_HOST", "localhost")
+    if _is_loopback_host(frontend_host):
+        return
+    env_file = get_parsed_dotenv() or get_env_file()
+    try:
+        origin_check_enabled, allowed_origin_hosts = _resolve_gateway_origin_settings(env_file)
+    except Exception:  # noqa: BLE001 - the LAN access hint is best effort
+        logging.debug("[start_services] could not resolve the gateway Origin allowlist", exc_info=True)
+        return
+    lines = _lan_origin_allowlist_hint(frontend_host, origin_check_enabled, allowed_origin_hosts)
+    if lines is None:
+        return
+    for line in (
+        *lines,
+        f"  文件 / file: {env_file}",
+        "  JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<IP 或主机名 / IP or hostname>",
+    ):
+        logging.info(line)
+
+
 def _wait_for_services_ready(
     ports: dict[str, int],
     processes: dict[str, subprocess.Popen[bytes]],
@@ -1089,6 +1204,7 @@ def _run_processes(
 
         _wait_for_services_ready(ports, processes)
 
+        _log_lan_origin_allowlist_hint(processes)
         exit_code = _wait_for_process_exit(processes)
     except KeyboardInterrupt:
         logging.info("\n[start_services] keyboard interrupt received, shutting down...")
@@ -1295,7 +1411,6 @@ def _start_named_instance(name: str, mode: str) -> int:
             return 2
 
         from jiuwenswarm.common.paths import reset_path_caches
-        from jiuwenswarm.dotenv_early import load_dotenv_runtime
         from jiuwenswarm.extensions_v2.installation import prepare_for_launch
 
         # A named instance has its own install ledger and environment.
