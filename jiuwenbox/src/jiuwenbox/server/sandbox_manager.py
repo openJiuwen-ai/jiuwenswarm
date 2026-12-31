@@ -1021,17 +1021,29 @@ class SandboxManager:
             )
             self._sandboxes[sandbox_id] = ref
 
-        # The gate covers only the blocking checkout. Registration stays on
-        # the loop, and the disk write waits until the sandbox is ready.
+        # The gate covers policy preparation and runtime start. Blocking
+        # ProcessRuntime checkouts and ConchRuntime creates stay on the worker
+        # thread, while LiteRuntime awaits create() on the long-lived event loop
+        # so persistent child processes and PDEATHSIG bind to the service thread.
         try:
             async with self._ensure_create_semaphore():
-                deleted, pid = await asyncio.to_thread(
+                deleted, pid, async_create = await asyncio.to_thread(
                     self._prepare_and_start,
                     ref,
                     spec,
                     policy_data,
                     policy_mode,
                 )
+                if not deleted and async_create is not None:
+                    async_runtime, async_policy_path = async_create
+                    with perf_trace.span("api.runtime_create", sandbox_id):
+                        pid = await async_runtime.create(
+                            sandbox_id=sandbox_id,
+                            policy_path=async_policy_path,
+                            env=ref.env,
+                            stdout=ref.stdout,
+                            stderr=ref.stderr,
+                        )
         except _RegistrationRolledBack as rolled_back:
             cause = rolled_back.__cause__
             if cause is None:
@@ -1152,8 +1164,8 @@ class SandboxManager:
         spec: SandboxSpec,
         policy_data: SecurityPolicy | Mapping[str, object] | None,
         policy_mode: PolicyMode,
-    ) -> tuple[bool, int | None]:
-        """Resolve the policy and start the runtime on this worker thread.
+    ) -> tuple[bool, int | None, tuple[RuntimeAdapter, Path] | None]:
+        """Resolve the policy and either start a blocking runtime or defer async create.
 
         The first value is true when a concurrent delete won and nothing
         should be marked ready. Prepare failures remove the registration
@@ -1184,7 +1196,7 @@ class SandboxManager:
             raise _RegistrationRolledBack() from exc
 
         if ref.phase == SandboxPhase.DELETING or self._sandboxes.get(sandbox_id) is not ref:
-            return True, None
+            return True, None, None
         runtime = self._runtime_for(ref)
         blocking = getattr(runtime, "create_blocking", None)
         # Process checkout receives the policy object. Conch and Lite read the
@@ -1195,6 +1207,8 @@ class SandboxManager:
             except Exception as exc:
                 self._discard_registration(ref)
                 raise _RegistrationRolledBack() from exc
+            if ref.runtime == RUNTIME_LITE:
+                return False, None, (runtime, policy_path)
         with perf_trace.span("api.runtime_create", sandbox_id):
             if blocking is not None:
                 pid = blocking(
@@ -1214,7 +1228,7 @@ class SandboxManager:
                     stdout=ref.stdout,
                     stderr=ref.stderr,
                 ))
-        return False, pid
+        return False, pid, None
 
     async def get_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:

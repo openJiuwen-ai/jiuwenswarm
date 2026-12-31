@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import ipaddress
+import json
 import os
 import re
 import select
@@ -16,9 +18,10 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from ._address import endpoint, public_ip
-from ._filters import install_proxy_filter
+from ._filters import PROXY_LIFETIME_FD_SLOT, install_proxy_filter
 from ._linux import (
-    PROXY_PORT, PR_SET_DUMPABLE, close_extra, parent_death, prctl, receive_fd,
+    PROXY_PORT, PR_SET_DUMPABLE, accept_nonblocking, close_extra, close_fds_strict,
+    install_bpf, parent_death, prctl, receive_fd, receive_fds, set_cloexec, set_nonblocking,
 )
 from ._protocol import EgressRules
 
@@ -135,16 +138,26 @@ class ProxyFlow:
             # in select. Recheck activity without extending absolute deadlines.
 
     def read(self, source: socket.socket, size: int, phase: float) -> bytes:
-        self.wait([source], [], phase)
-        data = source.recv(size, socket.MSG_DONTWAIT)
-        self.last = time.monotonic()
-        return data
+        while True:
+            self.wait([source], [], phase)
+            try:
+                data = source.recv(size, socket.MSG_DONTWAIT)
+            except (BlockingIOError, InterruptedError):
+                continue
+            self.last = time.monotonic()
+            return data
 
     def send(self, destination: socket.socket, data: bytes) -> None:
         view = memoryview(data)
         while view:
             self.wait([], [destination], self.deadline)
-            view = view[destination.send(view, socket.MSG_DONTWAIT):]
+            try:
+                sent = destination.send(view, socket.MSG_DONTWAIT)
+            except (BlockingIOError, InterruptedError):
+                continue
+            if sent == 0:
+                raise EOFError
+            view = view[sent:]
             self.last = time.monotonic()
 
 
@@ -528,3 +541,299 @@ def _accept(listener: socket.socket, rules: _ProxyRules, deadline: float) -> Non
             except (ValueError, OSError, EOFError, RuntimeError):
                 pass
             getattr(os, "_exit")(0)
+
+
+def _send_control(control: socket.socket, msg: dict) -> None:
+    control.send(json.dumps(msg, separators=(",", ":")).encode("utf-8"))
+
+
+def _drain_wakeup(fd: int) -> None:
+    while True:
+        try:
+            if not os.read(fd, 4096):
+                break
+        except BlockingIOError:
+            break
+        except InterruptedError:
+            continue
+
+
+def _close_quiet(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _run_persistent_worker(
+    client_fd: int,
+    barrier_r: int,
+    lifetime_fd: int,
+    parent_pid: int,
+    rules: _ProxyRules,
+    proxy_worker_bpf: bytes,
+) -> None:
+    try:
+        parent_death(parent_pid)
+        signal.set_wakeup_fd(-1)
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+        # Avoid FD collisions before pinning instance lifetime writer to its protected slot.
+        # Note: _PROXY_DENY blocks ioctl, so avoid os.set_inheritable() (ioctl FIOCLEX)
+        # and os.dup() fallbacks; use fcntl F_DUPFD_CLOEXEC / F_SETFD directly.
+        if client_fd == PROXY_LIFETIME_FD_SLOT:
+            client_fd = fcntl.fcntl(client_fd, fcntl.F_DUPFD_CLOEXEC, 0)
+        if barrier_r == PROXY_LIFETIME_FD_SLOT:
+            barrier_r = fcntl.fcntl(barrier_r, fcntl.F_DUPFD_CLOEXEC, 0)
+        if lifetime_fd != PROXY_LIFETIME_FD_SLOT:
+            os.dup2(lifetime_fd, PROXY_LIFETIME_FD_SLOT)
+            os.close(lifetime_fd)
+        set_cloexec(PROXY_LIFETIME_FD_SLOT)
+
+        # Strictly close every FD outside {0, 1, 2, client_fd, barrier_r, PROXY_LIFETIME_FD_SLOT}.
+        close_fds_strict({client_fd, barrier_r, PROXY_LIFETIME_FD_SLOT})
+
+        # Load second-layer BPF (blocks fork/vfork/non-thread clone, prlimit64,
+        # PR_SET_PDEATHSIG changes, and closing/replacing PROXY_LIFETIME_FD_SLOT).
+        install_bpf(proxy_worker_bpf)
+
+        # Wait on startup barrier before touching any untrusted client bytes.
+        chunks = bytearray()
+        while len(chunks) < 256:
+            try:
+                part = os.read(barrier_r, 256 - len(chunks))
+            except InterruptedError:
+                continue
+            if not part:
+                break
+            chunks.extend(part)
+            if b"\n" in part:
+                break
+        os.close(barrier_r)
+        if not chunks:
+            getattr(os, "_exit")(0)
+        grant = json.loads(chunks.split(b"\n", 1)[0])
+        raw_deadline = grant.get("deadline")
+        deadline = float("inf") if raw_deadline is None else float(raw_deadline)
+        expiry = min(deadline, time.monotonic() + 300.0)
+        remaining = expiry - time.monotonic()
+        if remaining <= 0:
+            getattr(os, "_exit")(0)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, remaining))
+        with socket.socket(fileno=client_fd) as client:
+            set_nonblocking(client.fileno())
+            serve_client(client, rules, deadline)
+    except (ValueError, OSError, EOFError, RuntimeError):
+        pass
+    getattr(os, "_exit")(0)
+
+
+def serve_persistent(channel_fd: int, control_fd: int, lifetime_fd: int, payload: dict) -> None:
+    """Persistent instance-scoped proxy keeping full _PROXY_DENY intact.
+
+    - Receives the loopback listener once at START_INSTANCE, installs full
+      _PROXY_DENY, and multiplexes listener + control + SIGCHLD via poll().
+    - On each real connection, forks a Worker paused on a startup barrier and
+      sends REGISTER_PROXY_WORKER to Supervisor (which replies ACK with the
+      active run_id/deadline or NACK).
+    - Never calls waitpid(-1): only targeted waitpid(pid, WNOHANG) on resolved
+      PIDs so pending PIDs stay pinned as zombies until Supervisor's pidfd_open
+      completes.
+    """
+    endpoints = frozenset(tuple(row) for row in payload.get("endpoints") or ())
+    rules_json = payload.get("rules_json") or ""
+    egress = EgressRules.from_json(rules_json) if rules_json else None
+    if egress is not None and endpoints:
+        raise ValueError("mixed_rules")
+    if egress is None and not endpoints:
+        raise ValueError("missing_rules")
+    rules = _ProxyRules(endpoints=endpoints, egress=egress)
+    instance_id = payload["instance_id"]
+    startup = float(payload["startup"])
+    proxy_worker_bpf = bytes.fromhex(payload["proxy_worker_bpf"])
+
+    close_extra(channel_fd, control_fd, lifetime_fd)
+    prctl(PR_SET_DUMPABLE, 0)
+    listen_message = b"EL1/" + instance_id.encode("ascii")
+    with socket.socket(fileno=channel_fd) as channel:
+        channel.settimeout(startup)
+        listener_fd = receive_fd(channel, listen_message)
+        with socket.socket(fileno=listener_fd) as listener, socket.socket(fileno=control_fd) as control:
+            if listener.family != socket.AF_INET or listener.type != socket.SOCK_STREAM:
+                raise ValueError("invalid_listener")
+            if (listener.getsockname() != ("127.0.0.1", PROXY_PORT)
+                    or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                raise ValueError("invalid_listener")
+            set_nonblocking(listener.fileno())
+            set_nonblocking(control.fileno())
+            channel.send(b"A")
+            channel.close()
+
+            wakeup_r, wakeup_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+            signal.signal(signal.SIGCHLD, lambda *_: None)
+            signal.set_wakeup_fd(wakeup_w, warn_on_full_buffer=False)
+            close_extra(listener.fileno(), control.fileno(), lifetime_fd, wakeup_r, wakeup_w)
+
+            install_proxy_filter()
+            _send_control(control, {"type": "PROXY_READY", "instance_id": instance_id})
+            _serve_persistent_loop(
+                listener, control, lifetime_fd, wakeup_r,
+                instance_id, rules, proxy_worker_bpf,
+            )
+
+
+def _serve_persistent_loop(
+    listener: socket.socket,
+    control: socket.socket,
+    lifetime_fd: int,
+    wakeup_r: int,
+    instance_id: str,
+    rules: _ProxyRules,
+    proxy_worker_bpf: bytes,
+) -> None:
+    poller = select.poll()
+    control_fd = control.fileno()
+    listener_fd = listener.fileno()
+    poller.register(control_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+    poller.register(wakeup_r, select.POLLIN)
+    listener_registered = False
+
+    # reg_id -> (worker_pid, barrier_w_fd); NEVER reaped until Supervisor replies ACK/NACK.
+    pending: dict[int, tuple[int, int]] = {}
+    # PIDs whose registration is resolved (ACKed or NACKed) and safe for targeted waitpid.
+    reapable: set[int] = set()
+    next_reg_id = 1
+    draining_run_id: str | None = None
+    frozen_sent = False
+    parent_pid = os.getpid()
+
+    def _sync_listener_watch() -> None:
+        nonlocal listener_registered
+        want = draining_run_id is None and (len(pending) + len(reapable)) < _MAX_CONNECTIONS
+        if want and not listener_registered:
+            poller.register(listener_fd, select.POLLIN)
+            listener_registered = True
+        elif not want and listener_registered:
+            poller.unregister(listener_fd)
+            listener_registered = False
+
+    def _reap_resolved() -> None:
+        for pid in list(reapable):
+            try:
+                done, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                reapable.discard(pid)
+            else:
+                if done == pid:
+                    reapable.discard(pid)
+
+    def _maybe_advance_drain() -> None:
+        nonlocal draining_run_id, frozen_sent
+        if draining_run_id is None:
+            return
+        if not frozen_sent:
+            if pending:
+                # Wait for Supervisor to resolve any already-sent REGISTER_PROXY_WORKER
+                # before releasing pending PIDs into reapable.
+                return
+            _send_control(control, {"type": "FROZEN", "run_id": draining_run_id})
+            frozen_sent = True
+        _reap_resolved()
+        if not reapable and not pending:
+            # Drain any completed connections left in the loopback accept queue.
+            while True:
+                stale = accept_nonblocking(listener)
+                if stale is None:
+                    break
+                stale.close()
+            done_run = draining_run_id
+            draining_run_id = None
+            frozen_sent = False
+            _send_control(control, {"type": "PROXY_CLEAN", "run_id": done_run})
+
+    _sync_listener_watch()
+
+    while True:
+        _sync_listener_watch()
+        events = poller.poll()
+        for fd, revents in events:
+            if fd == wakeup_r:
+                _drain_wakeup(wakeup_r)
+                _reap_resolved()
+                _maybe_advance_drain()
+                continue
+
+            if fd == control_fd:
+                if revents & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
+                    return
+                try:
+                    raw, extra_fds = receive_fds(control, 16384, max_fds=0)
+                except BlockingIOError:
+                    continue
+                if extra_fds or not raw:
+                    return
+                msg = json.loads(raw)
+                mtype = msg.get("type")
+                if mtype == "SHUTDOWN":
+                    return
+                if mtype in ("ACK", "NACK"):
+                    reg_id = int(msg["reg_id"])
+                    entry = pending.pop(reg_id, None)
+                    if entry is not None:
+                        pid, barrier_w = entry
+                        if mtype == "ACK" and draining_run_id is None:
+                            try:
+                                grant = json.dumps({"deadline": msg.get("deadline")}).encode("ascii") + b"\n"
+                                os.write(barrier_w, grant)
+                            except OSError:
+                                pass
+                        _close_quiet(barrier_w)
+                        reapable.add(pid)
+                        _reap_resolved()
+                    _maybe_advance_drain()
+                elif mtype == "DRAIN_RUN":
+                    draining_run_id = str(msg["run_id"])
+                    frozen_sent = False
+                    # Abort any still-pending workers immediately (they still stay in
+                    # pending until Supervisor responds to their in-flight REGISTER).
+                    for reg_id, (pid, barrier_w) in list(pending.items()):
+                        if barrier_w >= 0:
+                            _close_quiet(barrier_w)
+                            pending[reg_id] = (pid, -1)
+                    _reap_resolved()
+                    _maybe_advance_drain()
+                else:
+                    return
+                continue
+
+            if fd == listener_fd and draining_run_id is None:
+                while draining_run_id is None and (len(pending) + len(reapable)) < _MAX_CONNECTIONS:
+                    client = accept_nonblocking(listener)
+                    if client is None:
+                        break
+                    barrier_r, barrier_w = os.pipe2(os.O_CLOEXEC)
+                    reg_id = next_reg_id
+                    next_reg_id += 1
+                    try:
+                        pid = os.fork()
+                    except OSError:
+                        client.close()
+                        _close_quiet(barrier_r)
+                        _close_quiet(barrier_w)
+                        break
+                    if pid == 0:
+                        _close_quiet(barrier_w)
+                        _run_persistent_worker(
+                            client.fileno(), barrier_r, lifetime_fd,
+                            parent_pid, rules, proxy_worker_bpf,
+                        )
+                    client.close()
+                    _close_quiet(barrier_r)
+                    pending[reg_id] = (pid, barrier_w)
+                    _send_control(control, {
+                        "type": "REGISTER_PROXY_WORKER",
+                        "instance_id": instance_id,
+                        "reg_id": reg_id,
+                        "worker_pid": pid,
+                    })
