@@ -14,6 +14,8 @@ import logging
 import time
 from typing import Any
 
+from websockets.exceptions import ConnectionClosed
+
 from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.server.ws_send import send_wire_payload
 
@@ -66,7 +68,8 @@ class EventForwarder:
         lock = send_lock if send_lock is not None else self._send_lock
         if target_ws is None or lock is None:
             logger.warning(
-                "[Front] response_not_sent reason=no_gateway request_id=%s session_id=%s sequence=%s",
+                "[Front] response_not_sent reason=no_gateway request_id=%s session_id=%s sequence=%s "
+                "path=AgentServer->Gateway stage=front_route cause=no_active_route",
                 payload.get("request_id"), payload.get("session_id"), payload.get("sequence"),
             )
             return False
@@ -93,8 +96,15 @@ class EventForwarder:
                         payload.get("request_id"), id(target_ws))
             raise
         except Exception as exc:
-            logger.warning("[Front] response_not_sent reason=send_failed request_id=%s connection_id=%s error_type=%s",
-                           payload.get("request_id"), id(target_ws), type(exc).__name__)
+            logger.warning(
+                "[Front] response_not_sent reason=send_failed request_id=%s connection_id=%s error_type=%s "
+                "path=AgentServer->Gateway stage=%s close_initiator=%s peer_close_code=%s",
+                payload.get("request_id"), id(target_ws), type(exc).__name__,
+                "front_wire_send" if acquired else "front_send_lock",
+                "Gateway" if isinstance(exc, ConnectionClosed) and exc.rcvd_then_sent is True else
+                "AgentServer" if isinstance(exc, ConnectionClosed) and exc.rcvd_then_sent is False else "unknown",
+                exc.rcvd.code if isinstance(exc, ConnectionClosed) and exc.rcvd is not None else "-",
+            )
             raise
         finally:
             finished = time.monotonic()
@@ -102,8 +112,10 @@ class EventForwarder:
             self._ws_send_seconds = finished - acquired if acquired else 0.0
             if finished - started >= 1.0:
                 logger.warning(
-                    "[Front] slow Gateway send; request_id=%s lock_wait=%.3fs ws_send=%.3fs",
-                    payload.get("request_id"),
+                    "[Front] slow_forward path=AgentServer->Gateway dominant_stage=%s "
+                    "request_id=%s connection_id=%s lock_wait=%.3fs ws_send=%.3fs",
+                    "front_send_lock" if self._lock_wait_seconds >= self._ws_send_seconds else "front_wire_send",
+                    payload.get("request_id"), id(target_ws),
                     self._lock_wait_seconds,
                     self._ws_send_seconds,
                 )
