@@ -78,6 +78,20 @@ def test_persist_cli_trusted_directory_writes_file_guard(config_yaml, tmp_path):
     assert ext.get(str(trusted.resolve())) != "allow"
 
 
+def test_file_guard_merge_import_fallback_logs_debug(monkeypatch, caplog):
+    pp = _load_permissions_persist()
+    import openjiuwen.harness.security.patterns as patterns
+
+    monkeypatch.delattr(patterns, "merge_file_guard_path_rule", raising=False)
+    caplog.set_level("DEBUG")
+    permissions: dict = {"enabled": True}
+    assert pp._merge_file_guard_path_into_permissions(permissions, "/tmp/trusted") is True
+    assert any(
+        "ignored ImportError: ImportError" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_persist_cli_trusted_directory_with_overrides_keeps_shell_only(config_yaml, tmp_path):
     pp = _load_permissions_persist()
     from jiuwenswarm.common.config import _load_yaml_round_trip
