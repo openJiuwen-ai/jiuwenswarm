@@ -7,6 +7,12 @@ AgentOS 多用户使用 develop 的运行标识、数据面热同步、Conch 与
 
 本目录使用已部署的 ADX 管理 AgentServer，保留 JiuwenSwarm 的安装、Gateway/Web 启停、`--hosts` 和 SSH/SCP 流程。脚本不安装 ADX 集群，也不注册函数。
 
+## AgentOS 槽部署 / AgentOS slot deployment
+
+默认部署在启动时向 `/etc/systemd/system` 写入 unit 和 `env.conf`。采用槽部署时，集成方设置绝对目录 `SWARM_UNIT_INSTALL_PATH`，在安装好命令行程序后调用 `swarm_stage_systemd_units`，为默认实例生成 Gateway 和 Web 基础 unit。启动时使用同一目录，更新所选服务的 `env.conf`，由 JiuwenSwarm 将主 unit 和各个 drop-in 链接到 `/etc/systemd/system`，重载 systemd 后启用并启动服务。遇到同名普通文件或其他槽的链接时中止启动。停服时只移除指向本槽的发布链接、自启链接和空的 drop-in 目录。
+
+By default, startup writes units and `env.conf` to `/etc/systemd/system`. For slot deployments, set `SWARM_UNIT_INSTALL_PATH` to an absolute directory and call `swarm_stage_systemd_units` after installing the executables. This stages the default Gateway and Web units. At startup, use the same directory. Swarm refreshes each selected service’s `env.conf`, links the unit and individual drop-ins into `/etc/systemd/system`, then reloads systemd before enabling and starting the service. A conflicting file or another slot’s link blocks startup. Shutdown removes only this slot’s links, boot links and empty drop-in directories.
+
 ## 前置要求
 
 - **ADX 已正常安装部署**：HTTP Ingress 可达，租户凭据、AgentServer 镜像和运行时已准备。

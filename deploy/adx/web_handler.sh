@@ -46,6 +46,25 @@ web_has_systemd() {
     exec_on_host "${host}" "command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]" 2>/dev/null
 }
 
+web_render_unit() {
+    local web_bin="$1" web_host="$2" web_port="$3" proxy_target="$4"
+    cat <<EOF
+[Unit]
+Description=JiuwenSwarm Web Static Server
+After=network.target jiuwenswarm-gateway.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecStart=${web_bin} --host ${web_host} --port ${web_port} --proxy-target ${proxy_target}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
 # systemd 模式启动:生成 unit + drop-in(注入 PATH/LD_LIBRARY_PATH),daemon-reload,restart,健康检查
 web_start_systemd() {
     local master_host="$1"
@@ -57,9 +76,6 @@ web_start_systemd() {
 
     local svc_name
     svc_name=$(web_service_name)
-    local unit_file="/etc/systemd/system/${svc_name}.service"
-    local dropin_dir="/etc/systemd/system/${svc_name}.service.d"
-    local dropin_file="${dropin_dir}/env.conf"
 
     # 解析 jiuwenswarm-web 和 python bin/lib 绝对路径(远程主机上)
     local web_bin py_bindir py_libdir
@@ -79,20 +95,10 @@ web_start_systemd() {
     local proxy_target="http://${web_host_target}:${web_port_target}"
 
     # unit 文件:ExecStart 显式传 --host/--port/--proxy-target, 不依赖 app_web.py 的 FRONTEND_HOST/PORT 默认
-    local unit_content
-    unit_content="[Unit]
-Description=JiuwenSwarm Web Static Server
-After=network.target jiuwenswarm-gateway.service
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-ExecStart=${web_bin} --host ${web_host} --port ${web_port} --proxy-target ${proxy_target}
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target"
+    local unit_content=""
+    if ! swarm_uses_slot_units; then
+        unit_content=$(web_render_unit "$web_bin" "$web_host" "$web_port" "$proxy_target") || return 1
+    fi
 
     # drop-in: 注入 PATH/LD_LIBRARY_PATH + 多实例 data dir
     local dropin_content
@@ -105,20 +111,13 @@ Environment=LD_LIBRARY_PATH=${py_libdir}:${remote_ld_lib}"
 Environment=JIUWENSWARM_DATA_DIR=$(gateway_workspace_dir)"
     fi
 
-    info "Creating systemd unit ${svc_name} on ${master_host}..."
-    local tmp_unit="/tmp/${svc_name}.service.$$"
-    printf '%s\n' "${unit_content}" > "${tmp_unit}"
-    copy_to_host "${master_host}" "${tmp_unit}" "${unit_file}"
-    rm -f "${tmp_unit}"
-
-    local tmp_dropin="/tmp/${svc_name}-env.conf.$$"
-    printf '%s\n' "${dropin_content}" > "${tmp_dropin}"
-    exec_on_host "${master_host}" "mkdir -p '${dropin_dir}'"
-    copy_to_host "${master_host}" "${tmp_dropin}" "${dropin_file}"
-    rm -f "${tmp_dropin}"
-
-    exec_on_host "${master_host}" "systemctl daemon-reload"
-    exec_on_host "${master_host}" "systemctl enable ${svc_name}" 2>/dev/null || true
+    if swarm_uses_slot_units; then
+        dropin_content="${dropin_content}
+Environment=SWARM_WEB_HOST=${web_host}
+Environment=SWARM_WEB_PORT=${web_port}
+Environment=SWARM_WEB_PROXY=${proxy_target}"
+    fi
+    swarm_install_systemd_unit "$master_host" "$svc_name" "$unit_content" "$dropin_content" || return 1
     exec_on_host "${master_host}" "systemctl restart ${svc_name}" || error "Failed to start ${svc_name} on ${master_host}"
 
     # 健康检查：systemd active 且静态端口(WEB_STATIC_PORT)处于 LISTEN，避免"刚开始即崩溃"误报成功
@@ -237,7 +236,7 @@ web_stop_systemd() {
     local svc_name
     svc_name=$(web_service_name)
     info "Stopping web server service on ${master_host}..."
-    exec_on_host "${master_host}" "systemctl stop ${svc_name} 2>/dev/null || true"
+    swarm_stop_systemd_unit "$master_host" "$svc_name" || return 1
     success "Web server service stopped on ${master_host}"
 }
 
@@ -268,7 +267,7 @@ web_undeploy_process() {
     info "Stopping web server on ${master_host}..."
 
     if web_has_systemd "${master_host}"; then
-        web_stop_systemd "${master_host}"
+        web_stop_systemd "${master_host}" || return 1
     else
         web_stop_nohup "${master_host}"
     fi

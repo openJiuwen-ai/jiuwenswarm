@@ -151,6 +151,80 @@ gateway_service_name() {
     fi
 }
 
+# 解析目标主机上的 ingress master 预检脚本路径，结果写入 $2 指定的变量。
+# 默认路径和指定路径共用复制流程，槽位部署只写入指定路径。
+gateway_resolve_check_script() {
+    local host="$1"
+    local result_var="$2"
+    local preflight="${SWARM_SERVICE_PREFLIGHT:-}"
+    local check_script=""
+
+    if [ -n "${preflight}" ]; then
+        case "${preflight}" in
+            /*) ;;
+            *) error "SWARM_SERVICE_PREFLIGHT must be an absolute path: ${preflight}" ;;
+        esac
+        # 路径会原样写入 systemd unit 的 ExecStartPre，拒绝空白、控制字符及
+        # systemd/远程 shell 会特殊解析的字符，避免生成错误或不可预期的 unit。
+        case "${preflight}" in
+            *[[:space:]]*|*[[:cntrl:]]*|*[\'\"\\%\$\`]*)
+                error "SWARM_SERVICE_PREFLIGHT contains unsupported characters: ${preflight}"
+                ;;
+        esac
+    fi
+
+    check_script="${preflight:-/usr/local/bin/agentos-check-ingress-master}"
+    local status=0
+    exec_on_host "$host" "test -f '$check_script'" 2>/dev/null || status=$?
+    if [[ "$status" == 1 ]]; then
+        local check_src="${SCRIPT_DIR}/../check-ingress-master.sh"
+        if [[ -f "$check_src" ]]; then
+            exec_on_host "$host" "test ! -e '$check_script' && test ! -L '$check_script'" ||
+                error "Invalid ingress master check destination: $host:$check_script"
+            info "Copying check-ingress-master to $host:$check_script..."
+            copy_to_host "$host" "$check_src" "$check_script" ||
+                error "Failed to copy ingress master check to $host:$check_script"
+            exec_on_host "$host" "chmod +x '$check_script'" ||
+                error "Failed to make ingress master check executable: $host:$check_script"
+        elif swarm_uses_slot_units; then
+            error "Missing staged ingress master check and package script: $host:$check_script"
+        else
+            warning "check-ingress-master.sh not found at $check_src, ExecStartPre will be skipped"
+            check_script=""
+        fi
+    elif [[ "$status" != 0 ]]; then
+        error "Failed to check SWARM_SERVICE_PREFLIGHT on $host (exit $status): $check_script"
+    elif [[ -n "$preflight" && "$check_script" != /usr/local/bin/agentos-check-ingress-master ]]; then
+        exec_on_host "$host" "test -x '$check_script'" ||
+            error "SWARM_SERVICE_PREFLIGHT is not executable on $host: $check_script"
+    fi
+
+    printf -v "${result_var}" '%s' "${check_script}"
+}
+
+gateway_render_unit() {
+    local gw_bin="$1" exec_start_pre=""
+    if [[ -n "${2:-}" ]]; then
+        exec_start_pre="ExecStartPre=$2"$'\n'
+    fi
+    cat <<EOF
+[Unit]
+Description=Jiuwenswarm Gateway
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+${exec_start_pre}ExecStart=${gw_bin}
+Environment=HOME=/root
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
 # systemd 模式启动：生成 unit + drop-in（覆盖 User + 环境变量），daemon-reload，restart，健康检查
 gateway_start_systemd() {
     local master_host="$1"
@@ -163,9 +237,6 @@ gateway_start_systemd() {
 
     local svc_name
     svc_name=$(gateway_service_name)
-    local unit_file="/etc/systemd/system/${svc_name}.service"
-    local dropin_dir="/etc/systemd/system/${svc_name}.service.d"
-    local dropin_file="${dropin_dir}/env.conf"
 
     # gateway 日志独立目录（gateway.log 及轮转归档）；源码默认与其它日志同目录，
     # 由部署脚本显式指定 /var/log/agentos（Linux），可通过 .env.custom 覆盖。
@@ -185,46 +256,14 @@ gateway_start_systemd() {
     remote_path=$(exec_on_host "${master_host}" "echo \$PATH" 2>/dev/null | tr -d '\r') || remote_path=""
     remote_ld_lib=$(exec_on_host "${master_host}" "echo \${LD_LIBRARY_PATH:-}" 2>/dev/null | tr -d '\r') || remote_ld_lib=""
 
-    # 确保 ingress master 检查脚本在目标主机上存在
-    # 优先检查远程主机是否已有（可能由 agent-gateway install 已复制）；
-    # 不存在则从本地 ${SCRIPT_DIR}/../check-ingress-master.sh 复制到远程主机，
-    # 使 gateway 部署不依赖注册中心先安装的顺序。
-    local check_script="/usr/local/bin/agentos-check-ingress-master"
-    if ! exec_on_host "${master_host}" "test -f '${check_script}'" 2>/dev/null; then
-        local check_src="${SCRIPT_DIR}/../check-ingress-master.sh"
-        if [ -f "${check_src}" ]; then
-            info "Copying check-ingress-master to ${master_host}:${check_script}..."
-            copy_to_host "${master_host}" "${check_src}" "${check_script}"
-            exec_on_host "${master_host}" "chmod +x '${check_script}'"
-            success "Installed ingress master check script on ${master_host}: ${check_script}"
-        else
-            warning "check-ingress-master.sh not found at ${check_src}, ExecStartPre will be skipped"
-            check_script=""
-        fi
+    # 解析 ingress master 预检脚本路径。
+    local preflight_path=""
+    gateway_resolve_check_script "${master_host}" preflight_path
+
+    local unit_content=""
+    if ! swarm_uses_slot_units; then
+        unit_content=$(gateway_render_unit "$gw_bin" "$preflight_path") || return 1
     fi
-
-    # 生成 unit 文件内容
-    local exec_start_pre=""
-    if [ -n "${check_script}" ]; then
-        # 注意这里是换行
-        exec_start_pre="ExecStartPre=${check_script}
-"
-    fi
-    local unit_content
-    unit_content="[Unit]
-Description=Jiuwenswarm Gateway
-After=network.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-${exec_start_pre}ExecStart=${gw_bin}
-Environment=HOME=/root
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target"
 
     # 生成 drop-in 内容（覆盖 User + 注入环境变量）
     local dropin_content
@@ -248,21 +287,7 @@ Environment=JIUWENSWARM_DATA_DIR=$(gateway_workspace_dir)"
     # 确保 gateway 日志目录存在且运行用户可写（服务以 root 运行，通常天然可写）
     exec_on_host "${master_host}" "mkdir -p '${gateway_log_dir}'" || true
 
-    # 写本地临时文件后 copy_to_host 到目标主机（与 config 文件下发方式一致）
-    info "Creating systemd unit ${svc_name} on ${master_host}..."
-    local tmp_unit="/tmp/${svc_name}.service.$$"
-    printf '%s\n' "${unit_content}" > "${tmp_unit}"
-    copy_to_host "${master_host}" "${tmp_unit}" "${unit_file}"
-    rm -f "${tmp_unit}"
-
-    local tmp_dropin="/tmp/${svc_name}-env.conf.$$"
-    printf '%s\n' "${dropin_content}" > "${tmp_dropin}"
-    exec_on_host "${master_host}" "mkdir -p '${dropin_dir}'"
-    copy_to_host "${master_host}" "${tmp_dropin}" "${dropin_file}"
-    rm -f "${tmp_dropin}"
-
-    exec_on_host "${master_host}" "systemctl daemon-reload"
-    exec_on_host "${master_host}" "systemctl enable ${svc_name}" 2>/dev/null || true
+    swarm_install_systemd_unit "$master_host" "$svc_name" "$unit_content" "$dropin_content" || return 1
     exec_on_host "${master_host}" "systemctl restart ${svc_name}" || error "Failed to start ${svc_name} on ${master_host}"
 
     # 健康检查：systemd active 且 GATEWAY_PORT/WEB_PORT 端口均处于 LISTEN，
@@ -555,7 +580,7 @@ gateway_stop_systemd() {
     local svc_name
     svc_name=$(gateway_service_name)
     info "Stopping gateway service on ${master_host}..."
-    exec_on_host "${master_host}" "systemctl stop ${svc_name} 2>/dev/null || true"
+    swarm_stop_systemd_unit "$master_host" "$svc_name" || return 1
     success "Gateway service stopped on ${master_host}"
 }
 
@@ -573,7 +598,7 @@ gateway_stop_nohup() {
 
 gateway_undeploy_process() {
     # 与 up 对称：gateway 部署跟随 master_nodes，仅对本机属于 master_nodes 停止 gateway。
-    if ! gateway_is_master_node; then
+    if ! swarm_uses_slot_units && ! gateway_is_master_node; then
         warning "Local host is not in config.yaml cluster.master_nodes, skip stopping jiuwenswarm-gateway."
         return 0
     fi
@@ -583,7 +608,7 @@ gateway_undeploy_process() {
     info "Stopping gateway on ${master_host}..."
 
     if gateway_has_systemd "${master_host}"; then
-        gateway_stop_systemd "${master_host}"
+        gateway_stop_systemd "${master_host}" || return 1
     else
         gateway_stop_nohup "${master_host}"
     fi
