@@ -924,6 +924,57 @@ class TestGetAllSessionsMetadata:
         assert persisted["channel_id"] == "feishu"
 
     @staticmethod
+    def test_unusable_history_marker_not_leaked_to_read_only_results(
+        sessions_dir,
+    ):
+        """只读列表返回的 metadata 不应带迁移标记；写路径仍按原语义落盘。"""
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _CHANNEL_ID_LOCK_VERSION,
+            _CHANNEL_ID_LOCK_VERSION_KEY,
+            _METADATA_CACHE,
+            _METADATA_QUEUE,
+            get_all_sessions_metadata,
+            get_session_metadata,
+        )
+
+        session_id = "legacy_unusable_read_only"
+        session_dir = sessions_dir / session_id
+        session_dir.mkdir()
+        (session_dir / "metadata.json").write_text(
+            json.dumps({
+                "session_id": session_id,
+                "channel_id": "feishu",
+                "created_at": 1.0,
+                "last_message_at": 1.0,
+            }),
+            encoding="utf-8",
+        )
+        (session_dir / "history.json").write_text(
+            json.dumps({"role": "assistant", "channel_id": "feishu"}) + "\n",
+            encoding="utf-8",
+        )
+        _METADATA_CACHE.clear()
+
+        sessions, total = get_all_sessions_metadata(sessions_root=sessions_dir)
+        _METADATA_QUEUE.join()
+
+        assert total == 1
+        assert _CHANNEL_ID_LOCK_VERSION_KEY not in sessions[0]
+        assert _CHANNEL_ID_LOCK_VERSION_KEY not in _read_json(
+            session_dir / "metadata.json"
+        )
+
+        _METADATA_CACHE.clear()
+        meta = get_session_metadata(
+            session_id, cache_bust=True, sessions_root=sessions_dir
+        )
+        _METADATA_QUEUE.join()
+
+        assert meta[_CHANNEL_ID_LOCK_VERSION_KEY] == _CHANNEL_ID_LOCK_VERSION
+        persisted = _read_json(session_dir / "metadata.json")
+        assert persisted[_CHANNEL_ID_LOCK_VERSION_KEY] == _CHANNEL_ID_LOCK_VERSION
+
+    @staticmethod
     def test_empty_dir(sessions_dir):
         from jiuwenswarm.server.runtime.session.session_metadata import get_all_sessions_metadata
 
