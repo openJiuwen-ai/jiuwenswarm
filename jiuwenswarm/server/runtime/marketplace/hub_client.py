@@ -261,6 +261,24 @@ class HubClient(HubAssetPort):
             raise HubProtocolError("Hub version identity mismatch")
         return detail
 
+    async def list_version_files(
+        self, asset_id: str, version: str, *, with_content: str | None = None
+    ) -> dict[str, Any]:
+        """Return one version's file listing, optionally with one file's text content."""
+        wanted = str(asset_id or "").strip()
+        wanted_version = str(version or "").strip()
+        if not wanted or not wanted_version:
+            raise ValueError("asset_id and version are required")
+        files_path = (
+            f"/api/v1/plugins/{quote(wanted, safe='')}/versions/"
+            f"{quote(wanted_version, safe='')}/files"
+        )
+        params = {"with_content": with_content} if with_content else None
+        payload = await self.transport.get_data(files_path, params=params)
+        if not isinstance(payload, dict) or not isinstance(payload.get("files"), list):
+            raise HubProtocolError("Hub file listing is malformed")
+        return payload
+
     async def get_artifact(
         self, asset_id: str, *, version: str | None = None
     ) -> HubArtifact:
@@ -334,7 +352,21 @@ class HubClient(HubAssetPort):
             request.asset_id, plugin_type=contract.hub_plugin_type
         )
         self._require_request_kind(request.kind, item.plugin_type, item.asset_type)
-        version = item.public_latest_version
+        requested_version = str(request.version or "").strip()
+        if requested_version:
+            public_versions = item.all_versions
+            if public_versions:
+                is_public = requested_version in public_versions
+            else:
+                is_public = requested_version == item.public_latest_version
+            if not is_public:
+                raise HubNotFoundError(
+                    f"SkillHub public version not found: "
+                    f"{item.asset_id}@{requested_version}"
+                )
+            version = requested_version
+        else:
+            version = item.public_latest_version
         if not version:
             raise HubProtocolError(f"Hub asset has no public version: {request.asset_id}")
         detail = await self.get_version(item.asset_id, version)
@@ -351,6 +383,9 @@ class HubClient(HubAssetPort):
             icon_uri=self._normalize_icon_uri(detail.icon_uri or item.icon_uri),
             tags=detail.tags,
             package_name=detail.name or item.name,
+            preview_url=self._normalize_icon_uri(detail.preview_url),
+            package_profile=detail.package_profile,
+            versions=item.all_versions,
         )
 
     async def resolve_download(

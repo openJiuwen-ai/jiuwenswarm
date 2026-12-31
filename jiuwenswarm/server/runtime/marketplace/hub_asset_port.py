@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
-HubAssetKind = Literal["agent_template", "agent_group", "plugin", "mcp"]
+HubAssetKind = Literal[
+    "agent_template", "agent_group", "plugin", "mcp", "system_plugin"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +24,9 @@ class HubSearchRequest:
 class HubAssetQuery:
     kind: HubAssetKind
     asset_id: str
+    # Empty selects the asset's public latest version; explicit versions must
+    # match a public Hub version or the query fails as not found.
+    version: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +85,9 @@ class HubAssetDetail:
     icon_uri: str
     tags: tuple[str, ...]
     package_name: str = ""
+    preview_url: str = ""
+    package_profile: dict[str, Any] | None = None
+    versions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

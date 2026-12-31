@@ -62,6 +62,7 @@ class HubCatalogItem:
     publisher_name: str
     install_count: int
     category_name: str = ""
+    all_versions: tuple[str, ...] = ()
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "HubCatalogItem":
@@ -89,6 +90,7 @@ class HubCatalogItem:
             publisher_name=_optional_string(payload, "publisher_name"),
             install_count=install_count,
             category_name=_optional_string(payload, "category_name"),
+            all_versions=_string_tuple(payload, "all_versions"),
         )
 
 
@@ -107,11 +109,15 @@ class HubVersionDetail:
     publisher_id: str
     publisher_name: str
     changelog: str
+    preview_url: str = ""
+    # Published package profile from the version endpoint; absent on old versions.
+    package_profile: dict[str, Any] | None = None
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "HubVersionDetail":
         asset_id = _required_string(payload, "asset_id")
         name = _optional_string(payload, "name") or asset_id
+        profile = payload.get("agent_package_profile")
         return cls(
             asset_id=asset_id,
             asset_type=_optional_string(payload, "asset_type"),
@@ -126,6 +132,8 @@ class HubVersionDetail:
             publisher_id=_optional_string(payload, "publisher_id"),
             publisher_name=_optional_string(payload, "publisher_name"),
             changelog=_optional_string(payload, "changelog"),
+            preview_url=_optional_string(payload, "preview_url"),
+            package_profile=profile if isinstance(profile, dict) else None,
         )
 
 
