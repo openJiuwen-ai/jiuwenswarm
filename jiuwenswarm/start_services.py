@@ -31,6 +31,14 @@ import time
 from pathlib import Path
 
 # --- Early --dotenv parsing (before jiuwenswarm imports) ---
+from jiuwenswarm.common.native_picker.policy import (
+    NATIVE_PICKER_ALLOWED_ENV,
+    arm_native_picker,
+)
+
+# Snapshot trusted native-picker capability before any user dotenv is loaded.
+_STARTUP_PICKER_ALLOWED = arm_native_picker(default_intent=True)
+
 from jiuwenswarm.dotenv_early import (
     get_parsed_dotenv,
     load_dotenv_runtime,
@@ -781,6 +789,7 @@ def _start_process(
             }
         )
         env.pop("AGENT_SERVER_URL", None)
+    env[NATIVE_PICKER_ALLOWED_ENV] = "1" if _STARTUP_PICKER_ALLOWED else "0"
     if _is_batch_service(name):
         # Keep the console Ctrl+C away from ``cmd /c npm run dev``: cmd.exe
         # answers it with a "Terminate batch job (Y/N)?" prompt and then sits

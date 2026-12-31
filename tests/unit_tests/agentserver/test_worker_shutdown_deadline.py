@@ -255,7 +255,7 @@ async def test_published_pid_retains_the_identity_checked_during_hello(monkeypat
 
     hello = {"kind": "hello", "protocol": PROTOCOL_VERSION, "pid": pid, "process_created": 1,
              "deployment_scope": identity.deployment_scope(), "data_scope": identity.data_scope(),
-             "code_identity": "a" * 64, "stub": True}
+             "code_identity": "a" * 64, "stub": True, "native_picker_allowed": False}
     hello["ipc_flow_control"] = "receive-credits-v1"
     peer = SimpleNamespace(recv=AsyncMock(return_value=hello), send=AsyncMock(), close=AsyncMock(),
                            enable_flow_control=AsyncMock())

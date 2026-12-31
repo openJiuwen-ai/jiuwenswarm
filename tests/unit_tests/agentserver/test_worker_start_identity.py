@@ -68,6 +68,7 @@ def _hello_from(process) -> dict:
         "data_scope": identity.data_scope(),
         "code_identity": "a" * 64,
         "stub": True,
+        "native_picker_allowed": False,
     }
 
 

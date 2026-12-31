@@ -38,6 +38,9 @@ def _mark_startup_import_phase(stage: str) -> None:
     _STARTUP_IMPORT_PHASES.append((stage, time.monotonic()))
 
 # --- Early --dotenv parsing (before jiuwenswarm imports) ---
+from jiuwenswarm.common.native_picker.policy import arm_native_picker
+arm_native_picker()
+
 from jiuwenswarm.dotenv_early import parse_dotenv_early, load_dotenv_runtime
 parse_dotenv_early("jiuwenswarm-agentserver")
 _mark_startup_import_phase("dotenv_parsed")

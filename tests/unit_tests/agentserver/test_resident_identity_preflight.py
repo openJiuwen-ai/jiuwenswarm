@@ -23,7 +23,8 @@ from jiuwenswarm.server.supervisor import runtime_supervisor as module
 async def test_slow_identity_probe_finishes_before_resident_acceptance_window(monkeypatch, tmp_path, busy):
     hello = {"kind": "hello", "protocol": PROTOCOL_VERSION, "pid": 123,
              "instance": "resident", "generation": 3, "data_scope": "scope",
-             "deployment_scope": "deployment", "code_identity": "code", "stub": True}
+             "deployment_scope": "deployment", "code_identity": "code", "stub": True,
+             "native_picker_allowed": False}
     to_front, to_worker = asyncio.Queue(), asyncio.Queue()
     worker_peer = SimpleNamespace(recv=to_worker.get)
     worker = None

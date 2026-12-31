@@ -16,6 +16,9 @@ import uuid
 import logging
 import subprocess
 
+from jiuwenswarm.common.native_picker.policy import arm_native_picker
+arm_native_picker(default_intent=True)
+
 from jiuwenswarm.dotenv_early import parse_dotenv_early, get_parsed_dotenv, load_dotenv_runtime
 parse_dotenv_early("jiuwenswarm-app")
 
