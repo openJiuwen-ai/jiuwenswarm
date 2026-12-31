@@ -5868,11 +5868,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setSessionError(sessionId, errorMsg);
         // 本轮已失败：processing_status(false) 收尾时不得抹掉这条失败标记。
         roundFailureRef.current.add(sessionId);
+        const errorRequestId = getPayloadRequestId(payload);
         useChatStore.getState().addMessage(sessionId, {
           id: prefixedMessageId('error-'),
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
+          // The failed turn is reported from this message, the same way as for chat.error.
+          turnError: errorMsg,
+          ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
         });
       }),
       webClient.on('context.usage', ({ payload }) => {
@@ -6526,6 +6530,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             content: errorContent,
             timestamp: new Date().toISOString(),
             turnError: errorMsg,
+            ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
           });
         } else {
           chatStore.addMessage(sessionId, {
@@ -6534,6 +6539,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             content: errorContent,
             timestamp: new Date().toISOString(),
             turnError: errorMsg,
+            ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
           });
         }
         const genericFreeModelFailure = payload.code === 'free_model_unavailable'

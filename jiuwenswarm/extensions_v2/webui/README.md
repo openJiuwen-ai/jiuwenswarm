@@ -666,7 +666,7 @@ registrar.registerWsEventHandler(
 
 同一视图对同一名称只能登记一次。宿主按完整名称精确匹配，拼写错误不会触发回调。只传 `viewId`，会话由实际挂载决定。回调收到 Web Client 解析的只读事件帧，字段以实际帧为准。示例由插件判断是否包含本轮用量。
 
-同一视图在一个会话中挂载多次时，普通会话槽位的每个已生效实例都会收到匹配事件。对于按 `requestId` 归属的回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`），宿主在投递前已按帧内请求 ID（依次读取 `payload.output_order.request_id`、`payload.request_id`、`payload.input_request_id`）与 `ops.page.instanceKey` 精确过滤：只有匹配当前轮次的实例会收到事件，缺失请求 ID 或属于其他轮次的帧会被直接跳过。
+同一视图在一个会话中挂载多次时，普通会话槽位的每个已生效实例都会收到匹配事件。对于按 `requestId` 归属的回复位置和报错位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`、`message.error.actions`），宿主在投递前已按帧内请求 ID（依次读取 `payload.output_order.request_id`、`payload.request_id`、`payload.input_request_id`）与 `ops.page.instanceKey` 精确过滤：只有匹配当前轮次的实例会收到事件，缺失请求 ID 或属于其他轮次的帧会被直接跳过。
 
 对普通会话槽位，若事件携带 `payload.request_id` 且只希望更新特定状态，仍可在回调开头自行判断：
 
@@ -713,7 +713,7 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 - `viewId` 必须是本包声明的视图，宿主据此确定槽位和作用域；`instanceKey` 由插件选定。同一包的两个视图可以使用相同的 `instanceKey`，它们是彼此独立的实例。在右侧面板位置，这样的两个实例是两个独立的页签，从右侧的加号列表按各自的标题打开。
 - 调用者的范围决定可以添加到哪里：所有视图都可向同包的应用槽位添加实例。草稿视图还可向当前草稿添加，会话视图还可向本会话添加。插件不能操作其他包或其他会话的实例。
-- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话对应轮次的 `requestId`（其中 `conversation.session.content.after` 在本轮出现首批带 `requestId` 的思考、工具或助手输出时即可挂载）。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在轮次的编号。
+- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话对应轮次的 `requestId`（其中 `conversation.session.content.after` 在本轮出现首批带 `requestId` 的思考、工具或助手输出时即可挂载）。报错位置（`message.error.actions`）的 `instanceKey` 必须是当前会话中出错那一轮的 `requestId`；网页端把该位置挂在出错轮次报错消息的内部右侧，报错消息不带请求 ID 时不挂载，静态历史预览中也不挂载。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在轮次的编号。
 - 不带 `target` 的请求作用于收到这次调用的实例。`target` 只表示画到哪个实例，不决定实例保留多久。`ops.page.viewId` 和 `ops.page.instanceKey` 给出这个实例的声明视图和键。
 - `visibleWhen: { key, default }` 让实例跟随客户端偏好，与 `Switch` 的 `preference` 使用同一份偏好。偏好关闭时实例收起并让出显示名额，实例和最新帧保留；重新打开后直接显示最新帧。
 - `clear` 只接受 `mode` 和可选的 `target`。带 `root`、`visibleWhen`、额外字段的 `target`，或使用字符串 `target` 的请求都会被拒绝，已有画面保持不变。
