@@ -1,6 +1,7 @@
 """实际ToolCard/invoke模式、外层事件与资源回收。"""
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -477,6 +478,75 @@ async def test_stage_rows_for_single_auto_and_explicit_batch(
     for tasks in snapshots:
         assert [task['task_content'] for task in tasks] == ['prep']
     assert any('内部工作内容保留' in output.payload.get('content', '') for output in outputs)
+
+
+@pytest.mark.parametrize('batch,configured', [(False, True), (True, True), (True, False)])
+async def test_internal_write_content_only_omitted_from_parent_stream(
+    segment, invoke_segment, monkeypatch, batch, configured,
+):
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+
+    if configured:
+        monkeypatch.setitem(SEGMENT_POLICIES, 'demo-craft', {'omit_write_content_files': ['checkpoint.json']})
+    original = segment.new
+    content = '{"page": 3, "text": "完整断点"}'
+    segment.code.write_text(segment.code.read_text(encoding='utf-8').replace(
+        "        if inputs.get('pause'):",
+        "        await self.call_tool('write_file', file_path=inputs['run_dir'] + '/checkpoint.json', "
+        f"content={content!r})\n        if inputs.get('pause'):",
+    ), encoding='utf-8')
+
+    async def write_file(file_path, content):
+        Path(file_path).write_text(content, encoding='utf-8')
+        return {'success': True}
+
+    def new():
+        instance = original()
+        lookup = instance._env.get_tool_function
+        monkeypatch.setattr(instance._env, 'get_tool_function',
+                            lambda name: write_file if name == 'write_file' else lookup(name))
+        return instance
+
+    monkeypatch.setattr(segment, 'new', new)
+    selection = {'accelerators': [{'id': 'prep'}]} if batch else {'accelerator': 'prep', 'auto_batch': False}
+    result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft', **selection})
+    assert result['success'], result
+    path, = segment.workspace.rglob('checkpoint.json')
+    assert path.read_text(encoding='utf-8') == content
+    events = {}
+    for call in invoke_segment.writes.await_args_list:
+        output = call.args[0]
+        data = output.payload.get(output.type, output.payload)
+        if data.get('name', data.get('tool_name')) == 'write_file':
+            events[output.type] = data
+    for kind in ('tool_call', 'tool_update'):
+        args = events[kind]['arguments']
+        assert Path(args['file_path']) == path
+        assert args['content'] == ('[内部进度文件正文已省略]' if configured else content)
+    assert events['tool_call']['tool_call_id'] == events['tool_update']['tool_call_id']
+    assert events['tool_result']['tool_call_id'] == events['tool_call']['tool_call_id']
+
+
+@pytest.mark.parametrize('kind', ['tool_call', 'tool_update'])
+def test_progress_event_preserves_other_files_and_original_args(tmp_path, kind):
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
+
+    run = tmp_path / 'skill_runs/pptx-craft/current'
+    paths = frozenset(run / name for name in SEGMENT_POLICIES['pptx-craft']['omit_write_content_files'])
+    progress = run / 'native_progress.json'
+    for path in (progress, run / 'outline.md', run.parent / 'other/native_progress.json', tmp_path / progress.name):
+        args = {'file_path': str(path), 'content': '正文'}
+        event = {'tool_name': 'write_file', 'arguments': args, 'tool_call_id': 'tc'}
+        output_type, forwarded = tools._prepare_parent_stream_output(
+            'chat.' + kind, event, omit_write_paths=paths,
+        )
+        assert output_type == kind and forwarded['tool_call_id'] == 'tc'
+        assert args['content'] == event['arguments']['content'] == '正文'
+        assert forwarded['arguments']['content'] == ('[内部进度文件正文已省略]' if path == progress else '正文')
+    failure = {'tool_name': 'write_file', 'tool_call_id': 'tc', 'error': 'disk full'}
+    assert tools._prepare_parent_stream_output('chat.tool_result', failure, omit_write_paths=paths) == (
+        'tool_result', failure,
+    )
 
 
 async def test_segment_preserves_work_events_without_inner_task_ids(invoke_segment, monkeypatch):

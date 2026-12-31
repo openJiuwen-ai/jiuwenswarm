@@ -552,7 +552,7 @@ def _parent_session_slot_key(parent_session: Any) -> str:
 
 
 def _prepare_parent_stream_output(
-    event_type: str, payload: dict[str, Any]
+    event_type: str, payload: dict[str, Any], *, omit_write_paths: frozenset[Path] = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
     """Map a SkillTurbo event to the parent stream without delaying bubble progress."""
     if event_type == "chat.delta" and payload.get(_BUBBLE_PROGRESS_FIELD):
@@ -560,7 +560,20 @@ def _prepare_parent_stream_output(
         cleaned.pop(_BUBBLE_PROGRESS_FIELD, None)
         cleaned.pop("task_id", None)
         return "content_chunk", cleaned
-    return _SKILL_TURBO_EVENT_TYPE_TO_OUTPUT_TYPE.get(event_type, event_type), payload
+    output_type = _SKILL_TURBO_EVENT_TYPE_TO_OUTPUT_TYPE.get(event_type, event_type)
+    if not omit_write_paths or output_type not in ("tool_call", "tool_update"):
+        return output_type, payload
+    event = payload.get(output_type, payload)
+    if not isinstance(event, dict) or event.get("name", event.get("tool_name")) != "write_file":
+        return output_type, payload
+    args = event.get("arguments")
+    if not isinstance(args, dict) or "content" not in args or not isinstance(args.get("file_path"), str):
+        return output_type, payload
+    if Path(args["file_path"]) in omit_write_paths:
+        # 同一份参数还用于实际写盘，只替换父会话事件副本中的正文。
+        trimmed = {**event, "arguments": {**args, "content": "[内部进度文件正文已省略]"}}
+        payload = trimmed if event is payload else {**payload, output_type: trimmed}
+    return output_type, payload
 
 
 async def _push_task_event_out_of_band(
@@ -1464,6 +1477,7 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
     from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
     from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, set_skill_turbo_id
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
 
     from functools import partial
     use_auto_batch = auto_batch is not False and bool(accelerator)
@@ -1551,7 +1565,9 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             if event_type == "task.update":
                 await delivery.send(payload)
                 return
-            output_type, forwarded = _prepare_parent_stream_output(event_type, payload)
+            output_type, forwarded = _prepare_parent_stream_output(
+                event_type, payload, omit_write_paths=omit_write_paths,
+            )
             try:
                 await parent_session.write_stream(
                     OutputSchema(type=output_type, index=0, payload=forwarded)
@@ -1572,6 +1588,7 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         active = None
         batch_id = ''
         task_key = ''
+        omit_write_paths = frozenset()
 
         async def publish_progress():
             payload = SkillTurboExecutor.build_task_update_event(tasks)['payload']
@@ -1582,9 +1599,14 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                 await delivery.settle(payload)
 
         async def start_step(names, index, skipped, key, batch='', *, already_done=False):
-            nonlocal active, batch_id, task_key
+            nonlocal active, batch_id, task_key, omit_write_paths
             active, batch_id, task_key = names[index], batch, key
             if not tasks:
+                filenames = SEGMENT_POLICIES.get(skill, {}).get('omit_write_content_files')
+                if filenames and key:
+                    workspace = Path(inputs['metadata']['output_dir']).resolve()
+                    run_dir = workspace / 'skill_runs' / skill / key
+                    omit_write_paths = frozenset(run_dir / name for name in filenames if Path(name).name == name)
                 display_names.update({
                     spec.id: spec.display_name.strip() or spec.id
                     for spec in AcceleratorRegistry(instance.environment).list_for(skill)
