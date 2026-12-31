@@ -1519,3 +1519,92 @@ async def test_deep_evolution_retry_failure_by_entrypoint(monkeypatch, entrypoin
             await adapter._ensure_evolution_rail_for_slash("agent")
 
     assert configure.await_count == 2
+
+
+# ---------------------------------------------------------------------------
+# FlashSkillRail skills_dirs 解析异常：rail 仍建成，但必须留痕（不得静默吞）
+# ---------------------------------------------------------------------------
+
+
+def test_flash_skill_rail_skills_dirs_exception_logged(caplog, monkeypatch) -> None:
+    """_resolve_skill_dirs() 抛异常 → skills_dirs=[] + warning（含堆栈）。
+
+    旧实现静默吞异常，清单会整体回退「全部已加载技能」甚至「不可用」，全程
+    零日志——「模型突然不用技能」无从归因。
+    """
+    import logging
+
+    # jiuwenswarm 根 logger propagate=False（导入链配置），测试期间恢复传播。
+    monkeypatch.setattr(logging.getLogger("jiuwenswarm"), "propagate", True)
+    caplog.set_level(logging.WARNING)
+
+    class _StubAdapter:
+        """最小 self 桩：只提供 _build_flash_skill_rail 用到的四个方法。"""
+
+        def _flash_config(self, key, default=None):
+            return {}
+
+        def _resolve_skill_dirs(self):
+            raise RuntimeError("boom-shared-dirs")
+
+        def _read_fallback_skills(self):
+            return []
+
+        def _read_disabled_tools(self):
+            return []
+
+    rail = interface_flash.JiuwenSwarmFlashAdapter._build_flash_skill_rail(_StubAdapter())
+    assert rail is not None
+    assert rail._skills_dirs == []
+    assert any("skills_dirs 解析失败" in r.getMessage() for r in caplog.records)
+    # 堆栈必须落日志。注意：脱敏 record factory 会把 traceback 预渲染进
+    # record.exc_text 并置 exc_info=None（防 api_key 泄露，见 utils
+    # _sanitizing_record_factory），所以断言异常文本落在 exc_text。
+    assert any(
+        r.exc_text and "boom-shared-dirs" in r.exc_text
+        for r in caplog.records
+        if "skills_dirs" in r.getMessage()
+    )
+
+
+def test_flash_skill_rail_fallback_skills_config_passthrough() -> None:
+    """flash.skill_catalog.fallback_skills 配置透传到 rail 白名单（去空格/去重）。"""
+
+    class _StubAdapter:
+        def _flash_config(self, key, default=None):
+            return {"fallback_skills": ["docx-craft", " xlsx-craft ", "docx-craft", ""]}
+
+        def _resolve_skill_dirs(self):
+            return []
+
+        def _read_fallback_skills(self):
+            return []
+
+        def _read_disabled_tools(self):
+            return []
+
+    rail = interface_flash.JiuwenSwarmFlashAdapter._build_flash_skill_rail(_StubAdapter())
+    assert rail is not None
+    assert rail._fallback_whitelist == ["docx-craft", "xlsx-craft"]
+
+
+def test_shipped_template_declares_fallback_skills_floor():
+    """模板默认带「产品失明地板」白名单：非空、全是技能名、办公三件套在列。
+
+    manifest 缺失的降级模式下清单只剩这份地板——模板改空或删掉核心技能
+    时此测试会拦住（配套维护契约见 config.yaml 注释）。
+    """
+    import yaml as _yaml
+
+    from jiuwenswarm.common.utils import resolve_shipped_template_config_path
+
+    template = _yaml.safe_load(
+        resolve_shipped_template_config_path().read_text(encoding="utf-8")
+    )
+    catalog = template["flash"]["skill_catalog"]
+    floor = catalog.get("fallback_skills")
+    assert isinstance(floor, list) and floor, "fallback_skills 模板默认不能为空"
+    assert all(isinstance(n, str) and n.strip() for n in floor)
+    for core in ("docx-craft", "xlsx-craft", "pptx-craft"):
+        assert core in floor, f"产品失明地板缺核心技能 {core}"
+    assert catalog.get("catalog_max_entries") == 100
