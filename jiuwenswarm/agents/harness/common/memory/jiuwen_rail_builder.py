@@ -53,6 +53,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -849,6 +850,15 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
+def _team_prefetch_timeout() -> float | None:
+    """Read the optional AgentServer budget for indexed team recall, in seconds."""
+    try:
+        seconds = float(os.getenv("JIUWEN_MEMORY_TEAM_PREFETCH_TIMEOUT", "0"))
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
 def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
     """Bind the authenticated host identity to data and roster calls alike."""
     import httpx
@@ -856,16 +866,28 @@ def trusted_http_client(options: dict[str, Any], coordinates: dict[str, str]) ->
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
 
     headers = options["trusted_headers"]
-
-    async def bind_identity(request: httpx.Request) -> None:
-        # Apply the host identity last, including when the adapter supplies a roster manager ID.
-        request.headers.update(headers)
+    team_timeout = _team_prefetch_timeout() if coordinates.get("team") else None
 
     class TrustedHttpClient(_HttpClient):
+        @property
+        def team_prefetch_timeout(self) -> float | None:
+            return team_timeout if getattr(self, "collective_index", False) else None
+
+        async def prepare_request(self, request: httpx.Request) -> None:
+            # Apply the host identity last, including when the adapter supplies a roster manager ID.
+            request.headers.update(headers)
+            seconds = self.team_prefetch_timeout
+            if seconds is None or not request.url.path.endswith("/v1/search"):
+                return
+            timeout = request.extensions.get("timeout", {})
+            read = timeout.get("read")
+            if read is not None and read < seconds:
+                request.extensions["timeout"] = {**timeout, "read": seconds}
+
         async def initialize(self) -> None:
             await super().initialize()
             # JiuwenMemory 0.2.2 posts directly through HTTPX, bypassing the newer _post hook.
-            self._http.event_hooks["request"].append(bind_identity)
+            self._http.event_hooks["request"].append(self.prepare_request)
 
     client = TrustedHttpClient(
         options["base_url"], api_key=options["api_key"],
@@ -1317,6 +1339,20 @@ def _with_local_memory_turn(base: type) -> type:
     return LocalMemoryRail
 
 
+def _with_team_prefetch_timeout(base: type) -> type:
+    class TimedTeamRail(base):
+        @property
+        def PREFETCH_TIMEOUT(self) -> float:
+            # Health discovery at initialization determines the storage mode.
+            client = getattr(self._provider, "_client", None)
+            seconds = getattr(client, "team_prefetch_timeout", None)
+            # Give the adapter time to assemble completed scopes after its own deadline.
+            default = super().PREFETCH_TIMEOUT
+            return max(default, seconds + 1.0) if seconds is not None else default
+
+    return TimedTeamRail
+
+
 def build_jiuwen_memory_rail(
     config: Optional[Dict[str, Any]] = None,
     agent_name: Optional[str] = None,
@@ -1386,6 +1422,8 @@ def build_jiuwen_memory_rail(
         rail_class = wrap_rail_class(spec.rail_factory) if wrap_rail_class is not None else spec.rail_factory
         if mode == "local":
             rail_class = _with_local_memory_turn(rail_class)
+        elif scene == "team" and options.get("trusted_headers") and _team_prefetch_timeout() is not None:
+            rail_class = _with_team_prefetch_timeout(rail_class)
         rail = rail_class(
             provider,
             user_id=user_id,

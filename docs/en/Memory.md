@@ -31,6 +31,7 @@ Deploy a separate Agent Memory HTTP service with persistent storage for each bus
 | `JIUWEN_MEMORY_EXTERNAL_ENABLED` | Set to `true` to enable the external service |
 | `JIUWEN_MEMORY_BASE_URL` | Cluster HTTP or HTTPS endpoint without embedded credentials |
 | `JIUWEN_MEMORY_API_KEY` | Deployment-provided gateway credential, shared only within this business cluster. Keep it out of sessions and plugin settings. |
+| `JIUWEN_MEMORY_TEAM_PREFETCH_TIMEOUT` | Optional timeout in seconds for team prefetch with indexed storage. Use a finite positive number. Missing or invalid values keep the defaults. Requires an Agent Memory adapter that supports this setting. |
 
 The authenticated request determines `org=group_id`, `space=bot_id` and `user=user_id`. Limit each principal to its own data. Use protected transport and production authentication.
 
