@@ -4564,6 +4564,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (!crossSession && !teamFrameId && shouldDropDuplicatedEvent('chat.final', payload)) return;
 
         const cronMeta = (payload.cron_session_stream ? undefined : payload.cron) as Record<string, unknown> | undefined;
+        // 执行会话实时流（cron_session_stream=true）不带 cron 路由语义，但 Gateway 把失败/占位
+        // 终稿镜像到该流时仍会带原始 cron 状态。朗读判断必须读原始 payload.cron，否则执行会话
+        // 流里的失败轮会被当成普通 final 朗读；会话路由与未读处理仍沿用 cronMeta。
+        const rawCronMeta = payload.cron as Record<string, unknown> | undefined;
 
         // Scheduled proactive notifications are no longer shown in the frontend.
         if (typeof payload.source === 'string' && payload.source === 'proactive_notification') {
@@ -4643,7 +4647,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 定时任务失败/占位推送的 chat.final 可能携带模型原始异常文本，
         // 只做错误展示，不进语音合成（否则会把错误文案朗读出来并高频触发 TTS）。
         const playFinalTts = (messageId: string, text: string): void => {
-          if (!shouldSpeakCronFinal(cronMeta)) return;
+          if (!shouldSpeakCronFinal(rawCronMeta)) return;
           handleTtsPlayback(sessionId, messageId, text);
         };
         const foregroundRequestId = processingRequestIdsRef.current.get(sessionId);
@@ -5104,7 +5108,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ...agentIdentityPatch,
           });
           if (!content.includes('MEDIA:')) {
-            handleTtsPlayback(sessionId, appendMsgId, content);
+            playFinalTts(appendMsgId, content);
           }
           return;
         }
