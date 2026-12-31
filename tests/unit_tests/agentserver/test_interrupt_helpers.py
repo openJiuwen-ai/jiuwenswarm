@@ -625,6 +625,112 @@ def test_permission_interrupt_exposes_only_reviewer_ui_metadata(
     assert "secret_context" not in question["reviewer_metadata"]
 
 
+def test_remember_unavailable_permission_card_is_single_use_with_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    interaction = SimpleNamespace(
+        id="tool-call-compound",
+        value={
+            "interrupt_id": "intr_compound",
+            "interrupt_kind": "permission",
+            "tool_name": "bash",
+            "message": (
+                "bash: echo USR_A; echo USR_B\n\n"
+                "> 选择「会话内记住」可在本会话内自动放行 ``bash:echo USR_A`` 类调用；"
+                "选择「永久记住」可将此规则写回磁盘，所有会话均自动放行。"
+            ),
+            "metadata": {"remember_unavailable": True},
+        },
+    )
+    registry = _bind_single_permission_interaction(interaction)
+
+    result = convert_interactions_to_ask_user_question(
+        [interaction], root_permission_queue=registry
+    )
+
+    assert result is not None
+    question = result["questions"][0]
+    assert [option.get("value") for option in question["options"]] == [
+        "allow_once",
+        "reject",
+    ]
+    from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+    hint = t("permission.remember_unavailable", language=resolved_runtime_language())
+    assert hint in question["question"]
+    assert "会话内记住" not in question["question"]
+    assert "永久记住" not in question["question"]
+
+
+def test_remember_unavailable_falls_back_when_no_single_use_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    interaction = SimpleNamespace(
+        id="tool-call-compound-fallback",
+        value={
+            "interrupt_kind": "permission",
+            "tool_name": "bash",
+            "message": "bash: echo USR_A; echo USR_B",
+            "ui_options": [{"value": "always_allow", "label": "永久记住"}],
+            "metadata": {"remember_unavailable": True},
+        },
+    )
+    registry = _bind_single_permission_interaction(interaction)
+
+    result = convert_interactions_to_ask_user_question(
+        [interaction], root_permission_queue=registry
+    )
+
+    assert result is not None
+    question = result["questions"][0]
+    assert [option.get("value") for option in question["options"]] == [
+        "allow_once",
+        "reject",
+    ]
+
+
+def test_bind_approval_request_marks_compound_shell_remember_unavailable() -> None:
+    rail = JiuwenSwarmPermissionInterruptRail(
+        config={
+            "enabled": True,
+            "tools": {"bash": "ask"},
+            "defaults": {"*": "allow"},
+            "rules": [],
+        }
+    )
+    compound = SimpleNamespace(
+        id="call-compound",
+        name="bash",
+        arguments=json.dumps({"command": "echo USR_A; echo USR_B"}),
+    )
+    request = PermissionInterruptRequest(
+        message="permission required",
+        payload_schema={},
+        metadata={},
+        tool_name="bash",
+        tool_call_id="call-compound",
+    )
+    rail.bind_approval_request(request, compound)
+    assert request.metadata.get("remember_unavailable") is True
+
+    simple = SimpleNamespace(
+        id="call-simple",
+        name="bash",
+        arguments=json.dumps({"command": "echo USR_ACT"}),
+    )
+    simple_request = PermissionInterruptRequest(
+        message="permission required",
+        payload_schema={},
+        metadata={},
+        tool_name="bash",
+        tool_call_id="call-simple",
+    )
+    rail.bind_approval_request(simple_request, simple)
+    assert "remember_unavailable" not in (simple_request.metadata or {})
+
+
 def test_enterprise_permission_interrupt_hides_permanent_remember(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

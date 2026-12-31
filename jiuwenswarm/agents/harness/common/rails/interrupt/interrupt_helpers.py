@@ -1837,6 +1837,9 @@ def _normalize_question_option(option: dict[str, Any]) -> dict[str, Any]:
 _PERMANENT_REMEMBER_HINT_RE = re.compile(
     r"[；;]?\s*选择「永久记住」[^。\n]*。?",
 )
+_REMEMBER_HINT_RE = re.compile(
+    r"[；;]?\s*选择「(?:会话内记住|永久记住)」[^。\n]*。?",
+)
 
 
 # 权限审批的兜底选项。``value`` 取自 ``permission_options``，与解析回答用的是同一份
@@ -1881,6 +1884,13 @@ def _strip_permanent_remember_hint(message: str) -> str:
     return _PERMANENT_REMEMBER_HINT_RE.sub("", message or "").strip()
 
 
+def _strip_remember_hints(message: str) -> str:
+    """Remove session/permanent remember guidance when only single-use is allowed."""
+    text = _REMEMBER_HINT_RE.sub("", message or "")
+    lines = [line for line in text.splitlines() if line.strip() != ">"]
+    return "\n".join(lines).strip()
+
+
 def _plan_approval_interrupt_options(
     source: str,
     tool_name: str,
@@ -1912,23 +1922,26 @@ def _question_options_from_ui_options(
     tool_name: str,
     message: str,
 ) -> list[dict[str, Any]]:
-    if _extract_interrupt_metadata(value_obj).get("process_cli_allow_once_only") is True:
+    metadata = _extract_interrupt_metadata(value_obj)
+    if metadata.get("process_cli_allow_once_only") is True:
         return single_use_permission_options()
     options = []
     for option in _extract_ui_options(value_obj):
         normalized = _normalize_question_option(option)
         if normalized["label"]:
             options.append(normalized)
-    if options:
-        # 企业版统一隐藏 always 档：权限「永久记住」与技能演进「总是允许」都不保留。
-        if is_enterprise():
-            options = [
-                option for option in options if not _is_always_allow_option(option)
-            ]
-            if not options:
-                return _fallback_interrupt_options(source, tool_name, message)
-        return options
-    return _fallback_interrupt_options(source, tool_name, message)
+    if not options:
+        options = _fallback_interrupt_options(source, tool_name, message)
+    # 企业版统一隐藏 always 档：权限「永久记住」与技能演进「总是允许」都不保留。
+    if is_enterprise():
+        options = [
+            option for option in options if not _is_always_allow_option(option)
+        ]
+        if not options:
+            options = _fallback_interrupt_options(source, tool_name, message)
+    if metadata.get("remember_unavailable") is True:
+        return single_use_permission_options(options) or single_use_permission_options()
+    return options
 
 
 def _read_skill_approval_card(value_obj: Any) -> dict[str, Any] | None:
@@ -2064,6 +2077,15 @@ def _format_question_from_interaction(
         question = message
         if is_enterprise():
             question = _strip_permanent_remember_hint(question)
+        if metadata.get("remember_unavailable") is True:
+            question = _strip_remember_hints(question)
+            from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+            hint = t(
+                "permission.remember_unavailable",
+                language=resolved_runtime_language(),
+            )
+            question = f"{question}\n\n> {hint}" if question else hint
 
     question_data = {
         "question": question,

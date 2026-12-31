@@ -362,6 +362,20 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
 
     def bind_approval_request(self, request: Any, tool_call: Any) -> None:
         """Freeze approval scope on the existing pending request, not a store."""
+        remember_unavailable_hook = getattr(self, "remember_unavailable_for_call", None)
+        if tool_call is not None and callable(remember_unavailable_hook):
+            try:
+                remember_unavailable = bool(remember_unavailable_hook(tool_call))
+            except Exception as exc:  # noqa: BLE001 - optional hook must not block approval
+                logger.warning(
+                    "[PermissionEngine] remember_unavailable hook failed: %s", exc
+                )
+                remember_unavailable = False
+            if remember_unavailable:
+                request.metadata = {
+                    **(request.metadata or {}),
+                    "remember_unavailable": True,
+                }
         if self._exact_persist_callback is None or tool_call is None:
             return
         name, args = self._normalize_tool_name(tool_call.name), self.parse_tool_args(tool_call)

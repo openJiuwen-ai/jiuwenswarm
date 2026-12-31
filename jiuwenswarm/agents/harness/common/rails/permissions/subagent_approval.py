@@ -126,7 +126,11 @@ class SubagentToolApprovals:
             if self._turn is not turn or self._scope_locks.get(scope) is not lock:
                 return denied("permission.subagent.cancelled")
             options = default_permission_options(language)
-            if single_use or RUN_PERMISSIONS.get() is not None:
+            if (
+                single_use
+                or RUN_PERMISSIONS.get() is not None
+                or metadata.get("remember_unavailable") is True
+            ):
                 options = single_use_permission_options(options)
 
             displayed: SubagentApprovalRequest | None = None
