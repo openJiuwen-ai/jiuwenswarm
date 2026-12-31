@@ -70,4 +70,8 @@ JIUWENCLAW_SESSION_STATE_REASON = "jiuwenclaw.session.state.reason"
 JIUWENCLAW_ITERATION = "jiuwenclaw.iteration"
 JIUWENCLAW_AGENT_PARENT = "jiuwenclaw.agent.parent"
 JIUWENCLAW_CANCELED = "jiuwenclaw.canceled"
+# 调用角色：primary（用户可见主链路）/ auxiliary（支撑型辅助调用：状态栏装配、
+# wiki、自动记忆提取、主动推荐、任务分发子代理、心跳等后台流程）。
+# 云端回流按该字段过滤辅助调用；旧版本无此字段，需按过渡判别规则回退。
+JIUWENCLAW_CALL_ROLE = "jiuwenclaw.call.role"
 ERROR_TYPE = "error.type"

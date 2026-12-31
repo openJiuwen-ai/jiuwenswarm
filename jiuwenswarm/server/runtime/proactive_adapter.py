@@ -50,6 +50,7 @@ def build_proactive_agent():
     """
     try:
         from jiuwenswarm.agents.harness.common.recommendation.proactive_actions import _get_model
+        from jiuwenswarm.telemetry.call_role import AuxiliaryCallRail
         from openjiuwen.harness.factory import create_deep_agent
         from openjiuwen.core.single_agent import AgentCard
     except ImportError as exc:
@@ -61,12 +62,13 @@ def build_proactive_agent():
         logger.warning("[AgentServer] proactive agent: no model configured")
         return None
     try:
+        # AuxiliaryCallRail：主动推荐决策是后台支撑调用，LLM span 打 auxiliary 标记。
         return create_deep_agent(
             model=model,
             card=AgentCard(name="proactive_agent", id="proactive_agent"),
             system_prompt="你是用户洞察与推荐助手。严格输出 JSON 对象。",
             tools=[],
-            rails=[],
+            rails=[AuxiliaryCallRail()],
             enable_task_loop=False,
             max_iterations=1,
             add_general_purpose_agent=False,

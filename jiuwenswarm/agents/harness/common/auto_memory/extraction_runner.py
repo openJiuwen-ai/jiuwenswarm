@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from jiuwenswarm.common.utils import DEFAULT_ENABLE_READ_IMAGE_MULTIMODAL
+from jiuwenswarm.telemetry.call_role import AuxiliaryCallRail
 
 if TYPE_CHECKING:
     from openjiuwen.core.context_engine.engine import ContextEngine
@@ -411,7 +412,9 @@ async def _run_memory_extraction_with_cache_sharing(
         subagent_system_prompt = parent_system_prompt if parent_system_prompt else extraction_query
 
         # 9. Create subagent with parent's model, tools, and rails for cache sharing
-        subagent_rails = parent_rails + [restriction_rail]
+        # 追加 AuxiliaryCallRail：记忆提取是主链路之外的内联支撑子代理，其 LLM/tool
+        # span 需打 auxiliary 标记（继承父 rails 仅为缓存共享，不承担打标）。
+        subagent_rails = [*parent_rails, restriction_rail, AuxiliaryCallRail()]
 
         sub_agent = create_deep_agent(
             model=parent_model,  # Inherit parent's model for cache sharing

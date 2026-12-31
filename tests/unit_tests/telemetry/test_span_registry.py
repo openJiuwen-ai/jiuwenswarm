@@ -264,3 +264,63 @@ def test_concurrent_traces_with_same_remote_parent_span_id_do_not_cross_talk(
     for thread in threads:
         thread.join()
     assert registry.active_count() == 0
+
+
+def test_bind_trace_attributes_backfills_in_flight_spans(
+    otel_provider: TracerProvider,
+) -> None:
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    tracer = otel_provider.get_tracer("test")
+    early = tracer.start_span(
+        "channel.request",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+    )
+    other = tracer.start_span(
+        "other.request",
+        context=_remote_parent(trace_id=0xBBB, span_id=0x100),
+    )
+
+    registry.bind_trace_attributes(
+        0xAAA,
+        {"jiuwenclaw.mode": "agent.code.normal", "jiuwenclaw.session.id": "s1"},
+    )
+
+    assert early.attributes["jiuwenclaw.mode"] == "agent.code.normal"
+    assert early.attributes["jiuwenclaw.session.id"] == "s1"
+    assert "jiuwenclaw.mode" not in other.attributes
+    assert "jiuwenclaw.session.id" not in other.attributes
+
+    # Later bindings must not overwrite values already present on the span.
+    registry.bind_trace_attributes(0xAAA, {"jiuwenclaw.mode": "team.code.normal"})
+    assert early.attributes["jiuwenclaw.mode"] == "agent.code.normal"
+
+    # Spans started after the binding still inherit via on_start.
+    late = tracer.start_span(
+        "llm.call",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x102),
+    )
+    assert late.attributes["jiuwenclaw.mode"] == "team.code.normal"
+    early.end()
+    other.end()
+    late.end()
+
+
+def test_bind_trace_attributes_upgrades_empty_value_on_active_span(
+    otel_provider: TracerProvider,
+) -> None:
+    # A span started before any binding may carry an empty placeholder value;
+    # the first real binding upgrades it in place.
+    registry = SpanRegistryProcessor(max_spans=32, ttl_seconds=60)
+    otel_provider.add_span_processor(registry)
+    tracer = otel_provider.get_tracer("test")
+    early = tracer.start_span(
+        "channel.request",
+        context=_remote_parent(trace_id=0xAAA, span_id=0x100),
+        attributes={"jiuwenclaw.mode": ""},
+    )
+
+    registry.bind_trace_attributes(0xAAA, {"jiuwenclaw.mode": "agent.code.normal"})
+
+    assert early.attributes["jiuwenclaw.mode"] == "agent.code.normal"
+    early.end()
