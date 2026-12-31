@@ -42,7 +42,6 @@ import {
   type PendingInstallJob,
   type PendingInstallQueue,
   type SkillOption,
-  type SkillListOptions,
   type RequestStatus,
   type InstallOutcome,
   isUncertainInstallError,
@@ -577,31 +576,24 @@ export function AgentManagementPanel({
     }
   }, [formatActionError, groupClient, t]);
 
-  const loadSkills = useCallback(async (options: SkillListOptions = {}) => {
+  const loadSkills = useCallback(async () => {
     const revision = ++skillsRevisionRef.current;
+    const scope = catalogScope();
+    const isCurrent = () => revision === skillsRevisionRef.current && scope === catalogScope();
     dispatch({ type: 'skills.loading' });
     try {
-      const skills = await client.listSkillOptions(
-        options.includeTeamMarketplace
-          ? {
-              ...options,
-              onTeamMarketplaceLoaded: (marketplaceSkills, cache) => {
-                if (revision !== skillsRevisionRef.current) return;
-                scheduleCatalogRefresh(
-                  'agent-team-skill-marketplace',
-                  cache,
-                  () => { void loadSkills(options); },
-                  () => skillsRevisionRef.current === revision,
-                );
-                dispatch({ type: 'skills.loaded', options: marketplaceSkills });
-              },
-            }
-          : options,
-      );
-      if (revision !== skillsRevisionRef.current) return;
+      const skills = await client.listSkillOptions({
+        marketplaceType: 'skill',
+        onMarketplaceLoaded: (marketplaceSkills, cache, refreshMarketplace) => {
+          if (!isCurrent()) return;
+          scheduleCatalogRefresh('agent-skill-marketplace', cache, refreshMarketplace, isCurrent);
+          dispatch({ type: 'skills.loaded', options: marketplaceSkills });
+        },
+      });
+      if (!isCurrent()) return;
       dispatch({ type: 'skills.loaded', options: skills });
     } catch {
-      if (revision !== skillsRevisionRef.current) return;
+      if (!isCurrent()) return;
       dispatch({ type: 'skills.error' });
     }
   }, [client]);
@@ -622,7 +614,7 @@ export function AgentManagementPanel({
       setBusySkillId(skill.id);
       try {
         await client.installSkill(skill);
-        await loadSkills(view === 'group-create' ? { includeTeamMarketplace: true } : {});
+        await loadSkills();
       } catch (error) {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'skill_install_cancelled') return;
         onError(formatActionError(error, t('agentManagement.states.actionError')));
@@ -630,7 +622,7 @@ export function AgentManagementPanel({
         setBusySkillId(null);
       }
     },
-    [client, formatActionError, loadSkills, t, view],
+    [client, formatActionError, loadSkills, t],
   );
 
   // 切换到专家页面时刷新目录（面板常驻挂载、切走仅隐藏，聊天里新建的专家
@@ -1300,7 +1292,7 @@ export function AgentManagementPanel({
     setActionNotice(null);
     setView('group-create');
     void loadCatalog({ includeTeamCompatibility: true });
-    void loadSkills({ includeTeamMarketplace: true });
+    void loadSkills();
   };
 
   // Compare against the values actually loaded into the editor. A rejected
@@ -1945,7 +1937,7 @@ export function AgentManagementPanel({
           error={groupCreateError}
           onChange={setGroupDraft}
           onReloadAgents={() => { void loadCatalog({ includeTeamCompatibility: true }); }}
-          onReloadSkills={() => { void loadSkills({ includeTeamMarketplace: true }); }}
+          onReloadSkills={loadSkills}
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}

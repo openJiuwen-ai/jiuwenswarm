@@ -278,7 +278,7 @@ export function normalizeTeamMarketplaceSkill(
     ...(existing || {
       id,
       name: raw.display_name?.trim() || id,
-      description: raw.short_desc?.trim() || raw.description?.trim() || '',
+      description: raw.short_desc?.trim() || raw.summary?.trim() || raw.description?.trim() || '',
       installed: false,
     }),
     id,
