@@ -177,6 +177,8 @@ async def test_quota_policy_refresh_reloads_process_cache(app, monkeypatch):
 
     async def _list_records(table, **kwargs):
         _ = kwargs
+        if table == "workspace_quota_grant":
+            return []
         assert table == "workspace_quota_policy"
         return rows
 
@@ -308,6 +310,8 @@ async def test_import_reloads_expired_quota_policy_cache(app, monkeypatch):
 
     async def _list_records(table, **kwargs):
         _ = kwargs
+        if table == "workspace_quota_grant":
+            return []
         assert table == "workspace_quota_policy"
         return expanded
 
@@ -362,6 +366,8 @@ async def test_document_persist_reloads_expired_quota_policy_cache(app, monkeypa
 
     async def _list_records(table, **kwargs):
         _ = kwargs
+        if table == "workspace_quota_grant":
+            return []
         assert table == "workspace_quota_policy"
         return expanded
 
