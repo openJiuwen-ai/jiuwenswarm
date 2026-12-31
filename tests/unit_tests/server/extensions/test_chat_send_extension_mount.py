@@ -655,7 +655,7 @@ class TestPackageCatalogReqMethodRouting:
             (ReqMethod.AGENT_GROUPS_CREATE, "create_agent_group", {"id": "group-a"}),
             (
                 ReqMethod.AGENT_GROUPS_IMPORT_LOCAL,
-                "import_agent_group",
+                "import_agent_group_checked",
                 {"id": "group-a"},
             ),
         ],
@@ -676,6 +676,11 @@ class TestPackageCatalogReqMethodRouting:
                 iface.package_manager, "read_agent_group_file_with_hub", wrapper
             )
             params = {"id": "group-a", "path": "README.md"}
+        elif method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
+            # Local import validates the group's connectors, so the endpoint awaits it.
+            wrapper = AsyncMock(return_value=expected)
+            monkeypatch.setattr(iface.package_manager, function_name, wrapper)
+            params = {"id": "group-a"}
         else:
             monkeypatch.setattr(
                 iface.package_manager, function_name, lambda _params: expected
@@ -687,6 +692,8 @@ class TestPackageCatalogReqMethodRouting:
         )
         assert response.ok is True
         assert response.payload == expected
+        if method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
+            wrapper.assert_awaited_once_with({"id": "group-a"})
         if method == ReqMethod.AGENT_GROUPS_FILE_LIST:
             wrapper.assert_awaited_once_with("group-a")
         elif method == ReqMethod.AGENT_GROUPS_FILE_READ:
