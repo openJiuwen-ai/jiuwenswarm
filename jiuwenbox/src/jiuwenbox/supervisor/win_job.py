@@ -110,6 +110,11 @@ def get_kernel32() -> ctypes.WinDLL:
         # SUSPEND→Assign→Resume 的 Resume 步, 避免 Job 逃逸窗口).
         _kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
         _kernel32.ResumeThread.restype = wintypes.DWORD
+        # TerminateJobObject: bg_kill 整树终止. 原型须在一次性初始化段设定,
+        # 不可在调用路径赋值 (并发 bg_kill 的多线程会同时写共享 _CFuncPtr
+        # 的 argtypes/converters, 与调用方读侧竞态).
+        _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        _kernel32.TerminateJobObject.restype = wintypes.BOOL
     return _kernel32
 
 
@@ -267,6 +272,46 @@ def create_exec_job() -> int:
         raise ctypes.WinError(ctypes.get_last_error())
     logger.debug("创建 exec ephemeral Job: handle=%s", job_handle)
     return int(job_handle)
+
+
+def create_background_job() -> int:
+    """为后台 exec 创建无 KILL_ON_JOB_CLOSE 的 Job Object, 返回 Job handle.
+
+    与 create_exec_job 的 ephemeral Job 不同: 后台命令要求在 runner (父进程)
+    退出后继续独立存活 (对齐 Linux nohup 语义), 因此不设 KILL_ON_JOB_CLOSE —
+    runner 退出关闭 Job handle 不会终止成员进程. Job 仅用于 stop 时
+    terminate_job_tree 一次性杀整树. 不加内存/CPU 限制.
+    """
+    _require_windows()
+    kernel32 = get_kernel32()
+    job_handle = kernel32.CreateJobObjectW(None, None)
+    if not job_handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    ext = JobObjExtenLimit()
+    ext.BasicLimitInformation.LimitFlags = 0
+    ok = kernel32.SetInformationJobObject(
+        job_handle,
+        const.JobObjectExtendedLimitInformation,
+        ctypes.byref(ext),
+        ctypes.sizeof(ext),
+    )
+    if not ok:
+        kernel32.CloseHandle(job_handle)
+        raise ctypes.WinError(ctypes.get_last_error())
+    logger.debug("创建后台 Job (无 KILL_ON_JOB_CLOSE): handle=%s", job_handle)
+    return int(job_handle)
+
+
+def terminate_job_tree(job_handle: int) -> None:
+    """强制终止 Job 内全部成员进程 (child + 所有孙进程), 不关闭 handle."""
+    if job_handle is None or job_handle == 0:
+        return
+    _require_windows()
+    kernel32 = get_kernel32()
+    ok = kernel32.TerminateJobObject(wintypes.HANDLE(job_handle), 1)
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+    logger.info("TerminateJobObject: handle=%s 成员进程已终止", job_handle)
 
 
 def teardown(job_handle: int | None) -> None:

@@ -516,7 +516,7 @@ print(resp.json())
 
 `running`、`exit_code` 为**返回时刻的快照**（daemon 在 spawn 后立即响应）。瞬时命令可能在 `exec_background` 响应里已显示 `running=false`；长任务则 `running=true`。要可靠判断结束并读取输出，请轮询 `GET .../background/{job_id}`。
 
-`pid` 为**沙箱 PID 命名空间内**的用户进程 pid（与 ``sandbox exec ps`` 中看到的 pid 一致），不是 host 上的 bwrap 监控进程 pid。
+`pid` 为**沙箱 PID 命名空间内**的用户进程 pid（与 ``sandbox exec ps`` 中看到的 pid 一致），不是 host 上的 bwrap 监控进程 pid。Windows 路径例外：返回 host 侧真实 pid（无 PID 命名空间）。
 
 请求体（`BackgroundExecRequest`）：
 
@@ -529,7 +529,7 @@ print(resp.json())
 | `stdin` | string | 否 | 标准输入文本 |
 | `timeout_seconds` | int | 否 | 预留字段 |
 
-后台任务**不捕获** stdout/stderr（始终丢弃）；需要输出时请使用同步 `exec`。
+Windows 路径：后台任务 stdout/stderr 追加落盘到 runner 日志目录 `bg-<job_id>.log`，路径经响应 `log_path` 返回，可据此取回输出。Linux 路径暂不落盘（`log_path` 留空），需要输出时请使用同步 `exec`。
 
 错误码：`job_id` 格式非法 → **400**；同 sandbox 内 `job_id` 已占用 → **409**；沙箱非 ready → **409**。
 
@@ -588,9 +588,9 @@ print(resp.json())
 
 接口：`GET /api/v1/sandboxes/{sandbox_id}/background/{job_id}`
 
-用途：查询单个后台任务状态。stdout/stderr 恒为空（后台任务不记录输出）。
+用途：查询单个后台任务状态。stdout/stderr 恒为空（后台不内联输出）；Windows 路径输出见 `log_path` 指向的落盘文件。
 
-响应体（`BackgroundJobStatus`）含：`job_id`、`sandbox_id`、`command`、`pid`、`running`、`exit_code`、`started_at`、`finished_at`、`stdout`、`stderr`、`workdir`。
+响应体（`BackgroundJobStatus`）含：`job_id`、`sandbox_id`、`command`、`pid`、`running`、`exit_code`、`started_at`、`finished_at`、`stdout`、`stderr`、`workdir`、`log_path`（Windows=后台输出落盘文件路径；Linux 暂空）。
 
 沙箱或 job 不存在 → **404**。
 
