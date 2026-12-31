@@ -43,8 +43,8 @@ try:
         stdio_client as _stdio_client,  # noqa: F401
         streamable_http_client as _streamable_http_client,  # noqa: F401
     )
-except ImportError:
-    pass
+except ImportError as exc:
+    logger.debug("mcp_config SDK client import ignored ImportError: %s", type(exc).__name__)
 
 from jiuwenswarm.common.mcp_http_hook import (
     current_mcp_request_scope,
@@ -1732,8 +1732,11 @@ async def shutdown_pooled_mcp_worker(
         task.cancel()
         try:
             await task
-        except (asyncio.CancelledError, Exception):
-            pass
+        except (asyncio.CancelledError, Exception) as exc:
+            logger.debug(
+                "mcp_config.shutdown_pooled_mcp_worker timed-out task cleanup ignored: %s",
+                type(exc).__name__,
+            )
     except asyncio.CancelledError:
         current = asyncio.current_task()
         if task.done() and not (current is not None and current.cancelling()):
@@ -1747,8 +1750,11 @@ async def shutdown_pooled_mcp_worker(
         task.cancel()
         try:
             await task
-        except (asyncio.CancelledError, Exception):
-            pass
+        except (asyncio.CancelledError, Exception) as exc:
+            logger.debug(
+                "mcp_config.shutdown_pooled_mcp_worker cancelled cleanup ignored: %s",
+                type(exc).__name__,
+            )
         raise
     except Exception as exc:
         # owner task 抛了非超时/非 cancel 的异常（多数是已结束），记录一下根因。
@@ -1825,14 +1831,20 @@ async def _reap_retired_mcp_worker(
         task.cancel()
         try:
             await task
-        except (asyncio.CancelledError, Exception):
-            pass
+        except (asyncio.CancelledError, Exception) as exc:
+            logger.debug(
+                "mcp_config._reap_retired_mcp_worker timeout cleanup ignored: %s",
+                type(exc).__name__,
+            )
     except asyncio.CancelledError:
         task.cancel()
         try:
             await task
-        except (asyncio.CancelledError, Exception):
-            pass
+        except (asyncio.CancelledError, Exception) as exc:
+            logger.debug(
+                "mcp_config._reap_retired_mcp_worker cancelled cleanup ignored: %s",
+                type(exc).__name__,
+            )
         raise
     except Exception as exc:
         logger.warning(
@@ -2182,8 +2194,11 @@ def set_agent_office_claw_tool_ids(agent: Any, tool_ids: Iterable[str] | None) -
     else:
         try:
             delattr(carrier, _OFFICE_CLAW_TOOL_IDS_ATTR)
-        except AttributeError:
-            pass
+        except AttributeError as exc:
+            logger.debug(
+                "mcp_config.set_agent_office_claw_tool_ids ignored AttributeError: %s",
+                type(exc).__name__,
+            )
 
 
 def clear_agent_office_claw_tool_ids(
@@ -2204,8 +2219,11 @@ def clear_agent_office_claw_tool_ids(
             return
     try:
         delattr(carrier, _OFFICE_CLAW_TOOL_IDS_ATTR)
-    except AttributeError:
-        pass
+    except AttributeError as exc:
+        logger.debug(
+            "mcp_config.clear_agent_office_claw_tool_ids ignored AttributeError: %s",
+            type(exc).__name__,
+        )
 
 
 @contextmanager

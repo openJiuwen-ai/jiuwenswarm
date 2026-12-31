@@ -96,8 +96,11 @@ def _clear_translated_stop_level(task: asyncio.Task[Any] | None) -> None:
         return
     try:
         delattr(task, _TRANSLATED_STOP_LEVEL_ATTR)
-    except AttributeError:
-        pass
+    except AttributeError as exc:
+        logger.debug(
+            "mcp_call_timeout_patch._clear_translated_stop_level ignored AttributeError: %s",
+            type(exc).__name__,
+        )
 
 # MCP 对端重启 / 半死连接时 SDK 常见报错（对齐 browser-move 补丁口径）。
 _RETRYABLE_DEAD_SESSION_MARKERS: tuple[str, ...] = (
@@ -293,8 +296,11 @@ def manage_sse_owner_cleanup(client: Any) -> None:
                     owner.cancel()
                 try:
                     await _finish_mcp_task_after_cancel(owner)
-                except asyncio.CancelledError:
-                    pass  # owner 取消已被等待；调用方取消仍在下方传播
+                except asyncio.CancelledError as exc:
+                    logger.debug(
+                        "mcp_call_timeout_patch SSE owner cleanup ignored CancelledError: %s",
+                        type(exc).__name__,
+                    )  # owner 取消已被等待；调用方取消仍在下方传播
                 except Exception:
                     force_invalidate_mcp_client(client)
                     logger.warning("[mcp-timeout] SSE owner cleanup failed", exc_info=True)
@@ -378,8 +384,11 @@ class _StreamableHttpOwner:
                 task.cancel()
             try:
                 await _finish_mcp_task_after_cancel(task)
-            except asyncio.CancelledError:
-                pass  # owner 的取消已取出；调用方取消在下方继续传播
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "mcp_call_timeout_patch HTTP owner cleanup ignored CancelledError: %s",
+                    type(exc).__name__,
+                )  # owner 的取消已取出；调用方取消在下方继续传播
             except Exception:
                 force_invalidate_mcp_client(self.client)
                 logger.warning("[mcp-timeout] HTTP owner cleanup failed", exc_info=True)

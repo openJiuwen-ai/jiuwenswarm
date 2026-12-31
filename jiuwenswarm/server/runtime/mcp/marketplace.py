@@ -371,8 +371,11 @@ def _hub_mcp_record(identifier: str) -> HubInstallRecord | None:
 def _remove_hub_mcp_package(package_id: str) -> None:
     try:
         registry.disconnect_mcp(package_id)
-    except (KeyError, ValueError):
-        pass
+    except (KeyError, ValueError) as exc:
+        logger.debug(
+            "marketplace._remove_hub_mcp_package ignored disconnect error: %s",
+            type(exc).__name__,
+        )
     shutil.rmtree(_mcp_root() / "skills" / package_id, ignore_errors=True)
     (_mcp_root() / "credentials" / f"{package_id}.json").unlink(missing_ok=True)
     shutil.rmtree(_hub_root() / package_id, ignore_errors=True)

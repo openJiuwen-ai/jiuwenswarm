@@ -190,8 +190,12 @@ def get_mcp_registry_settings() -> McpRegistrySettings:
             try:
                 value = int(raw) if as_int else float(raw)
                 return float(value)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logger.debug(
+                    "mcp_server_registry._num ignored invalid env %s: %s",
+                    env_name,
+                    type(exc).__name__,
+                )
         yval = yaml_vals.get(yaml_key)
         if isinstance(yval, (int, float)):
             return float(int(yval) if as_int else yval)
@@ -1419,8 +1423,11 @@ class McpServerRegistry:
                     if current is not None and current.cancelling():
                         try:
                             await task
-                        except asyncio.CancelledError:
-                            pass  # scanner 本身的取消，外部取消在下方继续传播
+                        except asyncio.CancelledError as exc:
+                            logger.debug(
+                                "mcp_server_registry.stop_scanner ignored scanner CancelledError: %s",
+                                type(exc).__name__,
+                            )  # scanner 本身的取消，外部取消在下方继续传播
                         raise
                 except Exception:
                     logger.exception("[McpServerRegistry] scanner shutdown failed")
@@ -1501,8 +1508,11 @@ class McpServerRegistry:
             try:
                 await asyncio.wait_for(self._scanner_stop.wait(), timeout=timeout)
                 return
-            except asyncio.TimeoutError:
-                pass
+            except asyncio.TimeoutError as exc:
+                logger.debug(
+                    "mcp_server_registry._scanner_loop poll timeout: %s",
+                    type(exc).__name__,
+                )
 
     async def _discover(
         self, name: str, config: Mapping[str, Any], scan_params: Mapping[str, str] | None = None
