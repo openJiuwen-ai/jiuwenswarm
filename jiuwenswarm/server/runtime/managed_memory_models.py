@@ -28,7 +28,7 @@ def host_media_defaults(config):
         connection = resolve_multimodal_connection(config, kind)
         url = connection["api_base"].rstrip("/")
         model = connection["model_name"]
-        if not model or not url:
+        if not model or not url or any("${" in value for value in (model, url, connection["api_key"])):
             result[slot] = {"enabled": False}
             continue
         provider = "openai"

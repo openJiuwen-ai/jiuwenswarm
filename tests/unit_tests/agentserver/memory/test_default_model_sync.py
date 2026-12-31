@@ -316,7 +316,12 @@ def test_background_updates_coalesce_and_stay_with_original_listener(monkeypatch
 
 
 def test_managed_media_defaults_sync_on_start_and_reload(tmp_path, monkeypatch):
-    pytest.importorskip("jiuwen_memory.api")
+    server = Mock()
+    server.handler_cls.return_value = BaseHTTPRequestHandler
+    server.authenticator.mode.return_value = "test"
+    server.configuration.update_defaults.return_value = {"applied": True}
+    update = server.video_library.models.update_host_defaults
+    monkeypatch.setattr(managed, "_build_server", lambda *_args: server)
     monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path)
     service = managed.ManagedMemoryHttp()
     config = model_config("main")
@@ -325,18 +330,33 @@ def test_managed_media_defaults_sync_on_start_and_reload(tmp_path, monkeypatch):
             "api_base": "https://example.invalid/v1", "api_key": "test-media-key",
             "model_name": kind, "client_provider": "OpenAI",
         }}
-    options = {"sdk": {"globals": {"embedder_dim": 64}, "embedder": {
-        "default": {"target": "hashing", "params": {"tokenizer": "default"}},
-    }}}
-    service.start(config, options)
     try:
-        models = service._listener.server.video_library.models
-        security = _build_security_provider("local", "developer")()
-        initial = models.read(security)["models"]
+        assert service.start(config, {})["running"]
+        assert update.call_count == 1
+        initial = update.call_args.args[0]
         assert initial["vision"]["model"] == "video"
         assert initial["asr"]["model"] == "audio"
+        assert initial["asr"]["enabled"]
         config["models"]["audio"]["enabled"] = False
         service.sync_default_model(config)
-        assert not models.read(security)["models"]["asr"]["enabled"]
+        assert update.call_count == 2
+        assert not update.call_args.args[0]["asr"]["enabled"]
     finally:
         service.stop()
+
+
+def test_legacy_server_without_video_library_accepts_media_sync():
+    managed._sync_media_defaults(SimpleNamespace(), {"vision": {"enabled": False}}, "local", "developer")
+
+
+@pytest.mark.parametrize("field", ["model_name", "api_base", "api_key"])
+def test_unresolved_media_settings_disable_only_affected_slot(field):
+    connection = {"model_name": "media", "api_base": "https://example.invalid/v1",
+                  "api_key": "test-key", "client_provider": "OpenAI"}
+    config = {"models": {
+        "video": {"enabled": True, "model_client_config": {**connection, field: "${UNSET}"}},
+        "audio": {"enabled": True, "model_client_config": connection},
+    }}
+    defaults = managed.host_media_defaults(config)
+    assert defaults["vision"] == {"enabled": False}
+    assert defaults["asr"]["enabled"]

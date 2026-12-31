@@ -171,7 +171,16 @@ def test_unknown_mode_falls_back_to_local():
 
 
 @pytest.mark.asyncio
-async def test_local_video_tool_uses_host_session(monkeypatch):
+@pytest.mark.parametrize("partial_sdk", [False, True])
+async def test_local_video_tool_uses_host_session(monkeypatch, partial_sdk):
+    if partial_sdk:
+        class PartialProvider(_FakeAgentMemoryProvider):
+            def __init__(self, *, tool_default_project="", **kwargs):
+                super().__init__(**kwargs)
+                self.default = tool_default_project
+
+        monkeypatch.setattr(adapter_mod, "AgentMemoryMemoryProvider", PartialProvider)
+
     from jiuwenswarm.server.runtime.attachments import memory_video
 
     provider = jrb._instantiate_memory_provider(

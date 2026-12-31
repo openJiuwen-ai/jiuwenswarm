@@ -195,3 +195,53 @@ async def test_http_portal_uses_remote_runtime_and_leaves_service_alive(config):
         httpd.server_close()
         thread.join(timeout=2)
         server.close(wait=True)
+
+
+def test_swarm_media_changes_are_visible_in_portal_settings(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime import managed_memory_http as managed
+
+    monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    config = {"models": {
+        kind: {"enabled": True, "model_client_config": {
+            "model_name": kind, "api_base": "https://example.invalid/v1",
+            "api_key": "test-media-key", "client_provider": "OpenAI",
+        }} for kind in ("audio", "video")
+    }}
+    options = {"sdk": {"globals": {"embedder_dim": 64}, "embedder": {
+        "default": {"target": "hashing", "params": {"tokenizer": "default"}},
+    }}}
+    service = managed.ManagedMemoryHttp()
+    try:
+        started = service.start(config, options)
+        origin = started["base_url"]
+        request = Request(origin + "/portal/api/launch", json.dumps({
+            "write_target": {"space": "", "agent": "main_agent", "session": ""},
+        }).encode(), headers={
+            "Origin": origin, "Authorization": "Bearer " + started["api_key"],
+            "Content-Type": "application/json",
+        })
+        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+            browser = Browser(json.load(response)["portal_url"])
+
+        def read_models():
+            request = Request(browser.origin + "/v1/portal-videos/settings", headers={
+                "Origin": browser.origin, "X-Memory-Portal-Browser": "1",
+                "X-Memory-Portal-Session": browser.session,
+            })
+            with browser.opener.open(request, timeout=10) as response:
+                return json.load(response)["models"]
+
+        initial = read_models()
+        assert initial["vision"]["model"] == "video"
+        assert initial["asr"]["model"] == "audio"
+        assert initial["asr"]["enabled"] is True
+
+        config["models"]["audio"]["enabled"] = False
+        config["models"]["video"]["model_client_config"]["model_name"] = "updated-video"
+        service.sync_default_model(config)
+        updated = read_models()
+        assert updated["vision"]["model"] == "updated-video"
+        assert updated["asr"]["enabled"] is False
+    finally:
+        service.stop()

@@ -1259,8 +1259,11 @@ def _instantiate_memory_provider(
                     if tool_name == "agent_memory_video_submit":
                         from jiuwenswarm.server.runtime.attachments.memory_video import submit_chat_video
 
-                        if provider_projects:
-                            args = self.resolve_tool_arguments(tool_name, args)
+                        resolve = getattr(self, "resolve_tool_arguments", None)
+                        if scene == "agent" and callable(resolve):
+                            args = resolve(tool_name, args)
+                        elif scene == "agent" and not args.get("project"):
+                            args = {**args, "project": default_project}
                         result = await submit_chat_video(
                             self._ensure_client(), self.bound_scope(), session_id, args,
                             local_home=options.get("local_home"),
