@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_08 / event-stream-protocol |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`：executor.py（事件构造 / 缓冲 / task 管线）、markdown_stream.py、skill_turbo_tools.py（tool 层转发）、rails/artifact_rail.py、rails/delivery_summary_rail.py；外层 interface_deep.py（HITL 三件套 / invocation_paused） |
-| 最近一次修订日期 | 2026-12-18 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | [[F_16]]（分段任务进展）、[[F_15]]（按外层待办状态展示阶段）、[[F_02]]（横幅与中断协议）、[[B_03]]（终态补发） |
 
 ## 范围 / 边界
@@ -111,6 +111,12 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 | chat.error | error |
 
    横幅特判：chat.delta 且带 `_bubble_progress` → `content_chunk`（剥 `_bubble_progress` 与 task_id）。映射表未命中的 chat.\* 事件按原 event_type 直传；tool_call / tool_result / tool_update 类**未进映射即被外层静默丢弃**。
+
+   分段与批次转发 `write_file` 的 `chat.tool_call` 和 `chat.tool_update` 时，按技能策略
+   `omit_write_content_files` 匹配当前任务运行目录下的文件名。相对路径以智能体当前工作目录为基准，
+   含 `..` 的等价路径也应命中。命中时仅将父会话事件副本中的
+   `arguments.content` 替换为 `[内部进度文件正文已省略]`。原始工具参数、实际写盘内容、
+   调用 ID、文件路径、状态和结果保持不变。其他路径或未配置策略的技能原样转发。
 
 4. **task.update OOB**：`_push_task_event_out_of_band` → `AgentWebSocketServer.send_push`——绕过父会话 FIFO，解决数千页生成 delta 淹没 FIFO 致任务列表滞后；task.start / task.complete 留 FIFO 与 chat.\* 同步推进。OOB 消息结构：
 

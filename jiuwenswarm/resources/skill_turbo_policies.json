@@ -2,6 +2,7 @@
   "pptx-craft": {
     "batch_execution": true,
     "protect_delivery": true,
+    "omit_write_content_files": ["native_progress.json"],
     "fallback_mcp_servers": ["pptx-lazy", "pptx-mcp"]
   }
 }
