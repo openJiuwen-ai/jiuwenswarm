@@ -138,9 +138,9 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             )
             child = None
         elif kind == "agent_group":
-            package = load_agent_group_package_bundle(
-                resolve_agent_group_dir(definition)
-            )
+            from jiuwenswarm.common.extension_cache import load
+
+            package = load("group", resolve_agent_group_dir(definition), load_agent_group_package_bundle)
             template = package.templates["leader"]
             child = TeamAgentSpec.model_validate(
                 spec.model_dump(mode="json", exclude={"build_context"})

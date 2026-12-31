@@ -316,7 +316,9 @@ class PluginRuntimeManager:
         manifest_path = path / "manifest.json"
         if not manifest_path.is_file():
             return None
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        from jiuwenswarm.common.extension_cache import load
+
+        manifest = load("manifest", manifest_path, lambda p: json.loads(p.read_text(encoding="utf-8-sig")))
         raw_version = manifest.get("version")
         version = raw_version.strip() if isinstance(raw_version, str) else ""
         metadata = manifest.get("metadata") or {}

@@ -301,9 +301,9 @@ def _apply_agent_group(
             resolve_agent_group_dir,
         )
 
-        package = load_agent_group_package_bundle(
-            resolve_agent_group_dir(agent_group_name)
-        )
+        from jiuwenswarm.common.extension_cache import load
+
+        package = load("group", resolve_agent_group_dir(agent_group_name), load_agent_group_package_bundle)
     templates = package.templates
     package_dir = package.package_dir
     # The metadata key stays for existing readers; ``agent_group_name`` is the
@@ -462,7 +462,9 @@ def _apply_design_agent_group(spec: Any, agent_group_name: str) -> None:
     )
     from openjiuwen.agent_teams.schema.deep_agent_spec import ProgressiveToolSpec
 
-    templates = load_agent_group_package(resolve_agent_group_dir(agent_group_name))
+    from jiuwenswarm.common.extension_cache import load
+
+    templates = load("members", resolve_agent_group_dir(agent_group_name), load_agent_group_package)
     leader_base = spec.agents.get("leader")
     if leader_base is None or spec.agents.get("teammate") is None:
         raise ValueError(

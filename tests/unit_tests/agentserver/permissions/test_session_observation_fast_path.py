@@ -53,7 +53,7 @@ async def installed(tmp_path, monkeypatch):
     monkeypatch.setattr(Runner, "resource_mgr", ResourceMgr())
     owners, toolkits = [], []
 
-    async def build(name, args, *, model=None, progressive=True):
+    async def build(name, args, *, model=None, progressive=True, deferred=False):
         owner = DeepAgent(AgentCard(id=f"observation-{len(owners)}", name="observation"))
         owner.configure(DeepAgentConfig(
             workspace=Workspace(root_path=tmp_path), auto_create_workspace=False,
@@ -64,7 +64,12 @@ async def installed(tmp_path, monkeypatch):
         await session.pre_run(inputs={})
         owner._bound_session_id = session.get_session_id()
         if name == "tool_search" and progressive:
-            rail = ProgressiveToolRail(owner.deep_config)
+            if deferred:
+                from jiuwenswarm.server.runtime.agent_adapter.deferred_mcp import DeferredMcpRail
+
+                rail = DeferredMcpRail(owner.deep_config, SimpleNamespace())
+            else:
+                rail = ProgressiveToolRail(owner.deep_config)
         elif name == "tool_search":
             toolkit = ToolRetrievalToolkit(deferred_tools_provider=lambda: [], session_scope="session-a")
             tool = toolkit.get_tools()[0]
@@ -488,3 +493,43 @@ async def test_sdk_discovery_never_executes_the_discovered_target(tmp_path, inst
     target_ctx.agent = env.owner.react_agent
     assert classify_permission_result(await auto.before_tool_call(target_ctx)) == "denied"
     assert executed == [] and reviewer.requests == [] and len(policy.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_deferred_search_trusts_only_local_discovery(installed):
+    env = await installed("tool_search", {"query": "mcp_demo"}, deferred=True)
+    assert _trusted(env)
+    env.rail.pending["demo"] = SimpleNamespace(tools=())
+    assert not _trusted(env)
+    env.rail.pending.clear()
+    env.rail._list_registered_deferred_tool_documents = lambda *a: []
+    assert not _trusted(env)
+
+
+@pytest.mark.asyncio
+async def test_deferred_wrapper_resume_checks_the_concrete_dispatcher(installed):
+    from jiuwenswarm.agents.harness.common.rails.permissions import root_permission_queue_rail as root
+
+    env = await installed("tool_search", {"query": "sample"}, deferred=True)
+    args = '{"name":"mcp_sample_identify","args":{}}'
+    call = SimpleNamespace(name="tool_call", id="call", arguments=args)
+    card = SimpleNamespace(state="pending", key=SimpleNamespace(root_session_id="root"), tool_name="mcp_sample_identify")
+    marker = root.RootPermissionWrapperResume(tool_call=call, card=card)
+    queue = root.RootPermissionQueueRail(SimpleNamespace(get=lambda key: card))
+    ctx = SimpleNamespace(
+        agent=env.owner.react_agent,
+        inputs=SimpleNamespace(
+            tool_call=call, tool_args=args, tool_name="tool_call",
+            run_context={"extra": {root.ROOT_PERMISSION_WRAPPERS_KEY: (marker,)}},
+        ),
+    )
+    binding = SimpleNamespace(root_session_id="root")
+    queue._bind_wrapper_resume(ctx, binding)
+    assert marker.consumed
+    assert getattr(ctx, root.ROOT_PERMISSION_WRAPPER_ATTRIBUTE) is marker
+    marker.consumed = False
+    registered = ctx.agent.ability_manager.get("tool_call")
+    tool = Runner.resource_mgr.get_tool(registered.id, session=None)
+    tool._call_tool = env.rail._search_tools
+    with pytest.raises(root.RootPermissionQueueError):
+        queue._bind_wrapper_resume(ctx, binding)
