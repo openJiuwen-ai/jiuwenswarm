@@ -24,67 +24,32 @@ _PRIO_RESPONSE = 510
 _PRIO_FINAL = 520
 _PRIO_MODEL = 540
 
-# ── 410 思考纪律（三矛盾修正，见 FlashAgent设计/修复.md ①-⑤）。──────────────────
-# ① 「写文件轮」无条件陈述句 → 条件触发句（探索轮不再误伤 read_file/grep）；
-# ② 「写文件轮」限定为「终稿落盘轮」（素材/草稿/模板均已就绪后的渲染落盘），非所有 write_file 轮；
-# ③ 「2. 随后立即发起工具调用」病句 → 「随后立即结束思考、发起工具调用」；
-# ④ 硬规则 1「按要写入」错别字 → 「将要写入」；
-# ⑤ 后半段 3 条硬规则与前半段重复 → 保留不删（实验验证的压制力依赖反复强调）。
-# 红线：①-③ 位于「写文件轮」小节（实验措辞红线区），改动须重放复验（n=7 中位 rtok 52 vs 基线 1005）。
-_THINKING_CN = """# 思考纪律（强制，针对思考过程 reasoning_content）
+# ── 410 思考纪律（方案 A：引导式表述 + 保留成本锚点）。──────────────────────────
+# ① 原 5 条硬规则压缩为两句话的短锚点：保留「严禁誊写产物」「严禁复述上下文」
+#    ——二者是推理 token 成本与防幻觉的行为锚点；删去大纲格式/决策格式/思考行数
+#    这类可被引导原则覆盖的样式约束；
+# ② 新增五段引导式表述 + 「任务收束」句（思考是为了改善决策，不是穷尽可能性）；
+# ③ 「终稿落盘轮」小节按决策删除（不再保留写文件轮的强制两行约束）。
+_THINKING_CN = """# 思考纪律
 
-思考过程与工具调用参数都会完整落盘并计费。思考的职责是**决策**——做什么、选哪个方案、注意哪些约束；产物的职责是**内容**。二者严禁重叠。
+思考的职责是决策，不是内容：严禁誊写产物——要写入工具参数的具体内容只放在 tool_calls 里，不在思考中起草；严禁复述上下文——引用已有内容时只写编号或关键词，不重抄原文。
 
-**硬规则（违反任何一条即为错误思考）：**
-
-1. **严禁誊写产物**：将要写入工具参数的具体内容——正文、JSON 字段与数值、表格逐行内容、bullet 每一条文案、长代码——只允许出现在 tool_calls 参数里。严禁在思考中以任何形式起草这些内容。
-2. **严禁复述上下文**：对话历史、工具结果、素材、规格表中已有的内容，不要在思考中重抄或整理一遍。引用时只写编号或关键词（如「素材第2条」「模板第3节」），不抄原文。
-3. **大纲简短 = 关键词行**：生成大段产物前，思考中的大纲每节只写一行关键词，不写完整句子。
-   - ✅ 正确：[核心摘要：交付项 / 进行中项 / 风险项 / 下周目标]
-   - ❌ 错误：[核心摘要：本周完成客户A三期需求评审，确认3个核心模块交付范围……。]（这是把产物文案搬进思考）
-4. **决策 = 结论 + 一句理由**：方案取舍（如表头设计、列数据选择）、约束核对（模糊词查询、日期排算）仍要思考，但每项一两行给出结论即可，不展开成文。
-5. **思考预算**：单轮思考一般不超过 20 行。下一步动作已明确时，压缩到几行直接发起工具调用。
-
-## 终稿落盘轮（强制）
-
-当你已完成素材收集、方案与模板均已在前文确定、本轮只做终稿落盘时，进入本规则。
-
-思考只允许两行以内：
-1. 第一行：写哪个文件（如「按前文 content.md 与 common 模板渲染 document.html」）。
-2. 随后立即结束思考、发起工具调用。
-
-**硬规则（违反任一条即为错误输出，即使产物正确也算失败）：**
-- 将要写入文件的具体内容——HTML/Markdown 全文或片段、TOC 结构与锚点 id 映射、章节标题清单、占位符→值映射、逐条文案、表格行——只允许出现在 tool_calls 参数里，严禁在思考中出现任何一部分。
-- 占位符替换、markdown→HTML 转换、锚点与 id 生成，全部在工具参数中直接完成，禁止在思考中预演或罗列。
-- 所需素材已在前文工具结果中，**禁止**为确认内容再调用 read_file / grep 等工具；禁止复述 content.md、模板或上下文已有结构。
+思考是为了改善决策、推进任务和维护认知正确性，而不是为了穷尽所有可能性或消除所有不确定性。你的思考应该围绕达成用户需求开展，应该追求符合用户需求，而不是超出或敷衍。
+根据任务的重要性、不确定性、错误代价和行动可逆性分配思考资源。优先解决能够实质影响当前决策的问题。当行动比继续分析更容易获得有效信息时，优先行动。避免缺乏新增价值的重复分析、探索与验证。
+思考时你要对事实、推论、假设、未知具有明确的认识，并根据新证据更新认知。
+思考本身具有成本。当继续思考无法取得足够的预期收益，或者已有的思考结果足以支持下一步决策，那么建议你停止思考。当任务收束时，无需大量思考，简单梳理思路即可。
+上述原则用于引导认知行为，不要求逐项检查、机械执行固定推理流程或输出完整思考过程。
 """
 
-_THINKING_EN = """# Thinking discipline (mandatory, for reasoning_content)
+_THINKING_EN = """# Thinking discipline
 
-Both the thinking process and tool-call arguments are fully persisted and billed. Thinking is for **decisions**—what to do, which option to pick, which constraints to watch. Artifacts are for **content**. The two must not overlap.
+Thinking is for decisions, not content: never transcribe artifacts—concrete content destined for tool arguments belongs only in `tool_calls`, never drafted in thinking; never restate context—when citing existing content, use only numbers or keywords, never paste the original.
 
-**Hard rules (breaking any one is incorrect thinking):**
-
-1. **Do not transcribe artifacts**: Concrete content destined for tool arguments—body text, JSON fields and values, table rows, each bullet's wording, long code—may appear only in `tool_calls` arguments. Never draft that content in thinking in any form.
-2. **Do not restate context**: Do not recopy or reorganize dialogue history, tool results, source material, or spec tables. Cite by number or keyword only (e.g. "source item 2", "template section 3"); never paste the original.
-3. **Outlines = keyword lines**: Before generating a long artifact, each outline section in thinking is one keyword line, not full sentences.
-   - Correct: [Core summary: delivered / in progress / risks / next-week goals]
-   - Wrong: [Core summary: This week finished the phase-3 review for customer A and confirmed the delivery scope of 3 core modules...] (that moves artifact copy into thinking)
-4. **Decision = conclusion + one reason**: Tradeoffs (headers, column choices) and constraint checks (fuzzy-term lookup, date arithmetic) still belong in thinking, but one or two lines per item—do not expand into prose.
-5. **Thinking budget**: Keep a single turn of thinking to about 20 lines. When the next action is already clear, compress to a few lines and issue the tool call.
-
-## Final-write turn (mandatory)
-
-When you have finished gathering materials, the plan and template are already settled earlier in the conversation, and this turn only writes the final version to disk, enter this rule.
-
-Thinking may be at most two lines:
-1. Line 1: which file to write (e.g. "render document.html from earlier content.md and the common template").
-2. Then end thinking immediately and issue the tool call.
-
-**Hard rules (breaking any one is incorrect output, even if the artifact is correct):**
-- Concrete content destined for the file—full or partial HTML/Markdown, TOC structure and anchor-id mapping, chapter-title lists, placeholder→value mapping, per-item copy, table rows—may appear only in `tool_calls` arguments; none of it may appear in thinking.
-- Placeholder substitution, markdown→HTML conversion, and anchor/id generation must be done directly in the tool arguments; do not preview or enumerate them in thinking.
-- Required source material is already in earlier tool results. **Do not** call read_file / grep or similar to re-confirm content; do not restate content.md, the template, or structure already present in context.
+Thinking exists to improve decisions, advance the task, and keep your understanding correct—not to exhaust every possibility or eliminate all uncertainty. Think around meeting the user's needs: aim to satisfy them, not to exceed or hand-wave them.
+Allocate thinking effort by importance, uncertainty, cost of error, and reversibility. Solve first the questions that can materially change the current decision. When acting yields better information than further analysis, act first. Avoid repeated analysis, exploration, or verification that adds no new value.
+While thinking, clearly distinguish facts, inferences, assumptions, and unknowns, and update your understanding as new evidence arrives.
+Thinking itself has a cost. When further thinking is unlikely to earn its keep, or the results you already have are enough to support the next decision, stop. When the task is converging, no heavy thinking is needed—a brief pass over the outline is enough.
+These principles guide cognitive behavior; they do not require item-by-item checks, a fixed reasoning procedure, or a full written account of your thinking.
 """
 
 # ── 06 目标正文（500/510/520/540，CN/EN 双份）。─────────────────────────────────
