@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / market-sources-and-distribution |
 | 关联模块 | jiuwenswarm/server/runtime/skill/{source_registry.py, artifact_security.py} + skill_manager.py 市场渠道段 |
-| 最近一次修订日期 | 2026-10-31 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | 暂无（初版建档） |
 
 ## 范围 / 边界
@@ -71,9 +71,11 @@ host 匹配走 `_team_skills_hub_host_matches_rule`（支持规则式匹配）�
 
 `TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS` 为空时使用内置默认 `openjiuwen-market.obs.*.myhuaweicloud.com`，不含回环地址；本地 mock Hub 显式配置该变量。
 
-### 安全解压（zip-slip 防护）
+### 安全解压（zip-slip 与解压炸弹防护）
 
 `_safe_extract_zip_members_into` / `_safe_extract_zip_bytes_to_dir` / `_safe_extract_tar_to_dir` / `_detect_archive_format`（zip / tar 识别）+ `_extract_archive_bytes_to_dir` 统一分发。所有解压必须走这组函数——成员路径先归一再验证落在 dest 内，禁止直接 `zf.extractall`。
+
+解压预算（N6）：条目数 ≤ `_ARCHIVE_MAX_ENTRIES`（200）、解压总量 ≤ `_ARCHIVE_MAX_TOTAL_BYTES`（50 MiB）、单条目压缩比 ≤ `_ARCHIVE_MAX_COMPRESSION_RATIO`（100，仅 ZIP 可按 `compress_size` 判定）；拷贝按 `_ARCHIVE_COPY_CHUNK_BYTES`（64 KiB）分块并累计实际字节，超预算抛 `RuntimeError` 中止安装。TAR 使用流式读模式（`r|*`）逐成员校验条目数与声明大小，禁止在校验前 `getmembers()` 全量物化；被跳过的成员同样计入声明总量上限。
 
 ## 内置渠道契约
 
@@ -109,6 +111,7 @@ token 三件套（`handle_skills_clawhub_get_token / set_token`，token 存账�
 - **N3（解压必走安全函数）**：任何渠道的 zip/tar 解压必须经 `_safe_extract_*` 家族；新增渠道不得自写解压。
 - **N4（异步任务进程共享）**：SkillNet 任务表模块级共享；`install_status` 轮询与后台任务跨 manager 实例可见。改任务结构需兼容多实例并发写。
 - **N5（渠道错误码稳定）**：`source_misconfigured` / `source_unavailable` / `artifact_descriptor_invalid` / `artifact_checksum_mismatch` / `artifact_signature_invalid` 是对外契约（前端 / 工具层展示依赖），重命名 = 破坏性变更。
+- **N6（解压预算）**：任何 zip/tar 解压必须执行条目数、解压总量与（ZIP）压缩比预算，超限以 `RuntimeError` 拒绝；预算检查必须先于整包解压（TAR 流式逐成员校验，禁止先 `getmembers()`）。
 
 ## 修改检查单
 
@@ -116,7 +119,7 @@ token 三件套（`handle_skills_clawhub_get_token / set_token`，token 存账�
 - 改 HMAC 契约（算法 / scope / 签名输入格式）→ 属**破坏性变更**：`_HMAC_SCOPE` 是冻结作用域，发布侧与验证侧必须同步升级。
 - 改下载逻辑 → 核对三个白名单断言点未被绕过；新增下载入口必须先加断言。
 - 改 SkillNet 异步链路 → 确认 install_status 轮询（工具层 0.5s 间隔）、complete_hook、多实例任务表共享三件事都未破坏。
-- 改 zip/tar 解压 → 跑 zip-slip 用例（含 `..` 穿越、绝对路径成员、Windows 盘符成员）。
+- 改 zip/tar 解压 → 跑 zip-slip 用例（含 `..` 穿越、绝对路径成员、Windows 盘符成员）与预算用例（超条目 / 超总量 / 超压缩比 / tar.gz 流式提前拒绝）。
 
 ## 与其它 spec 的关系
 

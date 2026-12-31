@@ -1,0 +1,40 @@
+# 技能归档解压缺少条目数/总量/压缩比上限（zip bomb 防护）
+
+## 元信息
+
+| 项 | 值 |
+|---|---|
+| 类型 | bugfix |
+| 编号 / slug | B_07 / skill-archive-limits |
+| 关联模块 | `jiuwenswarm/server/runtime/skill/skill_manager.py`（`_safe_extract_zip_members_into` / `_safe_extract_tar_to_dir`） |
+| 归档日期 | 2026-12-31 |
+| 关联 spec | S_03_market-sources-and-distribution.md（安全解压 / N6 / 修改检查单） |
+| 发现渠道 | 安全评审（归档解压资源上限缺失） |
+
+## 复现场景
+
+技能可从 ClawHub / SkillNet / Team Skills Hub 等渠道下载 ZIP / TAR 后解压。下载阶段虽有 `max_bytes` 上限，但解压阶段：
+
+- ZIP 仅做 Zip Slip 路径校验，逐条 `read()` 整文件读入内存，无条目数 / 累计字节 / 压缩比限制；
+- TAR 仅做路径与链接校验，无条目数与累计大小限制；
+- 高压缩比归档（zip bomb / tar.gz bomb）可在解压阶段放大内存与磁盘占用，甚至耗尽资源。
+
+## 根因
+
+`_safe_extract_*` 家族只防路径穿越，未把解压资源消耗纳入安全边界；`_safe_extract_tar_to_dir` 原先还先 `tf.getmembers()` 全量物化成员，导致 tar.gz 在校验前已解压完整数据流。
+
+## 修复口径
+
+- 新增解压预算常量：条目数 ≤ 200、解压总量 ≤ 50 MiB、单条目压缩比 ≤ 100（仅 ZIP 可按 `compress_size` 判定）、拷贝分块 64 KiB；
+- ZIP：条目数与声明大小前置校验，按块拷贝并累计实际字节，超限抛 `RuntimeError`；
+- TAR：改为流式读模式（`r|*`）逐成员校验条目数与声明大小，不再 `getmembers()` 全量物化；被跳过成员同样计入声明总量上限；拷贝按块累计实际字节；
+- 正常技能包（条目 < 200、解压 < 50 MiB、压缩比 < 100）行为不变。
+
+## 拒绝的方案
+
+- 依赖下载阶段 `max_bytes` 兜底：下载限制的是压缩后体积，无法约束解压放大；
+- 直接调用 `zf.extractall` / `tf.extractall`：绕过路径校验与预算检查。
+
+## 测试
+
+- `tests/unit_tests/server/test_skill_manager_archive_limits.py`（8 例）：正常 ZIP/TAR 解压、ZIP 超条目 / 超总量 / 超压缩比、TAR 超条目 / 超总量、tar.gz 超大成员在解压前拒绝且不落盘。

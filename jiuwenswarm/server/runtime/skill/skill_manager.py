@@ -5791,18 +5791,32 @@ class SkillManager:
 
     @staticmethod
     def _safe_extract_tar_to_dir(tar_path: Path, dest_dir: Path) -> None:
-        """Extract TAR/TAR.GZ/TGZ safely into dest_dir."""
+        """Extract TAR/TAR.GZ/TGZ safely into dest_dir.
+
+        Uses streaming read mode (``r|*``) and checks entry count / declared size
+        per member before reading its payload, so a tar.gz bomb is rejected
+        without decompressing the whole archive first.
+        """
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(tar_path, "r:*") as tf:
-            members = tf.getmembers()
-            if len(members) > _ARCHIVE_MAX_ENTRIES:
-                raise RuntimeError(f"归档条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
+        with tarfile.open(tar_path, "r|*") as tf:
             declared_total = 0
             actual_total = 0
-            for member in members:
+            entry_count = 0
+            for member in tf:
+                entry_count += 1
+                if entry_count > _ARCHIVE_MAX_ENTRIES:
+                    raise RuntimeError(f"归档条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
+                size = max(int(member.size or 0), 0)
                 raw = (member.name or "").replace("\\", "/")
                 if not raw or raw.startswith("/"):
+                    # Skipped members are still bounded so tarfile cannot drain an
+                    # unbounded payload while advancing to the next header.
+                    declared_total += size
+                    if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
+                        raise RuntimeError(
+                            f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
+                        )
                     continue
                 if "\0" in raw:
                     raise RuntimeError("归档包含非法文件名")
@@ -5822,7 +5836,7 @@ class SkillManager:
                 if member.isdir():
                     dest_path.mkdir(parents=True, exist_ok=True)
                     continue
-                declared_total += max(int(member.size or 0), 0)
+                declared_total += size
                 if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
                     raise RuntimeError(
                         f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"

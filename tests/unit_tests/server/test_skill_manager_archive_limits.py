@@ -33,6 +33,16 @@ def _tar_path(tmp_path: Path, entries: dict[str, bytes]) -> Path:
     return tar_path
 
 
+def _tar_gz_path(tmp_path: Path, entries: dict[str, bytes]) -> Path:
+    tar_path = tmp_path / "artifact.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return tar_path
+
+
 def test_normal_zip_extracts(tmp_path: Path):
     dest = tmp_path / "out"
     data = _zip_bytes({"SKILL.md": b"# skill\n", "sub/a.txt": b"hello"})
@@ -91,3 +101,14 @@ def test_tar_rejects_total_size_over_budget(
     tar_path = _tar_path(tmp_path, {"a.txt": b"0123456789ABC"})
     with pytest.raises(RuntimeError, match="解压后超过上限"):
         SkillManager._safe_extract_tar_to_dir(tar_path, tmp_path / "out")
+
+
+def test_tar_gz_rejects_oversized_member_before_extracting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(skill_manager, "_ARCHIVE_MAX_TOTAL_BYTES", 1024)
+    tar_path = _tar_gz_path(tmp_path, {"bomb.bin": b"\0" * (2 * 1024 * 1024)})
+    dest = tmp_path / "out"
+    with pytest.raises(RuntimeError, match="解压后超过上限"):
+        SkillManager._safe_extract_tar_to_dir(tar_path, dest)
+    assert not (dest / "bomb.bin").exists()
