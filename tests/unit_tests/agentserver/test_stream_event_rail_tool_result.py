@@ -6,8 +6,9 @@
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.core.runner.callback import AbortError
@@ -16,6 +17,7 @@ from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import InvokeInputs, ToolCallInputs
 from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode
 from openjiuwen.core.sys_operation.local.fs_operation import FsOperation
+from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.harness.tools.todo import TodoCreateTool, TodoListTool, TodoModifyTool
 from openjiuwen.harness.tools.todo_store import TodoItems, TodoResult, TodoSnapshot
 
@@ -38,6 +40,7 @@ from jiuwenswarm.agents.harness.flash.tools.flash_todo import UnifiedTodoTool
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import (
     reset_skill_turbo_context,
 )
+from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import LedgerBusy
 from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
     get_skill_turbo_outer_todo_active,
 )
@@ -78,6 +81,75 @@ def _ctx(session: _FakeSession, *, exception: object = None):
             tool_result=SimpleNamespace(success=False, data=None, error=""),
         ),
     )
+
+
+@pytest.mark.parametrize("shape", ["tool_output", "json", "json_result", "json_data", "dict", "failure"])
+@pytest.mark.parametrize("normalize", [True, False])
+async def test_standard_save_receipt_survives_tool_normalization(monkeypatch, shape, normalize):
+    from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
+        PRE_NORMALIZE_RESULT_KEY, ToolResultNormalizeRail,
+    )
+    from jiuwenswarm.server.runtime.skill_turbo import execution_contract
+    from jiuwenswarm.server.runtime.skill_turbo.live_edit_handoff import save_receipt
+
+    ctx = _ctx(_FakeSession())
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = "save_pptx"
+    receipt = {
+        "status": "saved", "saveStatus": "saved", "revision": 7, "documentId": "ppt-1",
+        "deliveryOwnership": "verified", "deliveryStatus": "delivered", "deliverySyncRequired": False,
+        "deliveryPath": str(Path.cwd() / "final.pptx"), "deliveryHash": "b" * 64,
+    }
+    ctx.inputs.tool_result = {
+        "tool_output": ToolOutput(success=True, data=receipt),
+        "json": json.dumps(receipt),
+        "json_result": json.dumps({"result": json.dumps(receipt)}),
+        "json_data": json.dumps({"success": True, "data": receipt}),
+        "dict": {"result": json.dumps(receipt)},
+        "failure": ToolOutput(success=False, data=receipt, error="save failed"),
+    }[shape]
+    record = AsyncMock()
+    monkeypatch.setattr(execution_contract, "record_standard_save", record)
+    await ToolResultNormalizeRail(normalize_enabled=normalize, llm_render_enabled=False).after_tool_call(ctx)
+    await JiuSwarmStreamEventRail().after_tool_call(ctx)
+    assert PRE_NORMALIZE_RESULT_KEY not in ctx.extra
+    if shape == "failure":
+        record.assert_not_awaited()
+    else:
+        record.assert_awaited_once()
+        assert save_receipt(record.await_args.args[1]) == receipt
+
+
+@pytest.mark.parametrize("error", [KeyError("bad key"), TypeError("bad ledger"), LedgerBusy("busy")])
+async def test_standard_save_ledger_failure_preserves_tool_frame(monkeypatch, caplog, error):
+    from jiuwenswarm.server.runtime.skill_turbo import execution_contract
+
+    session = _FakeSession()
+    ctx = _ctx(session)
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = "save_pptx"
+    ctx.inputs.tool_result = {"result": "saved", "success": True}
+    rail = JiuSwarmStreamEventRail()
+    rail._inflight_tool_calls["call_1"] = ctx.inputs.tool_call
+    monkeypatch.setattr(execution_contract, "record_standard_save", AsyncMock(side_effect=error))
+    await rail.after_tool_call(ctx)
+    assert "call_1" not in rail._inflight_tool_calls
+    assert session.outputs[0].payload["tool_result"]["raw_output"] == ctx.inputs.tool_result
+    assert "保存回执" in caplog.text
+
+
+@pytest.mark.parametrize("stop", [asyncio.CancelledError(), _pending_approval_exception()])
+async def test_standard_save_propagates_stop_and_resets_context(monkeypatch, stop):
+    from jiuwenswarm.agents.harness.common.rails import stream_event_rail
+    from jiuwenswarm.server.runtime.skill_turbo import execution_contract
+
+    ctx = _ctx(_FakeSession())
+    ctx.inputs.tool_name = ctx.inputs.tool_call.name = "save_pptx"
+    ctx.inputs.tool_result = {"result": "saved", "success": True}
+    reset = Mock(wraps=reset_skill_turbo_context)
+    monkeypatch.setattr(stream_event_rail, "reset_skill_turbo_context", reset)
+    monkeypatch.setattr(execution_contract, "record_standard_save", AsyncMock(side_effect=stop))
+    with pytest.raises(type(stop)):
+        await JiuSwarmStreamEventRail().after_tool_call(ctx)
+    reset.assert_called_once_with(ctx)
 
 
 async def _invoke_turn(rail, session, query, sid="sess-1"):

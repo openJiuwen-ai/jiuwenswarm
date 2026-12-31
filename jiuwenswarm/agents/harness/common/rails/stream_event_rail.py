@@ -22,6 +22,7 @@ from openjiuwen.core.foundation.llm import (
     AssistantMessage,
     ToolMessage,
 )
+from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.session.agent import Session
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.stream import OutputSchema
@@ -515,6 +516,29 @@ from jiuwenswarm.server.runtime.skill_turbo.context_binding import (  # noqa: E4
     reset_skill_turbo_context,
     skill_turbo_resume_answers,
 )
+
+
+def _standard_save_payload(ctx: AgentCallbackContext, pre_normalized: Any) -> Any:
+    inputs = ctx.inputs
+    if not isinstance(inputs, ToolCallInputs) or inputs.tool_name != "save_pptx":
+        return None
+    if ctx.session is None or ctx.exception is not None or was_skipped(ctx):
+        return None
+    result = inputs.tool_result
+    if getattr(result, "success", None) is False or _infer_tool_result_error(result):
+        return None
+
+    # 归一会将原生 status 改名为 biz_status。保留原始 JSON 和结构化回执，
+    # ToolOutput 等对象则使用归一后的 data；关闭归一时直接读对象的 data。
+    raw = pre_normalized if pre_normalized is not None else result
+    if isinstance(raw, str):
+        return raw
+    payload = _structured_tool_result_payload(raw)
+    if payload is not None:
+        return payload
+    if isinstance(result, dict):
+        return result.get("data", result)
+    return getattr(result, "data", None)
 
 
 class JiuSwarmStreamEventRail(DeepAgentRail):
@@ -1937,13 +1961,23 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     # ------------------------------------------------------------------
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
-        # 复位全部 skill_turbo ContextVar 绑定（幂等；不依赖 session 状态，
-        # 消除 session-is-None 路径漏 reset adapter/metadata 的隐患）
-        reset_skill_turbo_context(ctx)
         # 提前 return 路径（todo nudge / 中断 / HITL）也要清理归一 rail 写入的
         # 透传引用，避免污染同 invoke 内后续工具帧的 raw_output。
         extra = ctx.extra if isinstance(getattr(ctx, "extra", None), dict) else {}
         pre_normalized = extra.pop(PRE_NORMALIZE_RESULT_KEY, None)
+        try:
+            payload = _standard_save_payload(ctx, pre_normalized)
+            if payload is not None:
+                from jiuwenswarm.server.runtime.skill_turbo.execution_contract import record_standard_save
+                await record_standard_save(ctx.session, payload)
+        except AbortError:
+            raise
+        except Exception:
+            # 回执登记失败时保留原工具结果，继续清理在途调用并广播工具帧。
+            logger.warning("[StreamEventRail] 标准编辑保存回执登记失败", exc_info=True)
+        finally:
+            # 交接记账需要当前工具的任务归属，异常、中断和无会话路径也必须复位。
+            reset_skill_turbo_context(ctx)
 
         session = ctx.session
         if session is None or not isinstance(ctx.inputs, ToolCallInputs):

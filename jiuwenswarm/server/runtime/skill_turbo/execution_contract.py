@@ -13,7 +13,8 @@ from pathlib import Path
 
 from .accelerator_registry import AcceleratorRegistry
 from .json_utils import extract_llm_json
-from .resume_context import isolated_skill_state
+from .live_edit_handoff import accepted_handoff, attach_save, matching_save, save_receipt
+from .resume_context import SkillStateError, isolated_skill_state
 from .segment_inputs import SegmentInputError, _file_record
 from .skill_run_ledger import SkillRunLedger, _read_book
 
@@ -208,11 +209,16 @@ async def prepare_contract(env, session, skill, inputs, *, resume_ctx=None):
     return stored
 
 
+def _allowed_accelerators(policy):
+    replaced = policy.get('standard_handoff', {}).get('replaced_stages', [])
+    return [s['id'] for s in policy['steps'] if s['mode'] == 'turbo' and s['id'] not in replaced]
+
+
 def check_scope(inputs, selected):
     policy = inputs.get('execution_contract')
     if policy is None:
         return
-    allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
+    allowed = _allowed_accelerators(policy)
     if any(name not in allowed for name in selected):
         raise SegmentInputError('blocked', 'execution_scope_violation')
 
@@ -222,7 +228,7 @@ def auto_selection(inputs, selected, *, explicit=False):
     if policy is None or explicit:
         check_scope(inputs, selected)
         return selected
-    allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
+    allowed = _allowed_accelerators(policy)
     actual = []
     for name in selected:
         if name not in allowed:
@@ -233,6 +239,33 @@ def auto_selection(inputs, selected, *, explicit=False):
     return actual
 
 
+async def record_standard_save(session, payload):
+    """保存回执与交接使用同一隔离台账。记账异常不改变原生工具返回值。"""
+    turn = current_turn(session)
+    if not turn or not turn.contracts:
+        return
+    data = save_receipt(payload)
+    if not data:
+        return
+    task_id = _outer_task_id()
+    for key, entry in turn.contracts.items():
+        policy = entry['policy']
+        target = policy.get('standard_handoff')
+        if not target or policy['task_id'] != task_id or target['document_id'] != data.get('documentId'):
+            continue
+        try:
+            async with isolated_skill_state(entry['session'], write=True) as state:
+                book = _read_book(state)
+                latest = book.get('execution_contracts', {}).get(key, {}).get('standard_handoff')
+                if latest != target or not attach_save(latest, data):
+                    continue
+                state.replace(SkillRunLedger.KEY, book)
+                await state.commit()
+                policy['standard_handoff'] = copy.deepcopy(latest)
+        except (SkillStateError, OSError, ValueError) as exc:
+            logger.warning('[ExecutionContract] 标准编辑保存回执登记失败: %s', exc)
+
+
 async def capture_delivery(paths, session_id):
     turn = current_turn()
     if turn is not None and turn.session_id != str(session_id):
@@ -240,12 +273,21 @@ async def capture_delivery(paths, session_id):
     # 先捕获归属，再读取文件；传输等待期间不能重新取当前任务。
     source = turn.source if turn else ''
     task_id = _outer_task_id()
+    policies = (entry['policy'] for entry in turn.contracts.values()) if turn else ()
+    targets = [policy for policy in policies if policy.get('standard_handoff') and policy['task_id'] == task_id]
 
     def capture():
         records = []
         for path in paths:
             try:
-                records.append(_file_record(Path(path).resolve()))
+                record = _file_record(Path(path).resolve())
+                # 去重补记也必须沿用原发送时已确认的保存版本。
+                for policy in targets:
+                    save_id = matching_save(policy, record)
+                    if save_id:
+                        record['handoff_save_id'] = save_id
+                        break
+                records.append(record)
             except OSError:
                 # 无法读取的文件不能作为该版本的交付证据。
                 continue
@@ -285,6 +327,23 @@ async def record_delivery(paths, session_id, *, receipt=None):
             await state.commit()
 
 
+def _contract_complete(policy, evidence):
+    if policy.get('repair_request'):
+        return False
+    steps = policy['steps']
+    if not policy['delivery_required']:
+        return all(step['id'] in policy['completed'] for step in steps)
+    delivered = {Path(record['path']).suffix.lower() for record in evidence}
+    if not evidence or not delivered.issuperset(policy['extensions']):
+        return False
+    if policy.get('standard_handoff'):
+        return any(record.get('handoff_save_id') and record['handoff_save_id'] == matching_save(policy, record)
+                   for record in evidence)
+    # 静态拒绝留下的空契约可凭真实交付关闭；部分成功仍须补齐其余 Turbo 段。
+    turbo = {step['id'] for step in steps if step['mode'] == 'turbo'}
+    return turbo.isdisjoint(policy['completed']) or turbo.issubset(policy['completed'])
+
+
 async def task_progress(session=None, *, skill=None):
     turn = current_turn(session)
     if turn is None:
@@ -297,6 +356,9 @@ async def task_progress(session=None, *, skill=None):
         # 批次子执行器与外层可能持有不同视图，回执以已提交账本为准。
         async with isolated_skill_state(entry['session']) as state:
             book = _read_book(state)
+        latest = book.get('execution_contracts', {}).get(policy['source_id'], {})
+        if 'standard_handoff' in latest:
+            policy['standard_handoff'] = copy.deepcopy(latest['standard_handoff'])
         saved = book.get('execution_receipts', {}).get(hashlib.sha256(turn.source.encode()).hexdigest(), [])
         for record in saved:
             if record not in turn.receipts:
@@ -310,29 +372,21 @@ async def task_progress(session=None, *, skill=None):
                         if (path.is_relative_to(Path(policy['workspace']).resolve())
                                 and path.suffix.lower() in policy['extensions']
                                 and record.get('task_id', '') == policy['task_id']):
-                            expected = {key: value for key, value in record.items() if key != 'task_id'}
+                            expected = {key: value for key, value in record.items()
+                                        if key not in ('task_id', 'handoff_save_id')}
                             if _file_record(path) == expected and record not in matches:
                                 matches.append(record)
                     except OSError:
                         continue
                 return matches
             evidence = await asyncio.to_thread(valid_deliveries, policy)
-        required = policy['steps']
-        turbo_steps = [step for step in required if step['mode'] == 'turbo']
-        # 最终文件的真实投递证明标准链已到达交付；Turbo 阶段仍须有引擎成功记录。
-        turbo_done = all(step['id'] in policy['completed'] for step in turbo_steps)
+        done = _contract_complete(policy, evidence)
         repair = policy.get('repair_request')
-        delivered_extensions = {Path(record['path']).suffix.lower() for record in evidence}
-        delivered = bool(evidence) and delivered_extensions.issuperset(policy['extensions'])
-        # 参数校验失败等静态拒绝会留下没有任何执行记录的契约。标准流程已完成覆盖全部扩展名的
-        # 真实交付时业务目标已经达成，这类空契约不再阻断收口；有过 Turbo 成功记录的契约仍严格判定。
-        never_started = bool(turbo_steps) and not any(step['id'] in policy['completed'] for step in turbo_steps)
-        done = not repair and (
-            (never_started and policy['delivery_required'] and delivered)
-            or (turbo_done and (delivered if policy['delivery_required'] else all(
-                step['id'] in policy['completed'] for step in required)))
-        )
-        remaining = [] if done else [step for step in required if step['id'] not in policy['completed']]
+        handoff = policy.get('standard_handoff')
+        remaining = [] if done else [step for step in policy['steps'] if step['id'] not in policy['completed']]
+        if handoff:
+            remaining = [{**step, 'mode': 'standard'} if step['id'] in handoff['replaced_stages']
+                         else step for step in remaining]
         if repair:
             remaining = [copy.deepcopy(repair)] + [step for step in remaining if step['id'] != repair['id']]
         if not done and not remaining:
@@ -379,11 +433,13 @@ async def check_completion(session=None, *, closing_ids=None, todos=None, skill=
     return None
 
 
-async def _save(entry):
+async def _save(entry, *, replace_handoff=False):
     policy = entry['policy']
     async with isolated_skill_state(entry['session'], write=True) as state:
         book = _read_book(state)
         previous = book.get('execution_contracts', {}).get(policy['source_id'], {})
+        if not replace_handoff and 'standard_handoff' in previous:
+            policy['standard_handoff'] = copy.deepcopy(previous['standard_handoff'])
         policy['completed'] = list(dict.fromkeys(previous.get('completed', []) + policy['completed']))
         book.setdefault('execution_contracts', {})[policy['source_id']] = copy.deepcopy(policy)
         state.replace(SkillRunLedger.KEY, book)
@@ -415,7 +471,10 @@ async def finish_call(result, policy):
         index = names.index(entry['policy']['repair_request']['id'])
         if any(name in successful for name in names[index:]):
             entry['policy'].pop('repair_request')
-    await _save(entry)
+    target = accepted_handoff(entry['policy'], result.get('stopped_result') or result)
+    if target:
+        entry['policy']['standard_handoff'] = target
+    await _save(entry, replace_handoff=bool(target))
     result['task_progress'] = await task_progress()
     result['next_action'] = result['task_progress']['next_action']
     if result.get('error') == 'execution_scope_violation':
@@ -428,7 +487,7 @@ async def finish_call(result, policy):
                 '按后续加速段声明准备真实前置文件，再调用获准加速段。'
                 '保留原始需求和阶段执行方式，不得改用标准流程替代明确要求加速的阶段，'
                 '不得重复提交越界组合。无法满足时说明阻塞并保留未完成状态。',
-            'allowed_accelerators': [step['id'] for step in policy['steps'] if step['mode'] == 'turbo'],
+            'allowed_accelerators': _allowed_accelerators(entry['policy']),
             'task_progress': result['task_progress'],
         }, ensure_ascii=False)
     return result

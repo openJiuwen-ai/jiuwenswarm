@@ -11,6 +11,7 @@ from pathlib import Path
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_registry import AcceleratorRegistry
 from jiuwenswarm.server.runtime.skill_turbo.environment import Skill
 from jiuwenswarm.server.runtime.skill_turbo.executor import PlanCodeLoadError
+from jiuwenswarm.server.runtime.skill_turbo.fallback_handler import FallbackContractError
 from jiuwenswarm.server.runtime.skill_turbo.node_artifact_store import segment_artifact_namespace
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, SkillStateError
@@ -303,6 +304,7 @@ async def run_segment_stream(
                 context.child_statuses = {item['node']: item['status'] for item in control.get('child_statuses')}
                 context.answered_tools = copy.deepcopy(control.get('answered_tools'))
             executor.segment_context = context
+            standard_handoff = None
             try:
                 async for chunk in executor.execute_plan_stream(spec.plan_code, actual_inputs, request_id, channel_id):
                     payload = chunk.payload
@@ -317,6 +319,14 @@ async def run_segment_stream(
                 context.error = '该段不支持人工中断'
             except (PlanCodeValidationError, PlanCodeLoadError):
                 raise
+            except FallbackContractError as exc:
+                context.error = str(exc)
+                # 只接收本次终止异常携带的交接，不复用历史节点产物或解析错误文案。
+                artifact = getattr(exc, '_partial_artifact', None)
+                info = artifact.get('info') if isinstance(artifact, dict) else None
+                handoff = info.get('standard_handoff') if isinstance(info, dict) else None
+                if isinstance(handoff, dict) and handoff.get('status') == 'blocked':
+                    standard_handoff = handoff.get('target')
             except Exception as exc:
                 if validated_resume and not context.executed and isinstance(exc, (OSError, asyncio.TimeoutError)):
                     reusable = True
@@ -373,6 +383,8 @@ async def run_segment_stream(
                 'continue_hint': spec.handoff.continue_hint,
                 'delivery_confirmed': bool(delivery)}
             error = context.error or context.root_output.get('error')
+            if isinstance(standard_handoff, dict) and not state.result['success']:
+                state.result['standard_handoff'] = copy.deepcopy(standard_handoff)
             if not error and checked['status'] in {'failed', 'blocked'}:
                 error = context.root_output.get('reason')
             repair_stage = context.root_output.get('repair_stage')

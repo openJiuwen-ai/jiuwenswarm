@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import json
 import sys
 from contextlib import suppress
@@ -355,7 +356,7 @@ async def _statically_rejected(queued_flash, monkeypatch, steps, delivery_requir
 
 
 @pytest_asyncio.fixture
-async def real_delivery(queued_flash, batch_fixture, monkeypatch):
+async def real_delivery(queued_flash, batch_fixture, monkeypatch, request):
     """通过真实发送 owner 记录传输端确认的投递。"""
     from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
     from jiuwenswarm.server.runtime.session import session_history
@@ -365,7 +366,7 @@ async def real_delivery(queued_flash, batch_fixture, monkeypatch):
     monkeypatch.setitem(sys.modules, 'jiuwenswarm.server.agent_ws_server', SimpleNamespace(
         AgentWebSocketServer=SimpleNamespace(get_instance=lambda: server)))
     sid = queued_flash.session.get_session_id()
-    path = batch_fixture.segment.workspace / 'final.bin'
+    path = batch_fixture.segment.workspace / getattr(request, 'param', 'final.bin')
     path.write_bytes(b'delivered by the standard workflow')
 
     @tool(name='confirmed_send')
@@ -375,7 +376,7 @@ async def real_delivery(queued_flash, batch_fixture, monkeypatch):
 
     queued_flash.manager.add_ability(confirmed_send.card, confirmed_send)
     sender.clear_sent_files_for_session(sid)
-    yield SimpleNamespace(send=lambda: queued_flash.invoke('confirmed_send', {}))
+    yield SimpleNamespace(path=path, send=lambda: queued_flash.invoke('confirmed_send', {}))
     sender.clear_sent_files_for_session(sid)
 
 
@@ -480,6 +481,86 @@ async def test_partial_turbo_success_still_blocks_root_after_real_delivery(
         {'id': 'prep', 'status': 'completed'}, {'id': 'root', 'status': 'in_progress'}]})
     assert 'TASK_INCOMPLETE' not in msg.content, result
     assert _saved_todos(queued_flash) == [('prep', 'completed'), ('root', 'in_progress')]
+
+
+@pytest.mark.parametrize('real_delivery', ['final.pptx'], indirect=True)
+@pytest.mark.parametrize('entry', ['todo_modify', 'flash_todo', 'skill_complete'])
+async def test_live_edit_handoff_closes_only_after_matching_save_and_send(
+        batch_fixture, queued_flash, monkeypatch, real_delivery, entry):
+    """前两段成功，制作交给标准编辑。跨工具恢复后只认交付副本的版本。"""
+    from test_accelerator_manifest import declaration, make_skill
+    from test_batch_execution import SOURCE
+
+    names = ['prep', 'outline', 'generate', 'export']
+    specs = [declaration(name, index * 10) for index, name in enumerate(names, 1)]
+    skill, _, _ = make_skill(batch_fixture.segment.skill.parent, internal='pptx_craft',
+                             external='pptx-craft', items=specs)
+    for name in names:
+        code = skill / 'turbo/turbo_codes/pptx_craft' / f'accel_{name}.py'
+        code.write_text(SOURCE.replace('STAGE', name), encoding='utf-8')
+    code = code.parent / 'accel_generate.py'
+    code.write_text("""from skill_turbo_runtime import PlanNode, FallbackContractError
+class Root(PlanNode):
+    async def _execute(self, inputs):
+        error = FallbackContractError(node_name='p3_page_gen', reason='handoff')
+        error._partial_artifact = {'info': {'standard_handoff': {'status': 'blocked', 'target': {
+            'kind': 'live_edit', 'binding_confirmed': True, 'document_id': 'doc-1',
+            'source_revision': 5, 'replaced_stages': ['generate', 'export']}}}}
+        raise error
+root = Root(plan_name='generate', instruction='generate')
+""", encoding='utf-8')
+
+    class Model:
+        async def stream(self, *args, **kwargs):
+            yield SimpleNamespace(content=json.dumps({'goal': '修订演示文稿', 'delivery_required': True,
+                'extensions': ['.pptx'], 'steps': [{'id': name, 'mode': 'turbo'} for name in names]}))
+
+    monkeypatch.setattr(SkillTurboEnvironment, 'model_client', property(lambda self: Model()))
+    await queued_flash.request('修改并发送演示文稿')
+    result, _ = await queued_flash.invoke('skill_acceleration_exec', {
+        'query': '修改', 'skill': 'pptx-craft', 'accelerators': [{'id': name} for name in names]})
+    assert result.get('stopped_at') == 'generate', str(result)[:800]
+    assert result['task_progress']['remaining_work'] == [
+        {'id': name, 'mode': 'standard'} for name in ('generate', 'export')]
+    assert not result['success'] and not result['task_progress']['task_complete']
+    await _create_root_todo(queued_flash)
+    receipt = {'status': 'saved', 'saveStatus': 'saved', 'deliveryOwnership': 'verified',
+               'deliveryStatus': 'delivered', 'deliverySyncRequired': False, 'documentId': 'doc-1',
+               'revision': 14, 'deliveryPath': str(real_delivery.path), 'outputHash': 'a' * 64,
+               'deliveryHash': hashlib.sha256(real_delivery.path.read_bytes()).hexdigest()}
+
+    @tool(name='save_pptx')
+    async def save_pptx():
+        """模拟原生保存回执。"""
+        return {'result': json.dumps(receipt)}
+
+    @tool(name='skill_complete')
+    async def skill_complete(skill_name: str):
+        """完成检查通过后才会执行。"""
+        return ToolOutput(success=True)
+
+    for ability in (save_pptx, skill_complete):
+        queued_flash.manager.add_ability(ability.card, ability)
+
+    async def close():
+        if entry == 'skill_complete':
+            return await queued_flash.invoke(entry, {'skill_name': 'pptx-craft'})
+        args = {'action': 'modify', 'modify_action': 'update'} if entry == 'flash_todo' else {'action': 'update'}
+        return await queued_flash.invoke('todo' if entry == 'flash_todo' else entry,
+            {**args, 'todos': [{'id': 'root', 'status': 'completed'}]})
+
+    await queued_flash.invoke('save_pptx', {})
+    assert 'TASK_INCOMPLETE' in (await close())[1].content
+    await real_delivery.send()
+    restored = await contract.restore_turn(queued_flash.session)
+    policy = next(iter(restored.contracts.values()))['policy']
+    assert policy['completed'] == ['prep', 'outline']
+    result, msg = await close()
+    assert 'TASK_INCOMPLETE' not in msg.content, msg.content
+    if entry == 'skill_complete':
+        assert result.success is True
+    else:
+        assert _saved_todos(queued_flash) == [('root', 'completed')]
 
 
 async def test_empty_local_only_contract_still_blocks_completion(queued_flash, monkeypatch):

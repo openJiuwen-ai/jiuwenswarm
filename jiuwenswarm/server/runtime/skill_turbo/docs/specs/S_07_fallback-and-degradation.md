@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_07 / fallback-and-degradation |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`：fallback_handler.py、executor.py、plan_node.py、agent.py、skill_turbo_tools.py；外层装配 interface_deep.py（`spawn_fallback` / `DeepAgentFallbackHandler` 构建） |
-| 最近一次修订日期 | 2026-12-23 |
+| 最近一次修订日期 | 2026-12-30 |
 | 关联 feature | [[F_02]]（`_needs_fallback` 标志触发通道 + 停止提示 todo 感知拆分）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦）、[[B_30]]（plan.finished(failed) 工具层诚实性 + NEUTRAL 提示放开回退） |
 
 ## 范围 / 边界
@@ -327,6 +327,9 @@ planner.plan 返回 None（无匹配 / 低置信 / 未注册 / model_client 缺�
 `_build_success_result`（合并剔除 reason + 打标 fallback=True / fallback_reason）→ 双路径 `inputs.update`（剔除 node/status）→ 节点以 success_result 继续流；task.complete 按 result 状态判定（业务失败键 `export_status=failed` / `status=error` 亦标 failed，帧层见 [[S_08]]）。
 
 ### P9 FallbackContractError 终止传播链
+
+段入口仍报告失败，仅将当前异常产物中的结构化交接目标按 [[S_11]] 传给完成契约。
+错误正文不参与授权。旧版入口仍按 [[S_12]] 保留交接说明。
 
 ```
 三源产生 FallbackContractError

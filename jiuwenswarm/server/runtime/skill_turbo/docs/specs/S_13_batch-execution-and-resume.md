@@ -105,6 +105,9 @@ force=true只存在步骤内，绕过完成复用但不绕过权限、前提、�
 
 ## 停批与结果
 
+stopped_result 内的 standard_handoff 与单段共用 [[S_14]] 校验。批次仍报告失败，获准接管的
+余段在任务级 task_progress 中显示为 standard，不再进入后续自动组批或显式加速。
+
 results仅实际执行段；already_done和batch_stopped单列skipped。聚合facts/artifacts保留来源，
 warnings保留每次保存风险，后段保存成功不能抹掉前段风险。success只表达本批范围。
 partial按逐fact验证可继续，最后保留partial；failed/blocked/not_applicable/invalid_args停批，失败末段不变成ok。

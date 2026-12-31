@@ -6,7 +6,7 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_11 / explicit-segment-execution |
-| 最近一次修订日期 | 2026-12-02 |
+| 最近一次修订日期 | 2026-12-30 |
 | 关联模块 | agent、executor、skill_turbo_tools、resume_context、permission_bridge |
 | 关联 feature | [[F_07]] |
 
@@ -45,6 +45,9 @@ repair_request 的 mode 从宿主契约读取，不能由技能自行授权；�
 终态清断点也须持有同一执行租约，防重复答案在原恢复标 in-flight 前误清 owner 的断点。持久化清理失败披露 resume_cleanup_failed，不覆盖实际业务结果或吞掉取消；工具回收仍执行。无法清掉的 in-flight 槽继续拒绝重复执行，不宣称断点已清除。
 
 ## 接口契约 / 数据结构
+
+段门面仅从本次 FallbackContractError 的异常产物 info.standard_handoff 提取 blocked 交接的
+target，写入失败结果的 standard_handoff。目标由 [[S_14]] 校验，原始失败状态与错误不变。
 
 `SkillTurbo.run_accelerator_stream` + `segment_result()` 为段门面。
 门面向编排函数显式传入 Environment、Executor 与 SegmentRunState，不跨类读写门面的私有属性。
