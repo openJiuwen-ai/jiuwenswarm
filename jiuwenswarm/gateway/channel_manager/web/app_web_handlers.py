@@ -43,6 +43,8 @@ from openjiuwen.extensions.external_provider.openai_auth.openai_account_models i
 from jiuwenswarm.common.config import (
     DEFAULT_SWARMFLOW_ENABLED,
     SWARMFLOW_ENABLED_CONFIG_PATH,
+    build_model_display_name,
+    compute_model_keys,
     get_config,
     get_config_raw,
     get_default_models,
@@ -3138,6 +3140,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
 
             config = get_config()
             models = get_default_models(config)
+            model_keys = compute_model_keys(models)
             result = []
             active_model = ""
             for idx, entry in enumerate(models):
@@ -3145,6 +3148,14 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 mco = entry.get("model_config_obj", {})
                 is_default = entry.get("is_default", False)
                 model_name = mcc.get("model_name", "")
+                alias = entry.get("alias", "")
+                model_key = model_keys[idx] if idx < len(model_keys) else ""
+                group_ordinal = 0
+                if "#" in model_key:
+                    try:
+                        group_ordinal = int(model_key.rsplit("#", 1)[1])
+                    except ValueError:
+                        group_ordinal = 0
                 context_window_tokens = 0
                 try:
                     from openjiuwen.core.context_engine.context.context_utils import ContextUtils
@@ -3163,7 +3174,9 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                     "temperature": mco.get("temperature"),
                     "reasoning_level": "off" if mco.get("reasoning_level") is False else mco.get("reasoning_level", ""),
                     "is_default": is_default,
-                    "alias": entry.get("alias", ""),
+                    "alias": alias,
+                    "model_key": model_key,
+                    "display_name": build_model_display_name(model_name, alias, group_ordinal),
                     "origin_index": idx,
                     "context_window_tokens": context_window_tokens,
                 })

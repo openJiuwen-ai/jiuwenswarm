@@ -6,7 +6,6 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urlparse
 from openjiuwen.core.foundation.llm import (
     ModelRequestConfig,
     ModelClientConfig,
@@ -23,8 +22,8 @@ from jiuwenswarm.agents.harness.common.multimodal.image_budget import (
 )
 from jiuwenswarm.agents.harness.common.rails import MultimodalImageRail
 from jiuwenswarm.common.model_config_validation import is_placeholder_api_base
+from jiuwenswarm.common.model_client_normalize import normalize_model_client_config_for_identity
 from jiuwenswarm.common.local_env_config import read_env
-from jiuwenswarm.common.stream_timeout_defaults import apply_stream_timeout_defaults
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     apply_audio_model_config_from_yaml,
     apply_image_gen_model_config_from_yaml,
@@ -326,101 +325,9 @@ def _system_prompt_reload_fingerprint(deep_cfg: Any | None) -> str | None:
 def _build_model_from_entry(mcc: dict, mco: dict, modalities: Any = None) -> Model:
     """根据单个模型条目的 model_client_config / model_config_obj 构建 Model 实例。"""
     name = mcc.get("model_name", "")
-    # models.json 在 relay spawn 前落盘；未登录时 maas 条目 api_base/api_key 为空，
-    # Model 构建会失败（整批跳过，四档路由只能 keep current）。登录后 invoke 同步
-    # 把官方通道凭证 env（API_BASE/API_KEY/default_headers）注入 tip，这里在 api_base
-    # 缺失时原位回填：仅当候选 base 命中官方通道端点标记才填，避免把自定义 OpenAI
-    # 网关误配给官方通道模型。原位修改 mcc 使 _register_model_cache_entry 的
-    # model_ref 哈希与注入后的一致。
-    if not str(mcc.get("api_base") or "").strip():
-        try:
-            from jiuwenswarm.llm_sse_patch import _is_huawei_maas_api_base
-
-            for _base_key in (
-                "OFFICE_CLAW_HUAWEI_MAAS_BASE_URL",
-                "API_BASE",
-                "OPENAI_BASE_URL",
-                "OPENAI_API_BASE",
-            ):
-                _base_val = read_env(_base_key, "").strip()
-                if _base_val and _is_huawei_maas_api_base(_base_val):
-                    mcc["api_base"] = _base_val
-                    # 仅「候选 base 命中 maas 端点标记」时才回填 api_key，与注释承诺一致；
-                    # 避免把 OPENAI_API_KEY/API_KEY/huawei-maas-session 假凭证写进
-                    # 任意 api_base 为空的非 maas 条目（本方法被全部模型缓存构建复用）。
-                    if not str(mcc.get("api_key") or "").strip():
-                        mcc["api_key"] = (
-                            read_env("OPENAI_API_KEY", "").strip()
-                            or read_env("API_KEY", "").strip()
-                            or "huawei-maas-session"
-                        )
-                    break
-        except Exception as exc:
-            logger.debug(
-                "[JiuWenSwarmDeepAdapter] MaaS credential backfill skipped: %s", exc
-            )
-    mcc_fields = {k: v for k, v in mcc.items() if k != "model_name"}
-    if not mcc_fields.get("client_provider"):
-        mcc_fields["client_provider"] = "OpenAI"
-    mcc_fields = apply_stream_timeout_defaults(mcc_fields, model_name=name)
-    # 真实鉴权在 tip ``default_headers`` 里同步过来
-    # (Authorization: Basic ...). api_key is only the placeholder
-    # ``huawei-maas-session``. Merge into custom_headers; llm_sse_patch keeps
-    # Authorization through openjiuwen sanitize_headers (otherwise APIG.0303).
-    tip_headers = None
-    try:
-        from jiuwenswarm.common.local_env_config import read_default_headers
-
-        tip_headers = read_default_headers()
-    except Exception:
-        logger.warning(
-            "[JiuWenSwarmDeepAdapter] failed to read tip default_headers",
-            exc_info=True,
-        )
-    if tip_headers:
-        from jiuwenswarm.llm_sse_patch import should_merge_tip_default_headers
-
-        api_base = str(mcc_fields.get("api_base") or "")
-        if not should_merge_tip_default_headers(mcc_fields):
-            logger.info(
-                "[JiuWenSwarmDeepAdapter] skip tip default_headers for "
-                "non-MaaS model with own api_key: model=%s host=%s",
-                name,
-                urlparse(api_base).hostname or "",
-            )
-        else:
-            existing = mcc_fields.get("custom_headers")
-            merged = dict(existing) if isinstance(existing, dict) else {}
-            for header_name, header_value in tip_headers.items():
-                key = str(header_name)
-                # Tip credentials must win for Authorization (MaaS Basic auth).
-                if key.lower() == "authorization":
-                    merged[key] = str(header_value)
-                else:
-                    merged.setdefault(key, str(header_value))
-            mcc_fields["custom_headers"] = merged
-            has_authorization = any(
-                str(k).lower() == "authorization" for k in merged
-            )
-            logger.info(
-                "[JiuWenSwarmDeepAdapter] merged tip default_headers into "
-                "custom_headers: keys=%s has_authorization=%s",
-                sorted(str(k) for k in merged),
-                has_authorization,
-            )
-    else:
-        api_key = str(mcc_fields.get("api_key", "") or "").strip()
-        if api_key == "huawei-maas-session":
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] tip default_headers empty; "
-                "Huawei MaaS calls may fail with APIG.0303"
-            )
-        else:
-            logger.debug(
-                "[JiuWenSwarmDeepAdapter] tip default_headers empty "
-                "(api_key_present=%s)",
-                bool(api_key),
-            )
+    # 凭证归一（MaaS 回填、client_provider 默认、stream 超时默认、tip headers 合并）
+    # 与 models.list 的 model_key 计算共享同一实现，保证两侧看到同一份实际凭证。
+    mcc_fields = normalize_model_client_config_for_identity(mcc, logger=logger)
     m_config = ModelRequestConfig(
         **build_reasoning_model_request_kwargs(
             model_client_config=mcc_fields,
