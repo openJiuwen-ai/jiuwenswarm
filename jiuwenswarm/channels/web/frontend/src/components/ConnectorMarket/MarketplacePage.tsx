@@ -19,7 +19,7 @@ import { RefreshCw } from 'lucide-react';
 import { canRegisterCustomConnector } from './connectorPermissions';
 // 深引入而非 ../ui barrel：本组件经 esbuild 独立打包进测试
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
-import { useConnectorStore } from '../../stores/connectorStore';
+import { useConnectorStore, CONNECTOR_ERROR_TOAST_ID } from '../../stores/connectorStore';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { localizedText } from '../../types/localized';
@@ -30,6 +30,9 @@ import { MarketCard } from './MarketCard';
 import { MyMarketCard } from './MyMarketCard';
 import { SystemPluginSwitch } from './SystemPluginSwitch';
 import { ConfirmDialog } from './ConfirmDialog';
+import { BatchResultDialog } from './BatchResultDialog';
+import { systemPluginFailureText } from './systemPluginErrors';
+import { EXTENSION_PACKAGE_BUSY } from '../../services/extensionsV2Api';
 import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
 import { ConnectTokenModal } from './ConnectTokenModal';
 import { CliAuthModal } from './CliAuthModal';
@@ -62,6 +65,21 @@ type MyExtensionTab = PluginKind | 'mcp';
 type MyPluginEntry =
   | { kind: 'agent'; pkg: PluginPackageSummary }
   | { kind: 'system'; pkg: SystemPluginSummary };
+
+type BatchResultEntry = {
+  id?: string;
+  package_name?: string;
+  ok?: boolean;
+  code?: string;
+  error?: string;
+  pendingConflict?: boolean;
+};
+
+interface BatchFailureDialogState {
+  actionKey: string;
+  ok: number;
+  failed: Array<{ id: string; name: string; reason: string }>;
+}
 // 状态筛选：'pending' 对应不可用态（插件未安装或MCP未连接/绑定MCP未连接），'available' 对应
 // 可用态。2026-08-15 去除全局启用/禁用后不再有第三个"disabled"筛选项，见
 // state-model-rectification-v2-remove-global-toggle.md。
@@ -210,6 +228,8 @@ export function MarketplacePage({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchAction, setBatchAction] = useState<'delete' | 'enable' | 'disable' | null>(null);
+  const [batchFailureDialog, setBatchFailureDialog] = useState<BatchFailureDialogState | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -250,6 +270,8 @@ export function MarketplacePage({
   const uninstallConnectors = useConnectorStore((s) => s.uninstallPackages);
   const connectConnectors = useConnectorStore((s) => s.connectMany);
   const disconnectConnectors = useConnectorStore((s) => s.disconnectMany);
+  const clearConnectorError = useConnectorStore((s) => s.clearError);
+  const clearConnectorSuccess = useConnectorStore((s) => s.clearSuccess);
 
   // packages/localPackages：现在跟 MCP 侧一样由后端 filter 参数分好（builtin/local，见
   // ConnectorMarket/index.tsx 的 load() 和 pluginPackageStore.ts 头注释），"插件广场"用
@@ -271,6 +293,8 @@ export function MarketplacePage({
   const pluginInstallPendingMap = usePluginPackageStore((s) => s.installPendingMap);
   const clearPluginInstallPending = usePluginPackageStore((s) => s.clearInstallPending);
   const discardImportedPlugin = usePluginPackageStore((s) => s.discardImported);
+  const clearPluginError = usePluginPackageStore((s) => s.clearError);
+  const clearPluginSuccess = usePluginPackageStore((s) => s.clearSuccess);
 
   const systemCatalog = useSystemPluginStore((s) => s.catalog);
   const systemMine = useSystemPluginStore((s) => s.mine);
@@ -284,6 +308,7 @@ export function MarketplacePage({
   const uninstallSystemPlugins = useSystemPluginStore((s) => s.uninstallMany);
   const setSystemPluginEnabled = useSystemPluginStore((s) => s.setEnabled);
   const setSystemPluginEnabledMany = useSystemPluginStore((s) => s.setEnabledMany);
+  const clearSystemError = useSystemPluginStore((s) => s.clearError);
 
   const systemPluginHeaderAction = (pkg: SystemPluginSummary) => {
     if (!pkg.installed || (pkg.source === 'builtin' && pkg.canToggle !== true)) return undefined;
@@ -457,38 +482,69 @@ export function MarketplacePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginInstallPendingMap]);
 
+  // Loading a new search/filter resets the store's listMeta immediately, which would
+  // unmount the category tabs and pop them back when the response lands. Keep the last
+  // settled facets while loading so the tab row stays stable.
+  const [lastCategoryFacets, setLastCategoryFacets] = useState<
+    Record<'mcp' | 'agent' | 'system', Array<{ category: string; count: number }>>
+  >({
+    mcp: EMPTY_LIST_META.categories,
+    agent: EMPTY_LIST_META.categories,
+    system: EMPTY_LIST_META.categories,
+  });
+  const connectorCategories = connectorListMeta.catalog.categories;
+  const pluginCategories = pluginListMeta.packages.categories;
+  const systemCategories = systemListMeta?.catalog?.categories ?? EMPTY_LIST_META.categories;
+  const stableMcpFacets =
+    connectorIsLoading && connectorCategories.length === 0 ? lastCategoryFacets.mcp : connectorCategories;
+  const stablePluginFacets =
+    pluginIsLoading && pluginCategories.length === 0 ? lastCategoryFacets.agent : pluginCategories;
+  const stableSystemFacets =
+    systemLoading && systemCategories.length === 0 ? lastCategoryFacets.system : systemCategories;
+
+  useEffect(() => {
+    setLastCategoryFacets((prev) => {
+      const next = {
+        mcp: connectorIsLoading && connectorCategories.length === 0 ? prev.mcp : connectorCategories,
+        agent: pluginIsLoading && pluginCategories.length === 0 ? prev.agent : pluginCategories,
+        system: systemLoading && systemCategories.length === 0 ? prev.system : systemCategories,
+      };
+      return next.mcp === prev.mcp && next.agent === prev.agent && next.system === prev.system ? prev : next;
+    });
+  }, [connectorCategories, connectorIsLoading, pluginCategories, pluginIsLoading, systemCategories, systemLoading]);
+
   // 分类 tab 由服务端 facet 驱动：命名分类原样展示，空分类（category=""）归入"其他"。
   const categoryTabs = useMemo(
     () =>
       buildCategoryTabs(
-        connectorListMeta.catalog.categories,
+        stableMcpFacets,
         t('connectorMarket.categories.all'),
         t('connectorMarket.categories.other'),
         (key) => t(`connectorMarket.categories.${key}`, key),
       ),
-    [connectorListMeta.catalog.categories, t],
+    [stableMcpFacets, t],
   );
 
   const pluginCategoryTabs = useMemo(
     () =>
       buildCategoryTabs(
-        pluginListMeta.packages.categories,
+        stablePluginFacets,
         t('connectorMarket.categories.all'),
         t('connectorMarket.categories.other'),
         (key) => t(`connectorMarket.categories.${key}`, key),
       ),
-    [pluginListMeta.packages.categories, t],
+    [stablePluginFacets, t],
   );
 
   const systemCategoryTabs = useMemo(
     () =>
       buildCategoryTabs(
-        systemListMeta?.catalog?.categories ?? [],
+        stableSystemFacets,
         t('connectorMarket.categories.all'),
         t('connectorMarket.categories.other'),
         (key) => t(`connectorMarket.categories.${key}`, key),
       ),
-    [systemListMeta?.catalog?.categories, t],
+    [stableSystemFacets, t],
   );
 
   // 列表内容、过滤（来源/分类/搜索）与排序都由服务端完成，这里只按当前 tab 取对应桶。
@@ -526,9 +582,8 @@ export function MarketplacePage({
   const isSystemPluginTab =
     (topTab === 'plugin' && pluginKind === 'system')
     || (topTab === 'my' && myKind === 'plugin' && pluginKind === 'system');
-  // System plugins have no builtin assets in "mine" yet; hide the option and
-  // fall back to all until the backend starts exposing them.
-  const mineBuiltinSupported = !(topTab === 'my' && isSystemPluginTab);
+  // Built-in system plugins are not listed in the frontend; hide the source option too.
+  const builtinSourceSupported = !isSystemPluginTab;
 
   // 桌面端 Office 加载项套件：状态接口每列出一个套件就出一张本地卡片，置顶，不依赖 Hub。
   // 不是插件包（安装发生在本机系统和 Office 里，不在 agent 服务端），但跟插件卡片走同一套
@@ -620,8 +675,8 @@ export function MarketplacePage({
         : 'all';
 
   const listParams = useMemo<CatalogListParams>(() => {
-    const sourceValues = sourceFilter === 'builtin' && !mineBuiltinSupported
-      ? []
+    const sourceValues = isSystemPluginTab
+      ? (sourceFilter === 'hub' || sourceFilter === 'local' ? [sourceFilter] : ['hub', 'local'])
       : catalogSourceValues(sourceFilter);
     const installed = catalogInstalledValue(sourceFilter);
     return {
@@ -635,7 +690,14 @@ export function MarketplacePage({
       page: 1,
       page_size: CATALOG_PAGE_SIZE,
     };
-  }, [listFilter, sourceFilter, mineBuiltinSupported, activeCategory, appliedQuery, effectiveSortValue]);
+  }, [
+    listFilter,
+    sourceFilter,
+    isSystemPluginTab,
+    activeCategory,
+    appliedQuery,
+    effectiveSortValue,
+  ]);
 
   // "我的扩展"提供 builtin/local/hub/preset 来源；市场页专用的安装态过滤不能带进来。
   useEffect(() => {
@@ -643,11 +705,11 @@ export function MarketplacePage({
     if (
       sourceFilter === 'installed'
       || sourceFilter === 'uninstalled'
-      || (sourceFilter === 'builtin' && !mineBuiltinSupported)
+      || (sourceFilter === 'builtin' && !builtinSourceSupported)
     ) {
       setSourceFilter('all');
     }
-  }, [topTab, sourceFilter, mineBuiltinSupported]);
+  }, [topTab, sourceFilter, builtinSourceSupported]);
 
   const refreshNonceRef = useRef(refreshNonce);
   const systemRefreshNonceRef = useRef(refreshNonce);
@@ -833,13 +895,14 @@ export function MarketplacePage({
   }, [allSelectableSelected, selectableIds]);
 
   const toggleSelected = useCallback((id: string) => {
+    if (batchRunning) return;
     setSelectedIds((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  }, []);
+  }, [batchRunning]);
 
   // Filtering or searching a full list (notably system plugins) can hide an already
   // selected card. Drop those ids so the batch count never exceeds the visible selection.
@@ -863,6 +926,7 @@ export function MarketplacePage({
 
   // In selection mode a card click toggles; non-deletable cards stay inert.
   const activateCard = (id: string, open: () => void) => () => {
+    if (batchRunning) return;
     if (!selectionMode) {
       open();
       return;
@@ -897,9 +961,52 @@ export function MarketplacePage({
       ? selectedSystemPlugins.length
       : 0;
 
-  const handleBatchAction = async (action: 'delete' | 'enable' | 'disable') => {
-    if (!selectedIds.size) return;
-    setBatchAction(null);
+  // Success stays a lightweight toast; failures open a dialog with per-item reasons.
+  const batchFailureReason = (entry: BatchResultEntry): string => {
+    if (entry.pendingConflict) return t('connectorMarket.batch.failureConflict');
+    if (entry.code === EXTENSION_PACKAGE_BUSY) return t('connectorMarket.batch.failureBusy');
+    if (entry.code === 'EXTENSION_DEPENDENCY_NOT_MET') return t('connectorMarket.batch.failureDependency');
+    if (entry.code === 'EXTENSION_PACKAGE_NOT_INSTALLED') return t('connectorMarket.batch.failureUnavailable');
+    if (entry.code === 'MCP_AUTH_REQUIRED') return t('connectorMarket.batch.failureAuthRequired');
+    if (entry.error) return systemPluginFailureText(entry.code, entry.error, t);
+    return t('connectorMarket.batch.failureUnknown');
+  };
+
+  const notifyBatchResult = (
+    results: BatchResultEntry[] | undefined,
+    actionKey: string,
+    labels: Record<string, string> = {},
+  ) => {
+    if (!results?.length) return;
+    const ok = results.filter((entry) => entry.ok).length;
+    const failedEntries = results.filter((entry) => !entry.ok);
+    const action = t(`connectorMarket.batch.${actionKey}`);
+    if (!failedEntries.length) {
+      toast.open({
+        id: CONNECTOR_ERROR_TOAST_ID,
+        content: t('connectorMarket.batch.resultSuccess', { action, count: ok }),
+        variant: 'success',
+        duration: 3,
+        testId: 'connector-market-toast',
+        dataVariant: 'success',
+      });
+      return;
+    }
+    setBatchFailureDialog({
+      actionKey,
+      ok,
+      failed: failedEntries.map((entry, index) => {
+        const id = entry.id || '';
+        return {
+          id: id || `${index}`,
+          name: labels[id] || entry.package_name || id || '-',
+          reason: batchFailureReason(entry),
+        };
+      }),
+    });
+  };
+
+  const executeBatchAction = async (action: 'delete' | 'enable' | 'disable') => {
     // Batch actions only run on the server-paged catalogues (MCP, Agent and system plugins).
     const page = serverMeta.page || 1;
     // D12：当前页全部删除且不是第 1 页时，回退一页重新拉取。
@@ -912,6 +1019,7 @@ export function MarketplacePage({
       ? selectedConnectorSourceId || undefined
       : undefined;
     if (myKind === 'mcp') {
+      let results: BatchResultEntry[] | undefined;
       if (action === 'delete') {
         // 已连接/连接中的先停用再删除，避免删除后运行态仍持有旧连接。
         const connected = selectedMcpConnectors
@@ -919,7 +1027,7 @@ export function MarketplacePage({
             connector.connectionState === 'connected' || connector.connectionState === 'connecting')
           .map((connector) => connector.runtimePackageName);
         if (connected.length) await disconnectConnectors?.(connected);
-        await uninstallConnectors?.(
+        results = await uninstallConnectors?.(
           selectedMcpConnectors.map((connector) =>
             enterpriseEdition && connector.source !== 'hub'
               ? connector.runtimePackageName
@@ -928,24 +1036,65 @@ export function MarketplacePage({
           { sourceId },
         );
       } else if (action === 'enable') {
-        await connectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
+        results = await connectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
       } else {
-        await disconnectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
+        results = await disconnectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
       }
+      const labels: Record<string, string> = {};
+      for (const connector of selectedMcpConnectors) {
+        const name = connector.displayName || connector.name || connector.runtimePackageName;
+        labels[connector.id] = name;
+        labels[connector.name] = name;
+        labels[connector.runtimePackageName] = name;
+      }
+      clearConnectorError?.();
+      clearConnectorSuccess?.();
+      notifyBatchResult(
+        results,
+        action === 'enable' ? 'connect' : action === 'disable' ? 'disconnect' : 'delete',
+        labels,
+      );
     } else if (myKind === 'plugin') {
       if (action === 'delete') {
         if (pluginKind === 'agent') {
-          if (selectedAgentPlugins.length) await uninstallPlugins?.(selectedAgentPlugins.map((pkg) => pkg.id));
+          if (selectedAgentPlugins.length) {
+            const results = await uninstallPlugins?.(selectedAgentPlugins.map((pkg) => pkg.id));
+            const labels: Record<string, string> = {};
+            for (const pkg of selectedAgentPlugins) {
+              const name = localizedText(pkg.displayName, i18n.language) || pkg.id;
+              labels[pkg.id] = name;
+              labels[pkg.runtimePackageName] = name;
+            }
+            clearPluginError?.();
+            clearPluginSuccess?.();
+            notifyBatchResult(results, 'delete', labels);
+          }
         } else if (selectedSystemPlugins.length) {
-          await uninstallSystemPlugins?.(
+          const results = await uninstallSystemPlugins?.(
             selectedSystemPlugins.map((pkg) => pkg.packageId || pkg.id),
           );
+          const labels: Record<string, string> = {};
+          for (const pkg of selectedSystemPlugins) {
+            const name = localizedText(pkg.displayName, i18n.language) || pkg.packageId || pkg.id;
+            labels[pkg.id] = name;
+            if (pkg.packageId) labels[pkg.packageId] = name;
+          }
+          clearSystemError?.();
+          notifyBatchResult(results, 'uninstall', labels);
         }
       } else if (pluginKind === 'system' && selectedSystemPlugins.length) {
-        await setSystemPluginEnabledMany?.(
+        const results = await setSystemPluginEnabledMany?.(
           selectedSystemPlugins.map((pkg) => pkg.packageId || pkg.id),
           action === 'enable',
         );
+        const labels: Record<string, string> = {};
+        for (const pkg of selectedSystemPlugins) {
+          const name = localizedText(pkg.displayName, i18n.language) || pkg.packageId || pkg.id;
+          labels[pkg.id] = name;
+          if (pkg.packageId) labels[pkg.packageId] = name;
+        }
+        clearSystemError?.();
+        notifyBatchResult(results, action, labels);
       }
     }
     exitSelectionMode();
@@ -956,6 +1105,17 @@ export function MarketplacePage({
         if (topTab === 'my') await loadSystemMine({ params, silent: true });
         else await loadSystemCatalog({ params, silent: true });
       } else await loadPluginList?.(pluginListFilter, { params, silent: true });
+    }
+  };
+
+  const handleBatchAction = async (action: 'delete' | 'enable' | 'disable') => {
+    if (!selectedIds.size || batchRunning) return;
+    setBatchAction(null);
+    setBatchRunning(true);
+    try {
+      await executeBatchAction(action);
+    } finally {
+      setBatchRunning(false);
     }
   };
 
@@ -994,6 +1154,28 @@ export function MarketplacePage({
       confirmLabel: t(`connectorMarket.batch.${batchAction}`),
     };
   }, [batchAction, myKind, pluginKind, selectedConnectedCount, selectedIds.size, batchToggleCount, t]);
+
+  const batchResultDialog = useMemo(() => {
+    if (!batchFailureDialog) return null;
+    const action = t(`connectorMarket.batch.${batchFailureDialog.actionKey}`);
+    const failedCount = batchFailureDialog.failed.length;
+    const partial = batchFailureDialog.ok > 0;
+    return {
+      title: t(
+        partial ? 'connectorMarket.batch.resultPartialTitle' : 'connectorMarket.batch.resultFailureTitle',
+        { action },
+      ),
+      summary: partial
+        ? t('connectorMarket.batch.resultPartialSummary', { ok: batchFailureDialog.ok, failed: failedCount })
+        : undefined,
+      guide: t(partial ? 'connectorMarket.batch.resultPartialGuide' : 'connectorMarket.batch.resultFailureGuide'),
+      items: batchFailureDialog.failed.map((item) => ({
+        id: item.id,
+        text: t('connectorMarket.batch.resultItem', { name: item.name, reason: item.reason }),
+      })),
+      closeLabel: t('connectorMarket.batch.resultClose'),
+    };
+  }, [batchFailureDialog, t]);
 
   // 第 2 层滚动触底兜底（IntersectionObserver 为主路径）：快速滑动越过哨兵时覆盖。
   const handleListScroll = useCallback(() => {
@@ -1067,7 +1249,7 @@ export function MarketplacePage({
                   variant={topTab === 'my' ? 'mine' : 'plaza'}
                   value={sourceFilter}
                   onChange={setSourceFilter}
-                  showBuiltin={!enterpriseEdition && mineBuiltinSupported}
+                  showBuiltin={!enterpriseEdition && builtinSourceSupported}
                   showPreset={enterpriseEdition}
                 />
                 {/* 企业版连接器广场 / 我的扩展不展示排序入口。 */}
@@ -1091,11 +1273,12 @@ export function MarketplacePage({
             {topTab === 'my' && selectableIds.size > 0 && (
               <button
                 type="button"
+                disabled={batchRunning}
                 onClick={() => (selectionMode ? exitSelectionMode() : setSelectionMode(true))}
                 aria-pressed={selectionMode}
                 data-testid="connector-market-batch-manage"
                 data-variant={selectionMode ? 'exit' : 'enter'}
-                className="h-8 flex-shrink-0 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text"
+                className="h-8 flex-shrink-0 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text disabled:opacity-50"
               >
                 {t(selectionMode ? 'connectorMarket.batch.exit' : 'connectorMarket.batch.manage')}
               </button>
@@ -1363,7 +1546,7 @@ export function MarketplacePage({
                     canOpenDetail={selectionMode || mcpInstalled || isPreset}
                     selection={selectionMode ? {
                       selected: selectedIds.has(connector.id),
-                      disabled: conflicted || !selectableIds.has(connector.id),
+                      disabled: batchRunning || conflicted || !selectableIds.has(connector.id),
                       onToggle: () => toggleSelected(connector.id),
                     } : undefined}
                     onUse={
@@ -1406,7 +1589,7 @@ export function MarketplacePage({
                       onOpenDetail={activateCard(systemSelectId(pkg), () => onOpenSystemPluginDetail(pkg.id))}
                       selection={selectionMode ? {
                         selected: selectedIds.has(systemSelectId(pkg)),
-                        disabled: !selectableIds.has(systemSelectId(pkg)),
+                        disabled: batchRunning || !selectableIds.has(systemSelectId(pkg)),
                         onToggle: () => toggleSelected(systemSelectId(pkg)),
                       } : undefined}
                       headerAction={selectionMode ? undefined : systemPluginHeaderAction(pkg)}
@@ -1437,7 +1620,7 @@ export function MarketplacePage({
                     onOpenDetail={activateCard(pkg.id, () => onOpenPluginDetail(pkg.id))}
                     selection={selectionMode ? {
                       selected: selectedIds.has(pkg.id),
-                      disabled: !selectableIds.has(pkg.id),
+                      disabled: batchRunning || !selectableIds.has(pkg.id),
                       onToggle: () => toggleSelected(pkg.id),
                     } : undefined}
                     onUse={onUse ? () => (pluginConnected ? onUse({ kind: 'plugin', id: pkg.runtimePackageName }) : onOpenPluginDetail(pkg.id)) : undefined}
@@ -1470,7 +1653,7 @@ export function MarketplacePage({
                     }
                     selection={selectionMode ? {
                       selected: selectedIds.has(connector.id),
-                      disabled: !selectableIds.has(connector.id),
+                      disabled: batchRunning || !selectableIds.has(connector.id),
                       onToggle: () => toggleSelected(connector.id),
                     } : undefined}
                     onQuickAdd={() => {
@@ -1534,7 +1717,7 @@ export function MarketplacePage({
                     onOpenDetail={activateCard(pkg.id, () => onOpenPluginDetail(pkg.id))}
                     selection={selectionMode ? {
                       selected: selectedIds.has(pkg.id),
-                      disabled: !selectableIds.has(pkg.id),
+                      disabled: batchRunning || !selectableIds.has(pkg.id),
                       onToggle: () => toggleSelected(pkg.id),
                     } : undefined}
                     onUse={onUse ? () => (pluginConnected ? onUse({ kind: 'plugin', id: pkg.runtimePackageName }) : onOpenPluginDetail(pkg.id)) : undefined}
@@ -1605,16 +1788,27 @@ export function MarketplacePage({
           data-testid="connector-market-batch-bar"
         >
           <div className="pointer-events-auto flex items-center gap-2 rounded-[20px] border border-border bg-popover px-4 py-2 shadow-lg">
-            <span className="text-xs text-text-muted" data-testid="connector-market-batch-count">
-              {t('connectorMarket.batch.selected', { count: selectedIds.size })}
-            </span>
+            {batchRunning ? (
+              <span
+                className="flex items-center gap-1.5 text-xs text-text-muted"
+                data-testid="connector-market-batch-processing"
+              >
+                <LoadingSpinner size={14} testId="connector-market-batch-spinner" />
+                {t('connectorMarket.batch.processing')}
+              </span>
+            ) : (
+              <span className="text-xs text-text-muted" data-testid="connector-market-batch-count">
+                {t('connectorMarket.batch.selected', { count: selectedIds.size })}
+              </span>
+            )}
             <button
               type="button"
+              disabled={batchRunning}
               onClick={toggleSelectAll}
               aria-pressed={allSelectableSelected}
               data-testid="connector-market-batch-select-all"
               data-variant={allSelectableSelected ? 'clear' : 'all'}
-              className="h-8 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text"
+              className="h-8 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text disabled:opacity-50"
             >
               {t(allSelectableSelected ? 'connectorMarket.batch.clearAll' : 'connectorMarket.batch.selectAll')}
             </button>
@@ -1622,7 +1816,7 @@ export function MarketplacePage({
               <>
                 <button
                   type="button"
-                  disabled={!selectedIds.size}
+                  disabled={batchRunning || !selectedIds.size}
                   onClick={() => setBatchAction('enable')}
                   data-testid="connector-market-batch-enable"
                   className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40 disabled:opacity-50"
@@ -1631,7 +1825,7 @@ export function MarketplacePage({
                 </button>
                 <button
                   type="button"
-                  disabled={!selectedIds.size}
+                  disabled={batchRunning || !selectedIds.size}
                   onClick={() => setBatchAction('disable')}
                   data-testid="connector-market-batch-disable"
                   className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40 disabled:opacity-50"
@@ -1642,7 +1836,7 @@ export function MarketplacePage({
             )}
             <button
               type="button"
-              disabled={!selectedIds.size}
+              disabled={batchRunning || !selectedIds.size}
               onClick={() => setBatchAction('delete')}
               data-testid="connector-market-batch-delete"
               className="h-8 rounded-[16px] bg-danger px-4 text-xs text-text-inverse disabled:opacity-50"
@@ -1653,9 +1847,10 @@ export function MarketplacePage({
             </button>
             <button
               type="button"
+              disabled={batchRunning}
               onClick={exitSelectionMode}
               data-testid="connector-market-batch-cancel"
-              className="h-8 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text"
+              className="h-8 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text disabled:opacity-50"
             >
               {t('connectorMarket.common.cancel')}
             </button>
@@ -1672,6 +1867,13 @@ export function MarketplacePage({
           onConfirm={() => {
             void handleBatchAction(batchAction);
           }}
+        />
+      )}
+
+      {batchResultDialog && (
+        <BatchResultDialog
+          {...batchResultDialog}
+          onClose={() => setBatchFailureDialog(null)}
         />
       )}
 

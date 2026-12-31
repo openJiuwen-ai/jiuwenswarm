@@ -655,14 +655,19 @@ export function ConnectorMarketPanel({
               : await importPluginLocal({ path: filePath });
             if (result.ok) {
               setUploadModalOpen(false);
-              // 内容确属普通插件且当前在系统插件页签：导入成功后再切回普通插件页签，让用户能在
-              // 当前列表看到新插件；导入失败则保持页签不动，不把失败后的界面也换掉。
-              if (!systemPackage && pluginKind === 'system') setPluginKind('agent');
+              // 导入类型与当前页签不符时，成功后再切到对应页签，让用户能在当前列表看到新插件；
+              // 导入失败则保持页签不动，不把失败后的界面也换掉。
+              const targetKind: PluginKind = systemPackage ? 'system' : 'agent';
+              if (topTab !== 'my' || myKind !== 'plugin' || pluginKind !== targetKind) {
+                setTopTab('my');
+                setMyKind('plugin');
+                setPluginKind(targetKind);
+              }
               // pending：插件包已导入但依赖 connector 尚未就绪，连接续跑会给出最终结果，
               // 这里不提前弹“导入成功”，避免和续跑失败的错误弹窗同时出现。
               const pendingConnector = !systemPackage && 'pending' in result && result.pending === true;
               if (!pendingConnector) setSuccessToast(t('connectorMarket.upload.importSuccess'));
-              void loadPluginList(equipmentListFilter('plugin', 'mine'));
+              if (!systemPackage) void loadPluginList(equipmentListFilter('plugin', 'mine'));
               return;
             }
             // Only the system-plugin store reports a stable code; the plugin store

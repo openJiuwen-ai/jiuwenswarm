@@ -7166,7 +7166,22 @@
       "enableTitle": "启用所选项目",
       "enableMessage": "确定启用所选的 {{count}} 项吗？已启用的项目会自动跳过。",
       "disableTitle": "停用所选项目",
-      "disableMessage": "确定停用所选的 {{count}} 项吗？已停用的项目会自动跳过。"
+      "disableMessage": "确定停用所选的 {{count}} 项吗？已停用的项目会自动跳过。",
+      "resultSuccess": "已{{action}} {{count}} 项",
+      "resultPartialTitle": "部分项目{{action}}失败",
+      "resultFailureTitle": "{{action}}失败",
+      "resultPartialSummary": "成功 {{ok}} 项，失败 {{failed}} 项。",
+      "resultPartialGuide": "以下扩展失败，请手动重试或确认扩展可用",
+      "resultFailureGuide": "以下扩展失败，请手动重试或确认扩展可用",
+      "resultItem": "{{name}}：{{reason}}",
+      "resultClose": "我知道了",
+      "processing": "处理中…",
+      "failureBusy": "插件正在运行，请等待任务结束后再试",
+      "failureConflict": "存在插件冲突，请先处理冲突后再重试",
+      "failureDependency": "依赖插件未启用，请先启用依赖后重试",
+      "failureUnavailable": "插件未安装或当前不可用，请重新安装后再试",
+      "failureAuthRequired": "需要授权或凭据，请手动完成连接",
+      "failureUnknown": "未返回具体原因，请稍后重试"
     },
     "create": {
       "menuLabel": "创建",
