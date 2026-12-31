@@ -204,7 +204,14 @@ class Sweeper:
         if not sessions_root.exists():
             return []
 
-        all_ids = {d.name for d in sessions_root.iterdir() if d.is_dir() and not d.name.startswith("heartbeat")}
+        # 内部会话目录（heartbeat_ / __prewarm__* / diagnosis_* / .prewarm）不进入
+        # 记忆提取扫描；函数级导入避免模块加载期引入 server 层副作用（与
+        # situation_report 对 session_metadata 的惰性导入约定一致）。
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _is_internal_session_dir,
+        )
+
+        all_ids = {d.name for d in sessions_root.iterdir() if d.is_dir() and not _is_internal_session_dir(d.name)}
         scanned_ids = set(self.scanned_sessions.keys())
         brand_new = all_ids - scanned_ids
 
@@ -291,6 +298,14 @@ class Sweeper:
         except (OSError, json.JSONDecodeError):
             return False
         if not isinstance(data, dict):
+            return False
+        # 预热专用 channel 的会话不进入记忆提取——目录名判定兜不住历史遗留的
+        # 普通目录名 + __prewarm__ channel 会话（早期 stage 3 按
+        # {channel_id}_session 落盘的形态），与 situation report 口径一致。
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _is_internal_session_metadata,
+        )
+        if _is_internal_session_metadata(data):
             return False
         session_mode = str(data.get("mode", "")).strip()
         if not session_mode:
