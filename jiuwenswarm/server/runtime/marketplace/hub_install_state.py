@@ -95,8 +95,14 @@ class HubInstallStateStore:
         return self._load(strict=False)
 
     def _load(self, *, strict: bool) -> dict[str, HubInstallRecord]:
+        records, _ = self._load_with_preserved(strict=strict)
+        return records
+
+    def _load_with_preserved(
+        self, *, strict: bool
+    ) -> tuple[dict[str, HubInstallRecord], list[object]]:
         if not self.path.is_file():
-            return {}
+            return {}, []
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -104,20 +110,33 @@ class HubInstallStateStore:
                 # Never let a damaged ledger be replaced by an empty one: the next
                 # upsert would silently erase every record already on disk.
                 raise ValueError(f"Hub install ledger {self.path} is unreadable") from exc
-            return {}
+            return {}, []
         records = payload.get("packages") if isinstance(payload, dict) else None
         if not isinstance(records, list):
             if strict:
                 raise ValueError(f"Hub install ledger {self.path} has no package list")
-            return {}
+            return {}, []
         result: dict[str, HubInstallRecord] = {}
+        preserved: list[object] = []
         for value in records:
             if not isinstance(value, dict):
+                preserved.append(value)
                 continue
             record = HubInstallRecord.from_dict(value)
             if record is not None:
                 result[ledger_key(record.source_id, record.asset_id)] = record
-        return result
+            else:
+                preserved.append(value)
+        return result, preserved
+
+    @staticmethod
+    def _preserved_identity(value: object) -> str | None:
+        if not isinstance(value, dict):
+            return None
+        asset_id = value.get("asset_id")
+        if not isinstance(asset_id, str) or not asset_id.strip():
+            return None
+        return ledger_key(value.get("source_id"), asset_id)
 
     def _transaction(self, change) -> None:
         """Run ``change(records)`` under a cross-process lock; write when it returns True."""
@@ -126,11 +145,21 @@ class HubInstallStateStore:
         with portalocker.Lock(
             str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
         ):
-            records = self._load(strict=True)
+            records, preserved = self._load_with_preserved(strict=True)
+            previous_keys = set(records)
             if change(records):
-                self._write(records)
+                affected_keys = previous_keys | set(records)
+                kept = []
+                for entry in preserved:
+                    key = self._preserved_identity(entry)
+                    if key is not None and key in affected_keys:
+                        continue
+                    kept.append(entry)
+                self._write(records, kept)
 
-    def _write(self, records: dict[str, HubInstallRecord]) -> None:
+    def _write(
+        self, records: dict[str, HubInstallRecord], preserved: list[object]
+    ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp_path: Path | None = None
         try:
@@ -144,7 +173,12 @@ class HubInstallStateStore:
             ) as stream:
                 temp_path = Path(stream.name)
                 json.dump(
-                    {"packages": [asdict(records[key]) for key in sorted(records)]},
+                    {
+                        "packages": [
+                            *[asdict(records[key]) for key in sorted(records)],
+                            *preserved,
+                        ]
+                    },
                     stream,
                     ensure_ascii=False,
                     indent=2,

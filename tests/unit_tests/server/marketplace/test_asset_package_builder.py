@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import base64
 import hashlib
+import json
 import zipfile
 
 import pytest
@@ -81,6 +82,42 @@ def test_output_must_be_outside_source(source):
             {},
             source / "output",
         )
+
+
+def test_mcp_publish_rejects_credentials_file_excluded_from_archive(tmp_path):
+    from jiuwenswarm.server.runtime.marketplace.asset_publish_adapters import (
+        PublishValidationError,
+    )
+
+    root = tmp_path / "demo-mcp"
+    (root / "config").mkdir(parents=True)
+    (root / "skills" / "demo").mkdir(parents=True)
+    (root / "config" / "credentials.json").write_text(
+        json.dumps({"fields": [{"key": "API_TOKEN", "required": True}]}),
+        encoding="utf-8",
+    )
+    (root / "skills" / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: demo\n---\nBody\n", encoding="utf-8"
+    )
+    (root / "manifest.json").write_text(
+        json.dumps({
+            "package_type": "mcp",
+            "id": "demo-mcp",
+            "version": "1.0.0",
+            "integration": {"type": "skill-only"},
+            "credentials": {"type": "token", "file": "config/credentials.json"},
+            "skills": [{"dir": "skills/demo"}],
+        }),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    with pytest.raises(PublishValidationError) as error:
+        build_asset_package(
+            root, PublishIdentity("mcp", "demo-mcp", "1.0.0"), {}, out
+        )
+    assert error.value.code == "INVALID_PACKAGE"
+    assert error.value.field == "credentials.file"
+    assert not list(out.rglob("*.zip"))
 
 
 @pytest.mark.parametrize(

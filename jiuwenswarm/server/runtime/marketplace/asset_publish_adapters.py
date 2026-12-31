@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import yaml
@@ -20,6 +20,7 @@ from jiuwenswarm.common.mcp_package_manifest import (
     McpPackageError,
     load_mcp_package,
 )
+from jiuwenswarm.common.safe_archive import is_excluded_rel_path
 
 from .asset_publish_models import PublishIdentity
 
@@ -628,6 +629,50 @@ def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> 
     }
 
 
+def _validate_mcp_token_credentials(root: Path, data: dict) -> None:
+    """Reject token credentials whose schema file would be missing after publish."""
+    credentials = data.get("credentials")
+    if not isinstance(credentials, dict):
+        return
+    if str(credentials.get("type") or "").strip() != "token":
+        return
+    declared = credentials.get("file")
+    if not isinstance(declared, str) or not declared.strip():
+        _fail(
+            field="credentials.file",
+            message="Token credentials require credentials.file (for example token-schema.json)",
+        )
+    relative = PurePosixPath(declared)
+    if (
+        relative.is_absolute()
+        or bool(PureWindowsPath(declared).drive)
+        or "\\" in declared
+        or ".." in relative.parts
+    ):
+        _fail(field="credentials.file", message="Reference must stay inside the package")
+    if is_excluded_rel_path(relative.as_posix()):
+        _fail(
+            field="credentials.file",
+            message="credentials.file is excluded from publish archives; rename it (for example token-schema.json)",
+        )
+    candidate = root
+    for part in relative.parts:
+        candidate /= part
+        if candidate.is_symlink():
+            _fail(field="credentials.file", message="Symbolic links are not allowed")
+    if not candidate.is_file():
+        _fail(
+            field="credentials.file",
+            message="credentials.file must reference an existing file",
+        )
+    try:
+        schema = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _fail(field="credentials.file", message="credentials.file must be a valid JSON file")
+    if not isinstance(schema, dict):
+        _fail(field="credentials.file", message="credentials.file must contain a JSON object")
+
+
 def normalize_and_validate(
     snapshot: Path, identity: PublishIdentity, metadata: dict[str, object]
 ) -> dict[str, object]:
@@ -715,6 +760,7 @@ def normalize_and_validate(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     if identity.kind == "mcp":
+        _validate_mcp_token_credentials(root, data)
         try:
             package = load_mcp_package(root, expected_id=identity.package_name)
         except McpPackageError:

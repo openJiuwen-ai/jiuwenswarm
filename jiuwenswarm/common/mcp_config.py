@@ -40,6 +40,18 @@ _PREWARM_STALL_TIMEOUT_S = 120.0
 _PROBE_STALL_TIMEOUT_S = 120.0
 
 _PLACEHOLDER_RE = re.compile(r"\$\{(\w+)\}")
+_IS_WINDOWS = os.name == "nt"
+_PYTHON_STDIO_ENCODING_KEY = "PYTHONIOENCODING"
+_PYTHON_LAUNCHER_RE = re.compile(
+    r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$",
+    re.IGNORECASE,
+)
+
+
+def _is_python_stdio_launcher(command: str) -> bool:
+    """Whether a stdio command invokes a Python launcher (python/python3/py)."""
+    executable = re.split(r"[\\/]", str(command or "").strip().strip("\"'"))[-1]
+    return bool(_PYTHON_LAUNCHER_RE.fullmatch(executable))
 
 
 def _credential_store():
@@ -261,9 +273,25 @@ def build_mcp_server_config(
         if isinstance(cwd, str) and cwd.strip():
             params["cwd"] = resolve_preserved_cli_path(cwd.strip(), directory=True)
         env = entry.get("env")
+        resolved_env: dict[str, str] | None = None
         if isinstance(env, dict):
             # resolve ${VAR} placeholders via credential_resolver
-            params["env"] = {str(k): _resolve_string(str(v), credential_resolver) for k, v in env.items()}
+            resolved_env = {str(k): _resolve_string(str(v), credential_resolver) for k, v in env.items()}
+        if (
+            _IS_WINDOWS
+            and _is_python_stdio_launcher(command)
+            and not (
+                resolved_env is not None
+                and any(
+                    key.strip().upper() == _PYTHON_STDIO_ENCODING_KEY
+                    for key in resolved_env
+                )
+            )
+        ):
+            # Windows Python pipes default to GBK; the MCP client decodes UTF-8 strictly.
+            resolved_env = {**(resolved_env or {}), _PYTHON_STDIO_ENCODING_KEY: "utf-8"}
+        if resolved_env is not None:
+            params["env"] = resolved_env
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)

@@ -314,6 +314,59 @@ def test_mcp_placeholder_needs_schema(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("integration", "credentials"),
+    [
+        ({"type": "skill-only"}, {"type": "token"}),
+        ({"type": "cli", "file": "cli.json"}, {"type": "token"}),
+        ({"type": "skill-only"}, {"type": "token", "file": "missing.json"}),
+        ({"type": "skill-only"}, {"type": "token", "file": "/token-schema.json"}),
+        ({"type": "skill-only"}, {"type": "token", "file": "../token-schema.json"}),
+    ],
+)
+def test_mcp_token_credentials_require_declared_file(tmp_path, integration, credentials):
+    root = package(tmp_path, "mcp", integration=integration, credentials=credentials)
+    if integration["type"] == "cli":
+        write(root, "cli.json", {})
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "mcp")
+    assert error.value.code == "INVALID_PACKAGE"
+    assert error.value.field == "credentials.file"
+
+
+def test_mcp_token_credentials_require_valid_json_file(tmp_path):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "skill-only"},
+        credentials={"type": "token", "file": "token-schema.json"},
+    )
+    (root / "token-schema.json").write_text("not json", encoding="utf-8")
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "mcp")
+    assert error.value.code == "INVALID_PACKAGE"
+    assert error.value.field == "credentials.file"
+
+
+@pytest.mark.parametrize(
+    "credentials_file",
+    ["config/credentials.json", "config/token.json", "out/token-schema.json", "config/item.key"],
+)
+def test_mcp_token_credentials_reject_archive_excluded_file(tmp_path, credentials_file):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "skill-only"},
+        credentials={"type": "token", "file": credentials_file},
+    )
+    write(root, credentials_file, {"fields": [{"key": "TOKEN"}]})
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "mcp")
+    assert error.value.code == "INVALID_PACKAGE"
+    assert error.value.field == "credentials.file"
+    assert "token-schema.json" in str(error.value)
+
+
+@pytest.mark.parametrize(
     "declares_entrypoint, extra_args, env, expected_error",
     [
         (True, [], {}, None),
