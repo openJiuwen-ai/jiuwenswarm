@@ -1,6 +1,7 @@
 /**
  * 通用确认弹窗（替代 window.confirm），统一可访问性与交互。
  */
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 
@@ -22,14 +23,18 @@ export function ConfirmDialog({
   loading = false,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
+  const titleId = useId();
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onCancel}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className="relative w-[420px] rounded-lg bg-card p-6 shadow-xl animate-rise"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-text-strong">{title}</h3>
+          <h3 id={titleId} className="text-base font-semibold text-text-strong">{title}</h3>
           <button onClick={onCancel} className="text-text-muted hover:text-text" aria-label={t("common.close")}>
             <X size={20} />
           </button>
