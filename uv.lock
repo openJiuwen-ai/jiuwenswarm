@@ -23,6 +23,7 @@ constraints = [
     { name = "transformers", specifier = ">=5.25.0,<6" },
 ]
 overrides = [
+    { name = "agent-shield", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93" },
     { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=954164becac7ddb9d046724799d942782e9c9429" },
     { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=954164becac7ddb9d046724799d942782e9c9429" },
     { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=954164becac7ddb9d046724799d942782e9c9429" },
@@ -149,7 +150,7 @@ dependencies = [
 [[package]]
 name = "agent-shield"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=40cc6de264246ff320e911e78f20ff7d321ee2f3#40cc6de264246ff320e911e78f20ff7d321ee2f3" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93#fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93" }
 dependencies = [
     { name = "pyyaml" },
     { name = "tree-sitter" },

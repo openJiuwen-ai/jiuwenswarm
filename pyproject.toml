@@ -265,6 +265,8 @@ override-dependencies = [
     "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429 ; extra == 'distribute'",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
     "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@a359e1eacacd7de75f229040c43ddc59d006e266#subdirectory=foundation",
+    # agent-core still pins agent-shield@40cc6de, which shadows the same module from openjiuwen-security.
+    "agent-shield @ git+https://gitcode.com/openJiuwen/agent-security.git@fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93#subdirectory=agent_shield",
 ]
 
 [tool.uv.sources]
@@ -274,6 +276,7 @@ agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev 
 openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "954164becac7ddb9d046724799d942782e9c9429" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d", subdirectory = "e2a-python-sdk" }
 openjiuwen-security = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93" }
+agent-shield = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93", subdirectory = "agent_shield" }
 
 [dependency-groups]
 # Testing (keep in sync with optional-dependencies.test)
