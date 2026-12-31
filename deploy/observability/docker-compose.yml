@@ -1,12 +1,29 @@
 # Langfuse v3 最简配置 (基于官方 docker-compose.yml)
-# 启动: docker-compose up -d
+# 启动: 先注入下列必填环境变量，再执行 docker-compose up -d
 # 访问: http://localhost:3000
+#
+# 必填环境变量（无默认值；缺失或为空时 docker compose 直接报错，不回落弱口令）：
+#   POSTGRES_PASSWORD                  内置 Postgres 口令（仅字母/数字/-/_/.；原样拼入 DATABASE_URL，勿含 URL 保留字符）
+#   CLICKHOUSE_PASSWORD                内置 ClickHouse 口令
+#   REDIS_PASSWORD                     内置 Redis 口令（--requirepass 与 healthcheck 同源）
+#   MINIO_ROOT_PASSWORD                内置 MinIO root 口令
+#   NEXTAUTH_SECRET                    Langfuse Web 会话签名密钥
+#   SALT                               Langfuse 字段加密盐
+#   ENCRYPTION_KEY                     Langfuse 字段加密密钥（64 位十六进制串）
+#   LANGFUSE_INIT_PROJECT_PUBLIC_KEY   初始化项目 public key
+#   LANGFUSE_INIT_PROJECT_SECRET_KEY   初始化项目 secret key
+#   LANGFUSE_INIT_USER_PASSWORD        初始化用户口令
+#   LANGFUSE_OTLP_BASIC_AUTH           otel-collector 访问 Langfuse 的 Basic 认证值（base64(<public_key>:<secret_key>)）
+# 非密钥标识保持固定：POSTGRES_USER=postgres、CLICKHOUSE_USER=clickhouse、
+# MINIO_ROOT_USER=minio、组织/项目 ID 与初始化邮箱。
 
 services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.154.0
     container_name: langfuse-otel-collector
     command: ["--config=/etc/otel-collector-config.yaml"]
+    environment:
+      LANGFUSE_OTLP_BASIC_AUTH: "${LANGFUSE_OTLP_BASIC_AUTH:?set LANGFUSE_OTLP_BASIC_AUTH in deployment environment (base64 of <public_key>:<secret_key>)}"
     volumes:
       - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
       - type: bind
@@ -36,22 +53,22 @@ services:
       - "3000:3000"
     environment:
       NEXTAUTH_URL: http://localhost:3000
-      NEXTAUTH_SECRET: mysecret
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/postgres
-      SALT: mysalt
-      ENCRYPTION_KEY: d2192b67e7e22a8c46df7b96d3699dc91a710fc0d6e0bff0894a0b8308e3971e
+      NEXTAUTH_SECRET: "${NEXTAUTH_SECRET:?set NEXTAUTH_SECRET in deployment environment}"
+      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deployment environment}@postgres:5432/postgres"
+      SALT: "${SALT:?set SALT in deployment environment}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?set ENCRYPTION_KEY in deployment environment}"
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
       CLICKHOUSE_USER: clickhouse
-      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in deployment environment}"
       CLICKHOUSE_CLUSTER_ENABLED: false
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_AUTH: myredissecret
+      REDIS_AUTH: "${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment}"
       LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
       LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
       LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
-      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in deployment environment}"
       LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
       LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: true
       TELEMETRY_ENABLED: "false"
@@ -60,11 +77,11 @@ services:
       LANGFUSE_INIT_ORG_NAME: Jiuwen Organization
       LANGFUSE_INIT_PROJECT_ID: jiuwen-project
       LANGFUSE_INIT_PROJECT_NAME: Jiuwen Project
-      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-jiuwen
-      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-jiuwen
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: "${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:?set LANGFUSE_INIT_PROJECT_PUBLIC_KEY in deployment environment}"
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: "${LANGFUSE_INIT_PROJECT_SECRET_KEY:?set LANGFUSE_INIT_PROJECT_SECRET_KEY in deployment environment}"
       LANGFUSE_INIT_USER_EMAIL: jiuwenswarm@jiuwen.local
       LANGFUSE_INIT_USER_NAME: jiuwenswarm
-      LANGFUSE_INIT_USER_PASSWORD: jiuwenswarm
+      LANGFUSE_INIT_USER_PASSWORD: "${LANGFUSE_INIT_USER_PASSWORD:?set LANGFUSE_INIT_USER_PASSWORD in deployment environment}"
 
       LANGFUSE_DEFAULT_ORG_ID: jiuwen-org
       LANGFUSE_DEFAULT_ORG_ROLE: ADMIN
@@ -84,21 +101,21 @@ services:
       minio:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/postgres
-      SALT: mysalt
-      ENCRYPTION_KEY: d2192b67e7e22a8c46df7b96d3699dc91a710fc0d6e0bff0894a0b8308e3971e
+      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deployment environment}@postgres:5432/postgres"
+      SALT: "${SALT:?set SALT in deployment environment}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?set ENCRYPTION_KEY in deployment environment}"
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
       CLICKHOUSE_USER: clickhouse
-      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in deployment environment}"
       CLICKHOUSE_CLUSTER_ENABLED: false
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_AUTH: myredissecret
+      REDIS_AUTH: "${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment}"
       LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
       LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
       LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
-      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in deployment environment}"
       LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
       LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: true
       TELEMETRY_ENABLED: "false"
@@ -107,11 +124,11 @@ services:
       LANGFUSE_INIT_ORG_NAME: Jiuwen Organization
       LANGFUSE_INIT_PROJECT_ID: jiuwen-project
       LANGFUSE_INIT_PROJECT_NAME: Jiuwen Project
-      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-jiuwen
-      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-jiuwen
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: "${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:?set LANGFUSE_INIT_PROJECT_PUBLIC_KEY in deployment environment}"
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: "${LANGFUSE_INIT_PROJECT_SECRET_KEY:?set LANGFUSE_INIT_PROJECT_SECRET_KEY in deployment environment}"
       LANGFUSE_INIT_USER_EMAIL: jiuwenswarm@jiuwen.local
       LANGFUSE_INIT_USER_NAME: jiuwenswarm
-      LANGFUSE_INIT_USER_PASSWORD: jiuwenswarm
+      LANGFUSE_INIT_USER_PASSWORD: "${LANGFUSE_INIT_USER_PASSWORD:?set LANGFUSE_INIT_USER_PASSWORD in deployment environment}"
 
       LANGFUSE_DEFAULT_ORG_ID: jiuwen-org
       LANGFUSE_DEFAULT_ORG_ROLE: ADMIN
@@ -123,7 +140,7 @@ services:
     container_name: langfuse-postgres
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deployment environment}"
       POSTGRES_DB: postgres
     volumes:
       - langfuse_pg:/var/lib/postgresql/data
@@ -140,7 +157,7 @@ services:
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: clickhouse
-      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in deployment environment}"
     volumes:
       - langfuse_ch:/var/lib/clickhouse
     healthcheck:
@@ -152,9 +169,9 @@ services:
   redis:
     image: redis:7
     container_name: langfuse-redis
-    command: --requirepass myredissecret --maxmemory-policy noeviction
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment}", "--maxmemory-policy", "noeviction"]
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "myredissecret", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?set REDIS_PASSWORD in deployment environment}", "ping"]
       interval: 3s
       timeout: 10s
       retries: 10
@@ -167,7 +184,7 @@ services:
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     environment:
       MINIO_ROOT_USER: minio
-      MINIO_ROOT_PASSWORD: miniosecret
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in deployment environment}"
     volumes:
       - langfuse_minio:/data
     healthcheck:

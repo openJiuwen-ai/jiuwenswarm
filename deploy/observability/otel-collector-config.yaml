@@ -40,7 +40,7 @@ exporters:
     tls:
       insecure: true
     headers:
-      Authorization: "Basic cGstbGYtaml1d2VuOnNrLWxmLWppdXdlbg=="
+      Authorization: "Basic ${env:LANGFUSE_OTLP_BASIC_AUTH}"
 
   debug:
     verbosity: basic
