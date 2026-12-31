@@ -2357,7 +2357,14 @@ def attach_asset_scan_fields(
     """Inject scan fields into an API list/detail item (in place + returned)."""
     if not isinstance(payload, dict):
         return payload
-    summary = (service or get_scan_service()).get_summary(
+    resolved_service = service if service is not None else _SERVICE
+    if cfg is None:
+        cfg = resolved_service.config() if resolved_service is not None else resolve_scan_config()
+    # resolve_scan_config() only enables scanning in AgentOS deployments; when
+    # disabled, keep non-AgentOS/disabled API responses byte-for-byte unchanged.
+    if cfg is None or not cfg.enabled:
+        return payload
+    summary = (resolved_service or get_scan_service()).get_summary(
         asset_kind, asset_id, root_ids=root_ids, cfg=cfg, root_id=root_id, include_risks=include_risks
     )
     payload.update(flatten_scan_summary(summary))
@@ -2386,12 +2393,20 @@ def set_scan_service(service: AssetScanService | None) -> None:
 def schedule_asset_scan_reconcile(trigger: str = "operation") -> None:
     """Schedule a coalesced background reconcile after an asset write operation."""
     try:
+        from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+        if not is_agentos_runtime():
+            return
         get_scan_service().schedule_reconcile(trigger)
     except Exception:  # noqa: BLE001
         pass
 
 
 async def asset_scan_loop(stop_event: asyncio.Event, *, service: AssetScanService | None = None) -> None:
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+    if not is_agentos_runtime():
+        return
     svc = service or get_scan_service()
     if not svc.config().enabled:
         # Disabled deployments still clean legacy publish leftovers at startup.
