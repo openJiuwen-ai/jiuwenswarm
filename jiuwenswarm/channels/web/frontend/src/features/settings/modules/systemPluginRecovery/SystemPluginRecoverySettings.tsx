@@ -64,12 +64,11 @@ function recoveryFrameHeight(value: unknown): number | null {
   return Math.ceil(message.height);
 }
 
-function positionRecoveryDialog(frame: HTMLIFrameElement, targetOrigin: string) {
+function positionRecoveryDialog(frame: HTMLIFrameElement, list: HTMLDivElement, targetOrigin: string) {
   const bounds = frame.getBoundingClientRect();
-  const list = frame.parentElement;
-  const viewport = list?.clientHeight ? list.getBoundingClientRect() : null;
-  const visibleTop = Math.max(bounds.top, viewport?.top ?? 0, 0);
-  const visibleBottom = Math.min(bounds.bottom, viewport?.bottom ?? window.innerHeight, window.innerHeight);
+  const viewport = list.getBoundingClientRect();
+  const visibleTop = Math.max(bounds.top, viewport.top, 0);
+  const visibleBottom = Math.min(bounds.bottom, viewport.bottom, window.innerHeight);
   if (visibleBottom <= visibleTop) return;
   const centerY = Math.round((visibleTop + visibleBottom) / 2 - bounds.top);
   const availableHeight = Math.floor(visibleBottom - visibleTop);
@@ -79,6 +78,7 @@ function positionRecoveryDialog(frame: HTMLIFrameElement, targetOrigin: string) 
 export function SystemPluginRecoverySettings() {
   const { t, i18n } = useTranslation();
   const runtime = useOptionalWebUIAppContext()?.runtime;
+  const listRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState(INITIAL_FRAME_HEIGHT);
@@ -174,11 +174,12 @@ export function SystemPluginRecoverySettings() {
     if (!url || !dialogOpen) return undefined;
     const targetOrigin = new URL(url).origin;
     const frame = frameRef.current;
-    if (!frame) return undefined;
-    const updateDialogPosition = () => positionRecoveryDialog(frame, targetOrigin);
+    const list = listRef.current;
+    if (!frame || !list) return undefined;
+    const updateDialogPosition = () => positionRecoveryDialog(frame, list, targetOrigin);
     updateDialogPosition();
     const observer = new ResizeObserver(updateDialogPosition);
-    if (frame.parentElement) observer.observe(frame.parentElement);
+    observer.observe(list);
     observer.observe(frame);
     window.addEventListener('resize', updateDialogPosition);
     window.addEventListener('scroll', updateDialogPosition, true);
@@ -193,9 +194,10 @@ export function SystemPluginRecoverySettings() {
     if (!selectedRecordId || !url || dialogOpen || restoring) return;
     const frame = frameRef.current;
     const frameWindow = frame?.contentWindow;
-    if (!frame || !frameWindow) return;
+    const list = listRef.current;
+    if (!frame || !frameWindow || !list) return;
     const targetOrigin = new URL(url).origin;
-    positionRecoveryDialog(frame, targetOrigin);
+    positionRecoveryDialog(frame, list, targetOrigin);
     frameWindow.postMessage(
       { type: RECOVERY_OPEN_CONFIRM_COMMAND_MESSAGE, recordId: selectedRecordId },
       targetOrigin,
@@ -227,7 +229,7 @@ export function SystemPluginRecoverySettings() {
               </button>
             </div>
           </div>
-          <div className="system-plugin-recovery__list">
+          <div ref={listRef} className="system-plugin-recovery__list" data-testid="settings-system-plugin-recovery-list">
             <iframe
               className="system-plugin-recovery__frame"
               data-testid="system-plugin-recovery-frame"

@@ -1,19 +1,7 @@
-/* Bound the list to the space left by the settings layout and its notices. */
-.settings-page__content:has(.system-plugin-recovery__frame) {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.settings-page__module:has(.system-plugin-recovery__frame) {
-  flex: 1;
-  container-type: size;
-}
-
 .system-plugin-recovery {
   display: flex;
   flex-direction: column;
-  max-height: 100cqh;
+  max-height: var(--settings-module-height, none);
   min-height: 0;
 }
 
@@ -27,7 +15,7 @@
 .system-plugin-recovery__frame {
   display: block;
   width: 100%;
-  min-height: clamp(var(--recovery-min-height), 50cqh, 240px);
+  min-height: clamp(var(--recovery-min-height), calc(var(--settings-module-height, 100vh) / 2), 240px);
   border: 0;
   background: transparent;
 }

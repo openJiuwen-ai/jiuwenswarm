@@ -625,6 +625,8 @@ test('restore confirmation is positioned before it opens at the current scroll p
       origin, source,
       data: { type: 'jiuwenswarm.system-plugin-recovery.selected-record', recordId: 'record', restoreLabel: 'Restore' },
     })));
+    const list = container.querySelector('[data-testid="settings-system-plugin-recovery-list"]');
+    list.getBoundingClientRect = () => ({ top: 120, bottom: 520 });
     for (const top of [-100, -2000]) {
       iframe.getBoundingClientRect = () => ({ top, bottom: top + 5000 });
       messages.length = 0;
@@ -633,9 +635,20 @@ test('restore confirmation is positioned before it opens at the current scroll p
         'jiuwenswarm.system-plugin-recovery.dialog-position',
         'jiuwenswarm.system-plugin-recovery.open-confirm',
       ]);
-      assert.equal(messages[0].data.centerY, Math.round(window.innerHeight / 2 - top));
+      assert.equal(messages[0].data.centerY, 320 - top);
+      assert.equal(messages[0].data.availableHeight, 400);
       assert.ok(messages.every(item => item.targetOrigin === origin));
     }
+    await act(async () => window.dispatchEvent(new window.MessageEvent('message', {
+      origin, source, data: { type: 'jiuwenswarm.system-plugin-recovery.dialog-opened' },
+    })));
+    messages.length = 0;
+    list.getBoundingClientRect = () => ({ top: -40, bottom: 360 });
+    iframe.getBoundingClientRect = () => ({ top: -2160, bottom: 2840 });
+    list.dispatchEvent(new window.Event('scroll'));
+    assert.deepEqual(messages.map(item => item.data), [
+      { type: 'jiuwenswarm.system-plugin-recovery.dialog-position', centerY: 2340, availableHeight: 360 },
+    ]);
   } finally {
     await act(async () => root.unmount());
     container.remove();
