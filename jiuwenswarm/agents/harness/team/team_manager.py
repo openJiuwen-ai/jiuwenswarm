@@ -48,6 +48,7 @@ configure_agent_teams_home()
 from jiuwenswarm.agents.harness.observability_runtime import (
     build_observability_config,
     forget_observability_demand,
+    is_trace_file_export,
     observability_state_lock,
     remember_observability_demand,
     sync_observability_export_policy,
@@ -278,7 +279,11 @@ def _sync_team_observability_locked() -> None:
     global _observability_active
     config = get_config()
     section = resolve_observability_section(config)
-    sync_observability_export_policy(is_observability_enabled(section))
+    file_trace_export = is_trace_file_export(section)
+    sync_observability_export_policy(
+        is_observability_enabled(section),
+        file_blocked=file_trace_export,
+    )
     cfg = observability_export_settings(section)
     trajectory_settings = load_trajectory_store_settings(config)
     evolution_requested = get_skill_evolution_enabled(
@@ -289,8 +294,10 @@ def _sync_team_observability_locked() -> None:
     # explicit switch off — capture only, the export gate stays closed.
     # Evolution is a capture demand too: it reads spans through
     # ``TrajectorySpanProcessor``, never the exporter. Only the explicit
-    # switch opens the export gate.
-    export_wanted = is_observability_enabled(section)
+    # switch opens the export gate. The file trace exporter is soft-disabled:
+    # with ``exporter: file`` the gate reads as closed and no trace jsonl is
+    # written; capture and the telemetry-logs file exporter are unaffected.
+    export_wanted = is_observability_enabled(section) and not file_trace_export
     want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
 
     # Always synchronize the trajectory store first (start when its setting is
