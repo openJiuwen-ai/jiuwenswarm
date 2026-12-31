@@ -668,6 +668,49 @@ def test_rest_connection_error_is_unavailable(tmp_path: Path):
 def test_scan_transport_defaults_match_skillhub():
     assert mod.DEFAULT_SCAN_TIMEOUT_SECONDS == 300.0
     assert mod.DEFAULT_POLL_INTERVAL_SECONDS == 1.0
+    assert mod.DEFAULT_SCAN_CONNECT_TIMEOUT_SECONDS == 5.0
+
+
+def test_rest_request_connect_timeouts_match_skillhub_and_respect_deadline(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    seen: list[tuple[str, dict[str, float]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, dict(request.extensions.get("timeout") or {})))
+        if request.method == "POST":
+            return httpx.Response(202, json={"scan_id": "scan-connect", "status": "running"})
+        return httpx.Response(200, json=_clean_payload("scan-connect"))
+
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
+    archive = _make_zip({"SKILL.md": b"x"})
+
+    outcome = asyncio.run(
+        channel.scan(
+            asset,
+            archive,
+            _cfg(skillscan_url="http://scanner.local", poll_interval_seconds=0.01, timeout_seconds=300.0),
+        )
+    )
+    assert outcome.source == "rest"
+    post_timeout = next(timeout for method, timeout in seen if method == "POST")
+    get_timeout = next(timeout for method, timeout in seen if method == "GET")
+    assert post_timeout["connect"] == 5.0
+    assert get_timeout["connect"] == 5.0
+
+    seen.clear()
+    clamped = asyncio.run(
+        channel.scan(
+            asset,
+            archive,
+            _cfg(skillscan_url="http://scanner.local", poll_interval_seconds=0.01, timeout_seconds=0.2),
+        )
+    )
+    assert clamped.source == "rest"
+    post_timeout = next(timeout for method, timeout in seen if method == "POST")
+    get_timeout = next(timeout for method, timeout in seen if method == "GET")
+    assert 0.0 < post_timeout["connect"] <= 0.2
+    assert 0.0 < get_timeout["connect"] <= 0.2
+    assert 0.0 < get_timeout["read"] <= 0.2
 
 
 def test_rest_polls_pending_statuses_and_pending_404_without_delete(tmp_path: Path):
@@ -718,12 +761,14 @@ def test_rest_polls_pending_statuses_and_pending_404_without_delete(tmp_path: Pa
 def test_rest_timeout_deletes_scan_best_effort(tmp_path: Path):
     asset = _skill_asset(tmp_path)
     requests: list[tuple[str, str]] = []
+    delete_timeouts: list[dict[str, float]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append((request.method, str(request.url)))
         if request.method == "POST":
             return httpx.Response(202, json={"scan_id": "scan/timeout", "status": "running"})
         if request.method == "DELETE":
+            delete_timeouts.append(dict(request.extensions.get("timeout") or {}))
             return httpx.Response(204)
         return httpx.Response(200, json={"scan_id": "scan/timeout", "status": "pending"})
 
@@ -736,6 +781,8 @@ def test_rest_timeout_deletes_scan_best_effort(tmp_path: Path):
     assert requests[0] == ("POST", "http://scanner.local/scans")
     assert ("GET", "http://scanner.local/scans/scan%2Ftimeout") in requests
     assert requests[-1] == ("DELETE", "http://scanner.local/scans/scan%2Ftimeout")
+    assert delete_timeouts and delete_timeouts[-1]["connect"] == 1.0
+    assert delete_timeouts[-1]["read"] == 2.0
     assert classify_scan_outcome(asset, outcome, cfg)["status"] == "unavailable"
 
 
