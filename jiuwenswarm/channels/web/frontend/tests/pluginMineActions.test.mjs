@@ -1656,3 +1656,21 @@ test('batch action shows a processing state while waiting for results', async ()
     host.remove();
   }
 });
+
+test('browser plugin upload reports the ZIP size limit before import', async (t) => {
+  resetState();
+  await i18next.changeLanguage('zh');
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ code: 'ASSET_LIMIT_EXCEEDED' }, { status: 413 }));
+  const onConfirm = t.mock.fn();
+  await render(UploadFileCreateModal, { onCancel() {}, onConfirm }, async () => {
+    const element = (name) => document.querySelector(`[data-testid="connector-market-upload-${name}"]`);
+    const input = element('browser-file-input');
+    Object.defineProperty(input, 'files', { value: [new File(['zip'], 'large.zip')] });
+    await act(async () => input.dispatchEvent(new window.Event('change', { bubbles: true })));
+    await act(async () => element('confirm').click());
+    assert.match(element('error').textContent, /压缩包.*50 MB/);
+    assert.equal(onConfirm.mock.callCount(), 0);
+    assert.equal(element('confirm').disabled, false);
+  });
+});

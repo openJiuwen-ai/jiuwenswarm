@@ -2899,6 +2899,7 @@
       "invalidPackage": "资产包无效：缺少清单文件或包结构不合法",
       "unsafePath": "资产包包含符号链接或非法路径，已拒绝",
       "credentialDetected": "资产文件中检测到明文敏感凭证，请清理后重试",
+      "archiveTooLarge": "压缩包体积超过 50 MB 上限，请减小压缩包后重新上传",
       "limitExceeded": "文件数量、单文件或压缩包体积超出限制",
       "alreadyExists": "同 id 资产已存在，请先删除或改名",
       "alreadyExistsAgent": "同 id 专家已存在，请先删除或改名",
