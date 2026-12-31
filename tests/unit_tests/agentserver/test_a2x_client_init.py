@@ -221,8 +221,8 @@ async def test_create_instance_registers_blank_agent_for_teammate(monkeypatch: p
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "load_user_rails", AsyncMock()),
         patch.object(interface_module, "init_permission_engine", return_value=None),
         patch.object(
-            interface_module,
-            "create_deep_agent",
+            interface_module.work_agent_spec,
+            "build_work_agent",
             return_value=created_instance,
         ),
     ):
@@ -407,17 +407,17 @@ async def test_create_instance_continues_when_a2x_client_init_fails(monkeypatch:
                      return_value=(None, False)),
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "load_user_rails", AsyncMock()),
         patch.object(interface_module, "init_permission_engine", return_value=None),
-        patch.object(interface_module, "create_deep_agent", return_value=created_instance) as create_agent_mock,
+        patch.object(interface_module.work_agent_spec, "build_work_agent", return_value=created_instance) as build_work,
     ):
         await adapter.create_instance()
 
-    create_agent_mock.assert_called_once()
-    kwargs = create_agent_mock.call_args.kwargs
-    assert "runtime_cwd" not in kwargs
-    assert "project_root" not in kwargs
-    assert kwargs["enable_read_image_multimodal"] is None
-    assert kwargs["subagents"] is None
-    assert kwargs["add_general_purpose_agent"] is False
+    build_work.assert_called_once()
+    ctx, = build_work.call_args.args
+    spec = ctx.artifacts.effective_spec
+    assert spec.cwd is None and spec.project_root is None
+    assert spec.enable_read_image_multimodal is None
+    assert not ctx.subagent_plan.static_subagents and not ctx.subagent_plan.event_subagents
+    assert spec.add_general_purpose_agent is False
 
 
 @pytest.mark.asyncio
@@ -484,7 +484,7 @@ async def test_reload_keeps_existing_a2x_client_when_unchanged_registration_fail
     assert adapter._a2x_client is existing
 
 
-def test_make_deep_agent_config_keeps_read_image_multimodal_without_vision_model(
+def test_prepare_reload_candidate_keeps_read_image_multimodal_without_vision_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     adapter = JiuWenSwarmDeepAdapter()
@@ -499,7 +499,7 @@ def test_make_deep_agent_config_keeps_read_image_multimodal_without_vision_model
         "_build_configured_subagents",
         return_value=(None, False),
     ):
-        deep_cfg = adapter._make_deep_agent_config(
+        deep_cfg = adapter._prepare_reload_candidate(
             model=object(),
             config=config_base["react"],
             agent_card=MagicMock(),
@@ -514,7 +514,7 @@ def test_make_deep_agent_config_keeps_read_image_multimodal_without_vision_model
     ("configured_timeout", "expected_timeout"),
     [(None, None), (7200, 7200.0)],
 )
-def test_make_deep_agent_config_resolves_completion_timeout(
+def test_prepare_reload_candidate_resolves_completion_timeout(
     monkeypatch: pytest.MonkeyPatch,
     configured_timeout: float | None,
     expected_timeout: float | None,
@@ -531,7 +531,7 @@ def test_make_deep_agent_config_resolves_completion_timeout(
         "_build_configured_subagents",
         return_value=(None, False),
     ):
-        deep_cfg = adapter._make_deep_agent_config(
+        deep_cfg = adapter._prepare_reload_candidate(
             model=object(),
             config=config_base["react"],
             agent_card=MagicMock(),
@@ -542,7 +542,7 @@ def test_make_deep_agent_config_resolves_completion_timeout(
     assert deep_cfg.completion_timeout == expected_timeout
 
 
-def test_make_deep_agent_config_omits_unconfigured_max_iterations(
+def test_prepare_reload_candidate_omits_unconfigured_max_iterations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     adapter = JiuWenSwarmDeepAdapter()
@@ -555,7 +555,7 @@ def test_make_deep_agent_config_omits_unconfigured_max_iterations(
         "_build_configured_subagents",
         return_value=(None, False),
     ):
-        deep_cfg = adapter._make_deep_agent_config(
+        deep_cfg = adapter._prepare_reload_candidate(
             model=object(),
             config=config_base["react"],
             agent_card=MagicMock(),
@@ -566,7 +566,7 @@ def test_make_deep_agent_config_omits_unconfigured_max_iterations(
     assert deep_cfg.max_iterations is None
 
 
-def test_make_deep_agent_config_honors_configured_max_iterations(
+def test_prepare_reload_candidate_honors_configured_max_iterations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     adapter = JiuWenSwarmDeepAdapter()
@@ -579,7 +579,7 @@ def test_make_deep_agent_config_honors_configured_max_iterations(
         "_build_configured_subagents",
         return_value=(None, False),
     ):
-        deep_cfg = adapter._make_deep_agent_config(
+        deep_cfg = adapter._prepare_reload_candidate(
             model=object(),
             config=config_base["react"],
             agent_card=MagicMock(),
@@ -590,7 +590,7 @@ def test_make_deep_agent_config_honors_configured_max_iterations(
     assert deep_cfg.max_iterations == 42
 
 
-def test_make_deep_agent_config_keeps_native_auto_with_vision_model(
+def test_prepare_reload_candidate_keeps_native_auto_with_vision_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     adapter = JiuWenSwarmDeepAdapter()
@@ -607,7 +607,7 @@ def test_make_deep_agent_config_keeps_native_auto_with_vision_model(
         "_build_configured_subagents",
         return_value=(None, False),
     ):
-        deep_cfg = adapter._make_deep_agent_config(
+        deep_cfg = adapter._prepare_reload_candidate(
             model=object(),
             config=config_base["react"],
             agent_card=MagicMock(),
@@ -653,10 +653,10 @@ async def test_create_instance_keeps_workspace_root_separate_from_project_dir(
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "_build_configured_subagents",
                      return_value=(None, False)),
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "load_user_rails", AsyncMock()),
-        patch.object(interface_module, "create_deep_agent", return_value=created_instance) as create_agent_mock,
+        patch.object(interface_module.work_agent_spec, "build_work_agent", return_value=created_instance) as build_work,
     ):
         await adapter.create_instance({"project_dir": str(project_dir)})
 
-    workspace = create_agent_mock.call_args.kwargs["workspace"]
+    workspace = build_work.call_args.args[0].workspace
     assert workspace.root_path == str(workspace_dir)
     assert adapter._project_dir == str(project_dir)

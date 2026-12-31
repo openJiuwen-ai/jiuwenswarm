@@ -239,7 +239,7 @@ def test_hot_reload_keeps_swarm_workspace_ownership(monkeypatch, tmp_path, profi
     adapter._workspace_dir = str(tmp_path)
     adapter._sys_operation = MagicMock()
     monkeypatch.setattr(adapter, "_build_subagents_with_general_purpose", lambda **kwargs: [])
-    cfg = adapter._make_deep_agent_config(
+    cfg = adapter._prepare_reload_candidate(
         model=MagicMock(), config={}, config_base={"react": {}},
         agent_card=deep.AgentCard(name="root"), tool_cards=[], rails=[],
     )

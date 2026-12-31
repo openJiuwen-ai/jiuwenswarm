@@ -19,8 +19,8 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from copy import deepcopy
-from functools import lru_cache
+from copy import copy, deepcopy
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from agent_gateway.common.mode_matrix import (
 )
 from openjiuwen.core.foundation.llm import Model
 from openjiuwen.core.foundation.store.base_embedding import EmbeddingConfig
+from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.harness.factory import apply_deep_agent_parts
 from openjiuwen.harness.lsp import InitializeOptions
@@ -48,7 +49,6 @@ from openjiuwen.harness.schema.build_context import (
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.deep_agent_spec import (
     DeepAgentSpec,
-    ModelSpec,
     SysOperationSpec,
     WorkspaceSpec,
 )
@@ -64,6 +64,7 @@ from openjiuwen.harness.tools import (
 from openjiuwen.harness.tools.worktree import WorktreeConfig, WorktreeRail
 
 from jiuwenswarm.agents.harness.code import spec as code_agent_spec
+from jiuwenswarm.agents.harness.common import spec as agent_spec
 from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import (
     build_code_normal_sections,
     build_code_system_prompt,
@@ -159,7 +160,6 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _AGENT_CARD_ID,
     _CRON_TOOL_CHANNEL_ID,
     JiuWenSwarmDeepAdapter,
-    _await_ssas_init_tasks,
     _ContextEngineModelState,
     _deep_agent_context_engine_config_for_model,
     _deep_agent_kv_cache_affinity_config,
@@ -859,27 +859,22 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 getattr(self, "_session_instance_mode", None) or context.mode
             )
             context.artifacts = code_agent_spec.CodeBuildArtifacts()
+            context.factories = {}
+            context.spec_builder = None
+            context.run_build = None
+            context.output = None
         return context
 
     def _adopt_code_spec_model(self, model: Model) -> None:
         """Make the Spec model the adapter's default request model."""
-        self._model = model
-        self._model_client_config = model.model_client_config
-        self._model_request_config = model.model_config
-        self._last_resolved_model = model
-        model_name = str(
-            getattr(model.model_config, "model_name", None)
-            or getattr(model.model_config, "model", None)
-            or "custom-spec-model"
-        )
-        self._default_model_name = model_name
+        self._adopt_spec_model(model)
+        model_name = self._default_model_name
         self._model_cache.clear()
         self._model_recipes = {}
         self._model_alias_to_key = {}
         self._model_cache[model_name] = model
         self._model_name_to_keys.clear()
         self._model_name_to_keys[model_name] = [model_name]
-        self._last_models_config_fingerprint = None
 
     def _activate_custom_spec_sys_operation(
         self,
@@ -910,10 +905,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if spec.model is None:
             if model is None:
                 raise RuntimeError("code DeepAgent model is not initialized")
-            updates["model"] = ModelSpec(
-                model_client_config=model.model_client_config,
-                model_request_config=model.model_config,
-            )
+            updates["model"] = agent_spec.model_spec(model)
         if spec.card is None:
             updates["card"] = AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
         if spec.workspace is None:
@@ -966,11 +958,47 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
         return await compose_deep_agent_spec(spec, context)
 
+    async def _prepare_code_runtime_spec(
+        self, spec: DeepAgentSpec, *, context: BuildContext, config_base: dict[str, Any],
+    ) -> DeepAgentSpec:
+        """Check tool ownership and prepare subagents and skill retrieval."""
+        # Providers can overwrite live tools in Runner before the old rails are detached.
+        if self._instance is not None and not self._custom_code_spec_active:
+            names = code_agent_spec.extension_tool_names(spec)
+            if names:
+                agent_spec.validate_tool_ownership(self._instance, names)
+        composed = spec
+        if not getattr(context, "subagents_composed", False) and not getattr(context, "subagents_disabled", False):
+            composed = await self._compose_code_spec_subagents(spec, context)
+        await self._prepare_extension_skill_dirs(mode="code")
+        await self._prepare_skill_retrieval_toolkit(config_base)
+        return composed
+
+    def _create_code_build_context(
+        self, config_base: dict, config: dict, model: Model, definition: dict | None = None,
+    ) -> code_agent_spec.CodeBuildContext:
+        """Defer the Code spec builder until the build event or direct build."""
+        bus = agent_spec.spec_event_bus() if self._session_instance_mode != "ptc" else None
+
+        def build_code_spec(context: code_agent_spec.CodeBuildContext) -> DeepAgentSpec:
+            spec, _ = self._build_code_spec_snapshot(config_base, config, model, context=context)
+            return self._apply_runtime_agent_definition(spec, definition) if definition is not None else spec
+
+        return code_agent_spec.CodeBuildContext(
+            adapter=self, mode=self._session_instance_mode, session_id=str(self._parent_session_id or ""),
+            channel_id=self._channel_id, tool_owner_id=self._tool_owner_id(),
+            language=self._resolve_runtime_language(), project_dir=self._project_dir,
+            extension_bus=bus, spec_builder=build_code_spec,
+            subagents_disabled=definition is not None and definition.get("tools") != "*",
+        )
+
     def _build_code_spec_snapshot(
         self,
         config_base: dict[str, Any],
         config: dict[str, Any],
         model: Model,
+        *,
+        context: code_agent_spec.CodeBuildContext | None = None,
     ) -> tuple[DeepAgentSpec, code_agent_spec.CodeBuildContext]:
         """Translate the current config.yaml snapshot into one code agent spec."""
         if self._sys_operation is None or self._sys_operation_card is None:
@@ -1000,6 +1028,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             context_engine_config = context_engine_config.model_copy(update={"enable_iteration_checkpoint": False})
         graph_profile = "off" if is_eval_mode() else self._code_graph_flags(config_base).root_prompt_profile
         spec, build_context = code_agent_spec.convert_code_config_to_deep_agent_spec(
+            context=context,
             adapter=self,
             config_base=config_base,
             react_config=config,
@@ -1014,7 +1043,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             ),
             project_dir=self._project_dir,
             sys_operation=self._sys_operation,
-            language=self._resolve_runtime_language(),
+            language=context.language if context is not None else self._resolve_runtime_language(),
             context_engine_config=context_engine_config,
             kv_cache_affinity_config=_deep_agent_kv_cache_affinity_config(
                 config_base, model
@@ -1257,53 +1286,49 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._config_base_cache = config_base.copy()
             self._permission_state.stage_pending_permission_capture(epoch, effective)
 
+        declared = None
         if spec is None:
             if model is None:
                 raise RuntimeError("code DeepAgent model is not initialized")
-            self._code_agent_spec, self._code_build_context = (
-                self._build_code_spec_snapshot(config_base, config, model)
-            )
-            if agent_definition is not None:
-                self._code_agent_spec = self._apply_runtime_agent_definition(
-                    self._code_agent_spec,
-                    agent_definition,
-                )
+            ctx = self._create_code_build_context(config_base, config, model, agent_definition)
         else:
             code_agent_spec.register_code_spec_providers()
-            self._code_build_context = self._prepare_custom_code_build_context(
-                build_context,
-                config_base,
-                config,
-            )
-            self._code_agent_spec = self._prepare_custom_code_spec(
-                spec,
-                model=model,
-                build_context=self._code_build_context,
-            )
-        self._code_build_context.moa = self._moa_runtime.config if self._moa_runtime is not None else None
+            ctx = self._prepare_custom_code_build_context(build_context, config_base, config)
+            declared = self._prepare_custom_code_spec(spec, model=model, build_context=ctx)
+            if isinstance(ctx, code_agent_spec.CodeBuildContext):
+                ctx.artifacts.effective_spec = declared
+
+        # Permission isolation also needs this owner if a provider fails mid-build.
+        self._code_build_context = ctx
+        ctx.moa = self._moa_runtime.config if self._moa_runtime is not None else None
         fixed_group_model = self._fixed_model_group_model() is not None
-        if fixed_group_model:
-            # A custom Spec remains serializable; its model must use the
-            # selected aggregator or failover router for this session.
-            self._code_agent_spec = self._code_agent_spec.model_copy(update={"model": ModelSpec(
-                model_client_config=model.model_client_config,
-                model_request_config=model.model_config,
-            )})
-        # The stored spec stays the declared one; only this build sees the
-        # sub-agents extension packages added or removed.
-        composed_spec = await self._compose_code_spec_subagents(
-            self._code_agent_spec, self._code_build_context
-        )
-        await self._prepare_extension_skill_dirs(mode="code")
-        await self._prepare_skill_retrieval_toolkit(config_base)
-        self._instance = composed_spec.build(self._code_build_context)
+
+        async def compose_spec(declaration: DeepAgentSpec) -> DeepAgentSpec:
+            if fixed_group_model:
+                declaration = declaration.model_copy(update={"model": agent_spec.model_spec(model)})
+            self._code_agent_spec = declaration
+            if isinstance(ctx, code_agent_spec.CodeBuildContext):
+                ctx.artifacts.effective_spec = declaration
+            return await self._prepare_code_runtime_spec(declaration, context=ctx, config_base=config_base)
+
+        if isinstance(ctx, code_agent_spec.CodeBuildContext):
+            self._instance = await agent_spec.build_deepagent(ctx, compose_spec=compose_spec)
+        else:
+            # A caller may supply an SDK BuildContext without Swarm build artifacts.
+            if declared is None:
+                raise TypeError("Expected CodeBuildContext for the default Code declaration")
+            composed_spec = await compose_spec(declared)
+            self._instance = composed_spec.build(ctx)
+        self._instance.inherit_subagent_execution_environment = True
         code_agent_spec.prepare_code_subagent_environment(self._code_build_context)
         if fixed_group_model:
             self._apply_model_to_react_agent(model, session_id=self._parent_session_id)
-        if spec is not None and not fixed_group_model:
+        elif spec is not None:
             built_model = getattr(self._instance.deep_config, "model", None)
             if built_model is not None:
                 self._adopt_code_spec_model(built_model)
+        elif isinstance(ctx, code_agent_spec.CodeBuildContext) and "model" in ctx.artifacts.changed_fields:
+            self._adopt_spec_model(self._instance.deep_config.model)
         # DeepAgentSpec in the pinned agent-core revision does not yet expose
         # tool_owner_id. Set it before rail initialization so every rail-owned
         # stateful tool keeps the existing per-session registration namespace.
@@ -1314,13 +1339,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         self._instance.deep_config.tool_owner_id = tool_owner_id
         self._instance.ability_manager.set_owner_id(tool_owner_id)
         self._code_spec_rails = list(self._instance.configured_rails())
-        # AgentSSAS backend 初始化 Task 收口: spec 构建期间派发的初始化 Task
-        # 在 rail 生效前统一等待完成(异常已由 done callback 告警, fail-open)。
-        # await 为协作式挂起: 等待期间主事件循环保持可调度, esc/cancel 及
-        # 其它会话 IO 照常处理; 下方 ensure_initialized 走 executor 针对的是
-        # "同步阻塞段占住主循环线程", 本收口不含同步阻塞段, 不适用该契约
-        await _await_ssas_init_tasks()
-        await self._attach_moa_product_rails()
+        await self._finish_product_rails()
         # Reloads never sync a caller-supplied Spec's tools, so the multimodal
         # config refresh must not track and rewrite them either.
         self._set_multimodal_runtime_state(
@@ -1350,53 +1369,15 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             if attachment_manager is not None:
                 attachment_manager.group_after_user_message = True
 
-        # 改动3：让 agent 初始化（ensure_initialized）在独立线程 + 独立事件循环里跑，
-        # 主事件循环在初始化的十几秒里保持响应，esc 的 cancel 不再堵队列、后端能尽快停。
-        #
-        # 为什么不能直接 `await self._instance.ensure_initialized()`：
-        #   ensure_initialized 是 async def（openjiuwen/harness/deep_agent.py:864），但它内部
-        #   _ensure_initialized 里有同步阻塞段——init_workspace()（建目录）、rail_inst.init(self)
-        #   （各 rail init，ProjectMemoryRail 扫描项目记忆文件/建索引就在这）。这些是 CPU/磁盘密集
-        #   的同步调用，跑时不 yield 事件循环，主事件循环被占住，WebSocket recv() 读不进 esc 的
-        #   cancel 消息——用户按 esc 后后端要等十几秒才停（真 bug，日志 14:25:30→50 坐实）。
-        #
-        # 为什么不能用 asyncio.to_thread：to_thread 只能包同步函数；ensure_initialized 是 async def，
-        # 直接传会在无运行 loop 的线程里报错。必须用 asyncio.run 在子线程里另起独立 loop 来跑它。
-        #
-        # 做法：run_in_executor 把"在子线程跑 asyncio.run(ensure_initialized())"丢到线程池，
-        # 主事件循环 await 这个 future 时保持响应，期间能读取并处理 esc 的 cancel。
-        # 跑完后回主 loop 继续后续代码，时序与语义不变；唯一变化是初始化期间主 loop 活。
-        #
-        # This initialization also registers rails in Runner's shared callback
-        # framework. The resident Worker forwards registry access to its business
-        # loop; filesystem and rail init work remain in this thread. That guard
-        # is installed only by Worker startup. Standalone Runtime/SDK callers
-        # must provide a consistent loop owner for shared async resources.
-        self._install_startup_tool_allowlist(agent_definition)
-        loop = asyncio.get_event_loop()
-        instance = self._instance
-        initialization = loop.run_in_executor(
-            None, lambda: asyncio.run(instance.ensure_initialized()),
-        )
-        if not self._enable_auto_permission:
-            await initialization
-        else:
+        await self._initialize_built_instance(agent_definition)
+        names = code_agent_spec.extension_tool_names(self._code_agent_spec) if spec is None else set()
+        if names:
             try:
-                await asyncio.shield(initialization)
-            except BaseException:
-                # Cancelling the await cannot stop the SDK's initialization thread.
-                # Close admission now, then settle it before shared isolation tears
-                # down callbacks/tools, so no late registration follows cleanup.
-                self._permission_state.begin_permission_isolation()
-                while not initialization.done():
-                    try:
-                        await asyncio.shield(initialization)
-                    except asyncio.CancelledError:
-                        continue
-                    except BaseException:
-                        break
-                if not initialization.cancelled():
-                    initialization.exception()
+                agent_spec.validate_tool_ownership(self._instance, names)
+            except ValueError:
+                if not self._uses_smart_permission_lifecycle(config_base):
+                    await self.cleanup()
+                    self._instance = self._code_build_context = self._code_agent_spec = None
                 raise
         if not eval_mode:
             await self._prepare_coding_project_memory(config_base)
@@ -1474,6 +1455,33 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 await self.reload_agent_config(config_base, reload_scopes={"permissions"})
         self._permission_state.clear_pending_permission()
 
+    async def _ensure_instance_initialized_off_loop(self) -> None:
+        """Initialize Code rails on a worker thread to keep the session loop responsive."""
+        loop = asyncio.get_running_loop()
+        instance = self._instance
+        initialization = loop.run_in_executor(
+            None, lambda: asyncio.run(instance.ensure_initialized()),
+        )
+        if not self._enable_auto_permission:
+            await initialization
+        else:
+            try:
+                await asyncio.shield(initialization)
+            except BaseException:
+                # Cancellation leaves the worker running. Isolate the session before
+                # waiting for its last registration, then let cleanup release the tools.
+                self._permission_state.begin_permission_isolation()
+                while not initialization.done():
+                    try:
+                        await asyncio.shield(initialization)
+                    except asyncio.CancelledError:
+                        continue
+                    except BaseException:
+                        break
+                if not initialization.cancelled():
+                    initialization.exception()
+                raise
+
     def _capture_code_spec_rail_attributes(
         self,
         rails: list[Any],
@@ -1493,6 +1501,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         previous_rails: list[Any],
         previous_rail_attributes: dict[str, Any],
         previous_context: code_agent_spec.CodeBuildContext | None,
+        previous_extension_tool_names: set[str],
         external_rail_ids: set[int],
         candidate_rails: list[Any],
         candidate_context: code_agent_spec.CodeBuildContext | None,
@@ -1524,11 +1533,23 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
         if previous_config is not None:
             try:
-                rollback_config = previous_config.model_copy(deep=False)
+                rollback_config = copy(previous_config)
+                # None skips reconciliation, leaving the first package's tools installed.
+                if (
+                    candidate_context is not None and candidate_context.artifacts.tools
+                    and rollback_config.tools is None
+                ):
+                    rollback_config.tools = []
                 # External package/user rails were never removed and must not
                 # participate in DeepAgent's full-replacement branch.
                 rollback_config.rails = []
                 self._instance.configure(rollback_config)
+                if previous_context is not None and previous_extension_tool_names:
+                    previous_tools = (
+                        tool for tool in previous_context.artifacts.tools
+                        if tool.card.name in previous_extension_tool_names
+                    )
+                    agent_spec.refresh_extension_tool_cards(self._instance, previous_tools)
                 # configure() re-queues the bundled ProgressiveToolRail
                 # whenever progressive_tool_enabled is True; re-drop so the
                 # rollback does not resurrect the engine disclosure.
@@ -1761,6 +1782,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             "_model_group_cache": dict(getattr(self, "_model_group_cache", {}) or {}),
             "_kernel_identity": getattr(self, "_kernel_identity", None),
             "_model": self._model,
+            "_last_resolved_model": getattr(self, "_last_resolved_model", None),
             "_model_client_config": self._model_client_config,
             "_model_request_config": self._model_request_config,
             "_default_model_name": self._default_model_name,
@@ -1774,6 +1796,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         }
         previous_spec = self._code_agent_spec
         previous_context = self._code_build_context
+        previous_extension_tool_names = code_agent_spec.extension_tool_names(previous_spec)
         previous_spec_rails = list(self._code_spec_rails)
         previous_spec_rail_ids = {id(rail) for rail in previous_spec_rails}
         previous_rail_attributes = self._capture_code_spec_rail_attributes(
@@ -1821,25 +1844,31 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "agent_name",
                 config.get("agent_name", "main_agent"),
             )
-            new_spec, new_context = self._build_code_spec_snapshot(
-                config_base,
-                config,
-                model,
+            new_context = self._create_code_build_context(
+                config_base, config, model, self._session_instance_agent_definition,
             )
             if self._moa_runtime is not None:
                 new_context.moa = self._moa_runtime.config
-            composed_spec = await self._compose_code_spec_subagents(new_spec, new_context)
-            await self._prepare_skill_retrieval_toolkit(config_base)
-            parts = composed_spec.resolve_parts(new_context)
+            parts = await agent_spec.resolve_reload_parts(
+                new_context,
+                compose_spec=partial(self._prepare_code_runtime_spec, context=new_context, config_base=config_base),
+            )
+            new_spec = new_context.artifacts.effective_spec
             code_agent_spec.prepare_code_subagent_environment(new_context)
             candidate_rails = list(parts.rails)
             parts.config.tool_owner_id = new_context.tool_owner_id
-            # DeepAgentSpec necessarily materializes its serializable ModelSpec;
-            # apply the adapter-selected cached Model to preserve the existing
-            # model lifecycle and fingerprint optimization.
-            if self._enable_auto_permission:
-                model = self._model
-            parts.config.model = model
+            # The SDK skips reconciliation on None. An explicit removal must retire the last card.
+            changed = new_context.artifacts.changed_fields
+            previous_changes = (
+                previous_context.artifacts.changed_fields
+                if isinstance(previous_context, code_agent_spec.CodeBuildContext) else ()
+            )
+            edited_tools = "tools" in changed or "tools" in previous_changes
+            if (edited_tools or previous_extension_tool_names) and parts.config.tools is None:
+                parts.config.tools = []
+            use_spec_model = "model" in changed and self._fixed_model_group_model() is None
+            if not use_spec_model:
+                parts.config.model = self._model if self._enable_auto_permission else model
             omitted_fields, reload_fingerprints = (
                 self._omit_unchanged_reload_fields(parts.config)
             )
@@ -1864,6 +1893,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             parts.config.rails = []
             try:
                 apply_deep_agent_parts(self._instance, parts)
+                # Restore the model and prompt on the SDK's copy for the next rollback.
+                if omitted_fields and self._instance.deep_config is not parts.config:
+                    self._restore_omitted_reload_fields(self._instance.deep_config, omitted_fields)
                 if reused_coding_rail is not None:
                     reused_coding_rail.init(self._instance)
             finally:
@@ -1878,9 +1910,15 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             # ToolRetrievalPromptRail 在位。
             self._reconcile_tool_retrieval_rails_after_spec_reload(config_base)
             await self._instance.ensure_initialized()
+            # A newly selected rail can expose its tools only during init.
+            names = code_agent_spec.extension_tool_names(new_spec)
+            if names:
+                agent_spec.validate_tool_ownership(self._instance, names)
             await self._prepare_coding_project_memory()
             await self._sync_tool_retrieval_prompt_rail_for_runtime(config_base)
-        except Exception:
+            # Keep the last await before publishing the new Spec inside the rollback boundary.
+            await self._cancel_skill_retrieval_build_after_reload(previous_profile, config_base)
+        except (Exception, asyncio.CancelledError):
             self._config_cache = previous_config_cache
             self._config_base_cache = previous_config_base_cache
             self._agent_name = previous_agent_name
@@ -1908,6 +1946,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     previous_rails=previous_spec_rails,
                     previous_rail_attributes=previous_rail_attributes,
                     previous_context=previous_context,
+                    previous_extension_tool_names=previous_extension_tool_names,
                     external_rail_ids=external_rail_ids,
                     candidate_rails=candidate_rails,
                     candidate_context=new_context,
@@ -1932,11 +1971,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                         setattr(self, name, None)
                 for name, value in previous_rail_attributes.items():
                     setattr(self, name, value)
-                # Before a candidate context exists no candidate provider has
-                # registered tools, so the previous registrations are still
-                # authoritative. Re-register only after candidate resolution
-                # may have replaced matching global ids.
-                if new_context is not None and previous_context is not None:
+                # Only a validated spec can have replaced tools in Runner.
+                if (
+                    new_context is not None
+                    and new_context.artifacts.effective_spec is not None
+                    and previous_context is not None
+                ):
                     for tool in previous_context.artifacts.tools:
                         try:
                             register_tool(tool, previous_context.tool_owner_id)
@@ -1953,7 +1993,16 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "[JiuwenSwarmCodeAdapter] reload produced a None spec or context"
             )
         self._commit_reload_fingerprints(reload_fingerprints)
-        await self._cancel_skill_retrieval_build_after_reload(previous_profile, config_base)
+        if previous_context is not None and (edited_tools or previous_extension_tool_names):
+            current_ids = {card.id for card in parts.config.tools or ()}
+            for tool in previous_context.artifacts.tools:
+                card = getattr(tool, "card", None)
+                if card is not None and card.id not in current_ids and Runner.resource_mgr.get_tool(card.id) is tool:
+                    unregister_tool(tool)
+        if use_spec_model:
+            self._adopt_spec_model(self._instance.deep_config.model)
+        elif "model" in previous_changes:
+            self._last_resolved_model = self._model
         self._code_agent_spec = new_spec
         self._code_build_context = new_context
         self._set_multimodal_runtime_state(new_context.artifacts.tools)
