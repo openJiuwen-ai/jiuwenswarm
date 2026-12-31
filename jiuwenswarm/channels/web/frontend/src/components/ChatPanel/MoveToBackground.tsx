@@ -2,8 +2,6 @@ import { useEffect, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 
-const HINT_DELAY_MS = 30_000;
-
 export function MoveToBackgroundShortcut({
   sessionId,
   inputRef,
@@ -19,18 +17,20 @@ export function MoveToBackgroundShortcut({
   const control = useBackgroundTaskStore(s => s.control);
   const [reachedAt, setReachedAt] = useState(0);
 
-  // Ctrl+B moves the latest turn's candidates. Only the hint waits for the oldest one.
+  // The first due hint covers all eligible commands in the current turn.
   const hintAt = candidates?.reduce((earliest, candidate) => {
-    if (candidate.turn_id !== latest?.turn_id) return earliest;
-    return Math.min(earliest, candidate.observedAt + HINT_DELAY_MS - (candidate.elapsed_ms ?? 0));
+    const delay = candidate.background_hint_after_ms;
+    if (candidate.turn_id !== latest?.turn_id || delay == null || delay <= 0) return earliest;
+    const remaining = delay - (candidate.elapsed_ms ?? 0);
+    return Math.min(earliest, candidate.observedAt + remaining);
   }, Infinity) ?? Infinity;
   const showHint = available && !moving && Math.max(reachedAt, latest.observedAt) >= hintAt;
 
   useEffect(() => {
-    if (!available || moving || showHint) return;
+    if (!Number.isFinite(hintAt) || moving || showHint) return;
     const timer = window.setTimeout(() => setReachedAt(hintAt), Math.ceil(hintAt - performance.now()));
     return () => window.clearTimeout(timer);
-  }, [available, moving, showHint, hintAt]);
+  }, [moving, showHint, hintAt]);
 
   useEffect(() => {
     if (!available) return;

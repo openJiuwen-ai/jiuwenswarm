@@ -80,7 +80,7 @@ test('foreign and stale events cannot refresh another instance, a new instance i
   webClient.injectEvent({ type: 'event', event: 'background_task.changed',
     payload: { session_id: 's', content: 'invalid' } });
   assert.equal(requests.length, 1);
-  const eligible = { ...candidate, elapsed_ms: 24_000 };
+  const eligible = { ...candidate, elapsed_ms: 24_000, background_hint_after_ms: 5_000 };
   next = snapshot([], { run_generation: 6, candidates: [eligible] });
   const before = performance.now();
   emit({ run_generation: 6, can_move_to_background: true }, 'chat.tool_update');

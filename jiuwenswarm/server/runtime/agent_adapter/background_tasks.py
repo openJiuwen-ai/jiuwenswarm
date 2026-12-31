@@ -65,6 +65,7 @@ def _candidate(task: Any, now_ms: int) -> dict[str, Any]:
     return {
         "turn_id": task.origin_turn_id, "tool_call_id": task.tool_call_id, "tool_name": task.tool_name,
         "elapsed_ms": max(0, now_ms - task.started_at) if task.started_at is not None else 0,
+        "background_hint_after_ms": getattr(task, "background_hint_after_ms", None),
     }
 
 

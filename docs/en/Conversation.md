@@ -153,7 +153,7 @@ Agent: Task list updated:
 
 In a single-agent Web session using the native DeepAgent, open **Background tasks** at the bottom of the right-hand overview to see local Bash and PowerShell jobs. Each row shows the redacted command. Hover over a truncated command to read the rest.
 
-Press **Ctrl+B** in the chat composer to move all eligible foreground commands in the current turn to the background. Each command keeps its process, start time, and execution deadline. A shortcut hint appears above the composer once any eligible command has run for 30 seconds. You can use the shortcut before the hint appears.
+Press **Ctrl+B** in the chat composer to move all eligible foreground commands in the current turn to the background. Each command keeps its process, start time, and execution deadline. By default, a shortcut hint appears above the composer once any eligible command has run for 30 seconds. Developers can adjust the delay or disable the hint per tool. The shortcut works even when the hint is hidden.
 
 The panel also shows jobs started in the background or moved automatically after a wait. Expand a row to inspect the command, start time, and available results. **Stop** terminates only the selected job. Closing the panel leaves jobs running. Select **Delete** next to a finished job to remove just that record. Other jobs, chat history, and pending notifications are preserved.
 

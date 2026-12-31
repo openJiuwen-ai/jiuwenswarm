@@ -4,7 +4,13 @@ import { toast } from '../components/ui/Toast/toastStore';
 import i18n from '../i18n';
 
 type Identity = { session_id: string; agent_id: string; run_generation: number };
-type Candidate = { turn_id: string; tool_call_id: string; tool_name: string; elapsed_ms?: number };
+type Candidate = {
+  turn_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  elapsed_ms?: number;
+  background_hint_after_ms?: number | null;
+};
 type Task = {
   task_id: string;
   tool_name: string;
