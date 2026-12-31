@@ -749,7 +749,7 @@ class ManagementRequests:
                 # the generic payload={} branch.
                 payload = package_manager.update_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
-                payload = package_manager.import_agent_group(params)
+                payload = await asyncio.to_thread(package_manager.import_agent_group, params)
             elif method == ReqMethod.AGENT_GROUPS_INSTALL:
                 await asyncio.wait_for(
                     package_manager.install_agent_group_with_hub(params),
