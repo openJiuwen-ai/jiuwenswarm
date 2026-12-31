@@ -394,6 +394,33 @@ def _project_dir() -> str | None:
     return None
 
 
+def _npm_exports(prefix: Path) -> list[str]:
+    """Keep the image registry at global priority for both sandbox entry points."""
+    quoted = shlex.quote(str(prefix))
+    # Read before switching prefix. Ignore project and user settings, which
+    # npm will apply itself. Publish a complete file without replacing a peer's.
+    seed = f"""if [ ! -e {quoted}/etc/npmrc ] && [ -z "${{NPM_CONFIG_REGISTRY:-}}" ] && [ -z "${{npm_config_registry:-}}" ]; then
+    (
+        registry=$(npm config get registry --global --userconfig=/dev/null) || exit 0
+        case "$registry" in
+            *'@'*|*'?'*|*[[:space:]]*) exit 0 ;;
+            http://?*|https://?*) ;;
+            *) exit 0 ;;
+        esac
+        dir={quoted}/etc
+        mkdir -p "$dir" || exit 0
+        tmp=$(mktemp "$dir/.npmrc.XXXXXX") || exit 0
+        trap 'rm -f "$tmp"' EXIT
+        printf 'registry=%s\\n' "$registry" > "$tmp" && ln "$tmp" "$dir/npmrc"
+    ) 2>/dev/null || true
+fi"""
+    return [
+        seed,
+        f"export NPM_CONFIG_PREFIX={quoted}",
+        'export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"',
+    ]
+
+
 def _wrap_command(command: str) -> str:
     """Prefix *command* with a sandbox-local HOME and install prefixes.
 
@@ -419,11 +446,7 @@ def _wrap_command(command: str) -> str:
         ])
     prefix = _npm_prefix()
     if prefix is not None:
-        quoted = shlex.quote(str(prefix))
-        exports.extend([
-            f"export NPM_CONFIG_PREFIX={quoted}",
-            'export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"',
-        ])
+        exports.extend(_npm_exports(prefix))
     if not exports:
         return command
     return "; ".join([*exports, command])
@@ -492,11 +515,7 @@ def sandbox_shell_prefix() -> str:
         ])
     npm = runtime_dir / "npm"
     if _dir_has_entries(npm):
-        quoted_npm = shlex.quote(str(npm))
-        parts.extend([
-            f"export NPM_CONFIG_PREFIX={quoted_npm}",
-            'export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"',
-        ])
+        parts.extend(_npm_exports(npm))
     return "; ".join(parts)
 
 
