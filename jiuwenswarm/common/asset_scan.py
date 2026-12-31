@@ -69,6 +69,9 @@ _RISK_SEVERITY = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 1, "n
 _NO_LLM_RE = re.compile(r"no\s+llm\s+client(?:\s+configured)?", re.IGNORECASE)
 _NESTED_DEP_DIR_NAMES = frozenset({"node_modules", ".venv", ".git", "staging", ".staging"})
 _RETRYABLE_STATUSES = frozenset({"failed", "unavailable", "degraded"})
+_PENDING_REUSABLE_STATUSES = frozenset(
+    {"passed", "generic_observed", "finding_present", "untracked"}
+)
 _FINDING_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
 
 
@@ -371,11 +374,22 @@ class ScanLedger:
         with self._cache_lock:
             self._cache_data, self._cache_sig, self._cache_exists = None, None, False
 
+    def _cached_raw(
+        self, exists: bool, sig: tuple[int, int, int] | None
+    ) -> dict[str, Any] | None:
+        if self._cache_data is None:
+            return None
+        if self._cache_exists != exists or self._cache_sig != sig:
+            return None
+        return self._cache_data
+
     def _load_raw(self, *, strict: bool = False) -> dict[str, Any]:
         with self._cache_lock:
             exists, sig = self._file_signature()
-            if not strict and self._cache_data is not None and self._cache_exists == exists and self._cache_sig == sig:
-                return self._cache_data
+            if not strict:
+                cached = self._cached_raw(exists, sig)
+                if cached is not None:
+                    return cached
         try:
             data = self._read_disk()
         except (OSError, ValueError):
@@ -1846,6 +1860,16 @@ class AssetScanService:
             "manual_keys": manual_keys,
         }
 
+    @staticmethod
+    def _is_current_pending_record(
+        existing: dict[str, Any] | None, item: _PreparedItem
+    ) -> bool:
+        if existing is None or item.scan_reason == "manual_rescan":
+            return False
+        if existing.get("content_hash") != item.content_hash:
+            return False
+        return existing.get("status") in _PENDING_REUSABLE_STATUSES
+
     def _apply_reconcile(self, prepared: Mapping[str, Any], cfg: ScanConfig) -> list[_PreparedItem]:
         items = prepared.get("items") or []
         roots_processed: list[tuple[str, bool, bool]] = prepared.get("roots") or []
@@ -1916,12 +1940,7 @@ class AssetScanService:
                     }
                     records[key] = {**fields, **ids, "updated_at": now_iso, "created_at": now_iso}
                 elif item.action == "pending":
-                    if (
-                        existing is not None
-                        and item.scan_reason != "manual_rescan"
-                        and existing.get("content_hash") == item.content_hash
-                        and existing.get("status") in {"passed", "generic_observed", "finding_present", "untracked"}
-                    ):
+                    if self._is_current_pending_record(existing, item):
                         continue
                     fields = {
                         **common, "status": "pending", "scan_reason": item.scan_reason or "pending_resume",
@@ -2137,7 +2156,9 @@ class AssetScanService:
                 _mark_pending,
                 timeout=self._RESCAN_LOCK_TIMEOUT_SECONDS,
             )
-        except (TimeoutError, OSError):
+        except OSError:
+            # TimeoutError is a subclass of OSError; ledger lock timeouts and
+            # file I/O failures both map to the busy response.
             return {
                 "success": False,
                 "code": "scan_busy",
