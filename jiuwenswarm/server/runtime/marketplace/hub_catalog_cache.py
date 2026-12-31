@@ -23,6 +23,14 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
+# One catalog refresh task (including semaphore queue wait, pages and
+# thumbnails) is bounded so a stalled Hub cannot keep background work alive
+# forever. A cold catalog request has one overall budget covering queue wait,
+# loading and the single retry, and returns as soon as the first snapshot is
+# published while remaining pages/thumbnails continue in the background.
+HUB_CATALOG_REFRESH_TIMEOUT = 90.0
+HUB_CATALOG_REQUEST_TIMEOUT = HUB_CATALOG_REFRESH_TIMEOUT + 5.0
+
 _ALLOWED = frozenset(
     (
         'catalog_kind items skills success query count source category_id category_name plugin_type skill_type '
@@ -75,6 +83,7 @@ class HubCatalogCache:
         self.max_entries, self.max_bytes = max_entries, max_bytes
         self.entries = OrderedDict()
         self.tasks = {}
+        self._snapshot_events = {}
         self.failures = {}
         self.invalidated = set()
         self.semaphore = asyncio.Semaphore(2)
@@ -129,8 +138,11 @@ class HubCatalogCache:
                 self.db.commit()
             except sqlite3.Error:
                 pass
+        event = self._snapshot_events.get(key)
+        if event is not None:
+            event.set()
 
-    def read(self, key, loader, *, public=True, refresh=False, require_complete=False, kind=None):
+    def read(self, key, loader, *, public=True, refresh=False, require_complete=False, kind=None, retry_failed=False):
         # Hash keys before storage; raw query/context/auth material never reaches disk.
         key = hashlib.sha256(str(key).encode()).hexdigest()
         now = time.time()
@@ -161,8 +173,9 @@ class HubCatalogCache:
             or (require_complete and not entry[1].get("complete"))
         )
         can_schedule = key not in self.tasks and not self.closed and len(self.tasks) < self.max_entries
-        retry_ready = not failure or now >= failure[1]
+        retry_ready = not failure or now >= failure[1] or (retry_failed and entry is None)
         if needs_load and can_schedule and retry_ready:
+            self._snapshot_events[key] = asyncio.Event()
             self.tasks[key] = asyncio.create_task(self._refresh(key, loader, public, entry, kind))
         state = (
             "fresh"
@@ -185,10 +198,33 @@ class HubCatalogCache:
             sidecar['total'] = payload['total']
         return copy.deepcopy(payload), sidecar
 
+    async def wait_refresh(self, key, *, timeout: float | None = None) -> None:
+        """Wait for the current refresh task to publish a snapshot or finish."""
+        hashed = hashlib.sha256(str(key).encode()).hexdigest()
+        task = self.tasks.get(hashed)
+        if task is None or hashed in self.entries:
+            return
+        if timeout is not None and timeout <= 0:
+            return
+        event = self._snapshot_events.get(hashed)
+        waiter = asyncio.create_task(event.wait()) if event is not None else None
+        waiters = {task}
+        if waiter is not None:
+            waiters.add(waiter)
+        try:
+            await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if waiter is not None and not waiter.done():
+                waiter.cancel()
+                try:
+                    await waiter
+                except asyncio.CancelledError:
+                    pass
+
     async def _refresh(self, key, loader, public, old, kind=None):
         try:
-            async with self.semaphore:
-                async with asyncio.timeout(90):
+            async with asyncio.timeout(HUB_CATALOG_REFRESH_TIMEOUT):
+                async with self.semaphore:
                     async for snapshot in loader():
                         if not isinstance(snapshot, dict) or snapshot.get('success') is False:
                             raise ValueError('Hub failed')
@@ -216,6 +252,7 @@ class HubCatalogCache:
                 self.failures.pop(next(iter(self.failures)))
         finally:
             self.tasks.pop(key, None)
+            self._snapshot_events.pop(key, None)
 
     async def close(self):
         self.closed = True
@@ -255,7 +292,9 @@ async def close_hub_catalog_cache():
     _caches.clear()
 
 
-async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
+async def cached_asset_catalog(
+    port, kind, *, refresh=False, preload=False, wait_on_miss=False
+):
     from dataclasses import asdict
     from .hub_asset_port import HubAssetSummary, HubSearchRequest
     transport = getattr(port, 'transport', port)
@@ -306,9 +345,37 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
                 return
         if not preload:
             raise ValueError("Hub pagination exceeded 100 pages")
-    data, state = get_hub_catalog_cache().read(
-        key, loader, public=public, refresh=refresh, require_complete=not preload, kind=kind
+    cache = get_hub_catalog_cache()
+    data, state = cache.read(
+        key, loader, public=public, refresh=refresh,
+        require_complete=not preload, kind=kind,
     )
+    if wait_on_miss and not preload and data is None and state.get("refreshing"):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + HUB_CATALOG_REQUEST_TIMEOUT
+        await cache.wait_refresh(key, timeout=max(0.0, deadline - loop.time()))
+        data, state = cache.read(
+            key, loader, public=public, refresh=False,
+            require_complete=True, kind=kind,
+        )
+        if data is None and state.get("state") == "error":
+            remaining = deadline - loop.time()
+            if remaining > 0:
+                # Retry once inside the same request only after this request
+                # actually observed a failed refresh; subsequent requests stay
+                # behind the cross-request failure backoff.
+                data, state = cache.read(
+                    key, loader, public=public, refresh=True,
+                    require_complete=True, kind=kind, retry_failed=True,
+                )
+                if state.get("refreshing"):
+                    await cache.wait_refresh(
+                        key, timeout=max(0.0, deadline - loop.time())
+                    )
+                    data, state = cache.read(
+                        key, loader, public=public, refresh=False,
+                        require_complete=True, kind=kind,
+                    )
     items = []
     raw_items = (data or {}).get('items', [])
     for item in raw_items if isinstance(raw_items, list) else []:
