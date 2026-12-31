@@ -45,3 +45,8 @@ class HealthResponse(BaseModel):
     # Windows 沙箱是否可用 (仅 win32 且 setup 完成时为 True). Linux 下恒为
     # False, 不影响现有 /health 响应语义 (docs/window沙箱.md 6.9).
     windows_supported: bool = False
+    # Whether this host can create sandboxes (Linux: the ``bwrap`` executable
+    # is on PATH). False means ``POST /api/v1/sandboxes`` returns 503
+    # ``sandbox_unavailable``; callers should check this before creating
+    # instead of observing ``phase=error`` after a 201.
+    sandbox_supported: bool = True

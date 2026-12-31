@@ -165,6 +165,28 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 
+def sandbox_unavailable_reason(runtime: object) -> str | None:
+    """Return why ``runtime`` cannot create sandboxes, else ``None``.
+
+    Shared by the create path and ``/health`` so both reach the same verdict:
+    only a non-empty string from ``runtime.check_available()`` counts as a
+    real reason. Runtimes without the hook, returning ``None``/non-string
+    values, or raising during the probe are treated as available (probing must
+    not block creation on its own).
+    """
+    probe = getattr(runtime, "check_available", None)
+    if not callable(probe):
+        return None
+    try:
+        reason = probe()
+    except Exception:  # noqa: BLE001 - probe failure must not block creation
+        logger.warning("Sandbox availability probe failed", exc_info=True)
+        return None
+    if isinstance(reason, str) and reason:
+        return reason
+    return None
+
+
 @dataclass(frozen=True)
 class SandboxExecRequest:
     command: list[str]
@@ -219,6 +241,15 @@ class CodePolicyDenialError(Exception):
 
 class SandboxConflictError(Exception):
     """Raised for expected request conflicts such as duplicate sandbox IDs."""
+
+
+class SandboxUnavailableError(Exception):
+    """Raised when the host cannot provide the sandbox runtime.
+
+    Typical case: a Linux host missing the ``bwrap`` executable. The API maps
+    this to HTTP 503 ``sandbox_unavailable`` so clients get an explicit failure
+    at create time instead of a 201 followed by ``phase=error``.
+    """
 
 
 class SandboxManager:
@@ -731,6 +762,11 @@ class SandboxManager:
             policy = self._resolve_effective_policy(policy_data, policy_mode)
             logger.debug("Creating sandbox %s with policy %s", sandbox_id, str(policy))
             self.policy_engine.validate_policy(policy)
+            # Reject before any record or policy artifact is written when the
+            # runtime cannot start sandboxes on this host (e.g. bwrap missing).
+            unavailable_reason = sandbox_unavailable_reason(self.runtime)
+            if unavailable_reason:
+                raise SandboxUnavailableError(unavailable_reason)
             # Create sandbox ref
             ref = SandboxRef(
                 id=sandbox_id,
