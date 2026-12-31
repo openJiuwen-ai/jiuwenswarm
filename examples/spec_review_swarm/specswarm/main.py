@@ -14,7 +14,17 @@ import os
 import sys
 import json
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import logging
+
+logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+logger = logging.getLogger(__name__)
+
+
+def _log(*args):
+    """通过 logging 输出与 CLI 等价的文本，保持脚本输出契约不变。"""
+    logger.info(" ".join(str(arg) for arg in args))
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from core.controller import SwarmController
 
@@ -76,25 +86,25 @@ def main():
         os.remove(ticket_file)
 
     # 控制台摘要（交互 Agent 播报）
-    print("=" * 60)
-    print("规审蜂群 SpecSwarm · 运行完成")
-    print("=" * 60)
-    print(f"交互 Agent 播报：{res['summary']}")
-    print(f"引用核验：{'通过' if res['cite_ok'] else '未通过'}")
-    print(f"合规 {res['stats']['合规']} / 不合规 {res['stats']['不合规']} / 建议 {res['stats']['建议']}")
-    print(f"严重度分布：高 {res['stats']['严重度_高']} / 中 {res['stats']['严重度_中']} / 低 {res['stats']['严重度_低']}")
-    print("-" * 60)
+    _log("=" * 60)
+    _log("规审蜂群 SpecSwarm · 运行完成")
+    _log("=" * 60)
+    _log(f"交互 Agent 播报：{res['summary']}")
+    _log(f"引用核验：{'通过' if res['cite_ok'] else '未通过'}")
+    _log(f"合规 {res['stats']['合规']} / 不合规 {res['stats']['不合规']} / 建议 {res['stats']['建议']}")
+    _log(f"严重度分布：高 {res['stats']['严重度_高']} / 中 {res['stats']['严重度_中']} / 低 {res['stats']['严重度_低']}")
+    _log("-" * 60)
     for fnd in res["findings"]:
         if fnd["level"] == "不合规":
-            print(f"  ❌ {fnd['item']}：{fnd['detail']}（{fnd['citation']}）")
+            _log(f"  ❌ {fnd['item']}：{fnd['detail']}（{fnd['citation']}）")
             if fnd.get("suggest"):
-                print(f"       ↳ 修订建议：{fnd['suggest']}")
-    print("-" * 60)
-    print(f"产物：{report_path}")
-    print(f"       {transcript_path}")
-    print(f"       {findings_path}")
+                _log(f"       ↳ 修订建议：{fnd['suggest']}")
+    _log("-" * 60)
+    _log(f"产物：{report_path}")
+    _log(f"       {transcript_path}")
+    _log(f"       {findings_path}")
     if ticket_path:
-        print(f"       {ticket_path}")
+        _log(f"       {ticket_path}")
 
 
 if __name__ == "__main__":
