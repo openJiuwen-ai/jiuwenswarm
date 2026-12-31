@@ -526,6 +526,13 @@ _RESERVED_SKILL_NAME_STEMS = frozenset(
 # filesystems stop accepting a single component well before this.
 _MAX_SKILL_NAME_LENGTH = 128
 
+# Archive extraction budgets (zip bomb / decompression bomb protection):
+# entry count, total uncompressed bytes and per-entry compression ratio.
+_ARCHIVE_MAX_ENTRIES = 200
+_ARCHIVE_MAX_TOTAL_BYTES = 50 * 1024 * 1024
+_ARCHIVE_MAX_COMPRESSION_RATIO = 100
+_ARCHIVE_COPY_CHUNK_BYTES = 64 * 1024
+
 
 def _validate_skill_name(name: str) -> str:
     """Validate one skill name before it is persisted into visibility metadata.
@@ -5714,8 +5721,13 @@ class SkillManager:
 
     @staticmethod
     def _safe_extract_zip_members_into(zf: zipfile.ZipFile, dest_root: Path) -> None:
-        """将已打开的 ZIP 成员解压到 dest_root（须为 resolve() 后的目录），拒绝 Zip Slip。"""
-        for info in zf.infolist():
+        """将已打开的 ZIP 成员解压到 dest_root（须为 resolve() 后的目录），拒绝 Zip Slip 与解压炸弹。"""
+        infos = zf.infolist()
+        if len(infos) > _ARCHIVE_MAX_ENTRIES:
+            raise RuntimeError(f"ZIP 条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
+        declared_total = 0
+        actual_total = 0
+        for info in infos:
             raw = (info.filename or "").replace("\\", "/")
             if not raw or raw.startswith("/"):
                 continue
@@ -5737,9 +5749,29 @@ class SkillManager:
             if is_dir:
                 dest_path.mkdir(parents=True, exist_ok=True)
                 continue
+            size = max(int(info.file_size or 0), 0)
+            compressed = max(int(info.compress_size or 0), 0)
+            if compressed and size > compressed * _ARCHIVE_MAX_COMPRESSION_RATIO:
+                raise RuntimeError(
+                    f"ZIP 压缩比超过上限（{_ARCHIVE_MAX_COMPRESSION_RATIO}）: {raw}"
+                )
+            declared_total += size
+            if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
+                raise RuntimeError(
+                    f"ZIP 解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
+                )
             dest_path.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src:
-                dest_path.write_bytes(src.read())
+            with zf.open(info, "r") as src, dest_path.open("wb") as dst:
+                while True:
+                    chunk = src.read(_ARCHIVE_COPY_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    actual_total += len(chunk)
+                    if actual_total > _ARCHIVE_MAX_TOTAL_BYTES:
+                        raise RuntimeError(
+                            f"ZIP 解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
+                        )
+                    dst.write(chunk)
 
     @staticmethod
     def _safe_extract_zip_bytes_to_dir(data: bytes, dest_dir: Path) -> None:
@@ -5763,7 +5795,12 @@ class SkillManager:
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
         with tarfile.open(tar_path, "r:*") as tf:
-            for member in tf.getmembers():
+            members = tf.getmembers()
+            if len(members) > _ARCHIVE_MAX_ENTRIES:
+                raise RuntimeError(f"归档条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
+            declared_total = 0
+            actual_total = 0
+            for member in members:
                 raw = (member.name or "").replace("\\", "/")
                 if not raw or raw.startswith("/"):
                     continue
@@ -5785,12 +5822,26 @@ class SkillManager:
                 if member.isdir():
                     dest_path.mkdir(parents=True, exist_ok=True)
                     continue
+                declared_total += max(int(member.size or 0), 0)
+                if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
+                    raise RuntimeError(
+                        f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
+                    )
                 extracted = tf.extractfile(member)
                 if extracted is None:
                     continue
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
-                with extracted:
-                    dest_path.write_bytes(extracted.read())
+                with extracted, dest_path.open("wb") as dst:
+                    while True:
+                        chunk = extracted.read(_ARCHIVE_COPY_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        actual_total += len(chunk)
+                        if actual_total > _ARCHIVE_MAX_TOTAL_BYTES:
+                            raise RuntimeError(
+                                f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
+                            )
+                        dst.write(chunk)
 
     @staticmethod
     def _normalize_skill_permissions(skill_dir: Path) -> None:
