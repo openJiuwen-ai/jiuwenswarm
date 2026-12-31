@@ -81,6 +81,30 @@ def test_refresh_model_credential_snapshot_updates_stale_maas_auth(
     }
 
 
+def test_refresh_model_credential_snapshot_updates_base_and_reasoning_variant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.common import local_env_config as env_cfg
+
+    monkeypatch.setattr(
+        env_cfg, "read_default_headers", lambda: {"Authorization": "Basic live"}
+    )
+    base = _maas_model(
+        _HUAWEI_MAAS_PLACEHOLDER_API_KEY, {"Authorization": "Basic stale"}
+    )
+    variant = _maas_model(
+        _HUAWEI_MAAS_PLACEHOLDER_API_KEY, {"Authorization": "Basic stale"}
+    )
+
+    updated = mf.refresh_model_credential_snapshot(
+        [base, variant], service_id="svc", agent_id="agent"
+    )
+
+    assert updated == 2
+    assert base.model_client_config.custom_headers["Authorization"] == "Basic live"
+    assert variant.model_client_config.custom_headers["Authorization"] == "Basic live"
+
+
 def test_refresh_model_credential_snapshot_noop_when_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

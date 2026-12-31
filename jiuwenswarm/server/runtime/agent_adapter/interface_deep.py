@@ -1696,6 +1696,10 @@ class JiuWenSwarmDeepAdapter:
         # 按请求 reasoning_level 派生的 Variant Model 缓存（key= "cache_key::level"），
         # 不污染共享 _model_cache；模型缓存重建时清空。
         self._reasoning_model_variants: dict[str, Model] = {}
+        # Variant 对象 id → 基座 cache key / 派生档位，用于把 Variant 解析回基座
+        # （避免写回 self._model 后粘滞 / 跨会话串扰，并保持凭证刷新与恢复元数据）。
+        self._reasoning_model_variant_bases: dict[int, str] = {}
+        self._reasoning_model_variant_levels: dict[int, str] = {}
         self._model_name_to_keys: dict[str, list[str]] = {}
         self._model_identity_to_keys: dict[str, list[str]] = {}
         # 同 identity 下「凭证指纹 → cache key」：等价 owner 复用同一 key，不重复 append。
@@ -2928,7 +2932,7 @@ class JiuWenSwarmDeepAdapter:
         # tenant tip before this request runs. No-op for non-MaaS models.
         try:
             refresh_model_credential_snapshot(
-                getattr(self, "_model_cache", {}).values(),
+                self._cached_models_for_credential_refresh(),
                 service_id=service_id,
                 agent_id=agent_id,
             )
@@ -6074,6 +6078,8 @@ class JiuWenSwarmDeepAdapter:
                 previous_entries[ref] = entry
         self._model_cache.clear()
         self._reasoning_model_variants.clear()
+        self._reasoning_model_variant_bases = {}
+        self._reasoning_model_variant_levels = {}
         self._model_name_to_keys.clear()
         self._model_identity_to_keys.clear()
         self._model_identity_owners.clear()
@@ -6404,16 +6410,42 @@ class JiuWenSwarmDeepAdapter:
                     return entry
         return None
 
-    def _model_with_request_reasoning_level(
-        self, model: Model, request: AgentRequest
-    ) -> Model:
-        """per-request 思考档位合并：按原始条目 + 覆盖档位派生 Variant Model。
+    def _resolve_variant_identity(self, model: Model) -> tuple[Model, str | None]:
+        """Resolve a per-request reasoning Variant back to its base Model and level."""
+        variants = getattr(self, "_reasoning_model_variants", None)
+        bases = getattr(self, "_reasoning_model_variant_bases", None)
+        levels = getattr(self, "_reasoning_model_variant_levels", None)
+        if (
+            isinstance(variants, dict)
+            and isinstance(bases, dict)
+            and isinstance(levels, dict)
+        ):
+            base_key = bases.get(id(model))
+            if base_key:
+                base_model = self._model_cache.get(base_key)
+                if base_model is not None:
+                    return base_model, levels.get(id(model))
+        return model, None
 
-        共享缓存 Model 保持只读（并发会话安全）；``auto``/空/非法档位不派生，
-        行为与现状一致。Variant 按 (base cache key, 归一档位) 缓存，随模型缓存重建清空。
-        """
-        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
-        raw_level = params.get("reasoning_level")
+    def _cached_models_for_credential_refresh(self) -> list[Model]:
+        """Return adapter-cached models including per-request reasoning variants."""
+        models: list[Model] = []
+        seen: set[int] = set()
+        for attr in ("_model_cache", "_reasoning_model_variants"):
+            container = getattr(self, attr, None)
+            if not isinstance(container, dict):
+                continue
+            for model in container.values():
+                if id(model) in seen:
+                    continue
+                seen.add(id(model))
+                models.append(model)
+        return models
+
+    def _model_with_reasoning_level(self, model: Model, raw_level: Any) -> Model:
+        """Derive a Variant for *raw_level* from the base model (or return base)."""
+        base_model, _ = self._resolve_variant_identity(model)
+        model = base_model
         if raw_level is None:
             return model
         level = normalize_reasoning_level(raw_level)
@@ -6446,6 +6478,16 @@ class JiuWenSwarmDeepAdapter:
             )
             return model
         variants[variant_key] = variant
+        bases = getattr(self, "_reasoning_model_variant_bases", None)
+        if not isinstance(bases, dict):
+            bases = {}
+            self._reasoning_model_variant_bases = bases
+        bases[id(variant)] = base_key
+        levels = getattr(self, "_reasoning_model_variant_levels", None)
+        if not isinstance(levels, dict):
+            levels = {}
+            self._reasoning_model_variant_levels = levels
+        levels[id(variant)] = level
         logger.info(
             "[JiuWenSwarmDeepAdapter] per-request reasoning_level merged: "
             "model=%s level=%s",
@@ -6453,6 +6495,56 @@ class JiuWenSwarmDeepAdapter:
             level,
         )
         return variant
+
+    def _model_with_request_reasoning_level(
+        self, model: Model, request: AgentRequest
+    ) -> Model:
+        """per-request 思考档位合并：按原始条目 + 覆盖档位派生 Variant Model。
+
+        共享缓存 Model 保持只读（并发会话安全）；``auto``/空/非法档位不派生，
+        行为与现状一致。Variant 按 (base cache key, 归一档位) 缓存，随模型缓存重建清空。
+        """
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        return self._model_with_reasoning_level(model, params.get("reasoning_level"))
+
+    def _skill_turbo_model_identity_payload(
+        self, resolved_model: Model
+    ) -> dict[str, Any] | None:
+        """Build SkillTurbo resume identity, mapping a Variant back to its base ref."""
+        identity_model, reasoning_level = self._resolve_variant_identity(resolved_model)
+        model_name = str(
+            getattr(getattr(identity_model, "model_config", None), "model_name", "") or ""
+        ).strip()
+        model_refs = [
+            ref
+            for ref, keys in self._model_identity_to_keys.items()
+            if any(self._model_cache.get(key) is identity_model for key in keys)
+        ]
+        model_ref = model_refs[0] if len(model_refs) == 1 else ""
+        model_keys = (
+            self._model_identity_to_keys.get(model_ref, []) if model_ref else []
+        )
+        model_identity_available = (
+            len(model_refs) == 1
+            and len(model_keys) == 1
+            and self._model_cache.get(model_keys[0]) is identity_model
+        )
+        if not model_identity_available:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] selected model identity unavailable "
+                "for SkillTurbo resume: model_name=%s refs=%s owners=%s",
+                model_name,
+                len(model_refs),
+                len(model_keys),
+            )
+            return None
+        payload: dict[str, Any] = {
+            "model_name": model_name,
+            "model_ref": model_ref,
+        }
+        if reasoning_level:
+            payload["reasoning_level"] = reasoning_level
+        return payload
 
     def _resolve_model_for_request(self, request: AgentRequest) -> Model:
         """根据请求中的 model_name 参数查找对应模型（支持别名），未匹配则回退默认模型。
@@ -6656,7 +6748,12 @@ class JiuWenSwarmDeepAdapter:
         self._model_request_config = model.model_config
         # Keep adapter default + DeepAgent parent model in sync so omitted
         # task_tool model_* selectors inherit the currently switched model.
-        self._model = model
+        # Per-request reasoning Variants stay request-scoped: never write them
+        # back into persistent defaults, otherwise the next request (or another
+        # session sharing this adapter) would inherit the previous level.
+        is_reasoning_variant = self._resolve_variant_identity(model)[0] is not model
+        if not is_reasoning_variant:
+            self._model = model
         self._active_request_model = model
         self._applied_model_refs.update(
             ref
@@ -6668,7 +6765,8 @@ class JiuWenSwarmDeepAdapter:
         )
         if deep_config is not None:
             try:
-                deep_config.model = model
+                if not is_reasoning_variant:
+                    deep_config.model = model
             except Exception:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] failed to sync deep_config.model",
@@ -6720,6 +6818,11 @@ class JiuWenSwarmDeepAdapter:
             raise ValueError(
                 "SkillTurbo resume model identity mismatch: "
                 f"expected {saved_model_name!r}, found {actual_model_name!r}"
+            )
+        saved_reasoning_level = model_identity.get("reasoning_level")
+        if isinstance(saved_reasoning_level, str) and saved_reasoning_level.strip():
+            resolved_model = self._model_with_reasoning_level(
+                resolved_model, saved_reasoning_level
             )
         self._apply_model_to_react_agent(resolved_model)
         logger.info(
@@ -20138,39 +20241,12 @@ class JiuWenSwarmDeepAdapter:
             self._apply_request_context_window(
                 request, session_id, model_name=model_name
             )
-            model_refs = [
-                ref
-                for ref, keys in self._model_identity_to_keys.items()
-                if any(self._model_cache.get(key) is resolved_model for key in keys)
-            ]
             request_metadata = (
                 dict(request.metadata) if isinstance(request.metadata, dict) else {}
             )
-            model_ref = model_refs[0] if len(model_refs) == 1 else ""
-            model_keys = (
-                self._model_identity_to_keys.get(model_ref, [])
-                if model_ref
-                else []
-            )
-            model_identity_available = (
-                len(model_refs) == 1
-                and len(model_keys) == 1
-                and self._model_cache.get(model_keys[0]) is resolved_model
-            )
-            if not model_identity_available:
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] selected model identity unavailable "
-                    "for SkillTurbo resume: "
-                    "model_name=%s refs=%s owners=%s",
-                    model_name,
-                    len(model_refs),
-                    len(model_keys),
-                )
-            else:
-                request_metadata[_SKILL_TURBO_MODEL_IDENTITY_KEY] = {
-                    "model_name": model_name,
-                    "model_ref": model_ref,
-                }
+            identity_payload = self._skill_turbo_model_identity_payload(resolved_model)
+            if identity_payload is not None:
+                request_metadata[_SKILL_TURBO_MODEL_IDENTITY_KEY] = identity_payload
             request_env_tokens = self._bind_request_env_overlay()
             self._mark_session_active(session_id)
             session_active = True
