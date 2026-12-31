@@ -919,6 +919,9 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.MCP_SAVE_CREDENTIALS:
                 await self._handle_mcp_save_credentials(ws, request, send_lock)
                 return
+            if request.req_method == ReqMethod.MCP_RESCAN:
+                await self._handle_mcp_rescan(ws, request, send_lock)
+                return
             if request.req_method in (
                 ReqMethod.MCP_APP_LIST_TOOLS,
                 ReqMethod.MCP_APP_READ_RESOURCE,

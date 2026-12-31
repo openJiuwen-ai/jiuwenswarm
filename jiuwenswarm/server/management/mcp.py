@@ -1006,6 +1006,39 @@ class McpManagement:
         async with send_lock:
             await host.services.send(ws, wire)
 
+    async def _handle_mcp_rescan(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        """Handle ``mcp.rescan`` RPC: force a scan for an installed MCP package."""
+        host = self.host
+        try:
+            from jiuwenswarm.server.runtime.mcp.rescan import execute_rescan
+
+            ok, payload = await execute_rescan(request.params or {})
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+            )
+        except Exception as exc:
+            logger.exception("[AgentWebSocketServer] mcp.rescan failed: %s", exc)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "success": False,
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                    "error_code": "MCP_INTERNAL",
+                },
+            )
+        wire = host.services.encode_response(resp, response_id=request.request_id)
+        async with send_lock:
+            await host.services.send(ws, wire)
+
     async def _handle_mcp_uninstall(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:

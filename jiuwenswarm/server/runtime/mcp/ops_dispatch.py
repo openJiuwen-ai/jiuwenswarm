@@ -25,6 +25,7 @@ MCP_PLAZA_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.MCP_REGISTER_CUSTOM,
         ReqMethod.MCP_DELETE_CUSTOM,
         ReqMethod.MCP_IMPORT_LOCAL,
+        ReqMethod.MCP_RESCAN,
     }
 )
 
@@ -74,6 +75,8 @@ async def execute_mcp_method(
         )
     if method == ReqMethod.MCP_IMPORT_LOCAL:
         return await marketplace_ops.execute_import_local(params)
+    if method == ReqMethod.MCP_RESCAN:
+        return await marketplace_ops.execute_rescan(params)
 
     params_only: dict[ReqMethod, _Op] = {
         ReqMethod.MCP_CANCEL_CONNECT: connection_ops.execute_cancel_connect,

@@ -826,6 +826,11 @@ def skill_scan_root_ids() -> tuple[str, ...]:
     return tuple(ids)
 
 
+def mcp_scan_root_ids() -> tuple[str, ...]:
+    """Root ids holding installed/discoverable MCP packages."""
+    return ("mcp.local", "mcp.hub", "mcp.builtin")
+
+
 def discover_roots() -> list[RootSpec]:
     roots: list[RootSpec] = []
     try:
@@ -2107,16 +2112,26 @@ class AssetScanService:
         asset_id: str,
         root_ids: tuple[str, ...] | None,
         target_path: Path | None = None,
+        asset_kind: str | None = None,
     ) -> DiscoveredAsset | None:
         allowed = set(root_ids) if root_ids is not None else None
         wanted_path = target_path.resolve(strict=False) if target_path is not None else None
+        if asset_kind == ASSET_KIND_AGENT_MCP:
+            allowed_modes = {"mcp_package_dirs"}
+            allowed_kinds = {ASSET_KIND_AGENT_MCP}
+        elif asset_kind is None:
+            allowed_modes = {"skill_dirs", "mcp_skill_dirs", "mcp_package_dirs"}
+            allowed_kinds = {ASSET_KIND_SKILL, ASSET_KIND_SWARMSKILL, ASSET_KIND_AGENT_MCP}
+        else:
+            allowed_modes = {"skill_dirs", "mcp_skill_dirs"}
+            allowed_kinds = {asset_kind}
         try:
             roots = self._roots_provider()
         except Exception:  # noqa: BLE001
             logger.warning("[asset-scan] manual rescan root discovery failed", exc_info=True)
             return None
         for root in roots:
-            if root.mode not in {"skill_dirs", "mcp_skill_dirs"}:
+            if root.mode not in allowed_modes:
                 continue
             if allowed is not None and root.root_id not in allowed:
                 continue
@@ -2126,7 +2141,7 @@ class AssetScanService:
                 logger.warning("[asset-scan] manual rescan enumerate failed for %s", root.root_id, exc_info=True)
                 continue
             for asset in assets:
-                if asset.asset_kind not in {ASSET_KIND_SKILL, ASSET_KIND_SWARMSKILL}:
+                if asset.asset_kind not in allowed_kinds:
                     continue
                 path_match = wanted_path is not None and asset.path.resolve(strict=False) == wanted_path
                 if asset.asset_id == asset_id or path_match:
@@ -2139,8 +2154,9 @@ class AssetScanService:
         *,
         root_ids: Iterable[str] | None = None,
         target_path: Path | str | None = None,
+        asset_kind: str | None = None,
     ) -> dict[str, Any]:
-        """Force a manual rescan of one discovered skill/swarmskill asset.
+        """Force a manual rescan of one discovered skill/swarmskill/agent-mcp asset.
 
         The placeholder is written without taking the reconcile lock (short
         ledger lock timeout) and the caller path only schedules background work.
@@ -2166,7 +2182,9 @@ class AssetScanService:
             }
         root_filter = tuple(root_ids) if root_ids is not None else None
         wanted_path = Path(target_path) if target_path is not None else None
-        target = await asyncio.to_thread(self._find_rescan_target, asset_id, root_filter, wanted_path)
+        target = await asyncio.to_thread(
+            self._find_rescan_target, asset_id, root_filter, wanted_path, asset_kind
+        )
         if target is None:
             return {
                 "success": False,
@@ -2502,6 +2520,7 @@ __all__ = [
     "get_scan_service",
     "has_no_llm_warning",
     "has_stage_warning",
+    "mcp_scan_root_ids",
     "resolve_scan_config",
     "schedule_asset_scan_reconcile",
     "skill_scan_root_ids",

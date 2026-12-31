@@ -533,6 +533,15 @@ async def execute_uninstall(
         }
 
 
+async def execute_rescan(
+    params: dict[str, Any] | None,
+) -> tuple[bool, dict[str, Any]]:
+    """Force a manual scan of an installed/discoverable MCP package."""
+    from jiuwenswarm.server.runtime.mcp.rescan import execute_rescan as _execute_rescan
+
+    return await _execute_rescan(params)
+
+
 async def execute_import_local(
     params: dict[str, Any] | None,
 ) -> tuple[bool, dict[str, Any]]:

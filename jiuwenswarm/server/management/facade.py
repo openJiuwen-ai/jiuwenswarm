@@ -607,6 +607,13 @@ class ManagementFacade:
             ws, request, send_lock
         )
 
+    async def _handle_mcp_rescan(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        return await self.management.provider("mcp")._handle_mcp_rescan(
+            ws, request, send_lock
+        )
+
     async def _handle_command_sandbox(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
