@@ -682,14 +682,11 @@ def test_attach_scan_fields_and_disabled_shape(tmp_path: Path):
     set_scan_service(svc)
     try:
         payload = {"name": "demo-skill", "skill_type": "normal"}
-        attach_asset_scan_fields(payload, "skill", "demo-skill", root_ids=("agent_skills",))
-        assert payload["scan"]["requested"] is True
-        assert payload["scan"]["enabled"] is False
-        assert payload["scan"]["effective"] == "off"
-        assert payload["scan"]["scan_status"] == "untracked"
-        assert payload["scan_status"] == "untracked"
-        assert payload["scan_reason"] == "scan_monitor_disabled"
-        assert payload["scan_risk_level"] == "unknown"
+        before = dict(payload)
+        result = attach_asset_scan_fields(payload, "skill", "demo-skill", root_ids=("agent_skills",))
+        assert result is payload
+        assert payload == before
+        assert not any(key.startswith("scan") for key in payload)
     finally:
         set_scan_service(None)
 
@@ -1767,6 +1764,7 @@ def test_find_record_exact_root_skips_legacy_publish_and_generic_include_risks_f
 
 
 def test_asset_scan_loop_disabled_cleans_legacy_and_lock_busy_retries_short(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     assert 2.0 <= mod._CLEANUP_LOCK_TIMEOUT_SECONDS <= 5.0
     monkeypatch.setattr(mod, "_CLEANUP_LOCK_TIMEOUT_SECONDS", 0.15)
     monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.05, 0.05))
@@ -1810,6 +1808,7 @@ def test_asset_scan_loop_disabled_cleans_legacy_and_lock_busy_retries_short(tmp_
 
 
 def test_asset_scan_loop_disabled_gives_up_after_bounded_lock_timeouts(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     monkeypatch.setattr(mod, "_CLEANUP_LOCK_TIMEOUT_SECONDS", 0.08)
     monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.02, 0.02))
     svc = _service(
@@ -1848,7 +1847,8 @@ def test_asset_scan_loop_disabled_gives_up_after_bounded_lock_timeouts(tmp_path:
     asyncio.run(scenario())
 
 
-def test_asset_scan_loop_enabled_runs_cleanup_before_long_period(tmp_path: Path):
+def test_asset_scan_loop_enabled_runs_cleanup_before_long_period(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     svc = _service(
         tmp_path,
         [],
@@ -1900,7 +1900,8 @@ def test_cleanup_legacy_publish_data_short_lock_timeout_raises_and_retries(tmp_p
     assert svc.ledger.has_legacy_publish_records() is False
 
 
-def test_asset_scan_loop_cancel_propagates_and_cleans_up_background_task(tmp_path: Path):
+def test_asset_scan_loop_cancel_propagates_and_cleans_up_background_task(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     svc = _service(
         tmp_path,
         [],
@@ -1924,6 +1925,7 @@ def test_asset_scan_loop_cancel_propagates_and_cleans_up_background_task(tmp_pat
 
 
 def test_asset_scan_loop_disabled_recovers_after_exhausted_when_lock_released(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     monkeypatch.setattr(mod, "_CLEANUP_LOCK_TIMEOUT_SECONDS", 0.08)
     monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.02, 0.02))
     monkeypatch.setattr(mod, "_CLEANUP_EXHAUSTED_RETRY_SECONDS", 0.05)
