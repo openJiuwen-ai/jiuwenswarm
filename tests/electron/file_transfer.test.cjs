@@ -155,6 +155,65 @@ test('startup cleanup removes only old installer fragments', async t => {
   assert.ok(source.indexOf('await cleanupStaleUpdateDownloads();') < source.indexOf('await createMainWindow();'));
 });
 
+test('single-file bridge keeps legacy IPC and applies filters to one dialog only', async () => {
+  const host = {};
+  const handlers = {};
+  const calls = [];
+  const dialogs = [];
+  const directory = __dirname;
+  const selected = ['table.CSV', 'cli.cmd', '.csv', 'wrong.exe', null];
+  const context = vm.createContext({
+    app: { getPath: () => os.homedir() },
+    dialog: { showOpenDialog: async (_window, options) => {
+      dialogs.push(options);
+      const name = selected.shift();
+      return { canceled: !name, filePaths: name ? [path.join(directory, name)] : [] };
+    } },
+    fs, path, process: { platform: 'win32' }, mainWindow: {},
+    registerHandler: (name, handler) => { handlers[name] = handler; },
+  });
+  const functions = source.slice(
+    source.indexOf('function expandHomePath('), source.indexOf('async function readRememberedPickerDir('),
+  );
+  const handler = source.slice(source.indexOf("registerHandler('desktop:select-local-file-path'"),
+    source.indexOf("registerHandler('desktop:describe-local-files'"));
+  vm.runInContext(functions + handler, context);
+  const preloadPath = path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/preload.cjs');
+  const preload = fsSync.readFileSync(preloadPath, 'utf8');
+  vm.runInNewContext(preload, { require: () => ({
+    contextBridge: { exposeInMainWorld: (name, value) => { host[name] = value; } },
+    ipcRenderer: {
+      sendSync: () => false,
+      invoke: (channel, ...args) => {
+        calls.push(args);
+        return handlers[channel](...args);
+      },
+    },
+  }) });
+  const api = host.pywebview.api;
+  assert.equal(api.supports_file_dialog_extensions(), true);
+  const pick = api.select_local_file_path;
+  for (const bad of ['csv', ['..xls'], ['csv', '*'], [''], [null]]) {
+    await assert.rejects(pick(directory, 'Import', bad), /Invalid file extension/);
+  }
+  assert.equal(dialogs.length, 0);
+  assert.equal(await pick(directory, 'Import', ['.CSV', 'csv', ' XLSX ']), path.join(directory, 'table.CSV'));
+  assert.equal(dialogs[0].defaultPath, directory);
+  assert.equal(dialogs[0].filters.length, 1);
+  assert.deepEqual([...dialogs[0].filters[0].extensions], ['csv', 'xlsx']);
+  assert.equal(await pick(__filename, 'Select CLI'), path.join(directory, 'cli.cmd'));
+  assert.deepEqual(calls.at(-1), [__filename, 'Select CLI']);
+  assert.equal(dialogs[1].defaultPath, __filename);
+  assert.deepEqual(Array.from(dialogs[1].filters, f => [...f.extensions]), [['exe'], ['*']]);
+  await assert.rejects(pick(__filename, null, ['csv']), /does not match/);
+  assert.equal(dialogs[2].defaultPath, directory);
+  await assert.rejects(pick(null, null, ['csv']), /does not match/);
+  context.process.platform = 'linux';
+  assert.equal(await pick(null, null, []), null);
+  assert.equal(dialogs[4].filters, undefined);
+  assert.equal(dialogs.length, 5);
+});
+
 test('preload resolves native File objects before IPC and rejects virtual files', async () => {
   const apis = {};
   const calls = [];

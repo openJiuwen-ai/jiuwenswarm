@@ -196,6 +196,20 @@ After modifying frontend code, rebuild the frontend assets:
 npm run build
 ```
 
+#### Select one file in a system dialog
+
+Use `selectProjectFile` from `src/features/workspace/projectDirectoryPicker.ts`. For example, pass
+`{ initialPath: 'D:\\data', extensions: ['.xlsx', '.csv'] }` to select a spreadsheet. An existing directory opens
+directly. A file path opens its containing directory. The desktop app opens a local dialog. The browser uses
+`path.select_file` to open the dialog on the machine running the gateway.
+Browser filtering requires a Gateway version that supports `extensions`. Older versions may open the parent
+directory and ignore the filter. The frontend still checks the selected file's extension.
+
+Filters apply to one request only. Omit `extensions` or pass `null` or `[]` to keep the existing behavior. For
+third-party agents, Windows still shows executables first and offers an all-files option. Other platforms allow
+any extension. If the desktop host cannot apply the requested filter, the result is `unsupported`. The caller
+can suggest upgrading the host or entering the path manually.
+
 #### TUI Changes
 
 After modifying TUI (Terminal User Interface) related code, run the development mode for debugging:
