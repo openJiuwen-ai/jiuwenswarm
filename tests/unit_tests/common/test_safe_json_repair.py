@@ -169,6 +169,16 @@ def test_env_overrides_limit_and_timeout(monkeypatch: pytest.MonkeyPatch) -> Non
     assert safe_json_repair._resolve_timeout(-1) == DEFAULT_TIMEOUT_SECONDS
 
 
+def test_env_huge_integer_values_do_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_env(monkeypatch)
+    huge = "9" * 400
+    monkeypatch.setenv(MAX_CHARS_ENV, huge)
+
+    # 超大整数不得因 math.isfinite(int) 转 float 溢出而抛 OverflowError
+    assert safe_json_repair._resolve_max_chars(None) == int(huge)
+    assert safe_repair_loads('{"a":1,}') == {"a": 1}
+
+
 def test_fix_json_arguments_uses_safe_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
     from jiuwenswarm.common.utils import fix_json_arguments
 
