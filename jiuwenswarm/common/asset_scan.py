@@ -11,6 +11,7 @@ publish leftovers are cleaned at startup without touching local records/snapshot
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import hashlib
 import io
@@ -37,7 +38,7 @@ SCHEMA_VERSION = 1
 DEFAULT_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 DEFAULT_MAX_MEMBERS = 20_000
 DEFAULT_SCAN_INTERVAL_SECONDS = 300.0
-DEFAULT_POLL_INTERVAL_SECONDS = 0.5
+DEFAULT_POLL_INTERVAL_SECONDS = 1.0
 DEFAULT_SCAN_TIMEOUT_SECONDS = 300.0
 DEFAULT_RETRY_BASE_SECONDS = 5.0
 DEFAULT_RETRY_MAX_SECONDS = 300.0
@@ -72,6 +73,8 @@ _RETRYABLE_STATUSES = frozenset({"failed", "unavailable", "degraded"})
 _PENDING_REUSABLE_STATUSES = frozenset(
     {"passed", "generic_observed", "finding_present", "untracked"}
 )
+_SCAN_PENDING_STATUSES = frozenset({"queued", "running", "pending", "in_progress"})
+_PENDING_SCAN_DETAIL = "Scan has not completed yet"
 _FINDING_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
 
 
@@ -919,12 +922,37 @@ class SkillScanChannel:
         return "/package-scans" if asset.target_kind == "package" else "/scans"
 
     @staticmethod
+    def _detail_payload(response: Any) -> Mapping[str, Any]:
+        try:
+            body = response.json()
+        except Exception:  # noqa: BLE001
+            return {}
+        if not isinstance(body, Mapping):
+            return {}
+        detail = body.get("detail")
+        return detail if isinstance(detail, Mapping) else body
+
+    @classmethod
+    def _is_pending_detail(cls, response: Any) -> bool:
+        detail = cls._detail_payload(response)
+        return detail.get("error") == "scan_not_found" and detail.get("details") == _PENDING_SCAN_DETAIL
+
+    @staticmethod
     def _error_detail(response: Any) -> str:
         try:
             body = response.json()
         except Exception:  # noqa: BLE001
             return response.text[:200]
-        return str(body.get("detail") or body.get("error") or "") if isinstance(body, dict) else ""
+        if not isinstance(body, Mapping):
+            return ""
+        detail = body.get("detail")
+        payload = detail if isinstance(detail, Mapping) else body
+        error = payload.get("error") or (detail if isinstance(detail, str) else "")
+        details = payload.get("details")
+        text = str(error or "")
+        if details and str(details) not in text:
+            text = f"{text}: {details}" if text else str(details)
+        return text
 
     async def _scan_rest(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
         import httpx
@@ -932,64 +960,90 @@ class SkillScanChannel:
         base = cfg.skillscan_url.rstrip("/")
         headers = {"Authorization": f"Bearer {cfg.skillscan_token}"} if cfg.skillscan_token else {}
         filename = f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', asset.name) or 'asset'}.zip"
-        timeout = httpx.Timeout(cfg.timeout_seconds, connect=min(10.0, cfg.timeout_seconds))
-        kwargs: dict[str, Any] = {"timeout": timeout, "headers": headers}
+        total_timeout = max(float(cfg.timeout_seconds), 0.1)
+        deadline = time.monotonic() + total_timeout
+        connect_timeout = min(10.0, total_timeout)
+
+        def _poll_timeout() -> httpx.Timeout:
+            remaining = max(deadline - time.monotonic(), 0.1)
+            return httpx.Timeout(remaining, connect=min(connect_timeout, remaining))
+
+        kwargs: dict[str, Any] = {"headers": headers}
         if self._http_transport is not None:
             kwargs["transport"] = self._http_transport
         async with httpx.AsyncClient(**kwargs) as client:
-            upload_timeout = httpx.Timeout(
-                max(30.0, min(cfg.timeout_seconds, 120.0)), connect=min(10.0, cfg.timeout_seconds)
-            )
+            remaining = max(deadline - time.monotonic(), 0.1)
+            upload_budget = max(30.0, min(total_timeout, 120.0))
+            upload_total = min(remaining, upload_budget)
+            upload_timeout = httpx.Timeout(upload_total, connect=min(connect_timeout, upload_total))
+            scan_id: str | None = None
+            terminal = False
             try:
-                response = await client.post(
-                    f"{base}{self._endpoint(asset)}",
-                    files={"file": (filename, archive_bytes, "application/zip")},
-                    timeout=upload_timeout,
-                )
-            except httpx.RequestError as exc:
-                raise RestScanError(f"upload_failed: {exc}", fatal=False) from exc
-            if response.status_code >= 400:
-                raise RestScanError(
-                    f"http_{response.status_code}: {self._error_detail(response)}".strip(),
-                    status_code=response.status_code, fatal=response.status_code in {400, 401, 403, 404, 413, 415, 422},
-                )
-            try:
-                created = response.json()
-            except Exception as exc:  # noqa: BLE001
-                raise RestScanError("invalid_create_response", fatal=True) from exc
-            if not isinstance(created, dict):
-                raise RestScanError("invalid_create_response", fatal=True)
-            if created.get("risks") is not None or created.get("overall_risk_level") is not None:
-                return ScannerOutcome(
-                    source="rest",
-                    payload=created,
-                    scan_id=str(created.get("scan_id") or ""),
-                    flow_used=str(created.get("flow_used") or ""),
-                )
-            scan_id = str(created.get("scan_id") or "").strip()
-            if not scan_id:
-                raise RestScanError("missing_scan_id", fatal=True)
-            deadline = time.monotonic() + cfg.timeout_seconds
-            while True:
-                if time.monotonic() >= deadline:
-                    raise RestScanError("poll_timeout", fatal=False)
-                await asyncio.sleep(cfg.poll_interval_seconds)
                 try:
-                    poll = await client.get(f"{base}/scans/{scan_id}")
-                except httpx.RequestError as exc:
-                    raise RestScanError(f"poll_failed: {exc}", fatal=False) from exc
-                if poll.status_code >= 400:
-                    raise RestScanError(f"poll_http_{poll.status_code}", status_code=poll.status_code, fatal=False)
+                    response = await client.post(
+                        f"{base}{self._endpoint(asset)}",
+                        files={"file": (filename, archive_bytes, "application/zip")},
+                        timeout=upload_timeout,
+                    )
+                except (OSError, httpx.HTTPError) as exc:
+                    raise RestScanError(f"upload_failed: {type(exc).__name__}: {exc}", fatal=False) from exc
+                if response.status_code >= 400:
+                    raise RestScanError(
+                        f"http_{response.status_code}: {self._error_detail(response)}".strip(),
+                        status_code=response.status_code,
+                        fatal=response.status_code in {400, 401, 403, 404, 413, 415, 422},
+                    )
                 try:
-                    payload = poll.json()
+                    created = response.json()
                 except Exception as exc:  # noqa: BLE001
-                    raise RestScanError("invalid_poll_response", fatal=False) from exc
-                if not isinstance(payload, dict):
-                    raise RestScanError("invalid_poll_response", fatal=False)
-                if str(payload.get("status") or "").lower() == "running" and payload.get("risks") is None:
-                    continue
-                flow_used = str(payload.get("flow_used") or created.get("flow_used") or "")
-                return ScannerOutcome(source="rest", payload=payload, scan_id=scan_id, flow_used=flow_used)
+                    raise RestScanError("invalid_create_response", fatal=True) from exc
+                if not isinstance(created, dict):
+                    raise RestScanError("invalid_create_response", fatal=True)
+                created_scan_id = str(created.get("scan_id") or "").strip()
+                if created.get("risks") is not None or created.get("overall_risk_level") is not None:
+                    terminal = True
+                    return ScannerOutcome(
+                        source="rest",
+                        payload=created,
+                        scan_id=created_scan_id,
+                        flow_used=str(created.get("flow_used") or ""),
+                    )
+                if not created_scan_id:
+                    raise RestScanError("missing_scan_id", fatal=True)
+                scan_id = created_scan_id
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RestScanError(f"poll_timeout: Scan timed out after {total_timeout}s", fatal=False)
+                    await asyncio.sleep(min(max(cfg.poll_interval_seconds, 0.0), remaining))
+                    try:
+                        poll = await client.get(f"{base}/scans/{scan_id}", timeout=_poll_timeout())
+                    except (OSError, httpx.HTTPError) as exc:
+                        raise RestScanError(f"poll_failed: {type(exc).__name__}: {exc}", fatal=False) from exc
+                    if poll.status_code == 404 and self._is_pending_detail(poll):
+                        continue
+                    if poll.status_code != 200:
+                        terminal = True
+                        raise RestScanError(
+                            f"poll_http_{poll.status_code}: {self._error_detail(poll)}".strip(),
+                            status_code=poll.status_code,
+                            fatal=False,
+                        )
+                    try:
+                        payload = poll.json()
+                    except Exception as exc:  # noqa: BLE001
+                        raise RestScanError("invalid_poll_response", fatal=False) from exc
+                    if not isinstance(payload, dict):
+                        raise RestScanError("invalid_poll_response", fatal=False)
+                    if str(payload.get("status") or "").strip().lower() in _SCAN_PENDING_STATUSES:
+                        continue
+                    terminal = True
+                    flow_used = str(payload.get("flow_used") or created.get("flow_used") or "")
+                    return ScannerOutcome(source="rest", payload=payload, scan_id=scan_id, flow_used=flow_used)
+            finally:
+                if scan_id is not None and not terminal:
+                    with contextlib.suppress(Exception):
+                        await client.delete(f"/scans/{scan_id}", timeout=httpx.Timeout(2.0, connect=1.0))
 
     async def scan(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
         if not cfg.skillscan_url:
