@@ -3084,7 +3084,7 @@ def test_handle_stream_accepts_code_team_sub_mode(monkeypatch):
     ]
 
 
-def test_agent_manager_creates_code_adapter_with_tenant_config_for_code_team(monkeypatch):
+def test_agent_manager_creates_code_adapter_with_tenant_config_for_code_team(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime import agent_manager as agent_manager_module
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
@@ -3125,7 +3125,7 @@ def test_agent_manager_creates_code_adapter_with_tenant_config_for_code_team(mon
 
     monkeypatch.setattr(interface_module, "SkillManager", FakeSkillManager)
     monkeypatch.setattr(interface_module, "SessionManager", FakeSessionManager)
-    monkeypatch.setattr(interface_module, "get_agent_workspace_dir", lambda: "workspace")
+    monkeypatch.setattr(interface_module, "get_agent_workspace_dir", lambda: str(tmp_path / "workspace"))
     monkeypatch.setattr(interface_module, "resolve_sdk_choice", lambda: "harness")
     monkeypatch.setattr(interface_module, "create_adapter", fake_create_adapter)
 
@@ -3146,7 +3146,7 @@ def test_agent_manager_creates_code_adapter_with_tenant_config_for_code_team(mon
     } in calls
 
 
-def test_agent_manager_creates_code_adapter_for_team_plan(monkeypatch):
+def test_agent_manager_creates_code_adapter_for_team_plan(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime import agent_manager as agent_manager_module
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
@@ -3179,7 +3179,7 @@ def test_agent_manager_creates_code_adapter_for_team_plan(monkeypatch):
 
     monkeypatch.setattr(interface_module, "SkillManager", FakeSkillManager)
     monkeypatch.setattr(interface_module, "SessionManager", FakeSessionManager)
-    monkeypatch.setattr(interface_module, "get_agent_workspace_dir", lambda: "workspace")
+    monkeypatch.setattr(interface_module, "get_agent_workspace_dir", lambda: str(tmp_path / "workspace"))
     monkeypatch.setattr(interface_module, "resolve_sdk_choice", lambda: "harness")
     monkeypatch.setattr(interface_module, "create_adapter", fake_create_adapter)
 
@@ -3234,7 +3234,7 @@ def test_agent_manager_uses_project_dir_in_cache_identity(monkeypatch, tmp_path)
 
     monkeypatch.setattr(interface_module, "SkillManager", FakeSkillManager)
     monkeypatch.setattr(interface_module, "SessionManager", FakeSessionManager)
-    monkeypatch.setattr(interface_module, "get_agent_workspace_dir", lambda: "workspace")
+    monkeypatch.setattr(interface_module, "get_agent_workspace_dir", lambda: str(tmp_path / "workspace"))
     monkeypatch.setattr(interface_module, "resolve_sdk_choice", lambda: "harness")
     monkeypatch.setattr(interface_module, "create_adapter", fake_create_adapter)
 

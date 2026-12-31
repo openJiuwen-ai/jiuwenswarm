@@ -50,7 +50,32 @@ class SkillWorkspaceProvider:
         raw = str(workspace_dir or "").strip()
         if not raw:
             raise SkillWorkspaceUnavailable("workspace path is empty")
-        workspace = Path(raw).expanduser().resolve()
+        workspace = Path(raw).expanduser()
+        if not workspace.is_absolute():
+            if workspace.drive:
+                raise SkillWorkspaceUnavailable(
+                    f"drive-relative workspace path is not supported: {raw!r}"
+                )
+            # 相对路径会落到进程 cwd（例如在仓库根下生成 workspace/skills），
+            # 导致测试或手工脚本污染代码区。相对路径只在有绝对数据目录锚点时
+            # 才被接受。
+            anchor = (os.getenv("JIUWENSWARM_DATA_DIR") or "").strip()
+            if not anchor:
+                anchor = (os.getenv("JIUWENCLAW_DATA_DIR") or "").strip()
+            if not anchor:
+                raise SkillWorkspaceUnavailable(
+                    "workspace path must be absolute or a data dir "
+                    "(JIUWENSWARM_DATA_DIR / JIUWENCLAW_DATA_DIR) must be set: "
+                    f"{raw!r}"
+                )
+            anchor_path = Path(anchor).expanduser()
+            if not anchor_path.is_absolute():
+                raise SkillWorkspaceUnavailable(
+                    "data dir (JIUWENSWARM_DATA_DIR / JIUWENCLAW_DATA_DIR) "
+                    f"must be absolute: {anchor!r}"
+                )
+            workspace = anchor_path / workspace
+        workspace = workspace.resolve()
         skills_dir = workspace / "skills"
         state_file = skills_dir / "skills_state.json"
         existed = workspace.is_dir() and skills_dir.is_dir()

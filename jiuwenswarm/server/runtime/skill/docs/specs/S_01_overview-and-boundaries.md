@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_01 / overview-and-boundaries |
 | 关联模块 | jiuwenswarm/server/runtime/skill/ + jiuwenswarm/agents/harness/common/{rails,tools}/（skill 相关文件） |
-| 最近一次修订日期 | 2026-12-10 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | 暂无（初版建档；N5 失败语义修订见 [[S_05]] N2 与 bugfix/B_02）；N1 / N2 对沙箱技能的补充及清单每轮刷新见 server 模块 `docs/features/F_08_skill-sysop-read-unification.md` |
 
 ## 范围 / 边界
@@ -68,7 +68,7 @@ jiuwenswarm/agents/harness/common/tools/  ← agent 侧工具（2 个文件，�
 - **N2（core 认目录与显式元数据条目）**：agent-core 的技能原语（`SkillUseRail` / `SkillTool`）认两类来源——文件系统上的 skills 目录（扫盘发现），以及经 `SkillUseRail(skill_meta_provider=...)` 注入的沙箱技能元数据条目（只有 name + description，目录按「技能根目录 + 名称」推导，内容在沙箱、经 sys_operation 读取）；两类都不感知安装账本，且不区分本地/沙箱，读取统一经 sys_operation。技能根目录只有一个：远端工作区下是沙箱后端所声明工作区下的 `skills`（默认 `/workspace/skills`，契约见 server 模块 [[S_04]] N26），其余部署沿用脑侧技能目录；扩展不提供路径。swarm 侧对目录内容的每一次变更（安装 / 卸载 / 预置同步 / builtin 清理）都必须同步落账，并触发 `SkillUseRail` 刷新或 Agent 重载。没有扩展注册沙箱技能清单、或 agent-core 不支持 provider 时，`SkillUseRail` 保持纯扫盘，行为与没有这项能力之前一致；有扩展注册时一律注入 provider，哪怕它当前的清单是空的。
 
 清单在运行期间会变，取数的时机是固定的：`SkillUseRail` 每轮对话刷新技能列表时向 provider 取一次条目，provider 每次都触发 `ExtensionRegistry.refresh_skill_meta` 的后台刷新并立即返回当前清单，所以沙箱技能的新增、删除和描述修改最晚从下一轮对话起生效，不需要重启，也不需要另建刷新入口。刷新线程（同时至多一个）逐个扩展取数，取数放后台线程、超时（默认 2 秒）只约束刷新线程——调用线程（AgentServer 的事件循环）从不同步等待，慢扩展不会阻塞任何会话；超时或失败沿用该扩展的上一份清单并告警一次。只读提示词（[[S_05]]）读取当前生效的清单，不在每次模型调用时再取。单个扩展取数失败（抛出异常、条目不合法、与其他扩展重名）时沿用它的上一份清单并告警，其他扩展照常更新，对话不受影响；注册那一次失败仍然算扩展加载失败。
-- **N3（fail-closed 三处）**：① `SkillWorkspaceProvider.ensure` 不能安全承载技能状态时抛 `SkillWorkspaceUnavailable`，**无 fallback 路由**；② 下载 URL 不在白名单（管理面显式配置 > Provider 声明默认 > 空）即拒绝下载；③ `verify_skillhub_artifact` 任一校验失败抛 `ArtifactVerificationError` 拒绝安装。
+- **N3（fail-closed 三处）**：① `SkillWorkspaceProvider.ensure` 不能安全承载技能状态时抛 `SkillWorkspaceUnavailable`，**无 fallback 路由**；workspace 路径规则：绝对路径按 `expanduser()` + `resolve()` 处理，相对路径必须锚定到绝对数据目录（优先 `JIUWENSWARM_DATA_DIR`，为空/纯空白时回退 relay 兼容别名 `JIUWENCLAW_DATA_DIR`），锚点缺失、为相对路径或仅空白时拒绝，绝不回退进程 cwd；Windows 盘符相对路径（如 `C:foo`）不纳入支持范围，同样拒绝；② 下载 URL 不在白名单（管理面显式配置 > Provider 声明默认 > 空）即拒绝下载；③ `verify_skillhub_artifact` 任一校验失败抛 `ArtifactVerificationError` 拒绝安装。
 - **N4（文档跨目录不跨仓）**：本模块文档归档在 `server/runtime/skill/docs/`，但管辖范围包含 `agents/harness/common/` 下的 skill 文件；agent-core 侧技能代码**不建文档**，只在本体系内以协作边界方式描述。
 - **N5（rail 状态即文件）**：活跃技能状态与授权 Grant 共用会话文件（`FileSkillGrantStore`，portalocker + 原子替换），无进程内授权缓存；存储不可用时**授权关键路径**抛 `AbortError` 中止本轮，**纯记账路径**降级放行（degraded 标记 + `get_session_active_skill` 读侧短路，凭据窗口关闭）——两条路径都不带旧凭据继续跑，语义细则见 [[S_05]] N2。
 

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / skill-manager-and-ledger |
 | 关联模块 | jiuwenswarm/server/runtime/skill/skill_manager.py + workspace_provider.py + enterprise_state_lock.py + skilldev/state_utils.py |
-| 最近一次修订日期 | 2026-12-24 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | 暂无（初版建档） |
 
 ## 范围 / 边界
@@ -32,7 +32,7 @@ SkillManager 的**路径布局、安装账本（`skills_state.json`）、启停�
 └── <skill_name>/        # 每个已安装技能一个目录（内含 SKILL.md）
 ```
 
-**生产实例一律经 `SkillWorkspaceProvider.get_or_create_manager(workspace_dir)` 获取**（per-workspace 单例，`WeakValueDictionary` + `RLock` 双检），直接 `SkillManager()` 仅限单测。`SkillWorkspaceProvider.ensure` 是 fail-closed 的目录/账本准备器：空路径拒绝、企业版 `require_valid_state=True` 时校验账本必须是 dict、不存在时**原子初始化**空账本（mkstemp + fsync + `os.replace`）、最后以 `r+` 打开证明可读写。
+**生产实例一律经 `SkillWorkspaceProvider.get_or_create_manager(workspace_dir)` 获取**（per-workspace 单例，`WeakValueDictionary` + `RLock` 双检），直接 `SkillManager()` 仅限单测。`SkillWorkspaceProvider.ensure` 是 fail-closed 的目录/账本准备器：空路径拒绝；绝对路径按 `expanduser()` + `resolve()` 处理，相对路径必须由绝对数据目录锚定——优先 `JIUWENSWARM_DATA_DIR`，为空/纯空白时回退 relay 兼容别名 `JIUWENCLAW_DATA_DIR`，锚点缺失、为相对路径或仅空白即抛 `SkillWorkspaceUnavailable`（不回退进程 cwd，见 [[S_01]] N3）；Windows 盘符相对路径（如 `C:foo`）不纳入支持范围并按 fail-closed 拒绝；企业版 `require_valid_state=True` 时校验账本必须是 dict、不存在时**原子初始化**空账本（mkstemp + fsync + `os.replace`）、最后以 `r+` 打开证明可读写。
 
 ## 数据结构：skills_state.json
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,109 @@ def test_enterprise_validation_rejects_invalid_state(tmp_path: Path) -> None:
 
     with pytest.raises(SkillWorkspaceUnavailable, match="must contain an object"):
         SkillWorkspaceProvider().ensure(workspace, require_valid_state=True)
+
+
+def test_relative_path_without_data_dir_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("JIUWENSWARM_DATA_DIR", raising=False)
+    monkeypatch.delenv("JIUWENCLAW_DATA_DIR", raising=False)
+
+    with pytest.raises(SkillWorkspaceUnavailable, match="must be absolute"):
+        SkillWorkspaceProvider().ensure(
+            "workspace-relative-probe",
+            require_valid_state=False,
+        )
+
+    assert not (Path.cwd() / "workspace-relative-probe").exists()
+
+
+def test_relative_path_is_anchored_on_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anchor = tmp_path / "data-dir"
+    monkeypatch.delenv("JIUWENCLAW_DATA_DIR", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(anchor))
+    probe = f"workspace-relative-probe-{tmp_path.name}"
+
+    ready = SkillWorkspaceProvider().ensure(probe, require_valid_state=False)
+
+    assert ready.workspace_dir == (anchor / probe).resolve()
+    assert ready.state_file.is_file()
+    assert not (Path.cwd() / probe).exists()
+
+
+def test_relative_path_is_anchored_on_relay_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anchor = tmp_path / "relay-data-dir"
+    monkeypatch.delenv("JIUWENSWARM_DATA_DIR", raising=False)
+    monkeypatch.setenv("JIUWENCLAW_DATA_DIR", str(anchor))
+    probe = f"workspace-relative-relay-{tmp_path.name}"
+
+    ready = SkillWorkspaceProvider().ensure(probe, require_valid_state=False)
+
+    assert ready.workspace_dir == (anchor / probe).resolve()
+    assert ready.state_file.is_file()
+    assert not (Path.cwd() / probe).exists()
+
+
+def test_primary_data_dir_takes_priority_over_relay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary = tmp_path / "primary-data-dir"
+    relay = tmp_path / "relay-data-dir"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(primary))
+    monkeypatch.setenv("JIUWENCLAW_DATA_DIR", str(relay))
+
+    ready = SkillWorkspaceProvider().ensure(
+        "workspace-priority-probe", require_valid_state=False
+    )
+
+    assert ready.workspace_dir == (primary / "workspace-priority-probe").resolve()
+
+
+def test_blank_primary_data_dir_falls_back_to_relay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = tmp_path / "relay-fallback-data-dir"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", "   ")
+    monkeypatch.setenv("JIUWENCLAW_DATA_DIR", str(relay))
+
+    ready = SkillWorkspaceProvider().ensure(
+        "workspace-blank-fallback-probe", require_valid_state=False
+    )
+
+    assert ready.workspace_dir == (
+        relay / "workspace-blank-fallback-probe"
+    ).resolve()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-relative paths are Windows-specific")
+def test_drive_relative_workspace_path_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "data-dir"))
+
+    with pytest.raises(SkillWorkspaceUnavailable, match="drive-relative"):
+        SkillWorkspaceProvider().ensure(
+            r"C:workspace-drive-relative-probe", require_valid_state=False
+        )
+
+    assert not (Path.cwd() / "workspace-drive-relative-probe").exists()
+
+
+def test_relative_data_dir_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("JIUWENCLAW_DATA_DIR", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", "relative-data-dir")
+
+    with pytest.raises(SkillWorkspaceUnavailable, match="must be absolute"):
+        SkillWorkspaceProvider().ensure("workspace", require_valid_state=False)
+
+    assert not (Path.cwd() / "relative-data-dir").exists()
+    assert not (Path.cwd() / "workspace").exists()
 
 
 class _Manager:
