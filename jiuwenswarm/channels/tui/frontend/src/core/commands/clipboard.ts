@@ -93,6 +93,18 @@ function tryCommandAsync(
   });
 }
 
+function removeTempFile(tmpFile: string): void {
+  try {
+    unlinkSync(tmpFile);
+  } catch (error) {
+    // 清理失败不影响剪贴板结果，仅记录错误类型便于排查（不输出临时文件路径/内容）。
+    console.debug(
+      "[clipboard] failed to remove temp file:",
+      error instanceof Error ? error.name : typeof error,
+    );
+  }
+}
+
 /**
  * Windows UTF-8 clipboard via PowerShell.
  *
@@ -137,9 +149,7 @@ async function tryClipboardUtf8OnWindowsAsync(
 
     if (ok) {
       // Success — clean up temp file and return
-      try {
-        unlinkSync(tmpFile);
-      } catch {}
+      removeTempFile(tmpFile);
       return true;
     }
 
@@ -150,9 +160,7 @@ async function tryClipboardUtf8OnWindowsAsync(
   }
 
   // All retries exhausted — clean up temp file
-  try {
-    unlinkSync(tmpFile);
-  } catch {}
+  removeTempFile(tmpFile);
   return false;
 }
 

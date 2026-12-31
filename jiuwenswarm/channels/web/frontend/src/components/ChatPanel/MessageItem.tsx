@@ -405,11 +405,11 @@ export const MessageItem = memo(function MessageItem({
   if (role === 'system') {
  	     // 检查是否为 chat.session_result 事件
  	     if (content && content.startsWith('chat.session_result:')) {
- 	       console.log('chat.session_result event:', content);
+ 	       if (import.meta.env.DEV) console.debug('[chat.session_result] received', { length: content.length });
  	       const [, jsonStr] = content.split('chat.session_result:');
  	       try {
  	         const sessionData = JSON.parse(jsonStr);
- 	         console.log('Parsed session data:', sessionData);
+ 	         if (import.meta.env.DEV) console.debug('[chat.session_result] parsed', { fields: sessionData && typeof sessionData === 'object' ? Object.keys(sessionData) : typeof sessionData });
  	         const { description, result } = sessionData;
  	         
  	         return (
@@ -530,6 +530,13 @@ export const MessageItem = memo(function MessageItem({
 	           const data = JSON.parse(jsonStr);
 	           messageContent = data.content;
 	         } catch (e) {
+	           // 载荷不是合法 JSON 时退回原始 content 展示，避免整条 leader 消息丢失。
+	           if (import.meta.env.DEV) {
+	             console.debug('[team.leader] payload parse failed, falling back to raw content', {
+	               length: content.length,
+	               error: e instanceof Error ? e.name : typeof e,
+	             });
+	           }
 	         }
 	       }
 	       

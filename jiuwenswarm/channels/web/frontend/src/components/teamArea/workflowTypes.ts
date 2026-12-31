@@ -329,7 +329,15 @@ export function parseVerifyOutcome(
         return { type: 'undecided' };
       }
     }
-  } catch {}
+  } catch (error) {
+    // 非 verify 票（普通文本或畸形 JSON）按普通文本处理，仅 DEV 下记录安全摘要。
+    if (import.meta.env.DEV) {
+      console.debug('[swarmflow.verify] outcome parse failed, treating as plain text', {
+        length: outcome.length,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
   return null;
 }
 

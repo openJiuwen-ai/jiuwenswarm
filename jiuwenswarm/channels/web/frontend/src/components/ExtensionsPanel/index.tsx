@@ -136,7 +136,7 @@ export function ExtensionsPanel({ isConnected }: ExtensionsPanelProps) {
 
       try {
         const extension = await webRequest<RailExtension>('extensions.toggle', { name, enabled });
-        console.log("===> extension:", extension)
+        if (import.meta.env.DEV) console.debug('[extensions] toggle result', { name, enabled, hasExtension: Boolean(extension) });
         if (extension) {
           setExtensions(prev =>
             prev.map(ext => (ext.name === name ? extension : ext))
