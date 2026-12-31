@@ -7,13 +7,13 @@ HITS（Human-in-the-Swarm 人类在群）作为协同机制挂载，非独立编
 """
 
 AGENTS = [
-    {"key": "retrieval",  "name": "检索 Agent",   "role": "按设计输入主题从规范语料库召回相关条文（向量检索增强版升级路径）"},
-    {"key": "interpret",  "name": "解读 Agent",   "role": "把召回条文翻译为可执行的检查项与判定口径"},
-    {"key": "review",     "name": "审查 Agent",   "role": "依据规则引擎对设计输入逐项做合规/不合规/建议判定"},
-    {"key": "citecheck",  "name": "引用核验 Agent", "role": "逐条核对结论是否回引真实条文编号，抑制幻觉"},
-    {"key": "memory",     "name": "记忆 Agent",   "role": "沉淀项目常用规范、单位偏好与历史审查结论"},
-    {"key": "report",     "name": "报告 Agent",   "role": "汇总审查结论生成结构化合规审查报告与审查意见"},
-    {"key": "interaction","name": "交互 Agent",   "role": "自然语言问答与结论播报，对接 Web/IM 频道"},
+    {"key": "retrieval", "name": "检索 Agent", "role": "按设计输入主题从规范语料库召回相关条文（向量检索增强版升级路径）"},
+    {"key": "interpret", "name": "解读 Agent", "role": "把召回条文翻译为可执行的检查项与判定口径"},
+    {"key": "review", "name": "审查 Agent", "role": "依据规则引擎对设计输入逐项做合规/不合规/建议判定"},
+    {"key": "citecheck", "name": "引用核验 Agent", "role": "逐条核对结论是否回引真实条文编号，抑制幻觉"},
+    {"key": "memory", "name": "记忆 Agent", "role": "沉淀项目常用规范、单位偏好与历史审查结论"},
+    {"key": "report", "name": "报告 Agent", "role": "汇总审查结论生成结构化合规审查报告与审查意见"},
+    {"key": "interaction", "name": "交互 Agent", "role": "自然语言问答与结论播报，对接 Web/IM 频道"},
 ]
 
 # 人类在群协同（HITS）：不单独编号，作为机制挂载
