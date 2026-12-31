@@ -490,6 +490,8 @@ In the [slot catalog](../../resources/extensions_v2/webui/slots.json), `id` iden
 
 Use `location` to place menus and sections in `application.settings`. Only `kind: "item"` mounts a WebUI control. The item has `id: "density"`, so the `ui.ready` handler matches `{ viewId: "density" }`. Its `instanceKey` is `display-density`, which the handler can read through `ops.page.instanceKey`. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).
 
+Settings identifies affected plugins and the known cause, such as a missing `manifest.json`, denied access or a missing parent for a setting. Manifest failures are reported even on the first read or for plugins with no settings. Empty groups alone, session-only issues without a session, and failures that clear before the warning appears do not trigger warnings. See [warning and filtering rules](../docs/specs/S_18_settings-location.md#41-设置页会提示哪些问题) (Chinese).
+
 Save the following as `assets/index.mjs`. The host imports the ES module and calls `register(registrar)` synchronously. A view receives `ui.ready` when it mounts. The button routes `ui.click` to its package handler by `actionId`, and `ops.ui.render` updates the mounted view. The views share a value through the same `ops.localStorage` key. Each view reads the saved value when it mounts.
 
 ```js

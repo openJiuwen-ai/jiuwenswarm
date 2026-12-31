@@ -54,8 +54,13 @@ export type CatalogFetch = () => Promise<unknown>;
 /** updated：写入了新目录；unchanged：revision 未变；stale：期间被作废；failed：请求失败。 */
 export type CatalogRefreshResult = 'updated' | 'unchanged' | 'stale' | 'failed';
 /** catalog：最近一次有效目录，本页还没取得过或已被需要登录的失败清空时为 null；failed：最近一次有效请求失败了。 */
-export type CatalogSnapshot = { readonly catalog: Catalog | null; readonly failed: boolean };
-export const EMPTY_CATALOG_SNAPSHOT: CatalogSnapshot = Object.freeze({ catalog: null, failed: false });
+export type CatalogSnapshot = {
+  readonly catalog: Catalog | null;
+  readonly failed: boolean;
+  /** A previous failure is being rechecked; it is not the outcome of the new request. */
+  readonly retrying: boolean;
+};
+export const EMPTY_CATALOG_SNAPSHOT: CatalogSnapshot = Object.freeze({ catalog: null, failed: false, retrying: false });
 
 /** 存档还原重启后的静默重试间隔：期间不提示“无法加载插件设置”。 */
 const SETTINGS_RETRY_DELAYS = [1000, 3000, 6000, 12000, 24000];
@@ -193,9 +198,9 @@ function createStore(retryDelays: readonly number[]): PluginSettingsCatalogStore
   let retryNow: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
-  function publish(catalog: Catalog | null, failed: boolean): void {
-    if (snapshot.catalog === catalog && snapshot.failed === failed) return;
-    snapshot = catalog === null && !failed ? EMPTY_CATALOG_SNAPSHOT : Object.freeze({ catalog, failed });
+  function publish(catalog: Catalog | null, failed: boolean, retrying = false): void {
+    if (snapshot.catalog === catalog && snapshot.failed === failed && snapshot.retrying === retrying) return;
+    snapshot = catalog === null && !failed ? EMPTY_CATALOG_SNAPSHOT : Object.freeze({ catalog, failed, retrying });
     for (const listener of [...listeners]) listener();
   }
 
@@ -252,6 +257,7 @@ function createStore(retryDelays: readonly number[]): PluginSettingsCatalogStore
         return inflight.promise;
       }
       const started = generation;
+      if (snapshot.failed) publish(snapshot.catalog, true, true);
       const promise = load(fetch, started);
       inflight = { generation: started, promise };
       void promise.finally(() => {

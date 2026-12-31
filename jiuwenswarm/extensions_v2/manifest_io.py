@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Any
 
 from openjiuwen.core.extension.errors import ExtensionFailure
@@ -57,10 +58,13 @@ def read_manifest_document(root: Path) -> dict[str, Any]:
     """Return the raw manifest mapping after the Core rules accept it."""
 
     path = Path(root) / MANIFEST_NAME
-    if not path.is_file():
-        raise ValueError(f"{MANIFEST_NAME} is missing under {Path(root)}")
     try:
+        # Unlike is_file(), stat preserves the distinction between missing and inaccessible manifests.
+        if not S_ISREG(path.stat().st_mode):
+            raise ValueError(f"{MANIFEST_NAME} is missing under {Path(root)}")
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"{MANIFEST_NAME} is missing under {Path(root)}") from exc
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read {path.name}: {exc}") from exc
     if not isinstance(raw, Mapping):
