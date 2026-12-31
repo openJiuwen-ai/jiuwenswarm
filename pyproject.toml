@@ -90,7 +90,7 @@ dependencies = [
     "uv>=0.4.0,<0.13",
     # 工具权限判定由 agent-security 的 agent_shield 提供。本地联调时改为裸名并用
     # [tool.uv.sources] path 覆盖（不提交）。
-    "openjiuwen-security @ git+https://gitcode.com/openJiuwen/agent-security.git@40cc6de264246ff320e911e78f20ff7d321ee2f3",
+    "openjiuwen-security @ git+https://gitcode.com/openJiuwen/agent-security.git@0a08a9f82d746518f185b8c36f7aa2e165f0b37f",
     "gitcode-cli==0.12.0",
     "imageio-ffmpeg>=0.5.1,<1",
     # Enterprise / link-mtls / manager-config.
@@ -273,7 +273,7 @@ workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-sou
 agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "2d97748fe1c5aed718e5377deb6ebd72f8b5ff9a" }
 openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "954164becac7ddb9d046724799d942782e9c9429" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d", subdirectory = "e2a-python-sdk" }
-openjiuwen-security = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "40cc6de264246ff320e911e78f20ff7d321ee2f3" }
+openjiuwen-security = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "0a08a9f82d746518f185b8c36f7aa2e165f0b37f" }
 
 [dependency-groups]
 # Testing (keep in sync with optional-dependencies.test)

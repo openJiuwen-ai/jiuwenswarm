@@ -20,10 +20,17 @@ def permission_rail_required(permissions: object) -> bool:
     """Keep tool policy mounted while any always-on components are configured."""
     if not isinstance(permissions, dict):
         return False
+    if permissions.get("enabled"):
+        return True
     components = permissions.get("always_on_components")
-    return bool(permissions.get("enabled")) or (
-        isinstance(components, list) and any(isinstance(name, str) and name.strip() for name in components)
-    )
+    if components == []:
+        return False
+    if isinstance(components, list) and any(
+        isinstance(name, str) and name.strip() for name in components
+    ):
+        return True
+    section = permissions.get("high_risk_command")
+    return isinstance(section, dict) and section.get("enabled") is True
 
 
 def _with_high_risk_command_floor(permissions: dict[str, Any]) -> list[str] | None:

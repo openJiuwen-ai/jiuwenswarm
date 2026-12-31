@@ -17,6 +17,7 @@ from openjiuwen.harness.security import PermissionLevel
 
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
     compose_host_effective_permissions,
+    permission_rail_required,
 )
 
 
@@ -360,7 +361,11 @@ async def test_high_risk_command_asks_with_master_switch_off() -> None:
     empty = {**enabled, "always_on_components": []}
     assert compose_host_effective_permissions(global_permissions=empty)["always_on_components"] == []
 
-    pytest.importorskip("agent_shield.tool_permission.toolguard.high_risk_command_builtins")
+    from agent_shield.tool_permission.toolguard.high_risk_command_builtins import (
+        builtin_high_risk_hit,
+    )
+
+    assert builtin_high_risk_hit("useradd -m test")
     for command in (
         "useradd -m test",
         "echo x > //etc/sudoers",
@@ -375,3 +380,16 @@ async def test_high_risk_command_asks_with_master_switch_off() -> None:
         'echo "useradd -m x"',
     ):
         assert await verdict(enabled, command) == "allow"
+
+
+def test_high_risk_command_mounts_rail_without_always_on_key() -> None:
+    assert permission_rail_required(
+        {"enabled": False, "high_risk_command": {"enabled": True}}
+    )
+    assert not permission_rail_required(
+        {
+            "enabled": False,
+            "always_on_components": [],
+            "high_risk_command": {"enabled": True},
+        }
+    )
