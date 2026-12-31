@@ -11,7 +11,7 @@ from openjiuwen.core.events import (
 
 from jiuwenswarm.extensions_v2.event_types.request_method import JsonValue, RequestMethodError
 from jiuwenswarm.extensions_v2.request_methods.dispatch import dispatch_request_method
-from jiuwenswarm.runtime.context import current_chat_params
+from jiuwenswarm.runtime.context import current_chat_params, current_request_ext
 
 
 def register_request_ops(
@@ -44,6 +44,23 @@ def register_request_ops(
             raise RequestMethodError("UNBOUND_INVOCATION")
         return await dispatch_request_method(bus, method, args, session_context=ops.session_context)
 
+    async def ext_params(ops: EventHandlerOps) -> dict[str, str]:
+        """Read a filtered request-ext snapshot for the current invocation only."""
+        if not invocation_guard(ops):
+            raise RuntimeError("UNBOUND_INVOCATION")
+        snapshot = current_request_ext.get()
+        if snapshot is None:
+            raise RuntimeError("REQUEST_CONTEXT_REQUIRED")
+        context = ops.session_context
+        if context is None:
+            raise RuntimeError("REQUEST_CONTEXT_REQUIRED")
+        if (
+            context.session_id != snapshot.session_id
+            or context.metadata.get("request_id", snapshot.request_id) != snapshot.request_id
+        ):
+            raise RuntimeError("REQUEST_CONTEXT_REQUIRED")
+        return dict(snapshot.values)
+
     async def build(event: Event, ops: EventHandlerOps | None, next_handler: EventNext) -> EventHandlerOpsBuilder:
         del ops
         builder = await next_handler(event)
@@ -52,6 +69,7 @@ def register_request_ops(
         builder.add_namespace("request")
         builder.add_method("request", "method", method)
         builder.add_method("request", "params", params)
+        builder.add_method("request", "ext_params", ext_params)
         return builder
 
     bus.register_event_handler(OPS_BUILD_EVENT_TYPE, build, {}, HandlerLevel.BUILTIN)

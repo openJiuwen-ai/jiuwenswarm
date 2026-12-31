@@ -7,10 +7,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot
+from dataclasses import dataclass
+
+from jiuwenswarm.common.request_ext import safe_ext_copy
 
 if TYPE_CHECKING:
     from jiuwenswarm.runtime.service import AgentRuntime
@@ -32,6 +34,16 @@ _CURRENT_RUNTIME_CONTEXT: ContextVar[RuntimeExecutionContext | None] = ContextVa
 
 
 current_chat_params: ContextVar[ChatParamsSnapshot | None] = ContextVar("current_chat_params", default=None)
+@dataclass(frozen=True, slots=True)
+class RequestExtSnapshot:
+    session_id: str
+    request_id: str
+    values: dict[str, str]
+
+
+current_request_ext: ContextVar[RequestExtSnapshot | None] = ContextVar(
+    "current_request_ext", default=None,
+)
 
 
 @contextmanager
@@ -42,6 +54,21 @@ def chat_params_scope(snapshot: ChatParamsSnapshot | None) -> Iterator[None]:
         yield
     finally:
         current_chat_params.reset(token)
+
+
+@contextmanager
+def request_ext_scope(ext: object, *, session_id: str = "", request_id: str = "") -> Iterator[None]:
+    """Bind one bounded, safe request-ext snapshot for the current task."""
+    snapshot = RequestExtSnapshot(
+        session_id=session_id,
+        request_id=request_id,
+        values=safe_ext_copy(ext if isinstance(ext, dict) else None),
+    )
+    token = current_request_ext.set(snapshot)
+    try:
+        yield
+    finally:
+        current_request_ext.reset(token)
 
 
 def set_runtime_context(
@@ -87,6 +114,8 @@ __all__ = [
     "RuntimeExecutionContext",
     "chat_params_scope",
     "current_chat_params",
+    "current_request_ext",
+    "request_ext_scope",
     "get_current_agent_manager",
     "get_current_runtime",
     "get_runtime_context",

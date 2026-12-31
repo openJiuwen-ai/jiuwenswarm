@@ -9,10 +9,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from jiuwenswarm.extensions_v2.event_types.chat_params import register_chat_params_events
+from jiuwenswarm.extensions_v2.event_types.chat_request import register_chat_request_event
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
 from jiuwenswarm.extensions_v2.event_types.package_events import register_package_lifecycle_events
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
+from jiuwenswarm.extensions_v2.event_types.model_http import register_model_http_events
 from jiuwenswarm.extensions_v2.event_types.request_method import register_request_method_event
 from jiuwenswarm.extensions_v2.event_types.session_attach import register_session_attach_event
 from jiuwenswarm.extensions_v2.event_types.session_create import register_session_create_event
@@ -55,10 +57,12 @@ def register_event_types(
 
     webui.register_event_types(bus)
     register_chat_params_events(bus)
+    register_chat_request_event(bus)
     register_context_usage_events(bus)
     register_session_measure_event(bus)
     register_package_lifecycle_events(bus)
     register_prompt_context_events(bus)
+    register_model_http_events(bus)
     register_request_method_event(bus)
     register_session_history_events(bus)
     register_session_create_event(bus)

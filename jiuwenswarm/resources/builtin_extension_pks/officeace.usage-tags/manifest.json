@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "officeace.usage-tags",
+    "version": "0.0.1",
+    "domain": "agentserver"
+  },
+  "display": {
+    "name": {
+      "zh": "OfficeAce 用量归属",
+      "en": "OfficeAce Usage Tags"
+    },
+    "description": {
+      "zh": "在模型 HTTP 出口写入 OfficeAce 对账归属头。",
+      "en": "Writes OfficeAce usage attribution headers at the model HTTP egress."
+    },
+    "events": [
+      {
+        "name": "chat.request",
+        "description": {
+          "zh": "捕获本轮请求归属素材",
+          "en": "Capture request attribution facts"
+        }
+      },
+      {
+        "name": "model.before_http",
+        "description": {
+          "zh": "在模型 HTTP 请求发出前写对账头",
+          "en": "Add usage headers before model HTTP"
+        }
+      }
+    ]
+  },
+  "extensions": [
+    {
+      "id": "usage-tags",
+      "runtime": "backend",
+      "module": "extension.py"
+    }
+  ]
+}

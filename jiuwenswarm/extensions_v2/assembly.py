@@ -156,8 +156,10 @@ def _package_cleanup_callbacks(
     async def cleanup_package_authorization(package_id: str, generation: int, reason: str) -> None:
         assembly.authorization.revoke_package(package_id, generation)
         from jiuwenswarm.agents.harness.common.memory.system_plugin import cleanup_memory_package
+        from jiuwenswarm.extensions_v2.plugin_cleanup import run_plugin_cleanup
 
         await cleanup_memory_package(package_id, generation)
+        await run_plugin_cleanup(package_id, generation, reason)
 
     return cleanup_package_views, cleanup_package_authorization
 
