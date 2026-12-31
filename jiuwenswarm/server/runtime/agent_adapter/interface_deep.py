@@ -2822,7 +2822,9 @@ async def _agent_template_version(pkg_dir: Path) -> str:
     from openjiuwen.harness.resources import read_agent_template_card
 
     try:
-        return (await read_agent_template_card(pkg_dir / "manifest.json")).version
+        from jiuwenswarm.common.extension_cache import aload
+
+        return (await aload("expert", pkg_dir / "manifest.json", read_agent_template_card)).version
     except ValueError:
         return ""
 
@@ -3445,6 +3447,7 @@ class JiuWenSwarmDeepAdapter:
         # (reconcile_session_mcp). init-registered config.yaml MCPs are NOT in
         # this set — reconcile only adds/removes its own, never touching init's.
         self._session_selected_mcp: set[str] = set()
+        self._deferred_mcp_rail = None
         # Names supplied by the first chat.send while this session child is
         # still being assembled. They affect Skill scan roots only, allowing
         # the retrieval snapshot to see bundled Skills before MCP registration;
@@ -7619,15 +7622,29 @@ class JiuWenSwarmDeepAdapter:
             await child.unregister_mcp_by_name(name)
             selected.discard(name)
             changed = True
-        # Add: in needed but not yet self-loaded.
-        pending = sorted(needed_set - selected)
+        discovery = getattr(child, "__dict__", {}).get("_deferred_mcp_rail")
+        refresh = set()
+        if discovery is not None:
+            for name in tuple(discovery.pending):
+                if name not in needed_set:
+                    discovery.pending.pop(name, None)
+                else:
+                    refresh.add(name)
+        # Validate pending snapshots in the same bounded batch as new selections.
+        pending = sorted((needed_set - selected) | refresh)
         slots = asyncio.Semaphore(_MCP_REGISTER_CONCURRENCY)
 
         async def register_one(name: str) -> None:
             nonlocal changed, skipped_equipment_preset
             try:
                 async with slots:
-                    registered = await child.register_mcp_by_name(name)
+                    if discovery is not None and await discovery.defer(name):
+                        if name in refresh:
+                            return
+                        registered = True
+                    else:
+                        selected.discard(name)
+                        registered = await child.register_mcp_by_name(name)
                 if name.startswith("jwapp_") and not registered:
                     return
                 selected.add(name)
@@ -7931,6 +7948,9 @@ class JiuWenSwarmDeepAdapter:
         # drop the user's per-session selection.
         selected_entries = []
         for name in getattr(self, "_session_selected_mcp", set()):
+            discovery = getattr(self, "_deferred_mcp_rail", None)
+            if discovery is not None and name in discovery.pending:
+                continue
             entry = self._enterprise_cached_mcp_entry(name)
             if entry is None:
                 entry = await asyncio.to_thread(get_mcp_server_config, name)
@@ -8683,6 +8703,11 @@ class JiuWenSwarmDeepAdapter:
             # Evaluation skips the general tool providers that normally add
             # the optimized rail's tool_search. Mount only that tool here.
             self._sync_tool_retrieval_tools_for_runtime(config_base)
+        previous = getattr(self, "_deferred_mcp_rail", None)
+        if previous is not None:
+            self._session_selected_mcp.difference_update(previous.pending)
+            previous.pending.clear()
+            self._deferred_mcp_rail = None
         self._drop_pending_progressive_tool_rail()
         self._register_tool_retrieval_prompt_rail()
 
@@ -8724,10 +8749,32 @@ class JiuWenSwarmDeepAdapter:
                             DeferredToolCatalogPrefixRail,
                         )
 
+                        if (os.environ.get("JIUWENSWARM_MCP_ON_DEMAND")
+                                and getattr(self, "_channel_id", "") == "web"
+                                and getattr(self, "_is_session_scoped_adapter", False)
+                                and type(progressive) is ProgressiveToolRail):
+                            from jiuwenswarm.common.edition import is_enterprise
+
+                            if not is_enterprise():
+                                from jiuwenswarm.server.runtime.agent_adapter.deferred_mcp import DeferredMcpRail
+
+                                rail = DeferredMcpRail(progressive._config, self)
+                                previous = getattr(self, "_deferred_mcp_rail", None)
+                                if previous is not None:
+                                    rail.pending.update(previous.pending)
+                                    previous.pending.clear()
+                                pending[pending.index(progressive)] = rail
+                                self._deferred_mcp_rail = rail
+                                progressive = rail
                         progressive.enable_catalog_attachment()
                         if not any(isinstance(rail, DeferredToolCatalogPrefixRail) for rail in pending):
                             pending.append(DeferredToolCatalogPrefixRail())
                 return
+            previous = getattr(self, "_deferred_mcp_rail", None)
+            if previous is not None:
+                self._session_selected_mcp.difference_update(previous.pending)
+                previous.pending.clear()
+                self._deferred_mcp_rail = None
             kept = [rail for rail in pending if not isinstance(rail, ProgressiveToolRail)]
             if len(kept) != len(pending):
                 setattr(instance, "_pending_rails", kept)

@@ -226,7 +226,9 @@ async def _validate_package(name: str) -> None:
     from jiuwenswarm.server.runtime.extension_package_manager import disabled_agent_group_runtimes
 
     location = await JiuwenExpertCatalog().locate_group(name)
-    package = await asyncio.to_thread(load_agent_group_package_bundle, location.path)
+    from jiuwenswarm.common.extension_cache import load
+
+    package = await asyncio.to_thread(load, "group", location.path, load_agent_group_package_bundle)
     disabled = disabled_agent_group_runtimes(package)
     if disabled:
         raise ValueError(f"Expert team requires disabled runtimes: {', '.join(disabled)}")

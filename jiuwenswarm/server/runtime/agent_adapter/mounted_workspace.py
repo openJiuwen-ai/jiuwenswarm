@@ -88,7 +88,21 @@ class SkillUseRail(CoreSkillUseRail):
                     return parsed[0]
         except (OSError, ValueError):
             pass
-        return await super()._load_front_matter(path)
+        # Cache only the parsed header of local files. Core still performs
+        # discovery, permission filtering and language selection on every scan.
+        from openjiuwen.core.sys_operation.local.fs_operation import FsOperation
+
+        from jiuwenswarm.common.extension_cache import aload
+
+        if is_agentos_runtime() or is_eval_mode() or not path.is_absolute():
+            return await super()._load_front_matter(path)
+        if self.sys_operation is not None:
+            if getattr(self.sys_operation, "mode", None) != OperationMode.LOCAL:
+                return await super()._load_front_matter(path)
+            fs = self.sys_operation.fs()
+            if type(fs) is not FsOperation or getattr(fs._run_config, "restrict_to_sandbox", False):
+                return await super()._load_front_matter(path)
+        return await aload("skill", path, super()._load_front_matter, self._skill_read_scope())
 
 
 class _PromptReader:

@@ -1151,6 +1151,9 @@ async def _probe_resolved_mcp(cfg: McpServerConfig, *, private_probe: bool = Fal
             runner_reason
             or f"MCP server '{n}' connect rejected (no runner reason)"
         )
+    from jiuwenswarm.common.mcp_discovery_cache import remember
+
+    await remember(cfg, Runner.resource_mgr)
     return True, ""
 
 
