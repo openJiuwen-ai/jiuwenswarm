@@ -3617,6 +3617,23 @@
     "messageBadge": "From session: {{title}}"
   },
   "goal": {
+    "attemptLimitReached": "Attempt limit reached ({{used}}/{{limit}})",
+    "limitDetails": {
+      "show": "View details",
+      "hide": "Hide details",
+      "objective": "Goal",
+      "elapsed": "Time spent",
+      "remainingWork": "Remaining work",
+      "nextStepLabel": "Suggested next step",
+      "nextStep": "Next: {{step}}"
+    },
+    "extendError": {
+      "stale_goal": "The goal has changed. Check its current state and retry.",
+      "invalid_state": "The goal still has attempts available.",
+      "invalid_attempts": "Enter a positive whole number of attempts.",
+      "team_runtime_unavailable": "The team runtime has ended or is unavailable.",
+      "unknown": "Could not add goal attempts. Try again."
+    },
     "formSubmit": "Confirm",
     "formCancel": "Cancel",
     "editTitle": "Edit goal",
@@ -3641,6 +3658,10 @@
       "editTooltip": "Edit goal",
       "pauseTooltip": "Pause goal",
       "resumeTooltip": "Resume goal",
+      "extend": "Add attempts and continue",
+      "additionalAttempts": "Additional attempts",
+      "confirmExtend": "Continue",
+      "cancelExtend": "Cancel",
       "deleteTooltip": "Delete goal"
     },
     "completedCardTitle": "Goal completed",

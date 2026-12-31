@@ -202,6 +202,7 @@ generated: true
 | [B_20261214_1650_stream-cancel-late-output](jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
 | [B_20261216_1529_a4p-hot-reload](jiuwenswarm/server/runtime/agent_adapter/B_20261216_1529_a4p-hot-reload.md) | B | 个人版 A4P 开关保存后会话仍沿用旧值 | yukuanj | 无独立 D：修复既有 Web 配置保存与下一轮请求的行为不一致，无独立设计。 |
 | [B_20261225_1839_team-compact-leader-context](jiuwenswarm/server/runtime/agent_adapter/B_20261225_1839_team-compact-leader-context.md) | B | 企业版 Team 模式手动压缩误用外层空壳上下文 | hanxinyang | 无独立 D：修复团队会话手动压缩与用量快照取错上下文对象的问题，沿用既有手动压缩和团队 leader 上下文契约，无独立设计。 |
+| [B_20261230_1137_team-goal-limit-web-recovery](jiuwenswarm/server/B_20261230_1137_team-goal-limit-web-recovery.md) | B | 调度团队 Goal 到限提示与重启后显式续跑 | zhanglongmin | 无独立 D：依据现有 Team Goal 配置规约和会话执行状态契约修复。 |
 
 <a id="module-agent-server"></a>
 
@@ -219,6 +220,7 @@ generated: true
 | [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 | [B_20261228_1730_jiuwenbox-gateway-idle-evict](jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 | [B_20261229_1130_prewarm-drain-timeout](jiuwenswarm/server/runtime/B_20261229_1130_prewarm-drain-timeout.md) | B | 限制前台请求等待已取消预热任务清理的时间 | kdgmpw | 无独立 D：本次局部修复沿用 AgentWarmPool 的会话接管和取消语义，无独立设计。 |
+| [B_20261230_1137_team-goal-limit-web-recovery](jiuwenswarm/server/B_20261230_1137_team-goal-limit-web-recovery.md) | B | 调度团队 Goal 到限提示与重启后显式续跑 | zhanglongmin | 无独立 D：依据现有 Team Goal 配置规约和会话执行状态契约修复。 |
 | [RECHECK_20261209_live-stack-bugs](RECHECK_20261209_live-stack-bugs.md) | B | 真实栈复核 Bug 清单（2026-12-09） | douran | 待核实 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
@@ -1698,6 +1700,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
+| [B_20261230_1137_team-goal-limit-web-recovery](jiuwenswarm/server/B_20261230_1137_team-goal-limit-web-recovery.md) | B | 调度团队 Goal 到限提示与重启后显式续跑 | zhanglongmin | 无独立 D：依据现有 Team Goal 配置规约和会话执行状态契约修复。 |
 
 <a id="module-tests-fixtures-ttse_plugin"></a>
 
@@ -1778,6 +1781,7 @@ generated: true
 | [B_20261224_2002_symphony-mermaid-labels](jiuwenswarm/channels/web/B_20261224_2002_symphony-mermaid-labels.md) | B | 编排流程图遇到带引号的节点标签时回退为源码 | lin-xiaoyu | 无独立 D：修复既有编排工具结果的前端展示，沿用 planned_graph 数据格式，无独立设计。 |
 | [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
 | [B_20261228_2227_a4p-recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/B_20261228_2227_a4p-recursive-directory-scopes.md) | B | A4P 目录汇总重复申请与递归文件范围 | yukuanj | 无独立 D：按问题 GitHub-16341 的截图、现有文件授权逻辑与用户确认的四工具递归范围修复，无独立设计文档。 |
+| [B_20261230_1137_team-goal-limit-web-recovery](jiuwenswarm/server/B_20261230_1137_team-goal-limit-web-recovery.md) | B | 调度团队 Goal 到限提示与重启后显式续跑 | zhanglongmin | 无独立 D：依据现有 Team Goal 配置规约和会话执行状态契约修复。 |
 | [RECHECK_20261209_live-stack-bugs](RECHECK_20261209_live-stack-bugs.md) | B | 真实栈复核 Bug 清单（2026-12-09） | douran | 待核实 |
 
 <a id="module-unclassified"></a>

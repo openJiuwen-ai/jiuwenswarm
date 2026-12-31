@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import os
 import re
@@ -46,7 +47,7 @@ from agent_gateway.common.session_message import with_cross_session_history_meta
 from jiuwenswarm.agents.harness.team.round_completion import TeamRoundCompletion
 
 from jiuwenswarm.server.runtime.session.history_io import (
-    run_history_io, run_stream_parser, stream_chunk_writes_history,
+    TEAM_GOAL_LIMIT_NOTICE, drain_history_io, run_history_io, run_stream_parser, stream_chunk_writes_history,
 )
 from jiuwenswarm.agents.harness.team import TeamManager, get_team_manager
 from jiuwenswarm.agents.harness.team.team_manager import TEAM_EVENT_QUEUE_MAXSIZE
@@ -4068,6 +4069,117 @@ def _persist_team_notice(
         )
 
 
+async def _goal_attempt_limit_notice(
+    goal: dict[str, Any],
+    session_id: str,
+    language: str,
+    task_manager: Any,
+) -> dict[str, Any]:
+    """Describe the saved goal assessment and present board activity."""
+    from jiuwenswarm.common.i18n import t
+
+    assessment = goal.get("last_assessment") or {}
+    unknown = t("team.goal.unknown", language=language)
+    in_flight: list[dict[str, Any]] | None = None
+    if task_manager is not None:
+        try:
+            tasks = await task_manager.list_tasks(with_content=False)
+            in_flight = [
+                {"task_id": task.task_id, "title": task.title, "assignee": task.assignee, "status": task.status}
+                for task in tasks
+                if task.status in {"planning", "in_progress", "in_review"}
+            ]
+        except Exception:
+            logger.warning("[TeamHelpers] goal task snapshot unavailable: session_id=%s", session_id, exc_info=True)
+    limit = goal.get("effective_max_attempts")
+    content = t(
+        "team.goal.attempt_limit",
+        language=language,
+        used=goal.get("attempt_count"),
+        limit=limit,
+        remaining=assessment.get("remaining_work") or unknown,
+        next_step=assessment.get("next_instruction") or unknown,
+        in_flight=(
+            unknown if in_flight is None else ", ".join(task["title"] for task in in_flight)
+            or t("team.goal.no_in_flight", language=language)
+        ),
+    )
+    return {
+        "event_type": "chat.notice",
+        "notice_type": TEAM_GOAL_LIMIT_NOTICE,
+        "message_id": f"goal-limit-{goal['goal_id']}-{limit}",
+        "session_id": session_id,
+        "content": content,
+        "goal": goal,
+        "in_flight_tasks": in_flight,
+    }
+
+
+async def _persist_goal_attempt_limit_notice(
+    channel_id: str | None, session_id: str, notice: dict[str, Any],
+) -> None:
+    """Commit the first snapshot for a Goal exhaustion across stream replays."""
+    await _persist_team_goal_history_record(channel_id, session_id, "chat.notice", notice)
+
+
+async def _persist_goal_completed_card(
+    channel_id: str | None, session_id: str, goal: dict[str, Any],
+) -> None:
+    """Commit a completion card independently of the browser connection."""
+    goal_id = goal.get("goal_id")
+    if not isinstance(goal_id, str) or not goal_id:
+        return
+    assessment = goal.get("last_assessment")
+    evidence = str(assessment.get("evidence") or "").strip() if isinstance(assessment, dict) else ""
+    message_id = f"goal-completed-{goal_id}"
+    card = {
+        "id": message_id,
+        "message_id": message_id,
+        "goal_id": goal_id,
+        "is_goal_completed_message": True,
+        "evidence": evidence,
+        "content": "goal.completed:" + json.dumps({"evidence": evidence}, ensure_ascii=False),
+    }
+    await _persist_team_goal_history_record(channel_id, session_id, "chat.final", card)
+
+
+async def _persist_team_goal_history_record(
+    channel_id: str | None, session_id: str, event_type: str, record: dict[str, Any],
+) -> None:
+    """Persist the first record for a stable Goal history identity."""
+    from jiuwenswarm.server.runtime.session.session_history import enqueue_history_commit, prepare_history_record
+
+    message_id = record["message_id"]
+
+    async def commit() -> None:
+        prepared = await asyncio.to_thread(
+            prepare_history_record,
+            session_id=session_id,
+            request_id=message_id,
+            channel_id=_resolve_channel_id(channel_id),
+            role="assistant",
+            content=record["content"],
+            timestamp=time.time(),
+            event_type=event_type,
+            extra=record,
+            mode="team",
+        )
+        if prepared is None:
+            return
+        receipt = await asyncio.to_thread(
+            enqueue_history_commit, prepared, append_key=message_id, fingerprint=message_id,
+        )
+        await asyncio.wrap_future(receipt)
+
+    try:
+        await drain_history_io(commit())
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] persist Goal history failed: session_id=%s message_id=%s",
+            session_id, message_id, exc_info=True,
+        )
+
+
 def _redact_teammate_quota_tool_result(parsed: dict[str, Any]) -> dict[str, Any]:
     """Keep the quota sentence on the notice only."""
     if parsed.get("event_type") != "chat.tool_result":
@@ -4639,6 +4751,7 @@ async def _start_team_stream_round(
     resume_only: bool = False,
     silent: bool = False,
     startup_future: asyncio.Future | None = None,
+    report_recovery_activity: Callable[[bool], None] | None = None,
 ) -> asyncio.Queue | None:
     """Start a team stream round and register its waiter queue."""
     check_cutover = getattr(team_manager, "assert_smart_permission_cutover_ready", None)
@@ -4735,17 +4848,7 @@ async def _start_team_stream_round(
         and not silent
     )
     if begin_recovery:
-        recipe = {
-            "team_name": team_name, "channel_id": channel_id or "web",
-            "mode": metadata.get("mode") or "team.code.normal",
-            "project_dir": metadata.get("project_dir"),
-            "agent_group_name": metadata.get("agent_group_name"),
-            "dispatch_mode": metadata.get("session_team_dispatch_mode"),
-            "bootstrap_mode": metadata.get("session_team_bootstrap_mode"),
-            "enable_hitt": metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY),
-            "leader_harness": metadata.get(_SESSION_TEAM_LEADER_HARNESS_KEY),
-            "hide_dm": hide_dm,
-        }
+        recipe = _team_recovery_recipe(metadata, team_name, channel_id, hide_dm)
         recovery_token = await asyncio.to_thread(
             team_recovery.begin, session_id, recipe, token=recovery_token,
         )
@@ -4753,6 +4856,8 @@ async def _start_team_stream_round(
         stream_kwargs["recovery_token"] = recovery_token
     if resume_only:
         stream_kwargs["resume_only"] = True
+    if report_recovery_activity is not None:
+        stream_kwargs["report_recovery_activity"] = report_recovery_activity
 
     from jiuwenswarm.common.team_mcp_auth import team_mcp_worker
 
@@ -5051,9 +5156,50 @@ async def restore_team_runtime_silently(
             raise
         return manager.get_team_agent(session_id)
 
+def _team_recovery_recipe(
+    metadata: dict[str, Any],
+    team_name: str,
+    channel_id: str | None,
+    hide_dm: bool,
+) -> dict[str, Any]:
+    return {
+        "team_name": team_name, "channel_id": channel_id or "web",
+        "mode": metadata.get("mode") or "team.code.normal",
+        "project_dir": metadata.get("project_dir"),
+        "agent_group_name": metadata.get("agent_group_name"),
+        "dispatch_mode": metadata.get("session_team_dispatch_mode"),
+        "bootstrap_mode": metadata.get("session_team_bootstrap_mode"),
+        "enable_hitt": metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY),
+        "leader_harness": metadata.get(_SESSION_TEAM_LEADER_HARNESS_KEY),
+        "hide_dm": hide_dm,
+    }
+
+
+async def recover_team_for_goal(
+    session_id: str,
+    team_name: str,
+    channel_id: str,
+    *,
+    generation: int,
+    report_activity: Callable[[bool], None],
+) -> asyncio.Task | None:
+    """Restore the Team for an explicit grant without waking the Leader."""
+    metadata = await asyncio.to_thread(get_session_metadata, session_id, cache_bust=True, enable_writeback=False)
+    recipe = _team_recovery_recipe(metadata, team_name, channel_id, hide_dm=False)
+    async with _team_storage_context():
+        return await recover_interrupted_team(
+            session_id, {"recipe": recipe}, generation=generation, for_goal_grant=True,
+            report_recovery_activity=report_activity,
+        )
+
 
 async def recover_interrupted_team(
-    session_id: str, record: dict[str, Any], *, generation: int | None = None,
+    session_id: str,
+    record: dict[str, Any],
+    *,
+    generation: int | None = None,
+    for_goal_grant: bool = False,
+    report_recovery_activity: Callable[[bool], None] | None = None,
 ) -> asyncio.Task | None:
     """Cold-start the original checkpoint without inventing a new user turn."""
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
@@ -5067,7 +5213,8 @@ async def recover_interrupted_team(
         # User submission may have acquired the runtime while assembly waited.
         if await manager.session_has_runtime(session_id):
             return None
-        await asyncio.to_thread(team_recovery.begin, session_id, recipe, token=record["token"])
+        if not for_goal_grant:
+            await asyncio.to_thread(team_recovery.begin, session_id, recipe, token=record["token"])
         metadata = get_session_metadata(session_id, cache_bust=True)
         if metadata.get("team_name") != recipe["team_name"]:
             raise team_recovery.RecoveryAdmissionError("Original Team binding is missing or changed")
@@ -5088,7 +5235,7 @@ async def recover_interrupted_team(
         config = {**config, "permissions": project_permission_profile(config.get("permissions", {}), profile)}
         spec = await manager.get_swarm_enriched_team_spec(
             session_id, mode=recipe["mode"], project_dir=recipe.get("project_dir"), config_base=config,
-            channel_id=channel_id, request_id=f"recovery-{record['token']}",
+            channel_id=channel_id, request_id=f"recovery-{record.get('token') or session_id}",
             request_metadata={"mode": recipe["mode"], "supports_user_interaction": True},
             agent_group_name=recipe.get("agent_group_name"),
             dispatch_mode=recipe.get("dispatch_mode"),
@@ -5109,15 +5256,20 @@ async def recover_interrupted_team(
         )
 
         await asyncio.to_thread(sync_leader_prompt_lane, spec)
-        if generation is not None:
-            manager.begin_round(session_id, f"recovery-{record['token']}", generation=generation, terminal_armed=True)
+        recovery_token = record.get("token")
+        if for_goal_grant:
+            recovery_token = await asyncio.to_thread(
+                team_recovery.begin, session_id, recipe, awaiting_goal_grant=True,
+            )
+        if generation is not None and not for_goal_grant:
+            manager.begin_round(session_id, f"recovery-{recovery_token}", generation=generation, terminal_armed=True)
         await _start_team_stream_round(
             channel_id=channel_id, session_id=session_id,
-            request_id=f"recovery-{record['token']}", team_manager=manager,
+            request_id=f"recovery-{recovery_token}", team_manager=manager,
             team_name=spec.team_name, team_spec=spec, query=None,
-            hide_dm=recipe.get("hide_dm", False), source="automatic recovery",
-            attach_waiter=False, recovery_token=record["token"], resume_only=True,
-            generation=generation,
+            hide_dm=recipe.get("hide_dm", False), source="goal grant recovery" if for_goal_grant else "automatic recovery",
+            attach_waiter=False, recovery_token=recovery_token, resume_only=True,
+            generation=generation, report_recovery_activity=report_recovery_activity,
         )
     # The timeout bounds admission, not the lifetime of the recovered Team.
     try:
@@ -5127,6 +5279,14 @@ async def recover_interrupted_team(
                 agent = manager.get_team_agent(session_id)
                 if agent is None:
                     raise team_recovery.RecoveryAdmissionError("Recovered Team has no live leader")
+                if for_goal_grant:
+                    stream = manager.get_stream_task(session_id)
+                    if stream is None or stream.done():
+                        raise team_recovery.RecoveryAdmissionError("Recovered Team stream ended before the grant")
+                    if not manager.is_runtime_active(session_id):
+                        await asyncio.sleep(0.1)
+                        continue
+                    return stream
                 if agent.has_pending_interrupt():
                     await asyncio.to_thread(team_recovery.observe, session_id, record["token"], {
                         "event_type": "chat.ask_user_question",
@@ -7977,6 +8137,7 @@ async def _consume_stream_with_query(
     permission_selection: dict[str, Any] | None = None,
     silent: bool = False,
     startup_future: asyncio.Future | None = None,
+    report_recovery_activity: Callable[[bool], None] | None = None,
 ) -> None:
     """Consume the team stream in the background and broadcast parsed events."""
     _envs = envs or {}
@@ -7988,6 +8149,10 @@ async def _consume_stream_with_query(
     smart_state = _team_smart_state_from_spec(team_spec)
     first_model_output_at: float | None = None
     emitted_ask_user_request_ids: set[str] = set()
+    emitted_goal_limit_notices: set[str] = set()
+    leader_goal_active = False
+    goal_waiting_for_grant: str | None = None
+    goal_extension_running = False
     terminal_broadcasted = False
     # Owned teardown hold taken when team.completed announces this stream is
     # ending; released in the finally after this producer finished cleanup.
@@ -8050,14 +8215,23 @@ async def _consume_stream_with_query(
 
     async def _deliver(event: dict[str, Any]) -> None:
         """Broadcast one event and persist it when no waiter received it."""
-        nonlocal writer, npc_turn_id, leader_segment_id, recovery_busy
+        nonlocal writer, npc_turn_id, leader_segment_id, recovery_busy, goal_extension_running
         if silent and not silent_ready:
             return
         context = _ACTIVE_ROUND_HISTORY_CONTEXT.get(session_id)
-        if (
+        round_terminal = (
             event.get("event_type") == "chat.processing_status"
             and event.get("is_processing") is False and event.get("is_complete") is True
-        ):
+        )
+        if report_recovery_activity is not None:
+            if round_terminal:
+                if not team_manager.is_leader_goal_active(session_id):
+                    report_recovery_activity(False)
+            elif event.get("role") == TeamRole.LEADER.value and event.get("event_type") in {
+                "chat.llm_call_start", "chat.tool_call", "chat.delta",
+            }:
+                report_recovery_activity(True)
+        if round_terminal:
             try:
                 leader_usage.finish(session_id, context.request_id if context is not None else "")
             except Exception:
@@ -8132,6 +8306,9 @@ async def _consume_stream_with_query(
             except Exception:
                 logger.warning("[TeamHelpers] cumulative session usage unavailable", exc_info=True)
         delivered = await _broadcast_event(channel_id, session_id, event)
+        if round_terminal and goal_extension_running:
+            team_manager.report_round_state(session_id, generation, running=False)
+            goal_extension_running = False
         if writer is None:
             return
         if _TEAM_PERMISSION_CARD in event:
@@ -8645,9 +8822,31 @@ async def _consume_stream_with_query(
                     )
                     terminal_broadcasted = True
                     continue
+                elif parsed.get("event_type") == "goal.updated":
+                    goal = parsed.get("goal")
+                    leader_goal_active = isinstance(goal, dict) and goal.get("status") == "active"
+                    if isinstance(goal, dict) and goal.get("status") == "completed":
+                        await _persist_goal_completed_card(channel_id, session_id, goal)
+                    await _deliver({**parsed, "session_id": session_id})
+                    if leader_goal_active:
+                        if report_recovery_activity is not None:
+                            report_recovery_activity(True)
+                            terminal_broadcasted = False
+                        elif goal_waiting_for_grant is not None and goal.get("goal_id") == goal_waiting_for_grant:
+                            terminal_broadcasted = False
+                            team_manager.report_round_state(session_id, generation, running=True)
+                            goal_extension_running = True
+                        goal_waiting_for_grant = None
+                    continue
                 elif parsed.get("event_type") == "team.goal.blocked":
                     # Core keeps the resident stream open for later user input.
                     # End this request's processing state without completing its tasks.
+                    goal = parsed.get("goal") or {}
+                    reached_attempt_limit = goal.get("last_stop_reason") == "attempt_limit_exhausted"
+                    if reached_attempt_limit:
+                        notice_id = f"goal-limit-{goal['goal_id']}-{goal.get('effective_max_attempts')}"
+                        if notice_id in emitted_goal_limit_notices:
+                            continue
                     fallback = (
                         "The leader goal is blocked. Add input to continue."
                         if str(getattr(team_spec, "language", "cn")) == "en"
@@ -8661,21 +8860,30 @@ async def _consume_stream_with_query(
                         session_id,
                         roster_team_name,
                     )
-                    await _deliver({
-                        "event_type": "chat.error",
-                        "error": str(parsed.get("reason") or fallback),
-                        "code": "TEAM_GOAL_BLOCKED",
-                        "session_id": session_id,
-                        "rid": round_id,
-                    })
-                    await _deliver({
-                        "event_type": "chat.processing_status",
-                        "session_id": session_id,
-                        "rid": round_id,
-                        "is_processing": False,
-                        "is_complete": True,
-                        "reason": "team.goal.blocked",
-                    })
+                    reason = "team.goal.blocked"
+                    if reached_attempt_limit:
+                        goal_waiting_for_grant = goal["goal_id"]
+                        leader_goal_active = False
+                        reason = "team.goal.attempt_limit_exhausted"
+                        leader = team_manager.get_team_agent(session_id)
+                        notice = await _goal_attempt_limit_notice(
+                            goal, session_id, _resolve_team_notice_language(_TEAM_STREAM_REQUEST.get()),
+                            leader.task_manager if leader is not None else None,
+                        )
+                        emitted_goal_limit_notices.add(notice["message_id"])
+                        await _persist_goal_attempt_limit_notice(channel_id, session_id, notice)
+                        if recovery_token is not None:
+                            await _observe_recovery({"event_type": "team.idle"})
+                        await _broadcast_event(channel_id, session_id, notice)
+                    else:
+                        await _deliver({
+                            "event_type": "chat.error",
+                            "error": str(parsed.get("reason") or fallback),
+                            "code": "TEAM_GOAL_BLOCKED",
+                            "session_id": session_id,
+                            "rid": round_id,
+                        })
+                    await _deliver(_quiet_round_status_payload(session_id, round_id, reason=reason))
                     terminal_broadcasted = True
                     continue
                 elif parsed.get("event_type") == "team.completed":
@@ -8729,6 +8937,10 @@ async def _consume_stream_with_query(
                     # organization wake reuse the leader before its queue is cleared.
                     continue
                 elif parsed.get("event_type") == "team.idle":
+                    # The member snapshot can be quiet between automatic Goal rounds.
+                    goal_active = getattr(team_manager, "is_leader_goal_active", None)
+                    if leader_goal_active or (callable(goal_active) and goal_active(session_id)):
+                        continue
                     # A swarmflow workflow may still be running while the leader
                     # is idle; do not end the round until it reaches terminal.
                     tm = get_team_manager(channel_id)

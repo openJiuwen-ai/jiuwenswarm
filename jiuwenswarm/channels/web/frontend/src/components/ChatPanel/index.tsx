@@ -42,6 +42,7 @@ import {
   MediaItem,
   type ChatInputProvenance,
   type ChatSendOptions,
+  type GoalExtension,
   Message,
   UserAnswer,
   type MessageForkPoint,
@@ -243,7 +244,7 @@ interface ChatPanelProps {
   /** Goal（持续目标）控制，见 GoalBar 组件 */
   onSetGoal?: (sessionId: string, objective: string) => void | Promise<void>;
   onPauseGoal?: (sessionId: string) => void | Promise<void>;
-  onResumeGoal?: (sessionId: string) => void | Promise<void>;
+  onResumeGoal?: (sessionId: string, extension?: GoalExtension) => void | Promise<void>;
   onRefreshGoal?: (sessionId: string) => void | Promise<void>;
   onClearGoal?: (sessionId: string) => void | Promise<void>;
   /** 目标 active 但当前无处理中任务时，消息入队后主动排空一次，见 InputArea.tsx 对应调用点 */

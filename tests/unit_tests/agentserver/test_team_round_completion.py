@@ -3,8 +3,11 @@
 """Regression coverage for the facts that qualify a Team round for release."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
+
+from openjiuwen.harness.goal.schema import GoalStatus
 
 from jiuwenswarm.agents.harness.team.round_completion import TeamRoundCompletion
 from jiuwenswarm.agents.harness.team.team_manager import TeamManager
@@ -19,6 +22,39 @@ def _status(member: str, status: str) -> dict:
 
 def _final() -> dict:
     return {"event_type": "chat.final", "role": "leader", "content": "Done"}
+
+
+def test_leader_goal_owns_completion_through_intermediate_and_blocked_reports() -> None:
+    state = TeamRoundCompletion()
+    state.observe(_final())
+    assert state.can_complete()
+    for status in ("active", "blocked"):
+        state.observe({"event_type": "goal.updated", "goal": {"status": status}})
+        state.observe(_final())
+        assert not state.can_complete()
+    state.observe({"event_type": "goal.updated", "goal": {"status": "completed"}})
+    assert state.can_complete()
+
+
+@pytest.mark.asyncio
+async def test_grace_release_rechecks_live_goal_before_the_snapshot_arrives(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = TeamManager()
+    goal = SimpleNamespace(status=GoalStatus.ACTIVE)
+    leader = SimpleNamespace(harness=SimpleNamespace(goal_manager=SimpleNamespace(peek=lambda: goal)))
+    monkeypatch.setattr(manager, "get_team_agent", lambda session_id: leader)
+    queue = asyncio.Queue()
+    manager.add_waiter("session", "request", queue)
+    manager.begin_round("session", "request", terminal_armed=True)
+    manager._active_rounds["session"].completion.observe(_final())
+
+    await manager._finish_interactive_round_after_grace("session", "request", 0)
+    assert queue.empty()
+    assert manager.is_round_active("session")
+
+    goal.status = GoalStatus.COMPLETED
+    await manager._finish_interactive_round_after_grace("session", "request", 0)
+    assert (await queue.get())["is_processing"] is False
+    assert not manager.is_round_active("session")
 
 
 @pytest.mark.parametrize("ready_first", [True, False])

@@ -52,6 +52,13 @@
   overflow: hidden;
 }
 
+.goal-bar__status-group {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+}
+
 .goal-bar__status {
   flex: 0 0 auto;
   font-size: 13px;
@@ -115,6 +122,124 @@
 }
 
 .goal-bar__action-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.goal-bar--attempt-limit {
+  flex-wrap: wrap;
+}
+
+.goal-bar--attempt-limit .goal-bar__main {
+  flex-basis: 12rem;
+}
+
+.goal-bar--attempt-limit .goal-bar__actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.goal-bar__next-step {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.goal-bar__details-button {
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.goal-bar__details-button:hover {
+  color: var(--color-text-primary);
+}
+
+.goal-bar__limit-details {
+  max-height: min(32vh, 280px);
+  overflow: auto;
+  margin: 0;
+  padding: 10px 18px;
+  border: 1px solid var(--color-chat-composer-border);
+  border-top: 0;
+  background: var(--color-surface-page);
+  font-size: 13px;
+}
+
+.goal-bar__limit-details dt {
+  font-weight: 600;
+}
+
+.goal-bar__limit-details dd {
+  margin: 2px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.goal-bar__extension {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 100%;
+  gap: 6px;
+}
+
+.goal-bar__extension label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+.goal-bar__extension label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.goal-bar__extension button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.goal-bar__extension input {
+  box-sizing: border-box;
+  flex: none;
+  width: 3.25rem;
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border-input-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.goal-bar__extension input:focus {
+  border-color: var(--color-border-focus);
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.goal-bar__extension-button {
+  padding: 4px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.goal-bar__extension-button:disabled {
   opacity: 0.5;
   cursor: default;
 }

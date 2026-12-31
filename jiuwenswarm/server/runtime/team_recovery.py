@@ -32,7 +32,13 @@ class RecoveryAdmissionError(RuntimeError):
     """A platform-authored recovery reason safe to expose without payloads."""
 
 
-def begin(session_id: str, recipe: dict[str, Any], *, token: str | None = None) -> str:
+def begin(
+    session_id: str,
+    recipe: dict[str, Any],
+    *,
+    token: str | None = None,
+    awaiting_goal_grant: bool = False,
+) -> str:
     """Arm recovery for a real submission, or validate an acquired recovery."""
     with lifecycle.resource_lock("session", session_id):
         lifecycle.guard(session_id)
@@ -45,7 +51,8 @@ def begin(session_id: str, recipe: dict[str, Any], *, token: str | None = None) 
             return token
         token = uuid.uuid4().hex
         value[_KEY] = {
-            "token": token, "state": "running", "desired": True,
+            "token": token, "state": "recovering" if awaiting_goal_grant else "running",
+            "desired": not awaiting_goal_grant, "awaiting_goal_grant": awaiting_goal_grant,
             "recipe": recipe, "deployment": deployment_scope(),
             "owner": lifecycle.current_runtime_owner(), "attempts": 0,
             "started_at": time.time(), "updated_at": time.time(),
@@ -201,7 +208,9 @@ def observe(session_id: str, token: str, event: dict[str, Any]) -> bool:
             if now - record.get("started_at", now) >= _STABLE_SECONDS:
                 record["attempts"] = 0
         record.update(state=target, updated_at=now)
-        record["desired"] = target in {"running", "restored"}
+        if target == "running":
+            record.pop("awaiting_goal_grant", None)
+        record["desired"] = target in {"running", "restored"} and not record.get("awaiting_goal_grant")
         if target == "failed":
             record["error"] = "Team stream failed; inspect the session error for details"
         lifecycle.save_locked("session", session_id, value)

@@ -1,7 +1,9 @@
 """Tests for the Goal capability adapter used by JiuwenSwarm."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -27,6 +29,49 @@ from jiuwenswarm.server.runtime.agent_adapter.stream_execution import (
     StreamExecutionService,
     _GoalStreamSettlement,
 )
+
+
+@pytest.mark.asyncio
+async def test_team_goal_control_grants_attempts_on_the_leader(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = GoalRecord.create(session_id="session-1", objective="finish the report")
+    manager = SimpleNamespace(
+        get=AsyncMock(return_value=record),
+        extend_attempts_and_resume=AsyncMock(return_value=record),
+        snapshot=lambda goal: goal.to_dict(),
+    )
+    team = SimpleNamespace(
+        get_team_agent=lambda session_id: SimpleNamespace(harness=SimpleNamespace(goal_manager=manager)),
+        get_stream_task=lambda session_id: SimpleNamespace(done=lambda: False),
+        is_runtime_active=lambda session_id: True,
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.get_team_manager", lambda channel_id: team)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda session_id, **kwargs: {"team_name": "test-team"},
+    )
+    facade = JiuWenSwarm.__new__(JiuWenSwarm)
+    facade._session_manager = SimpleNamespace(get_session_id=lambda session_id: session_id)
+    request = AgentRequest(
+        request_id="goal-extend", channel_id="web", session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL, params={"action": "get", "mode": "team"},
+    )
+    response = await facade._process_message(request, schedule_session=False)
+    assert response.ok and response.payload["goal"]["goal_id"] == record.goal_id
+    payload = {"goal_id": record.goal_id, "expected_revision": record.revision, "additional_attempts": 2}
+    request.params = {"action": "extend", "mode": "team", **payload}
+    response = await facade._process_message(request, schedule_session=False)
+    assert response.ok and response.payload["record"]["goal_id"] == record.goal_id
+    manager.extend_attempts_and_resume.assert_awaited_once_with(**payload)
+
+    request.params["additional_attempts"] = True
+    bad = await facade._process_message(request, schedule_session=False)
+    assert not bad.ok and bad.payload["code"] == "invalid_attempts"
+    team.is_runtime_active = lambda session_id: False
+    monkeypatch.setattr("openjiuwen.agent_teams.read_persisted_leader_goal", AsyncMock(return_value=None))
+    request.params["additional_attempts"] = 2
+    inactive = await facade._process_message(request, schedule_session=False)
+    assert not inactive.ok and inactive.payload["code"] == "team_runtime_unavailable"
+    assert manager.extend_attempts_and_resume.await_count == 1
 
 
 class _FakeGoals:
@@ -1343,3 +1388,86 @@ def test_placeholder_only_recovers_model_diagnostics(detail, expected):
     payload = {"message": "Runtime execution failed", "detail": detail}
     event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": payload})
     assert event["message"] == expected
+
+@pytest.mark.asyncio
+async def test_cold_team_goal_get_does_not_start_and_duplicate_grants_resume_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.harness.goal.manager import GoalManager, snapshot_goal
+    from openjiuwen.harness.task_loop.event_manager import EventManager
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _process_team_goal_control
+
+    session_id = "web-cold-goal"
+    record = GoalRecord.create(session_id=session_id, objective="Finish the report")
+    record.status = GoalStatus.BLOCKED
+    record.attempt_count = 2
+    from openjiuwen.harness.goal.schema import GoalAssessment, GoalAssessmentStatus
+
+    record.last_assessment = GoalAssessment(
+        status=GoalAssessmentStatus.CONTINUE, evidence="Draft saved", remaining_work="Verify the report",
+    )
+    saved = snapshot_goal(record, 2)
+    work = []
+    manager = GoalManager(
+        store=SimpleNamespace(load=lambda: record, save=lambda updated: None),
+        event_manager=EventManager(), control_lock=asyncio.Lock(),
+        has_output_stream=lambda: True, cancel_active_round=AsyncMock(),
+        emit_event=lambda event: None, notify_work=lambda: work.append("goal"),
+    )
+    manager.configured_attempt_limit = 2
+    running = False
+    stream_task = SimpleNamespace(done=lambda: False)
+
+    async def start_team(session: str, team: str, channel: str, *, generation: int, report_activity) -> None:
+        nonlocal running
+        assert (session, team, channel, generation) == (session_id, "original-team", "web", 8)
+        await asyncio.sleep(0)
+        running = True
+
+    async def own_recovery(session: str, channel: str, request_id: str, restore) -> None:
+        await restore(8, lambda _running: None)
+
+    start = AsyncMock(side_effect=start_team)
+    runtime = SimpleNamespace(recover_team_execution=AsyncMock(side_effect=own_recovery))
+    team = SimpleNamespace(
+        get_team_agent=lambda session: SimpleNamespace(harness=SimpleNamespace(goal_manager=manager))
+        if running else None,
+        get_stream_task=lambda session: stream_task if running else None,
+        is_runtime_active=lambda session: running,
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.get_team_manager", lambda channel_id: team)
+    monkeypatch.setattr("jiuwenswarm.runtime.context.get_current_runtime", lambda: runtime)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda session, **kwargs: {"team_name": "original-team"},
+    )
+    monkeypatch.setattr("openjiuwen.agent_teams.read_persisted_leader_goal", AsyncMock(return_value=saved))
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_adapter.team_helpers.recover_team_for_goal", start)
+    request = AgentRequest(
+        request_id="open-history", channel_id="web", session_id=session_id,
+        req_method=ReqMethod.COMMAND_GOAL, params={"action": "get", "mode": "team"},
+    )
+    snapshot = await _process_team_goal_control(request, session_id, "get", request.params)
+    assert snapshot.ok and snapshot.payload["goal"]["last_assessment"]["remaining_work"] == "Verify the report"
+    assert snapshot.payload["goal"]["scope"] == "team"
+    start.assert_not_awaited()
+    runtime.recover_team_execution.assert_not_awaited()
+
+    grant = {"goal_id": record.goal_id, "expected_revision": record.revision, "additional_attempts": 2}
+    stale = await _process_team_goal_control(request, session_id, "extend", {**grant, "goal_id": "older-goal"})
+    assert not stale.ok and stale.payload["code"] == "stale_goal"
+    start.assert_not_awaited()
+
+    results = await asyncio.gather(
+        _process_team_goal_control(request, session_id, "extend", grant),
+        _process_team_goal_control(request, session_id, "extend", grant),
+    )
+    result, duplicate = sorted(results, key=lambda response: not response.ok)
+    assert result.ok and result.payload["goal"]["goal_id"] == saved["goal_id"]
+    assert result.payload["goal"]["revision"] == saved["revision"] + 1
+    assert result.payload["goal"]["effective_max_attempts"] == 4
+    assert not duplicate.ok and duplicate.payload["code"] == "stale_goal"
+    runtime.recover_team_execution.assert_awaited_once()
+    start.assert_awaited_once()
+    assert len(work) == 1

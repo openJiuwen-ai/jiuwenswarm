@@ -35,6 +35,26 @@ from tests.unit_tests.agentserver.test_team_helpers import (
 
 
 @pytest.mark.asyncio
+async def test_goal_attempt_limit_notice_describes_saved_assessment_and_running_tasks() -> None:
+    goal = {
+        "goal_id": "goal-1",
+        "attempt_count": 2,
+        "effective_max_attempts": 2,
+        "last_assessment": {"remaining_work": "Missing summary", "next_instruction": "Review the report"},
+    }
+    manager = SimpleNamespace(list_tasks=AsyncMock(return_value=[
+        SimpleNamespace(task_id="task-1", title="Draft report", assignee="writer", status="in_progress"),
+        SimpleNamespace(task_id="task-2", title="Gather sources", assignee="researcher", status="completed"),
+    ]))
+    notice = await team_helpers._goal_attempt_limit_notice(goal, "session-1", "en", manager)
+    assert notice["message_id"] == "goal-limit-goal-1-2"
+    assert notice["event_type"] == "chat.notice"
+    assert [task["task_id"] for task in notice["in_flight_tasks"]] == ["task-1"]
+    assert all(text in notice["content"] for text in ("2/2", "Missing summary", "Review the report", "Draft report"))
+    manager.list_tasks.assert_awaited_once_with(with_content=False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["leader", "teammate"])
 async def test_team_drain_checks_cards_before_exporting_terminal_event(monkeypatch, role):
     sid, rid = "drain-session", "drain-round"

@@ -1529,15 +1529,20 @@ function parseSessionHistoryTimelineEntry(
     if (!content.trim()) {
       return null;
     }
-    const restoredId =
-      pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-final-${sessionId}-${at}`;
+    const isCompletionCard = isGoalCompletedContent(content);
+    const goalId = isCompletionCard
+      ? pickFirstString(record, ['goal_id']) ?? pickFirstString(payload, ['goal_id'])
+      : undefined;
+    const restoredId = goalId
+      ? `goal-completed-${goalId}`
+      : pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-final-${sessionId}-${at}`;
     // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
     const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
     const completedAtMs = Number.isFinite(recordCompletedAtMs)
       ? recordCompletedAtMs
       : parseTimestampToMs(payload.completed_at);
     const completedAt = timestampMsToIso(completedAtMs);
-    if (isTeamModeRecord(record)) {
+    if (!isCompletionCard && isTeamModeRecord(record)) {
       if (isHiddenTeamTeammateMessageRecord(record)) {
         return null;
       }
@@ -2172,6 +2177,7 @@ function materializeHistoryTimeline(
   // 已答的 qa.summary 卡改在 answered_question 条目处 push（用答案时间定位），
   // 但卡内容需要问题+答案合并，故需在此预扫一遍把问题 payload 存起来。
   const pendingQuestionByRequestId = new Map<string, AskUserQuestionPayload>();
+  const goalLimitNoticeIds = new Set<string>();
   for (const e of entries) {
     if (e.kind === 'answered_question') {
       answeredRequestIds.add(e.payload.request_id);
@@ -2183,6 +2189,10 @@ function materializeHistoryTimeline(
   for (const e of entries) {
     if (e.kind === 'ask_user_closed') continue;
     if (e.kind === 'message') {
+      if (e.message.role === 'system' && e.message.id.startsWith('goal-limit-')) {
+        if (goalLimitNoticeIds.has(e.message.id)) continue;
+        goalLimitNoticeIds.add(e.message.id);
+      }
       messages.push(e.message);
       continue;
     }

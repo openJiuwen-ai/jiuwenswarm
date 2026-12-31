@@ -255,20 +255,29 @@ def test_runtime_ready_does_not_clear_a_restored_permission_wait(isolated):
 
 
 @pytest.mark.asyncio
-async def test_sdk_cold_start_has_no_user_query_and_keeps_original_identity(monkeypatch, isolated):
+@pytest.mark.parametrize("for_goal_grant", [False, True])
+async def test_sdk_cold_start_has_no_user_query_and_keeps_original_identity(
+    monkeypatch: pytest.MonkeyPatch, isolated: dict[str, str], for_goal_grant: bool,
+) -> None:
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers as helpers
     from openjiuwen.agent_teams.runtime import metadata
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
 
-    recovery.begin("session-a", isolated)
-    orphan()
-    record = recovery.claim("session-a")
+    if for_goal_grant:
+        record = {"recipe": isolated}
+    else:
+        recovery.begin("session-a", isolated)
+        orphan()
+        record = recovery.claim("session-a")
+    wake = AsyncMock()
+    monkeypatch.setattr(helpers.Runner, "interact_agent_team", wake)
     spec = SimpleNamespace(team_name="team-a")
     manager = SimpleNamespace(
         get_startup_lock=lambda sid: asyncio.Lock(), session_has_runtime=AsyncMock(return_value=False),
         get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
-        get_team_agent=lambda sid: SimpleNamespace(has_pending_interrupt=lambda: False, is_agent_running=lambda: True),
-        get_stream_task=lambda sid: None,
+        get_team_agent=lambda sid: SimpleNamespace(has_pending_interrupt=lambda: False, is_agent_running=lambda: not for_goal_grant),
+        get_stream_task=lambda sid: SimpleNamespace(done=lambda: False) if for_goal_grant else None,
+        is_runtime_active=lambda sid: True,
     )
     monkeypatch.setattr(helpers, "get_team_manager", lambda channel: manager)
     monkeypatch.setattr(helpers, "get_session_metadata", lambda *a, **k: {"team_name": "team-a"})
@@ -280,15 +289,21 @@ async def test_sdk_cold_start_has_no_user_query_and_keeps_original_identity(monk
 
     async def start(**kwargs):
         calls.append(kwargs)
-        recovery.observe("session-a", record["token"], {"event_type": "team.recovered"})
+        recovery.observe("session-a", kwargs["recovery_token"], {"event_type": "team.recovered"})
 
     monkeypatch.setattr(helpers, "_start_team_stream_round", start)
-    await helpers.recover_interrupted_team("session-a", record)
+    await helpers.recover_interrupted_team("session-a", record, for_goal_grant=for_goal_grant)
     assert len(calls) == 1
     assert calls[0]["resume_only"] is True
     assert calls[0]["query"] is None
     assert calls[0]["team_name"] == "team-a"
     assert calls[0]["attach_waiter"] is False
+    wake.assert_not_awaited()
+    if for_goal_grant:
+        orphan()
+        assert "session-a" not in recovery.candidates()
+        recovery.observe("session-a", calls[0]["recovery_token"], {"event_type": "chat.delta"})
+        assert "session-a" in recovery.candidates()
 
 
 @pytest.mark.asyncio
@@ -335,7 +350,7 @@ async def test_recovery_stream_is_owned_by_coordinator_and_user_cancel_stops_it(
         finally:
             stopped.set()
 
-    async def restore(generation):
+    async def restore(generation, _report_activity):
         from jiuwenswarm.runtime.context import get_current_runtime
 
         assert get_current_runtime() is runtime

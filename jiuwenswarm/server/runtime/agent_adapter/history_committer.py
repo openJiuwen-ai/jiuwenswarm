@@ -11,6 +11,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS
+from jiuwenswarm.server.runtime.session.history_io import is_team_goal_limit_notice
 
 logger = logging.getLogger(__name__)
 
@@ -351,8 +352,8 @@ class HistoryCommitter:
         accepted-write cancellation barriers with an ordinary request stream.
         """
         await self.retry_pending_writes()
-        # MOA progress is transient UI state, including during a resumed turn.
-        if payload.get("event_type") == "chat.moa_status":
+        # MoA progress is transient. The Team producer already committed Goal limit notices.
+        if payload.get("event_type") == "chat.moa_status" or is_team_goal_limit_notice(payload):
             return
         if await self.handle_team_member_event(payload):
             return
