@@ -90,6 +90,7 @@ SANDBOX_DAEMON_SANDBOX_PATH = f"{SANDBOX_RESERVED_DIR}/sandbox-daemon.py"
 SANDBOX_LAUNCHER_PATH = f"{SANDBOX_RESERVED_DIR}/landlock-launcher.py"
 SANDBOX_DAEMON_COMMAND = ["python3", "-S", SANDBOX_DAEMON_SANDBOX_PATH]
 LISTENER_FD_ENV = "JIUWENBOX_CONTROL_LISTENER_FD"
+LOG_LEVEL_ENV = "JIUWENBOX_SANDBOX_DAEMON_LOG_LEVEL"
 
 REQUEST_TYPE_EXEC = "exec"
 REQUEST_TYPE_SHUTDOWN = "shutdown"
@@ -111,6 +112,26 @@ ACCEPT_TIMEOUT_SECONDS = 1.0
 SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 30.0
 
 logger = logging.getLogger("jiuwenbox.sandbox_daemon")
+
+
+def _resolve_log_level(raw: str | None = None) -> int:
+    """Resolve daemon log level; defaults to INFO, overridable via env."""
+    value = raw if raw is not None else os.getenv(LOG_LEVEL_ENV, "")
+    level = getattr(logging, (value or "").strip().upper(), None)
+    return level if isinstance(level, int) else logging.INFO
+
+
+def _apply_env_log_level() -> None:
+    """Honor explicit LOG_LEVEL_ENV on the module logger without changing default inheritance."""
+    raw = (os.getenv(LOG_LEVEL_ENV) or "").strip()
+    if not raw:
+        return
+    level = getattr(logging, raw.upper(), None)
+    if isinstance(level, int):
+        logger.setLevel(level)
+
+
+_apply_env_log_level()
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -1494,11 +1515,13 @@ def _accept_loop(listener: socket.socket, state: DaemonState) -> None:
 
 
 def main() -> int:
+    level = _resolve_log_level()
     logging.basicConfig(
-        level=logging.INFO,
+        level=level,
         format="[%(asctime)s] %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
+    logger.setLevel(level)
     state = DaemonState()
     try:
         with _adopted_listener() as listener:
