@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -149,7 +150,6 @@ def test_ordinary_model_cache_applies_shared_timeouts_without_changing_config():
 
 def test_team_selection_does_not_inherit_single_agent_timeouts():
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
-    from openjiuwen.core.foundation.llm import ModelClientConfig
 
     config = {"models": {"stream_first_chunk_timeout": 237, "stream_idle_timeout": 143,
                          "defaults": [{"model_id": "mdl_team", "model_client_config": {
@@ -160,7 +160,8 @@ def test_team_selection_does_not_inherit_single_agent_timeouts():
     resolved = ModelSelectionResolver(ModelCatalog(config)).resolve(selection)
     assert "stream_idle_timeout" not in resolved.client_options
     compiled = TeamManager._resolve_and_compile_team_selection(selection, config)
-    assert compiled.model_client_config.stream_idle_timeout == ModelClientConfig.model_fields["stream_idle_timeout"].default
+    assert compiled.model_client_config.stream_first_chunk_timeout == 180
+    assert compiled.model_client_config.stream_idle_timeout == 180
     assert _runtime_timeouts(config, "mdl_team") == (237, 143)
 
 
@@ -193,8 +194,124 @@ def _background_config():
     ]}}
 
 
+def _team_timeouts(client):
+    return client.stream_first_chunk_timeout, client.stream_idle_timeout
+
+
+def _team_group_config():
+    config = _background_config()
+    config["models"]["groups"] = [{
+        "model_group_id": "mgp_team",
+        "routes": [{"route_id": "a", "model_id": "mdl_shared"}, {"route_id": "b", "model_id": "mdl_override"}],
+    }]
+    return config
+
+
+def test_team_role_and_pool_stream_defaults_preserve_overrides_and_null():
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    config = _background_config()
+    shared, override = config["models"]["defaults"]
+    override["model_client_config"]["stream_first_chunk_timeout"] = None
+    inline = dict(shared["model_client_config"], stream_first_chunk_timeout=245, stream_idle_timeout=None)
+    config["modes"] = {"team": {"demo": {"agents": {
+        "leader": {}, "teammate": {"model": {"model_client_config": inline}},
+    }}}}
+    original = deepcopy(config)
+    spec = TeamManager._load_team_spec("team-timeouts", config_base=config)
+
+    assert _team_timeouts(spec.agents["leader"].model.model_client_config) == (180, 180)
+    assert _team_timeouts(spec.agents["teammate"].model.model_client_config) == (245, None)
+    assert [_team_timeouts(entry.to_team_model_config().model_client_config) for entry in spec.model_pool] == [
+        (180, 180), (None, 90),
+    ]
+    assert config == original
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_group_template_preserves_mode_defaults_and_env_overrides(monkeypatch, tmp_path, legacy):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.server.runtime.model_group_failover import resolve_model_group_failover
+
+    template = Path(__file__).resolve().parents[2] / "jiuwenswarm/resources/config.yaml"
+    models = yaml.safe_load(template.read_text(encoding="utf-8"))["models"]
+    config = _team_group_config()
+    for entry in config["models"]["defaults"]:
+        entry["model_client_config"]["api_base"] = "https://models.test/v1"
+    first_env = "JIUWENSWARM_MODEL_GROUP_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS"
+    idle_env = "JIUWENSWARM_MODEL_GROUP_STREAM_IDLE_TIMEOUT_SECONDS"
+    monkeypatch.delenv(first_env, raising=False)
+    monkeypatch.delenv(idle_env, raising=False)
+    for key, name, old in (
+        ("group_stream_first_chunk_timeout_seconds", first_env, 300),
+        ("group_stream_idle_timeout_seconds", idle_env, 120),
+    ):
+        config["models"][key] = f"${{{name}:-{old}}}" if legacy else models[key]
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    selection = ModelSelection(type="model_group", id="mgp_team")
+
+    def read_timeouts():
+        loaded = config_module._load_config(path)
+        team = TeamManager._resolve_and_compile_team_selection(selection, loaded)
+        single = resolve_model_group_failover(loaded, selection)
+        return _team_timeouts(team.model_client_config), _team_timeouts(single.model.model_client_config)
+
+    assert read_timeouts() == ((180, 180), (300, 120))
+    monkeypatch.setenv(first_env, "215")
+    monkeypatch.setenv(idle_env, "75")
+    assert read_timeouts() == ((215, 75), (215, 75))
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == config
+
+
+@pytest.mark.parametrize("routing,group_defaults,expected", [
+    ({}, {}, (180, 180)),
+    ({}, {"group_stream_first_chunk_timeout_seconds": 300, "group_stream_idle_timeout_seconds": 120}, (300, 120)),
+    ({}, {"group_stream_first_chunk_timeout_seconds": "210", "group_stream_idle_timeout_seconds": 70}, (210, 70)),
+    ({"stream_first_chunk_timeout": 55, "stream_idle_timeout": 20},
+     {"group_stream_first_chunk_timeout_seconds": 210}, (55, 20)),
+    ({"stream_first_chunk_timeout": None, "stream_idle_timeout": 35}, {}, (None, 35)),
+    ({}, {"group_stream_idle_timeout_seconds": None}, (180, None)),
+    ({}, {"group_stream_first_chunk_timeout_seconds": "bad", "group_stream_idle_timeout_seconds": -1}, (180, 180)),
+])
+def test_team_group_stream_timeouts_reach_restored_pool(routing, group_defaults, expected):
+    from openjiuwen.agent_teams.models.pool import ModelPoolEntry
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    config = _team_group_config()
+    config["models"].update(group_defaults)
+    config["models"]["groups"][0]["routing"] = {"timeout_seconds": 420, **routing}
+    original = deepcopy(config)
+    spec = TeamManager._load_team_spec(
+        "team-group-timeouts", config_base=config, model_selection={"type": "model_group", "id": "mgp_team"},
+    )
+    entry = ModelPoolEntry.model_validate_json(spec.model_pool[0].model_dump_json())
+    client = entry.to_team_model_config().model_client_config
+    assert _team_timeouts(client) == expected
+    assert client.intelli_router.timeout == 420
+    assert [route.route_id for route in client.intelli_router.deployments] == ["a", "b"]
+    assert config == original
+
+
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("route_id,expected", [("a", (180, 180)), ("b", (None, 90))])
+def test_team_pinned_route_uses_model_stream_timeouts(route_id, expected, routed):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    config = _team_group_config()
+    config["models"]["defaults"][1]["model_client_config"]["stream_first_chunk_timeout"] = None
+    if routed:
+        config["models"]["groups"][0]["routing"] = {"strategy": "ordered-failover", "stream_idle_timeout": 25}
+    spec = TeamManager._load_team_spec(
+        "team-route-timeouts", config_base=config,
+        model_selection={"type": "model_group", "id": "mgp_team", "route_id": route_id},
+    )
+    client = spec.model_pool[0].to_team_model_config().model_client_config
+    assert (client.intelli_router is not None) == routed
+    assert _team_timeouts(client) == expected
+
+
 def test_shared_scheduler_and_server_cache_use_global_timeouts(monkeypatch):
-    from copy import deepcopy
     from jiuwenswarm.agents.harness.common.auto_harness.scheduler import Scheduler
     from jiuwenswarm.server.app_services import AppServices
     from jiuwenswarm.server.management import schedule as management_schedule
@@ -221,7 +338,6 @@ def test_shared_scheduler_and_server_cache_use_global_timeouts(monkeypatch):
 
 
 def test_image_warmup_and_rsi_models_use_global_timeouts(monkeypatch, tmp_path):
-    from copy import deepcopy
     from jiuwenswarm.agents.harness.common.rsi.model_resolver import RsiModelConfigResolver
     from jiuwenswarm.server.runtime.image_modality_warmup import _build_probe_models
 
