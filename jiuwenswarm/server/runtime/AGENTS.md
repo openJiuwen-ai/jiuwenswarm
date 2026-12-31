@@ -46,7 +46,7 @@ Agent 运行时域：负责 agent 实例的**装配、缓存、借用、预热�
 | [runtime_scope.py](runtime_scope.py) | 95 | `RuntimeScopeKey`（租户/服务/agent 三级作用域） |
 | [tenant_context.py](tenant_context.py) | 91 | ContextVar 租户工作区绑定 |
 | [spawn_env_strip_patch.py](spawn_env_strip_patch.py) | 140 | agent-core 两条 spawn 出口（prepare_environment + worktree _git_env）剥离 Track B 业务键 patch（app_agentserver + clawee 两安装点，防 printenv 泄露，[[S_08]] N18） |
-| [mem_reclaimer.py](mem_reclaimer.py) | 81 | 周期 gc.collect + malloc_trim（默认关，`JIUWENSWARM_GC_RECLAIM_INTERVAL`） |
+| [mem_reclaimer.py](mem_reclaimer.py) | 162 | 周期 gc.collect + malloc_trim（默认关，`JIUWENSWARM_GC_RECLAIM_INTERVAL`）；`request_reclaim`/`reclaim_now` 按需回收 |
 | [context_read_patch.py](context_read_patch.py) | 78 | 人设文件读锁 patch（仅企业版） |
 | [session_owner_routing.py](session_owner_routing.py) | 23 | 控制续跑绑定到已验证 session owner |
 | [session_prepare_tracker.py](session_prepare_tracker.py) | 69 | session.prepare 各会话状态，供命中日志判定（[[S_02]] N16） |
@@ -82,7 +82,7 @@ debug_trace/ 三个合计 4,118 行、职责单一、公开入口各 1-2 个，�
 | `AgentManager`（agent_manager.py） | 企业版装配与缓存 |
 | `create_adapter()`（agent_adapter/agent_adapters.py） | 两个池的唯一装配工厂 |
 | `prewarm` 三阶段 + `WarmupModelClient`（prewarm.py） | agent_warm_pool / tenant_agent_pool 启动预热 |
-| `mem_reclaimer.setup()`（mem_reclaimer.py） | 进程启动时调用一次 |
+| `mem_reclaimer.setup()` / `request_reclaim()`（mem_reclaimer.py） | 进程启动时调用一次（幂等）；按需回收走 request_reclaim |
 | session_ops 12 个公开函数（agents/harness/common/session_ops_service.py） | fork → handlers/bootstrap.py；rewind → handlers/session.py + gateway；redo → git_ws_handler；warmup → agent_adapter/interface_deep.py。契约见 [[S_04]] |
 
 ## 架构铁律（每条细则见对应 spec）

@@ -81,8 +81,11 @@
   两项完成后才继续装配或复用该实例。会话状态恢复仍使用真实会话身份。
 - **N9 mem_reclaimer 默认关**：env `JIUWENSWARM_GC_RECLAIM_INTERVAL`（秒，<=0
   或非数字即不启用）；后台 daemon 线程 `gc.collect()` + `malloc_trim(0)`，回收
-  失败不终止线程。背景：会话 adapter 循环引用图需攒 ~70k 净存活才触发 gen2，
-  高并发轮换下 RSS 只升不降。
+  失败不终止线程。`setup()` 幂等（已有存活周期线程时直接返回）；周期线程未启用时
+  `request_reclaim()` 启动一次性 daemon 线程执行回收，返回 True 对应一次发生在
+  请求之后的回收（在途时置待补跑标志由 worker 完成后补跑）；`reclaim_now()` 同步
+  执行，禁止在事件循环/请求路径调用。背景：会话 adapter 循环引用图需攒 ~70k 净
+  存活才触发 gen2，高并发轮换下 RSS 只升不降。
 - **N10 session.prepare 与 chat 同路由、只读**：模式解析与工作目录只走
   `handlers/_default.py` 的 `resolve_chat_turn_routing` / `resolve_readonly_project_dir`
   （chat.send 的同一函数，不写 metadata.json；未带工作目录时构建实例仍按现有逻辑建默认工作区
@@ -138,7 +141,8 @@
 | `JiuWenSwarmDeepAdapter.is_prepared_session_unused(session_id)` | 准备实例是否尚未被对话取用（N14） |
 | `session_prewarm_running(session_id) -> bool` / `session_prepare_enabled()` | 在途判定 / 准备开关 |
 | `handlers/session_prepare.handle_session_prepare(ctx)` | 立即应答 `{session_id, accepted, status}`；status ∈ scheduled / already_running（accepted）、already_ready / queue_full / mode_not_supported / unknown_agent / disabled（不受理）；`INVALID_PARAMS` / `invalid_tenant_id` 为错误应答 |
-| `mem_reclaimer.setup()` | app_agentserver 启动时调用，幂等无害 |
+| `mem_reclaimer.setup()` | app_agentserver 启动时调用，幂等（已有存活周期线程时直接返回） |
+| `mem_reclaimer.request_reclaim() -> bool` / `reclaim_now()` | 按需回收入口：前者唤醒周期线程或启动一次性线程（在途请求不丢弃），后者同步执行（禁止在事件循环/请求路径调用） |
 
 ## 数据结构
 
