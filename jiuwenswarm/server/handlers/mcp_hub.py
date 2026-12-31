@@ -19,6 +19,36 @@ from jiuwenswarm.server.handlers.mcp import _mask_sensitive_fields
 logger = logging.getLogger(__name__)
 
 
+async def handle_mcp_rescan(ctx: RequestContext) -> None:
+    """Handle ``mcp.rescan`` RPC: force a scan for an installed MCP package."""
+    request = ctx.request
+    try:
+        from jiuwenswarm.server.runtime.mcp.rescan import execute_rescan
+
+        ok, payload = await execute_rescan(request.params or {})
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[AgentWebSocketServer] mcp.rescan failed: %s", exc)
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={
+                "success": False,
+                "type": "internal_error",
+                "error": str(exc),
+                "code": "MCP_INTERNAL",
+                "error_code": "MCP_INTERNAL",
+            },
+        )
+    await ctx.sink.send_response(resp)
+
+
 async def handle_mcp_list(ctx: RequestContext) -> None:
     """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only).
 

@@ -3875,6 +3875,9 @@ class AgentWebSocketServer:
             if request.req_method == ReqMethod.MCP_SAVE_CREDENTIALS:
                 await self._handle_mcp_save_credentials(ws, request, send_lock)
                 return
+            if request.req_method == ReqMethod.MCP_RESCAN:
+                await self._handle_mcp_rescan(ws, request, send_lock)
+                return
             if request.req_method in (
                 ReqMethod.MCP_APP_LIST_TOOLS,
                 ReqMethod.MCP_APP_READ_RESOURCE,
@@ -11327,6 +11330,38 @@ class AgentWebSocketServer:
         response = AgentResponse(request_id=request.request_id, channel_id=request.channel_id,
                                  ok=ok, payload=payload, agent_ref=request.agent_ref)
         wire = encode_agent_response_for_wire(response, response_id=request.request_id)
+        async with send_lock:
+            await send_wire_payload(ws, wire)
+
+    async def _handle_mcp_rescan(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        """Handle ``mcp.rescan`` RPC: force a scan for an installed MCP package."""
+        try:
+            from jiuwenswarm.server.runtime.mcp.rescan import execute_rescan
+
+            ok, payload = await execute_rescan(request.params or {})
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[AgentWebSocketServer] mcp.rescan failed: %s", exc)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "success": False,
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                    "error_code": "MCP_INTERNAL",
+                },
+            )
+        wire = encode_agent_response_for_wire(resp, response_id=request.request_id)
         async with send_lock:
             await send_wire_payload(ws, wire)
 
