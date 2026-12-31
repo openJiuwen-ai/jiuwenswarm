@@ -24,3 +24,9 @@
 本地运行 `test_batch_execution.py` 和 `test_segment_execution_boundaries.py`，共 131 项通过。
 日志变化后能执行 export 和恢复中断批次，修改阶段源码仍阻断执行或恢复。
 测试使用临时技能和模拟工具，未执行真实 PPT 交付。
+
+## 目录名大小写回归
+
+Windows 上使用 Path 比较会忽略大小写，导致快照漏掉 `turbo/Logs`、`turbo/LOGS` 和 `Turbo/logs` 中的文件变化。
+改为逐级精确比较目录名，仅跳过技能根目录下的 `turbo/logs/`。
+在 Windows 上，三个新增用例在 c42851e972 上均失败，修复后上述两个测试文件共 134 项通过。

@@ -34,6 +34,17 @@ def test_snapshot_ignores_only_turbo_runtime_logs(segment):
     assert execution_snapshot(root) == before
 
 
+@pytest.mark.parametrize('relative', ['turbo/Logs', 'turbo/LOGS', 'Turbo/logs'])
+def test_snapshot_tracks_log_directory_case_variants(tmp_path, relative):
+    (tmp_path / 'SKILL.md').touch()
+    path = tmp_path / relative / 'example.log'
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'first')
+    before = execution_snapshot(tmp_path)
+    path.write_bytes(b'next')
+    assert execution_snapshot(tmp_path) != before
+
+
 @pytest.mark.parametrize('relative', [
     'references/logs/example.log', 'turbo/meta.json', 'turbo/accelerators.json', 'turbo/turbo_codes/demo/accel_prep.py',
 ])
