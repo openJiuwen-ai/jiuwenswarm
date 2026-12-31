@@ -24,6 +24,11 @@ import time
 
 logger = logging.getLogger(__name__)
 
+_reclaimer_thread: threading.Thread | None = None
+_once_thread: threading.Thread | None = None
+_reclaimer_lock = threading.Lock()
+_periodic_event = threading.Event()
+
 
 def _rss_kb() -> int:
     try:
@@ -58,23 +63,78 @@ def _reclaim_once() -> None:
     )
 
 
+def _run_reclaim() -> None:
+    try:
+        _reclaim_once()
+    except Exception:  # noqa: BLE001 - 回收失败不终止线程
+        logger.warning("[mem-reclaimer] reclaim failed", exc_info=True)
+
+
 def _loop(interval: int) -> None:
+    next_run = time.monotonic() + interval
     while True:
-        time.sleep(interval)
+        timeout = max(0.0, next_run - time.monotonic())
+        _periodic_event.wait(timeout)
+        _periodic_event.clear()
+        _run_reclaim()
+        next_run = time.monotonic() + interval
+
+
+def reclaim_now() -> None:
+    """Run one gc.collect() + malloc_trim(0) synchronously on the caller thread."""
+    _run_reclaim()
+
+
+def request_reclaim() -> bool:
+    """Request an immediate gc.collect() + malloc_trim(0).
+
+    Wakes the periodic reclaimer thread when it is running; otherwise starts a
+    short-lived daemon one-off reclaimer thread so explicit reclaim still works
+    when the periodic interval is disabled or ``setup()`` was not called. The
+    one-off thread has its own lifecycle (no shared event with the periodic
+    loop), so signalling one can never wake the other into a duplicate run.
+
+    Returns True when a reclaim was scheduled (periodic thread signalled or
+    one-off thread started / already running); False when the thread could not
+    be spawned.
+    """
+    global _once_thread
+    with _reclaimer_lock:
+        thread = _reclaimer_thread
+        if thread is not None and thread.is_alive():
+            _periodic_event.set()
+            return True
+        once = _once_thread
+        if once is not None and once.is_alive():
+            return True
         try:
-            _reclaim_once()
-        except Exception:  # noqa: BLE001 - 回收失败不终止线程
-            logger.warning("[mem-reclaimer] reclaim failed", exc_info=True)
+            once = threading.Thread(
+                target=_run_reclaim, daemon=True, name="mem-reclaimer-once"
+            )
+            once.start()
+        except Exception:  # noqa: BLE001 - 线程创建失败由调用方降级
+            logger.warning(
+                "[mem-reclaimer] failed to spawn one-off reclaimer thread",
+                exc_info=True,
+            )
+            return False
+        _once_thread = once
+        return True
 
 
 def setup() -> None:
+    global _reclaimer_thread
     raw = os.getenv("JIUWENSWARM_GC_RECLAIM_INTERVAL", "")
     interval = int(raw) if raw.strip().isdigit() else 0
     if interval <= 0:
         return
-    threading.Thread(
-        target=_loop, args=(interval,), daemon=True, name="mem-reclaimer"
-    ).start()
+    with _reclaimer_lock:
+        if _reclaimer_thread is not None and _reclaimer_thread.is_alive():
+            return
+        _reclaimer_thread = threading.Thread(
+            target=_loop, args=(interval,), daemon=True, name="mem-reclaimer"
+        )
+        _reclaimer_thread.start()
     logger.info(
         "[mem-reclaimer] enabled: interval=%ss gc_thresholds=%s",
         interval, gc.get_threshold(),
