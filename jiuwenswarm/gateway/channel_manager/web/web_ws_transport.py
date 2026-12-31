@@ -756,8 +756,11 @@ class WebWsTransport(BaseWsChannel):
             if self._uvicorn_task is not None:
                 try:
                     await self._uvicorn_task
-                except asyncio.CancelledError:  # pragma: no cover
-                    pass
+                except asyncio.CancelledError as exc:  # pragma: no cover
+                    logger.debug(
+                        "web_ws_transport.stop_ws_server ignored CancelledError: %s",
+                        type(exc).__name__,
+                    )
                 except Exception:
                     logger.warning("WebChannel uvicorn task 异常退出", exc_info=True)
             self._uvicorn_server = None

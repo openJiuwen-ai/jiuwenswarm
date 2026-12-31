@@ -257,8 +257,11 @@ class HttpJsonOutbound(_HttpOutboundBase):
         self.closed = True
         try:
             self._frames.put_nowait(None)
-        except asyncio.QueueFull:
-            pass
+        except asyncio.QueueFull as exc:
+            logger.debug(
+                "outbound.HttpJsonOutbound.close ignored QueueFull: %s",
+                type(exc).__name__,
+            )
 
 
 class HttpSseOutbound(_HttpOutboundBase):
@@ -353,5 +356,8 @@ class HttpSseOutbound(_HttpOutboundBase):
         self.closed = True
         try:
             self._frames.put_nowait(None)
-        except asyncio.QueueFull:
-            pass
+        except asyncio.QueueFull as exc:
+            logger.debug(
+                "outbound.HttpSseOutbound.close ignored QueueFull: %s",
+                type(exc).__name__,
+            )
