@@ -453,8 +453,11 @@ class WechatChannel(BaseChannel):
             self._poll_task.cancel()
             try:
                 await self._poll_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "wechat_connect.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._poll_task = None
 
         if self._http:

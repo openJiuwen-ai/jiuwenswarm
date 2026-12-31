@@ -199,8 +199,11 @@ class SshChannel(BaseChannel):
             cleanup.cancel()
             try:
                 await cleanup
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "ssh_connect.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
         self._sessions.clear()
         if self._proxy is not None:
             await self._proxy.stop()

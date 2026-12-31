@@ -271,17 +271,26 @@ class SSHProxy:
             logger.error("[SSHChannel] session error: session=%s error=%s", session_id, exc)
             try:
                 process.stdout.write(f"Proxy error: {exc}\n".encode())
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "ssh_server._handle_ssh_client ignored Exception: %s",
+                    type(exc).__name__,
+                )
             try:
                 process.exit(1)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "ssh_server._handle_ssh_client ignored Exception: %s",
+                    type(exc).__name__,
+                )
         except Exception:
             logger.exception("[SSHChannel] SSH session failed: session=%s", session_id)
             try:
                 process.exit(1)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "ssh_server._handle_ssh_client ignored Exception: %s",
+                    type(exc).__name__,
+                )
         finally:
             await self.agent_hooks.unregister_session(session_id)

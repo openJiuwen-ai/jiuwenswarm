@@ -430,8 +430,11 @@ class XiaoyiChannel(BaseChannel):
                     self._active_push_sessions.pop(aid, None)
                 if stale:
                     logger.info("[XiaoyiChannel] 清理 %d 个 stale 活跃映射条目", len(stale))
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "xiaoyi_connect._cleanup_active_push_sessions ignored asyncio.CancelledError: %s",
+                type(exc).__name__,
+            )
 
     async def _ws_keepalive_loop(self) -> None:
         """周期向活跃 agent_id 发 status-update（空内容）保活。
@@ -473,8 +476,11 @@ class XiaoyiChannel(BaseChannel):
                         logger.debug("[XiaoyiChannel] ws keepalive 失败 agent_id=%s: %s", (aid or "")[:8], e)
                 if kept:
                     logger.info("[XiaoyiChannel] ws keepalive sent: %d agents", kept)
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "xiaoyi_connect._ws_keepalive_loop ignored asyncio.CancelledError: %s",
+                type(exc).__name__,
+            )
 
     def _extract_platform_receive_info(self, msg: Message) -> tuple[str, str]:
         """
@@ -914,8 +920,11 @@ class XiaoyiChannel(BaseChannel):
                         )
                     except Exception as e:
                         logger.warning(f"XiaoyiChannel team ws flush 发送失败 ({url_key}): {e}")
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "xiaoyi_connect._flush_ws_buffer ignored asyncio.CancelledError: %s",
+                type(exc).__name__,
+            )
         finally:
             self._ws_flush_tasks.pop(task_id, None)
 
@@ -974,8 +983,11 @@ class XiaoyiChannel(BaseChannel):
                 api_key=self.config.api_key,
             )
             await XiaoYiPushService(push_config).send_push(summary, merged_content)
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "xiaoyi_connect._flush_push_buffer ignored asyncio.CancelledError: %s",
+                type(exc).__name__,
+            )
         except Exception as e:
             logger.error(f"[PUSH] team push flush 失败 (agent_id=%s): %s", agent_id[:8], e)
         finally:
@@ -1372,8 +1384,11 @@ class XiaoyiChannel(BaseChannel):
                     await self._send_text_response(session_id, task_id, "任务还在处理中~", url_key, is_final=True)
                 # Mark session as waiting for push state
                 self._mark_session_waiting_for_push(session_id, task_id)
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "xiaoyi_connect.task_timeout_handler ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
 
         self._task_timeout_tasks[session_id] = asyncio.create_task(task_timeout_handler())
 
@@ -1388,8 +1403,11 @@ class XiaoyiChannel(BaseChannel):
                         break
                     # Send status update
                     await self._send_status_update(task_id, session_id, "任务正在处理中，请稍后~")
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "xiaoyi_connect.periodic_timeout_handler ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
 
         self._session_timeout_tasks[session_id] = asyncio.create_task(periodic_timeout_handler())
         # =================================================================
@@ -1446,8 +1464,11 @@ class XiaoyiChannel(BaseChannel):
                 task.cancel()
                 try:
                     await task
-                except asyncio.CancelledError:
-                    pass
+                except asyncio.CancelledError as exc:
+                    logger.debug(
+                        "xiaoyi_connect._stop_session_heartbeat ignored asyncio.CancelledError: %s",
+                        type(exc).__name__,
+                    )
             self._session_heartbeat_tasks.pop(session_id, None)
             logger.info(f"XiaoyiChannel 会话心跳已停止: {session_id}")
 
@@ -1899,8 +1920,11 @@ class XiaoyiChannel(BaseChannel):
         try:
             self._gui_agent_handlers.remove(handler)
             logger.info("XiaoyiChannel 注销 GUI agent 处理器")
-        except ValueError:
-            pass
+        except ValueError as exc:
+            logger.debug(
+                "xiaoyi_connect.unregister_gui_agent_handler ignored ValueError: %s",
+                type(exc).__name__,
+            )
 
     def register_data_event_handler(
             self, intent_name: str, handler: Callable[[DataEvent], Any]
@@ -1930,8 +1954,11 @@ class XiaoyiChannel(BaseChannel):
             try:
                 self._data_event_handlers[intent_name].remove(handler)
                 logger.info(f"XiaoyiChannel 注销 data-event 处理器: {intent_name}")
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logger.debug(
+                    "xiaoyi_connect.unregister_data_event_handler ignored ValueError: %s",
+                    type(exc).__name__,
+                )
 
     async def _handle_data_event(self, event: DataEvent) -> None:
         """分发 data-event 到注册的处理器."""

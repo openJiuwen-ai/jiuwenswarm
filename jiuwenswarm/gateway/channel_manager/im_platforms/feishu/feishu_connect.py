@@ -559,13 +559,19 @@ class FeishuChannel(BaseChannel):
             if pending:
                 loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.run_until_complete(asyncio.sleep(0))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "feishu_connect._cleanup_websocket_thread ignored Exception: %s",
+                type(exc).__name__,
+            )
 
         try:
             loop.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "feishu_connect._cleanup_websocket_thread ignored Exception: %s",
+                type(exc).__name__,
+            )
 
         self._ws_thread_loop = None
 
@@ -614,8 +620,11 @@ class FeishuChannel(BaseChannel):
         async def _shutdown() -> None:
             try:
                 setattr(ws_client, "_auto_reconnect", False)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "feishu_connect._shutdown ignored Exception: %s",
+                    type(exc).__name__,
+                )
 
             conn = getattr(ws_client, "_conn", None)
             if conn is not None:
@@ -629,8 +638,11 @@ class FeishuChannel(BaseChannel):
         fut = asyncio.run_coroutine_threadsafe(_shutdown(), loop)
         try:
             await asyncio.wait_for(asyncio.wrap_future(fut), timeout=2.0)
-        except concurrent.futures.CancelledError:
-            pass
+        except concurrent.futures.CancelledError as exc:
+            logger.debug(
+                "feishu_connect._shutdown_ws_client ignored concurrent.futures.CancelledError: %s",
+                type(exc).__name__,
+            )
         except asyncio.TimeoutError:
             logger.debug("飞书客户端清理超时，继续停止事件循环")
         except Exception as e:
@@ -2766,9 +2778,12 @@ class FeishuChannel(BaseChannel):
                             "last_message_id": getattr(message, "message_id", None) or "",
                         },
                     )
-                except Exception:
+                except Exception as exc:
                     # 不影响正常收消息
-                    pass
+                    logger.debug(
+                        "feishu_connect._on_message ignored Exception: %s",
+                        type(exc).__name__,
+                    )
             elif self.channel_id.startswith("feishu_enterprise:") and self.config.bot_key:
                 try:
                     from jiuwenswarm.gateway.config.channel.access import (
@@ -2784,9 +2799,12 @@ class FeishuChannel(BaseChannel):
                             "last_message_id": getattr(message, "message_id", None) or "",
                         },
                     )
-                except Exception:
+                except Exception as exc:
                     # 不影响正常收消息
-                    pass
+                    logger.debug(
+                        "feishu_connect._on_message ignored Exception: %s",
+                        type(exc).__name__,
+                    )
 
             # 内存同步 last_*：无 metadata 的回发兜底立即生效，不必等通道重启从 yaml 加载
             lc = str(getattr(message, "chat_id", None) or "").strip()
@@ -2795,8 +2813,11 @@ class FeishuChannel(BaseChannel):
                 self.config = self.config.model_copy(
                     update={"last_chat_id": lc, "last_open_id": lo},
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "feishu_connect._on_message ignored Exception: %s",
+                    type(exc).__name__,
+                )
 
             # 构建基础 metadata
             # feishu_create_time：飞书服务端在消息创建（用户发送）时刻打的毫秒时间戳，

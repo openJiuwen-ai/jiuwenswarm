@@ -1462,8 +1462,11 @@ class WecomChannel(BaseChannel):
             # 主动 disconnect，打断 SDK 的重连流程，导致通道长期停在 disconnected。
             while self._running:
                 await asyncio.sleep(1)
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "wecom_connect._run_client ignored asyncio.CancelledError: %s",
+                type(exc).__name__,
+            )
         except Exception as e:
             logger.error("WecomChannel WebSocket 异常: %s", e)
         finally:
@@ -1512,8 +1515,11 @@ class WecomChannel(BaseChannel):
             self._connect_task.cancel()
             try:
                 await self._connect_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "wecom_connect.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._connect_task = None
 
         if self._ws_client:
