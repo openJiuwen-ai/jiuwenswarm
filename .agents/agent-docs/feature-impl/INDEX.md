@@ -342,6 +342,7 @@ generated: true
 | [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
 | [F_20261226_1731_server-start](F_20261226_1731_server-start.md) | F | Worker 启动通知 server.start | 刘瑜 | [D-20261226-1731-server-start](../designs/active/D_20261226_1731_server-start/design.md) |
 | [F_20261228_2206_subagent-roster](F_20261228_2206_subagent-roster.md) | F | Work 和 Code 的子代理扩展构建顺序 | cycong_1 | 无独立 D：依据用户确认的 SubAgent 方案，删除和注册保持独立，共用名单输出，重名由宿主校验。 |
+| [F_20261231_0905_output-checkpoint-binding](F_20261231_0905_output-checkpoint-binding.md) | F | 输出检查订阅授权和模型复核的实现与验证 | CodehubTTG | [D-20261231-0905-output-checkpoint-binding](../designs/active/D_20261231_0905_output-checkpoint-binding/design.md) |
 
 <a id="module-extension-webui"></a>
 
