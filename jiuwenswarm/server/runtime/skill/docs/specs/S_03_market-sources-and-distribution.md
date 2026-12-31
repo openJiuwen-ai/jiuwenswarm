@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / market-sources-and-distribution |
 | 关联模块 | jiuwenswarm/server/runtime/skill/{source_registry.py, artifact_security.py} + skill_manager.py 市场渠道段 |
-| 最近一次修订日期 | 2026-10-31 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | 暂无（初版建档） |
 
 ## 范围 / 边界
@@ -71,9 +71,11 @@ host 匹配走 `_team_skills_hub_host_matches_rule`（支持规则式匹配）�
 
 `TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS` 为空时使用内置默认 `openjiuwen-market.obs.*.myhuaweicloud.com`，不含回环地址；本地 mock Hub 显式配置该变量。
 
-### 安全解压（zip-slip 防护）
+### 安全解压（zip-slip 与解压炸弹防护）
 
 `_safe_extract_zip_members_into` / `_safe_extract_zip_bytes_to_dir` / `_safe_extract_tar_to_dir` / `_detect_archive_format`（zip / tar 识别）+ `_extract_archive_bytes_to_dir` 统一分发。所有解压必须走这组函数——成员路径先归一再验证落在 dest 内，禁止直接 `zf.extractall`。
+
+解压预算（N6）：条目数 ≤ `_ARCHIVE_MAX_ENTRIES`（200）、解压总量 ≤ `_ARCHIVE_MAX_TOTAL_BYTES`（50 MiB）、单条目压缩比 ≤ `_ARCHIVE_MAX_COMPRESSION_RATIO`（100，仅 ZIP 可按 `compress_size` 判定）；拷贝按 `_ARCHIVE_COPY_CHUNK_BYTES`（64 KiB）分块并累计实际字节，超预算抛 `RuntimeError` 中止安装。检查时序：ZIP 在构造 `zipfile.ZipFile` 前先解析 EOCD（含 ZIP64）得到中央目录字节区间，再按记录逐条扫描 `PK\x01\x02` 实际计数（不信任可伪造的 EOCD 声明条目数），超条目上限即拒绝，禁止先物化中央目录；ZIP64 解析对齐 `zipfile._EndRecData64`（EOCD 前紧邻合法 locator/ZIP64 EOCD 时无条件采用 ZIP64 声明，locator 与 ZIP64 EOCD 不紧邻、多卷或 sentinel 无 ZIP64 记录等结构异常一律 fail-closed 拒绝，不放行未扫描归档）；TAR 使用流式读模式（`r|`）并在解压流外加全局累计字节预算 reader，逐成员取到 `size` 后立即累计并校验，再进入任何跳过分支——PAX/GNU 长名元数据头、`.`/`./` 空 `rel.parts` 成员、目录与被跳过成员均计入预算；禁止在校验前 `getmembers()` 全量物化。
 
 ## 内置渠道契约
 
@@ -109,6 +111,7 @@ token 三件套（`handle_skills_clawhub_get_token / set_token`，token 存账�
 - **N3（解压必走安全函数）**：任何渠道的 zip/tar 解压必须经 `_safe_extract_*` 家族；新增渠道不得自写解压。
 - **N4（异步任务进程共享）**：SkillNet 任务表模块级共享；`install_status` 轮询与后台任务跨 manager 实例可见。改任务结构需兼容多实例并发写。
 - **N5（渠道错误码稳定）**：`source_misconfigured` / `source_unavailable` / `artifact_descriptor_invalid` / `artifact_checksum_mismatch` / `artifact_signature_invalid` 是对外契约（前端 / 工具层展示依赖），重命名 = 破坏性变更。
+- **N6（解压预算）**：任何 zip/tar 解压必须执行条目数、解压总量与（ZIP）压缩比预算，超限以 `RuntimeError` 拒绝；预算检查必须先于整包解压（ZIP 条目数在 `ZipFile` 构造前按中央目录实际记录计数预检，不信任 EOCD 声明条目数，ZIP64 结构异常 fail-closed 拒绝；TAR 流式逐成员校验且解压流全局限字节，元数据头与跳过成员均计入，禁止先 `getmembers()`）。
 
 ## 修改检查单
 
@@ -116,7 +119,7 @@ token 三件套（`handle_skills_clawhub_get_token / set_token`，token 存账�
 - 改 HMAC 契约（算法 / scope / 签名输入格式）→ 属**破坏性变更**：`_HMAC_SCOPE` 是冻结作用域，发布侧与验证侧必须同步升级。
 - 改下载逻辑 → 核对三个白名单断言点未被绕过；新增下载入口必须先加断言。
 - 改 SkillNet 异步链路 → 确认 install_status 轮询（工具层 0.5s 间隔）、complete_hook、多实例任务表共享三件事都未破坏。
-- 改 zip/tar 解压 → 跑 zip-slip 用例（含 `..` 穿越、绝对路径成员、Windows 盘符成员）。
+- 改 zip/tar 解压 → 跑 zip-slip 用例（含 `..` 穿越、绝对路径成员、Windows 盘符成员）与预算用例（超条目 / 超总量 / 超压缩比 / tar.gz 流式提前拒绝 / ZIP 中央目录实际计数预检不得构造 ZipFile（含伪造 EOCD 条目总数、非 sentinel EOCD + ZIP64 大目录、ZIP64 EOCD 与 locator 间隔 fail-closed）/ 带归档注释 ZIP 与合法 ZIP64 正常解压 / TAR PAX 长名头与 `.` 成员计入预算 / 恰好等于预算边界）。
 
 ## 与其它 spec 的关系
 
