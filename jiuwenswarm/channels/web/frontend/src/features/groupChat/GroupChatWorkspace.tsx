@@ -27,9 +27,10 @@ import { ExecutionCard } from './ExecutionCard';
 import { useWebUIPanels } from '../webui';
 import { webUIPluginPanelIcon } from '../webui/react/webuiPanelIcon';
 import { GroupFilePreviewPanel, GroupFileRow, groupFileTarget, type GroupFile } from './GroupFileRow';
+import { AuthorizationPrompt } from '../../components/InteractionSlot/AuthorizationPrompt';
 import { InteractionPrompt } from '../../components/InteractionSlot/InteractionPrompt';
 import '../../components/InteractionSlot/InteractionSlot.css';
-import { FINISHED_EXECUTIONS, autoReplyNotice, filterGroupMembers, groupModelLocked, groupSessionSentIds, executionResult, groupTimeline, matchesMemberQuery, memberHasActiveWork, mentionExecutionPhase, pendingMentionReplies, type PendingMentionReply, renameAttachment, updateAttachments, isBackgroundRefreshTimeout, isGroupNotFoundError, mergeExecutions, mergeMessages, selectedMentions } from './state';
+import { FINISHED_EXECUTIONS, autoReplyNotice, filterGroupMembers, groupModelLocked, groupSessionSentIds, executionResult, groupTimeline, isGroupPermissionQuestion, isGroupQuestionEvent, matchesMemberQuery, memberHasActiveWork, mentionExecutionPhase, pendingMentionReplies, type PendingMentionReply, renameAttachment, updateAttachments, isBackgroundRefreshTimeout, isGroupNotFoundError, mergeExecutions, mergeMessages, selectedMentions } from './state';
 import './groupChat.css';
 
 function Attachment({ file, onPreview }: { file: GroupFile; onPreview: (file: GroupFile) => void }) {
@@ -332,8 +333,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
         void refresh();
         return;
       }
-      if (type === 'chat.ask_user_question'
-        && (payload.source === 'ask_user_interrupt' || payload.source === 'colleague_permission')) {
+      if (type === 'chat.ask_user_question' && isGroupQuestionEvent(payload, groupId)) {
         const pending = payload as unknown as GroupQuestion;
         if (answeredQuestions.current.has(pending.request_id)) return;
         setQuestions((current) => [...current.filter((item) => item.request_id !== pending.request_id), pending]);
@@ -771,8 +771,10 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
                 (member) => member.member_name === questions[0].member_name,
               )?.display_name || questions[0].member_name || group.name })}
             </p>
-            <InteractionPrompt key={questions[0].request_id} pending={questions[0]} echoAnswer={false} variant="composer"
-              onSubmit={answerQuestion} />
+            {isGroupPermissionQuestion(questions[0])
+              ? <AuthorizationPrompt key={questions[0].request_id} pending={questions[0]} onSubmit={answerQuestion} />
+              : <InteractionPrompt key={questions[0].request_id} pending={questions[0]} echoAnswer={false} variant="composer"
+                onSubmit={answerQuestion} />}
           </div>}
           {!questions[0] && <form className="group-chat-composer" data-testid="group-chat-composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
             <textarea ref={textarea} value={input} maxLength={20000}

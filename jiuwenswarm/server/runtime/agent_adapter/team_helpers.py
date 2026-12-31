@@ -7957,6 +7957,36 @@ async def _wait_for_approval_owner(team_name: str, session_id: str, answer: Any,
     return False
 
 
+def _is_group_chat_team_spec(team_spec: Any) -> bool:
+    """Return True when the running TeamSpec represents a SwarmChat group."""
+    if getattr(team_spec, "conversation_mode", None) == "group_chat":
+        return True
+    metadata = getattr(team_spec, "metadata", None) or {}
+    if "group_members" in metadata:
+        return True
+    context = getattr(team_spec, "build_context", None)
+    request_metadata = getattr(context, "request_metadata", None) or {}
+    return request_metadata.get("type") == "group_chat"
+
+
+def _should_drop_stream_ask_user_question(
+    parsed: dict[str, Any],
+    *,
+    is_leader: bool,
+    is_group_chat_stream: bool,
+    session_id: str,
+) -> bool:
+    """Drop raw stream question frames that stay hidden or are published by GroupQuestions."""
+    if parsed.get("event_type") != "chat.ask_user_question":
+        return False
+    is_permission = parsed.get("source") == "permission_interrupt"
+    if not is_leader and not is_permission:
+        return True
+    if is_group_chat_stream and is_permission:
+        return parsed.get("group_id") != session_id
+    return False
+
+
 async def _consume_stream_with_query(
     channel_id: str | None,
     session_id: str,
@@ -7998,6 +8028,7 @@ async def _consume_stream_with_query(
     # only emits what is new. See _announce_team_roster.
     announced_members: set[str] = set()
     roster_team_name = str(getattr(team_spec, "team_name", "") or "")
+    is_group_chat_stream = _is_group_chat_team_spec(team_spec)
     npc_team = (getattr(team_spec, "metadata", None) or {}).get("app_role_team") is True
     npc_titles = {
         member.member_name: member.display_name for member in team_spec.predefined_members
@@ -8494,11 +8525,16 @@ async def _consume_stream_with_query(
                 if _is_duplicate_ask_user_question(parsed, emitted_ask_user_request_ids):
                     continue
                 # Teammate questions stay off the frontend, except the user
-                # permission card, which keeps the member identity.
-                if (
-                    not is_leader
-                    and parsed.get("event_type") == "chat.ask_user_question"
-                    and parsed.get("source") != "permission_interrupt"
+                # permission card in non-group Team sessions, which keeps the
+                # member identity. Group chat members publish permission_interrupt
+                # cards via GroupPermissionInterruptRail -> GroupQuestions (with
+                # group_id), so raw team-stream permission_interrupt frames without
+                # group_id are dropped without touching unwrapped rails.
+                if _should_drop_stream_ask_user_question(
+                    parsed,
+                    is_leader=is_leader,
+                    is_group_chat_stream=is_group_chat_stream,
+                    session_id=session_id,
                 ):
                     continue
                 parsed["rid"] = round_id

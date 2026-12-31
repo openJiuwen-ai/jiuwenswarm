@@ -254,6 +254,44 @@ async def test_group_answer_is_owned_control_input_and_does_not_start_another_ta
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["permission_interrupt", "confirm_interrupt", "colleague_permission"])
+async def test_group_permission_answer_source_routes_only_when_owned_by_group_questions(host, monkeypatch, source):
+    from jiuwenswarm.server.runtime.group_questions import GroupQuestions
+
+    answer = AsyncMock(return_value={"request_id": "perm-1", "accepted": True})
+    monkeypatch.setattr(GroupQuestions, "read", lambda self: {"perm-1": {"status": "pending"}})
+    monkeypatch.setattr(GroupQuestions, "answer", answer)
+    ws = SimpleNamespace(send=AsyncMock())
+    req = request(
+        "chat.send",
+        group_id="group-one",
+        source=source,
+        request_id="perm-1",
+        answers=[{"question": "Allow command?", "selected_options": ["allow_once"]}],
+    )
+    assert await dispatch_group_request(host, ws, req, asyncio.Lock())
+    host.get_group_service().owned.assert_called_once_with("group-one", "owner", "web")
+    answer.assert_awaited_once_with("perm-1", req.params["answers"])
+    assert "accepted" in ws.send.await_args.args[0]
+
+    # Unwrapped native interrupts not persisted in GroupQuestions must pass through to the runtime.
+    answer.reset_mock()
+    ws.send.reset_mock()
+    unmanaged = request(
+        "chat.send",
+        group_id="group-one",
+        source=source,
+        request_id="native-only-id",
+        answers=[{"question": "Switch mode?", "selected_options": ["allow_once"]}],
+    )
+    assert not await dispatch_group_request(host, ws, unmanaged, asyncio.Lock())
+    answer.assert_not_awaited()
+    ws.send.assert_not_awaited()
+    assert unmanaged.session_id == "group-one"
+    assert unmanaged.params["type"] == "group_chat"
+
+
+@pytest.mark.asyncio
 async def test_group_answer_cannot_bypass_group_ownership(host, monkeypatch):
     from jiuwenswarm.server.runtime.group_questions import GroupQuestions
 
