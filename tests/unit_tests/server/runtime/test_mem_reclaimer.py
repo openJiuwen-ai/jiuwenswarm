@@ -16,6 +16,7 @@ from jiuwenswarm.server.runtime import mem_reclaimer
 def _reset_reclaimer_state(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(mem_reclaimer, "_reclaimer_thread", None)
     monkeypatch.setattr(mem_reclaimer, "_once_thread", None)
+    monkeypatch.setattr(mem_reclaimer, "_reclaim_pending", False)
     mem_reclaimer._periodic_event.clear()
     yield
 
@@ -71,7 +72,35 @@ def test_request_reclaim_spawns_one_off_thread(monkeypatch: pytest.MonkeyPatch):
     assert mem_reclaimer.request_reclaim() is True
     assert done.wait(5)
     assert calls == [1]
-    assert mem_reclaimer._once_thread is not None
+    deadline = time.monotonic() + 5
+    while mem_reclaimer._once_thread is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert mem_reclaimer._once_thread is None
+
+
+def test_request_reclaim_while_one_off_in_flight_schedules_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    started = threading.Event()
+    release = threading.Event()
+    second_done = threading.Event()
+    calls: list[int] = []
+
+    def fake_run() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            release.wait(5)
+        else:
+            second_done.set()
+
+    monkeypatch.setattr(mem_reclaimer, "_run_reclaim", fake_run)
+    assert mem_reclaimer.request_reclaim() is True
+    assert started.wait(5)
+    assert mem_reclaimer.request_reclaim() is True
+    release.set()
+    assert second_done.wait(5)
+    assert len(calls) == 2
 
 
 def test_request_reclaim_signals_periodic_thread(monkeypatch: pytest.MonkeyPatch):
