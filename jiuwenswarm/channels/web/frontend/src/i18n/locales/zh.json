@@ -3176,7 +3176,9 @@
       "outputTokens": "输出",
       "partialReported": "部分调用未上报用量",
       "close": "关闭上下文详情",
-      "noBreakdown": "后端未返回分类明细"
+      "noBreakdown": "后端未返回分类明细",
+      "compressing": "压缩中",
+      "compressionThreshold": "自动压缩阈值 80%"
     },
     "modeSwitchDisabledProcessing": "当前对话运行中，请新建对话后选择模式",
     "sessionModeSwitch": {
@@ -3282,6 +3284,12 @@
       "dialogue": "压缩过去轮消息中…",
       "currentRound": "压缩当前轮…",
       "roundLevel": "全量压缩…"
+    },
+    "contextCompressionStage": {
+      "preparing": "准备压缩上下文…",
+      "offloading": "卸载超长工具输出中…",
+      "summarizing": "正在生成上下文摘要…",
+      "committing": "正在提交压缩快照…"
     },
     "contextCompressionElapsed": {
       "seconds": "已等待 {{seconds}} 秒",

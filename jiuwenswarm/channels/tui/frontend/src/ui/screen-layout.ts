@@ -1,5 +1,6 @@
 import { visibleWidth } from "@mariozechner/pi-tui";
 import type { AppSnapshot } from "../app-state.js";
+import { formatTuiCompressionProgressBar } from "../core/compression-formatters.js";
 import { formatModeForDisplay, isTeamMode } from "../core/modes.js";
 import { renderTeamPanel } from "./components/team-panel.js";
 import { isTeamWorking } from "./components/team-shared.js";
@@ -188,6 +189,12 @@ function buildStatusLines(
   const content = right ? [...left, right].join(" | ") : left.join(" | ");
   if (content) {
     lines.push(padToWidth(palette.text.dim(content), width));
+  }
+
+  if (snapshot.activeContextCompression) {
+    const spinner = ["◐", "◓", "◑", "◒"][animationPhase % 4]!;
+    const progressText = formatTuiCompressionProgressBar(snapshot.activeContextCompression);
+    lines.push(padToWidth(`${palette.text.accent(spinner)} ${palette.text.dim(progressText)}`, width));
   }
 
   if (leadSubtask) {

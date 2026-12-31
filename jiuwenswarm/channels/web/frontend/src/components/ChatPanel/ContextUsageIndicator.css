@@ -40,6 +40,14 @@
   stroke: var(--color-context-ring-track);
 }
 
+.context-usage-trigger--compressing {
+  color: var(--color-action-primary);
+}
+
+.context-usage-trigger--compressing .context-usage-ring {
+  animation: context-usage-compressing-pulse 1.6s ease-in-out infinite;
+}
+
 .context-usage-ring__value {
   stroke: currentColor;
   stroke-linecap: round;
@@ -165,6 +173,7 @@
 }
 
 .context-usage-breakdown {
+  position: relative;
   display: flex;
   width: 100%;
   height: 6px;
@@ -179,6 +188,36 @@
   flex: 0 0 auto;
   min-width: 0;
   height: 100%;
+}
+
+.context-usage-breakdown__threshold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--color-text-secondary);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.context-usage-tooltip__row--compressing span,
+.context-usage-tooltip__row--compressing strong {
+  color: var(--color-action-primary);
+}
+
+.context-usage-detail__compressing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-action-secondary);
+  color: var(--color-action-primary);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
 }
 
 .context-usage-category-list {
@@ -292,9 +331,25 @@
   line-height: 18px;
 }
 
+@keyframes context-usage-compressing-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: rotate(-90deg) scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: rotate(-90deg) scale(1.08);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .context-usage-trigger,
   .context-usage-ring__value {
     transition: none;
+  }
+
+  .context-usage-trigger--compressing .context-usage-ring {
+    animation: none;
   }
 }

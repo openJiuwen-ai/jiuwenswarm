@@ -85,7 +85,11 @@ def build_manual_compact_state(
                 "saved": state.get("saved") or {"tokens": saved, "percent": rate},
                 "summary": f"✓ Context compacted: {after / 1000:.1f}K/{before / 1000:.1f}K tokens ({rate:.1f}% saved)",
             })
-    return payload
+    from jiuwenswarm.server.runtime.session.compression_progress import (
+        enrich_compression_state_payload,
+    )
+
+    return enrich_compression_state_payload(payload)
 
 
 def normalize_occupancy_rate(value: Any) -> float | None:
@@ -451,10 +455,14 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             else:
                 payload_dict = {}
             if payload_dict:
-                return {
+                from jiuwenswarm.server.runtime.session.compression_progress import (
+                    enrich_compression_state_payload,
+                )
+
+                return enrich_compression_state_payload({
                     "event_type": "context.compression_state",
                     **payload_dict,
-                }
+                })
         if isinstance(payload, dict):
             return {
                 "event_type": chunk_type,

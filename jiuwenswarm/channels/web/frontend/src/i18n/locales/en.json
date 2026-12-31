@@ -3176,7 +3176,9 @@
       "outputTokens": "Output",
       "partialReported": "Some calls did not report usage",
       "close": "Close context details",
-      "noBreakdown": "No category details returned by the backend"
+      "noBreakdown": "No category details returned by the backend",
+      "compressing": "Compressing",
+      "compressionThreshold": "Auto-compress threshold 80%"
     },
     "configLockedHistory": "Session has messages — create a new session to change config",
     "modeSwitchDisabledProcessing": "This conversation is running. Start a new conversation to choose another mode",
@@ -3282,6 +3284,12 @@
       "dialogue": "Compacting earlier rounds…",
       "currentRound": "Compacting current round…",
       "roundLevel": "Full compaction…"
+    },
+    "contextCompressionStage": {
+      "preparing": "Preparing context compaction…",
+      "offloading": "Offloading oversized tool outputs…",
+      "summarizing": "Generating context summary…",
+      "committing": "Finalizing compacted snapshot…"
     },
     "contextCompressionElapsed": {
       "seconds": "{{seconds}}s elapsed",

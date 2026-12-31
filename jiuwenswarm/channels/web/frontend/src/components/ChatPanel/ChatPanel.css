@@ -317,12 +317,8 @@
 .chat-input-compact-progress {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 24px;
+  width: calc(100% - 8px);
   margin: 0 4px 8px;
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  line-height: 20px;
 }
 
 .chat-input-compact-progress__spinner {

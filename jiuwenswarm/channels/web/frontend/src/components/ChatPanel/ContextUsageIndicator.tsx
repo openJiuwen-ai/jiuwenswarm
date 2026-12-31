@@ -3,7 +3,13 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useChatStore } from '../../stores/chatStore';
+import { useManualCompactStore } from '../../stores/manualCompactStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import {
+  useContextCompressionElapsed,
+  useElapsedSeconds,
+  useMonotonicCompressionPercent,
+} from '../../hooks/useCompressionElapsed';
 import {
   formatContextPercent,
   formatContextTokens,
@@ -68,6 +74,29 @@ export function ContextUsageIndicator() {
   const mode = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const snapshot = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.contextUsageSnapshot ?? null);
   const tokenUsageSnapshot = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.tokenUsageSnapshot ?? null);
+  const autoCompressionRuntime = useChatStore(
+    (state) => state.runtimes[activeSessionId ?? '']?.contextCompressionRuntime,
+  );
+  const manualCompactRun = useManualCompactStore((state) =>
+    activeSessionId ? state.runs.get(activeSessionId) : undefined,
+  );
+  const isManualCompressing = manualCompactRun !== undefined;
+  const isAutoCompressing = autoCompressionRuntime?.status === 'running';
+  const isCompressing = isManualCompressing || isAutoCompressing;
+  const autoElapsedSeconds = useContextCompressionElapsed(autoCompressionRuntime);
+  const manualElapsedSeconds = useElapsedSeconds(manualCompactRun?.startedAt, isManualCompressing);
+  const compressionPercent = useMonotonicCompressionPercent({
+    runKey: isManualCompressing
+      ? (manualCompactRun?.operationId ?? manualCompactRun?.startedAt)
+      : (autoCompressionRuntime?.operationId || autoCompressionRuntime?.startedAt),
+    status: isCompressing ? 'running' : undefined,
+    progress: isManualCompressing ? manualCompactRun?.progress : autoCompressionRuntime?.progress,
+    processor: isManualCompressing ? manualCompactRun?.processor : autoCompressionRuntime?.processor,
+    elapsedSeconds: isManualCompressing ? manualElapsedSeconds : autoElapsedSeconds,
+    beforeTokens: isManualCompressing
+      ? (manualCompactRun?.beforeTokens ?? manualCompactRun?.progress?.targetTokens)
+      : (autoCompressionRuntime?.beforeTokens ?? autoCompressionRuntime?.progress?.targetTokens),
+  });
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -189,12 +218,13 @@ export function ContextUsageIndicator() {
       <button
         ref={triggerRef}
         type="button"
-        className="context-usage-trigger"
+        className={`context-usage-trigger${isCompressing ? ' context-usage-trigger--compressing' : ''}`}
         aria-label={t('chat.contextUsage.ariaLabel', { rate: displayRate })}
         aria-haspopup="dialog"
         aria-expanded={detailOpen}
         aria-describedby={tooltipOpen ? 'context-usage-tooltip' : undefined}
         data-testid="chat-panel-context-usage-trigger"
+        data-compressing={isCompressing ? 'true' : undefined}
         onMouseEnter={() => {
           updateAnchor();
           setIsHovered(true);
@@ -241,6 +271,15 @@ export function ContextUsageIndicator() {
               <div className="context-usage-tooltip__row">
                 <span>{t('chat.contextUsage.kvCacheHitRate')}</span>
                 <strong>{displayCacheRate}</strong>
+              </div>
+            )}
+            {isCompressing && (
+              <div
+                className="context-usage-tooltip__row context-usage-tooltip__row--compressing"
+                data-testid="chat-panel-context-usage-compressing-row"
+              >
+                <span>{t('chat.contextUsage.compressing')}</span>
+                <strong>{compressionPercent}%</strong>
               </div>
             )}
           </div>,
@@ -290,7 +329,22 @@ export function ContextUsageIndicator() {
                       }}
                     />
                   ))}
+                <span
+                  className="context-usage-breakdown__threshold"
+                  style={{ left: '80%' }}
+                  title={t('chat.contextUsage.compressionThreshold')}
+                  data-testid="chat-panel-context-usage-threshold"
+                />
               </div>
+              {isCompressing && (
+                <div
+                  className="context-usage-detail__compressing"
+                  data-testid="chat-panel-context-usage-detail-compressing"
+                >
+                  <span>{t('chat.contextUsage.compressing')}</span>
+                  <strong>{compressionPercent}%</strong>
+                </div>
+              )}
 
               {categories.length > 0 ? (
                 <div className="context-usage-category-list">
