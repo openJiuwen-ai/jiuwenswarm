@@ -45,3 +45,41 @@ def test_single_line_log_is_parsed(tmp_path: Path) -> None:
 
     assert len(events) == 1
     assert events[0]["stage"] == "verify"
+
+
+def test_multibyte_log_is_read_once_and_in_reverse_order(tmp_path: Path) -> None:
+    """Multi-byte content must not desync byte-wise seek and char-wise read."""
+    log_path = tmp_path / "cjk.log"
+    entries = [
+        {
+            "event_type": "harness.stage_result",
+            "stage": f"阶段{i:02d}",
+            "status": "failed",
+            "error": "失败原因" * 30,
+        }
+        for i in range(30)
+    ]
+    _write_log(log_path, entries)
+    assert log_path.stat().st_size > 8192  # 跨多个 4096 字节分块
+
+    events = read_key_events_reverse(log_path, 20)
+
+    assert len(events) == 20
+    expected_stages = [f"阶段{i:02d}" for i in range(29, 9, -1)]
+    assert [event["stage"] for event in events] == expected_stages
+    assert len({event["stage"] for event in events}) == 20
+
+
+def test_max_events_is_respected_strictly(tmp_path: Path) -> None:
+    log_path = tmp_path / "many.log"
+    _write_log(
+        log_path,
+        [{"event_type": "harness.stage_result", "stage": f"s{i}"} for i in range(40)],
+    )
+
+    expected = [
+        {"event_type": "harness.stage_result", "stage": f"s{i}"}
+        for i in range(39, 34, -1)
+    ]
+    assert read_key_events_reverse(log_path, 5) == expected
+    assert read_key_events_reverse(log_path, 0) == []

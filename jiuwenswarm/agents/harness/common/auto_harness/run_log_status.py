@@ -318,51 +318,67 @@ TERMINAL_STATUSES = {
 KEY_EVENT_TYPES = {"harness.stage_result", "harness.session_finished"}
 
 
+def _parse_key_event_line(raw: bytes) -> dict[str, Any] | None:
+    """解析单行日志；非关键事件或非法 JSON 返回 ``None``。"""
+    try:
+        text = raw.decode("utf-8", "replace").strip()
+    except Exception:  # pragma: no cover - decode with "replace" cannot fail
+        return None
+    if not text:
+        return None
+    try:
+        entry = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(entry, dict) and entry.get("event_type") in KEY_EVENT_TYPES:
+        return entry
+    return None
+
+
 def read_key_events_reverse(log_path: Path, max_events: int = 20) -> list[dict[str, Any]]:
     """反向读取日志，只获取关键事件（stage_result, session_finished）。
 
     用于智能状态查询：运行中任务只需读取关键事件，无需读取全部日志。
+
+    必须以二进制方式读取：文本模式下的 ``seek()`` 按字节定位、``read()`` 却按
+    字符计数，遇到中文（UTF-8 三字节）或表情（四字节）时两者不一致，会读回
+    数倍内容、行边界错位，甚至 seek 落入多字节字符中间。按 ``b"\\n"`` 切行
+    后再逐行解码，与字符宽度无关。
     """
     events: list[dict[str, Any]] = []
+    if max_events <= 0:
+        return events
 
     try:
-        with log_path.open("r", encoding="utf-8") as f:
+        with log_path.open("rb") as f:
             f.seek(0, 2)  # 文件末尾
-            file_size = f.tell()
+            pos = f.tell()
 
             chunk_size = 4096
-            buffer = ""
-            pos = file_size
+            buffer = b""
 
             while pos > 0 and len(events) < max_events:
                 read_size = min(chunk_size, pos)
                 pos -= read_size
                 f.seek(pos)
-                chunk = f.read(read_size)
-                buffer = chunk + buffer
+                buffer = f.read(read_size) + buffer
 
-                lines = buffer.split("\n")
+                lines = buffer.split(b"\n")
                 buffer = lines[0]
 
-                for line in reversed(lines[1:]):
-                    if not line.strip():
-                        continue
-                    try:
-                        entry = json.loads(line)
-                        if entry.get("event_type") in KEY_EVENT_TYPES:
-                            events.append(entry)
-                    except json.JSONDecodeError:
-                        continue
+                for raw_line in reversed(lines[1:]):
+                    if len(events) >= max_events:
+                        break
+                    entry = _parse_key_event_line(raw_line)
+                    if entry is not None:
+                        events.append(entry)
 
             # The first line of the file (or the only line) remains in `buffer`
             # after the loop exits at pos == 0 and must still be parsed.
-            if pos == 0 and len(events) < max_events and buffer.strip():
-                try:
-                    entry = json.loads(buffer)
-                    if entry.get("event_type") in KEY_EVENT_TYPES:
-                        events.append(entry)
-                except json.JSONDecodeError:
-                    pass
+            if pos == 0 and len(events) < max_events:
+                entry = _parse_key_event_line(buffer)
+                if entry is not None:
+                    events.append(entry)
 
     except Exception as exc:
         logger.warning("[AutoHarnessRunLogStatus] Failed to reverse read %s: %s", log_path, exc)
