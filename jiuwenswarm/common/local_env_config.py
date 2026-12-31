@@ -1001,6 +1001,21 @@ def get_process_baseline() -> dict[str, str]:
     return dict(_process_baseline)
 
 
+def read_deploy_env(name: str) -> str:
+    """读部署级环境变量：process_baseline 优先，miss 再落 os.environ。
+
+    checkpoint_db 的 agentarts conf 构建与 external memory builder 共用这条
+    读取链。为什么不用 read_env / 裸 os.getenv：这些变量是同机共享的部署级
+    配置，不是 per-agent 业务键，有意绕开 per-agent seal overlay；且
+    AGENTARTS_MEMORY_* 旧名属 BUSINESS_MIRROR_KEYS，agentserver 启动时被
+    ingest_bare_business_into_tip pop 进 process_baseline，裸 os.getenv 会
+    读到空值，而 read_env 在 chat 路径绑定 seal overlay 时 miss 即 unset，
+    两者都不可用。返回值恒为 strip 后的字符串（空串 = 未配置）。
+    """
+    value = get_process_baseline().get(name) or os.environ.get(name, "")
+    return str(value).strip()
+
+
 def update_process_baseline(updates: Mapping[str, Any] | None) -> None:
     """Merge plaintext Track B keys into process baseline (Web/CLI persist)."""
     if not isinstance(updates, Mapping):

@@ -30,6 +30,9 @@ from .external_memory_config import (
 
 logger = logging.getLogger(__name__)
 
+# 全空时的默认数据面地址（config.yaml 模板为单层 ${VAR:-}，默认值统一收在 builder）。
+_DEFAULT_OFFICEACE_CLOUD_BASE_URL = "https://memory.cn-southwest-2.huaweicloud-agentarts.com"
+
 _BUILTIN_PROVIDERS = {"openjiuwen", "mem0", "openviking", "officeace_cloud"}
 
 
@@ -273,14 +276,34 @@ def _build_officeace_cloud_provider(
 
     Config shape (memory.external.officeace_cloud):
         base_url: str    # OfficeAce memory endpoint
-        api_key: str     # 凭据（config 或 AGENTARTS_MEMORY_API_KEY 环境变量）
+        api_key: str     # 凭据（config 或 HUAWEICLOUD_SDK_MEMORY_API_KEY 环境变量）
         space_id: str    # space/library id（云端消费，PC 端不用）
     """
     emit_timing("memory_build_start", session_id=session_id)
     oa_cfg = ext_cfg.get("officeace_cloud") or {}
-    base_url = oa_cfg.get("base_url") or os.environ.get("AGENTARTS_MEMORY_BASE_URL", "")
-    api_key = oa_cfg.get("api_key") or os.environ.get("AGENTARTS_MEMORY_API_KEY", "")
-    space_id = oa_cfg.get("space_id") or os.environ.get("AGENTARTS_MEMORY_SPACE_ID", "")
+
+    def _usable_cfg_value(key: str) -> str:
+        # resolve_env_vars 不支持嵌套 ${A:-${B:-default}}，嵌套模板会留下残缺
+        # 字面量；Track B 又把 BUSINESS_MIRROR_KEYS 从 os.environ pop 进
+        # process_baseline，插值期查不到。含 "${" 的值一律视为无效返回空串，
+        # 落到部署级 env 链（read_deploy_env，与 checkpoint_db 同一实现）。
+        text = str(oa_cfg.get(key) or "").strip()
+        return "" if "${" in text else text
+
+    from jiuwenswarm.common.local_env_config import read_deploy_env
+
+    base_url = (
+        _usable_cfg_value("base_url")
+        or read_deploy_env("AGENTARTS_MEMORY_DATA_ENDPOINT")
+        or read_deploy_env("AGENTARTS_MEMORY_BASE_URL")
+        or _DEFAULT_OFFICEACE_CLOUD_BASE_URL
+    )
+    api_key = (
+        _usable_cfg_value("api_key")
+        or read_deploy_env("HUAWEICLOUD_SDK_MEMORY_API_KEY")
+        or read_deploy_env("AGENTARTS_MEMORY_API_KEY")
+    )
+    space_id = _usable_cfg_value("space_id") or read_deploy_env("AGENTARTS_MEMORY_SPACE_ID")
     actor_id = ext_cfg.get("user_id") or ""
 
     if is_cloud_deployment():

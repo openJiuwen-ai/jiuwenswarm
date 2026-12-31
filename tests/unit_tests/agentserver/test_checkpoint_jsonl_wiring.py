@@ -266,7 +266,13 @@ def test_config_yaml_template_preserves_user_checkpointer_override(tmp_path: Pat
     """config.yaml template must keep default persistence AND preserve user jsonl overrides."""
     template_path = Path("jiuwenswarm/resources/config.yaml")
     template_data = load_yaml_dict(template_path)
-    assert template_data["checkpointer"] == {"type": "persistence", "conf": {}, "migration": {}}
+    # type 走 ${CHECKPOINT_TYPE:-persistence} 插值（未设 env 时默认 persistence）；
+    # 其余键结构固定，用户 override 深合并后必须原样保留。
+    assert template_data["checkpointer"] == {
+        "type": "${CHECKPOINT_TYPE:-persistence}",
+        "conf": {},
+        "migration": {},
+    }
 
     override_data = {
         "version": 1.0,
