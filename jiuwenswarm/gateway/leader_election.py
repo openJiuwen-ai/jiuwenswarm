@@ -79,8 +79,11 @@ class LeaderElection:
             instance_id = gateway_config.get("instance_id", "")
             if instance_id and str(instance_id).strip():
                 return str(instance_id).strip()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "leader_election._get_default_instance_id ignored Exception: %s",
+                type(exc).__name__,
+            )
         env_id = os.getenv("JIUWENCLAW_ID", "").strip()
         if env_id:
             return env_id
@@ -298,8 +301,11 @@ class LeaderElection:
             self._leader_task.cancel()
             try:
                 await self._leader_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "leader_election.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             except Exception:
                 logger.exception("[LeaderElection] Error awaiting leader task")
             self._leader_task = None

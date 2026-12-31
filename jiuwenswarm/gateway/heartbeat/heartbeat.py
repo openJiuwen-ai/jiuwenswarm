@@ -143,8 +143,11 @@ class GatewayHeartbeatService(IHeartbeat):
             self._task.cancel()
             try:
                 await self._task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "heartbeat.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._task = None
         logger.info("Gateway heartbeat stopped")
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
 from collections.abc import Callable
@@ -24,6 +25,8 @@ from jiuwenswarm.gateway.storage.registry.store_registry import (
     StoreLayout,
     StoreRegistry,
 )
+
+logger = logging.getLogger(__name__)
 
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FILE_LOCK_TIMEOUT_SEC = 10.0
@@ -258,8 +261,11 @@ class FilePersistentBackend:
         except BaseException:
             try:
                 tmp.unlink()
-            except FileNotFoundError:
-                pass
+            except FileNotFoundError as exc:
+                logger.debug(
+                    "file_persistent._dump_json ignored FileNotFoundError: %s",
+                    type(exc).__name__,
+                )
             raise
 
     def _load_yaml_root(self, path: Path) -> Any:
@@ -280,8 +286,11 @@ class FilePersistentBackend:
         except BaseException:
             try:
                 tmp.unlink()
-            except FileNotFoundError:
-                pass
+            except FileNotFoundError as exc:
+                logger.debug(
+                    "file_persistent._dump_yaml_root ignored FileNotFoundError: %s",
+                    type(exc).__name__,
+                )
             raise
         if self._on_write is not None:
             self._on_write(path)

@@ -2971,9 +2971,12 @@ class MessageHandler(FileTransferMixin, ABC):
                         group_digital_avatar=group_digital_avatar,
                         enable_memory=enable_memory,
                     )
-                except ValueError:
+                except ValueError as exc:
                     # 不是有效的 EventType，继续作为普通响应处理
-                    pass
+                    logger.debug(
+                        "message_handler._response_to_message ignored ValueError: %s",
+                        type(exc).__name__,
+                    )
 
         # 普通响应消息
         return Message(
@@ -3634,8 +3637,11 @@ class MessageHandler(FileTransferMixin, ABC):
             )
             if isinstance(detail, dict):
                 session_title = str(detail.get("title") or "").strip()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "message_handler._notify_session_turn_finished ignored Exception: %s",
+                type(exc).__name__,
+            )
         title = (
             f"会话「{session_title}」{label}" if session_title else f"会话任务{label}"
         )
@@ -5908,8 +5914,11 @@ class MessageHandler(FileTransferMixin, ABC):
                 task.cancel()
                 try:
                     await asyncio.wait_for(task, timeout=3)
-                except asyncio.CancelledError:
-                    pass
+                except asyncio.CancelledError as exc:
+                    logger.debug(
+                        "message_handler.stop_forwarding ignored asyncio.CancelledError: %s",
+                        type(exc).__name__,
+                    )
                 except asyncio.TimeoutError:
                     logger.warning(
                         "[MessageHandler] 流式任务取消等待超时(>3s)，放弃等待以推进停机: request_id=%s",
@@ -5937,8 +5946,11 @@ class MessageHandler(FileTransferMixin, ABC):
             self._forward_task.cancel()
             try:
                 await self._forward_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "message_handler.stop_forwarding ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._forward_task = None
 
         logger.info("[MessageHandler] 转发循环已停止")

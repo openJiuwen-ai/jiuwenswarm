@@ -578,7 +578,10 @@ class ChannelManager(ABC):
             self._dispatch_task.cancel()
             try:
                 await self._dispatch_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "channel_manager.stop_dispatch ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._dispatch_task = None
         logger.info("[ChannelManager] 出队派发循环已停止")

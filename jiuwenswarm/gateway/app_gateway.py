@@ -260,8 +260,11 @@ class _InboundGatewayServer:
             task.cancel()
             try:
                 await task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
 
     async def handle_message(self, msg) -> bool:
         await self._queue.put(msg)
@@ -359,8 +362,11 @@ def _gateway_agent_client_type() -> str:
         agent_cfg = gateway_cfg.get("agent_client") if isinstance(gateway_cfg, dict) else {}
         if isinstance(agent_cfg, dict):
             return str(agent_cfg.get("type") or "websocket").strip().lower()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "app_gateway._gateway_agent_client_type ignored Exception: %s",
+            type(exc).__name__,
+        )
     return "websocket"
 
 
@@ -471,8 +477,11 @@ async def _wait_for_gateway_tasks_or_restart(
             restart_task.cancel()
             try:
                 await restart_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._wait_for_gateway_tasks_or_restart ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
 
 
 @dataclass
@@ -2343,8 +2352,11 @@ async def _run_with_telemetry(
                         "[App] timeout while waiting for %sChannel task cancellation",
                         channel_name.capitalize(),
                     )
-                except asyncio.CancelledError:
-                    pass
+                except asyncio.CancelledError as exc:
+                    logger.debug(
+                        "app_gateway._stop_channel ignored asyncio.CancelledError: %s",
+                        type(exc).__name__,
+                    )
                 except Exception as e:  # noqa: BLE001
                     logger.warning(
                         "[App] ignored exception while waiting for previous %sChannel task: %s",
@@ -3041,8 +3053,11 @@ async def _run_with_telemetry(
             )
     except KeyboardInterrupt:
         logger.info("received Ctrl+C, shutting down...")
-    except asyncio.CancelledError:
-        pass
+    except asyncio.CancelledError as exc:
+        logger.debug(
+            "app_gateway._run_with_telemetry ignored asyncio.CancelledError: %s",
+            type(exc).__name__,
+        )
     finally:
         if config_poll_scheduler is not None:
             try:
@@ -3053,21 +3068,30 @@ async def _run_with_telemetry(
             prewarm_sync_debounce_task.cancel()
             try:
                 await prewarm_sync_debounce_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
         if prewarm_sync_task is not None:
             prewarm_sync_task.cancel()
             try:
                 await prewarm_sync_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
         await a2a_manager.stop()
         if gateway_server_task is not None:
             gateway_server_task.cancel()
             try:
                 await gateway_server_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
         await gateway_server.stop()
         await acp_inbound_server.stop()
         if tui_channel is not None:
@@ -3076,8 +3100,11 @@ async def _run_with_telemetry(
             web_task.cancel()
             try:
                 await web_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
         if web_channel is not None:
             await web_channel.stop()
 
@@ -3085,15 +3112,21 @@ async def _run_with_telemetry(
             feishu_task.cancel()
             try:
                 await feishu_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await feishu_channel.stop()
         for bot_key, task in list(feishu_enterprise_tasks.items()):
             task.cancel()
             try:
                 await task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             channel = feishu_enterprise_channels.get(bot_key)
             if channel is not None:
                 await channel.stop()
@@ -3101,8 +3134,11 @@ async def _run_with_telemetry(
             xiaoyi_task.cancel()
             try:
                 await xiaoyi_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await xiaoyi_channel.stop()
         # ---- 从 channel_manager 清理所有动态注册的 channel 实例 ----
         for _cid in ("feishu", "xiaoyi"):
@@ -3112,65 +3148,92 @@ async def _run_with_telemetry(
                     task.cancel()
                     try:
                         await task
-                    except asyncio.CancelledError:
-                        pass
+                    except asyncio.CancelledError as exc:
+                        logger.debug(
+                            "app_gateway._on_leader_role_change ignored asyncio.CancelledError: %s",
+                            type(exc).__name__,
+                        )
                 await ch.stop()
         # -----------------------------------
         if dingtalk_channel is not None and dingtalk_task is not None:
             dingtalk_task.cancel()
             try:
                 await dingtalk_task
-            except (TypeError, asyncio.CancelledError):
-                pass
+            except (TypeError, asyncio.CancelledError) as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored (TypeError, asyncio.CancelledError): %s",
+                    type(exc).__name__,
+                )
             await dingtalk_channel.stop()
         if telegram_channel is not None and telegram_task is not None:
             telegram_task.cancel()
             try:
                 await telegram_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await telegram_channel.stop()
         if discord_channel is not None and discord_task is not None:
             discord_task.cancel()
             try:
                 await discord_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await discord_channel.stop()
         if slack_channel is not None and slack_task is not None:
             slack_task.cancel()
             try:
                 await slack_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await slack_channel.stop()
         if whatsapp_channel is not None and whatsapp_task is not None:
             whatsapp_task.cancel()
             try:
                 await whatsapp_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await whatsapp_channel.stop()
         if wecom_channel is not None and wecom_task is not None:
             wecom_task.cancel()
             try:
                 await wecom_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await wecom_channel.stop()
         if wechat_channel is not None and wechat_task is not None:
             wechat_task.cancel()
             try:
                 await wechat_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await wechat_channel.stop()
         if ssh_channel is not None and ssh_task is not None:
             ssh_task.cancel()
             try:
                 await ssh_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "app_gateway._apply_channel_config ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             await ssh_channel.stop()
             _set_agentos_ssh_key_issuer(None)
 
@@ -3196,8 +3259,11 @@ async def _run_with_telemetry(
         _cleanup_task.cancel()
         try:
             await _cleanup_task
-        except (asyncio.CancelledError, Exception):
-            pass
+        except (asyncio.CancelledError, Exception) as exc:
+            logger.debug(
+                "app_gateway._apply_channel_config ignored (asyncio.CancelledError, Exception): %s",
+                type(exc).__name__,
+            )
 
         logger.info("[App] Gateway stopped")
 

@@ -95,8 +95,11 @@ class ConfigPollScheduler:
         task.cancel()
         try:
             await task
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "scheduler.stop ignored asyncio.CancelledError: %s",
+                type(exc).__name__,
+            )
         self._task = None
         logger.info("[ConfigPoll] scheduler stopped")
 
