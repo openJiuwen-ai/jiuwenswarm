@@ -45,15 +45,15 @@ export function parseTimestampToMs(value: unknown): number {
     return Number.NaN;
   }
 
-  // ISO / RFC 类字符串优先
-  const fromDateParse = Date.parse(text);
-  if (!Number.isNaN(fromDateParse) && looksLikePlausibleEpochMs(fromDateParse)) {
-    return fromDateParse;
+  // Date.parse can turn short epochs such as "1" into calendar dates.
+  // Keep four-digit ISO years on the date path.
+  if (/^-?\d+(\.\d+)?$/.test(text) && !/^\d{4}$/.test(text)) {
+    return normalizeNumericEpoch(Number(text));
   }
 
-  // 纯数字字符串（含小数秒）
-  if (/^-?\d+(\.\d+)?$/.test(text)) {
-    return normalizeNumericEpoch(Number(text));
+  const fromDateParse = Date.parse(text);
+  if (looksLikePlausibleEpochMs(fromDateParse)) {
+    return fromDateParse;
   }
 
   return Number.NaN;
