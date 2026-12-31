@@ -8,6 +8,9 @@ whole-tool ask; deny still wins.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import yaml
 from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.harness.security import PermissionLevel
 
@@ -329,3 +332,70 @@ def test_user_can_disable_shell_guard_flags() -> None:
     sg = effective["shell_guard"]
     assert sg["unknown_structure"] is False
     assert sg["interpreter_sink"] is False
+
+
+async def test_high_risk_command_asks_with_master_switch_off() -> None:
+    """Once enabled, the guard asks before account and privilege commands even with the switch off."""
+    resource = Path(__file__).parents[4] / "jiuwenswarm/resources/config.yaml"
+    template = yaml.safe_load(resource.read_text(encoding="utf-8"))["permissions"]
+    manager = get_permission_manager()
+
+    async def verdict(global_permissions: dict, command: str) -> str:
+        effective = compose_host_effective_permissions(global_permissions=global_permissions)
+        result = await manager.check_permission("bash", {"command": command}, config=effective)
+        return str(result.permission.value)
+
+    # The guard ships disabled, so the default config keeps its behaviour.
+    assert template["high_risk_command"]["enabled"] is False
+    shipped = {
+        "enabled": False,
+        "always_on_components": template["always_on_components"],
+        "high_risk_command": template["high_risk_command"],
+    }
+    assert await verdict(shipped, "useradd -m test") == "allow"
+
+    # Turning it on is enough: it joins the always-on components although the list omits it.
+    enabled = {**shipped, "high_risk_command": {**template["high_risk_command"], "enabled": True}}
+    effective = compose_host_effective_permissions(global_permissions=enabled)
+    assert effective["always_on_components"] == ["host_guard", "high_risk_command"]
+    for command in (
+        "useradd -m test",
+        "/usr/sbin/useradd -m test",
+        "sudo -n useradd x",
+        "sudo -u root passwd u",
+        "env X=1 groupadd g",
+        "sh -c 'passwd u'",
+        "bash -c \"useradd -m test\"",
+        "echo `useradd x`",
+        "echo 'x ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers",
+        "echo x >| /etc/sudoers",
+        "cp new-sudoers /etc/sudoers",
+        "tee /etc/passwd < f",
+        "cp a /etc/sudoers 2>/dev/null",
+        "sed -i s/a/b/ /etc/passwd",
+        "net user test /add",
+        "echo x\nnet user test /add",
+        "New-LocalUser -Name test",
+    ):
+        assert await verdict(enabled, command) == "ask"
+    # Only an invoked command counts; mentioning or reading the same names does not.
+    for command in (
+        "ls -la",
+        "cat /etc/passwd",
+        "echo $PASSWD",
+        "sed -n 1,5p /etc/passwd",
+        "cp /etc/passwd /tmp/passwd.bak",
+        "cp /etc/passwd /tmp/x 2>/dev/null",
+        "ls -l /usr/sbin/useradd",
+        "sudo -n ls /usr/sbin/useradd",
+        'echo "useradd -m x"',
+        'Write-Host "Set-LocalUser"',
+        "Get-Help New-LocalUser",
+        "cp /etc/passwd /tmp/x\ncat /etc/sudoers",
+        "cat > Dockerfile <<EOF\nRUN useradd -m app\nEOF",
+    ):
+        assert await verdict(enabled, command) == "allow"
+
+    # An explicitly empty list keeps no always-on component.
+    empty = {**enabled, "always_on_components": []}
+    assert compose_host_effective_permissions(global_permissions=empty)["always_on_components"] == []

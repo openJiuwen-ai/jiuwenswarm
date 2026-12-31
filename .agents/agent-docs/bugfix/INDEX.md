@@ -176,6 +176,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_2007_remote-image-reference](jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
 | [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
+| [B_20261226_1733_high-risk-command-always-asks](jiuwenswarm/B_20261226_1733_high-risk-command-always-asks.md) | B | 权限总开关关闭时账号与提权命令不经询问直接执行 | yuzengjie01 | 无独立 D：启用安全引擎已有的 high_risk_command 组件并补齐默认规则，不引入新方案。 |
 
 <a id="module-agent-runtime"></a>
 

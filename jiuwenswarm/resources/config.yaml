@@ -1585,6 +1585,43 @@ permissions:
   # 权限总开关关闭时仍执行的组件。默认仅保留 host_guard，支持
   # host_guard、file_guard、deletion_guard、high_risk_command。
   always_on_components: [host_guard]
+  # 账号与提权类命令的确认规则，默认关闭。开启后，命中规则的 shell 命令会先询问用户，
+  # 不受上方总开关影响，并自动加入常驻组件，无需修改上方的列表。
+  # 规则不区分大小写，可自行增删。账号命令只在作为命令执行时才算命中：查看命令或文件、
+  # 在文本里提到这些词、只读取或备份账号文件，都不会触发确认。
+  # 规则开头的 (?x) 表示忽略规则里的空白，所以较长的规则可以分成多行书写。
+  high_risk_command:
+    enabled: false
+    patterns:
+      # Linux 的账号、用户组和口令命令。命令位于开头，或跟在分隔符、括号、引号、反引号之后才算执行；
+      # 经 sudo、doas、env、nohup 等调用，或按完整路径调用，同样算。
+      - >-
+        (?x)(?:(?:^|[;&|()`\n{}\[\]])\s*["'`]?
+        |(?:(?:bash|sh|zsh|dash|ksh|su|python3?)\x20-c\x20
+        |(?:powershell|pwsh)(?:\x20-\S+)*\x20(?:-c|-Command)\x20)["'`])
+        (?:[./~](?!etc/)[^\s;]*/)?
+        (?:(?:\S*/)?(?:(?:sudo|doas|nohup|env|exec|command|time|busybox)
+        (?:\s+-[ugCDhprTtUR]\s+(?!-)\S+|\s+-\S*|\s+\S+=\S*)*
+        |nice(?:\s+-n\s+(?!-)\S+|\s+-\S*)*|timeout\s+\S+|chroot\s+\S+)\s+)*
+        (?:[./~](?!etc/)[^\s;]*/)?
+        (?:useradd|adduser|usermod|userdel|groupadd|groupmod|groupdel|chpasswd|newusers
+        |visudo|gpasswd|chage|passwd)\b
+      # Windows 的账号命令，同样只在作为命令执行时才算
+      - >-
+        (?x)(?:(?:^|[;&|()`\n{}\[\]])\s*["'`]?
+        |(?:(?:bash|sh|zsh|dash|ksh|su|python3?)\x20-c\x20
+        |(?:powershell|pwsh)(?:\x20-\S+)*\x20(?:-c|-Command)\x20)["'`])
+        (?:\S*[\\/])?
+        (?:net(?:\.exe)?\s+(?:user|localgroup)|New-LocalUser|Set-LocalUser|Add-LocalGroupMember)\b
+      # 写入系统账号文件：重定向、作为复制或移动的目标、就地编辑
+      - '(?:>{1,2}\|?|\bof=|\bmv\s+)\s*["\x27]?\s*/etc/(?:sudoers|shadow|passwd|gshadow)\b'
+      - >-
+        (?x)\b(?:tee|cp|mv|install|chmod|chown|rsync|patch|truncate|shred)\b[^|;&\n]*?\s+["']?
+        /etc/(?:sudoers|shadow|passwd|gshadow)\S*
+        (?:\s+(?:-\S*|(?:&?\d*|&)>>?\|?&?\S*(?:\s+\S+)?|<\S*(?:\s+\S+)?))*\s*(?:[&;|)]|$)
+      - >-
+        (?x)\b(?:vi|vim|nano|emacs|sudoedit)\s+["']?\s*/etc/(?:sudoers|shadow|passwd|gshadow)\b
+        |\bsed\b[^|;&<>\n]*\s+-\S*i\S*[^|;&<>\n]*\s+["']?\s*/etc/(?:sudoers|shadow|passwd|gshadow)\b
   # Host-only. Inject agent-core package builtin_rules.yaml (command rules +
   # sensitive_paths + net_urls). Default true; User/Session cannot override.
   package_builtin_rules: true

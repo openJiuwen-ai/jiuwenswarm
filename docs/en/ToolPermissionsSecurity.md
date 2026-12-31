@@ -136,6 +136,21 @@ Configuring `approval_overrides` without `external_directory` may still result i
 In the user directory's `config/config.yaml`, set `sandbox.enabled: true`, `sandbox.startup_mode: dll`, and `permissions.enabled: true` to enable local DLL interception and permission checks on Windows x64. Restart Swarm to apply the sandbox mode.
 
 - `permissions.always_on_components` defaults to `[host_guard]` in the shipped template, so the host_guard always-on check is on by default; set it to an empty list to keep no always-on component. When `permissions.enabled` is off, explicitly listed components continue to check tool calls and DLL runtime operations. Supported entries are `host_guard`, `file_guard`, `deletion_guard`, and `high_risk_command`. Each component still follows its own settings.
+- `permissions.high_risk_command` asks the user before account and privilege commands run. It is disabled
+  by default, so the default configuration behaves as before. Set `enabled: true` to turn it on. A shell
+  command matching `patterns` then asks first, whether or not the master switch is on. The patterns cover
+  two kinds of operation:
+  - running an account command on Linux or Windows, also when it is called by full path or through `sudo`
+    (with or without options), `env`, `nohup` and the like, or from inside quotes or backticks;
+  - writing to `/etc/sudoers`, `/etc/shadow`, `/etc/passwd` or `/etc/gshadow`, whether with a redirection
+    or with `tee`, `cp`, `mv`, `install`, `chmod`, `chown`, `sed -i` or an editor.
+
+  An account command counts only when it is run. Listing the command or its file, mentioning these words
+  in text, and reading or backing up the account files do not trigger a confirmation. As long as
+  `always_on_components` is not an empty list, the component is added to it when permissions are composed,
+  so the list does not need editing. Scheduled tasks in the community edition skip permission checks unless
+  A4P pre-authorization is on, so the rule does not apply to them there; the enterprise edition is
+  unaffected.
 - `permissions.host_guard.enabled` defaults to enabled. Use `protected_patterns` to replace the built-in process-name rules.
 - `permissions.net_guard` defaults to enabled. Unmatched requests use `defaults: allow`. Configure domain or URL rules under `urls`.
 - `permissions.soft_delete.enabled` defaults to disabled. When enabled, file deletions by DLL-guarded commands still go through permission checks. After approval, the DLL tries the Recycle Bin first. If the Recycle Bin is unavailable, it tries an archive on the same volume. Set `archive_dir` to choose the archive or leave it empty to use `.trash` in the session workspace. If both recovery methods fail, the source is kept. `batch_delete_threshold` defaults to `100`. Set it to `0` to disable count-based approval.
