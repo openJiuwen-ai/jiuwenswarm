@@ -100,7 +100,7 @@ def _install_browser_shutdown_hook() -> None:
         except (ValueError, OSError) as exc:
             # Not in the main thread or unsupported platform; atexit still covers it.
             logger.debug(
-                "service._handle_sigterm ignored (ValueError, OSError): %s",
+                "service._install_browser_shutdown_hook ignored (ValueError, OSError): %s",
                 type(exc).__name__,
             )
 
