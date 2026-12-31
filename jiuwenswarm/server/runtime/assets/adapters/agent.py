@@ -237,6 +237,12 @@ def _reraise_import_failure(exc: Exception) -> NoReturn:
     """
     if getattr(exc, "code", "") == _GROUP_TENANT_REQUIRED:
         raise exc
+    if isinstance(exc, package_manager.ExpertConfigLimitError):
+        raise AssetError(
+            AssetErrorCode.INVALID_PACKAGE,
+            str(exc),
+            details={"detail_key": exc.detail_key, "detail_params": exc.detail_params},
+        ) from exc
     message = str(exc) or exc.__class__.__name__
     if "already exists in built_in" in message or "already exists in resources" in message:
         raise AssetError(AssetErrorCode.BUILTIN_READ_ONLY, message) from exc

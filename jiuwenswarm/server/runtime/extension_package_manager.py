@@ -74,6 +74,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class ExpertConfigLimitError(ValueError):
+    """Expose only the field and its limit, never the submitted config."""
+
+    code = "EXPERT_CONFIG_LIMIT_EXCEEDED"
+
+    def __init__(self, field: str, limit: int) -> None:
+        super().__init__(f"{field} exceeds the limit of {limit}")
+        self.detail_key = f"agentManagement.limits.{field}"
+        self.detail_params = {"limit": limit}
+
+
 class AgentGroupPackageError(ValueError):
     """Validation or lookup failure with a stable AgentGroup error code."""
 
@@ -2185,6 +2196,79 @@ def _require_nonempty_str(params: dict, key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"missing or invalid {key}")
     return value.strip()
+
+
+_EXPERT_LIMITS = {
+    "name": 50,
+    "description": 2000,
+    "persona": 32 * 1024,
+    "instruction": 32 * 1024,
+    "skills": 50,
+    "mcps": 20,
+    "members": 20,
+}
+
+
+def _check_expert_limit(field: str, size: int) -> None:
+    if size > _EXPERT_LIMITS[field]:
+        raise ExpertConfigLimitError(field, _EXPERT_LIMITS[field])
+
+
+def _check_expert_text(field: str, value: object) -> None:
+    """Check each language separately, matching HTML maxlength for display fields."""
+    texts = value.values() if isinstance(value, dict) else (value,)
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        if field in ("persona", "instruction"):
+            size = len(text.encode("utf-8"))
+        else:
+            size = len(text.encode("utf-16-le")) // 2
+        _check_expert_limit(field, size)
+
+
+def _require_expert_fields(params: dict, *, group: bool = False) -> tuple[str, str, str]:
+    name = _require_nonempty_str(params, "name")
+    description = _require_nonempty_str(params, "description")
+    persona = _require_nonempty_str(params, "persona")
+    _check_expert_text("name", name)
+    _check_expert_text("description", description)
+    _check_expert_text("instruction" if group else "persona", persona)
+    skills = params.get("skills")
+    if isinstance(skills, list):
+        _check_expert_limit("skills", len(skills))
+    return name, description, persona
+
+
+def _check_expert_manifest(manifest: dict) -> None:
+    _check_expert_text("name", manifest.get("display_name") or manifest.get("name"))
+    _check_expert_text("description", manifest.get("description"))
+    _check_expert_text("description", manifest.get("display_description"))
+    skills = manifest.get("skills")
+    if isinstance(skills, list):
+        _check_expert_limit("skills", len(skills))
+    _check_expert_limit("mcps", len(_connector_names_from_manifest(manifest)))
+
+
+def _validate_group_limits(package_dir: Path, manifest: dict) -> None:
+    """Count the leader and each member's effective skills, including shared ones."""
+    from openjiuwen.agent_teams.experts import load_agent_group_package
+
+    _check_expert_manifest(manifest)
+    _check_expert_text("instruction", manifest.get("instruction"))
+    agents = manifest.get("agents")
+    if isinstance(agents, list):
+        _check_expert_limit("members", len(agents))
+    # Resolve member paths only after core has validated the roster and package.
+    for member, template in load_agent_group_package(package_dir).items():
+        member_manifest = read_package_manifest(package_dir / "agents" / member)
+        if member_manifest is None:
+            raise ValueError("missing member manifest")
+        _check_expert_manifest(member_manifest)
+        _check_expert_limit("skills", len(template.skills))
+        for section in template.prompt_sections:
+            if section.name == "identity":
+                _check_expert_text("persona", section.content)
 
 
 def _require_skill_names(params: dict) -> list[str]:
@@ -4585,11 +4669,10 @@ def create_agent_template(params: dict) -> None:
     if not isinstance(params, dict):
         raise ValueError("invalid params")
     package_id = reject_package_name(params.get("id"), "agent_template")
-    name = _require_nonempty_str(params, "name")
-    description = _require_nonempty_str(params, "description")
-    persona = _require_nonempty_str(params, "persona")
+    name, description, persona = _require_expert_fields(params)
     skill_names = _require_skill_names(params)
     mcp_names = _require_mcp_names(params)
+    _check_expert_limit("mcps", len(mcp_names))
     quick_inputs = _require_quick_inputs(params)
     tags = _require_tags(params)
     runtime = _require_form_runtime(params)
@@ -4644,11 +4727,10 @@ def update_agent_template(params: dict) -> None:
     if not isinstance(params, dict):
         raise ValueError("invalid params")
     package_id = reject_package_name(params.get("id"), "agent_template")
-    name = _require_nonempty_str(params, "name")
-    description = _require_nonempty_str(params, "description")
-    persona = _require_nonempty_str(params, "persona")
+    name, description, persona = _require_expert_fields(params)
     skill_names = _require_skill_names(params)
     mcp_names = _require_mcp_names(params)
+    _check_expert_limit("mcps", len(mcp_names))
     quick_inputs = _require_quick_inputs(params)
     tags = _require_tags(params)
     runtime = _require_form_runtime(params)
@@ -4746,6 +4828,7 @@ def _require_agent_group_members(params: dict) -> tuple[str, list[str]]:
         raise AgentGroupPackageError("missing or invalid memberIds", "AGENT_GROUP_MEMBERS_REQUIRED")
     members: list[str] = []
     seen: set[str] = set()
+    _check_expert_limit("members", 1 + len(raw_members))
     for raw_member in raw_members:
         if not isinstance(raw_member, str) or not raw_member.strip():
             raise AgentGroupPackageError("invalid memberId", "AGENT_GROUP_MEMBER_INVALID")
@@ -4798,8 +4881,6 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
 
 def create_agent_group(params: dict) -> dict:
     """Create an uninstalled AgentGroup definition under .agent_teams."""
-    from openjiuwen.agent_teams.experts import load_agent_group_package
-
     if not isinstance(params, dict):
         raise ValueError("invalid params")
     for forbidden in ("model", "mcps", "pluginNames", "apiKey", "apiBase", "path"):
@@ -4807,9 +4888,7 @@ def create_agent_group(params: dict) -> dict:
             raise ValueError(f"unsupported agent_group field: {forbidden}")
 
     package_id = reject_package_name(params.get("id"), "agent_group")
-    name = _require_nonempty_str(params, "name")
-    description = _require_nonempty_str(params, "description")
-    persona = _require_nonempty_str(params, "persona")
+    name, description, persona = _require_expert_fields(params, group=True)
     leader_id, member_ids = _require_agent_group_members(params)
     skill_names = list(dict.fromkeys(_require_skill_names(params)))
     quick_inputs = _require_quick_inputs(params)
@@ -4898,7 +4977,7 @@ def create_agent_group(params: dict) -> dict:
             encoding="utf-8",
         )
 
-        load_agent_group_package(stage)
+        _validate_group_limits(stage, manifest)
         stage.replace(destination)
         try:
             upsert_agent_group_marketplace_entry(
@@ -5492,7 +5571,9 @@ def _require_import_readme(pkg_root: Path, kind_label: str) -> None:
 
 
 def _validate_agent_template_import_layout(pkg_root: Path, manifest: dict) -> None:
-    """Reject an imported expert package that lacks persona markdown."""
+    """Check the resolved persona in each language, including joins between files."""
+    from openjiuwen.harness.resources.extension_loader import localized_markdown_content
+
     persona = manifest.get("persona")
     if not isinstance(persona, dict) or "dir" not in persona:
         raise ValueError(
@@ -5515,6 +5596,7 @@ def _validate_agent_template_import_layout(pkg_root: Path, manifest: dict) -> No
         raise ValueError(
             f"agent_template package persona dir has no markdown files: {raw_dir}"
         )
+    _check_expert_text("persona", localized_markdown_content(persona_dir))
 
 
 def _validate_manifest_import_skill_paths(
@@ -5581,6 +5663,8 @@ def _commit_imported_package(
     if kind in (_AGENT_TEMPLATE_KIND, _PLUGIN_PACKAGE_KIND):
         _require_import_readme(pkg_root, kind_label)
     if kind == _AGENT_TEMPLATE_KIND:
+        _check_expert_manifest(manifest)
+        assert_no_symlinks(pkg_root)
         _validate_agent_template_import_layout(pkg_root, manifest)
         _validate_manifest_import_skill_paths(manifest, pkg_root, kind_label="agent_template")
     if kind == _PLUGIN_PACKAGE_KIND:
@@ -5592,8 +5676,6 @@ def _commit_imported_package(
                 f"plugin display name already exists: {manifest.get('display_name')}"
             )
     if kind == _AGENT_GROUP_KIND:
-        from openjiuwen.agent_teams.experts import load_agent_group_package
-
         for display_name in dict.fromkeys(
             _i18n(manifest.get("display_name"), package_id).values()
         ):
@@ -5604,7 +5686,7 @@ def _commit_imported_package(
             )
         assert_no_symlinks(pkg_root)
         _validate_agent_group_import_skill_paths(manifest, pkg_root)
-        load_agent_group_package(pkg_root)
+        _validate_group_limits(pkg_root, manifest)
     local_root = get_local_root(kind)
     _assert_package_id_available(
         package_id,

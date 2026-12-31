@@ -10,12 +10,17 @@ import {
   type RequestStatus,
   type SkillOption,
 } from '../../features/agentManagement';
-import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '../../features/agentManagement/limits';
+import {
+  AGENT_DESCRIPTION_MAX_LENGTH,
+  AGENT_NAME_MAX_LENGTH,
+  EXPERT_LIMITS,
+  exceededExpertLimit,
+} from '../../features/agentManagement/limits';
 import { AgentGroupMemberPicker } from './AgentGroupMemberPicker';
 import { AgentTagPicker } from './AgentTagPicker';
 import { DeleteCardIcon, SwitchCardIcon } from './cardActions';
 import { SkillPickerDrawer } from './SkillPickerDrawer';
-import { PageCard, Tabs, Input, Textarea, FieldError } from '../ui';
+import { toast, PageCard, Tabs, Input, Textarea, FieldError } from '../ui';
 import { FormPageLayout } from '../ConnectorMarket/FormPageLayout';
 
 type AgentGroupEditorProps = {
@@ -79,7 +84,11 @@ export function AgentGroupEditor({
     }),
     [draft.description, draft.leaderId, draft.memberIds.length, draft.name, draft.persona, t],
   );
-  const hasErrors = Object.values(errors).some(Boolean);
+  const limitField = exceededExpertLimit(draft);
+  const hasErrors = !!limitField || Object.values(errors).some(Boolean);
+  const formError = touched && limitField
+    ? t(`agentManagement.limits.${limitField}`, { limit: EXPERT_LIMITS[limitField] })
+    : error;
   const uniqueAgentOptions = useMemo(() => dedupeAgentGroupOptions(agentOptions), [agentOptions]);
   const selectedLeader = uniqueAgentOptions.find(
     (agent) => resolveAgentGroupSelectionId(agent) === draft.leaderId || agent.id === draft.leaderId,
@@ -158,9 +167,9 @@ export function AgentGroupEditor({
         confirmLabel={saving ? t('agentManagement.group.actions.saving') : t('common.confirm')}
         confirmLoading={saving}
         footerSlot={
-          error ? (
+          formError ? (
             <div className="agent-management-form-error" role="alert" data-testid="agent-group-editor-error">
-              {error}
+              {formError}
             </div>
           ) : null
         }
@@ -423,6 +432,13 @@ export function AgentGroupEditor({
           onReloadAgents={onReloadAgents}
           onCancel={() => setPickerMode(null)}
           onConfirm={(ids) => {
+            if (pickerMode === 'member' && ids.length + 1 > EXPERT_LIMITS.members) {
+              toast.open({
+                variant: 'error',
+                content: t('agentManagement.limits.members', { limit: EXPERT_LIMITS.members }),
+              });
+              return;
+            }
             if (pickerMode === 'leader')
               update({ leaderId: ids[0] || '', memberIds: draft.memberIds.filter((id) => id !== ids[0]) });
             else update({ memberIds: ids.filter((id) => id !== draft.leaderId) });
@@ -440,6 +456,13 @@ export function AgentGroupEditor({
           initialSelectedIds={draft.skillRefs}
           onClose={() => setSkillPickerOpen(false)}
           onConfirm={(ids) => {
+            if (ids.length > EXPERT_LIMITS.skills) {
+              toast.open({
+                variant: 'error',
+                content: t('agentManagement.limits.skills', { limit: EXPERT_LIMITS.skills }),
+              });
+              return;
+            }
             update({ skillRefs: ids });
             setSkillPickerOpen(false);
           }}

@@ -1724,3 +1724,60 @@ test('expert upload installs route queued settles back to the dialog (#8103)', (
   assert.match(settleSlice, /await failQueuedUploadInstall\(job, friendly, uncertain\);/);
   assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
 });
+
+test('expert editors reject oversized drafts without truncating them and accept corrected limits', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { AgentEditor, expertLimitFromError } =
+    await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+  const { AgentGroupEditor } = await import('../node_modules/.cache/agent-management-layout/AgentGroupEditor.mjs');
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const previous = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  i18next.addResourceBundle('zh', 'translation', zhLocale, true, true);
+  const ids = (n) => Array.from({ length: n }, (_, i) => 'item-' + i);
+  const draft = {
+    id: 'demo', name: 'A'.repeat(50), description: 'B'.repeat(2000), persona: '中'.repeat(10922) + 'ab',
+    tagIds: [], customTags: [], suggestedPrompts: [], skillRefs: ids(50),
+  };
+  let saves = 0;
+  const submit = async (editor, value) => {
+    await React.act(async () => root.render(React.createElement(editor, {
+      draft: value, skillOptions: [], mcpOptions: [], agentOptions: [], saving: false,
+      onChange() {}, onSave() { saves += 1; },
+    })));
+    const form = container.querySelector('form');
+    await React.act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  };
+  try {
+    const expert = { ...draft, mcpRefs: ids(20) };
+    const team = { ...draft, leaderId: 'leader', memberIds: ids(19) };
+    for (const [editor, value, field] of [
+      [AgentEditor, { ...expert, name: draft.name + 'x' }, 'name'],
+      [AgentEditor, { ...expert, description: draft.description + 'x' }, 'description'],
+      [AgentEditor, { ...expert, persona: draft.persona + 'x' }, 'persona'],
+      [AgentEditor, { ...expert, skillRefs: ids(51) }, 'skills'],
+      [AgentEditor, { ...expert, mcpRefs: ids(21) }, 'mcps'],
+      [AgentGroupEditor, { ...team, memberIds: ids(20) }, 'members'],
+      [AgentGroupEditor, { ...team, persona: draft.persona + 'x' }, 'instruction'],
+    ]) {
+      await submit(editor, value);
+      assert.equal(saves, 0);
+      const key = 'agentManagement.limits.' + field;
+      const message = container.querySelector('.agent-management-form-error')?.textContent;
+      const limits = { name: 50, description: 2000, persona: 32768, instruction: 32768, skills: 50, mcps: 20, members: 20 };
+      assert.equal(message, zhLocale.agentManagement.limits[field].replace('{{limit}}', String(limits[field])));
+      assert.ok(enLocale.agentManagement.limits[field]);
+      assert.equal(expertLimitFromError({ payload: { detail_key: key } }), field);
+      assert.equal(expertLimitFromError({ payload: { details: { detail_key: key } } }), field);
+    }
+    await submit(AgentGroupEditor, team);
+    await submit(AgentEditor, expert);
+    assert.equal(saves, 2);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previous;
+  }
+});
