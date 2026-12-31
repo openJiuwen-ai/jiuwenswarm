@@ -831,6 +831,47 @@ def mcp_scan_root_ids() -> tuple[str, ...]:
     return ("mcp.local", "mcp.hub", "mcp.builtin")
 
 
+def _is_mcp_or_bundled_root(root_id: str) -> bool:
+    lowered = root_id.lower()
+    return lowered.startswith(("mcp.", "mcp_", "bundled.", "bundled_"))
+
+
+def skill_rescan_root_ids() -> tuple[str, ...]:
+    """Root ids eligible for ``skills.rescan`` (skills only, no MCP/bundled roots).
+
+    Derived from the skill scan root registry so newly registered non-MCP
+    ``skill_dirs`` roots are covered automatically.
+    """
+    registry_modes: dict[str, str] = {}
+    try:
+        for root in discover_roots():
+            registry_modes[root.root_id] = root.mode
+    except Exception:  # noqa: BLE001
+        logger.debug("[asset-scan] skill rescan root registry unavailable", exc_info=True)
+    ids: list[str] = []
+    try:
+        scan_ids = skill_scan_root_ids()
+    except Exception:  # noqa: BLE001
+        scan_ids = ()
+    for root_id in scan_ids:
+        if not isinstance(root_id, str) or root_id in ids:
+            continue
+        if _is_mcp_or_bundled_root(root_id):
+            continue
+        mode = registry_modes.get(root_id)
+        if mode is not None and mode != "skill_dirs":
+            continue
+        ids.append(root_id)
+    for root_id, mode in registry_modes.items():
+        if mode != "skill_dirs" or root_id in ids or _is_mcp_or_bundled_root(root_id):
+            continue
+        ids.append(root_id)
+    if "agent_skills" in ids:
+        ids.remove("agent_skills")
+        ids.insert(0, "agent_skills")
+    return tuple(ids)
+
+
 def discover_roots() -> list[RootSpec]:
     roots: list[RootSpec] = []
     try:
@@ -2130,6 +2171,11 @@ class AssetScanService:
         except Exception:  # noqa: BLE001
             logger.warning("[asset-scan] manual rescan root discovery failed", exc_info=True)
             return None
+        if root_ids is not None:
+            root_order = {rid: index for index, rid in enumerate(root_ids)}
+            roots = sorted(
+                roots, key=lambda root: root_order.get(root.root_id, len(root_order))
+            )
         for root in roots:
             if root.mode not in allowed_modes:
                 continue
@@ -2523,6 +2569,7 @@ __all__ = [
     "mcp_scan_root_ids",
     "resolve_scan_config",
     "schedule_asset_scan_reconcile",
+    "skill_rescan_root_ids",
     "skill_scan_root_ids",
     "set_scan_service",
 ]

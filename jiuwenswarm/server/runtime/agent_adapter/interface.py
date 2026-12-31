@@ -3476,6 +3476,10 @@ class JiuWenSwarm:
                             shutil.copy2(child, dest)
                 finally:
                     shutil.rmtree(workspace_backup, ignore_errors=True)
+        try:
+            self._skill_manager._notify_asset_scan_operation()
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _coerce_optional_str_list(raw: Any) -> list[str]:

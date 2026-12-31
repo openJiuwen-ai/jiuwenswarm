@@ -2155,7 +2155,7 @@ class SkillManager:
                 flatten_scan_summary,
                 get_scan_service,
                 resolve_scan_config,
-                skill_scan_root_ids,
+                skill_rescan_root_ids,
             )
         except Exception:  # noqa: BLE001
             return {
@@ -2176,17 +2176,20 @@ class SkillManager:
                 "detail": "当前未开启安全扫描（仅 AgentOS 部署可开启）",
             }
         skill_dir = await asyncio.to_thread(self._resolve_local_skill_dir, name)
-        if skill_dir is None:
-            return {
-                "success": False,
-                "code": "skill_not_found",
-                "error_code": "skill_not_found",
-                "detail": f"未找到本地技能: {name}",
-            }
+        root_ids = skill_rescan_root_ids()
         result = await get_scan_service().rescan_asset(
-            name, root_ids=skill_scan_root_ids(), target_path=skill_dir
+            name,
+            root_ids=root_ids,
+            target_path=skill_dir,
         )
         if not result.get("success"):
+            if skill_dir is None and result.get("error_code") == "scan_target_not_found":
+                return {
+                    "success": False,
+                    "code": "skill_not_found",
+                    "error_code": "skill_not_found",
+                    "detail": f"未找到本地技能: {name}",
+                }
             return result
         summary = result.pop("scan", None) or {}
         payload = dict(result)
@@ -3259,6 +3262,7 @@ class SkillManager:
                 raise SkillRpcError(exc.code, exc.message) from exc
             raise RuntimeError(f"保存经验失败: {exc}") from exc
 
+        self._notify_asset_scan_operation()
         return {
             "success": True,
             "name": name,
@@ -5267,6 +5271,7 @@ class SkillManager:
                         remote_asset_id=skill_id,
                         last_published_version=version,
                     )
+                    self._notify_asset_scan_operation()
 
                 return {"success": True, "skill_id": skill_id, "name": name, "version": version}
         except SkillRpcError:
@@ -5968,6 +5973,7 @@ class SkillManager:
             member_name,
             pack_name,
         )
+        self._notify_asset_scan_operation()
         return {"success": True, "name": member_name, "pack": pack_name}
 
     async def handle_skills_import_local(self, params: dict) -> dict:
@@ -6585,6 +6591,7 @@ class SkillManager:
         skill["version"] = None
         skill["source"] = "local"
         self._cleanup_omni_work_slug(skill_name)
+        self._notify_asset_scan_operation()
         return {"success": True, "skill": skill}
 
     def _register_existing_workspace_skill(
@@ -13681,6 +13688,7 @@ class SkillManager:
                 break
         self._save_state()
         self._refresh_agent_data_indexes()
+        self._notify_asset_scan_operation()
         return {"success": True}
 
     @_state_transactional
