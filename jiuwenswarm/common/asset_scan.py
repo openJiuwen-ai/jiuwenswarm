@@ -11,7 +11,6 @@ publish leftovers are cleaned at startup without touching local records/snapshot
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import copy
 import hashlib
 import io
@@ -30,6 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -1017,7 +1017,7 @@ class SkillScanChannel:
                         raise RestScanError(f"poll_timeout: Scan timed out after {total_timeout}s", fatal=False)
                     await asyncio.sleep(min(max(cfg.poll_interval_seconds, 0.0), remaining))
                     try:
-                        poll = await client.get(f"{base}/scans/{scan_id}", timeout=_poll_timeout())
+                        poll = await client.get(f"{base}/scans/{quote(scan_id, safe='')}", timeout=_poll_timeout())
                     except (OSError, httpx.HTTPError) as exc:
                         raise RestScanError(f"poll_failed: {type(exc).__name__}: {exc}", fatal=False) from exc
                     if poll.status_code == 404 and self._is_pending_detail(poll):
@@ -1042,8 +1042,13 @@ class SkillScanChannel:
                     return ScannerOutcome(source="rest", payload=payload, scan_id=scan_id, flow_used=flow_used)
             finally:
                 if scan_id is not None and not terminal:
-                    with contextlib.suppress(Exception):
-                        await client.delete(f"/scans/{scan_id}", timeout=httpx.Timeout(2.0, connect=1.0))
+                    try:
+                        await client.delete(
+                            f"{base}/scans/{quote(scan_id, safe='')}",
+                            timeout=httpx.Timeout(2.0, connect=1.0),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - best-effort cleanup must not mask the scan failure
+                        logger.debug("[asset-scan] best-effort DELETE failed for %s: %s", scan_id, exc)
 
     async def scan(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
         if not cfg.skillscan_url:
