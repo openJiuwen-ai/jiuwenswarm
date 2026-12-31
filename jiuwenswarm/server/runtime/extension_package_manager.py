@@ -278,7 +278,9 @@ def read_package_manifest(pkg_dir: Path) -> dict | None:
     if not manifest_path.is_file():
         return None
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        from jiuwenswarm.common.extension_cache import load
+
+        data = load("manifest", manifest_path, lambda path: json.loads(path.read_text(encoding="utf-8-sig")))
     except (ValueError, OSError):
         return None
     return data if isinstance(data, dict) else None
@@ -3396,7 +3398,9 @@ def show_agent_group(name: str) -> dict | None:
     if card is not None:
         from openjiuwen.agent_teams.experts import load_agent_group_package_bundle
 
-        package = load_agent_group_package_bundle(package_dir)
+        from jiuwenswarm.common.extension_cache import load
+
+        package = load("group", package_dir, load_agent_group_package_bundle)
         card["disabledRuntimes"] = disabled_agent_group_runtimes(package)
     return card
 

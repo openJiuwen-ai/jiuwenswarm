@@ -336,6 +336,7 @@ class RootPermissionQueueRail(AgentRail):
         from openjiuwen.core.runner import Runner
         from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
         from openjiuwen.harness.tools.tool_discovery.tool_call import ToolCallInput, ToolCallTool
+        from jiuwenswarm.server.runtime.agent_adapter.deferred_mcp import DeferredMcpRail
 
         extra = _run_extra(ctx)
         markers = extra.get(ROOT_PERMISSION_WRAPPERS_KEY, ()) if isinstance(extra, Mapping) else ()
@@ -369,11 +370,12 @@ class RootPermissionQueueRail(AgentRail):
             )
             # Subclasses are not the verified wrapper/dispatcher implementations.
             exact_tool = type(resource) is ToolCallTool  # pylint: disable=huawei-unidiomatic-typecheck
-            exact_owner = type(owner) is ProgressiveToolRail  # pylint: disable=huawei-unidiomatic-typecheck
+            owner_type = type(owner)
+            exact_owner = owner_type is ProgressiveToolRail or owner_type is DeferredMcpRail
             if not call_matches or not exact_tool or not exact_owner:
                 raise RootPermissionQueueError("permission_wrapper_resume_mismatch")
             # These SDK internals identify the real dispatcher and its registration owner.
-            expected_dispatch = ProgressiveToolRail._call_discovered_tool  # pylint: disable=protected-access
+            expected_dispatch = owner_type._call_discovered_tool  # pylint: disable=protected-access
             binding_matches = (
                 resource.card is registered
                 and getattr(dispatch, "__func__", None) is expected_dispatch

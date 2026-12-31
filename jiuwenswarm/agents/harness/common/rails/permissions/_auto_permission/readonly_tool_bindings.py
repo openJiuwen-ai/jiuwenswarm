@@ -155,6 +155,21 @@ def _session_observation_binding(invocation, session_id: str, agent) -> bool:
             invocation, agent, tool_type=ToolSearchTool, rail_type=ProgressiveToolRail,
             invoke_func=ToolSearchTool.invoke,
         )
+        rail_type = ProgressiveToolRail
+        if binding is None:
+            from jiuwenswarm.server.runtime.agent_adapter.deferred_mcp import DeferredMcpRail
+
+            rail_type = DeferredMcpRail
+            binding = _resolve_owned_readonly_tool(
+                invocation, agent, tool_type=ToolSearchTool, rail_type=rail_type,
+                invoke_func=ToolSearchTool.invoke,
+            )
+            if binding is not None:
+                # A search that starts a connector is not a local observation.
+                # Preserve normal review whenever the service lacks a schema.
+                _, deferred = binding
+                if any(not server.tools for server in deferred.pending.values()):
+                    return False
         if binding is not None:
             tool, rail = binding
             index = rail._tool_search_index
@@ -164,14 +179,15 @@ def _session_observation_binding(invocation, session_id: str, agent) -> bool:
                 and rail._tool_search_registry is agent.ability_manager
                 and type(tool._result_limit) is int and 1 <= tool._result_limit <= 20
                 and matches_bound_method(tool._search_tools, expected_owner=rail,
-                                         expected_func=ProgressiveToolRail._search_tools)
-                and _methods_match(rail, ProgressiveToolRail, (
+                                         expected_func=rail_type._search_tools)
+                and _methods_match(rail, rail_type, (
+                    "_list_registered_deferred_tool_documents",
                     "_search_tools", "_ensure_tool_search_index", "_get_current_tool_search_documents",
                     "_list_registered_deferred_tool_infos", "_rebuild_tool_search_index",
                     "_authorize_discovered_tools", "_get_discovered_tools", "_set_discovered_tools",
                     "_get_discovered_tool_fingerprints", "_append_trace",
                 ))
-                and rail._build_tool_schema is ProgressiveToolRail._build_tool_schema
+                and rail._build_tool_schema is rail_type._build_tool_schema
                 and (index is None or _method_matches(index, BM25ToolIndex, "search"))
             )
         binding = _resolve_owned_readonly_tool(

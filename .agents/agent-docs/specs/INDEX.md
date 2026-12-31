@@ -122,6 +122,7 @@ generated: true
 | [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 | [S_28_agent-spec-build](jiuwenswarm/extensions_v2/S_28_agent-spec-build.md) | S | 主代理构建事件 agent.spec.build | cycong_1 | — |
+| [S_03_extension-cache-and-mcp-on-demand](jiuwenswarm/common/S_03_extension-cache-and-mcp-on-demand.md) | S | 扩展元数据缓存和按需连接契约 | zhongxiaotian | — |
 
 <a id="module-agent-runtime"></a>
 
@@ -174,6 +175,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [S_03_extension-cache-and-mcp-on-demand](jiuwenswarm/common/S_03_extension-cache-and-mcp-on-demand.md) | S | 扩展元数据缓存和按需连接契约 | zhongxiaotian | — |
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
 | [S_25_request-method](jiuwenswarm/extensions_v2/S_25_request-method.md) | S | 自定义方法命名空间与 request.method 分发规约 | 刘瑜 | — |
 | [S_26_session-measure](jiuwenswarm/extensions_v2/S_26_session-measure.md) | S | session.measure / ops.session.measure 会话用量变化通知契约 | 刘瑜 | — |

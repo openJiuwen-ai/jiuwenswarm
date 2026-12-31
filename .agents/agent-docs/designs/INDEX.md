@@ -139,6 +139,12 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261231-1532-extension-cache-and-mcp-on-demand](active/D_20261231_1532_extension-cache-and-mcp-on-demand/design.md) | 分离扩展发现与 MCP 执行 | in-development | zhongxiaotian | runtime | 2026-12-31 |
+
 <a id="module-agent-plugin-runtime"></a>
 
 ## agent-plugin-runtime
@@ -249,6 +255,7 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261223-1209-session-create](active/D_20261223_1209_session-create/design.md) | 在会话创建前开放插件处理 | in-development | 刘瑜 | core | 2026-12-25 |
 | [D-20261226-1731-server-start](active/D_20261226_1731_server-start/design.md) | Worker 首次就绪时通知插件 | in-development | 刘瑜 | core | 2026-12-28 |
+| [D-20261231-1532-extension-cache-and-mcp-on-demand](active/D_20261231_1532_extension-cache-and-mcp-on-demand/design.md) | 分离扩展发现与 MCP 执行 | in-development | zhongxiaotian | runtime | 2026-12-31 |
 
 ### 开发后 (archive)
 
