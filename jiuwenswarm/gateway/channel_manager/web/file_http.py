@@ -552,12 +552,17 @@ def build_share_snapshot(
     if metadata_path.exists():
         try:
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            owner = metadata.get("user_id") if isinstance(metadata, dict) else None
-            if isinstance(owner, str) and owner.strip():
-                if not user or owner.strip() != user.strip():
-                    raise FileNotFoundError("history_not_found")
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            pass
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            logger.warning(
+                "file_http.build_share_snapshot ignored (OSError, json.JSONDecodeError, UnicodeDecodeError): %s",
+                type(exc).__name__,
+            )
+            # 安全边界 fail-closed：metadata 不可读/损坏时无法校验 owner，拒绝导出。
+            raise FileNotFoundError("history_not_found") from exc
+        owner = metadata.get("user_id") if isinstance(metadata, dict) else None
+        if isinstance(owner, str) and owner.strip():
+            if not user or owner.strip() != user.strip():
+                raise FileNotFoundError("history_not_found")
 
     try:
         history_raw = load_history_records(session_id)
