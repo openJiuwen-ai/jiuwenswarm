@@ -673,6 +673,7 @@ from jiuwenswarm.common.model_identity import (
     build_model_identity_reference,
     normalize_model_identity_reference,
 )
+from jiuwenswarm.common.reasoning_config import normalize_reasoning_level
 from jiuwenswarm.common.hooks_config import load_hooks_config
 from jiuwenswarm.common.log_context import reset_log_session_id, set_log_session_id
 from jiuwenswarm.common.log_preview import preview_text
@@ -1692,6 +1693,9 @@ class JiuWenSwarmDeepAdapter:
         self._session_git_snapshots: dict[str, _GitSnapshot] = {}
         self._is_proactive_memory: bool | None = None
         self._model_cache: dict[str, Model] = {}
+        # 按请求 reasoning_level 派生的 Variant Model 缓存（key= "cache_key::level"），
+        # 不污染共享 _model_cache；模型缓存重建时清空。
+        self._reasoning_model_variants: dict[str, Model] = {}
         self._model_name_to_keys: dict[str, list[str]] = {}
         self._model_identity_to_keys: dict[str, list[str]] = {}
         # 同 identity 下「凭证指纹 → cache key」：等价 owner 复用同一 key，不重复 append。
@@ -6069,6 +6073,7 @@ class JiuWenSwarmDeepAdapter:
             if entry is not None and len(self._model_identity_to_keys.get(ref, [])) == 1:
                 previous_entries[ref] = entry
         self._model_cache.clear()
+        self._reasoning_model_variants.clear()
         self._model_name_to_keys.clear()
         self._model_identity_to_keys.clear()
         self._model_identity_owners.clear()
@@ -6376,12 +6381,88 @@ class JiuWenSwarmDeepAdapter:
         except Exception:
             logger.warning("[subagent.ttse] wiring installation failed", exc_info=True)
 
+    def _model_cache_key_for(self, model: Model) -> str | None:
+        """找到 ``_model_cache`` 中指向 model 对象的 cache key；未登记返回 None。"""
+        identity_keys = getattr(self, "_model_identity_to_keys", None) or {}
+        for keys in identity_keys.values():
+            for key in keys:
+                if self._model_cache.get(key) is model:
+                    return key
+        for key, cached in self._model_cache.items():
+            if cached is model:
+                return key
+        return None
+
+    def _model_entry_for_model(self, model: Model) -> dict[str, Any] | None:
+        """按 model 对象反查登记时的原始模型条目（含未注入的 model_config_obj）。"""
+        identity_keys = getattr(self, "_model_identity_to_keys", None) or {}
+        entries = getattr(self, "_model_entry_by_ref", None) or {}
+        for ref, keys in identity_keys.items():
+            if any(self._model_cache.get(key) is model for key in keys):
+                entry = entries.get(ref)
+                if isinstance(entry, dict):
+                    return entry
+        return None
+
+    def _model_with_request_reasoning_level(
+        self, model: Model, request: AgentRequest
+    ) -> Model:
+        """per-request 思考档位合并：按原始条目 + 覆盖档位派生 Variant Model。
+
+        共享缓存 Model 保持只读（并发会话安全）；``auto``/空/非法档位不派生，
+        行为与现状一致。Variant 按 (base cache key, 归一档位) 缓存，随模型缓存重建清空。
+        """
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        raw_level = params.get("reasoning_level")
+        if raw_level is None:
+            return model
+        level = normalize_reasoning_level(raw_level)
+        if level is None:
+            return model
+        base_key = self._model_cache_key_for(model)
+        entry = self._model_entry_for_model(model)
+        if base_key is None or entry is None:
+            return model
+        variant_key = f"{base_key}::{level}"
+        variants = getattr(self, "_reasoning_model_variants", None)
+        if not isinstance(variants, dict):
+            variants = {}
+            self._reasoning_model_variants = variants
+        cached = variants.get(variant_key)
+        if cached is not None:
+            return cached
+        mcc = dict(entry.get("model_client_config") or {})
+        mco = dict(entry.get("model_config_obj") or {})
+        mco["reasoning_level"] = level
+        try:
+            variant = _build_model_from_entry(mcc, mco, entry.get("modalities"))
+        except Exception as exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] per-request reasoning_level merge skipped "
+                "model=%s level=%s: %s",
+                mcc.get("model_name", ""),
+                level,
+                exc,
+            )
+            return model
+        variants[variant_key] = variant
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] per-request reasoning_level merged: "
+            "model=%s level=%s",
+            mcc.get("model_name", ""),
+            level,
+        )
+        return variant
+
     def _resolve_model_for_request(self, request: AgentRequest) -> Model:
         """根据请求中的 model_name 参数查找对应模型（支持别名），未匹配则回退默认模型。
 
         支持两种格式：
         - 纯 model_name：查找 is_default=true 的条目
         - {model_name}#{index}：查找指定索引的条目
+
+        请求携带合法 ``reasoning_level`` 时，基于原始模型条目派生 Variant Model，
+        不改写共享缓存中的基座 Model。
         """
         requested = (request.params.get("model_name") or "").strip()
         model_ref = str(request.params.get("model_ref") or "").strip()
@@ -6396,7 +6477,7 @@ class JiuWenSwarmDeepAdapter:
             model = self._resolve_model_by_name(requested)
         if model is None:
             raise RuntimeError("No model configured for request")
-        return model
+        return self._model_with_request_reasoning_level(model, request)
 
 
     @staticmethod

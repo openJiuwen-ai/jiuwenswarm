@@ -11,6 +11,10 @@ from jiuwenswarm.common.reasoning_config import (
     resolve_reasoning_target,
 )
 
+# 内部提示字段：注入前必须剥离，绝不透传 SDK / 厂商请求体。
+_REASONING_LEVEL_KEY = "reasoning_level"
+_REASONING_PROVIDER_KEY = "reasoning_provider"
+
 
 def _model_config_to_dict(model_config_obj: Any) -> dict[str, Any]:
     if model_config_obj is None:
@@ -41,9 +45,25 @@ def _copy_extra_body(value: Any) -> dict[str, Any]:
 
 def _runtime_config_copy(model_config_dict: dict[str, Any]) -> dict[str, Any]:
     runtime_model_config = dict(model_config_dict)
-    # Internal hint only; must not be sent as a raw OpenAI SDK parameter.
-    runtime_model_config.pop("reasoning_level", None)
+    # Internal hints only; must not be sent as raw OpenAI SDK parameters.
+    runtime_model_config.pop(_REASONING_LEVEL_KEY, None)
+    runtime_model_config.pop(_REASONING_PROVIDER_KEY, None)
     return runtime_model_config
+
+
+def _merge_reasoning_level_override(
+    model_config_dict: dict[str, Any],
+    reasoning_level_override: Any,
+) -> dict[str, Any]:
+    """per-request 档位合并：合法档位覆盖配置值；auto/空/非法视为不覆盖。"""
+    if reasoning_level_override is None:
+        return model_config_dict
+    override_level = normalize_reasoning_level(reasoning_level_override)
+    if override_level is None:
+        return model_config_dict
+    merged = dict(model_config_dict)
+    merged[_REASONING_LEVEL_KEY] = override_level
+    return merged
 
 
 def _has_explicit_thinking_fields(model_config: dict[str, Any]) -> bool:
@@ -98,14 +118,18 @@ def inject_reasoning_params(
     *,
     model_client_config: dict[str, Any],
     model_config_obj: Any,
+    reasoning_level_override: Any = None,
 ) -> dict[str, Any]:
-    model_config_dict = _model_config_to_dict(model_config_obj)
+    model_config_dict = _merge_reasoning_level_override(
+        _model_config_to_dict(model_config_obj),
+        reasoning_level_override,
+    )
     runtime_model_config = _runtime_config_copy(model_config_dict)
-    # Explicit vendor fields win: strip reasoning_level only, do not rewrite.
+    # Explicit vendor fields win: strip internal hints only, do not rewrite.
     if _has_explicit_thinking_fields(model_config_dict):
         return runtime_model_config
 
-    level = normalize_reasoning_level(model_config_dict.get("reasoning_level"))
+    level = normalize_reasoning_level(model_config_dict.get(_REASONING_LEVEL_KEY))
     if level is None:
         return runtime_model_config
 
@@ -116,6 +140,7 @@ def inject_reasoning_params(
             or model_client_config.get("base_url")
         ),
         model_name=model_client_config.get("model_name"),
+        explicit_provider=model_config_dict.get(_REASONING_PROVIDER_KEY),
     )
     if target is None:
         return runtime_model_config
@@ -139,7 +164,8 @@ def _build_model_request_kwargs(
     request_kwargs = _model_config_to_dict(model_config_obj)
     request_kwargs.pop("model", None)
     request_kwargs.pop("model_name", None)
-    request_kwargs.pop("reasoning_level", None)
+    request_kwargs.pop(_REASONING_LEVEL_KEY, None)
+    request_kwargs.pop(_REASONING_PROVIDER_KEY, None)
     request_kwargs["model"] = _resolve_model_name(model_name, model_config_obj)
     return request_kwargs
 
@@ -149,6 +175,7 @@ def build_reasoning_model_request_kwargs(
     model_client_config: dict[str, Any],
     model_config_obj: Any,
     model_name: str,
+    reasoning_level_override: Any = None,
 ) -> dict[str, Any]:
     effective_model_name = _resolve_model_name(model_name, model_config_obj)
     reasoning_client_config = dict(model_client_config or {})
@@ -157,6 +184,7 @@ def build_reasoning_model_request_kwargs(
     runtime_model_config = inject_reasoning_params(
         model_client_config=reasoning_client_config,
         model_config_obj=model_config_obj,
+        reasoning_level_override=reasoning_level_override,
     )
     return _build_model_request_kwargs(
         model_name=effective_model_name,
