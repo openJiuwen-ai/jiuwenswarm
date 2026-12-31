@@ -193,7 +193,7 @@ def test_smart_graph_rejects_missing_llm_analysis_sections() -> None:
 
 
 @pytest.mark.asyncio
-async def test_director_graph_design_rejects_empty_model_text(
+async def test_director_storyboard_rejects_empty_model_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from jiuwenswarm.server.runtime.designer import orchestration
@@ -216,11 +216,11 @@ async def test_director_graph_design_rejects_empty_model_text(
     }
 
     with pytest.raises(DesignerLlmError):
-        await orchestration.Director().design_execution_graph(graph)
+        await orchestration.Director().author_storyboard(graph)
 
 
 @pytest.mark.asyncio
-async def test_director_reviews_reject_nonthrowing_model_failures(
+async def test_director_authors_reject_nonthrowing_model_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from jiuwenswarm.server.runtime.designer import orchestration
@@ -239,7 +239,7 @@ async def test_director_reviews_reject_nonthrowing_model_failures(
         },
     }
     with pytest.raises(DesignerLlmError):
-        await director.review_brief(brief_graph)
+        await director.author_creative_brief(brief_graph)
 
     storyboard_graph = {
         "description": "Lead opens the door.",
@@ -251,7 +251,7 @@ async def test_director_reviews_reject_nonthrowing_model_failures(
         },
     }
     with pytest.raises(DesignerLlmError):
-        await director.review_storyboard_once(storyboard_graph, node_states=None)
+        await director.author_storyboard(storyboard_graph)
 
 
 _SLOT_FIELDS = ("ENABLED", "API_KEY", "API_BASE", "MODEL_NAME", "PROTOCOL")

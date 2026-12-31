@@ -117,6 +117,16 @@ def test_default_template_per_type():
     assert "'agent_template': 'brief'" in normalized
 
 
+def test_compile_log_uses_scheduled_nodes_only(caplog):
+    graph = _chain_graph()
+    graph["nodes"][0]["config"]["prompt"] = "label='invented', phase='v900'"
+    with caplog.at_level("INFO", logger="jiuwenswarm.server.runtime.design.graph_compiler"):
+        GraphScriptCompiler().compile(graph, {}, run_id="run_1")
+    calls = [line for line in caplog.messages if line.startswith("[design-compile]")]
+    assert len(calls) == 2
+    assert all(f"node={node} phase=v" in call for node, call in zip(("n1", "n2"), calls))
+
+
 def test_member_calls_carry_ticket_and_output_schema():
     src = GraphScriptCompiler().compile(_chain_graph(), {}, run_id="run_1")
     assert "NODE_OUTPUT_SCHEMA = {" in src

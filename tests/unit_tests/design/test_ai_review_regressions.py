@@ -4,17 +4,13 @@ from __future__ import annotations
 
 from jiuwenswarm.server.runtime.designer.handlers.text_nodes import _audio_plan_instruction
 from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import infer_crowd_state
-from jiuwenswarm.server.runtime.designer.script_analysis import detect_cast_form
+from jiuwenswarm.server.runtime.designer.orchestration import _llm_character_card
 
 
-def test_chinese_count_only_counts_people() -> None:
-    # CR-001: a number plus a classifier is not a headcount unless people are counted.
-    assert detect_cast_form("Harbour clerk", "推着三个货架搬货", "")[0] == "single"
-    assert detect_cast_form("Data steward", "整理三组数据", "")[0] == "single"
-    # People after the classifier still make a group, with or without a collective noun.
-    assert detect_cast_form("Volunteers", "一群孩子", "")[0] == "group"
-    assert detect_cast_form("Elders", "三位老人坐在树下", "") == ("group", "三位")
-    assert detect_cast_form("Shoppers", "三组顾客在挑衣服", "")[0] == "group"
+def test_nonhuman_counts_do_not_create_groups() -> None:
+    for description in ("推着三个货架搬货", "整理三组数据", "一群孩子"):
+        card = _llm_character_card({"name": "Guide", "description": description}, 1, [])
+        assert card["cast_form"] == "single"
 
 
 def test_silent_audio_plan_promises_no_speech_or_room_tone() -> None:

@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     DesignerExecutionRun,
@@ -25,7 +27,6 @@ from jiuwenswarm.common.schema.designer_graph import (
     normalize_execution_graph,
     normalize_execution_run,
     apply_incoming_layouts,
-    preserve_expanded_shot_nodes,
     preserve_nodes_added_since,
     preserve_node_output_refs,
     storage_component,
@@ -136,8 +137,67 @@ def reload_graph_inplace(graph: dict[str, Any] | None) -> bool:
     return True
 
 
+def preserve_expanded_shot_nodes(incoming, existing):
+    """A stale bootstrap save must retain uploads attached to expanded shots."""
+    from jiuwenswarm.common.schema.designer_graph import (
+        is_concat_video_source, node_pipeline, preserve_expanded_shot_nodes as preserve_expansion,
+    )
+    from jiuwenswarm.server.runtime.designer.pipeline.storyboard_inputs import isolate_generated_clips
+
+    restored = preserve_expansion(incoming, existing)
+    if restored is incoming or not existing:
+        return restored
+    nodes = {node["id"]: node for node in restored["nodes"]}
+    edges = restored["edges"]
+    pairs = {(edge["source"], edge["target"]) for edge in edges}
+    for edge in existing.get("edges") or []:
+        source, target = edge["source"], edge["target"]
+        if (source, target) in pairs or target not in nodes or not is_concat_video_source(nodes.get(source)):
+            continue
+        if node_pipeline(nodes[target]) != "clip" or node_pipeline(nodes[source]) in {"clip", "compose"}:
+            continue
+        edges.append(dict(edge))
+        pairs.add((source, target))
+        inputs = nodes[target].setdefault("config", {}).setdefault("inputs", [])
+        if source not in inputs:
+            inputs.append(source)
+    isolate_generated_clips(restored)
+    return restored
+
+
+def _production_graph(raw):
+    from jiuwenswarm.server.runtime.designer.pipeline.storyboard_inputs import reconcile_storyboard_inputs
+
+    graph = normalize_execution_graph(raw)
+    from jiuwenswarm.server.runtime.designer.handlers.text_nodes import parse_storyboard_shots, sync_shot_nodes_from_storyboard_markdown
+
+    approved = (graph.get("metadata") or {}).get("approved_storyboard")
+    if approved and not graph["metadata"].get("structured_storyboard") and parse_storyboard_shots(approved):
+        sync_shot_nodes_from_storyboard_markdown(graph, approved, refresh_drafts=False)
+    else:
+        reconcile_storyboard_inputs(graph)
+    return graph
+
+
 class DesignerGraphStore:
     """File-backed store for Designer graphs and execution runs."""
+
+    @staticmethod
+    def update_existing(graph_id, update):
+        """Read, compare and patch the latest graph in a single store transaction."""
+        path = _record_path(_graphs_dir(), graph_id)
+        if path is None:
+            return None
+        with _STORE_LOCK, FileLock(str(path) + ".lock"):
+            if not path.is_file():
+                return None
+            graph = _production_graph(_read_json(path))
+            if not update(graph):
+                return graph
+            graph = _production_graph(graph)
+            graph["updated_at"] = utc_now_ms()
+            _atomic_write_json(path, dict(graph))
+            return graph
 
     @staticmethod
     def save_graph(
@@ -147,7 +207,7 @@ class DesignerGraphStore:
         path = _record_path(_graphs_dir(), normalized["graph_id"])
         if path is None:
             raise DesignerGraphValidationError("graph_id must not contain path separators")
-        with _STORE_LOCK:
+        with _STORE_LOCK, FileLock(str(path) + ".lock"):
             if path.is_file():
                 try:
                     existing = normalize_execution_graph(_read_json(path))
@@ -160,6 +220,27 @@ class DesignerGraphStore:
                         normalized = preserve_expanded_shot_nodes(normalized, existing)
                         normalized = preserve_nodes_added_since(normalized, existing)
                         normalized = preserve_node_output_refs(normalized, existing)
+                        # Only the guarded selection/publish transaction owns
+                        # an active media attempt. Older whole-graph saves may
+                        # still carry useful edits to other nodes.
+                        before = {n["id"]: n for n in existing.get("nodes") or []}
+                        for n in normalized.get("nodes") or []:
+                            old = before.get(n["id"], {})
+                            old_cfg = old.get("config") or {}
+                            attempt = old_cfg.get("selected_media_attempt")
+                            if not attempt:
+                                continue
+                            cfg = n.setdefault("config", {})
+                            if cfg.get("selected_media_attempt") != attempt:
+                                cfg["selected_media_attempt"] = attempt
+                                for key in ("submitted_request", "render_observation", "last_wan_prompt",
+                                            "reference_binding", "reference_manifest", "regenerate_packet"):
+                                    if key in old_cfg:
+                                        cfg[key] = old_cfg[key]
+                                if old.get("output_ref"):
+                                    n["output_ref"] = old["output_ref"]
+                            if old_cfg.get("superseded_media"):
+                                cfg["superseded_media"] = old_cfg["superseded_media"]
                         from jiuwenswarm.server.runtime.designer.user_references import (
                             reapply_user_reference_routes,
                             reconcile_user_reference_removals,
@@ -168,6 +249,7 @@ class DesignerGraphStore:
                         reconcile_user_reference_removals(normalized, existing, reference_upload=reference_upload)
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
             normalized["updated_at"] = utc_now_ms()
+            normalized = _production_graph(normalized)
             _atomic_write_json(path, dict(normalized))
         return normalized
 
@@ -183,7 +265,7 @@ class DesignerGraphStore:
                 logger.warning("Failed to read designer graph %s: %s", graph_id, exc)
                 return None
         try:
-            return normalize_execution_graph(raw)
+            return _production_graph(raw)
         except DesignerGraphValidationError as exc:
             logger.warning("Invalid designer graph %s: %s", graph_id, exc)
             return None
@@ -196,7 +278,7 @@ class DesignerGraphStore:
             for path in sorted(_graphs_dir().glob("*.json")):
                 try:
                     raw = _read_json(path)
-                    graph = normalize_execution_graph(raw)
+                    graph = _production_graph(raw)
                 except ValueError:
                     continue
                 if wanted and graph.get("project_id") != wanted:

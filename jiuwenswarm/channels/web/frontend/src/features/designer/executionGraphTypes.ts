@@ -316,6 +316,7 @@ export type DesignerMediaCapabilities = {
     resolutions: string[];
     default_ratio: string;
     default_resolution: string;
+    supported_durations?: number[];
     min_sec: number;
     max_sec: number;
     default_sec: number;

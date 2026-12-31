@@ -14,38 +14,7 @@ Used by Wan binding, staging locks, leaf skills, and call-time locks.
 
 from __future__ import annotations
 
-import re
 from typing import Any
-
-# Universal contact verbs → pose tokens (any furniture / prop / floor — not dinner-only).
-_POSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:sit(?:s|ting)?|seated|sat)\b", re.I), "seated_on_surface"),
-    (re.compile(r"\b(?:kneel(?:s|ing)?|knelt)\b", re.I), "kneeling_on_surface"),
-    (re.compile(r"\b(?:lie|lies|lying|lay|reclining)\b", re.I), "reclining_on_surface"),
-    (re.compile(r"\b(?:lean(?:s|ing)?|leant|leaned)\b", re.I), "leaning_on_support"),
-    (
-        re.compile(r"\b(?:stand(?:s|ing)?|stood)\s+(?:at|by|beside|near|behind|in front of)\b", re.I),
-        "standing_beside_support",
-    ),
-    (re.compile(r"\b(?:hold(?:s|ing)?|held|grasp(?:s|ing)?|clutch(?:es|ing)?)\b", re.I), "holding_prop"),
-    (
-        re.compile(r"\b(?:walk(?:s|ing)?|exit(?:s|ing)?|enter(?:s|ing)?|leave|leaves|leaving)\b", re.I),
-        "standing_and_moving",
-    ),
-    (re.compile(r"\b(?:crouch(?:es|ing)?|squat(?:s|ting)?)\b", re.I), "crouching_on_surface"),
-]
-
-
-def infer_pose_from_action(action: str, *, fallback: str = "engaged_in_beat") -> str:
-    """Map generic action language → pose token (domain-agnostic)."""
-    text = str(action or "").strip()
-    if not text:
-        return fallback
-    for pat, pose in _POSE_PATTERNS:
-        if pat.search(text):
-            return pose
-    return fallback
-
 
 def contact_anti_penetration_clause(*, for_clip: bool = True) -> str:
     """Hard spatial physics for placing people into environment refs — any set."""

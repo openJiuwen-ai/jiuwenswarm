@@ -2,7 +2,7 @@
 """Read the video format a user asked for in their first prompt.
 
 A short structured LLM call reads aspect ratio, resolution, and total runtime,
-including indirect wording ("抖音竖版", "a minute and a half"). The regexes
+including indirect wording ("抖音竖版", "a minute and a half"). Literal format tokens
 below only fill fields the model call could not answer. Fields the user did
 not state stay ``None``; ``media_settings_from_intent`` turns those into the
 video model's defaults. The runtime is a planning target for the storyboard
@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from dataclasses import dataclass, replace
 
 from jiuwenswarm.server.runtime.designer.media_settings import (
@@ -46,77 +45,69 @@ class MediaIntent:
     aspect_ratio: str | None = None
     resolution: str | None = None
     film_duration_sec: int | None = None
+    generate_scene_cards: bool | None = None
 
 
-_RATIO_RE = re.compile(r"(?<![\d.])(21|16|9|4|3|2|1)\s*[:xX：]\s*(9|16|3|4|2|1)(?![\d.])")
-_VERTICAL_RE = re.compile(r"\b(?:vertical|tiktok|reels|shorts|portrait\s+video)\b|竖屏|竖版|竖向", re.I)
-_HORIZONTAL_RE = re.compile(r"\b(?:horizontal|landscape\s+video|widescreen)\b|横屏|横版", re.I)
-_SQUARE_RE = re.compile(r"\bsquare\s+(?:frame|video|format)\b|方形|正方形", re.I)
-_ULTRAWIDE_RE = re.compile(r"\b(?:cinemascope|ultrawide|ultra-wide)\b|宽银幕", re.I)
-_RES_RE = re.compile(r"(?<![\d.])(480|720|768|1080)\s*[pP]\b|(?<![\d.])([24])\s*[kK]\b")
-_MIN_RE = re.compile(r"(?P<n>\d{1,3}(?:\.\d+)?)\s*(?:-|–)?\s*(?:minutes?|mins?|min|分钟)", re.I)
-_SEC_RE = re.compile(r"(?P<n>\d{1,4}(?:\.\d+)?)\s*(?:-|–)?\s*(?:seconds?|secs?|sec|秒钟?)", re.I)
-_SEC_COMPACT_RE = re.compile(r"\b(?P<n>\d{1,3})\s*s\b", re.I)
-_RANGE_SEC_RE = re.compile(
-    r"(?P<a>\d{1,4}(?:\.\d+)?)\s*(?:-|–|to)\s*(?P<b>\d{1,4}(?:\.\d+)?)\s*(?:seconds?|secs?|sec|秒钟?)",
-    re.I,
-)
+def _numbers(text: str):
+    """Yield decimal measurements and the following unit, keeping whole numeric tokens."""
+    from itertools import groupby
+
+    body = str(text or "").casefold()
+    start = 0
+    for numeric, group in groupby(body, lambda ch: ch.isdecimal() or ch == "."):
+        part = "".join(group)
+        end = start + len(part)
+        if numeric and len(part) <= 10 and part.replace(".", "", 1).isdecimal():
+            yield part, body[end:].lstrip()
+        start = end
 
 
 def prompt_ratio(text: str) -> str | None:
-    """Aspect ratio stated in ``text`` by number or by format name."""
-    body = str(text or "")
-    match = _RATIO_RE.search(body)
-    if match:
-        candidate = f"{match.group(1)}:{match.group(2)}"
-        if candidate in INTENT_RATIOS:
-            return candidate
-    if _VERTICAL_RE.search(body):
-        return "9:16"
-    if _ULTRAWIDE_RE.search(body):
-        return "21:9"
-    if _SQUARE_RE.search(body):
-        return "1:1"
-    if _HORIZONTAL_RE.search(body):
-        return "16:9"
-    return None
+    from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import _mentions_name
+
+    for width, tail in _numbers(text):
+        if tail.startswith((":", "：", "x")):
+            right = tail[1:].lstrip()
+            height = right[:len(right) - len(right.lstrip("0123456789"))]
+            candidate = f"{width}:{height}"
+            if candidate in INTENT_RATIOS:
+                return candidate
+    labels = {
+        "9:16": ("vertical", "tiktok", "reels", "shorts", "portrait video", "竖屏", "竖版", "竖向"),
+        "21:9": ("cinemascope", "ultrawide", "ultra-wide", "宽银幕"),
+        "1:1": ("square frame", "square video", "square format", "方形", "正方形"),
+        "16:9": ("horizontal", "landscape video", "widescreen", "横屏", "横版"),
+    }
+    return next((ratio for ratio, cues in labels.items() if any(_mentions_name(text, c) for c in cues)), None)
 
 
 def prompt_resolution(text: str) -> str | None:
-    match = _RES_RE.search(str(text or ""))
-    if not match:
-        return None
-    return f"{match.group(1)}p" if match.group(1) else f"{match.group(2)}k"
+    for number, tail in _numbers(text):
+        candidate = number + tail[:1]
+        if candidate in INTENT_RESOLUTIONS and not (tail[1:2].isascii() and tail[1:2].isalnum()):
+            return candidate
+    return None
 
 
 def prompt_duration_sec(text: str) -> int | None:
-    """Total runtime stated in ``text`` in seconds, or None."""
-    body = str(text or "").strip()
-    if not body:
-        return None
-    found: list[int] = []
-    for m in _MIN_RE.finditer(body):
-        sec = int(round(float(m.group("n")) * 60.0))
-        if 60 <= sec <= _MAX_FILM_SEC:
-            found.append(sec)
-    for m in _RANGE_SEC_RE.finditer(body):
-        a, b = float(m.group("a")), float(m.group("b"))
-        sec = int(round((a + b) / 2.0)) if b >= a else int(round(b))
-        if 1 <= sec <= _MAX_FILM_SEC:
-            found.append(sec)
-    for m in _SEC_RE.finditer(body):
-        sec = int(round(float(m.group("n"))))
-        if 1 <= sec <= _MAX_FILM_SEC:
-            found.append(sec)
-    if not found:
-        for m in _SEC_COMPACT_RE.finditer(body):
-            sec = int(m.group("n"))
-            if 2 <= sec <= 120:
-                found.append(sec)
-    return max(found) if found else None
+    durations, compact = [], []
+    for number, tail in _numbers(text):
+        unit = tail.lstrip("-– ").partition(" ")[0].strip(".,;:!?")
+        if unit.startswith("分钟") or unit in {"minutes", "minute", "mins", "min"}:
+            seconds = round(float(number) * 60)
+        elif unit.startswith("秒") or unit in {"seconds", "second", "secs", "sec"}:
+            seconds = round(float(number))
+        elif unit == "s" and 2 <= float(number) <= 120:
+            compact.append(round(float(number)))
+            continue
+        else:
+            continue
+        if 1 <= seconds <= _MAX_FILM_SEC:
+            durations.append(seconds)
+    return max(durations or compact, default=None)
 
 
-def regex_media_intent(prompt: str) -> MediaIntent:
+def literal_media_intent(prompt: str) -> MediaIntent:
     return MediaIntent(
         aspect_ratio=prompt_ratio(prompt),
         resolution=prompt_resolution(prompt),
@@ -126,9 +117,11 @@ def regex_media_intent(prompt: str) -> MediaIntent:
 
 def _intent_system() -> str:
     return (
-        "You read a video request and report only the output format the user asked for. "
+        "You read a video request and report the requested output format and scene assets. "
         "Output ONLY one JSON object: "
-        '{"aspect_ratio": null, "resolution": null, "film_duration_sec": null}. '
+        '{"aspect_ratio": null, "resolution": null, "film_duration_sec": null, "generate_scene_cards": null}. '
+        "Set generate_scene_cards=false only when the user excludes all generated scene sheets "
+        "or restricts visuals to existing uploads. Keep null for individual location exceptions. "
         f"aspect_ratio is one of {list(INTENT_RATIOS)} or null. "
         f"resolution is one of {list(INTENT_RESOLUTIONS)} or null. "
         "film_duration_sec is the total runtime in whole seconds or null. "
@@ -156,6 +149,7 @@ def _parse_llm_intent(text: str) -> MediaIntent:
         aspect_ratio=ratio if ratio in INTENT_RATIOS else None,
         resolution=resolution if resolution in INTENT_RESOLUTIONS else None,
         film_duration_sec=duration,
+        generate_scene_cards=False if parsed.get("generate_scene_cards") is False else None,
     )
 
 
@@ -169,9 +163,9 @@ def _merge(primary: MediaIntent, fallback: MediaIntent) -> MediaIntent:
 
 
 async def extract_media_intent(prompt: str, *, timeout_sec: float = 30.0) -> MediaIntent:
-    """Format the user asked for. Model call first, regexes for unanswered fields."""
+    """Format the user asked for. Model call first, literal tokens for unanswered fields."""
     text = str(prompt or "").strip()
-    fallback = regex_media_intent(text)
+    fallback = literal_media_intent(text)
     if not text:
         return fallback
     from jiuwenswarm.server.runtime.designer.model_tools import call_model_tool, model_text_or_raise

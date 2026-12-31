@@ -212,15 +212,8 @@ def media_capabilities(
         "video": {
             "configured_model": configured_model("video"),
             "backend": media_generation.slot_settings("video").backend,
-            "model_id": cap.model_id,
-            "provider": cap.provider,
-            "ratios": list(cap.ratios),
-            "resolutions": list(cap.resolutions),
+            **cap.as_dict(),
             "default_ratio": default_ratio(cap),
-            "default_resolution": cap.default_resolution,
-            "min_sec": cap.min_sec,
-            "max_sec": cap.max_sec,
-            "default_sec": cap.default_sec,
         },
         "image": {
             "configured_model": configured_model("image"),

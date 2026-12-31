@@ -165,12 +165,15 @@ def stamp_creative_intent(
         _carry_intent_fields(slot_entry, read)
         slots.append(slot_entry)
     out = dict(analysis)
-    out["reference_reads"] = [dict(read) for read in (reads or []) if isinstance(read, dict)]
+    out["reference_reads"] = [{**read, "slot": index} for index, read in by_slot.items()]
     intent: dict[str, Any] = {
         "mode": MODE_REFERENCE,
         "slots": slots,
         "video_binding": video_binding_from_reads(reads),
     }
+    for slot in slots:
+        if slot["roles"] == [ROLE_STYLE] and slot.get("style_read"):
+            out["style_lock"] = {**(out.get("style_lock") or {}), **slot["style_read"]}
     out["creative_intent"] = intent
     return out
 
@@ -322,7 +325,9 @@ def _bindings_for(item: dict[str, Any], roles: list[str]) -> dict[str, str]:
     for role in roles:
         chosen = str(raw.get(role) or "").strip().lower()
         if chosen not in BINDINGS:
-            chosen = single if single in BINDINGS else BINDING_VERBATIM
+            # A legacy subject-only route identified the sheet to draw.
+            default = BINDING_VERBATIM if item.get("roles") else BINDING_CONDITION
+            chosen = single if single in BINDINGS else default
         out[role] = chosen
     return out
 

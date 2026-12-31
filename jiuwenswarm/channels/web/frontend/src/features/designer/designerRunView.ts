@@ -10,11 +10,60 @@ export function isActiveDesignerRun(status: string | undefined): boolean {
 
 // Provider wordings: MiniMax "1026 content blocked by moderation", DashScope
 // "DataInspectionFailed", ModelArk "*SensitiveContentDetected".
-const MODERATION_ERROR_PATTERN =
-  /content blocked|moderation|data_?inspection_?failed|sensitive_?content_?detected|sensitive content/i;
+function flagsPrivacy(lower: string): boolean {
+  return lower.includes('privacyinformation') || lower.includes('may contain real person')
+    || lower.includes('may contain a real person');
+}
 
 export function isDesignerModerationError(message: string | null | undefined): boolean {
-  return MODERATION_ERROR_PATTERN.test(String(message || ''));
+  const lower = String(message || '').toLowerCase();
+  const code = lower.split('_').join('');
+  return flagsPrivacy(lower) || lower.includes('content blocked') || lower.includes('moderation')
+    || lower.includes('sensitive content') || code.includes('datainspectionfailed')
+    || code.includes('sensitivecontentdetected');
+}
+
+function decimalIndex(value: string): string {
+  return value && [...value].every(c => c >= '0' && c <= '9') ? value : '';
+}
+
+/** Expose only a local reference label, never a provider request or its IDs. */
+export function designerModerationDetails(message: string | null | undefined) {
+  const error = String(message || '').trimEnd();
+  const privacy = flagsPrivacy(error.toLowerCase());
+  const marker = 'Reference image ';
+  const start = error.lastIndexOf(marker);
+  if (start >= 0 && error.endsWith('.') && (!start || !error[start - 1].trim())) {
+    const tail = error.slice(start + marker.length, -1);
+    const separator = tail.indexOf(': ');
+    const index = separator > 0 ? decimalIndex(tail.slice(0, separator)) : '';
+    const label = tail.slice(separator + 2);
+    if (index && label && label.length <= 160 && !label.includes('\n') && !label.includes('\r')) {
+      return { privacy, index, label };
+    }
+  }
+  const offset = error.indexOf('content[');
+  const end = error.indexOf(']', offset);
+  const index = offset >= 0 && end > offset ? decimalIndex(error.slice(offset + 'content['.length, end)) : '';
+  return { privacy, index, label: '' };
+}
+
+/** Keep provider diagnostics out of both the canvas message and its tooltip. */
+export function designerErrorMessage(message: string, language: string): string {
+  if (!isDesignerModerationError(message)) return message;
+  const { privacy, index, label } = designerModerationDetails(message);
+  const zh = language.toLowerCase().startsWith('zh');
+  if (!privacy) {
+    return zh
+      ? '模型的内容审核拦截了此次生成。请检查节点提示词与参考素材。'
+      : 'The provider blocked this generation during content review. Check the prompt and references.';
+  }
+  const reason = zh
+    ? '模型服务提示输入图片可能含有真人。请检查参考图并替换为符合要求的图片后重试。'
+    : 'The provider flagged a possible real person in an input image. Check the reference and replace it with an eligible image before retrying.';
+  if (!index) return reason;
+  const reference = zh ? '参考图 ' : 'Reference image ';
+  return reason + ' ' + reference + index + (label ? ' (' + label + ')' : '');
 }
 
 /** Prefer run-level error; fall back to the first failed node error. */

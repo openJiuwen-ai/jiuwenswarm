@@ -13,27 +13,20 @@ from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
     compose_practice_prompt,
     exited_names,
 )
-from jiuwenswarm.server.runtime.designer.script_analysis import detect_cast_form
+from jiuwenswarm.server.runtime.designer.orchestration import _llm_character_card
 from jiuwenswarm.server.runtime.designer.smart_graph import _specs_referenced_by_clips
 
 
-def test_chinese_headcount_needs_a_person_noun() -> None:
-    # "三位路人" counts people; an age and a duration are not headcounts.
-    assert detect_cast_form("\u8def\u4eba", "\u4e09\u4f4d\u8def\u4eba\u4ece\u8857\u89d2\u7ecf\u8fc7") == (
-        "group",
-        "\u4e09\u4f4d",
-    )
-    assert detect_cast_form("\u5f20\u4e09", "\u4ed6\u5df2\u7ecf\u4e94\u5341\u5c81\u4e86") == ("single", "")
-    assert detect_cast_form("\u738b\u4e94", "\u4ed6\u8981\u7b49\u4e09\u5c0f\u65f6") == ("single", "")
+def test_chinese_headcount_is_kept_as_authored() -> None:
+    raw = {"name": "路人", "cast_form": "group", "cast_group_size": "三位"}
+    card = _llm_character_card(raw, 1, [])
+    assert (card["cast_form"], card["cast_group_size"]) == ("group", "三位")
 
 
 def test_shared_look_crowd_is_a_group_not_one_stand_in() -> None:
-    # A collective name or plural noun draws the group; one named person stays single.
-    assert detect_cast_form("Porters", "four-man uniform group") == ("group", "")
-    assert detect_cast_form("Commuters", "muted raincoats and jackets") == ("group", "")
-    assert detect_cast_form("Elder", "a man aged fifty to seventy-five") == ("single", "")
-    # "one adult passer-by" describes a member, the collective name still wins.
-    assert detect_cast_form("\u8def\u4eba", "one adult passer-by")[0] == "group"
+    for name in ("Porters", "Commuters", "路人"):
+        raw = {"name": name, "description": "one adult passer-by", "cast_form": "group"}
+        assert _llm_character_card(raw, 1, [])["cast_form"] == "group"
 
 
 def test_crowd_exit_and_return_come_from_events_not_from_prose() -> None:

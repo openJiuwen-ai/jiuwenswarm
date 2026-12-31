@@ -11,7 +11,7 @@ from jiuwenswarm.server.runtime.designer.media_intent import (
     MediaIntent,
     extract_media_intent,
     media_settings_from_intent,
-    regex_media_intent,
+    literal_media_intent,
 )
 from jiuwenswarm.agents.harness.common.tools.gen_toolkits import MODELARK
 from jiuwenswarm.server.runtime.designer.pipeline.image_capacity import image_capacity_for
@@ -29,8 +29,8 @@ from jiuwenswarm.server.runtime.designer.pipeline.model_capacity import capacity
         ("a father and son talk at dinner", MediaIntent()),
     ],
 )
-def test_regex_reads_explicit_format(prompt: str, expected: MediaIntent) -> None:
-    assert regex_media_intent(prompt) == expected
+def test_literal_reads_explicit_format(prompt: str, expected: MediaIntent) -> None:
+    assert literal_media_intent(prompt) == expected
 
 
 async def test_model_answer_wins_and_patterns_fill_gaps(monkeypatch: pytest.MonkeyPatch) -> None:

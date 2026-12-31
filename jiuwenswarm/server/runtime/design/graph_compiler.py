@@ -32,6 +32,7 @@ keeping single-node chains byte-identical to the serial form.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,8 @@ from jiuwenswarm.common.schema.designer_graph import (
     node_uses_agent_runtime,
 )
 from jiuwenswarm.server.runtime.designer.handlers.common import path_from_uri
+
+logger = logging.getLogger(__name__)
 
 _FROZEN_TEXT_MAX_CHARS = 20000
 
@@ -244,6 +247,9 @@ def unready_upstream_nodes(
     a failed run. Full runs (``node_ids=None``) and handler-only ancestors are
     always ready.
     """
+    from jiuwenswarm.server.runtime.designer.pipeline.storyboard_inputs import isolate_generated_clips
+
+    isolate_generated_clips(graph)
     if node_ids is None:
         return []
     nodes_by_id = {
@@ -347,6 +353,9 @@ class GraphScriptCompiler:
                 opens with the shot ticket the member tools resolve
                 (``shot_ticket: design:{graph}:{run}:{node}``).
         """
+        from jiuwenswarm.server.runtime.designer.pipeline.storyboard_inputs import isolate_generated_clips
+
+        isolate_generated_clips(graph)
         self._run_id = str(run_id or "")
         self._graph_id = str(graph.get("graph_id") or "")
         nodes_by_id = {
@@ -613,6 +622,8 @@ class GraphScriptCompiler:
         options_expr = ", ".join(
             f"{json.dumps(key)}: {value}" for key, value in options.items()
         )
+        if self._run_id:
+            logger.info("[design-compile] run=%s node=%s phase=v%s", self._run_id, node_id, version)
         return (
             f"{prompt_expr}, label={json.dumps(node_id, ensure_ascii=False)}, "
             f"phase={json.dumps(f'v{version}', ensure_ascii=False)}, "
