@@ -246,8 +246,11 @@ def _extract_json_object(text: Any) -> dict[str, Any]:
             parsed = json.loads(snippet)
             if isinstance(parsed, dict):
                 return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "action._extract_json_object ignored Exception: %s",
+                type(exc).__name__,
+            )
     return {}
 
 

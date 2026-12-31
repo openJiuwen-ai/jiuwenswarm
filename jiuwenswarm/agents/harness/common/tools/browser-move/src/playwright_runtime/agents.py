@@ -30,8 +30,11 @@ def _resolve_tool_timeout_s(default_s: float = 180.0) -> float:
         parsed = float(raw)
         if parsed > 0:
             return parsed
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as exc:
+        logger.debug(
+            "agents._resolve_tool_timeout_s ignored (TypeError, ValueError): %s",
+            type(exc).__name__,
+        )
     return default_s
 
 

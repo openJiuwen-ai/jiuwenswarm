@@ -59,8 +59,11 @@ class BrowserMoveStdioClient(StdioClient):
             parsed = float(timeout)
             if parsed > 0:
                 return parsed
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as exc:
+            logger.debug(
+                "stdio_client._resolve_timeout ignored (TypeError, ValueError): %s",
+                type(exc).__name__,
+            )
         return configured
 
     @staticmethod
@@ -247,8 +250,11 @@ class BrowserMoveStdioClient(StdioClient):
                         "subprocess pipe may leak. task=%r",
                         leaked_owner_task,
                     )
-            except (asyncio.CancelledError, Exception):
-                pass
+            except (asyncio.CancelledError, Exception) as exc:
+                logger.debug(
+                    "stdio_client._force_close ignored (asyncio.CancelledError, Exception): %s",
+                    type(exc).__name__,
+                )
         self._owner_task = None
         self._session = None
         self._client = None
