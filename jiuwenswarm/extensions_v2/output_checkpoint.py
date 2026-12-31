@@ -18,6 +18,13 @@ class Limits:
     buffer_bytes: int = 262144
 
 
+def _limit(key, default, minimum, maximum):
+    value = int(os.environ.get("JIUWEN_OUTPUT_CHECKPOINT_" + key, str(default)))
+    if not minimum <= value <= maximum:
+        raise ValueError(key)
+    return value
+
+
 def _number(pattern, name, minimum, maximum):
     value = pattern.get(name)
     if type(value) is not int or not minimum <= value <= maximum:
@@ -65,13 +72,26 @@ class OutputBindings:
         self.entries = {}
         self.manager = None
         self.limits = Limits()
+        try:
+            self.limits = Limits(
+                scan=_limit("SCAN_MS", 250, 1, 2000) / 1000,
+                background=_limit("TASK_MS", 30000, 1, 120000) / 1000,
+                finish=_limit("FINISH_MS", 3000, 1, 10000) / 1000,
+                buffer_bytes=_limit("BUFFER_BYTES", 262144, 1024, 4194304),
+            )
+            parallel = _limit("CONCURRENCY", 2, 1, 16)
+        except ValueError:
+            # Do not break server startup or silently remove resource bounds.
+            parallel = 0
         self.packages = set(
             filter(None, os.getenv("JIUWEN_OUTPUT_CHECKPOINT_PACKAGES", "").split(","))
         )
         self.sessions = set(
             filter(None, os.getenv("JIUWEN_OUTPUT_CHECKPOINT_SESSIONS", "").split(","))
         )
-        self.slots = asyncio.Semaphore(2)
+        if not parallel:
+            self.packages.clear()
+        self.slots = asyncio.Semaphore(parallel)
 
     def allowed(self, package, session_id):
         return bool(
@@ -137,6 +157,13 @@ class OutputBindings:
                     and self.allowed(metadata.package_id, ctx.session_id)
                 )
 
+            def guard(current):
+                return (
+                    self.manager.is_active_invocation(current)
+                    and runtime.invocation_generation(current) == generation
+                )
+
+            inv.invocation_guard = guard
             inv.authorized = live
             inv.ops = ops
             result = await handler(event, ops, next_handler)

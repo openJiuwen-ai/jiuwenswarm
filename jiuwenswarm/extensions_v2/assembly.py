@@ -384,6 +384,7 @@ async def shutdown_extensions() -> None:
         assembly = _ASSEMBLY
         if assembly is None:
             return
+        assembly.bus.output.clear()
         try:
             await assembly.bus.trigger(Event(SERVER_END, ServerEndInput(reason="worker_exit")))
         except Exception:
