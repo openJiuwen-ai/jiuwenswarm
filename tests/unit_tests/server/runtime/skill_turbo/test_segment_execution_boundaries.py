@@ -19,6 +19,54 @@ from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextM
 from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
 
 
+def test_snapshot_ignores_only_turbo_runtime_logs(segment):
+    root = segment.skill
+    before = execution_snapshot(root)
+    logs = root / 'turbo/logs'
+    (logs / 'run').mkdir(parents=True)
+    session = logs / 'session.log'
+    session.write_bytes(b'first')
+    (logs / 'run/jiuwen.log').write_bytes(b'run')
+    assert execution_snapshot(root) == before
+    session.rename(logs / 'session.log.1')
+    session.write_bytes(b'next')
+    (logs / 'run/jiuwen.log').unlink()
+    assert execution_snapshot(root) == before
+
+
+@pytest.mark.parametrize('relative', ['turbo/Logs', 'turbo/LOGS', 'Turbo/logs'])
+def test_snapshot_tracks_log_directory_case_variants(tmp_path, relative):
+    (tmp_path / 'SKILL.md').touch()
+    path = tmp_path / relative / 'example.log'
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'first')
+    before = execution_snapshot(tmp_path)
+    path.write_bytes(b'next')
+    assert execution_snapshot(tmp_path) != before
+
+
+@pytest.mark.parametrize('relative', [
+    'references/logs/example.log', 'turbo/meta.json', 'turbo/accelerators.json', 'turbo/turbo_codes/demo/accel_prep.py',
+])
+def test_snapshot_tracks_definition_changes(segment, relative):
+    path = segment.skill / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    before = execution_snapshot(segment.skill)
+    with path.open('ab') as stream:
+        stream.write(b' ')
+    assert execution_snapshot(segment.skill) != before
+
+
+def test_snapshot_rejects_linked_runtime_logs(segment, monkeypatch):
+    logs = segment.skill / 'turbo/logs'
+    logs.mkdir()
+    original = Path.is_symlink
+    monkeypatch.setattr(Path, 'is_symlink', lambda path: path == logs or original(path))
+    with pytest.raises(ValueError, match='execution_source_symlink_directory'):
+        execution_snapshot(segment.skill)
+
+
 async def test_segment_returns_repair_request_in_explicit_result_state(segment):
     segment.control['root_output'] = {'repair_stage': 'outline', 'issues': ['missing content']}
     policy = {'source': 'original',
