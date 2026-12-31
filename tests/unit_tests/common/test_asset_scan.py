@@ -625,6 +625,7 @@ def test_rest_channel_uploads_polls_and_maps_none_to_generic_observed(tmp_path: 
     assert outcome.scan_id == "scan-42"
     assert requests[0] == ("POST", "/scans")
     assert ("GET", "/scans/scan-42") in requests
+    assert ("DELETE", "/scans/scan-42") not in requests
     fields = classify_scan_outcome(asset, outcome, _cfg())
     assert fields["status"] == "degraded"
 
@@ -662,6 +663,140 @@ def test_rest_connection_error_is_unavailable(tmp_path: Path):
     assert outcome.unavailable is True
     fields = classify_scan_outcome(asset, outcome, _cfg())
     assert fields["status"] == "unavailable"
+
+
+def test_scan_transport_defaults_match_skillhub():
+    assert mod.DEFAULT_SCAN_TIMEOUT_SECONDS == 300.0
+    assert mod.DEFAULT_POLL_INTERVAL_SECONDS == 1.0
+
+
+def test_rest_polls_pending_statuses_and_pending_404_without_delete(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    requests: list[tuple[str, str]] = []
+    polls = {"n": 0}
+    pending_404 = {"error": "scan_not_found", "details": "Scan has not completed yet"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json={"scan_id": "scan-pending", "status": "queued"})
+        assert request.method == "GET"
+        polls["n"] += 1
+        if polls["n"] == 1:
+            return httpx.Response(200, json={"scan_id": "scan-pending", "status": "queued", "risks": None})
+        if polls["n"] == 2:
+            return httpx.Response(
+                200,
+                json={"scan_id": "scan-pending", "status": "running", "risks": [{"severity": "high"}]},
+            )
+        if polls["n"] == 3:
+            return httpx.Response(200, json={"scan_id": "scan-pending", "status": "pending", "risks": None})
+        if polls["n"] == 4:
+            return httpx.Response(200, json={"scan_id": "scan-pending", "status": "in_progress", "risks": None})
+        if polls["n"] == 5:
+            return httpx.Response(404, json={"detail": pending_404})
+        if polls["n"] == 6:
+            return httpx.Response(404, json=pending_404)
+        return httpx.Response(
+            200,
+            json={"scan_id": "scan-pending", "status": "completed", "overall_risk_level": "none", "risks": []},
+        )
+
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
+    outcome = asyncio.run(
+        channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="http://scanner.local"))
+    )
+    assert outcome.source == "rest"
+    assert outcome.payload is not None and outcome.payload["status"] == "completed"
+    assert polls["n"] == 7
+    assert ("DELETE", "/scans/scan-pending") not in requests
+    assert classify_scan_outcome(asset, outcome, _cfg())["status"] == "passed"
+
+
+def test_rest_timeout_deletes_scan_best_effort(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json={"scan_id": "scan-timeout", "status": "running"})
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(200, json={"scan_id": "scan-timeout", "status": "pending"})
+
+    cfg = _cfg(skillscan_url="http://scanner.local", poll_interval_seconds=0.01, timeout_seconds=0.05)
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
+    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), cfg))
+    assert outcome.source == "none"
+    assert outcome.unavailable is True
+    assert "poll_timeout" in (outcome.error or "")
+    assert requests[-1] == ("DELETE", "/scans/scan-timeout")
+    assert classify_scan_outcome(asset, outcome, cfg)["status"] == "unavailable"
+
+
+def test_rest_poll_error_deletes_and_ignores_delete_failure(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json={"scan_id": "scan-err", "status": "running"})
+        if request.method == "DELETE":
+            raise httpx.ConnectError("delete boom", request=request)
+        raise httpx.ReadError("poll boom", request=request)
+
+    cfg = _cfg(skillscan_url="http://scanner.local", poll_interval_seconds=0.01, timeout_seconds=1.0)
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
+    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), cfg))
+    error = outcome.error or ""
+    assert outcome.source == "none"
+    assert outcome.unavailable is True
+    assert "poll_failed" in error and "ReadError" in error and "poll boom" in error
+    assert ("DELETE", "/scans/scan-err") in requests
+    assert classify_scan_outcome(asset, outcome, cfg)["status"] == "unavailable"
+
+
+def test_rest_immediate_create_result_does_not_delete(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        return httpx.Response(
+            202,
+            json={"scan_id": "scan-immediate", "status": "completed", "overall_risk_level": "none", "risks": []},
+        )
+
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
+    outcome = asyncio.run(
+        channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="http://scanner.local"))
+    )
+    assert outcome.source == "rest"
+    assert outcome.scan_id == "scan-immediate"
+    assert requests == [("POST", "/scans")]
+
+
+def test_rest_non_pending_404_is_diagnostic_terminal_without_delete(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json={"scan_id": "scan-missing", "status": "running"})
+        return httpx.Response(404, json={"detail": {"error": "scan_not_found", "details": "Scan expired"}})
+
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
+    outcome = asyncio.run(
+        channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="http://scanner.local"))
+    )
+    error = outcome.error or ""
+    assert outcome.source == "none"
+    assert outcome.unavailable is True
+    assert "poll_http_404" in error and "scan_not_found" in error and "Scan expired" in error
+    assert ("DELETE", "/scans/scan-missing") not in requests
 
 
 # ── Publish artifact scanning ────────────────────────────────────────────────
