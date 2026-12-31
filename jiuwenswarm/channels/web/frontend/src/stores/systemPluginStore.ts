@@ -51,6 +51,7 @@ export interface SystemPluginBatchResult {
   id: string;
   ok: boolean;
   skipped?: boolean;
+  pendingConflict?: boolean;
   code?: string;
   error?: string;
 }
@@ -470,16 +471,18 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
           if (!item) return { id, ok: false, error: 'INVALID_MANAGEMENT_RESPONSE' };
           return {
             id,
-            ok: item.ok !== false,
+            ok: item.ok !== false && item.pending_conflict !== true,
             skipped: item.skipped === true,
+            ...(item.pending_conflict ? { pendingConflict: true } : {}),
             ...(item.code ? { code: item.code } : {}),
             ...(item.error ? { error: item.error } : {}),
           };
         });
-        for (const result of results) {
-          if (result.ok && !result.skipped) applyEnabled(result.id, enable);
-        }
+        const confirmed = results.filter((result) => result.ok && !result.skipped);
+        for (const result of confirmed) applyEnabled(result.id, enable);
         await refresh();
+        // Re-apply after refresh so a stale snapshot cannot regress confirmed toggles.
+        for (const result of confirmed) applyEnabled(result.id, enable);
         const failed = results.find((result) => !result.ok);
         if (failed) set({ error: failed.error ?? null, errorCode: failed.code ?? null });
         return results;

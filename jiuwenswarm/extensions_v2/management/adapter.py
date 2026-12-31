@@ -435,8 +435,6 @@ async def _dispatch(
             card for card in packages
             if (card.get("packageId") or card.get("packageName") or card.get("id")) != BUNDLED_MEMORY_ID
         ]
-        if parsed.scope == "mine":
-            packages.append(_bundled_memory_detail(manager, state, install_dir))
         return _finalize_system_catalog(packages, parsed, cache=cache, degraded=degraded)
     if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
         state = await manager.query()
@@ -1268,7 +1266,12 @@ async def _batch_set_enabled(
         if card is None:
             results.append(_batch_failure(package_id, PackageNotFound(package_id), parsed.locale))
             continue
-        if bool(card.get("enabled")) == enable:
+        # A failed package keeps enabled=True in the ledger; it is not already enabled.
+        already_in_state = (
+            bool(card.get("enabled")) and card.get("overallStatus") != "failed"
+            if enable else not bool(card.get("enabled"))
+        )
+        if already_in_state:
             results.append({"package_id": package_id, "ok": True, "skipped": True})
             continue
         try:
