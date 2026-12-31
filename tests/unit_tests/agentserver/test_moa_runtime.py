@@ -1050,11 +1050,11 @@ async def test_runtime_close_propagates_transport_failure_without_primary_failur
     assert runtime._close_task.done()
 
 
-@pytest.mark.parametrize("use_jev", [False, True])
+@pytest.mark.parametrize("use_jev,anthropic_count", [(False, 0), (True, 0), (False, 1), (False, 3), (True, 1)])
 @pytest.mark.parametrize("configured_interval,checkpoint", [(None, 10), (3, 3)])
 @pytest.mark.asyncio
 async def test_moa_rail_emits_transient_reference_and_verification_status(
-    moa_config, monkeypatch, use_jev, configured_interval, checkpoint,
+    moa_config, monkeypatch, use_jev, anthropic_count, configured_interval, checkpoint,
 ):
     from openjiuwen.core.foundation.llm import AssistantMessage, Model, UserMessage
     from openjiuwen.core.foundation.llm.system_one import (
@@ -1082,6 +1082,8 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     model_calls = []
 
     async def invoke(model, *args, **kwargs):
+        if anthropic_count and model.model_config.model_name == "model-a":
+            assert "logprobs" not in kwargs and "top_logprobs" not in kwargs
         model_calls.append(model.model_config.model_name)
         return AssistantMessage(content="<c1>D</c1>")
 
@@ -1099,7 +1101,24 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
         )
     jev = AsyncMock(side_effect=score)
     monkeypatch.setattr(JevSystemOneClient, "system_one", jev)
-    runtime = await build_moa_runtime(moa_config, SELECTION)
+    if anthropic_count:
+        from openjiuwen.harness.moa import LlmVerifierProgressScorer
+        from jiuwenswarm.runtime.events import MoARequestPreparationError
+        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+        for entry in moa_config["models"]["defaults"][:anthropic_count]:
+            entry["model_client_config"]["api_mode"] = "anthropic_messages"
+        adapter = JiuWenSwarmDeepAdapter()
+        adapter._session_instance_mode = "agent.work.normal" if anthropic_count == 1 else "code"
+        adapter._instance_overrides = {"moa_model_selection": SELECTION, "moa_model_enabled": True}
+        if not use_jev and not hasattr(LlmVerifierProgressScorer, "for_anthropic_text"):
+            with pytest.raises(MoARequestPreparationError, match="OpenAI-compatible Chat"):
+                await adapter._prepare_moa_for_build(moa_config)
+            return
+        await adapter._prepare_moa_for_build(moa_config)
+        runtime = adapter._moa_runtime
+    else:
+        runtime = await build_moa_runtime(moa_config, SELECTION)
     mailbox = runtime.progress.open()
     session = SimpleNamespace(get_session_id=lambda: "moa-progress", write_stream=AsyncMock())
     model = runtime.aggregator
@@ -1155,6 +1174,52 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
             jev.assert_not_awaited()
     finally:
         await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,sub_mode", [("ptc", "work"), ("ptc.code.plan", None), ("agent", "auto_harness")])
+async def test_anthropic_text_scoring_excludes_other_profiles(moa_config, monkeypatch, mode, sub_mode):
+    from openjiuwen.core.common.exception.errors import BaseError
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    moa_config["models"]["defaults"][0]["model_client_config"]["client_provider"] = "Anthropic"
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._session_instance_mode = mode
+    adapter._session_instance_sub_mode = sub_mode
+    adapter._instance_overrides = {"moa_model_selection": SELECTION, "moa_model_enabled": True}
+    with pytest.raises(BaseError, match="OpenAI-compatible Chat"):
+        await adapter._prepare_moa_for_build(moa_config)
+
+
+@pytest.mark.asyncio
+async def test_single_agent_anthropic_scorer_init_error_survives_reload(moa_config, monkeypatch, tmp_path):
+    from openjiuwen.harness.moa import LlmVerifierProgressScorer
+    from jiuwenswarm.runtime.events import MoARequestPreparationError
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: tmp_path)
+    # Simulate an older core whose default verifier still rejects Messages.
+    monkeypatch.delattr(LlmVerifierProgressScorer, "for_anthropic_text", raising=False)
+    moa_config["models"]["defaults"][0]["model_client_config"]["client_provider"] = "Anthropic"
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._instance_overrides = {"moa_model_selection": SELECTION, "moa_model_enabled": True}
+    request = AgentRequest(
+        session_id="moa-init", request_id="failed", channel_id="web", req_method=ReqMethod.CHAT_SEND,
+        params={"mode": "agent.work.normal", "query": "hello"},
+    )
+    adapter.configure_initial_execution(model_name=None, request=request)
+    with pytest.raises(MoARequestPreparationError, match="OpenAI-compatible Chat"):
+        await adapter._prepare_moa_for_build(moa_config)
+    errors = [row for row in session_history.load_history_records(request.session_id)
+              if row.get("event_type") == "chat.error"]
+    assert len(errors) == 1
+    assert errors[0]["request_id"] == request.request_id
+    assert errors[0]["role"] == "assistant"
+    assert "123020" in errors[0]["content"]
 
 
 def test_moa_members_carry_the_caller_session_scope(moa_config):

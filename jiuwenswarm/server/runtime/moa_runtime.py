@@ -268,7 +268,7 @@ class MoARuntime:
 
 async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | dict,
                             *, can_access: Callable[[str, str], bool] | None = None,
-                            scope: str | None = None) -> MoARuntime:
+                            scope: str | None = None, allow_anthropic_text: bool = False) -> MoARuntime:
     from openjiuwen.core.foundation.llm.routing import get_model_group_models
     from openjiuwen.harness.moa import JevConfig, MoAConfig, VerifierConfig
 
@@ -335,11 +335,26 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
         ) for member in members[1:]
     )
     if verifier["type"] == "group_model":
+        from openjiuwen.core.common.exception.errors import BaseError
+        from openjiuwen.core.foundation.llm.reasoning import resolve_reasoning_protocol
+        from jiuwenswarm.runtime.events import MoARequestPreparationError
+
         runtime = MoARuntime(
             aggregator.model, None, fingerprint, aggregator.model_name,
             progress=progress, model_group_id=candidate["model_group_id"],
         )
-        scorer = ProgressLlmVerifierScorer(model=aggregator.model)
+        if (
+            allow_anthropic_text
+            and resolve_reasoning_protocol(aggregator.model.model_client_config) == "anthropic_messages"
+        ):
+            # Keep the original configuration error on cores predating text scoring.
+            factory = getattr(ProgressLlmVerifierScorer, "for_anthropic_text", ProgressLlmVerifierScorer)
+            try:
+                scorer = factory(model=aggregator.model)
+            except BaseError as exc:
+                raise MoARequestPreparationError(str(exc), code=exc.code) from exc
+        else:
+            scorer = ProgressLlmVerifierScorer(model=aggregator.model)
         scorer.progress = progress
         verifier_config = VerifierConfig(interval=verifier["interval"], n_evaluations=3)
         if on_demand:
