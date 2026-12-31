@@ -53,7 +53,6 @@ memory:
   # 【方案 2：环境变量覆盖】
   #   export MEMORY_ENGINE=external
   #   export MEMORY_EXTERNAL_PROVIDER=mem0
-  #   export MEM0_API_KEY=sk-xxx
   #
   # 【关闭外接记忆】
   #   把 memory.engine 改回 builtin 或 none；

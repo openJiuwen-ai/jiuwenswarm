@@ -272,7 +272,7 @@ def extract_pg_endpoint(team_cfg: dict[str, Any]) -> tuple[str, int]:
     if not connection_string:
         return "127.0.0.1", 5432
 
-    # Accept sqlalchemy-style URLs like postgresql+asyncpg://user:pass@host:5432/db.
+    # Accept sqlalchemy-style URLs (postgresql+asyncpg://...).
     normalized = connection_string
     if normalized.startswith("postgresql+"):
         normalized = "postgresql://" + normalized.split("://", 1)[1]

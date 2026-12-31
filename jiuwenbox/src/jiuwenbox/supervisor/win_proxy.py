@@ -169,7 +169,7 @@ class EgressFilter:
 
         # 4a. allow 规则按维度独立判定 (OR), 对齐 Linux iptables 独立 ACCEPT 链:
         #     allowed_ips / allowed_ports 任一命中即放行,
-        #     不做 AND (旧版 AND 会错杀 {allowed_ips:[10/8], allowed_ports:[443]} 里的 10.1.2.3:8443).
+        #     不做 AND (旧版 AND 会错杀仅命中 allowed_ips 或 allowed_ports 之一的目标).
         #     对齐 Linux network.py: default:allow 时, allow 规则仅用于显式放行,
         #     未命中 allow 规则的请求仍按 default 放行 (而非拒绝).
         if has_ip_rules or has_port_rules:

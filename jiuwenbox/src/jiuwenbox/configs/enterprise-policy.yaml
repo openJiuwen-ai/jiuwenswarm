@@ -259,8 +259,8 @@ network:
     # Domain names blocked as outbound destinations. Block rules take precedence over allow rules.
     blocked_domains: []
 
-    # IP/CIDR ranges allowed as outbound destinations, for example "203.0.113.10/32" or
-    # "10.0.0.0/8". With default: deny, destinations not listed here are blocked.
+    # IP/CIDR ranges allowed as outbound destinations, for example "203.0.113.10/32".
+    # With default: deny, destinations not listed here are blocked.
     allowed_ips: []
 
     # IP/CIDR ranges blocked as outbound destinations. Block rules take precedence.

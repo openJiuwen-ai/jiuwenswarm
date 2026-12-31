@@ -122,7 +122,6 @@ memory:
   # 【方案 2：环境变量覆盖】
   #   export MEMORY_ENGINE=external
   #   export MEMORY_EXTERNAL_PROVIDER=mem0
-  #   export MEM0_API_KEY=sk-xxx
   #
   # 【关闭外接记忆】
   #   把 memory.engine 改回 builtin 或 none；
@@ -260,7 +259,6 @@ acp_agents:
 #     model_client_config:
 #       client_provider: OpenAI
 #       api_base: https://api.deepseek.com
-#       api_key: sk-xxx
 #       timeout: 1800
 #       verify_ssl: false
 #       custom_headers: {}
@@ -280,7 +278,6 @@ acp_agents:
 #       model_client_config:
 #         client_provider: OpenAI
 #         api_base: https://api.deepseek.com
-#         api_key: sk-xxx
 #       model_request_config:
 #         model: deepseek-chat
 #     skills:

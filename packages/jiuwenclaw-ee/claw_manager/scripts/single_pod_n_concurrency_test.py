@@ -21,11 +21,11 @@ travel → skill → file → cron 四步（需 ``mock_llm_server.py --profile l
 
     # 当前 mz 环境：Web NodePort 30086，N=8
     .venv/bin/python packages/jiuwenclaw-ee/claw_manager/scripts/single_pod_n_concurrency_test.py \\
-        --host 192.168.1.90 --web-port 30086 --concurrency 8
+        --web-port 30086 --concurrency 8
 
     # 完整四步 loadtest
     .venv/bin/python packages/jiuwenclaw-ee/claw_manager/scripts/single_pod_n_concurrency_test.py \\
-        --ws-url ws://192.168.1.90:30086/ws --concurrency 8 --flow loadtest
+        --web-port 30086 --concurrency 8 --flow loadtest
 """
 
 from __future__ import annotations
@@ -159,7 +159,7 @@ def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="单 AgentServer Pod N 并发 chat.send（不同 user_id + session_id）",
     )
-    p.add_argument("--host", default="192.168.1.90", help="Gateway / Web Node 地址")
+    p.add_argument("--host", default="localhost", help="Gateway / Web Node 地址，默认 localhost，按部署环境显式传入")
     p.add_argument("--web-port", type=int, default=30086, help="Web NodePort，默认 30086")
     p.add_argument("--ws-path", default="/ws", help="WebSocket 路径，默认 /ws")
     p.add_argument("--ws-url", help="完整 WebSocket URL，设置后忽略 --host/--web-port")
