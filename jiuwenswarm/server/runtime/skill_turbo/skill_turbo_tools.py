@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from openjiuwen.core.foundation.tool import tool
+from openjiuwen.core.sys_operation import cwd
 
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import get_current_task_id
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import AcceleratorSpec
@@ -569,7 +571,11 @@ def _prepare_parent_stream_output(
     args = event.get("arguments")
     if not isinstance(args, dict) or "content" not in args or not isinstance(args.get("file_path"), str):
         return output_type, payload
-    if Path(args["file_path"]) in omit_write_paths:
+    path = Path(os.path.expanduser(args["file_path"]))
+    if not path.is_absolute() or ".." in path.parts:
+        # write_file 的相对路径以智能体当前工作目录为基准。
+        path = (Path(cwd.get_cwd()) / path).resolve()
+    if path in omit_write_paths:
         # 同一份参数还用于实际写盘，只替换父会话事件副本中的正文。
         trimmed = {**event, "arguments": {**args, "content": "[内部进度文件正文已省略]"}}
         payload = trimmed if event is payload else {**payload, output_type: trimmed}

@@ -527,22 +527,32 @@ async def test_internal_write_content_only_omitted_from_parent_stream(
     assert events['tool_result']['tool_call_id'] == events['tool_call']['tool_call_id']
 
 
-@pytest.mark.parametrize('kind', ['tool_call', 'tool_update'])
-def test_progress_event_preserves_other_files_and_original_args(tmp_path, kind):
+@pytest.mark.parametrize('kind, name_field', [('tool_call', 'name'), ('tool_update', 'tool_name')])
+@pytest.mark.parametrize('relative, omit', [
+    ('current/native_progress.json', True),
+    ('current/sub/../native_progress.json', True),
+    ('current/outline.md', False),
+    ('other/native_progress.json', False),
+    ('current/../other/native_progress.json', False),
+    ('../../native_progress.json', False),
+])
+def test_progress_event_preserves_other_files_and_original_args(tmp_path, monkeypatch, kind, name_field, relative, omit):
+    from openjiuwen.core.sys_operation import cwd
     from jiuwenswarm.server.runtime.skill_turbo.segment_context import SEGMENT_POLICIES
 
     run = tmp_path / 'skill_runs/pptx-craft/current'
     paths = frozenset(run / name for name in SEGMENT_POLICIES['pptx-craft']['omit_write_content_files'])
-    progress = run / 'native_progress.json'
-    for path in (progress, run / 'outline.md', run.parent / 'other/native_progress.json', tmp_path / progress.name):
+    monkeypatch.setattr(cwd, 'get_cwd', lambda: str(run.parent))
+    for path in (run.parent / relative, Path(relative)):
         args = {'file_path': str(path), 'content': '正文'}
-        event = {'tool_name': 'write_file', 'arguments': args, 'tool_call_id': 'tc'}
+        event = {name_field: 'write_file', 'arguments': args, 'tool_call_id': 'tc'}
         output_type, forwarded = tools._prepare_parent_stream_output(
             'chat.' + kind, event, omit_write_paths=paths,
         )
         assert output_type == kind and forwarded['tool_call_id'] == 'tc'
         assert args['content'] == event['arguments']['content'] == '正文'
-        assert forwarded['arguments']['content'] == ('[内部进度文件正文已省略]' if path == progress else '正文')
+        assert forwarded['arguments']['file_path'] == args['file_path'] == str(path)
+        assert forwarded['arguments']['content'] == ('[内部进度文件正文已省略]' if omit else '正文')
     failure = {'tool_name': 'write_file', 'tool_call_id': 'tc', 'error': 'disk full'}
     assert tools._prepare_parent_stream_output('chat.tool_result', failure, omit_write_paths=paths) == (
         'tool_result', failure,
