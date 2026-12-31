@@ -536,6 +536,17 @@ _ARCHIVE_MAX_TOTAL_BYTES = 50 * 1024 * 1024
 _ARCHIVE_MAX_COMPRESSION_RATIO = 100
 _ARCHIVE_COPY_CHUNK_BYTES = 64 * 1024
 
+# ZIP structural markers used to count central-directory records ahead of
+# ``zipfile.ZipFile`` construction (see ``_zip_central_dir_entry_count``).
+_ZIP_EOCD_SIG = b"PK\x05\x06"
+_ZIP64_LOCATOR_SIG = b"PK\x06\x07"
+_ZIP64_EOCD_SIG = b"PK\x06\x06"
+_ZIP_CENTRAL_DIR_SIG = b"PK\x01\x02"
+_ZIP_EOCD_FIXED_SIZE = 22
+_ZIP64_LOCATOR_FIXED_SIZE = 20
+_ZIP64_EOCD_FIXED_SIZE = 56
+_ZIP_CENTRAL_DIR_HEADER_SIZE = 46
+
 
 class _ArchiveBudgetReader:
     """Bound the total decompressed bytes read from an archive stream.
@@ -5752,61 +5763,101 @@ class SkillManager:
         return data
 
     @staticmethod
-    def _parse_zip_declared_entry_count(
+    def _zip_central_dir_entry_count(
         read_at: Callable[[int, int], bytes], file_size: int
     ) -> int:
-        """Read declared ZIP entry count from EOCD (including ZIP64) without opening ZipFile.
+        """Count central-directory records before ``zipfile.ZipFile`` is built.
 
-        ``zipfile.ZipFile`` materializes every central-directory entry during
-        construction, so the entry-count budget must be enforced before that.
-        Returns 0 when no EOCD is found so malformed archives keep failing via
-        the normal ZipFile error path.
+        ``zipfile.ZipFile`` materializes a ``ZipInfo`` for every
+        central-directory record while it is constructed, so the entry budget
+        has to be enforced up front. The EOCD entry totals (ZIP64 included) are
+        supplied by the archive author and cannot be trusted, so this walks the
+        declared central-directory byte range - the exact bytes ``zipfile``
+        itself parses - and counts ``PK\\x01\\x02`` records until the budget is
+        exceeded. End-record resolution mirrors ``zipfile._EndRecData``
+        (including the "prepended data" concat adjustment) so the scanned range
+        always matches what ``ZipFile`` will read.
+
+        Returns 0 when no end record can be parsed, leaving malformed archives
+        to fail through the regular ``ZipFile`` error path.
         """
-        if file_size < 22:
+        if file_size < _ZIP_EOCD_FIXED_SIZE:
             return 0
-        search_len = min(file_size, 22 + 0xFFFF)
+        search_len = min(file_size, _ZIP_EOCD_FIXED_SIZE + 0xFFFF)
         search_start = file_size - search_len
         tail = read_at(search_start, search_len)
-        idx = tail.rfind(b"PK\x05\x06")
-        if idx < 0:
+        if len(tail) < _ZIP_EOCD_FIXED_SIZE:
             return 0
-        eocd = tail[idx:]
-        if len(eocd) < 22:
+        if (
+            tail[-_ZIP_EOCD_FIXED_SIZE:-_ZIP_EOCD_FIXED_SIZE + 4] == _ZIP_EOCD_SIG
+            and tail[-2:] == b"\x00\x00"
+        ):
+            location = file_size - _ZIP_EOCD_FIXED_SIZE
+        else:
+            idx = tail.rfind(_ZIP_EOCD_SIG)
+            if idx < 0 or idx + _ZIP_EOCD_FIXED_SIZE > len(tail):
+                return 0
+            location = search_start + idx
+        eocd = read_at(location, _ZIP_EOCD_FIXED_SIZE)
+        if len(eocd) < _ZIP_EOCD_FIXED_SIZE:
             return 0
-        total_entries = int.from_bytes(eocd[10:12], "little")
-        if total_entries != 0xFFFF:
-            return total_entries
-        locator_start = search_start + idx - 20
-        if locator_start < 0:
-            return total_entries
-        locator = read_at(locator_start, 20)
-        if len(locator) < 20 or locator[:4] != b"PK\x06\x07":
-            return total_entries
-        zip64_offset = int.from_bytes(locator[8:16], "little")
-        if zip64_offset + 56 > file_size:
-            return total_entries
-        zip64_eocd = read_at(zip64_offset, 56)
-        if len(zip64_eocd) < 56 or zip64_eocd[:4] != b"PK\x06\x06":
-            return total_entries
-        return int.from_bytes(zip64_eocd[32:40], "little")
+        size_cd = int.from_bytes(eocd[12:16], "little")
+        offset_cd = int.from_bytes(eocd[16:20], "little")
+        zip64_extra = 0
+        if size_cd == 0xFFFFFFFF or offset_cd == 0xFFFFFFFF:
+            locator = read_at(location - _ZIP64_LOCATOR_FIXED_SIZE, _ZIP64_LOCATOR_FIXED_SIZE)
+            if len(locator) == _ZIP64_LOCATOR_FIXED_SIZE and locator[:4] == _ZIP64_LOCATOR_SIG:
+                zip64_pos = location - _ZIP64_LOCATOR_FIXED_SIZE - _ZIP64_EOCD_FIXED_SIZE
+                zip64_eocd = read_at(zip64_pos, _ZIP64_EOCD_FIXED_SIZE)
+                if len(zip64_eocd) == _ZIP64_EOCD_FIXED_SIZE and zip64_eocd[:4] == _ZIP64_EOCD_SIG:
+                    size_cd = int.from_bytes(zip64_eocd[40:48], "little")
+                    offset_cd = int.from_bytes(zip64_eocd[48:56], "little")
+                    zip64_extra = _ZIP64_LOCATOR_FIXED_SIZE + _ZIP64_EOCD_FIXED_SIZE
+        concat = location - size_cd - offset_cd - zip64_extra
+        cd_start = offset_cd + concat
+        if cd_start < 0:
+            return 0
+        cd_end = min(cd_start + size_cd, file_size)
+        pos = cd_start
+        count = 0
+        while pos + _ZIP_CENTRAL_DIR_HEADER_SIZE <= cd_end:
+            header = read_at(pos, _ZIP_CENTRAL_DIR_HEADER_SIZE)
+            if (
+                len(header) < _ZIP_CENTRAL_DIR_HEADER_SIZE
+                or header[:4] != _ZIP_CENTRAL_DIR_SIG
+            ):
+                break
+            count += 1
+            if count > _ARCHIVE_MAX_ENTRIES:
+                return count
+            name_len = int.from_bytes(header[28:30], "little")
+            extra_len = int.from_bytes(header[30:32], "little")
+            comment_len = int.from_bytes(header[32:34], "little")
+            pos += _ZIP_CENTRAL_DIR_HEADER_SIZE + name_len + extra_len + comment_len
+        return count
 
     @staticmethod
-    def _zip_declared_entry_count_from_bytes(data: bytes) -> int:
-        return SkillManager._parse_zip_declared_entry_count(
-            lambda offset, size: data[offset : offset + size], len(data)
-        )
+    def _zip_central_dir_entry_count_from_bytes(data: bytes) -> int:
+        def read_at(offset: int, size: int) -> bytes:
+            if offset < 0:
+                return b""
+            return data[offset : offset + size]
+
+        return SkillManager._zip_central_dir_entry_count(read_at, len(data))
 
     @staticmethod
-    def _zip_declared_entry_count_from_path(zip_path: Path) -> int:
+    def _zip_central_dir_entry_count_from_path(zip_path: Path) -> int:
         with zip_path.open("rb") as stream:
             stream.seek(0, os.SEEK_END)
             file_size = stream.tell()
 
             def read_at(offset: int, size: int) -> bytes:
+                if offset < 0:
+                    return b""
                 stream.seek(offset)
                 return stream.read(size)
 
-            return SkillManager._parse_zip_declared_entry_count(read_at, file_size)
+            return SkillManager._zip_central_dir_entry_count(read_at, file_size)
 
     @staticmethod
     def _safe_extract_zip_members_into(zf: zipfile.ZipFile, dest_root: Path) -> None:
@@ -5865,7 +5916,7 @@ class SkillManager:
     @staticmethod
     def _safe_extract_zip_bytes_to_dir(data: bytes, dest_dir: Path) -> None:
         """将 ZIP 字节解压到 dest_dir（不落盘 staging zip，与 ClawHub extractall 语义一致）。"""
-        if SkillManager._zip_declared_entry_count_from_bytes(data) > _ARCHIVE_MAX_ENTRIES:
+        if SkillManager._zip_central_dir_entry_count_from_bytes(data) > _ARCHIVE_MAX_ENTRIES:
             raise RuntimeError(f"ZIP 条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
@@ -5875,7 +5926,7 @@ class SkillManager:
     @staticmethod
     def _safe_extract_zip_to_dir(zip_path: Path, dest_dir: Path) -> None:
         """将 ZIP 文件解压到 dest_dir，拒绝 Zip Slip（..、绝对路径、写出目标目录外）。"""
-        if SkillManager._zip_declared_entry_count_from_path(zip_path) > _ARCHIVE_MAX_ENTRIES:
+        if SkillManager._zip_central_dir_entry_count_from_path(zip_path) > _ARCHIVE_MAX_ENTRIES:
             raise RuntimeError(f"ZIP 条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)

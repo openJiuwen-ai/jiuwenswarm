@@ -15,12 +15,22 @@ from jiuwenswarm.server.runtime.skill import skill_manager
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 
 
-def _zip_bytes(entries: dict[str, bytes]) -> bytes:
+def _zip_bytes(entries: dict[str, bytes], comment: bytes = b"") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, data in entries.items():
             zf.writestr(name, data)
+        zf.comment = comment
     return buf.getvalue()
+
+
+def _forge_zip_eocd_entry_totals(data: bytes, declared: int) -> bytes:
+    idx = data.rfind(b"PK\x05\x06")
+    assert idx >= 0
+    forged = bytearray(data)
+    forged[idx + 8 : idx + 10] = declared.to_bytes(2, "little")
+    forged[idx + 10 : idx + 12] = declared.to_bytes(2, "little")
+    return bytes(forged)
 
 
 def _tar_path(tmp_path: Path, entries: dict[str, bytes]) -> Path:
@@ -150,6 +160,54 @@ def test_normal_zip_path_extracts(tmp_path: Path):
     dest = tmp_path / "out"
     SkillManager._safe_extract_zip_to_dir(zip_path, dest)
     assert (dest / "SKILL.md").read_bytes() == b"# skill\n"
+
+
+def test_zip_with_archive_comment_extracts(tmp_path: Path):
+    dest = tmp_path / "out"
+    data = _zip_bytes(
+        {"SKILL.md": b"# skill\n", "a.txt": b"hi"}, comment=b"skill package"
+    )
+    SkillManager._safe_extract_zip_bytes_to_dir(data, dest)
+    assert (dest / "SKILL.md").read_bytes() == b"# skill\n"
+    assert (dest / "a.txt").read_bytes() == b"hi"
+
+
+def test_zip_forged_eocd_entry_total_does_not_bypass_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # The EOCD total_entries field is attacker-controlled: zipfile parses the
+    # central directory by its declared size, so the pre-check must count the
+    # actual records instead of trusting the declared total.
+    data = _forge_zip_eocd_entry_totals(
+        _zip_bytes({"a.txt": b"1", "b.txt": b"2", "c.txt": b"3"}), declared=1
+    )
+    monkeypatch.setattr(skill_manager, "_ARCHIVE_MAX_ENTRIES", 2)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("ZipFile must not be constructed past entry budget")
+
+    monkeypatch.setattr(skill_manager.zipfile, "ZipFile", _boom)
+    with pytest.raises(RuntimeError, match="条目数超过上限"):
+        SkillManager._safe_extract_zip_bytes_to_dir(data, tmp_path / "out")
+
+
+def test_zip_path_forged_eocd_entry_total_does_not_bypass_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    zip_path = tmp_path / "forged.zip"
+    zip_path.write_bytes(
+        _forge_zip_eocd_entry_totals(
+            _zip_bytes({"a.txt": b"1", "b.txt": b"2", "c.txt": b"3"}), declared=1
+        )
+    )
+    monkeypatch.setattr(skill_manager, "_ARCHIVE_MAX_ENTRIES", 2)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("ZipFile must not be constructed past entry budget")
+
+    monkeypatch.setattr(skill_manager.zipfile, "ZipFile", _boom)
+    with pytest.raises(RuntimeError, match="条目数超过上限"):
+        SkillManager._safe_extract_zip_to_dir(zip_path, tmp_path / "out")
 
 
 def test_zip_allows_exact_total_size_budget(

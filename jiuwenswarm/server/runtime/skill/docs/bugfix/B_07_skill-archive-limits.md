@@ -26,7 +26,7 @@
 ## 修复口径
 
 - 新增解压预算常量：条目数 ≤ 200、解压总量 ≤ 50 MiB、单条目压缩比 ≤ 100（仅 ZIP 可按 `compress_size` 判定）、拷贝分块 64 KiB；
-- ZIP：在构造 `zipfile.ZipFile` 前先读取 EOCD（含 ZIP64）声明条目数预检，禁止中央目录全量物化后再检查；条目数与声明大小前置校验，按块拷贝并累计实际字节，超限抛 `RuntimeError`；
+- ZIP：在构造 `zipfile.ZipFile` 前先解析 EOCD（含 ZIP64）得到中央目录字节区间，再按记录逐条扫描 `PK\x01\x02` 实际计数（不信任可伪造的 EOCD 声明总条目数，与 `zipfile._EndRecData` 的 EOCD 定位口径一致），超条目上限即拒绝，禁止中央目录全量物化后再检查；条目数与声明大小前置校验，按块拷贝并累计实际字节，超限抛 `RuntimeError`；
 - TAR：解压流外包累计字节预算 reader（覆盖 PAX/GNU 长名元数据头等所有解压字节），以流式 `r|` 读模式逐成员校验条目数，并在取到成员 `size` 后立即累计声明总量与校验，再处理 `.`/`./` 空 `rel.parts`、目录与被跳过成员分支，不再 `getmembers()` 全量物化；拷贝按块累计实际字节；
 - 正常技能包（条目 < 200、解压 < 50 MiB、压缩比 < 100）行为不变。
 
@@ -37,4 +37,4 @@
 
 ## 测试
 
-- `tests/unit_tests/server/test_skill_manager_archive_limits.py`（16 例）：正常 ZIP/TAR/路径解压、ZIP 超条目 / 超总量 / 超压缩比、ZIP EOCD 预检拒绝且不构造 `ZipFile`（bytes 与路径两种入口）、ZIP 条目与总量恰好等于预算边界、TAR 超条目 / 超总量、tar.gz 超大成员在解压前拒绝且不落盘、TAR PAX 长名元数据头计入解压预算、TAR `.` 成员超预算被拒、TAR 条目数恰好等于预算边界。
+- `tests/unit_tests/server/test_skill_manager_archive_limits.py`（19 例）：正常 ZIP/TAR/路径解压、带归档注释 ZIP 正常解压、ZIP 超条目 / 超总量 / 超压缩比、ZIP 中央目录实际计数预检拒绝且不构造 `ZipFile`（bytes 与路径两种入口，含伪造 EOCD 总条目数）、ZIP 条目与总量恰好等于预算边界、TAR 超条目 / 超总量、tar.gz 超大成员在解压前拒绝且不落盘、TAR PAX 长名元数据头计入解压预算、TAR `.` 成员超预算被拒、TAR 条目数恰好等于预算边界。
