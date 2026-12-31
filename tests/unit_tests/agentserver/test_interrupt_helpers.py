@@ -1778,10 +1778,15 @@ def test_request_permission_confirmation_cron_unattended_reject_is_enterprise_on
     assert asyncio.run(hook(req)) == "interrupt"
 
 
+@pytest.mark.parametrize("session_id", ["web-session-1", "cron-session"])
 def test_request_permission_confirmation_interactive_session_still_interrupts_in_enterprise(
     monkeypatch: pytest.MonkeyPatch,
+    session_id: str,
 ):
-    """企业版交互式（非 cron）会话命中 ASK 仍弹卡确认，不受无人值守拒绝影响。"""
+    """企业版交互式（非 cron）会话命中 ASK 仍弹卡确认，不受无人值守拒绝影响。
+
+    ``cron-session`` 只是普通会话名，不能因为 ``cron`` 前缀被当成无人值守任务。
+    """
     monkeypatch.setattr(_ENTERPRISE_FLAG, lambda: True)
 
     rail = build_permission_rail({"permissions": {"enabled": True}})
@@ -1789,7 +1794,7 @@ def test_request_permission_confirmation_interactive_session_still_interrupts_in
     hook = rail._host.request_permission_confirmation
     assert hook is not None
 
-    req = _cron_unattended_confirmation_request("web-session-1", "rm -rf build")
+    req = _cron_unattended_confirmation_request(session_id, "rm -rf build")
     assert asyncio.run(hook(req)) == "interrupt"
 
 
@@ -1873,6 +1878,33 @@ async def test_session_authorization_hook_preserves_full_access_redlines(
         monkeypatch, "full-access-session", full_access=True
     )
     assert await hook(make_request(tool_name=tool_name, matched_rule=matched_rule)) == "interrupt"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["undetermined", "manual_approval_required"])
+async def test_session_authorization_hook_preserves_undetermined_ask(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+):
+    """full_access 不得吞掉 undetermined / manual_approval_required 的常规基线 ASK。"""
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+    hook, _make_request = _session_authorization_hook(
+        monkeypatch, "full-access-session", full_access=True
+    )
+    request = PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "full-access-session")),
+        tool_call=SimpleNamespace(id="call_bash", name="bash", arguments={"command": "npm test"}),
+        result=PermissionResult(
+            permission=PermissionLevel.ASK,
+            reason="requires approval",
+            matched_rule="tools.bash",
+            **{flag: True},
+        ),
+        auto_confirm_key="bash",
+    )
+    assert await hook(request) == "interrupt"
 
 
 @pytest.mark.asyncio

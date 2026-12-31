@@ -343,18 +343,36 @@ def _dispatch_session_authorization_mode(
     if not metadata or not metadata.get("session_id"):
         return _err(request, "session not found", code="NOT_FOUND")
     # Route identity must match the persisted session metadata where present.
-    # E2A 身份：user_id 在 request.metadata 顶层，group_id/bot_id 在
-    # metadata["routing"]（见 common/request_identity.web_routing_identity）；
-    # AgentRequest 顶层属性仅作直接构造请求时的兼容回退。
+    # Request identity: user_id at metadata top-level, group_id/bot_id in
+    # metadata["routing"] (see common/request_identity.web_routing_identity).
+    # Session owner: user_id at metadata top-level, group_id/bot_id in
+    # metadata["channel_metadata"]["routing"] (same shape as team owner lookup).
+    # Top-level routing / group_id / bot_id remain fallbacks for older fixtures.
     from jiuwenswarm.common.request_identity import web_routing_identity
 
-    routing = metadata.get("routing") if isinstance(metadata.get("routing"), dict) else {}
+    channel_metadata = (
+        metadata.get("channel_metadata")
+        if isinstance(metadata.get("channel_metadata"), dict)
+        else {}
+    )
+    channel_routing = (
+        channel_metadata.get("routing")
+        if isinstance(channel_metadata.get("routing"), dict)
+        else {}
+    )
+    top_routing = metadata.get("routing") if isinstance(metadata.get("routing"), dict) else {}
+    owner_routing = {**top_routing, **channel_routing}
     requested_identity = web_routing_identity(
         request.metadata if isinstance(request.metadata, dict) else None
     )
     for field in ("user_id", "group_id", "bot_id"):
         requested = str(requested_identity.get(field) or getattr(request, field, "") or "").strip()
-        owner = str(routing.get(field) or metadata.get(field) or "").strip()
+        owner = str(
+            owner_routing.get(field)
+            or metadata.get(field)
+            or channel_metadata.get(field)
+            or ""
+        ).strip()
         if owner and requested and requested != owner:
             return _err(request, "session identity mismatch", code="FORBIDDEN")
     from jiuwenswarm.agents.harness.common.rails.permissions.session_authorization import (

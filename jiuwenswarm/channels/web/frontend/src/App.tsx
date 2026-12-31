@@ -1084,6 +1084,8 @@ function AppContent({
         { session_id: newSid, mode: permission },
       );
       if (result?.persisted === false) throw new Error('authorization mode was not persisted');
+      // 期间若用户又切换了会话或改了模式，成功回包也不得覆盖当前界面。
+      if (!enterprisePermissionGateRef.current.isCurrent(ticket)) return false;
       updateEnterprisePermission(permission, false);
       return true;
     } catch (error) {
@@ -1348,8 +1350,15 @@ function AppContent({
       setSessionId('new');
       setActiveNav('chat');
       setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
+      if (enterpriseMode) {
+        enterprisePermissionLoadedForRef.current = null;
+        updateEnterprisePermission(
+          resolveEnterprisePermissionForNewConversation(readEnterprisePermissionPreference()),
+          false,
+        );
+      }
     }
-  }, [navigate, route, setToolPanelHidden]);
+  }, [enterpriseMode, navigate, route, setToolPanelHidden, updateEnterprisePermission]);
 
   useEffect(() => {
     ensureSessionRuntimes(sessionId);
@@ -4271,7 +4280,12 @@ function AppContent({
   // 拉取完成前显示“未知”，不沿用上一个会话的模式或本地缓存的偏好。
   useEffect(() => {
     if (!enterpriseMode || !isConnected) return;
-    if (!sessionId || sessionId === NEW_CONVERSATION_ID) return;
+    if (!sessionId || sessionId === NEW_CONVERSATION_ID) {
+      // 回到新建页时清掉上一会话的加载标记；否则再进同一会话会跳过 GET。
+      // 这里不作废在途票据：新建会话补写授权时 sessionId 仍是 new。
+      enterprisePermissionLoadedForRef.current = null;
+      return;
+    }
     if (enterprisePermissionLoadedForRef.current === sessionId) return;
     updateEnterprisePermission(enterprisePermissionRef.current, true);
     void loadEnterprisePermissionForSession(sessionId);

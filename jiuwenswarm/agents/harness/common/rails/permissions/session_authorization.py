@@ -40,7 +40,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.cron_session import is_cron_execution_session
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
@@ -50,6 +49,18 @@ logger = logging.getLogger(__name__)
 _SESSION_AUTHORIZATION_MODE_FILENAME = "permissions_authorization.json"
 _SESSION_AUTHORIZATION_MODES = frozenset({"default", "full_access"})
 _SESSION_AUTHORIZATION_REPLACE_ATTEMPTS = 6
+
+
+def is_named_cron_execution_session(session_id: str | None) -> bool:
+    """Whether a session id follows the named cron execution conventions.
+
+    Real cron runs use ``cron_<job>`` / ``cron_<ts>_<job>`` or ``__cron___<ts>_<rand>``.
+    A bare ``cron`` prefix is not enough: ordinary ids such as ``cron-session`` must stay
+    interactive. The shared ``is_cron_execution_session`` helper still uses the broader
+    adapter prefix and is left unchanged.
+    """
+    return str(session_id or "").strip().startswith(("cron_", "__cron__"))
+
 
 # Tools that still require a per-call confirmation under full access: they can execute
 # arbitrary commands or drive an external Agent, so they are not "routine operations" and
@@ -388,7 +399,7 @@ def should_relax_tools_for_session(session_id: str | None) -> bool:
     sid = _resolve_session_id(session_id)
     if not sid:
         return False
-    return get_session_authorization_mode(sid) == "full_access" or is_cron_execution_session(sid)
+    return get_session_authorization_mode(sid) == "full_access" or is_named_cron_execution_session(sid)
 
 
 def _revoke_persisted_session_authorization_mode(session_id: str) -> None:
@@ -443,6 +454,7 @@ def clear_session_authorization_modes(session_id: str | None = None) -> None:
 __all__ = [
     "clear_session_authorization_modes",
     "get_session_authorization_mode",
+    "is_named_cron_execution_session",
     "resolve_session_authorization_mode",
     "set_session_authorization_mode",
     "should_append_enterprise_session_rules",

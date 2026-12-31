@@ -69,6 +69,10 @@ def test_is_routine_session_ask_preserves_guard_and_risk_signals():
     ) is False
     assert is_routine_session_ask(_result("tools.bash", risk_level="high"), "bash") is False
     assert is_routine_session_ask(_result("tools.bash", risk_level="HIGH"), "bash") is False
+    assert is_routine_session_ask(_result("tools.bash", undetermined=True), "bash") is False
+    assert is_routine_session_ask(
+        _result("tools.bash", manual_approval_required=True), "bash"
+    ) is False
 
 
 def test_is_routine_session_ask_tolerates_missing_result():

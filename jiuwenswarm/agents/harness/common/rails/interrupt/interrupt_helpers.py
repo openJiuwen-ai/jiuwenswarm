@@ -677,13 +677,13 @@ def build_permission_rail(
                 )
                 from jiuwenswarm.agents.harness.common.rails.permissions.session_authorization import (
                     get_session_authorization_mode,
+                    is_named_cron_execution_session,
                 )
-                from jiuwenswarm.common.cron_session import is_cron_execution_session
 
                 unattended = bool(
                     is_cron
-                    or is_cron_execution_session(session_id)
-                    or is_cron_execution_session(host_session_id)
+                    or is_named_cron_execution_session(session_id)
+                    or is_named_cron_execution_session(host_session_id)
                 )
                 full_access = (
                     get_session_authorization_mode(host_session_id or session_id) == "full_access"

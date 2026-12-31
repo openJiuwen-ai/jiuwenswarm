@@ -211,6 +211,20 @@ class TestFullAccessMode:
             # 授权模式 RPC 对它仍按 default 处理。
             assert get_session_authorization_mode("cron_1730000000_job-1") == "default"
 
+    def test_cron_session_name_is_not_treated_as_unattended(self):
+        """``cron-session`` 不是 cron 执行会话，不得套用宿主豁免。"""
+        from jiuwenswarm.agents.harness.common.rails.permissions.session_authorization import (
+            is_named_cron_execution_session,
+            should_relax_tools_for_session,
+        )
+
+        assert is_named_cron_execution_session("cron-session") is False
+        assert is_named_cron_execution_session("cron_1730000000_job-1") is True
+        assert is_named_cron_execution_session("__cron___job-2") is True
+        with _ENTERPRISE:
+            assert should_relax_tools_for_session("cron-session") is False
+            assert should_relax_tools_for_session("cron_1730000000_job-1") is True
+
     def test_non_enterprise_ignores_persisted_full_access_file(self, tmp_path):
         """非企业版即使会话目录留有授权文件，也不得放宽任何工具。"""
         mode_file = tmp_path / "test-session" / _MODE_FILENAME
@@ -916,7 +930,7 @@ class TestSessionAuthorizationModeRpc:
         owner_meta = {
             "session_id": "sess-1",
             "user_id": "owner",
-            "routing": {"group_id": "g1", "bot_id": "b1"},
+            "channel_metadata": {"routing": {"group_id": "g1", "bot_id": "b1"}},
         }
         with _ENTERPRISE, patch(f"{_CONFIG_RPC}.is_enterprise", return_value=True), patch(
             _SESSION_METADATA, return_value=owner_meta
@@ -955,7 +969,7 @@ class TestSessionAuthorizationModeRpc:
         owner_meta = {
             "session_id": "sess-1",
             "user_id": "owner",
-            "routing": {"group_id": "g1", "bot_id": "b1"},
+            "channel_metadata": {"routing": {"group_id": "g1", "bot_id": "b1"}},
         }
         with _ENTERPRISE, patch(f"{_CONFIG_RPC}.is_enterprise", return_value=True), patch(
             _SESSION_METADATA, return_value=owner_meta

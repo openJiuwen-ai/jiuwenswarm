@@ -123,6 +123,8 @@ def is_routine_session_ask(result: Any, tool_name: str) -> bool:
       sources: keep the confirmation;
     - merged same-level ASK (``tools.x|guard``), non-empty ``external_paths``, sensitive path
       guards (``ask_accesses``) and high risk (``risk_level``): keep the confirmation;
+    - ``undetermined`` / ``manual_approval_required`` from the undetermined-shell guard: keep
+      the confirmation even when ``matched_rule`` stays on the routine ``tools.*`` baseline;
     - tools that can execute arbitrary commands or drive an external Agent: keep the confirmation.
     """
     if tool_name in _FULL_ACCESS_PRESERVE_ASK_TOOLS:
@@ -132,11 +134,11 @@ def is_routine_session_ask(result: Any, tool_name: str) -> bool:
         return False
     if getattr(result, "external_paths", None):
         return False
-    # PermissionResult in this repository has no ask_accesses / risk_level fields yet; duck typing
-    # keeps this forward compatible.
     if getattr(result, "ask_accesses", None):
         return False
     if str(getattr(result, "risk_level", "") or "").lower() == "high":
+        return False
+    if getattr(result, "undetermined", False) or getattr(result, "manual_approval_required", False):
         return False
     if matched_rule.startswith(_SHELL_SUBCOMMANDS_PREFIX):
         tail = matched_rule[len(_SHELL_SUBCOMMANDS_PREFIX):].strip()
