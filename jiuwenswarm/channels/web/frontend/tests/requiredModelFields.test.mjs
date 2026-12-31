@@ -76,3 +76,19 @@ test("flat value wins over model card and partial flat values are completed by t
     ["model_provider"],
   );
 });
+
+test("fallback checks the first is_default card, not the first card", () => {
+  const nonDefaultFirst = [
+    { ...cardComplete, model_name: "first-non-default", is_default: false, model_provider: "" },
+    { ...cardComplete, model_name: "default-second", is_default: true },
+  ];
+  // 默认项在第二位且字段完整：不应被第 0 条缺 provider 误拦
+  assert.deepEqual(findMissingRequiredModelFields({}, nonDefaultFirst), []);
+
+  // 默认项在第二位且缺字段：必须被检出，不能被第 0 条的完整字段掩盖
+  const defaultMissing = [
+    { ...cardComplete, model_name: "first-non-default", is_default: false },
+    { ...cardComplete, model_name: "default-second", is_default: true, model_provider: "" },
+  ];
+  assert.deepEqual(findMissingRequiredModelFields({}, defaultMissing), ["model_provider"]);
+});

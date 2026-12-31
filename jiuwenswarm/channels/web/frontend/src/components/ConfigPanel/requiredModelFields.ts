@@ -19,8 +19,9 @@ const MODEL_ENTRY_FIELD_BY_REQUIRED_KEY: Record<(typeof REQUIRED_MODEL_FIELDS)[n
 /**
  * 计算缺失的必填模型字段。
  *
- * 扁平 legacy 字段（draftValues）有值时以其为准；为空时回退到首个模型卡片
- * （仅通过 models.defaults 配置模型的部署形态），两者都为空才判定缺失。
+ * 扁平 legacy 字段（draftValues）有值时以其为准；为空时回退到默认模型卡片
+ * （与面板 `getDefaultModelIndex` 一致：首个 `is_default === true` 的卡片，
+ * 找不到再回退首条），两者都为空才判定缺失。
  */
 export function findMissingRequiredModelFields(
   draftValues: Record<string, string>,
@@ -30,7 +31,7 @@ export function findMissingRequiredModelFields(
     if ((draftValues[key] ?? "").trim()) {
       return false;
     }
-    const primary = draftModels[0];
+    const primary = draftModels.find((m) => m.is_default === true) ?? draftModels[0];
     const provider = (draftValues.model_provider ?? "").trim() || primary?.model_provider || "";
     if (key === "api_key" && isOpenAIAccountProvider(provider)) {
       return false;
