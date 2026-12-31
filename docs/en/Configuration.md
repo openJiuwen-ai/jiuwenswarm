@@ -222,7 +222,8 @@ Each model entry contains the following fields:
 | `api_base` | `api_base` | Yes | API endpoint for this model |
 | `api_key` | `api_key` | Yes | API key for this model |
 | `model_provider` | `client_provider` | Yes | Provider (e.g., `OpenAI`, `DeepSeek`) |
-| `reasoning_level` | `reasoning_level` | No | Reasoning intensity; optional `off` / `low` / `medium` / `high`; leave empty to unset |
+| `reasoning_level` | `model_config_obj.reasoning_level` | No | Reasoning level for a preset provider. Available levels depend on the model and protocol. |
+| `extensions.reasoning_profile` | `model_client_config.extensions.reasoning_profile` | No | Reasoning template, level, and API value for a custom model using OpenAI or Anthropic. |
 | `temperature` | `temperature` | No | Sampling temperature, default `0.95` |
 
 **`alias` Rules**:
@@ -231,6 +232,40 @@ Each model entry contains the following fields:
 - When switching models (Web dropdown / CLI `/model <name>`), you can use either `alias` or `model_name` as the identifier.
 
 The model marked with `is_default: true` is the default-used model; you can switch the default flag via the "Set as Default" button.
+
+#### Reasoning templates for custom models
+
+In the personal edition’s web model settings, set **Model provider** to **Custom**. Select **OpenAI** or **Anthropic** under **Protocol** to match the endpoint. **Reasoning** starts at **Use default**, which hides the extra controls. To clear a saved template and let the server control reasoning, select **Use default** again and save.
+
+1. Under **Reasoning**, select **Off**, **Low**, **Medium**, or **High**. A single row appears with **Reasoning template** and **API value**.
+2. Choose a template that matches the fields your gateway accepts. Provider names identify request formats. Each model can have its own template, and choosing one leaves the API URL and key intact.
+3. Check or edit the API value, then expand **Reasoning parameter preview**. For example, select the OpenAI protocol, the OpenAI template, and **High**. Change `high` to `max`. The preview should show `{"reasoning_effort":"max"}`. Confirm the fields and save.
+
+Editing the model name or API URL in the web app keeps the reasoning level, template, and API value. If you change services, check that the new endpoint supports the selected template.
+
+**Switching protocols keeps the level** and resets the template and API value to the defaults for the new protocol. In the example above, switching to Anthropic keeps **High**, selects the Anthropic template, and resets the API value to `high`. Previewing does not call the model. A successful connection test confirms that the gateway accepted the request. The server determines how it applies the setting.
+
+| Protocol | Reasoning template | Request fields for Low, Medium, and High |
+|---|---|---|
+| OpenAI | OpenAI | `reasoning_effort` |
+| OpenAI | DeepSeek | `thinking.type` set to `enabled` and `reasoning_effort` |
+| OpenAI | Z.ai GLM | The DeepSeek fields for this protocol plus `thinking.clear_thinking: false` |
+| OpenAI | Alibaba Cloud Model Studio | `enable_thinking: true` and `reasoning_effort` |
+| OpenAI | OpenRouter | `reasoning.effort` |
+| OpenAI | Together AI | `reasoning.enabled: true` and `reasoning_effort` |
+| OpenAI and Anthropic | Alibaba Cloud Model Studio (token budget) | `thinking_budget` as a positive integer below the maximum output tokens. Low, Medium and High default to 1024, 4096 and 8192. |
+| Anthropic | Anthropic | `thinking.type` set to `adaptive` and `output_config.effort` |
+| Anthropic | DeepSeek | `thinking.type` set to `enabled` and `output_config.effort` |
+| Anthropic | Z.ai GLM | `thinking.type` set to `enabled` and `reasoning_effort` |
+| Anthropic | Anthropic (token budget) | `thinking.type` set to `enabled` and `thinking.budget_tokens`. The budget must be at least 1024 and less than the maximum output tokens. |
+
+**Off** explicitly requests that the server disable reasoning. The list shows each distinct off format once. Anthropic defaults to `{"thinking":{"type":"disabled"}}`. Select **Alibaba Cloud Model Studio (compatible)** to send `{"enable_thinking":false}`. Under the OpenAI protocol, the OpenAI and OpenRouter templates default to `none` and allow edits. DeepSeek and Z.ai GLM share the DeepSeek option. Alibaba Cloud Model Studio and Together AI each use a fixed switch. vLLM sends `{"chat_template_kwargs":{"enable_thinking":false}}`.
+
+A budget caps the number of reasoning tokens. The model may finish earlier. Choose the format your endpoint supports. Some gateways accept the top-level `thinking_budget` field, while the native Anthropic budget uses `thinking.budget_tokens`.
+
+For model groups, keep the budget below the effective output limit of each route. Route settings take precedence over group settings. Remove legacy controls such as `thinking_strategy` before selecting a custom template. In the TUI, changing the connection or setting a generic reasoning level clears the old template. Renaming the alias preserves it.
+
+**Editing older settings** displays `minimal` as **Low** and `xhigh` or `max` as **High**, preserving the saved API value. Existing `string-thinking` profiles remain editable under **Legacy (thinking)**. New models do not offer this template.
 
 ### 2.4 Multimodal Model Usage Examples
 

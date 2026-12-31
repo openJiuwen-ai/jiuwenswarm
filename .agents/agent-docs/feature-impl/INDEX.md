@@ -1161,6 +1161,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
+| [F_20261229_1823_custom-model-reasoning](F_20261229_1823_custom-model-reasoning.md) | F | 自定义模型推理参数的预览与发送 | lizhiyuan | [D-20261229-1823-custom-model-reasoning](../designs/active/D_20261229_1823_custom-model-reasoning/design.md) |
 
 <a id="module-observability"></a>
 
@@ -1292,6 +1293,7 @@ generated: true
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
 | [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 | [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+| [F_20261229_1823_custom-model-reasoning](F_20261229_1823_custom-model-reasoning.md) | F | 自定义模型推理参数的预览与发送 | lizhiyuan | [D-20261229-1823-custom-model-reasoning](../designs/active/D_20261229_1823_custom-model-reasoning/design.md) |
 
 <a id="module-work-agent"></a>
 

@@ -81,6 +81,7 @@ generated: true
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [mcp-management](#module-mcp-management) |
+| [model-management](#module-model-management) |
 | [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [protocol-contracts](#module-protocol-contracts) |
@@ -732,6 +733,14 @@ generated: true
 |---|---|---|---|---|
 | [host-oauth-lifecycle](mcpApps/host-oauth-lifecycle.md) | S | 声明式远程 MCP OAuth 与令牌生命周期 | DuHu | — |
 
+<a id="module-model-management"></a>
+
+## model-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
+
 <a id="module-observability"></a>
 
 ## observability
@@ -815,6 +824,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+| [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 | [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
 

@@ -63,6 +63,7 @@ generated: true
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
+| [model-management](#module-model-management) |
 | [multica/server/internal/daemon](#module-multica-server-internal-daemon) |
 | [multica/server/pkg/agent](#module-multica-server-pkg-agent) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
@@ -667,6 +668,16 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261207-1057-session-execution-state-boundaries](active/D_20261207_1057_session-execution-state-boundaries/design.md) | 会话执行状态、事件缓冲与故障恢复分层设计 | in-development | douran | core | 2026-12-07 |
 
+<a id="module-model-management"></a>
+
+## model-management
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1823-custom-model-reasoning](active/D_20261229_1823_custom-model-reasoning/design.md) | 自定义模型的推理档位与请求模板 | in-development | lizhiyuan | protocol | 2026-12-29 |
+
 <a id="module-multica-server-internal-daemon"></a>
 
 ## multica/server/internal/daemon
@@ -778,6 +789,12 @@ generated: true
 <a id="module-web-ui"></a>
 
 ## web-ui
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1823-custom-model-reasoning](active/D_20261229_1823_custom-model-reasoning/design.md) | 自定义模型的推理档位与请求模板 | in-development | lizhiyuan | protocol | 2026-12-29 |
 
 ### 开发后 (archive)
 

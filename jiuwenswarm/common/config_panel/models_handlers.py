@@ -47,6 +47,14 @@ from jiuwenswarm.common.config import (
     update_default_models_in_config,
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
+from jiuwenswarm.common.custom_reasoning import (
+    PROFILE_KEY,
+    get_profile,
+    invalid_profile,
+    is_chat_provider,
+    prepare_profile_update,
+    profile_plan,
+)
 from jiuwenswarm.common.security.security_gateway import (
     MEDIA_MODEL_SECTIONS,
     encrypt_model_api_key,
@@ -190,6 +198,26 @@ def normalize_provider_value(value: str) -> str:
     return lookup.get(normalized.lower(), normalized)
 
 
+def _matches_probe_entry(entry: dict[str, Any], name: str, params: dict[str, Any]) -> bool:
+    """Never borrow another connection's profile or headers for a custom draft."""
+    client = entry.get("model_client_config") or {}
+    if not isinstance(client, dict):
+        return False
+    matches_name = name in (str(client.get("model_name") or "").strip(), str(entry.get("alias") or "").strip())
+    if params.get("vendor_key"):
+        return matches_name
+    model_id = params.get("model_id")
+    if model_id:
+        if entry.get("model_id") != model_id:
+            return False
+        base = str(params.get("api_base") or "").strip().rstrip("/")
+        if base and base != str(client.get("api_base") or "").strip().rstrip("/"):
+            return False
+    elif PROFILE_KEY in params:
+        return False
+    return matches_name
+
+
 def resolve_model_config_obj_for_validate(
     model_name: str, params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -210,8 +238,7 @@ def resolve_model_config_obj_for_validate(
                 continue
             mcc = entry.get("model_client_config") or {}
             entry_model_name = str(mcc.get("model_name", "")).strip()
-            entry_alias = str(entry.get("alias", "")).strip()
-            if entry_model_name == model_name or entry_alias == model_name:
+            if _matches_probe_entry(entry, model_name, params or {}):
                 obj = entry.get("model_config_obj")
                 if isinstance(obj, dict):
                     model_config_obj = dict(obj)
@@ -259,7 +286,9 @@ def resolve_model_config_obj_for_validate(
     return model_config_obj
 
 
-def resolve_persisted_mcc_for_validate(model_name: str) -> dict[str, Any]:
+def resolve_persisted_mcc_for_validate(
+    model_name: str, params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """从热更新后的配置中查找对应模型的 ``model_client_config``。
 
     与 :func:`resolve_model_config_obj_for_validate` 同一查找口径
@@ -281,8 +310,7 @@ def resolve_persisted_mcc_for_validate(model_name: str) -> dict[str, Any]:
             if not isinstance(mcc, dict):
                 continue
             entry_model_name = str(mcc.get("model_name", "")).strip()
-            entry_alias = str(entry.get("alias", "")).strip()
-            if entry_model_name == model_name or entry_alias == model_name:
+            if _matches_probe_entry(entry, model_name, params or {}):
                 logger.info(
                     "[config.validate_model] loaded persisted model_client_config "
                     "for '%s' (matched_by=%s)",
@@ -318,9 +346,7 @@ def resolve_persisted_model_id_for_validate(
             mcc = entry.get("model_client_config")
             if not isinstance(mcc, dict):
                 continue
-            entry_model_name = str(mcc.get("model_name", "")).strip()
-            entry_alias = str(entry.get("alias", "")).strip()
-            if entry_model_name == model_name or entry_alias == model_name:
+            if _matches_probe_entry(entry, model_name, params or {}):
                 return str(entry.get("model_id") or "").strip()
     except Exception as exc:  # noqa: BLE001 - fall back to a broken-reference error
         logger.warning(
@@ -714,6 +740,7 @@ def _merge_models_for_replace_all(
             _merge_config_dict(new_entry["model_client_config"], patch_client)
         try:
             prepare_model_affinity_update(new_entry, raw_entry or {}, {"model_client_config": patch_client})
+            prepare_profile_update(new_entry, raw_entry or {}, patch_client)
         except ValueError as exc:
             raise ConfigPanelBadRequest(str(exc)) from exc
         out.append(new_entry)
@@ -1133,6 +1160,17 @@ async def config_validate_model_handler(
     if not isinstance(params, dict):
         await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
         return
+    if params.get("operation") == "preview_reasoning":
+        try:
+            provider = normalize_provider_value(str(params.get("model_provider") or "OpenAI"))
+            plan = profile_plan(params.get(PROFILE_KEY), provider)
+        except ModelSelectionError as exc:
+            await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
+            return
+        await channel.send_response(
+            ws, req_id, ok=True, payload={"reasoning_params": {**plan.sdk_params, **plan.extra_body}},
+        )
+        return
     if str(params.get("operation") or "").strip() == MODEL_LIST_OPERATION:
         await config_list_models_handler(channel, ws, req_id, params)
         return
@@ -1193,7 +1231,10 @@ async def config_validate_model_handler(
         verify_ssl = coerce_config_bool(params.get("verify_ssl"), False)
     # 探测以持久化条目为基线：custom_headers / ssl_cert 等配置页未暴露的
     # write-only 字段随条目进入探测请求，与保存后的对话路径同口径。
-    persisted_mcc = resolve_persisted_mcc_for_validate(model)
+    if params.get("model_id") or PROFILE_KEY in params:
+        persisted_mcc = resolve_persisted_mcc_for_validate(model, params)
+    else:
+        persisted_mcc = resolve_persisted_mcc_for_validate(model)
     # 方言解析：草稿优先；未显式传时按 api_base host 推断已知自建网关(如
     # vllm)；仍未命中且保存会保留持久化值时回退条目方言——保证"测试连接"
     # 与保存后的真实运行走同一条 core 路由。
@@ -1201,23 +1242,35 @@ async def config_validate_model_handler(
 
     model_config_obj = resolve_model_config_obj_for_validate(model, params)
 
+    # A draft's explicit null clears the persisted template for this probe only.
+    profile = params.get(PROFILE_KEY)
+    if PROFILE_KEY not in params and params.get("model_id"):
+        if not params.get("vendor_key") and (model_provider == "Anthropic" or is_chat_provider(model_provider)):
+            profile = get_profile(persisted_mcc)
+    extensions = persisted_mcc.get("extensions")
     reasoning_mcc = {
         "client_provider": model_provider,
         "endpoint_profile": endpoint_profile,
         "api_base": api_base,
+        "vendor_key": params.get("vendor_key"),
+        "api_mode": persisted_mcc.get("api_mode"),
+        "auth_mode": persisted_mcc.get("auth_mode"),
+        "extensions": {
+            **(extensions if isinstance(extensions, dict) else {}),
+            PROFILE_KEY: profile,
+        },
     }
-    model_request_config = ModelRequestConfig(
-        **build_reasoning_model_request_kwargs(
-            model_client_config=reasoning_mcc,
-            model_config_obj=model_config_obj,
-            model_name=model,
+    try:
+        model_request_config = ModelRequestConfig(
+            **build_reasoning_model_request_kwargs(
+                model_client_config=reasoning_mcc,
+                model_config_obj=model_config_obj,
+                model_name=model,
+            )
         )
-    )
-    logger.info(
-        "[config.validate_model] final model_request_config for '%s': %s",
-        model,
-        model_request_config.model_dump(),
-    )
+    except ModelSelectionError as exc:
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
+        return
     model_client_config = build_probe_model_client_config(
         model_provider,
         api_key,
@@ -1236,16 +1289,21 @@ async def config_validate_model_handler(
     try:
         from openjiuwen.core.foundation.llm.reasoning import resolve_reasoning_plan
 
-        _plan = resolve_reasoning_plan(
-            model_client_config,
-            model_request_config,
-            request_model=model,
-        )
-        _thinking = (_plan.sdk_params or {}).get("thinking")
+        # Explicit templates already set the native fields, so the resolver skips them.
+        _thinking = getattr(model_request_config, "thinking", None) if profile is not None else None
+        if not isinstance(_thinking, dict):
+            _plan = resolve_reasoning_plan(
+                model_client_config,
+                model_request_config,
+                request_model=model,
+            )
+            _thinking = (_plan.sdk_params or {}).get("thinking")
         if isinstance(_thinking, dict):
             _budget = _thinking.get("budget_tokens")
             if isinstance(_budget, int) and _budget > 0:
                 thinking_budget = _budget
+                if profile is not None:
+                    infimum_max_tokens = max(infimum_max_tokens, _budget + 1)
                 supremum_max_tokens = max(supremum_max_tokens, _budget + 16)
     except Exception:  # noqa: BLE001
         logger.debug(
@@ -1265,6 +1323,22 @@ async def config_validate_model_handler(
         and thinking_budget is not None
         and configured_max_tokens <= thinking_budget
     )
+    # Some compatible services reject a probe whose output limit is below the explicit thinking budget.
+    if profile is not None:
+        extra = getattr(model_request_config, "extra_body", None) or {}
+        budget = extra.get("thinking_budget")
+        if budget is not None:
+            if has_configured_max_tokens and configured_max_tokens <= budget:
+                exc = invalid_profile()
+                await channel.send_response(
+                    ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload(),
+                )
+                return
+            infimum_max_tokens = max(infimum_max_tokens, budget + 1)
+            supremum_max_tokens = max(supremum_max_tokens, budget + 16)
+            if has_configured_max_tokens:
+                infimum_max_tokens = min(infimum_max_tokens, configured_max_tokens)
+                supremum_max_tokens = min(supremum_max_tokens, configured_max_tokens)
     if is_anthropic_provider and has_invalid_thinking_limit:
         await channel.send_response(
             ws,

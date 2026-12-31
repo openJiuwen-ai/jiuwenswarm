@@ -167,8 +167,19 @@ export interface ChatInputProvenance {
   };
 }
 
+export interface ModelReasoningProfile {
+  template: string;
+  level: string;
+  value: string;
+}
+
 export interface ModelEntry {
-  extensions?: { kv_cache?: { mode?: string; [key: string]: unknown }; [key: string]: unknown };
+  extensions?: {
+    kv_cache?: { mode?: string; [key: string]: unknown };
+    /** Omit to preserve, or set to null to clear the saved mapping. */
+    reasoning_profile?: ModelReasoningProfile | null;
+    [key: string]: unknown;
+  };
   /** Backend stable model ID. Zen free models may omit this field. */
   model_id?: string;
   model_name: string;

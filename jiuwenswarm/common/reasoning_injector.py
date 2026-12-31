@@ -4,6 +4,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from jiuwenswarm.common.custom_reasoning import (
+    check_no_overrides,
+    client_plan,
+    invalid_profile,
+    without_null_controls,
+)
 from jiuwenswarm.common.reasoning_config import (
     normalize_reasoning_level,
     reasoning_config_for_level,
@@ -68,6 +74,48 @@ def _runtime_config_copy(model_config_dict: dict[str, Any]) -> dict[str, Any]:
     return runtime_model_config
 
 
+def _merge_template_switch(
+    runtime: dict[str, Any],
+    remaining: dict[str, Any],
+    switch: Mapping[str, Any],
+    client: dict[str, Any],
+) -> None:
+    """Preserve unrelated template arguments, including when the pinned Core merges only top-level fields."""
+    key = "chat_template_kwargs"
+    extra = runtime.get("extra_body")
+    if extra is not None and not isinstance(extra, Mapping):
+        raise invalid_profile()
+    extra = extra or {}
+    existing = extra.get(key)
+    if existing is not None and not isinstance(existing, Mapping):
+        raise invalid_profile()
+    nested = dict(existing or {})
+    if nested.get("enable_thinking") is switch["enable_thinking"]:
+        nested.pop("enable_thinking")
+    remaining["extra_body"] = {**extra, key: nested}
+    check_no_overrides(remaining)
+    direct = runtime.pop(key, None) or {}
+    defaults = client["extensions"].get("request_extra_body") or {}
+    inherited = defaults.get(key) if isinstance(defaults, Mapping) else None
+    # Chat moves top-level template options into extra_body last.
+    merged = {**(inherited or {}), **nested, **direct, **switch}
+    runtime["extra_body"] = {**extra, key: merged}
+
+
+def _merge_output_effort(runtime: dict[str, Any], effort: str, client: dict[str, Any]) -> None:
+    """Messages SDK replaces the entire output_config when it also appears in extra_body."""
+    defaults = client["extensions"].get("request_extra_body") or {}
+    inherited = defaults.get("output_config") if isinstance(defaults, Mapping) else None
+    extra = runtime.get("extra_body") or {}
+    nested = extra.pop("output_config", None)
+    runtime["output_config"] = {
+        **(inherited or {}),
+        **(runtime.get("output_config") or {}),
+        **(nested or {}),
+        "effort": effort,
+    }
+
+
 def inject_reasoning_params(
     *,
     model_client_config: dict[str, Any],
@@ -82,6 +130,36 @@ def inject_reasoning_params(
     )
     if override:
         runtime_model_config.update(override)
+    plan = client_plan(model_client_config)
+    if plan is not None:
+        from openjiuwen.core.foundation.llm.reasoning import apply_reasoning_plan
+
+        # Team setup can reprocess a request already built from the same model.
+        # Check only controls not produced by this exact plan on the first pass.
+        runtime_model_config = without_null_controls(runtime_model_config)
+        body = runtime_model_config.get("extra_body")
+        if isinstance(body, Mapping):
+            runtime_model_config["extra_body"] = without_null_controls(body)
+        remaining = dict(model_config_dict)
+        for key, value in plan.sdk_params.items():
+            if remaining.get(key) == value:
+                remaining.pop(key)
+        output = remaining.get("output_config")
+        effort = plan.sdk_params.get("output_config", {}).get("effort")
+        if effort and isinstance(output, Mapping) and output.get("effort") == effort:
+            remaining.pop("output_config")
+        extra = remaining.get("extra_body")
+        switch = plan.extra_body.get("chat_template_kwargs")
+        if switch:
+            _merge_template_switch(runtime_model_config, remaining, switch, model_client_config)
+        else:
+            if isinstance(extra, Mapping):
+                remaining["extra_body"] = {k: v for k, v in extra.items() if plan.extra_body.get(k) != v}
+            check_no_overrides(remaining)
+        if effort:
+            _merge_output_effort(runtime_model_config, effort, model_client_config)
+        apply_reasoning_plan(runtime_model_config, plan)
+        return runtime_model_config
     if level is None:
         return runtime_model_config
     runtime_model_config["reasoning"] = reasoning_config_for_level(level)
