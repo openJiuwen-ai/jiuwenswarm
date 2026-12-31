@@ -204,7 +204,15 @@ class Sweeper:
         if not sessions_root.exists():
             return []
 
-        all_ids = {d.name for d in sessions_root.iterdir() if d.is_dir() and not d.name.startswith("heartbeat")}
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _is_internal_session_dir,
+        )
+
+        all_ids = {
+            d.name
+            for d in sessions_root.iterdir()
+            if d.is_dir() and not _is_internal_session_dir(d.name)
+        }
         scanned_ids = set(self.scanned_sessions.keys())
         brand_new = all_ids - scanned_ids
 
