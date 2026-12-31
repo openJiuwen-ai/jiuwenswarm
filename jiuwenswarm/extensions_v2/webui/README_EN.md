@@ -676,6 +676,64 @@ Handlers start in Web Client dispatch order without waiting for earlier calls. A
 
 The Web Client manages sign-in. When an account switch triggers a reconnect, the client discards pending plugin events from the old connection and revokes write access for its running handlers. Mounted views continue to receive events for their current session on the new connection.
 
+### List and reveal the questions of a conversation
+
+A session view in the right workspace can read the questions the user asked in the current conversation and ask the host to bring the chat timeline to one of them. Declare a session view for the `conversation.panel.right` slot in `ui.items`, with `Panel` or `Iframe` as its root:
+
+```json
+{
+  "type": "web.slot.contribution",
+  "id": "navigator",
+  "slot": "conversation.panel.right",
+  "scope": "session",
+  "renderer": { "kind": "webui-tree" }
+}
+```
+
+Add these handlers to `register(registrar)`. `ui.ready` reads the questions and draws the list; clicking a row hands its `key` back to the host:
+
+```js
+registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+  const queries = await ops.conversation.queries();
+  await ops.ui.render({ root: {
+    component: 'Panel',
+    props: { title: ops.page.locale === 'zh' ? '提问' : 'Questions' },
+    children: queries.map((query) => ({
+      component: 'Button',
+      props: { type: 'text', block: true, value: query.text },
+      events: { 'ui.click': { id: 'reveal', args: { key: query.key } } },
+    })),
+  } });
+}, { viewId: 'navigator' });
+
+registrar.registerEventHandler('ui.click', ({ input }, ops) =>
+  ops.conversation.reveal(input.args.key), { actionId: 'reveal' });
+```
+
+- `await ops.conversation.queries()` returns every question loaded for the current conversation in time order, including earlier history that is not shown yet. Each item has `key` (the timeline row identity, passed back unchanged to reveal), `id`, `text` (a preview with whitespace folded, up to 120 characters), `timestamp`, an optional `historyBatchSeq` (the history batch it belongs to; absent for a live message), `attachments` (images and files sent with the message), `supplemental` (whether it supplemented a running task) and an optional `active` (`true` for the question at the current reading position). Slash-command output, automatic heartbeat turns, background requests from other conversations and results delivered by tools are not included.
+- `await ops.conversation.reveal(key)` scrolls the timeline to the question and highlights it briefly; it resolves to `true` on success. When `key` is not a question of the current conversation it resolves to `false` and the viewport stays where it was; read the list again. When the question is in a history batch that is not shown yet, the host publishes the loaded history up to that batch first. It never requests more history from the server.
+- Both calls act only on the conversation the view is shown in, which the host decides from the mount; a plugin cannot name another conversation. Application views, draft views and session views whose host does not provide the capability (for example the group chat workspace) reject with `WebUI operation is unavailable in the current context`; catch it and show an empty state. Do not let `ui.ready` throw because the questions cannot be read or there are none, or the host removes the content of the view.
+- For a long list, spread the rows over several container nodes: a container accepts at most 100 `children`, and a tree at most 512 nodes.
+
+When the questions of the current conversation change, the host notifies the view through the session event `conversation.queries`, subscribed like a session WebSocket event:
+
+```js
+registrar.registerWsEventHandler('conversation.queries', async (_frame, ops) => {
+  const queries = await ops.conversation.queries(); // read again, then redraw
+  await renderQuestions(ops, queries);
+}, { viewId: 'navigator' });
+```
+
+The handler receives `{ type: 'event', event: 'conversation.queries', payload: { session_id, revision } }`; `revision` grows with every change of that conversation and can be compared to detect one. The host delivers the event itself when a question is added to the current conversation or a history batch is written. It does not travel over the WebSocket and does not depend on the connection; streaming reply text does not trigger it. Delivery starts once `ui.ready` has succeeded and ends when the view unmounts or the conversation changes.
+
+When the reading position moves to another question the host delivers `conversation.current_query` with `{ session_id, key }`, where `key` is the row identity of that question or `null`. Read the list again to get the questions with `active`, for example to lengthen the dash of the current question:
+
+```js
+registrar.registerWsEventHandler('conversation.current_query', async (_frame, ops) => {
+  await renderQuestions(ops, await ops.conversation.queries());
+}, { viewId: 'navigator' });
+```
+
 ### Style a page view
 
 Add this declaration to the example's `register` function and keep its `ui.ready` handler. The optional `styleSheet` takes CSS text. A bundler can also import a CSS file as text.

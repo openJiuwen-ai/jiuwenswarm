@@ -21,6 +21,14 @@ interface VirtualTimelineProps {
   canLoadOlderHistory: boolean;
   historyRequestKey: string;
   onLoadOlderHistory?: () => void | Promise<void>;
+  /**
+   * A registered request to bring one row into view. Once the row is among `items`, the timeline scrolls
+   * to it and reports the request once per `nonce`; the host owns how long the row stays highlighted.
+   */
+  revealRequest?: { readonly key: string; readonly nonce: number } | null;
+  /** Marks the row of this key with `data-reveal="target"` so the host can highlight it. */
+  highlightKey?: string | null;
+  onRevealSettled?: (key: string, nonce: number) => void;
 }
 
 export function VirtualTimeline({
@@ -32,6 +40,9 @@ export function VirtualTimeline({
   canLoadOlderHistory,
   historyRequestKey,
   onLoadOlderHistory,
+  revealRequest = null,
+  highlightKey = null,
+  onRevealSettled,
 }: VirtualTimelineProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState<number | null>(null);
@@ -126,6 +137,20 @@ export function VirtualTimeline({
     if (target !== undefined) virtualizer.scrollToOffset(target);
   }, [initialState, items, scrollMargin, virtualizer]);
 
+  // A reveal waits until its row is published, then scrolls to it once. The virtualizer keeps
+  // calibrating the offset while the rows above it are still unmeasured.
+  const settledNonceRef = useRef<number | null>(null);
+  const onRevealSettledRef = useRef(onRevealSettled);
+  onRevealSettledRef.current = onRevealSettled;
+  useLayoutEffect(() => {
+    if (!revealRequest || settledNonceRef.current === revealRequest.nonce) return;
+    const index = items.findIndex((item) => item.key === revealRequest.key);
+    if (index < 0) return;
+    settledNonceRef.current = revealRequest.nonce;
+    virtualizer.scrollToIndex(index, { align: 'start' });
+    onRevealSettledRef.current?.(revealRequest.key, revealRequest.nonce);
+  }, [revealRequest, items, virtualizer]);
+
   // The virtualizer owns prepend anchoring. Loading older data is independent
   // of which rows happen to be mounted, including a history shorter than a page.
   const lastAutoFillRequestRef = useRef<string | null>(null);
@@ -166,6 +191,7 @@ export function VirtualTimeline({
           data-index={row.index}
           data-testid="chat-panel-timeline-row"
           data-variant={items[row.index].key}
+          {...(highlightKey !== null && items[row.index].key === highlightKey ? { 'data-reveal': 'target' } : {})}
           style={{
             position: 'absolute',
             left: 0,

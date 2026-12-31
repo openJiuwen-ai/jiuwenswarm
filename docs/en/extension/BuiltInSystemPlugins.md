@@ -1,6 +1,6 @@
 # Shipping system plugins with an application
 
-The application installs built-in plugins on first launch and keeps them enabled. The management page and `/extension query` show only ordinary system plugins.
+The application installs built-in plugins on first launch and keeps them enabled. The management page and `/extension query` show only ordinary system plugins. Built-in in-page (WebUI) plugins are the exception: open **Extensions → My Extensions → Plugins** to view their details or switch them off, and they stay off after a restart. The switch is kept in the `extensions.builtin_webui_disabled` list of the user configuration.
 
 ## Configure a release
 

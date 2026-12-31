@@ -2615,6 +2615,90 @@ export function register(registrar) {
     assert.equal(active(), 'Weather body', 'the restored tab does not take the selection');
   });
 
+test('a session panel reaches the questions of its conversation through ops.conversation; other views cannot',
+  async (t) => {
+    const dom = installDom(t);
+    const transport = createMockTransport();
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    t.after(() => runtime.dispose());
+    const SESSION = 'conversation-queries-session';
+    const NEXT = 'conversation-queries-next';
+    const SLOT = 'conversation.panel.right';
+    const UNAVAILABLE = 'WebUI operation is unavailable in the current context';
+    const page = await loadPage(t, [{
+      ...descriptor('pkg.nav', [view('panel', SLOT, 'session'), view('app', FOOTER, 'application'),
+        view('plain', BELOW, 'session')]),
+      source: `
+export const state = { ready: {}, outcomes: [] };
+const probe = async (ops) => {
+  try { return (await ops.conversation.queries()).map((query) => query.key); }
+  catch (error) { return error.message; }
+};
+export function register(registrar) {
+  for (const viewId of ['app', 'plain']) {
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => { state.ready[viewId] = [ops.page.scope, await probe(ops)]; },
+      { viewId });
+  }
+  registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+    state.ready.panel = [ops.page.scope, ops.page.sessionId, await probe(ops)];
+    await ops.ui.render({ root: { component: 'Panel', props: { title: 'Navigator' }, children: [
+      { component: 'Button', props: { value: 'Reveal' }, events: { 'ui.click': { id: 'reveal', args: { key: 'q-2' } } } },
+    ] } });
+  }, { viewId: 'panel' });
+  registrar.registerEventHandler('ui.click', async ({ input }, ops) => {
+    try { state.outcomes.push([ops.page.sessionId, await ops.conversation.reveal(input.args.key)]); }
+    catch (error) { state.outcomes.push([ops.page.sessionId, error.message]); }
+  }, { actionId: 'reveal' });
+}`,
+    }]);
+    const plugin = page.plugins['pkg.nav'];
+    const asked = [];
+    const reveals = [];
+    const conversation = {
+      queries: (sid) => { asked.push(sid); return [{ key: 'q-1' }, { key: 'q-2' }]; },
+      reveal: (sid, key) => { reveals.push([sid, key]); return Promise.resolve(key === 'q-2'); },
+    };
+    let navigate;
+    let current;
+    function Panels() {
+      const [sessionId, setSessionId] = useState(SESSION);
+      navigate = setSessionId;
+      const discovery = useWebUIPanels({ slotId: SLOT, sessionId, conversation });
+      current = discovery;
+      const tabs = useWebUIPluginPanelTabs({ slotId: SLOT, sessionId, ...discovery });
+      return createElement('div', null,
+        discovery.localViews,
+        createElement(WebUIHost, { slotId: FOOTER }),
+        createElement(WebUIHost, { slotId: BELOW, sessionId }),
+        createElement('div', { 'data-testid': 'active' },
+          tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null));
+    }
+    const mounted = await mountTree(dom, createElement(WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(I18nextProvider, { i18n: await pageI18n() },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Panels)))));
+    await until(() => current.panels.some((panel) => panel.packageId === 'pkg.nav'), 'the navigator panel is discovered');
+    await act(async () => current.openPanel({ packageId: 'pkg.nav', instanceKey: 'panel' }));
+    await until(() => buttonIn(mounted.container, 'Reveal'), 'the navigator panel is shown');
+    // Application views and session views of a host without the capability reject like any other unavailable Ops.
+    await until(() => Object.keys(plugin.state.ready).length === 3, 'every view answered its ready notification');
+    assert.deepEqual(plugin.state.ready.panel, ['session', SESSION, ['q-1', 'q-2']]);
+    assert.deepEqual(plugin.state.ready.app, ['application', UNAVAILABLE]);
+    assert.deepEqual(plugin.state.ready.plain, ['session', UNAVAILABLE], 'a session view of another host has no binding');
+    assert.deepEqual(asked, [SESSION], 'the binding is fixed to the conversation the panel is shown in');
+    await act(async () => buttonIn(mounted.container, 'Reveal').click());
+    await until(() => plugin.state.outcomes.length === 1, 'the click reached the package');
+    assert.deepEqual(reveals, [[SESSION, 'q-2']], 'the package only names the key; the host names the conversation');
+    assert.deepEqual(plugin.state.outcomes, [[SESSION, true]]);
+    // Another conversation: the same package sees only that conversation from now on.
+    await act(async () => navigate(NEXT));
+    await until(() => plugin.state.ready.panel?.[1] === NEXT, 'the panel is shown in the next conversation');
+    assert.deepEqual(plugin.state.ready.panel, ['session', NEXT, ['q-1', 'q-2']]);
+    assert.deepEqual(asked, [SESSION, NEXT]);
+    assert.deepEqual(reveals, [[SESSION, 'q-2']], 'nothing is revealed for a conversation the plugin did not act in');
+  });
+
 test('a single slot keeps the service frame first; without one the page instance registered first shows', (t) => {
   withStorage(t);
   const transport = createMockTransport();

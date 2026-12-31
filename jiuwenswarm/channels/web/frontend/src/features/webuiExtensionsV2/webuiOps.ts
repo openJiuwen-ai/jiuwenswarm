@@ -10,7 +10,7 @@ import type { pageRequestParams } from '../webui/client/requestParams';
 import type { EventScope, EventTaskOps, HandlerOwner, ExtensionEventBus } from './extensionEventBus';
 import type {
   EventContinuation, JsonValue, Locale, ExtensionContext, ServiceRequest, ServiceResponse,
-  WebUIEvent, WebUIOps, WebUIRenderRequest,
+  WebUIEvent, WebUIOps, WebUIRenderRequest, ConversationQuery,
 } from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
 import { OPS_BUILD_EVENT } from './webuiEvents';
@@ -37,6 +37,14 @@ export interface Invocation {
   readonly render?: (request: WebUIRenderRequest) => void;
   readonly applyAppearance?: WebUIOps['appearance']['apply'];
   readonly setDraft?: (text: string) => void;
+  /** Provided by a host that shows the conversation of this invocation; absent in every other scope. */
+  readonly conversation?: ConversationHostBinding;
+}
+
+/** The host side of `ops.conversation`: reading the questions is synchronous, revealing is not. */
+export interface ConversationHostBinding {
+  queries(): ConversationQuery[];
+  reveal(key: string): Promise<boolean>;
 }
 
 export interface ExtensionActivation extends HandlerOwner {
@@ -244,6 +252,18 @@ const platformMethods: PlatformMethods = {
       if (typeof text !== 'string' || text.length > 32768) throw new Error('Invalid WebUI draft');
       const { setDraft } = call.invocation;
       call.perform(setDraft && (() => executeBrowserOperation('setDraft', setDraft, text)));
+    },
+  },
+  conversation: {
+    // Without a host binding both calls reject as unavailable, like every other host capability.
+    queries: (call) => {
+      const queries = call.invocation.conversation?.queries;
+      return call.run(queries && (() => queries()));
+    },
+    reveal: async (call, key) => {
+      if (typeof key !== 'string' || !key) throw new TypeError('Invalid WebUI conversation key');
+      const reveal = call.invocation.conversation?.reveal;
+      return call.run(reveal && (() => reveal(key)));
     },
   },
   messages: {

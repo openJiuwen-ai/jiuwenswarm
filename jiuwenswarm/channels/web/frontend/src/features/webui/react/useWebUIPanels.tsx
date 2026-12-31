@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExte
 import type { WebUIStyleOverrides } from '../renderer/types.ts';
 import type { WebUIInstanceSnapshot, WebUIMountHandle } from '../runtime/types.ts';
 import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
+import type { ConversationQuery } from '../../webuiExtensionsV2/extensionSdkTypes.ts';
 import { WebUIInstanceView } from './WebUIInstanceView.tsx';
 import { useOptionalWebUIAppContext, type WebUIAppContextValue } from './WebUIProvider.tsx';
 import { useTranslation } from 'react-i18next';
@@ -111,17 +112,28 @@ function discoverScopePanels(
   return { visible, hidden };
 }
 
+/** The conversation capability of the host, for the conversation a panels host is shown in. */
+export interface WebUIConversationHost {
+  /** Every user question loaded for the conversation, oldest first. */
+  queries(sessionId: string): ConversationQuery[];
+  /** Bring the timeline of the conversation to a question; `false` when the key is not one of them. */
+  reveal(sessionId: string, key: string): Promise<boolean>;
+}
+
 /** Mount once for discovery; render and bind only the body selected by the host. */
 export function useWebUIPanels({
   slotId,
   sessionId,
   styles,
   autoOpenEnabled = true,
+  conversation,
 }: {
   slotId: string;
   sessionId: string | null;
   styles?: WebUIStyleOverrides;
   autoOpenEnabled?: boolean;
+  /** Hands `ops.conversation.*` to the page views of the slot; without it those calls are unavailable. */
+  conversation?: WebUIConversationHost;
 }) {
   const context = useOptionalWebUIAppContext();
   const runtime = context?.runtime;
@@ -334,7 +346,12 @@ export function useWebUIPanels({
   }, [runtime, registry, handle, panels, styles]);
 
   // The page views of the slot mount here and draw into the table; the tab host renders their records.
+  // A view only reaches the conversation it is shown in: the binding is fixed to this session here.
+  const conversationBinding = useMemo(() => (sessionId && conversation ? {
+    queries: () => conversation.queries(sessionId),
+    reveal: (key: string) => conversation.reveal(sessionId, key),
+  } : undefined), [conversation, sessionId]);
   const localViews = extensions && sessionId && <WebUIExtensionSlot mountOnly slot={slotId} scope="session"
-    sessionId={sessionId ?? undefined} styles={styles} />;
+    sessionId={sessionId ?? undefined} styles={styles} conversation={conversationBinding} />;
   return { panels, hiddenPanels, renderPanel, openPanel, openRequest, consumeOpenRequest, localViews };
 }

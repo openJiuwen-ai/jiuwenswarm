@@ -19,6 +19,7 @@ from openjiuwen.core.extension.selection import StartupInstallPlan, build_startu
 from openjiuwen.core.extension.versions import parse_version
 
 from jiuwenswarm.common.extension_config import resolve_extension_data_dir, resolve_install_dir
+from jiuwenswarm.extensions_v2.builtin_webui import builtin_webui_enabled
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI
 
 logger = logging.getLogger(__name__)
@@ -98,7 +99,11 @@ def webui_package_roots(data: dict[str, Any], install_dir: Path) -> list[Path]:
         install_dir / item["package_id"] / item["version"] for item in data.get("packages", ())
         if item.get("domain") == DOMAIN_WEBUI and item["package_id"] not in reserved
     ]
-    roots.extend(root for root, item in builtin_members(data) if item["domain"] == DOMAIN_WEBUI)
+    # A built-in package the user switched off on the extension page stays out of the selection.
+    roots.extend(
+        root for root, item in builtin_members(data)
+        if item["domain"] == DOMAIN_WEBUI and builtin_webui_enabled(item["package_id"])
+    )
     return roots
 
 

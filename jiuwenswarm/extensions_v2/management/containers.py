@@ -57,6 +57,7 @@ from agent_gateway.common.extension_packages import (
 from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
+from jiuwenswarm.extensions_v2.builtin_webui import builtin_webui_enabled
 from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change
 from jiuwenswarm.extensions_v2.management.webui_conflicts import order_source_indices, select_webui
 from jiuwenswarm.extensions_v2.manifest_io import (
@@ -1160,7 +1161,8 @@ def _builtin_webui(data: Mapping[str, Any]) -> dict[str, ExtensionInstallRecord]
         item["package_id"]: ExtensionInstallRecord(
             item["package_id"], item["version"], "preset", domain=DOMAIN_WEBUI, install_path=str(root),
         )
-        for root, item in builtin_members(data) if item["domain"] == DOMAIN_WEBUI
+        for root, item in builtin_members(data)
+        if item["domain"] == DOMAIN_WEBUI and builtin_webui_enabled(item["package_id"])
     }
 
 
@@ -1188,16 +1190,21 @@ def _webui_dependency_state(
 
 
 def _publish_webui(
-    store: ExtensionInstallState, record: ExtensionInstallRecord, operation: str,
+    store: ExtensionInstallState, record: ExtensionInstallRecord | None, operation: str,
     commit: Callable[[Sequence[ExtensionInstallRecord]], None], *, uninstall_version: str = "",
 ) -> None:
+    """Publish the selected WebUI packages after `operation` on `record`.
+
+    `record` is None for a plain republish, used when the switch of a built-in package changed:
+    the selection itself lives in the install state and the user configuration, not in a record.
+    """
     from jiuwenswarm.extensions_v2.management.webui_package_manager import (
         PreparedWebUIPackage,
         WebUIPackageError,
         prepare_webui_package,
     )
 
-    target = record.package_id
+    target = record.package_id if record is not None else ""
     data = store.shared.read()
     reserved = builtin_ids(data)
     check_ids((target,), reserved)
@@ -1566,6 +1573,17 @@ def _finish_webui_install(
 class _PendingWebUIEnable:
     version: str
     requires: tuple[tuple[str, str], ...]
+
+
+async def republish_builtin_webui(store: ExtensionInstallState, package_id: str) -> None:
+    """Publish the current WebUI selection after the switch of a built-in package changed.
+
+    The switch is kept in the user configuration, so nothing in the install state changes here;
+    the built-in package is simply part of the selection again, or no longer.
+    """
+    async with _WEBUI_LIFECYCLE:
+        await run_file_operation(partial(_publish_webui, store, None, "republish", lambda updates: None))
+    await notify_ui([package_id], domain=DOMAIN_WEBUI)
 
 
 async def apply_webui_action(

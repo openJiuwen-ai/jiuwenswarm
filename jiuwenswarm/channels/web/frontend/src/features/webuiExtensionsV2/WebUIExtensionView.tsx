@@ -158,6 +158,9 @@ function ExtensionMount({
       get workMode() {
         return current.current.bindings?.workMode;
       },
+      get conversation() {
+        return current.current.bindings?.conversation;
+      },
       ...(updateAppearance || target.slotId === 'application.settings'
         ? {
             applyAppearance: async (config?: WebUIAppearanceChange | null) => {
@@ -182,8 +185,9 @@ function ExtensionMount({
           if (host.enterWorkspace) report('failed');
           else if (view.declaration?.splash) report('cleared');
         }
-        if (events && view.wsEventTypes.length) {
-          unsubscribeWsEvents = subscribeWsEvents(events, caller, signal);
+        // Host session events arrive without the Web Client; frames of the socket need it.
+        if (view.wsEventTypes.length) {
+          unsubscribeWsEvents = subscribeWsEvents(events ?? null, caller, signal);
         }
       })
       .catch(() => {

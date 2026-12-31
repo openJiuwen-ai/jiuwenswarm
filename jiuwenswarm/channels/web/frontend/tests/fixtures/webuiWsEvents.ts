@@ -14,6 +14,7 @@ import {
 } from '../../src/features/webuiExtensionsV2/WebUIExtensionRoot.tsx';
 import { pageCaller, pageInvocation, retainViewAddress } from '../../src/features/webuiExtensionsV2/pageInstances.ts';
 import { subscribeWsEvents } from '../../src/features/webuiExtensionsV2/pageWsEvents.ts';
+import { notifyConversationQueriesChanged, setActiveConversationQuery } from '../../src/features/chatTimeline/conversationQueries.ts';
 import { WebUIRegistry } from '../../src/features/webuiExtensionsV2/webuiRegistry.ts';
 
 export {
@@ -27,6 +28,8 @@ export {
   pageInvocation,
   retainViewAddress,
   subscribeWsEvents,
+  notifyConversationQueriesChanged,
+  setActiveConversationQuery,
   webClient,
   webUIInstanceKey,
   useWebUIExtensionContext,

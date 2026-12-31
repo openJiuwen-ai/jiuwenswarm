@@ -6171,6 +6171,7 @@
   "chatUi": {
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
+    "conversationNavigator": "对话定位",
     "skillApproval": {
       "leader": "队长 · {{name}}",
       "teammate": "成员 · {{name}}",

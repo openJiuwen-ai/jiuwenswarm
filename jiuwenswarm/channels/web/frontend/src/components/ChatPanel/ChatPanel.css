@@ -6087,3 +6087,117 @@
     animation: none;
   }
 }
+
+/* ── 对话定位：目标行短暂高亮 ────────────────────────────────────────────
+   VirtualTimeline 给目标行加 data-reveal="target"，ChatPanel 约 1.2 秒后移除。 */
+.chat-timeline-row[data-reveal='target'] {
+  border-radius: var(--radius-md);
+  background: rgba(var(--color-action-primary-rgb), 0.12);
+  animation: chat-timeline-reveal 1.2s var(--ease-out) both;
+}
+
+@keyframes chat-timeline-reveal {
+  from {
+    background-color: rgba(var(--color-action-primary-rgb), 0.32);
+  }
+
+  to {
+    background-color: rgba(var(--color-action-primary-rgb), 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-timeline-row[data-reveal='target'] {
+    animation: none;
+  }
+}
+
+/* ── 对话定位：浮在对话右侧中部的刻度导航 ───────────────────────────────
+   收起时是一列刻度；悬停或键盘聚焦时从刻度处展开提问列表（页内插件的 Panel），
+   列表每一行右端的横线与刻度右缘对齐，像是从刻度里长出来的。
+   覆盖在消息之上、不挤占对话宽度。由 ConversationNavigatorFlyout 渲染。 */
+.chat-conversation-navigator {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  z-index: 30;
+  transform: translateY(-50%);
+}
+
+/* 右侧工具面板收起时会浮在对话右边缘（.tool-panel-floating：距右 24px、宽 340px），
+   此时导航放在它左边，两者都保持可见；面板展开或隐藏时对话右侧没有遮挡，贴右放置。 */
+.chat-panel-shell--team-floating .chat-conversation-navigator {
+  right: 380px;
+}
+
+.chat-conversation-navigator__rail {
+  position: relative;
+  width: 24px;
+}
+
+/* 横线的右缘距导航右缘 21px，与展开列表里每一行行尾横线的位置一致。 */
+.chat-conversation-navigator__tick {
+  position: absolute;
+  right: 21px;
+  width: 10px;
+  height: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 1px;
+  background: var(--color-text-weak);
+  cursor: pointer;
+  transition: width 0.12s ease, background-color 0.12s ease;
+  transform: translateY(-50%);
+}
+
+/* 每个刻度的可点区域比刻度线高，方便单独点击。 */
+.chat-conversation-navigator__tick::before {
+  content: '';
+  position: absolute;
+  inset: -5px -2px;
+}
+
+/* 悬停的横线加长；当前阅读位置对应的横线最长。 */
+.chat-conversation-navigator__tick:hover {
+  width: 16px;
+  background: var(--color-text-secondary);
+}
+
+.chat-conversation-navigator__tick[data-active] {
+  width: 22px;
+  background: var(--color-action-primary);
+}
+
+.chat-conversation-navigator__panel {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  display: none;
+  width: 280px;
+  overflow: hidden;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  background: var(--color-surface-popover);
+  box-shadow: var(--effect-chat-tooltip-shadow);
+  /* 列表上方有搜索框：整体上移半个搜索区的高度，让列表的行与收起时的刻度对齐。 */
+  transform: translateY(calc(-50% - 12px));
+}
+
+.chat-conversation-navigator:hover .chat-conversation-navigator__panel,
+.chat-conversation-navigator:focus-within .chat-conversation-navigator__panel {
+  display: block;
+}
+
+/* 展开时隐藏收起的刻度：横线已经画在列表每一行的行尾，刻度仍保留在原位以维持键盘焦点。 */
+.chat-conversation-navigator:hover .chat-conversation-navigator__rail,
+.chat-conversation-navigator:focus-within .chat-conversation-navigator__rail {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 展开后的高度固定在约十条提问（每行 28px，加上搜索框和内边距）：
+   搜索框保持可见，提问列表在插件自己的 Box 里滚动。 */
+.chat-conversation-navigator__panel [data-testid='webui-panel'] {
+  max-height: 328px;
+  overflow: hidden;
+}

@@ -8,7 +8,7 @@ import asyncio
 import logging
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, fields, is_dataclass, replace
 from functools import partial
@@ -36,6 +36,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.assembly import get_extension_manager
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
+from jiuwenswarm.extensions_v2.builtin_webui import builtin_webui_enabled, save_builtin_webui_enabled
 from jiuwenswarm.extensions_v2.management.readiness import wait_for_ready
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
 from jiuwenswarm.extensions_v2.management import containers
@@ -285,6 +286,37 @@ def _apply_memory_switch(card: dict[str, Any]) -> None:
     card.update(active=active, enabled=active, canToggle=True, overallStatus="enabled" if active else "disabled")
 
 
+def _builtin_webui_roots(manager: ExtensionManager) -> list[tuple[Path, Mapping[str, Any]]]:
+    """The built-in WebUI packages this start ships; the AgentServer loads none of them."""
+    policy = getattr(manager, "prepared_packages", None)
+    if not isinstance(policy, PreparedPackages):
+        return []
+    return [(Path(root), item) for root, item in policy.roots if item.get("domain") == DOMAIN_WEBUI]
+
+
+def _builtin_webui_entry(manager: ExtensionManager, package_id: str) -> MarketEntry | None:
+    """The built-in WebUI package `package_id`, when it is one of this start's packages."""
+    root = next((root for root, item in _builtin_webui_roots(manager) if item.get("package_id") == package_id), None)
+    entry = entry_from_root(root) if root is not None else None
+    if entry is None or entry.package_id != package_id or entry.is_bundle:
+        return None
+    return entry
+
+
+def _apply_builtin_webui_switch(card: dict[str, Any]) -> None:
+    """A built-in WebUI package follows the switch the user set on the extension page."""
+    enabled = builtin_webui_enabled(str(card.get("packageId") or card.get("id") or ""))
+    card.update(active=enabled, enabled=enabled, canToggle=True, overallStatus="enabled" if enabled else "disabled")
+
+
+async def _set_builtin_webui_enabled(manager: ExtensionManager, package_id: str, enabled: bool) -> dict[str, Any]:
+    """Switch a built-in WebUI package and publish the selection that follows from it."""
+    store = ExtensionInstallState.for_install_dir(resolve_install_dir())
+    await asyncio.to_thread(save_builtin_webui_enabled, package_id, enabled)
+    await containers.republish_builtin_webui(store, package_id)
+    return {"reports": [_success_report(package_id, "enable" if enabled else "disable")]}
+
+
 def _installed_system_packages(
     manager: ExtensionManager, state: QueryResult, install_dir: Path,
 ) -> list[dict[str, Any]]:
@@ -295,8 +327,12 @@ def _installed_system_packages(
     builtin_packages = list_builtin_packages(
         manager.prepared_packages.roots, manager.active_packages(), install_dir=install_dir,
     )
+    builtin_webui_ids = {str(item.get("package_id")) for _, item in _builtin_webui_roots(manager)}
     for card in builtin_packages:
-        if (card.get("packageId") or card.get("id")) not in existing_ids:
+        identity = card.get("packageId") or card.get("id")
+        if identity in builtin_webui_ids:
+            _apply_builtin_webui_switch(card)
+        if identity not in existing_ids:
             packages.append(card)
     for card in packages:
         if (card.get("packageId") or card.get("id")) == BUNDLED_MEMORY_ID:
@@ -396,6 +432,22 @@ async def _dispatch(
         if method in (ReqMethod.EXTENSIONS_V2_UNINSTALL.value, ReqMethod.EXTENSIONS_V2_RELOAD.value,
                       ReqMethod.EXTENSIONS_V2_INSTALL.value):
             raise PackageNotFound(parsed.package_id)
+    if (
+        method in (ReqMethod.EXTENSIONS_V2_SHOW.value, ReqMethod.EXTENSIONS_V2_SET_ENABLED.value)
+        and not parsed.package_ids and not parsed.conflicts_only and not parsed.issue_id
+        and _builtin_webui_entry(manager, parsed.package_id) is not None
+    ):
+        # A built-in WebUI package has no record of its own: its switch is an application setting.
+        if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+            if parsed.version:
+                raise ValueError("version is only supported for bundle packages")
+            return await _set_builtin_webui_enabled(manager, parsed.package_id, parsed.enable is True)
+        detail = project_detail(
+            _builtin_webui_entry(manager, parsed.package_id), await manager.query(), install_dir=resolve_install_dir(),
+            builtin_roots=manager.prepared_packages.roots, active_records=manager.active_packages(),
+        )
+        _apply_builtin_webui_switch(detail)
+        return {"package": detail}
     if parsed.conflicts_only:
         if parsed.grouped:
             return {"conflicts": await manager.grouped_conflicts(parsed.locale)}

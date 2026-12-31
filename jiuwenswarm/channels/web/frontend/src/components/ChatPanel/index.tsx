@@ -52,6 +52,7 @@ import type { HumanShareCommand } from '../../stores/sessionStore';
 import type { AgentGroupIdentity } from '../../features/agentManagement';
 import { useAgentGroupVisualIdentity } from '../../features/agentManagement/useAgentGroupAvatars';
 import { MessageList } from './MessageList';
+import { ConversationNavigatorFlyout, type ConversationNavigatorFlyoutProps } from './ConversationNavigatorFlyout';
 import {
   acquireSessionViewportToken,
   getSessionScrollRestore,
@@ -60,6 +61,11 @@ import {
   saveSessionScrollTop,
   type SessionViewportToken,
 } from '../../features/chatTimeline/sessionViewportCache';
+import {
+  getPendingTimelineReveal,
+  settleTimelineReveal,
+  subscribeTimelineReveal,
+} from '../../features/chatTimeline/timelineNavigation';
 import { ContextCompressionLines } from './MessageItem';
 import { resolveTailCommandOutputScroll } from './commandOutputScroll';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
@@ -229,6 +235,8 @@ interface ChatPanelProps {
   onToggleTeamArea?: (expanded: boolean | null) => void;
   /** 打开右侧面板并切换到代码审核 Tab */
   onOpenCodeReview?: (target: CodeReviewTarget) => void;
+  /** 浮在对话右侧中部的「对话定位」刻度导航：宿主提供提问、定位回调与插件列表，本组件只负责呈现 */
+  conversationNavigatorFlyout?: ConversationNavigatorFlyoutProps;
   /** 心跳面板展开状态：由 App.tsx 统一管理，跟团队/代码审核面板一样占用右侧工作区一栏 */
   heartbeatPanelOpen?: boolean;
   /** 切换心跳面板展开状态 */
@@ -1082,6 +1090,8 @@ function HumanShareCard({ commands, onShare }: { commands: HumanShareCommand[]; 
 // (ChatPanel.css) and then leaves the page.
 const LOAD_OLDER_THRESHOLD_PX = 8;
 const VISIBILITY_RESTORE_SCROLL_SUPPRESS_MS = 300;
+/** 对话定位后目标行的高亮时长。 */
+const REVEAL_HIGHLIGHT_MS = 1200;
 
 function scrollToBottom(el: HTMLDivElement): void {
   el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -1134,6 +1144,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   onNavigateToAgents,
   onToggleTeamArea,
   onOpenCodeReview,
+  conversationNavigatorFlyout,
   heartbeatPanelOpen = false,
   onToggleHeartbeatPanel,
   permissionProfile,
@@ -1574,6 +1585,41 @@ export const ChatPanel = React.memo(function ChatPanel({
 
   // 跟踪用户是否正在查看历史消息（不在底部）
   const userScrolledUpRef = useRef(false);
+  // 对话定位：宿主先登记请求、再发布历史批次。这里在登记的同一调用栈内同步把阅读意图改为
+  // 「用户已向上滚动」，历史发布结束、自动滚底判断重新生效时视口才不会被拉回底部。
+  const [revealRequest, setRevealRequest] = useState<{ key: string; nonce: number } | null>(null);
+  const [revealHighlightKey, setRevealHighlightKey] = useState<string | null>(null);
+  const revealHighlightTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    const sid = activeSessionId ?? '';
+    if (!sid) return;
+    const receive = () => {
+      const request = getPendingTimelineReveal(sid);
+      if (request) {
+        userScrolledUpRef.current = true;
+        stickToBottomUntilStableRef.current = false;
+      }
+      setRevealRequest(request ? { key: request.key, nonce: request.nonce } : null);
+    };
+    receive();
+    return subscribeTimelineReveal(sid, receive);
+  }, [activeSessionId]);
+  useEffect(() => {
+    setRevealHighlightKey(null);
+    return () => {
+      if (revealHighlightTimerRef.current !== null) window.clearTimeout(revealHighlightTimerRef.current);
+      revealHighlightTimerRef.current = null;
+    };
+  }, [activeSessionId]);
+  const handleRevealSettled = useCallback((key: string, nonce: number) => {
+    settleTimelineReveal(activeSessionId ?? '', nonce);
+    setRevealHighlightKey(key);
+    if (revealHighlightTimerRef.current !== null) window.clearTimeout(revealHighlightTimerRef.current);
+    revealHighlightTimerRef.current = window.setTimeout(() => {
+      revealHighlightTimerRef.current = null;
+      setRevealHighlightKey(null);
+    }, REVEAL_HIGHLIGHT_MS);
+  }, [activeSessionId]);
   // Track the previous session only after the viewport has been initialized.
   const lastSessionIdRef = useRef<string | null>(null);
   const lastTailCommandOutputIdRef = useRef<string | null>(null);
@@ -2561,6 +2607,9 @@ export const ChatPanel = React.memo(function ChatPanel({
                     onLoadOlderHistory={historyOnLoadMore}
                     teamGroupIdentityOverride={teamGroupIdentity}
                     onForkFromMessage={handleForkFromMessage}
+                    revealRequest={revealRequest}
+                    highlightKey={revealHighlightKey}
+                    onRevealSettled={handleRevealSettled}
                   />
                   {shouldShowHumanShare && (
                     <HumanShareCard commands={teamHumanShareCommands} onShare={() => setHumanShareOpen(true)} />
@@ -2751,6 +2800,7 @@ export const ChatPanel = React.memo(function ChatPanel({
           {t('chat.npcSessionReadOnly')}
         </div>
       )}
+      {conversationNavigatorFlyout && <ConversationNavigatorFlyout {...conversationNavigatorFlyout} />}
       {hasConversation && !npcSession && (
         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
           <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
