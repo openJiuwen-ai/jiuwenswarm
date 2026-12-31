@@ -149,7 +149,7 @@ dependencies = [
 [[package]]
 name = "agent-shield"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93#fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=40cc6de264246ff320e911e78f20ff7d321ee2f3#40cc6de264246ff320e911e78f20ff7d321ee2f3" }
 dependencies = [
     { name = "pyyaml" },
     { name = "tree-sitter" },
@@ -6580,7 +6580,7 @@ wheels = [
 [[package]]
 name = "security-mask"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93#fe46d9a5c70ce5d2945e7852f8fc5da7aecedd93" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=40cc6de264246ff320e911e78f20ff7d321ee2f3#40cc6de264246ff320e911e78f20ff7d321ee2f3" }
 dependencies = [
     { name = "regex" },
 ]
