@@ -304,6 +304,8 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
             # must not resurrect a previous on_screen, occupancy or character_ids.
             cfg["on_screen"] = list(visible)
             cfg["character_ids"] = list(visible)
+            if "cast_names" in cfg:
+                cfg["cast_names"] = [people.get(cid, {}).get("name") or cid for cid in visible]
             for field in ("occupancy", "offscreen"):
                 if field not in row:
                     cfg.pop(field, None)
@@ -369,6 +371,10 @@ def _resolve_shot_cast(analysis: dict, row: dict, index: int) -> None:
     _, partial = source_cast_contract(analysis, index, shot_config=row)
     if partial:
         mark_partial_cast(row, partial)
+        for cid in partial:
+            state = (row.get("cast_states") or {}).get(cid)
+            if isinstance(state, dict):
+                state["presence"] = "partial"
         visible = on_screen_ids(row)
         row["occupancy"]["must_appear"] = visible
         row["on_screen"] = list(visible)

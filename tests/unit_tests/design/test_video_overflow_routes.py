@@ -1,7 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Exercise cast overflow through Designer and the actual provider request serializers, offline."""
 import json
-import re
 from pathlib import Path
 
 import httpx
@@ -73,7 +72,8 @@ def test_every_static_picker_route_has_an_overflow_case():
     for backend in ("openrouter", "minimax", "modelark", "dashscope", "vllm-omni"):
         section = source.split(f"const {backend.upper().replace('-', '_')}_MODELS:", 1)[1]
         menu = section.split("video_gen: [", 1)[1].split("]", 1)[0]
-        assert {(backend, model) for model in re.findall("'([^']+)'", menu)} <= covered
+        models = menu.split("'")[1::2]
+        assert models and {(backend, model) for model in models} <= covered
 
 
 class RecordedSubmission(Exception):
@@ -168,8 +168,9 @@ async def test_overflow_to_wire(monkeypatch, tmp_path, backend, model, behavior)
     cfg = {}
     if behavior != "pack":
         message = "one character per reference" if behavior == "single" else "No ordinary still-reference capacity"
-        with pytest.raises(ClipReferenceError, match=message):
+        with pytest.raises(ClipReferenceError) as error:
             prepare_clip_references(cfg, {}, originals, overrides)
+        assert message in str(error.value)
         assert overrides["reference_images"] == paths and "reference_manifest" not in cfg
         assert wire == []
         if behavior == "none":
@@ -211,8 +212,105 @@ async def test_overflow_to_wire(monkeypatch, tmp_path, backend, model, behavior)
     elif backend == "dashscope":
         inputs = body["input"]
         assert inputs["prompt"] == prompt
+        if model.startswith("wan3."):
+            assert body["parameters"]["prompt_extend"] is False
+        else:
+            assert "prompt_extend" not in body["parameters"]
         urls = inputs.get("reference_urls") or [r["url"] for r in inputs["media"] if r["type"] == "reference_image"]
         assert urls == list(refs)
     else:
         assert body["content"][0]["text"] == prompt
         assert [r["image_url"]["url"] for r in body["content"] if r.get("role") == "reference_image"] == list(refs)
+
+
+@pytest.mark.parametrize("size, partial, action", [
+    (5, False, "turns toward the coast"),
+    (7, True, "waves to the pilot"),
+    (10, False, "rings the bell"),
+    (10, True, "passes a parcel"),
+])
+def test_featured_pair_keeps_independent_slots_and_visible_count(monkeypatch, tmp_path, size, partial, action):
+    settings = media_generation.SlotSettings("", "", "wan3.0-video", "dashscope")
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: settings)
+    monkeypatch.setattr(common, "canvas_output_dir", lambda _: tmp_path)
+    monkeypatch.setattr(video_prompt_practice, "current_content_language", lambda: "en")
+    monkeypatch.setenv("VIDEO_GEN_MAX_REFERENCE_IMAGES", str(size))
+    ids = [f"actor_{i}" for i in range(size)]
+    names = [f"Performer {i + 1}" for i in range(size)]
+    lead, partner = ids[-2:]
+    people = [{"id": cid, "name": name} for cid, name in zip(ids, names)]
+    nodes = [{"id": cid, "config": {"character_ids": [cid]}} for cid in ids]
+    graph = {"metadata": {"script_analysis": {"characters": people}}, "nodes": nodes}
+    states = {cid: {"mark_index": i} for i, cid in enumerate(ids, 1)}
+    shown = ids[:-1] if partial else ids
+    cfg = {"clip_index": 1, "on_screen": shown, "character_ids": shown, "cast_states": states,
+           "occupancy": {"must_appear": shown, "featured": [lead] if partial else [lead, partner]},
+           "start_state": {"prop_owners": {"dial": lead}, "prop_hands": {"dial": f"{lead} right hand"},
+                           "prop_states": {"dial": "face toward camera"}},
+           "cast_actions": {lead: action}}
+    if partial:
+        cfg["occupancy"]["partial"] = [partner]
+        states[partner] = {"presence": "partial", "visible_parts": "left hand",
+                           "wardrobe_override": "wool glove", "excluded_parts": "head, torso"}
+    slots = []
+    for i, name in enumerate(names + ["Room"]):
+        path = tmp_path / f"{i}.png"
+        dimensions = (1536, 384) if size == 5 else (1400, 800)
+        Image.new("RGB", dimensions, (i, 5, 7)).save(path)
+        slots.append(ReferenceSlot(i + 1, "character" if i < size else "scene", name, path,
+                                   ids[i] if i < size else "room"))
+    delivery = {"reference_images": [str(s.path) for s in slots], "first_frame": None}
+    result = prepare_clip_references(cfg, graph, slots, delivery)
+    assert len(result) == size and cfg["submitted_character_node_order"] == ids
+    assert [s.label for s in result[-3:]] == names[-2:] + ["Room"]
+    assert [p.label for p in result[-4].panels] == names[-4:-2]
+    left, right = result[-4].panels
+    assert left.box[2] <= right.box[0]
+    with Image.open(result[-4].path) as card:
+        if size == 5:
+            assert left.box[3] - left.box[1] == 192
+        else:
+            assert left.box[2] < right.box[0]
+            assert card.getpixel((card.width // 2, card.height // 2)) == (128, 128, 128)
+        for i, panel in enumerate([left, right], size - 4):
+            x, y, end_x, end_y = panel.box
+            assert card.getpixel(((x + end_x) // 2, (y + end_y) // 2)) == (i, 5, 7)
+    assert delivery["reference_images"][-3:] == [str(s.path) for s in slots[-3:]]
+    prompt = video_prompt_practice.compose_practice_prompt(cfg=cfg, graph=graph, action="Stay in place.", slots=result)
+    assert f"exactly {len(shown)} distinct people" in prompt
+    assert f"dial (face toward camera): {names[-2]} Image {size - 2} right hand" in prompt
+    assert lead not in prompt
+    assert f"Image {size - 3} shows 2 different people together" in prompt
+    assert f"{names[-2]} (Image {size - 2}) {action}" in prompt
+    if partial:
+        assert f"{names[-1]} (Image {size - 1}) stays outside" in prompt
+        assert "left hand. Visible wardrobe: wool glove" in prompt
+        assert "Keep these out of view throughout: head, torso" in prompt
+    else:
+        assert f"{size}. {names[-1]} (Image {size - 1}" in prompt
+
+
+@pytest.mark.parametrize("model,token", [("wan3.0-video", "Image 2"), ("doubao-seedance-2-5-260628", "@Image 2")])
+@pytest.mark.parametrize("selection", [[], ["marking"]])
+def test_numbered_shot_leads_with_camera_and_retains_partial_identity(monkeypatch, model, token, selection):
+    monkeypatch.setattr(video_prompt_practice, "current_content_language", lambda: "en")
+    people = [{"id": "a", "name": "Ari"}, {"id": "b", "name": "Jo", "identity_attrs": {
+        "complexion": "olive tone", "marking": "star tattoo", "hair": "silver curls", "wardrobe": "old uniform"}}]
+    graph = {"metadata": {"script_analysis": {"characters": people}}}
+    slots = [ReferenceSlot(i, "character", person["name"], Path(person["id"]), person["id"])
+             for i, person in enumerate(people, 1)]
+    pose = "Arms overhead"
+    cfg = {"clip_index": 2, "on_screen": ["a"], "offscreen": ["b"], "occupancy": {"partial": ["b"]},
+           "cast_states": {"a": {"mark_index": 1}, "b": {"presence": "partial", "visible_parts": "wrist",
+                           "visible_identity_attributes": selection, "excluded_parts": "head"}},
+           "start_state": {"pose": pose, "prop_owners": {"badge": "a"}},
+           "pose_holds": [f"Opening hold: {pose}."],
+           "state_beats": [{"time": "0s", "prop_owners": {"badge": "a"}},
+                           {"time": "2s", "prop_owners": {"badge": "b"}}]}
+    text = video_prompt_practice.compose_practice_prompt(
+        cfg=cfg, graph=graph, action="Pass the badge.", slots=slots, model=model, camera="Tracked profile.")
+    assert text.index("Tracked profile") < text.index(pose) < text.index("badge: Ari") < text.index("Pass the badge")
+    assert text.count(pose) == text.count("badge: Ari") == 1
+    assert "badge: Jo" in text and f"Jo in {token}" in text and "olive tone" in text
+    assert ("star tattoo" in text) == bool(selection)
+    assert "silver curls" not in text and "old uniform" not in text

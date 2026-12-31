@@ -174,6 +174,10 @@ def _dashscope_video_body(model: str, request: VideoRequest, file_url: str | Non
     if providers._is_wan3(model):
         parameters["audio"] = bool(request.generate_audio)
         parameters["resolution"] = resolution
+        # Wan rewrites prompts by default. Preserve the storyboard's numbered
+        # image bindings and timed actions. Document inputs require rewriting.
+        if request.storyboard_shot and refs and not file_url:
+            parameters["prompt_extend"] = False
         if not frame or refs or file_url:
             ratios = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
             parameters["ratio"] = providers.aspect_ratio_for_size(request.size, ratios, request.aspect_ratio)

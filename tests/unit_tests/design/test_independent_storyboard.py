@@ -356,6 +356,56 @@ def test_missing_cast_keeps_a_manual_reference_without_a_prior_storyboard_bindin
     assert any(e["source"] == "ada_card" and e["target"] == "n_clip_1" for e in graph["edges"])
 
 
+def test_generated_sheet_keeps_structured_identity_once_without_repeating_the_layout(monkeypatch):
+    from jiuwenswarm.server.runtime.designer.handlers.image_nodes import _character_prompt
+    from jiuwenswarm.server.runtime.designer.pipeline import image_prompt_practice as images
+    from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_image_call_locks
+
+    monkeypatch.setattr(images, "current_content_language", lambda: "en")
+    cfg = {"character_name": "Pilot", "character_ids": ["lead"]}
+    people = [{"id": "lead", "name": "Pilot", "identity_attrs": {"hair": "silver curls"}},
+              {"id": "other", "name": "Visitor", "identity_attrs": {"hair": "black bob"}}]
+    graph = {"metadata": {"script_analysis": {"characters": people}}}
+    source = images.compose_character_sheet_prompt(cfg=cfg)
+    prompt = apply_image_call_locks(_character_prompt("Pilot\n" + source), cfg=cfg, graph=graph)
+    assert prompt.count("four views") == prompt.count("silver curls") == 1
+    assert "black bob" not in prompt
+
+
+def test_unnumbered_portrait_keeps_the_subject_when_the_camera_crops_the_body():
+    from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import source_cast_contract
+
+    shot = {"on_screen": ["actor"], "cast_states": {
+        "actor": {"presence": "on_screen", "visible_parts": "head and shoulders",
+                  "excluded_parts": "legs", "visible_identity_attributes": []},
+    }}
+    _, partial = source_cast_contract({"characters": [{"id": "actor", "name": "Host"}]}, 1, shot_config=shot)
+    assert not partial
+
+
+def test_visible_forearm_does_not_add_a_full_person_or_keep_stale_names():
+    graph = gallery()
+    graph["metadata"]["structured_storyboard"] = True
+    graph["metadata"]["script_analysis"]["clips"][0] = {
+        "clip_index": 1, "action": "A visitor reaches through the door.",
+        "on_screen": ["ada", "maya"],
+        "occupancy": {"must_appear": ["ada", "maya"], "featured": ["ada", "maya"]},
+        "cast_states": {
+            "ada": {"presence": "on_screen", "mark_index": 1, "visible_parts": "full body"},
+            "maya": {"presence": "on_screen", "visible_parts": "right hand and forearm",
+                     "excluded_parts": "face, head and torso", "visible_identity_attributes": []},
+        },
+    }
+    cfg = shots(graph)[1]["config"]
+    cfg["cast_names"] = ["Ada", "Maya"]
+    reconcile_storyboard_inputs(graph)
+    assert cfg["cast_names"] == ["Ada"]
+    assert cfg["cast_states"]["maya"]["presence"] == "partial"
+    assert cfg["on_screen"] == cfg["occupancy"]["must_appear"] == ["ada"]
+    assert cfg["occupancy"]["partial"] == ["maya"]
+    assert cfg["identity_refs"]["character_ids"] == ["ada", "maya"]
+
+
 @pytest.mark.asyncio
 async def test_parallel_submissions_and_previews_never_clean_the_shared_graph(monkeypatch):
     import asyncio

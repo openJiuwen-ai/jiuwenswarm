@@ -48,13 +48,16 @@ def source_ordered_slots(slots: list[ReferenceSlot], graph: dict, shot: int, cfg
     return slots
 
 
-def _shared_card(members: list[ReferenceSlot], directory: Path) -> ReferenceSlot:
+def _shared_card(members: list[ReferenceSlot], directory: Path, *, separate: bool = False) -> ReferenceSlot:
     # Preserve each entire approved source. Decline arrangements where the
     # provider's resize to 1536 px wide would leave tiny multi-view panels.
     width = 1536 // len(members)
     if width < 384:
         raise ClipReferenceError("Too many people for a legible shared card: " +
                                  ", ".join(slot.label for slot in members))
+    # Without a visible gutter two white-background turnarounds look like
+    # one continuous sheet. Preserve the minimum legible width of each panel.
+    inset = min(width // 48, (width - 384) // 2) if separate else 0
     height = 768
     card = Image.new("RGB", (width * len(members), height), (128, 128, 128))
     panels = []
@@ -62,7 +65,10 @@ def _shared_card(members: list[ReferenceSlot], directory: Path) -> ReferenceSlot
         data = slot.path.read_bytes()
         with Image.open(io.BytesIO(data)) as im:
             tile = ImageOps.exif_transpose(im).convert("RGB")
-            tile.thumbnail((width, height), Image.Resampling.LANCZOS)
+            usable = width - 2 * inset
+            if usable * tile.height < 192 * tile.width:
+                usable = width  # Never reject an otherwise legible sheet to add a gutter.
+            tile.thumbnail((usable, height), Image.Resampling.LANCZOS)
         if min(tile.size) < 192:
             raise ClipReferenceError(f"Reference for {slot.label} is too small to share.")
         left = width * i + (width - tile.width) // 2
@@ -111,8 +117,54 @@ def _approved_identity_crop(slot: ReferenceSlot, graph: dict, directory: Path) -
     return replace(slot, path=directory / _save(directory, buf.getvalue(), ".png"))
 
 
+def _featured_nodes(cfg: dict, analysis: dict, by_node: dict) -> frozenset[str]:
+    """Keep actors who drive the action on separate cards across matching shots."""
+    if not any(isinstance(s, dict) and s.get("mark_index") for s in (cfg.get("cast_states") or {}).values()):
+        return frozenset()
+    featured = set()
+    setting = cfg.get("setting_id")
+    for row in [cfg, *(analysis.get("clips") or [])]:
+        if not isinstance(row, dict) or (row is not cfg and (not setting or row.get("setting_id") != setting)):
+            continue
+        featured.update((row.get("occupancy") or {}).get("featured") or [])
+        for state in (row.get("start_state"), row.get("end_state"), *(row.get("state_beats") or [])):
+            if isinstance(state, dict):
+                featured.update(v for v in (state.get("prop_owners") or {}).values() if isinstance(v, str))
+    if not featured:
+        return frozenset()
+    featured.update((cfg.get("occupancy") or {}).get("partial") or [])
+    featured.update((cfg.get("wardrobe_overrides") or {}).keys())
+    return frozenset(nid for nid, ids in by_node.items() if featured.intersection(ids))
+
+
+def _pack_sizes(cast: list[ReferenceSlot], count: int, featured: frozenset[str]) -> list[int]:
+    """Prefer contiguous background panels, never move a person past a solo slot."""
+    # A four-person card saves three slots. Try to keep every featured actor
+    # separate first. Retain the ordinary packing policy when capacity is tight.
+    for reserve in (featured, frozenset()):
+        sizes = []
+        remaining = len(cast) - count
+        end = len(cast)
+        while end:
+            size = 1
+            last = cast[end - 1]
+            if remaining and last.node_id not in reserve:
+                while size <= min(remaining, 3) and end > size:
+                    prev = cast[end - size - 1]
+                    if prev.node_id in reserve or prev.index != last.index - size:
+                        break
+                    size += 1
+            sizes.append(size)
+            remaining -= size - 1
+            end -= size
+        if not remaining:
+            return sizes[::-1]
+    raise ClipReferenceError("Cannot share nonadjacent cards without changing reference order.")
+
+
 def allocate(slots: list[ReferenceSlot], limit: int, *, shared: bool, directory: Path,
-             standalone_node_ids: frozenset[str] = frozenset()) -> list[ReferenceSlot]:
+             standalone_node_ids: frozenset[str] = frozenset(),
+             featured_node_ids: frozenset[str] = frozenset()) -> list[ReferenceSlot]:
     if len(slots) <= limit:
         return slots
     cast = [s for s in slots if s.role == "character" and not s.panels and s.node_id not in standalone_node_ids]
@@ -122,24 +174,17 @@ def allocate(slots: list[ReferenceSlot], limit: int, *, shared: bool, directory:
             f"{len(slots)} references need {len(cast)} cast slots; {max(0, k)} cast slots available. "
             "Cannot bind all required references: " + ", ".join(s.label for s in slots)
         )
-    # Keep the earliest originals standalone. Each shared slot can fit up
-    # to four legible panels. Fill the last slot before using the one before it.
-    extra = len(cast) - k
-    if extra > 3 * k:
+    if len(cast) > 4 * k:
         raise ClipReferenceError(f"{len(cast)} characters cannot fit legibly in {k} cast slots.")
-    sizes = [1] * k
-    for i in reversed(range(k)):
-        added = min(extra, 3)
-        sizes[i] += added
-        extra -= added
-        if not extra:
-            break
+    sizes = _pack_sizes(cast, k, featured_node_ids)
     replacements = {}
     packed_indices = set()
     start = 0
     for size in sizes:
         group = cast[start:start + size]
-        replacements[group[0].index] = group[0] if size == 1 else _shared_card(group, directory)
+        replacements[group[0].index] = group[0] if size == 1 else _shared_card(
+            group, directory, separate=bool(featured_node_ids)
+        )
         packed_indices.update(member.index for member in group[1:])
         start += size
     result = [replacements.get(slot.index, slot) for slot in slots
@@ -192,6 +237,8 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
         elif not model:
             raise ClipReferenceError("Cannot resolve the served vLLM-Omni model for these reference images.")
     limit = limits.images
+    by_node_id = {n.get("id"): (n.get("config") or {}).get("character_ids") or []
+                  for n in graph.get("nodes") or [] if isinstance(n, dict)}
     group_ids = set()
     for node in graph.get("nodes") or []:
         if not isinstance(node, dict) or not node.get("id"):
@@ -212,8 +259,7 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
         selected = None
     if selected is not None:
         selected_ids = set(selected)
-        by_node = {n.get("id"): (n.get("config") or {}).get("character_ids") or []
-                   for n in graph.get("nodes") or [] if isinstance(n, dict)}
+        by_node = by_node_id
         for slot in refs:
             ids = set(by_node.get(slot.node_id, []))
             if slot.role == "character" and ids & selected_ids and ids - selected_ids:
@@ -237,8 +283,6 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
         visible.update(partial)
         if selected is not None:
             visible = set(selected)
-        by_node_id = {n.get("id"): (n.get("config") or {}).get("character_ids") or []
-                      for n in graph.get("nodes") or []}
         covered_ids = {cid for slot in refs if slot.role == "character"
                        for nid in ([panel.node_id for panel in slot.panels] if slot.panels else [slot.node_id])
                        for cid in by_node_id.get(nid, [])}
@@ -259,7 +303,8 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
                 raise ClipReferenceError(f"This route requires one character per reference image. "
                                          f"{len(refs)} connected images exceed its {limit} slots.")
             refs = allocate(refs, limit, shared=limits.supports_character_panels, directory=canvas_output_dir(graph),
-                            standalone_node_ids=frozenset(group_ids))
+                            standalone_node_ids=frozenset(group_ids),
+                            featured_node_ids=_featured_nodes(cfg, analysis, by_node_id))
         except ClipReferenceError as exc:
             raise ClipReferenceError(f"{route}: {exc}") from exc
         overrides["reference_images"] = [str(s.path) for s in refs]

@@ -31,10 +31,19 @@ test('privacy errors name the packed image and omit provider diagnostics in both
   const error = "InputImageSensitiveContentDetected.PrivacyInformation: 'content[2]' may contain real person. Request-id: private. Reference image 2: Maya, Leon.";
   for (const language of ['zh-CN', 'en']) {
     const message = designerErrorMessage(error, language);
-    assert.match(message, /2 .*Maya, Leon/);
-    assert.doesNotMatch(message, /private|content\[2\]/);
+    assert.ok(message.endsWith('2 (Maya, Leon)'));
+    assert.ok(!message.includes('private') && !message.includes('content[2]'));
     assert.equal(designerErrorMessage('timeout', language), 'timeout');
   }
-  assert.match(designerErrorMessage(error, 'zh'), /参考图/);
-  assert.match(designerErrorMessage('DataInspectionFailed', 'en'), /content review/);
+  assert.ok(designerErrorMessage(error, 'zh').includes('参考图'));
+  assert.ok(designerErrorMessage('DataInspectionFailed', 'en').includes('content review'));
+});
+
+test('provider index fallback ignores unsafe labels and invalid reference numbers', () => {
+  const warning = 'may contain a REAL person content[14]';
+  for (const suffix of ['3e4: wrong.', '2: first\nsecond.', '7: ' + 'a'.repeat(161) + '.']) {
+    const result = designerErrorMessage(warning + ' Reference image ' + suffix, 'en');
+    assert.ok(result.endsWith('Reference image 14'));
+  }
+  assert.ok(designerErrorMessage('DATA_INSPECTION_FAILED', 'en').includes('content review'));
 });

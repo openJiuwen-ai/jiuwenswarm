@@ -358,7 +358,8 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
         fields = body.get("parameters") or body.get("form") or body
         transport.update(sha256=hashlib.sha256(encoded).hexdigest(), model=body.get("model"),
                          settings={k: fields[k] for k in ("duration", "seconds", "size", "resolution", "ratio",
-                                                          "aspect_ratio", "audio", "generate_audio", "shot_type")
+                                                          "aspect_ratio", "audio", "generate_audio", "shot_type",
+                                                          "prompt_extend")
                                    if k in fields})
         if target.backend == gen_toolkits.VLLM_OMNI and refs and body.get("model"):
             served = str(body["model"])
