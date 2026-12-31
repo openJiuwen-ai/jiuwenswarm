@@ -12,7 +12,7 @@ import {
   type LocalFilePick,
 } from '../../features/workspace/localFilePicker';
 import { isAgentGroupUploadFilename, isAgentUploadFilename } from '../../features/agentManagement';
-import { assetIssueKey, stageLocalAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
+import { assetStagingIssueKey, stageLocalAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { useDialogFocusTrap } from '../ui';
 
@@ -216,8 +216,8 @@ export function DefinitionUploadDialog({
         ? await uploadAssetPackage(browserFile)
         : await stageLocalAssetPackage(filePick.path);
     } catch (error) {
-      // 只就地收敛上传/暂存阶段失败（服务端契约码 → i18n 通用映射）。
-      setPickerError(t(assetIssueKey(error)));
+      // 只就地收敛上传/暂存阶段失败（服务端契约码 → i18n 暂存错误映射）。
+      setPickerError(t(assetStagingIssueKey(error)));
       setSubmitting(false);
       return;
     }

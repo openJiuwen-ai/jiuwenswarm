@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import {
   AssetTransferError,
   assetIssueKey,
+  assetStagingIssueKey,
   assetIssueKeyForKind,
   discardAssetPackage,
   exportAssetToLocalFile,
@@ -198,7 +200,22 @@ test('upload rejection carries the server contract code and status', async () =>
     promise,
     (err) => err.code === 'ASSET_LIMIT_EXCEEDED' && err.status === 413 && err.message === 'upload too large',
   );
-  assert.equal(assetIssueKey(await promise.catch((e) => e)), 'assetTransfer.errors.limitExceeded');
+  const error = await promise.catch((e) => e);
+  assert.equal(assetIssueKey(error), 'assetTransfer.errors.limitExceeded');
+  assert.equal(assetStagingIssueKey(error), 'assetTransfer.errors.archiveTooLarge');
+});
+
+test('only staging limit errors identify the ZIP size and show its limit', () => {
+  const error = { payload: { code: 'ASSET_LIMIT_EXCEEDED' } };
+  const key = assetStagingIssueKey(error);
+  assert.equal(key, 'assetTransfer.errors.archiveTooLarge');
+  assert.equal(assetIssueKeyForKind(error, 'agent'), 'assetTransfer.errors.limitExceeded');
+  assert.equal(assetStagingIssueKey('ASSET_INVALID_PACKAGE'), 'assetTransfer.errors.invalidPackage');
+  for (const [lang, expected] of [['zh', /压缩包.*50 MB/], ['en', /ZIP.*50 MB/]]) {
+    const file = new URL(`../src/i18n/locales/${lang}.json`, import.meta.url);
+    const messages = JSON.parse(readFileSync(file, 'utf8'));
+    assert.match(key.split('.').reduce((obj, part) => obj[part], messages), expected);
+  }
 });
 
 test('non-JSON upload response falls back to ASSET_UPLOAD_FAILED', async () => {
