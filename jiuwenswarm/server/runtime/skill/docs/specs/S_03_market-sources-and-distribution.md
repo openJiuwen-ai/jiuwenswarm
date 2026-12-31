@@ -75,7 +75,7 @@ host 匹配走 `_team_skills_hub_host_matches_rule`（支持规则式匹配）�
 
 `_safe_extract_zip_members_into` / `_safe_extract_zip_bytes_to_dir` / `_safe_extract_tar_to_dir` / `_detect_archive_format`（zip / tar 识别）+ `_extract_archive_bytes_to_dir` 统一分发。所有解压必须走这组函数——成员路径先归一再验证落在 dest 内，禁止直接 `zf.extractall`。
 
-解压预算（N6）：条目数 ≤ `_ARCHIVE_MAX_ENTRIES`（200）、解压总量 ≤ `_ARCHIVE_MAX_TOTAL_BYTES`（50 MiB）、单条目压缩比 ≤ `_ARCHIVE_MAX_COMPRESSION_RATIO`（100，仅 ZIP 可按 `compress_size` 判定）；拷贝按 `_ARCHIVE_COPY_CHUNK_BYTES`（64 KiB）分块并累计实际字节，超预算抛 `RuntimeError` 中止安装。TAR 使用流式读模式（`r|*`）逐成员校验条目数与声明大小，禁止在校验前 `getmembers()` 全量物化；被跳过的成员同样计入声明总量上限。
+解压预算（N6）：条目数 ≤ `_ARCHIVE_MAX_ENTRIES`（200）、解压总量 ≤ `_ARCHIVE_MAX_TOTAL_BYTES`（50 MiB）、单条目压缩比 ≤ `_ARCHIVE_MAX_COMPRESSION_RATIO`（100，仅 ZIP 可按 `compress_size` 判定）；拷贝按 `_ARCHIVE_COPY_CHUNK_BYTES`（64 KiB）分块并累计实际字节，超预算抛 `RuntimeError` 中止安装。检查时序：ZIP 在构造 `zipfile.ZipFile` 前先读 EOCD（含 ZIP64）声明条目数预检，禁止先物化中央目录；TAR 使用流式读模式（`r|`）并在解压流外加全局累计字节预算 reader，逐成员取到 `size` 后立即累计并校验，再进入任何跳过分支——PAX/GNU 长名元数据头、`.`/`./` 空 `rel.parts` 成员、目录与被跳过成员均计入预算；禁止在校验前 `getmembers()` 全量物化。
 
 ## 内置渠道契约
 
@@ -111,7 +111,7 @@ token 三件套（`handle_skills_clawhub_get_token / set_token`，token 存账�
 - **N3（解压必走安全函数）**：任何渠道的 zip/tar 解压必须经 `_safe_extract_*` 家族；新增渠道不得自写解压。
 - **N4（异步任务进程共享）**：SkillNet 任务表模块级共享；`install_status` 轮询与后台任务跨 manager 实例可见。改任务结构需兼容多实例并发写。
 - **N5（渠道错误码稳定）**：`source_misconfigured` / `source_unavailable` / `artifact_descriptor_invalid` / `artifact_checksum_mismatch` / `artifact_signature_invalid` 是对外契约（前端 / 工具层展示依赖），重命名 = 破坏性变更。
-- **N6（解压预算）**：任何 zip/tar 解压必须执行条目数、解压总量与（ZIP）压缩比预算，超限以 `RuntimeError` 拒绝；预算检查必须先于整包解压（TAR 流式逐成员校验，禁止先 `getmembers()`）。
+- **N6（解压预算）**：任何 zip/tar 解压必须执行条目数、解压总量与（ZIP）压缩比预算，超限以 `RuntimeError` 拒绝；预算检查必须先于整包解压（ZIP 条目数在 `ZipFile` 构造前经 EOCD 预检；TAR 流式逐成员校验且解压流全局限字节，元数据头与跳过成员均计入，禁止先 `getmembers()`）。
 
 ## 修改检查单
 
@@ -119,7 +119,7 @@ token 三件套（`handle_skills_clawhub_get_token / set_token`，token 存账�
 - 改 HMAC 契约（算法 / scope / 签名输入格式）→ 属**破坏性变更**：`_HMAC_SCOPE` 是冻结作用域，发布侧与验证侧必须同步升级。
 - 改下载逻辑 → 核对三个白名单断言点未被绕过；新增下载入口必须先加断言。
 - 改 SkillNet 异步链路 → 确认 install_status 轮询（工具层 0.5s 间隔）、complete_hook、多实例任务表共享三件事都未破坏。
-- 改 zip/tar 解压 → 跑 zip-slip 用例（含 `..` 穿越、绝对路径成员、Windows 盘符成员）与预算用例（超条目 / 超总量 / 超压缩比 / tar.gz 流式提前拒绝）。
+- 改 zip/tar 解压 → 跑 zip-slip 用例（含 `..` 穿越、绝对路径成员、Windows 盘符成员）与预算用例（超条目 / 超总量 / 超压缩比 / tar.gz 流式提前拒绝 / ZIP EOCD 预检不得构造 ZipFile / TAR PAX 长名头与 `.` 成员计入预算 / 恰好等于预算边界）。
 
 ## 与其它 spec 的关系
 

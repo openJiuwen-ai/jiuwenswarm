@@ -5,9 +5,12 @@
 from __future__ import annotations
 
 import asyncio
+import bz2
+import gzip
 import hashlib
 import io
 import json
+import lzma
 import logging
 import os
 import re
@@ -532,6 +535,35 @@ _ARCHIVE_MAX_ENTRIES = 200
 _ARCHIVE_MAX_TOTAL_BYTES = 50 * 1024 * 1024
 _ARCHIVE_MAX_COMPRESSION_RATIO = 100
 _ARCHIVE_COPY_CHUNK_BYTES = 64 * 1024
+
+
+class _ArchiveBudgetReader:
+    """Bound the total decompressed bytes read from an archive stream.
+
+    Wrapping the decompressed stream (not the raw compressed bytes) makes TAR
+    metadata payloads such as PAX extended headers and GNU long names count
+    toward the same budget as regular member payloads.
+    """
+
+    def __init__(self, stream: Any, limit: int) -> None:
+        self._stream = stream
+        self._limit = limit
+        self._read_total = 0
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self._limit - self._read_total
+        requested = (
+            remaining + 1 if size is None or size < 0 else min(size, remaining + 1)
+        )
+        data = self._stream.read(requested)
+        if not data:
+            return b""
+        self._read_total += len(data)
+        if self._read_total > self._limit:
+            raise RuntimeError(
+                f"归档解压后超过上限（{self._limit} bytes）"
+            )
+        return data
 
 
 def _validate_skill_name(name: str) -> str:
@@ -5720,6 +5752,63 @@ class SkillManager:
         return data
 
     @staticmethod
+    def _parse_zip_declared_entry_count(
+        read_at: Callable[[int, int], bytes], file_size: int
+    ) -> int:
+        """Read declared ZIP entry count from EOCD (including ZIP64) without opening ZipFile.
+
+        ``zipfile.ZipFile`` materializes every central-directory entry during
+        construction, so the entry-count budget must be enforced before that.
+        Returns 0 when no EOCD is found so malformed archives keep failing via
+        the normal ZipFile error path.
+        """
+        if file_size < 22:
+            return 0
+        search_len = min(file_size, 22 + 0xFFFF)
+        search_start = file_size - search_len
+        tail = read_at(search_start, search_len)
+        idx = tail.rfind(b"PK\x05\x06")
+        if idx < 0:
+            return 0
+        eocd = tail[idx:]
+        if len(eocd) < 22:
+            return 0
+        total_entries = int.from_bytes(eocd[10:12], "little")
+        if total_entries != 0xFFFF:
+            return total_entries
+        locator_start = search_start + idx - 20
+        if locator_start < 0:
+            return total_entries
+        locator = read_at(locator_start, 20)
+        if len(locator) < 20 or locator[:4] != b"PK\x06\x07":
+            return total_entries
+        zip64_offset = int.from_bytes(locator[8:16], "little")
+        if zip64_offset + 56 > file_size:
+            return total_entries
+        zip64_eocd = read_at(zip64_offset, 56)
+        if len(zip64_eocd) < 56 or zip64_eocd[:4] != b"PK\x06\x06":
+            return total_entries
+        return int.from_bytes(zip64_eocd[32:40], "little")
+
+    @staticmethod
+    def _zip_declared_entry_count_from_bytes(data: bytes) -> int:
+        return SkillManager._parse_zip_declared_entry_count(
+            lambda offset, size: data[offset : offset + size], len(data)
+        )
+
+    @staticmethod
+    def _zip_declared_entry_count_from_path(zip_path: Path) -> int:
+        with zip_path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            file_size = stream.tell()
+
+            def read_at(offset: int, size: int) -> bytes:
+                stream.seek(offset)
+                return stream.read(size)
+
+            return SkillManager._parse_zip_declared_entry_count(read_at, file_size)
+
+    @staticmethod
     def _safe_extract_zip_members_into(zf: zipfile.ZipFile, dest_root: Path) -> None:
         """将已打开的 ZIP 成员解压到 dest_root（须为 resolve() 后的目录），拒绝 Zip Slip 与解压炸弹。"""
         infos = zf.infolist()
@@ -5776,6 +5865,8 @@ class SkillManager:
     @staticmethod
     def _safe_extract_zip_bytes_to_dir(data: bytes, dest_dir: Path) -> None:
         """将 ZIP 字节解压到 dest_dir（不落盘 staging zip，与 ClawHub extractall 语义一致）。"""
+        if SkillManager._zip_declared_entry_count_from_bytes(data) > _ARCHIVE_MAX_ENTRIES:
+            raise RuntimeError(f"ZIP 条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
@@ -5784,78 +5875,99 @@ class SkillManager:
     @staticmethod
     def _safe_extract_zip_to_dir(zip_path: Path, dest_dir: Path) -> None:
         """将 ZIP 文件解压到 dest_dir，拒绝 Zip Slip（..、绝对路径、写出目标目录外）。"""
+        if SkillManager._zip_declared_entry_count_from_path(zip_path) > _ARCHIVE_MAX_ENTRIES:
+            raise RuntimeError(f"ZIP 条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zf:
             SkillManager._safe_extract_zip_members_into(zf, dest_root)
 
     @staticmethod
+    def _open_tar_decompressed_stream(raw_file: Any) -> Any:
+        """Wrap a raw tar file in its decompressor based on magic bytes."""
+        head = raw_file.read(6)
+        raw_file.seek(0)
+        if head.startswith(b"\x1f\x8b"):
+            return gzip.GzipFile(fileobj=raw_file, mode="rb")
+        if head.startswith(b"BZh"):
+            return bz2.BZ2File(raw_file, mode="rb")
+        if head.startswith(b"\xfd7zXZ\x00"):
+            return lzma.LZMAFile(raw_file, mode="rb")
+        return raw_file
+
+    @staticmethod
     def _safe_extract_tar_to_dir(tar_path: Path, dest_dir: Path) -> None:
         """Extract TAR/TAR.GZ/TGZ safely into dest_dir.
 
-        Uses streaming read mode (``r|*``) and checks entry count / declared size
-        per member before reading its payload, so a tar.gz bomb is rejected
-        without decompressing the whole archive first.
+        The decompressed stream is wrapped in a total-byte budget reader before
+        tarfile parses any headers, so PAX/GNU long-name metadata payloads are
+        bounded together with member payloads. Entry count and declared size are
+        still checked per member before extracting it.
         """
         dest_root = dest_dir.resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(tar_path, "r|*") as tf:
-            declared_total = 0
-            actual_total = 0
-            entry_count = 0
-            for member in tf:
-                entry_count += 1
-                if entry_count > _ARCHIVE_MAX_ENTRIES:
-                    raise RuntimeError(f"归档条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）")
-                size = max(int(member.size or 0), 0)
-                raw = (member.name or "").replace("\\", "/")
-                if not raw or raw.startswith("/"):
-                    # Skipped members are still bounded so tarfile cannot drain an
-                    # unbounded payload while advancing to the next header.
-                    declared_total += size
-                    if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
-                        raise RuntimeError(
-                            f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
-                        )
-                    continue
-                if "\0" in raw:
-                    raise RuntimeError("归档包含非法文件名")
-                rel = PurePosixPath(raw.rstrip("/"))
-                if not rel.parts:
-                    continue
-                if rel.is_absolute() or ".." in rel.parts:
-                    raise RuntimeError("归档包含非法路径")
-                if member.islnk() or member.issym():
-                    raise RuntimeError("归档包含链接文件，已拒绝导入")
-                dest_path = dest_root.joinpath(*rel.parts)
-                try:
-                    dest_path = dest_path.resolve()
-                    dest_path.relative_to(dest_root)
-                except ValueError as exc:
-                    raise RuntimeError("归档路径越界") from exc
-                if member.isdir():
-                    dest_path.mkdir(parents=True, exist_ok=True)
-                    continue
-                declared_total += size
-                if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
-                    raise RuntimeError(
-                        f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
-                    )
-                extracted = tf.extractfile(member)
-                if extracted is None:
-                    continue
-                dest_path.parent.mkdir(parents=True, exist_ok=True)
-                with extracted, dest_path.open("wb") as dst:
-                    while True:
-                        chunk = extracted.read(_ARCHIVE_COPY_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        actual_total += len(chunk)
-                        if actual_total > _ARCHIVE_MAX_TOTAL_BYTES:
+        with tar_path.open("rb") as raw_file:
+            stream = SkillManager._open_tar_decompressed_stream(raw_file)
+            try:
+                bounded = _ArchiveBudgetReader(stream, _ARCHIVE_MAX_TOTAL_BYTES)
+                with tarfile.open(fileobj=bounded, mode="r|") as tf:
+                    declared_total = 0
+                    actual_total = 0
+                    entry_count = 0
+                    for member in tf:
+                        entry_count += 1
+                        if entry_count > _ARCHIVE_MAX_ENTRIES:
+                            raise RuntimeError(
+                                f"归档条目数超过上限（{_ARCHIVE_MAX_ENTRIES}）"
+                            )
+                        size = max(int(member.size or 0), 0)
+                        # Count every member's declared size before any skip branch
+                        # (including ``.``/``./`` with empty rel.parts and dirs), so
+                        # skipped members cannot drain the stream outside the budget.
+                        declared_total += size
+                        if declared_total > _ARCHIVE_MAX_TOTAL_BYTES:
                             raise RuntimeError(
                                 f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
                             )
-                        dst.write(chunk)
+                        raw = (member.name or "").replace("\\", "/")
+                        if not raw or raw.startswith("/"):
+                            continue
+                        if "\0" in raw:
+                            raise RuntimeError("归档包含非法文件名")
+                        rel = PurePosixPath(raw.rstrip("/"))
+                        if not rel.parts:
+                            continue
+                        if rel.is_absolute() or ".." in rel.parts:
+                            raise RuntimeError("归档包含非法路径")
+                        if member.islnk() or member.issym():
+                            raise RuntimeError("归档包含链接文件，已拒绝导入")
+                        dest_path = dest_root.joinpath(*rel.parts)
+                        try:
+                            dest_path = dest_path.resolve()
+                            dest_path.relative_to(dest_root)
+                        except ValueError as exc:
+                            raise RuntimeError("归档路径越界") from exc
+                        if member.isdir():
+                            dest_path.mkdir(parents=True, exist_ok=True)
+                            continue
+                        extracted = tf.extractfile(member)
+                        if extracted is None:
+                            continue
+                        dest_path.parent.mkdir(parents=True, exist_ok=True)
+                        with extracted, dest_path.open("wb") as dst:
+                            while True:
+                                chunk = extracted.read(_ARCHIVE_COPY_CHUNK_BYTES)
+                                if not chunk:
+                                    break
+                                actual_total += len(chunk)
+                                if actual_total > _ARCHIVE_MAX_TOTAL_BYTES:
+                                    raise RuntimeError(
+                                        f"归档解压后超过上限（{_ARCHIVE_MAX_TOTAL_BYTES} bytes）"
+                                    )
+                                dst.write(chunk)
+            finally:
+                if stream is not raw_file:
+                    stream.close()
 
     @staticmethod
     def _normalize_skill_permissions(skill_dir: Path) -> None:
