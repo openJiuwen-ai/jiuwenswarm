@@ -80,6 +80,7 @@ const ASSET_ERROR_KEYS = {
 
 export type AssetIssueKey =
   | (typeof ASSET_ERROR_KEYS)[keyof typeof ASSET_ERROR_KEYS]
+  | 'assetTransfer.errors.archiveTooLarge'
   | 'assetTransfer.errors.alreadyExistsAgent'
   | 'assetTransfer.errors.alreadyExistsGroup'
   | 'assetTransfer.errors.requestFailed';
@@ -101,6 +102,12 @@ function readErrorCode(value: unknown): string {
 export function assetIssueKey(value: unknown): AssetIssueKey {
   const normalized = readErrorCode(value).trim().replaceAll('-', '_').toUpperCase();
   return ASSET_ERROR_KEYS[normalized as keyof typeof ASSET_ERROR_KEYS] ?? 'assetTransfer.errors.requestFailed';
+}
+
+/** 暂存时尚未解压，只有压缩包体积会触发超限。上限与 ArchiveLimits.zip_bytes 一致。 */
+export function assetStagingIssueKey(value: unknown): AssetIssueKey {
+  const key = assetIssueKey(value);
+  return key === 'assetTransfer.errors.limitExceeded' ? 'assetTransfer.errors.archiveTooLarge' : key;
 }
 
 /** ALREADY_EXISTS 文案按导入 kind 细化：专家/专家团页签直接点名资产类型，

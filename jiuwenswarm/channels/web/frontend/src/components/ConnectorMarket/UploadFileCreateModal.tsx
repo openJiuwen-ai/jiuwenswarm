@@ -10,7 +10,7 @@ import {
 } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { mapLocalPackageImportError } from '../../features/agentManagement/upload';
-import { assetIssueKey, discardAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
+import { assetStagingIssueKey, discardAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
 import { systemPluginApi } from '../../services/extensionsV2Api';
 import { ConfirmDialog } from './ConfirmDialog';
 import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
@@ -145,7 +145,7 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
     try {
       filePath = confirmedPath ?? ('file' in filePick ? await uploadAssetPackage(filePick.file) : filePick.path);
     } catch (cause) {
-      setUploadError(t(assetIssueKey(cause)));
+      setUploadError(t(assetStagingIssueKey(cause)));
       setSubmitting(false);
       return;
     }
