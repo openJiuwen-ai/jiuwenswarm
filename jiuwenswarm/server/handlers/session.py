@@ -58,6 +58,7 @@ _LIMIT_MAX = 200
 _session_switch_locks: WeakValueDictionary[str, asyncio.Lock] = (
     WeakValueDictionary()
 )
+_HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS = 2.0
 
 
 def _coerce_int(value: object, default: int) -> int:
@@ -977,6 +978,28 @@ async def handle_history_get(ctx: RequestContext) -> None:
             payload={"error": "invalid page_idx or session history not found"},
         )
     else:
+        # unary 历史首屏与 /history/stream 同口径补齐 todo 快照，前端恢复任务 Tab 不依赖 SSE。
+        if page_idx == 1 and isinstance(session_id, str) and session_id.strip():
+            try:
+                todos = await asyncio.wait_for(
+                    _todo_snapshot_for_history(ctx, session_id.strip()),
+                    timeout=_HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[history.get] todo snapshot timed out after %.1fs: session_id=%s",
+                    _HISTORY_TODO_SNAPSHOT_TIMEOUT_SECONDS,
+                    session_id,
+                )
+                todos = None
+            if isinstance(todos, dict):
+                # 部分 adapter（如 flash）返回 task.update 形态的 dict（tasks/todo_meta），原样并入 data。
+                data = {**data, **todos}
+            elif todos is not None:
+                data = {**data, "todos": list(todos)}
+                todo_meta = getattr(todos, "todo_meta", None)
+                if todo_meta is not None:
+                    data["todo_meta"] = todo_meta
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
