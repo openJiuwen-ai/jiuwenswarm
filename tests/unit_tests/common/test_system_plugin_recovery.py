@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from playwright.sync_api import expect, sync_playwright
 
 from jiuwenswarm.common import system_plugin_recovery
 from jiuwenswarm.common import system_plugin_recovery_sidecar as sidecar
@@ -56,7 +58,7 @@ def test_recovery_page_keeps_its_confirmation_dialog() -> None:
     assert '<button id="confirm-restore" class="danger" type="button"></button>' in page
     assert ".dialog-actions .danger { background: var(--danger); }" in page
     assert "RECOVERY_DIALOG_POSITION_MESSAGE" in page
-    assert "function updateDialogPosition(centerY)" in page
+    assert "function updateDialogPosition(centerY, availableHeight)" in page
     assert "body.is-embedded .page-header { display: none; }" in page
     assert "status.textContent = texts.restoring;" not in page
     assert "status.textContent = texts.restored;" not in page
@@ -90,7 +92,7 @@ def test_recovery_page_renders_collapsible_details() -> None:
     assert "fetch(apiUrl('preview', recordId))" in page
     assert "detail.hidden" not in page
     assert "restoreButton.onclick = () => {" in page
-    assert "if (selectedRecordId) confirmRestore(selectedRecordId, restoreButton);" in page
+    assert "if (selectedRecordId) confirmRestore(selectedRecordId);" in page
     assert "RECOVERY_SELECTED_RECORD_MESSAGE" in page
     assert "detail.append(detailCopy);" in page
     assert "detail.append(detailCopy, restoreButton);" not in page
@@ -103,6 +105,32 @@ def test_recovery_page_renders_collapsible_details() -> None:
     assert 'RECORDS_PER_PAGE' not in page
     assert 'new ResizeObserver(scheduleContentHeight).observe(page);' in page
     assert 'jiuwenswarm.system-plugin-recovery.height' in page
+
+
+def test_recovery_page_clicking_selected_record_clears_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.name == "nt":
+        # Chrome resolves Local AppData even when pytest isolates the user profile.
+        (tmp_path / "AppData" / "Local").mkdir(parents=True)
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    with sync_playwright() as playwright:
+        executable = os.getenv("CHROMIUM_EXECUTABLE_PATH") or playwright.chromium.executable_path
+        if not Path(executable).is_file():
+            pytest.skip("Install Playwright Chromium or set CHROMIUM_EXECUTABLE_PATH")
+        with playwright.chromium.launch(executable_path=executable) as browser:
+            page = browser.new_page()
+            url = "http://localhost/system-plugin-recovery"
+            record = {"id": "record", "action": "startup", "timestamp": "2026-12-31T01:01:01Z"}
+            page.route(url, lambda route: route.fulfill(content_type="text/html", body=_page("", "zh")))
+            page.route(f"{url}/api/history", lambda route: route.fulfill(json={"records": [record]}))
+            page.goto(url)
+            selector = page.get_by_role("radio")
+            restore = page.locator("#restore")
+            selector.click()
+            expect(selector).to_be_checked()
+            expect(restore).to_be_enabled()
+            selector.click()
+            expect(selector).not_to_be_checked()
+            expect(restore).to_be_disabled()
 
 
 def test_parent_origin_rejects_non_origin_urls() -> None:

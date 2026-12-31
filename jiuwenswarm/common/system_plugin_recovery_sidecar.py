@@ -91,6 +91,8 @@ li {
   overflow: hidden;
 }
 .record-header { display: flex; align-items: stretch; }
+.record-header:hover { background: var(--record-hover); }
+.record-header:has(> .record-toggle[aria-expanded="true"]) { background: var(--record-open); }
 .record-selector {
   flex: 0 0 auto;
   align-self: center;
@@ -115,9 +117,7 @@ li {
   background: transparent;
   text-align: left;
 }
-.record-toggle:hover { background: var(--record-hover); }
 .record-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.record-toggle[aria-expanded="true"] { background: var(--record-open); }
 .copy { min-width: 0; }
 .title { color: var(--text); font-weight: 600; }
 .time { margin-top: 3px; color: var(--muted); font-size: 12px; }
@@ -200,9 +200,11 @@ dialog {
   box-shadow: 0 12px 36px rgb(0 0 0 / 24%);
 }
 dialog::backdrop { background: rgb(0 0 0 / 42%); }
+body.is-embedded dialog[open] { display: flex; flex-direction: column; }
+body.is-embedded .dialog-copy { overflow-y: auto; }
 dialog h2 { margin: 0 0 8px; font-size: 16px; }
 dialog p { margin-bottom: 20px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-actions { display: flex; flex: none; justify-content: flex-end; gap: 8px; }
 .dialog-actions .secondary { color: var(--text); border: 1px solid var(--line); background: transparent; }
 .dialog-actions .danger { background: var(--danger); }
 @media (max-width: 560px) {
@@ -212,7 +214,7 @@ dialog p { margin-bottom: 20px; }
   .record-detail.is-open { grid-template-columns: 1fr; gap: 14px; }
   .record-detail > button { width: 100%; }
 }
-body.is-embedded main { padding-top: 0; }
+body.is-embedded main { width: 100%; padding-block: 0; }
 body.is-embedded .page-header { display: none; }
 """
 _PAGE_SCRIPT = """
@@ -240,7 +242,6 @@ const RECOVERY_DIALOG_CLOSED_MESSAGE = 'jiuwenswarm.system-plugin-recovery.dialo
 const RECOVERY_DIALOG_POSITION_MESSAGE = 'jiuwenswarm.system-plugin-recovery.dialog-position';
 let pendingRestore = null;
 let expandedRow = null;
-let previewRequestId = 0;
 let selectedRecordId = null;
 let restoring = false;
 let heightAnimationFrame = null;
@@ -256,7 +257,8 @@ function apiUrl(action, recordId) {
   return url;
 }
 
-function reportRecoveryState() {
+function updateRecoveryState() {
+  restoreButton.disabled = restoring || selectedRecordId === null;
   postToParent({
     type: RECOVERY_SELECTED_RECORD_MESSAGE,
     recordId: selectedRecordId,
@@ -267,8 +269,12 @@ function reportRecoveryState() {
   });
 }
 
-function updateDialogPosition(centerY) {
+function updateDialogPosition(centerY, availableHeight) {
   if (!Number.isFinite(centerY) || centerY <= 0) return;
+  if (Number.isFinite(availableHeight) && availableHeight > 0) {
+    confirmDialog.style.maxHeight = `${Math.max(0, availableHeight - 8)}px`;
+    confirmDialog.style.paddingBlock = availableHeight < 100 ? '4px' : '';
+  }
   confirmDialog.style.top = `${Math.round(centerY)}px`;
   confirmDialog.style.right = 'auto';
   confirmDialog.style.bottom = 'auto';
@@ -312,8 +318,7 @@ async function load() {
   expandedRow = null;
   selectedRecordId = null;
   restoring = false;
-  restoreButton.disabled = true;
-  reportRecoveryState();
+  updateRecoveryState();
   records.replaceChildren(...data.records.map((record) => row(record)));
 }
 
@@ -337,6 +342,16 @@ function row(record) {
   selector.className = 'record-selector';
   selector.setAttribute('aria-label', `${texts.selectRestorePoint}${texts.labelSeparator}${recordTitle(record)}`);
   selector.onchange = () => selectRecord(record.id);
+  selector.onclick = () => {
+    if (selectedRecordId !== record.id) return;
+    selector.checked = false;
+    selectRecord(null);
+  };
+  selector.onkeydown = (event) => {
+    if (event.key !== ' ' || !selector.checked) return;
+    event.preventDefault();
+    selector.click();
+  };
   header.className = 'record-header';
   toggle.type = 'button';
   toggle.className = 'record-toggle';
@@ -367,8 +382,7 @@ function row(record) {
 
 function selectRecord(recordId) {
   selectedRecordId = recordId;
-  restoreButton.disabled = false;
-  reportRecoveryState();
+  updateRecoveryState();
 }
 
 function closeDetail(entry) {
@@ -377,30 +391,31 @@ function closeDetail(entry) {
 }
 
 function toggleDetail(item, toggle, detail, record, packages) {
-  if (expandedRow && expandedRow.item !== item) {
-    closeDetail(expandedRow);
-  }
-  const expanding = !expandedRow || expandedRow.item !== item;
-  toggle.setAttribute('aria-expanded', String(expanding));
-  detail.classList.toggle('is-open', expanding);
+  const expanding = expandedRow?.item !== item;
+  if (expandedRow) closeDetail(expandedRow);
   expandedRow = expanding ? { item, toggle, detail } : null;
-  if (expanding) void loadPreview(record.id, packages, detail);
+  if (expanding) {
+    toggle.setAttribute('aria-expanded', 'true');
+    detail.classList.add('is-open');
+    void loadPreview(record.id, packages, detail);
+  }
 }
 
 async function loadPreview(recordId, container, detail) {
-  const requestId = String(++previewRequestId);
-  detail.dataset.previewRequestId = requestId;
+  const entry = expandedRow;
   renderPackageMessage(container, texts.loadingPreview);
+  let data;
   try {
     const response = await fetch(apiUrl('preview', recordId));
     if (!response.ok) throw new Error('preview failed');
-    const data = await response.json();
-    if (!detail.classList.contains('is-open') || detail.dataset.previewRequestId !== requestId) return;
-    renderPackageStates(container, data.packages);
+    data = await response.json();
   } catch {
-    if (!detail.classList.contains('is-open') || detail.dataset.previewRequestId !== requestId) return;
-    renderPackageMessage(container, texts.previewFailed);
+    data = null;
   }
+  // Reopening the same record creates a new entry. Ignore any older request.
+  if (entry !== expandedRow) return;
+  if (data) renderPackageStates(container, data.packages);
+  else renderPackageMessage(container, texts.previewFailed);
 }
 
 function renderPackageStates(container, value) {
@@ -439,9 +454,9 @@ function renderPackageMessage(container, message) {
   container.append(value);
 }
 
-function confirmRestore(id, button) {
+function confirmRestore(id) {
   if (restoring || confirmDialog.open) return;
-  pendingRestore = { id, button };
+  pendingRestore = id;
   confirmTitle.textContent = texts.restoreConfirmTitle;
   confirmDescription.textContent = texts.restoreConfirmDescription;
   confirmCancel.textContent = texts.cancel;
@@ -455,9 +470,10 @@ restoreButton.disabled = true;
 if (embedded) {
   document.body.classList.add('is-embedded');
   restoreButton.hidden = true;
+  confirmDialog.querySelector('.dialog-copy').tabIndex = 0;
 }
 restoreButton.onclick = () => {
-  if (selectedRecordId) confirmRestore(selectedRecordId, restoreButton);
+  if (selectedRecordId) confirmRestore(selectedRecordId);
 };
 
 window.addEventListener('message', (event) => {
@@ -465,7 +481,7 @@ window.addEventListener('message', (event) => {
   const message = event.data;
   if (!message || typeof message !== 'object') return;
   if (message.type === RECOVERY_DIALOG_POSITION_MESSAGE) {
-    updateDialogPosition(message.centerY);
+    updateDialogPosition(message.centerY, message.availableHeight);
     return;
   }
   if (
@@ -475,7 +491,7 @@ window.addEventListener('message', (event) => {
   ) {
     return;
   }
-  confirmRestore(selectedRecordId, restoreButton);
+  confirmRestore(selectedRecordId);
 });
 
 confirmCancel.onclick = () => confirmDialog.close();
@@ -485,16 +501,15 @@ confirmDialog.addEventListener('close', () => {
   postToParent({ type: RECOVERY_DIALOG_CLOSED_MESSAGE });
 });
 confirmRestoreButton.onclick = () => {
-  const request = pendingRestore;
+  const recordId = pendingRestore;
   pendingRestore = null;
   confirmDialog.close();
-  if (request) void restore(request.id, request.button);
+  if (recordId) void restore(recordId);
 };
 
-async function restore(id, button) {
-  button.disabled = true;
+async function restore(id) {
   restoring = true;
-  reportRecoveryState();
+  updateRecoveryState();
   try {
     const response = await fetch(apiUrl('restore'), {
       method: 'POST',
@@ -513,9 +528,8 @@ async function restore(id, button) {
     await load();
   } catch {
     restoring = false;
-    reportRecoveryState();
+    updateRecoveryState();
     status.textContent = texts.restoreFailed;
-    button.disabled = false;
   }
 }
 
@@ -738,8 +752,10 @@ def _page(token: str, locale: str, parent_origin: str = "", *, proxy_embedded: b
   <ul id="records"></ul>
 </main>
 <dialog id="confirm-dialog">
-  <h2 id="confirm-title"></h2>
-  <p id="confirm-description"></p>
+  <div class="dialog-copy">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-description"></p>
+  </div>
   <div class="dialog-actions">
     <button id="confirm-cancel" class="secondary" type="button"></button>
     <button id="confirm-restore" class="danger" type="button"></button>

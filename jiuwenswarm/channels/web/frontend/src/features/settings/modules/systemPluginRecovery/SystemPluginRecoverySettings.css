@@ -1,27 +1,45 @@
+/* Bound the list to the space left by the settings layout and its notices. */
+.settings-page__content:has(.system-plugin-recovery__frame) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.settings-page__module:has(.system-plugin-recovery__frame) {
+  flex: 1;
+  container-type: size;
+}
+
 .system-plugin-recovery {
+  display: flex;
+  flex-direction: column;
+  max-height: 100cqh;
   min-height: 0;
-  background: transparent;
+}
+
+.system-plugin-recovery__list {
+  /* Let the settings page scroll rather than collapse the confirmation area. */
+  --recovery-min-height: 144px;
+  min-height: var(--recovery-min-height);
+  overflow-y: auto;
 }
 
 .system-plugin-recovery__frame {
   display: block;
   width: 100%;
-  min-height: 0;
+  min-height: clamp(var(--recovery-min-height), 50cqh, 240px);
   border: 0;
   background: transparent;
 }
 
 .system-plugin-recovery__actions {
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  padding: 40px 0 16px;
-  background: var(--color-surface-content);
+  flex: none;
+  padding-bottom: 16px;
 }
 
 .system-plugin-recovery__actions-content {
   display: flex;
-  width: min(920px, calc(100% - 32px));
+  width: 100%;
   align-items: flex-end;
   justify-content: flex-end;
   gap: 20px;
@@ -78,10 +96,6 @@
 }
 
 @media (max-width: 560px) {
-  .system-plugin-recovery__actions {
-    padding-top: 28px;
-  }
-
   .system-plugin-recovery__actions-content {
     align-items: stretch;
     flex-direction: column;
