@@ -319,11 +319,16 @@ KEY_EVENT_TYPES = {"harness.stage_result", "harness.session_finished"}
 
 
 def _parse_key_event_line(raw: bytes) -> dict[str, Any] | None:
-    """解析单行日志；非关键事件或非法 JSON 返回 ``None``。"""
-    try:
-        text = raw.decode("utf-8", "replace").strip()
-    except Exception:  # pragma: no cover - decode with "replace" cannot fail
+    """解析单行日志；非关键事件或非法 JSON 返回 ``None``。
+
+    先做字节级粗筛：``harness.stage_result`` / ``harness.session_finished``
+    这两个类型名在 JSON 里恒为 ASCII，非关键行（工具调用等日志）直接跳过，
+    省掉整行 strip + ``json.loads``。解码用 ``errors="replace"``，任意损坏
+    字节都不会抛异常，因此无需再包 try。
+    """
+    if b"harness.stage_result" not in raw and b"harness.session_finished" not in raw:
         return None
+    text = raw.decode("utf-8", "replace").strip()
     if not text:
         return None
     try:
