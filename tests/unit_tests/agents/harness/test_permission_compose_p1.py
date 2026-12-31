@@ -373,11 +373,23 @@ async def test_high_risk_command_asks_with_master_switch_off() -> None:
         "tee /etc/passwd < f",
         "cp a /etc/sudoers 2>/dev/null",
         "sed -i s/a/b/ /etc/passwd",
+        "echo x > /etc//sudoers",
+        "echo x > /etc/./sudoers",
+        "cp x /etc//sudoers",
+        "tee /etc//passwd",
         "net user test /add",
         "echo x\nnet user test /add",
         "New-LocalUser -Name test",
+        'bash.exe -c "useradd -m test"',
+        "bash -c 'cp a /etc/passwd'",
     ):
         assert await verdict(enabled, command) == "ask"
+    # PowerShell launched as bash is asked or denied; it must not run unchecked.
+    for command in (
+        'powershell.exe -Command "net user x /add"',
+        'pwsh.exe -Command "net user x /add"',
+    ):
+        assert await verdict(enabled, command) in {"ask", "deny"}
     # Only an invoked command counts; mentioning or reading the same names does not.
     for command in (
         "ls -la",
@@ -393,6 +405,10 @@ async def test_high_risk_command_asks_with_master_switch_off() -> None:
         "Get-Help New-LocalUser",
         "cp /etc/passwd /tmp/x\ncat /etc/sudoers",
         "cat > Dockerfile <<EOF\nRUN useradd -m app\nEOF",
+        'echo "cp x /etc/passwd"',
+        'Write-Host "sudo tee /etc/sudoers"',
+        "echo remember to cp a /etc/passwd",
+        'echo "x > /etc/sudoers"',
     ):
         assert await verdict(enabled, command) == "allow"
 

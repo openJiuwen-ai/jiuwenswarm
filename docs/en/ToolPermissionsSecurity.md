@@ -143,10 +143,12 @@ In the user directory's `config/config.yaml`, set `sandbox.enabled: true`, `sand
   - running an account command on Linux or Windows, also when it is called by full path or through `sudo`
     (with or without options), `env`, `nohup` and the like, or from inside quotes or backticks;
   - writing to `/etc/sudoers`, `/etc/shadow`, `/etc/passwd` or `/etc/gshadow`, whether with a redirection
-    or with `tee`, `cp`, `mv`, `install`, `chmod`, `chown`, `sed -i` or an editor.
+    or with `tee`, `cp`, `mv`, `install`, `chmod`, `chown`, `sed -i` or an editor. Extra slashes or `./`
+    in the path still count.
 
-  An account command counts only when it is run. Listing the command or its file, mentioning these words
-  in text, and reading or backing up the account files do not trigger a confirmation. As long as
+  An account command, or a command that writes these files, counts only when it is run. Listing the
+  command or its file, mentioning these words in text, and reading or backing up the account files do
+  not trigger a confirmation. As long as
   `always_on_components` is not an empty list, the component is added to it when permissions are composed,
   so the list does not need editing. Scheduled tasks in the community edition skip permission checks unless
   A4P pre-authorization is on, so the rule does not apply to them there; the enterprise edition is

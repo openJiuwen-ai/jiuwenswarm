@@ -31,20 +31,23 @@ issue 报告的环境中进程有较高权限，操作实际成功。
 - 修复：在模板中提供账号与提权类命令的确认规则，使用安全引擎已有的 `high_risk_command` 组件，命中即询问。
   - 账号与组管理命令只在作为命令执行时命中，也就是位于命令开头，或跟在 `;`、`&&`、`|`、换行、括号、
     方括号、花括号、反引号之后；写在 `bash -c '…'`、`powershell -Command "…"` 这类解释器调用的引号里也算。
+    解释器名可以带 `.exe` 后缀，如 `bash.exe`、`powershell.exe`、`pwsh.exe`。
     经 `sudo`、`doas`、`env`、`nohup`、`exec`、`nice`、`timeout` 等调用，
     或按完整路径调用（如 `/usr/sbin/useradd`）同样算，`sudo` 带选项（如 `sudo -n`、`sudo -u root`）也算。
   - Windows 的 `net user`、`net localgroup`（可带 `.exe` 后缀）和 `New-LocalUser` 等命令，
     判断命令位置的方式与 Linux 命令相同。
   - 写入 `/etc/sudoers`、`/etc/shadow`、`/etc/passwd`、`/etc/gshadow`：重定向（含 `>|`，路径带引号时同样命中）、
     `dd` 的 `of=`、用 `mv` 移走这些文件，以及这些文件作为 `tee`、`cp`、`mv`、`install`、`rsync` 的目标，
-    或作为 `chmod`、`chown`、`truncate` 的对象。目标后面可以跟选项和重定向（如 `2>/dev/null`、`< f`），
+    或作为 `chmod`、`chown`、`truncate` 的对象。路径里多写的斜杠或 `./` 同样算，如 `/etc//sudoers`、`/etc/./sudoers`。
+    目标后面可以跟选项和重定向（如 `2>/dev/null`、`< f`），
     但不能再跟别的操作数，所以把账号文件复制到别处的命令不算写入；
     此外还有 `sed -i` 就地编辑，以及用 `vi`、`vim`、`nano`、`emacs`、`sudoedit` 打开。
+    这些写入命令也只在作为命令执行时命中，判断方式与账号命令相同。
 - 较长的规则以 `(?x)` 开头并分多行书写，`(?x)` 让正则忽略空白。模板里的规则经配置的读写流程后内容不变。
 - 规则只在整条命令文本上做正则匹配，所以有意收窄了命中范围：查看账号命令或文件、在文本里提到这些词、
   只读取或备份账号文件、写含有这些词的 Dockerfile，都不触发确认。其中做了三处限制：
   引号里的文字只在 `bash -c`、`powershell -Command` 这类解释器调用之后才算命令，
-  所以 `echo "useradd"`、`Write-Host "Set-LocalUser"` 这类引用的文字不算；
+  所以 `echo "useradd"`、`Write-Host "Set-LocalUser"`、`echo "cp x /etc/passwd"` 这类引用的文字不算；
   按路径调用的命令不能位于 `/etc` 下；写入规则不跨行匹配，前一行复制账号文件、后一行查看账号文件的两条命令不会被连成一条。
   初版规则在这些场景下会误报，按维护者意见已修正。
 - 规则默认关闭。按维护者要求不改变默认逻辑，默认配置和升级后的已有配置都与修复前一致。
@@ -66,15 +69,18 @@ issue 报告的环境中进程有较高权限，操作实际成功。
     `sh -c 'passwd u'`，`bash -c "useradd -m test"`，反引号里的 `useradd`，多行命令里的 `net user`，
     `New-LocalUser -Name test`；
     用 `>`、`>|` 重定向写入 `/etc/sudoers`，`cp` 写入 `/etc/sudoers`，`cp a /etc/sudoers 2>/dev/null`，
-    `tee /etc/passwd < f`，`sed -i` 改动 `/etc/passwd`；
+    `tee /etc/passwd < f`，`sed -i` 改动 `/etc/passwd`，
+    `echo x > /etc//sudoers`，`echo x > /etc/./sudoers`，`powershell.exe -Command "net user x /add"`，
+    `bash.exe -c "useradd -m test"`，`bash -c 'cp a /etc/passwd'`；
   - 开启后，`ls -la`、`cat /etc/passwd`、`echo $PASSWD`、`sed -n 1,5p /etc/passwd`、备份 `/etc/passwd`、
     查看 `/usr/sbin/useradd`、`sudo -n ls /usr/sbin/useradd`、`echo "useradd -m x"`、
     `Write-Host "Set-LocalUser"`、`Get-Help New-LocalUser`、先备份 `/etc/passwd` 再换行查看 `/etc/sudoers`、
-    写含有 `useradd` 的 Dockerfile，都放行；
+    写含有 `useradd` 的 Dockerfile、`echo "cp x /etc/passwd"`、`echo "x > /etc/sudoers"`，都放行；
   - 常驻列表为空时合成结果仍为空。
-- 收紧规则时另外用脚本核对过：133 条敏感命令全部命中，74 条普通命令和原先误报的命令全部放行，
+- 收紧规则时另外用脚本核对过：149 条敏感命令全部命中，81 条普通命令和原先误报的命令全部放行，
   其中包含检视指出的 `sudo` 带选项、反引号、三条规则不一致、`>|`、`tee` 后跟重定向，
-  目标文件后面的 `2>/dev/null`、`2>&1`，在文本里提到 PowerShell 命令，以及跨行的备份加查看等形态。
+  目标文件后面的 `2>/dev/null`、`2>&1`，在文本里提到 PowerShell 命令，跨行的备份加查看，
+  多斜杠和 `./` 路径，解释器 `.exe` 后缀，以及在文本里提到写入命令等形态。
 - 升级兼容：旧配置（常驻列表为 `[host_guard]`，没有 `high_risk_command`）执行模板迁移后，
   新配置项被补上且为关闭状态，合成后的常驻列表仍是 `[host_guard]`。
 - CI 首轮失败的两处已处理：`permission_compose.py` 两个顶层函数之间少一个空行（G.FMT.03）；
