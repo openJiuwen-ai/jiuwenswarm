@@ -2436,6 +2436,251 @@ def test_skills_rescan_routes_and_handler(tmp_path: Path, monkeypatch):
     asyncio.run(scenario())
 
 
+# ── Manual rescan (mcp.rescan) ─────────────────────────────────────────────
+
+
+def _mcp_rescan_entrypoint():
+    """Use the real RPC dispatcher on develop, shared helper on 0.2.10."""
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.runtime.mcp.rescan import execute_rescan
+
+    try:
+        from jiuwenswarm.server.runtime.mcp import ops_dispatch
+    except ImportError:
+        ops_dispatch = None
+    if ops_dispatch is None:
+        return lambda params: execute_rescan(params)
+
+    async def _call(params):
+        return await ops_dispatch.execute_mcp_method(
+            ReqMethod.MCP_RESCAN, services=None, params=params
+        )
+
+    return _call
+
+
+def _mcp_scan_root(tmp_path: Path, name: str = "demo-mcp"):
+    asset = _mcp_asset(tmp_path, name=name)
+    return asset, RootSpec("mcp.local", asset.path.parent, "mcp_package_dirs", ASSET_KIND_AGENT_MCP)
+
+
+def test_mcp_rescan_routes_and_accepted_payload(tmp_path: Path, monkeypatch):
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server import dispatch
+
+    assert ReqMethod.MCP_RESCAN.value == "mcp.rescan"
+    assert ReqMethod.MCP_RESCAN in dispatch.HANDLERS
+    try:
+        from jiuwenswarm.server.runtime.mcp import ops_dispatch
+    except ImportError:
+        ops_dispatch = None
+    if ops_dispatch is None:
+        from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_rescan
+
+        assert dispatch.HANDLERS[ReqMethod.MCP_RESCAN] is handle_mcp_rescan
+    else:
+        from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
+
+        assert ReqMethod.MCP_RESCAN in ops_dispatch.MCP_PLAZA_METHODS
+        assert dispatch.HANDLERS[ReqMethod.MCP_RESCAN] is handle_mcp_request
+
+    route_file = (
+        Path(__file__).resolve().parents[3]
+        / "jiuwenswarm"
+        / "extensions"
+        / "runtime_management_extension"
+        / "pod_rest_map.py"
+    )
+    spec = importlib.util.spec_from_file_location("pod_rest_map_mcp_rescan_under_test", route_file)
+    assert spec and spec.loader
+    pod_rest_map = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = pod_rest_map
+    try:
+        spec.loader.exec_module(pod_rest_map)
+    finally:
+        sys.modules.pop(spec.name, None)
+    assert pod_rest_map.REST_ROUTES["mcp.rescan"] == ("POST", "/mcp/actions/rescan")
+
+    asset, root = _mcp_scan_root(tmp_path)
+    calls: list[tuple[str, str, str]] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append((discovered.asset_id, discovered.asset_kind, discovered.root_id))
+        return _clean_payload("mcp-clean")
+
+    svc = _service(tmp_path, [root], scanner)
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg())
+    monkeypatch.setattr(mod, "get_scan_service", lambda: svc)
+    rescan = _mcp_rescan_entrypoint()
+
+    async def scenario():
+        invalid = await rescan({"name": "  "})
+        assert invalid[0] is False and invalid[1]["error_code"] == "invalid_params"
+        invalid_path = await rescan({"name": "../escape"})
+        assert invalid_path[0] is False and invalid_path[1]["error_code"] == "invalid_params"
+        bad_root = await rescan({"name": "demo-mcp", "root_id": "agent_skills"})
+        assert bad_root[0] is False and bad_root[1]["error_code"] == "invalid_params"
+
+        ok, payload = await rescan({"name": "demo-mcp"})
+        assert ok is True and payload["success"] is True and payload["accepted"] is True
+        assert payload["name"] == "demo-mcp"
+        assert payload["asset_kind"] == ASSET_KIND_AGENT_MCP
+        assert payload["root_id"] == "mcp.local"
+        assert payload["scan"]["scan_status"] == "pending"
+        assert payload["scan"]["scan_reason"] == "manual_rescan"
+        assert payload["scan_status"] == "pending" and payload["scan_reason"] == "manual_rescan"
+        pending = svc.ledger.get_record(ASSET_KIND_AGENT_MCP, "mcp.local", "demo-mcp")
+        assert pending["status"] == "pending" and pending["scan_reason"] == "manual_rescan"
+        await svc.wait_idle(timeout=5)
+        assert calls == [("demo-mcp", ASSET_KIND_AGENT_MCP, "mcp.local")]
+        done = svc.ledger.get_record(ASSET_KIND_AGENT_MCP, "mcp.local", "demo-mcp")
+        assert done["status"] in {"passed", "generic_observed", "finding_present"}
+        summary = svc.get_summary(ASSET_KIND_AGENT_MCP, "demo-mcp", root_ids=("mcp.local",))
+        assert summary["scan_status"] == done["status"]
+        assert summary["scan_profile"] == mod.PROFILE_PACKAGE_GENERIC_V1
+
+        # Optional root_id / asset_id select the same discoverable package.
+        ok2, payload2 = await rescan({"name": "demo-mcp", "asset_id": "demo-mcp", "root_id": "mcp.local"})
+        assert ok2 is True and payload2["root_id"] == "mcp.local"
+        await svc.wait_idle(timeout=5)
+        assert len(calls) == 2
+
+    asyncio.run(scenario())
+
+
+def test_mcp_rescan_disabled_unavailable_missing_and_busy(tmp_path: Path, monkeypatch):
+    _, root = _mcp_scan_root(tmp_path)
+    rescan = _mcp_rescan_entrypoint()
+
+    calls: list[str] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append(discovered.asset_id)
+        return _clean_payload()
+
+    disabled = _service(
+        tmp_path,
+        [root],
+        scanner,
+        cfg=_cfg(requested=True, enabled=False, effective="off"),
+    )
+    monkeypatch.setattr(mod, "get_scan_service", lambda: disabled)
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg(requested=True, enabled=False, effective="off"))
+    ok, payload = asyncio.run(rescan({"name": "demo-mcp"}))
+    assert ok is False and payload["error_code"] == "scan_disabled"
+    assert payload["scan_reason"] == "scan_monitor_disabled"
+    assert calls == [] and disabled.ledger.snapshot()["records"] == {}
+
+    unavailable = AssetScanService(
+        ledger=ScanLedger(tmp_path / "unavailable"),
+        roots_provider=lambda: [root],
+        config_resolver=lambda: _cfg(skillscan_url=""),
+        scanner=None,
+    )
+    monkeypatch.setattr(mod, "get_scan_service", lambda: unavailable)
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg(skillscan_url=""))
+    ok, payload = asyncio.run(rescan({"name": "demo-mcp"}))
+    assert ok is False and payload["error_code"] == "scan_unavailable"
+    assert payload["scan_status"] == "unavailable" and payload["scan_reason"] == "skillscan_not_configured"
+    assert unavailable.ledger.snapshot()["records"] == {}
+
+    svc = _service(tmp_path, [root], scanner)
+    monkeypatch.setattr(mod, "get_scan_service", lambda: svc)
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg())
+    ok, payload = asyncio.run(rescan({"name": "unknown-mcp"}))
+    assert ok is False and payload["error_code"] == "scan_target_not_found"
+    assert svc.ledger.snapshot()["records"] == {}
+
+    import fcntl
+
+    monkeypatch.setattr(svc, "_RESCAN_LOCK_TIMEOUT_SECONDS", 0.05)
+    svc.ledger.lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(svc.ledger.lock_path, "a+")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        ok, payload = asyncio.run(rescan({"name": "demo-mcp"}))
+        assert ok is False and payload["error_code"] == "scan_busy"
+        assert not svc._manual_rescan_keys
+        assert svc.ledger.get_record(ASSET_KIND_AGENT_MCP, "mcp.local", "demo-mcp") is None
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def test_mcp_rescan_non_agentos_is_inert(tmp_path: Path, monkeypatch):
+    _, root = _mcp_scan_root(tmp_path)
+    calls: list[str] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append(discovered.asset_id)
+        return _clean_payload()
+
+    svc = _service(tmp_path, [root], scanner)
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_ASSET_SCAN_MODE", raising=False)
+    monkeypatch.setattr(mod, "_read_asset_scan_section", lambda: {})
+    monkeypatch.setattr(mod, "get_scan_service", lambda: svc)
+    ok, payload = asyncio.run(_mcp_rescan_entrypoint()({"name": "demo-mcp"}))
+    assert ok is False and payload["error_code"] == "scan_disabled"
+    assert calls == [] and svc.ledger.snapshot()["records"] == {}
+    assert not (tmp_path / "ledger").exists()
+
+
+def test_mcp_rescan_only_targets_mcp_packages_and_skill_rescan_still_works(tmp_path: Path, monkeypatch):
+    asset = _skill_asset(tmp_path)
+    skill_root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    empty_mcp = tmp_path / "empty_mcp"
+    empty_mcp.mkdir()
+    mcp_root = RootSpec("mcp.local", empty_mcp, "mcp_package_dirs", ASSET_KIND_AGENT_MCP)
+    calls: list[tuple[str, str]] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append((discovered.asset_id, discovered.asset_kind))
+        return _clean_payload()
+
+    svc = _service(tmp_path, [skill_root, mcp_root], scanner)
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg())
+    monkeypatch.setattr(mod, "get_scan_service", lambda: svc)
+
+    async def scenario():
+        ok, payload = await _mcp_rescan_entrypoint()({"name": "demo-skill"})
+        assert ok is False and payload["error_code"] == "scan_target_not_found"
+        assert svc.ledger.snapshot()["records"] == {}
+
+        result = await svc.rescan_asset("demo-skill", root_ids=("agent_skills",))
+        assert result["success"] is True
+        assert result["asset_kind"] == ASSET_KIND_SKILL
+        await svc.wait_idle(timeout=5)
+        assert calls == [("demo-skill", ASSET_KIND_SKILL)]
+
+    asyncio.run(scenario())
+
+
+def test_manual_rescan_supports_mcp_package_without_explicit_asset_kind(tmp_path: Path):
+    asset, root = _mcp_scan_root(tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append((discovered.asset_id, discovered.asset_kind))
+        return _clean_payload()
+
+    svc = _service(tmp_path, [root], scanner)
+
+    async def scenario():
+        result = await svc.rescan_asset("demo-mcp", root_ids=("mcp.local",))
+        assert result["success"] is True and result["accepted"] is True
+        assert result["asset_kind"] == ASSET_KIND_AGENT_MCP
+        assert result["root_id"] == "mcp.local"
+        pending = svc.ledger.get_record(ASSET_KIND_AGENT_MCP, "mcp.local", "demo-mcp")
+        assert pending["status"] == "pending" and pending["scan_reason"] == "manual_rescan"
+        await svc.wait_idle(timeout=5)
+        assert calls == [("demo-mcp", ASSET_KIND_AGENT_MCP)]
+        summary = svc.get_summary(ASSET_KIND_AGENT_MCP, "demo-mcp")
+        assert summary["scan_status"] in {"passed", "generic_observed", "finding_present"}
+
+    asyncio.run(scenario())
+
+
 def test_classify_findings_win_over_missing_status_and_keep_summary_when_in_progress(tmp_path: Path):
     asset = _skill_asset(tmp_path)
     risks = [{"rule_id": "R1", "severity": "high", "risk_point": "bad"}]
