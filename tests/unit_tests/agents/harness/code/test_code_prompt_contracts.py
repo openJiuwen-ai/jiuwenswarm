@@ -35,7 +35,13 @@ def test_file_delivery_metadata_is_localized_at_tool_construction():
     assert english.description.startswith("Deliver files using server-accessible absolute paths")
     assert "member_name" in english.input_params["properties"]["target_channels"]["description"]
     assert english.input_params["required"] == chinese.input_params["required"] == ["abs_file_path_list"]
-    assert english.input_params["properties"]["abs_file_path_list"]["type"] == "string"
+    english_path_field = english.input_params["properties"]["abs_file_path_list"]
+    chinese_path_field = chinese.input_params["properties"]["abs_file_path_list"]
+    assert english_path_field["type"] == ["string", "array"]
+    assert english_path_field["items"] == {"type": "string"}
+    assert "array of absolute paths" in english_path_field["description"]
+    assert "多个绝对路径组成的数组" in chinese_path_field["description"]
+    assert "JSON 数组字符串" in chinese_path_field["description"]
     assert "target_channels" in chinese.description
 
 
@@ -107,3 +113,24 @@ async def test_directory_paths_and_boundaries_follow_runtime(tmp_path, monkeypat
         assert f"outputs: `{outputs}`" in paths
     else:
         assert "project_root:" not in paths
+
+@pytest.mark.asyncio
+async def test_send_file_to_user_accepts_native_path_array(tmp_path):
+    import json
+    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import SendFileToolkit
+
+    tool = SendFileToolkit("request", "session", "web").get_tools(language="en")[0]
+    first, second = tmp_path / "a.md", tmp_path / "b.md"
+    native_array = await tool.invoke({
+        "abs_file_path_list": [str(first), str(second)],
+        "target_channels": ["web"],
+    })
+    assert isinstance(native_array, str)
+    assert str(first) in native_array and str(second) in native_array
+    single = await tool.invoke({"abs_file_path_list": str(first), "target_channels": ["web"]})
+    assert str(first) in single
+    as_json = await tool.invoke({
+        "abs_file_path_list": json.dumps([str(first), str(second)]),
+        "target_channels": ["web"],
+    })
+    assert str(second) in as_json
