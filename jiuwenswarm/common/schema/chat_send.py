@@ -91,6 +91,13 @@ class ChatSendParams(TypedDict, total=False):
     model_ref: NotRequired[str]
     """模型唯一身份引用；由 relay 下发，优先于 model_name。"""
 
+    reasoning_level: NotRequired[str]
+    """会话级思考档位（可选，按请求覆盖模型配置）。
+
+    取值 high / medium / low（auto 不传）；后端按请求合并到 model_config_obj.reasoning_level，
+    仅在模型显式配置 ``reasoning_provider`` 或命中既有厂商白名单时注入，否则只剥离不透传。
+    """
+
     selected_context_window_tokens: NotRequired[int]
     """卡片当前选用的上下文窗口（token 正整数）。
 
