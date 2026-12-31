@@ -282,6 +282,37 @@ EMBED_BASE_URL = property(lambda self: get_embed_config()["base_url"])
 EMBED_MODEL = property(lambda self: get_embed_config()["model"])
 
 
+def resolve_embed_config(config_base: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Resolve embedding config with the adapter's two-level criterion.
+
+    Level 1: :func:`get_embed_config` (DB cache > YAML embed section).
+    When any of the three fields is falsy, fall back to level 2: the
+    ``embed`` section of ``config_base`` (default: ``common.config.get_config()``
+    merged loader), accepting legacy key ``embed_api_base`` for ``base_url``.
+    The returned dict may be incomplete — completeness is judged by the
+    caller with truthy semantics, matching ``interface_deep._build_memory_rail``
+    (issue #5828 review: single source for the rail build and the
+    ``/health`` ``memory_embedding`` probe).
+    """
+    embed = get_embed_config()
+    if isinstance(embed, dict) and all(
+        [embed.get("api_key"), embed.get("base_url"), embed.get("model")]
+    ):
+        return embed
+    cfg = config_base if isinstance(config_base, dict) else None
+    if cfg is None:
+        from jiuwenswarm.common.config import get_config
+
+        cfg = get_config()
+    embed_cfg = cfg.get("embed") if isinstance(cfg, dict) else None
+    embed_cfg = embed_cfg if isinstance(embed_cfg, dict) else {}
+    return {
+        "api_key": embed_cfg.get("embed_api_key"),
+        "base_url": embed_cfg.get("embed_base_url") or embed_cfg.get("embed_api_base"),
+        "model": embed_cfg.get("embed_model"),
+    }
+
+
 @dataclass
 class MemorySettings:
     """Memory configuration settings."""
