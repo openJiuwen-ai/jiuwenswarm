@@ -386,7 +386,9 @@ logging:
       gateway.log: WARNING
 ```
 
-In this example, the gateway uses `gateway-logs/gateway/` within the data directory. The service name is appended when the configured directory does not end in that name. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux or `'D:\jiuwenswarm\logs'` on Windows. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
+In this example, the gateway uses `gateway-logs/gateway/` within the data directory. The service name is appended when the configured directory does not end in that name. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
+
+For `logging.unified_dir` and each service's `dir`, double-quoted Windows drive and UNC paths such as `"D:\jiuwenswarm\logs"` and `"\\server\share\logs"` can use bare backslashes as path separators. For Windows relative paths, use single quotes (`'logs\gateway'`), forward slashes (`logs/gateway`), or standard YAML escaping (`"logs\\gateway"`). To use a YAML Unicode escape in a drive or UNC path, escape every backslash used as a separator, for example `"C:\\logs\\\u4e2d"`.
 
 A usable service `dir` takes precedence over the default subdirectory within the log root. If a service directory is unavailable, the service reports it on the console and uses its default subdirectory. If `unified_dir` is unavailable, the log root is `logs/` in the data directory. Electron tries the channel directory, the unified log root, and the default path in that order. Existing logs stay at their original paths.
 

@@ -5,8 +5,9 @@
 import logging
 
 import pytest
+import yaml
 
-from jiuwenswarm.common import paths, utils
+from jiuwenswarm.common import config, paths, utils
 
 # The functions that resolve each service directory under logs\.
 _DIRECTORIES = {
@@ -157,6 +158,58 @@ def test_runtime_falls_back_when_its_worker_subdirectory_is_blocked(data_dir) ->
     assert paths.get_runtime_log_file("worker") == data_dir / "logs" / "worker" / "runtime.log"
 
 
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+def test_double_quoted_windows_paths_work_for_all_log_directories(data_dir, bom) -> None:
+    directory = r"C:\Users\测试\new\temp"
+    settings = ["logging:", f'  unified_dir: "{directory}"']
+    for name in _DIRECTORIES:
+        settings.extend((f"  {name}:", f'    dir: "{directory}\\{name}"'))
+    _write_logging("\n".join(settings), data_dir)
+    config_file = data_dir / "config" / "config.yaml"
+    config_file.write_text(bom + config_file.read_text(encoding="utf-8"), encoding="utf-8")
+    original = config_file.read_bytes()
+    expected = {"unified_dir": directory, **{name: {"dir": directory + "\\" + name} for name in _DIRECTORIES}}
+
+    assert paths.parse_logging_section(original.decode("utf-8")) == expected
+    assert config._read_with_retry(config_file)["logging"] == expected
+    assert config.load_yaml_round_trip(config_file)["logging"] == expected
+    assert config_file.read_bytes() == original
+
+
+def test_windows_log_paths_in_flow_mapping_distinguish_bare_separators_from_yaml_escapes(data_dir) -> None:
+    content = r'''{logging: {unified_dir: "\\host\share\new",
+      channel: {dir: "C:\\logs\\\u4e2d"},
+      gateway: {dir: "C:\logs\u4e2d"},
+      worker: {dir: 'logs\gateway'}, runtime: {dir: "/var/log/runtime"}},
+      prompt: "C:\new\temp"}'''
+    config_file = data_dir / "config" / "config.yaml"
+    config_file.parent.mkdir()
+    config_file.write_text(content, encoding="utf-8")
+
+    parsed = config._read_with_retry(config_file)
+    assert parsed["logging"]["unified_dir"] == r"\\host\share\new"
+    assert parsed["logging"]["channel"]["dir"] == "C:\\logs\\中"
+    assert parsed["logging"]["gateway"]["dir"] == r"C:\logs\u4e2d"
+    assert parsed["logging"]["worker"]["dir"] == r"logs\gateway"
+    assert parsed["logging"]["runtime"]["dir"] == "/var/log/runtime"
+    assert parsed["prompt"] == "C:\new\temp"
+
+
+def test_log_dir_compatibility_does_not_repair_other_config_values(data_dir) -> None:
+    config_file = data_dir / "config" / "config.yaml"
+    config_file.parent.mkdir()
+    config_file.write_text(
+        'logging:\n  gateway:\n    dir: "C:\\Users\\tester"\n'
+        'unrelated:\n  dir: "C:\\Users\\tester"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(yaml.YAMLError) as caught:
+        config._read_with_retry(config_file, max_attempts=1)
+
+    assert caught.value.problem_mark.line == 4
+
+
 def test_a_directory_that_cannot_be_used_falls_back_to_the_default(data_dir, capsys) -> None:
     (data_dir / "blocked").write_text("a file where the directory should be", encoding="utf-8")
     _write_logging("logging:\n  level: INFO\n  server:\n    dir: blocked\n", data_dir)
@@ -176,6 +229,17 @@ def test_a_directory_that_cannot_be_used_is_reported_once(data_dir, capsys) -> N
     paths.get_server_logs_dir()
 
     assert capsys.readouterr().err.count("cannot be used") == 1
+
+
+@pytest.mark.parametrize(
+    "configured_dir", ("blocked/child", r'"bad\0path"', "~jiuwenswarm-test-unknown-home/logs"),
+)
+def test_unusable_gateway_directory_falls_back_to_unified_dir(data_dir, capsys, configured_dir) -> None:
+    (data_dir / "blocked").write_text("a file where the directory should be", encoding="utf-8")
+    _write_logging(f"logging:\n  unified_dir: all-logs\n  gateway:\n    dir: {configured_dir}\n", data_dir)
+
+    assert paths.get_gateway_logs_dir() == data_dir / "all-logs" / "gateway"
+    assert "cannot be used" in capsys.readouterr().err
 
 
 def test_the_settings_are_read_once_until_the_caches_are_reset(data_dir) -> None:

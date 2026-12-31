@@ -40,6 +40,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
 from jiuwenswarm.common.kv_cache_affinity_config import (
     get_default_model_provider as resolve_default_model_provider,
 )
+from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
 from jiuwenswarm.common.model_config_validation import (
     MODEL_TIMEOUT_FIELDS,
     invalid_model_execution_fields,
@@ -642,7 +643,7 @@ def _read_with_retry(
             with open(filepath, "r", encoding="utf-8") as f:
                 from jiuwenswarm.common.yaml_utils import safe_yaml_load
 
-                parsed = safe_yaml_load(f) or {}
+                parsed = safe_yaml_load(normalize_logging_paths_yaml(f.read())) or {}
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
                     _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
@@ -1230,7 +1231,7 @@ def load_yaml_round_trip(config_path: Path):
     # Windows readers deny replacement while their file handle is open. Parsing
     # ruamel's full document can outlive the writer's retry window, so release
     # the handle after taking a complete snapshot, before constructing YAML nodes.
-    return rt.load(config_path.read_text(encoding="utf-8"))
+    return rt.load(normalize_logging_paths_yaml(config_path.read_text(encoding="utf-8")))
 
 
 def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
