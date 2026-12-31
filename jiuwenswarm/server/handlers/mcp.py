@@ -19,6 +19,10 @@ from jiuwenswarm.common.config import (
     upsert_mcp_server_in_config,
 )
 from jiuwenswarm.common.e2a.wire_codec import encode_agent_response_for_wire
+from jiuwenswarm.common.mcp_config import (
+    _check_dangerous_args,
+    _normalize_stdio_command_kind,
+)
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.server.context import RequestContext
@@ -65,16 +69,23 @@ def _normalize_mcp_payload(
         command = str(merged.get("command", "")).strip()
         if not command:
             raise ValueError("stdio transport requires command")
+        # 准入前移到写盘前：非白名单命令/危险参数在落盘与 reload 之前拒绝，
+        # 避免旧配置注册路径先拉起子进程、扫描阶段才失败。
+        _normalize_stdio_command_kind(command)
         payload["command"] = command
         args = merged.get("args")
         if isinstance(args, list):
             payload["args"] = [str(item) for item in args]
+        _check_dangerous_args(name, payload.get("args", []))
         cwd = merged.get("cwd")
         if isinstance(cwd, str) and cwd.strip():
             payload["cwd"] = cwd.strip()
         env = merged.get("env")
         if isinstance(env, dict):
             payload["env"] = {str(k): str(v) for k, v in env.items()}
+        timeout_s = merged.get("timeout_s")
+        if isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool) and float(timeout_s) > 0:
+            payload["timeout_s"] = float(timeout_s)
     else:
         url = str(merged.get("url", "")).strip()
         if not url:
