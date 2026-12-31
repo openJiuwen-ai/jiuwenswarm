@@ -136,6 +136,30 @@ test('non-integer interval drafts stay raw, show a format hint and cannot be sub
   });
 });
 
+test('interval drafts with surrounding whitespace are accepted and the hint is linked to the input', async () => {
+  await withRoot(async (root) => {
+    const submitted = await openDrawer(root);
+    await enterText(intervalInput(), ' 1.5 ');
+    assert.equal(intervalInput().value, ' 1.5 ');
+    assert.equal(intervalInput().getAttribute('aria-invalid'), 'true');
+    assert.equal(intervalInput().getAttribute('aria-describedby'), 'heartbeat-panel-interval-hint');
+    assert.equal(intervalHint()?.id, 'heartbeat-panel-interval-hint');
+    assert.equal(intervalHint()?.getAttribute('data-variant'), 'invalid');
+    assert.equal(submitButton().disabled, true);
+
+    await enterText(intervalInput(), ' 5 ');
+    assert.equal(intervalInput().value, ' 5 ');
+    assert.equal(intervalHint(), null);
+    assert.equal(intervalInput().getAttribute('aria-invalid'), null);
+    assert.equal(intervalInput().getAttribute('aria-describedby'), null);
+    assert.equal(submitButton().disabled, false);
+    await act(async () => submitButton().click());
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].schedule.intervalSeconds, 300);
+    assert.deepEqual(scheduleFormToDto(submitted[0].schedule), { type: 'interval', interval_seconds: 300 });
+  });
+});
+
 test('below-minimum interval shows an inline hint and blocks submission until reaching the boundary', async () => {
   await withRoot(async (root) => {
     const submitted = await openDrawer(root, 300);

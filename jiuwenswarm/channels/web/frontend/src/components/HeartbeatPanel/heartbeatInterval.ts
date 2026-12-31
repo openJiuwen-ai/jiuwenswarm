@@ -9,12 +9,14 @@ export function heartbeatIntervalSecondsToMinutesText(intervalSeconds: number): 
   return String(minutes);
 }
 
-// Raw drafts are kept as typed. Only strings made purely of digits and fitting
-// safely into seconds are accepted, so decimals/units/commas are rejected instead
-// of being stripped and silently concatenated into a different interval.
+// Raw drafts are kept as typed. Leading/trailing whitespace from pasted values
+// is ignored, but only strings made purely of digits and fitting safely into
+// seconds are accepted, so decimals/units/commas are rejected instead of being
+// stripped and silently concatenated into a different interval.
 export function parseHeartbeatIntervalMinutesText(text: string): number | null {
-  if (!/^\d+$/.test(text)) return null;
-  const minutes = Number(text);
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const minutes = Number(trimmed);
   if (!Number.isSafeInteger(minutes) || !Number.isSafeInteger(minutes * 60)) return null;
   return minutes;
 }
@@ -23,7 +25,7 @@ export function validateHeartbeatIntervalMinutesText(
   text: string,
   minIntervalSeconds: number,
 ): HeartbeatIntervalValidationError | null {
-  if (text === '') return 'required';
+  if (text.trim() === '') return 'required';
   const minutes = parseHeartbeatIntervalMinutesText(text);
   if (minutes === null) return 'invalid';
   if (minutes < minHeartbeatIntervalMinutes(minIntervalSeconds)) return 'min';

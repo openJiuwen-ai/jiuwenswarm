@@ -67,6 +67,7 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
               inputMode="numeric"
               value={intervalMinutesText}
               aria-invalid={intervalError ? true : undefined}
+              aria-describedby={intervalError ? 'heartbeat-panel-interval-hint' : undefined}
               onChange={(e) => {
                 const text = e.target.value;
                 const minutes = parseHeartbeatIntervalMinutesText(text);
@@ -84,7 +85,12 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
             <span className="text-sm text-text-muted" data-testid="heartbeat-panel-interval-unit">{t('heartbeat.schedule.interval.unit')}</span>
           </div>
           {intervalError && (
-            <p className="text-xs text-danger" data-testid="heartbeat-panel-interval-hint" data-variant={intervalError}>
+            <p
+              id="heartbeat-panel-interval-hint"
+              className="text-xs text-danger"
+              data-testid="heartbeat-panel-interval-hint"
+              data-variant={intervalError}
+            >
               {intervalError === 'min'
                 ? t('heartbeat.schedule.interval.minHint', { min: minIntervalMinutes })
                 : intervalError === 'invalid'
