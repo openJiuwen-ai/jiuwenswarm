@@ -1634,6 +1634,9 @@ permissions:
   # 权限总开关关闭时仍执行的组件。默认仅保留 host_guard，支持
   # host_guard、file_guard、deletion_guard、high_risk_command。
   always_on_components: [host_guard]
+  # 账号与提权类命令确认，默认关闭。开启后使用安全包内置检查，patterns 可追加。
+  high_risk_command:
+    enabled: false
   # Host-only. Inject agent-core package builtin_rules.yaml (command rules +
   # sensitive_paths + net_urls). Default true; User/Session cannot override.
   package_builtin_rules: true
