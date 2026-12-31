@@ -20,7 +20,11 @@ from typing import Literal
 
 import yaml
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.utils import (
+    collapse_nested_agent_workspace_dir,
+    get_agent_workspace_dir,
+    get_user_workspace_dir,
+)
 from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
     DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS,
     STATUSLINE_SETUP_AGENT_DESCRIPTION,
@@ -193,6 +197,21 @@ def _source_sort_key(agent: AgentDefinition) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _default_workspace_dir() -> Path:
+    """解析缺省 workspace：优先当前请求的项目目录，否则与 deep profile 同源的 agent 工作区。"""
+    try:
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+            get_effective_request_workspace_dir,
+        )
+
+        effective = (get_effective_request_workspace_dir() or "").strip()
+        if effective:
+            return Path(effective)
+    except Exception:  # pragma: no cover - 仅在异常环境降级
+        pass
+    return collapse_nested_agent_workspace_dir(get_agent_workspace_dir())
+
+
 class AgentConfigService:
     """管理 agent 定义的 CRUD 操作。
 
@@ -201,7 +220,13 @@ class AgentConfigService:
     """
 
     def __init__(self, workspace_dir: Path | str | None = None):
-        self._workspace_dir = Path(workspace_dir) if workspace_dir else Path.cwd()
+        # 缺省不得回退到 Path.cwd()：project/local 桶会在进程当前目录下建
+        # ``.jiuwenswarm/agents``，TUI/Web 不传 workspace_dir 时会把定义写到
+        # 代码区或容器临时层。回退到请求上下文项目目录或 agent 工作区
+        # （与 deep adapter 的默认 _workspace_dir 同源）。
+        self._workspace_dir = (
+            Path(workspace_dir) if workspace_dir else _default_workspace_dir()
+        )
 
     # ---- 路径 ----
 

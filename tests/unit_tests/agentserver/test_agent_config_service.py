@@ -363,6 +363,72 @@ class TestAgentConfigService:
         names = [a.name for a in BUILTIN_AGENTS]
         assert len(names) == len(set(names))
 
+    # ---- 缺省 workspace ----
+
+    @staticmethod
+    def test_missing_workspace_writes_into_agent_workspace(tmp_workspace, monkeypatch):
+        """缺参不得回退 cwd：否则 project/local agent 会写进进程当前目录。"""
+        import jiuwenswarm.server.runtime.agent_config_service as svc_mod
+
+        monkeypatch.setattr(
+            svc_mod, "get_agent_workspace_dir", lambda: tmp_workspace, raising=True
+        )
+        monkeypatch.setattr(
+            svc_mod, "get_user_workspace_dir", lambda: tmp_workspace, raising=True
+        )
+
+        service = AgentConfigService()
+        agent = service.create_agent(
+            CreateAgentParams(
+                name="cwd-guard-agent",
+                description="demo",
+                prompt="demo",
+                location="project",
+            )
+        )
+
+        expected = tmp_workspace / ".jiuwenswarm" / "agents" / "cwd-guard-agent.md"
+        assert Path(agent.file_path) == expected
+        assert expected.is_file()
+        assert not (Path.cwd() / ".jiuwenswarm" / "agents" / "cwd-guard-agent.md").exists()
+
+    @staticmethod
+    def test_missing_workspace_prefers_effective_request_workspace(tmp_path, monkeypatch):
+        """请求上下文已绑定项目目录时，project/local 桶与该目录同源。"""
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+            reset_effective_request_workspace_dir,
+            set_effective_request_workspace_dir,
+        )
+
+        project_dir = tmp_path / "bound-project"
+        agent_workspace = tmp_path / "agent-workspace"
+        import jiuwenswarm.server.runtime.agent_config_service as svc_mod
+
+        monkeypatch.setattr(
+            svc_mod, "get_agent_workspace_dir", lambda: agent_workspace, raising=True
+        )
+        monkeypatch.setattr(
+            svc_mod, "get_user_workspace_dir", lambda: agent_workspace, raising=True
+        )
+        token = set_effective_request_workspace_dir(str(project_dir))
+        try:
+            service = AgentConfigService()
+            agent = service.create_agent(
+                CreateAgentParams(
+                    name="ctx-bound-agent",
+                    description="demo",
+                    prompt="demo",
+                    location="project",
+                )
+            )
+        finally:
+            reset_effective_request_workspace_dir(token)
+
+        expected = project_dir / ".jiuwenswarm" / "agents" / "ctx-bound-agent.md"
+        assert Path(agent.file_path) == expected
+        assert expected.is_file()
+        assert not (agent_workspace / ".jiuwenswarm" / "agents" / "ctx-bound-agent.md").exists()
+
 
 class TestSubagentConfigMutation:
     """upsert_subagent_in_config / remove_subagent_from_config 测试."""
