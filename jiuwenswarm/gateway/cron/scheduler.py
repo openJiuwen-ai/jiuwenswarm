@@ -790,8 +790,11 @@ class CronSchedulerService:
                     task = asyncio.create_task(self._record_resumed_run_finished(resumed))
                     self._notify_resumed_tasks.add(task)
                     task.add_done_callback(self._notify_resumed_tasks.discard)
-                except RuntimeError:  # noqa: BLE001
-                    pass
+                except RuntimeError as exc:  # noqa: BLE001
+                    logger.debug(
+                        "scheduler.mark_permission_resume_succeeded ignored RuntimeError: %s",
+                        type(exc).__name__,
+                    )
         self.release_permission_hold_for_session(sid)
 
     async def _record_resumed_run_finished(self, state: CronRunState) -> None:
@@ -997,8 +1000,11 @@ class CronSchedulerService:
                         self._clear_run_ephemeral(),
                         name="cron-clear-run-ephemeral",
                     )
-                except RuntimeError:
-                    pass
+                except RuntimeError as exc:
+                    logger.debug(
+                        "scheduler.set_active ignored RuntimeError: %s",
+                        type(exc).__name__,
+                    )
             self._seq = 0
             self._last_store_revision = 0
         # 无论激活/失活都唤醒一次 loop，让它立刻看到新状态
@@ -1079,8 +1085,11 @@ class CronSchedulerService:
             self._task.cancel()
             try:
                 await self._task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "scheduler.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._task = None
         # best-effort cancel in-flight runs
         for rid, t in list(self._run_tasks.items()):
@@ -1609,8 +1618,11 @@ class CronSchedulerService:
                             self._reload_event.wait(),
                             timeout=self._store_poll_interval,
                         )
-                    except asyncio.TimeoutError:
-                        pass
+                    except asyncio.TimeoutError as exc:
+                        logger.debug(
+                            "scheduler._loop ignored asyncio.TimeoutError: %s",
+                            type(exc).__name__,
+                        )
                     continue
 
                 if not self._events:
@@ -2744,8 +2756,11 @@ class CronSchedulerService:
                                     # 一致：不可信 host 的文件不下发）；
                                     # 转换异常时才保留原始项兜底。
                                     obs_items = converted
-                                except Exception:  # noqa: BLE001
-                                    pass
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.debug(
+                                        "scheduler._consume ignored Exception: %s",
+                                        type(exc).__name__,
+                                    )
                             # 运行内累积设上限：防异常趟（海量 chat.file 帧）
                             # 内存膨胀；快照落库时另截 50 条。
                             from jiuwenswarm.gateway.cron import run_store as _run_store_mod
@@ -2780,8 +2795,11 @@ class CronSchedulerService:
             finally:
                 try:
                     await stream_gen.aclose()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "scheduler._consume ignored Exception: %s",
+                        type(exc).__name__,
+                    )
 
         try:
             await asyncio.wait_for(_consume(), timeout=timeout_seconds)
@@ -2794,8 +2812,11 @@ class CronSchedulerService:
             )
             try:
                 await stream_gen.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "scheduler._consume ignored Exception: %s",
+                    type(exc).__name__,
+                )
             # 运行历史按"超时"单列一态（区别于执行失败/中止）。
             state.error = "timeout"
             await self._cancel_agent_session(state, reason="timeout")
@@ -2809,8 +2830,11 @@ class CronSchedulerService:
                     },
                     "chat.processing_status",
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "scheduler._consume ignored Exception: %s",
+                    type(exc).__name__,
+                )
             return f"[cron] 任务执行超时（>{timeout_min}min）", False, False
         except Exception:
             logger.warning(
@@ -2820,8 +2844,11 @@ class CronSchedulerService:
             )
             try:
                 await stream_gen.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "scheduler._consume ignored Exception: %s",
+                    type(exc).__name__,
+                )
             await self._cancel_agent_session(state, reason="error")
             try:
                 await _forward_live(
@@ -2833,8 +2860,11 @@ class CronSchedulerService:
                     },
                     "chat.processing_status",
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "scheduler._consume ignored Exception: %s",
+                    type(exc).__name__,
+                )
             raise
 
         # 只有真正收到 invocation_paused / awaiting_user_input 才算等审批。
@@ -3011,8 +3041,11 @@ class CronSchedulerService:
             finally:
                 try:
                     await stream_gen.aclose()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "scheduler._consume ignored Exception: %s",
+                        type(exc).__name__,
+                    )
 
             text = _pick_cron_team_result_text(
                 leader_text=str(round_state.get("leader_text") or ""),
@@ -3041,8 +3074,11 @@ class CronSchedulerService:
             )
             try:
                 await stream_gen.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "scheduler._consume ignored Exception: %s",
+                    type(exc).__name__,
+                )
             await self._cancel_cron_team_agent_session(
                 envelope=envelope,
                 exec_session_id=exec_session_id,
@@ -3062,8 +3098,11 @@ class CronSchedulerService:
             )
             try:
                 await stream_gen.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "scheduler._consume ignored Exception: %s",
+                    type(exc).__name__,
+                )
             await self._cancel_cron_team_agent_session(
                 envelope=envelope,
                 exec_session_id=exec_session_id,
