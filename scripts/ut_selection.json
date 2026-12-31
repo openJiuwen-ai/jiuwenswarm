@@ -62,6 +62,7 @@
       ".gitcode/PULL_REQUEST_TEMPLATE.zh-CN.md"
     ],
     "suffixes_by_prefix": {
+      "docker/jiuwenswarm-ee/": [""],
       ".agents/skills/": [".md"],
       "jiuwenbox/docs/": [".md"],
       "jiuwenswarm/docs/": [".md"],
