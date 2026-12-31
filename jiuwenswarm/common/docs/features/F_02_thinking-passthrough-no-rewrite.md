@@ -25,13 +25,16 @@ jiuwenswarm 只负责原样送到厂商请求；档位表与校验不在本侧�
 1. 在 `inject_reasoning_params` 入口检测显式厂商思考字段；命中则只剥离
    `reasoning_level`，不做 N7 注入（S_10 N8）。
 2. 仅有 `reasoning_level`、无显式字段时，旧注入行为不变，保证 Web/TUI 默认能力。
-3. 不新增 rail、枚举、能力矩阵；不改 `vendor_map`；不做请求级思考覆盖。
+3. 不新增 rail、枚举、能力矩阵；不改 `vendor_map`；透传路径不做请求级改写。
+   2026-12-31 补充：per-request `chat.send.reasoning_level` 经 [[S_10]] N10 派生只读
+   Variant Model（不改写 catalog 同步的 `model_config_obj` 与共享缓存）；显式厂商字段
+   仍按 N8 优先，本 feature 的「透传防改写」决策保持不变。
 
 ## 拒绝的方案
 
 | 方案 | 为何不做 |
 |---|---|
-| 按请求 `chat.send` 覆盖 `model_config_obj` | OfficeAce 确认走 catalog 同步 |
+| 按请求 `chat.send` 覆盖共享 `model_config_obj` | OfficeAce 确认走 catalog 同步；2026-12-31 起请求级覆盖只走只读 Variant，不回写共享配置（[[S_10]] N10） |
 | 删除整个 `reasoning_level` 注入 | 会破坏 jiuwenswarm 自带界面旧能力 |
 | 新增 `ModelOptionsRail` 写思考参数 | 与「透传、不维护」冲突 |
 

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / schema-data-models |
 | 关联模块 | jiuwenswarm/common/schema/（7 文件） |
-| 最近一次修订日期 | 2026-12-16 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | 窗口选用字段见 server `F_03_context-window-effective-denominator`；思考透传见 [[F_02_thinking-passthrough-no-rewrite]] |
 
 ## OfficeAce 流恢复
@@ -49,7 +49,8 @@ swarmflow_reply 的参数契约。模型之间的协议转换（E2A ↔ AgentReq
   `ask_user_response_schema()` 单点生成。
 - **N8 ChatSendParams 契约**：`content` 是主字段，`query` **DEPRECATED**（读兼容、写禁
   新增）；`skills` / `mode` / `team` / `attachments` / `answers`（plan 审批）/ `evolution`
-  / `auto_harness` 等为可选槽位；可选正 int
+  / `auto_harness` 等为可选槽位；可选 `reasoning_level` 为会话级思考档位覆盖（消费方按
+  [[S_10]] N10 归一后派生请求级 Variant，`auto`/空/非法不生效）；可选正 int
   `selected_context_window_tokens` 为 OfficeAce 卡片窗口选用（仅请求级压缩分母，禁止写入
   `model_config_obj`；生效语义见 server `S_06_context-window-effective-denominator` 与
   [[S_10]] N9）。TypedDict 是纯契约，无运行时校验——校验在消费方。
