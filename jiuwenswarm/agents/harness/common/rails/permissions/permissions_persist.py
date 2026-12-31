@@ -140,8 +140,11 @@ def _merge_file_guard_path_into_permissions(
         permissions.clear()
         permissions.update(merged)
         return wrote
-    except ImportError:
-        pass
+    except ImportError as exc:
+        logger.debug(
+            "permissions_persist._merge_file_guard_path_into_permissions ignored ImportError: %s",
+            type(exc).__name__,
+        )
 
     from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 

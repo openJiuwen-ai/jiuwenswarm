@@ -302,8 +302,11 @@ def _atomic_json(directory_fd: int | Path, name: str, data: dict) -> None:
                 os.unlink(temporary, dir_fd=directory_fd)
             else:
                 os.unlink(directory_fd / temporary)
-        except FileNotFoundError:
-            pass
+        except FileNotFoundError as exc:
+            logger.debug(
+                "file_store._atomic_json ignored FileNotFoundError: %s",
+                type(exc).__name__,
+            )
 
 
 def _file_operation(method: Callable) -> Callable:
