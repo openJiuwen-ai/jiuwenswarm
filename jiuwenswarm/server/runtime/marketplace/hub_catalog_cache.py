@@ -350,7 +350,8 @@ async def cached_asset_catalog(
         key, loader, public=public, refresh=refresh,
         require_complete=not preload, kind=kind,
     )
-    if wait_on_miss and not preload and data is None and state.get("refreshing"):
+    wait_for_first_snapshot = wait_on_miss and not preload
+    if wait_for_first_snapshot and data is None and state.get("refreshing"):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + HUB_CATALOG_REQUEST_TIMEOUT
         await cache.wait_refresh(key, timeout=max(0.0, deadline - loop.time()))
