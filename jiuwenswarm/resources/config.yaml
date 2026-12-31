@@ -2214,7 +2214,7 @@ flash:
     enabled: true                 # 7xx 技能域常驻重组（manifest 启用集精简清单）
     manifest_path: ""             # 空=自动解析各 skills 根目录 manifest.yaml
     catalog_description_max_length: 800
-    catalog_max_entries: 50
+    catalog_max_entries: 100      # 云端直挂技能集（约 70 个）全覆盖；技能逼近 100 时应随部署下发 manifest 走策展路径
   state:
     enabled: true                 # 820 时间事实迁 attachment
   pressure:

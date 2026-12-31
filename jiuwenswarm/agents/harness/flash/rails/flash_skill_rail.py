@@ -59,7 +59,7 @@ _PRIORITY_CATALOG = 740
 _MANIFEST_FILENAME = "manifest.yaml"
 
 _DEFAULT_DESCRIPTION_MAX_LENGTH = 800
-_DEFAULT_MAX_ENTRIES = 50
+_DEFAULT_MAX_ENTRIES = 100
 
 
 def _load_enabled_skills(manifest_path: Path) -> list[tuple[str, str]] | None:

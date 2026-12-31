@@ -1241,6 +1241,14 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             try:
                 kwargs["skills_dirs"] = list(self._resolve_skill_dirs())
             except Exception:
+                # 不能静默吞：skills_dirs=[] 会让 740 清单整体回退「全部已加载
+                # 技能」（禁用语义丢失）甚至「清单不可用」，全程无任何日志——
+                # 必须带堆栈留痕，让「技能突然全都不工作」可归因。
+                logger.warning(
+                    "[FlashAdapter] FlashSkillRail skills_dirs 解析失败，技能清单将回退；"
+                    "请检查 JIUWENSWARM_SHARED_SKILLS_DIRS / flash.skill_catalog.manifest_path 配置",
+                    exc_info=True,
+                )
                 kwargs["skills_dirs"] = []
             from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
                 FlashSkillRail,
