@@ -1,0 +1,1 @@
+"""Co-scribe Gateway extension."""

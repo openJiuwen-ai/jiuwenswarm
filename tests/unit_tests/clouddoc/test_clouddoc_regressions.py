@@ -17,12 +17,13 @@ from jiuwenswarm.clouddoc.providers.base import DocProvider
 REPO = pathlib.Path(__file__).resolve().parents[3]
 
 
-# The only places outside the package that may name it: the agent adapter and the
-# permission rail, each through ``clouddoc.host``. A new caller is a new hook into
-# the core and belongs on this list on purpose, not by drift.
+# The only places outside the package that may name it: the agent adapter, the
+# permission rail and the Gateway plugin, each through ``clouddoc.host``. A new
+# caller is a new hook into the core and belongs on this list on purpose, not by drift.
 HOOK_FILES = frozenset({
     "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py",
     "jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py",
+    "jiuwenswarm/extensions/co_scribe/extension.py",
 })
 
 

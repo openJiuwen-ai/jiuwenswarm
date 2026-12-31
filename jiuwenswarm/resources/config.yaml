@@ -1269,6 +1269,30 @@ clouddoc:
   # user id with no account type, so this list is how an agent's comment is told
   # from a person's. Google service accounts are recognised by address.
   agent_roster: []
+  # Whether listing a document also grants the unattended agent a watch on it.
+  # off (the default) = listed documents are read and written from chat only;
+  # apply_scoped = each listed document gets a watch, so a comment that mentions
+  # the agent is answered and edited in place. Setting this line is the owner's
+  # signature for every document listed. Any other value reads as off. A watch it
+  # grants has no end date and lasts while this line says so; set back to off, the
+  # watches it granted are withdrawn at the next start, as is the watch of any
+  # document no longer listed.
+  auto_watch_on_adopt: "off"
+  # Seconds between comment polls; the platforms push no comment events.
+  poll_interval_seconds: 30
+  # Seconds an unattended turn may run. Capped at 540, below the transport's 600 s
+  # limit, so the cancel is sent before the transport gives up.
+  turn_timeout_seconds: 540
+  # A document's agent session starts afresh after this many turns, so its context
+  # does not grow without bound.
+  session_max_turns: 50
+  # Model for unattended turns; empty = the deployment default. Must be a model
+  # registered under models that needs no signed-in user.
+  model_name: ""
+  # The loop brake: at most this many turns per document within the window, so two
+  # agents mentioning each other stop within one cycle. 0 turns the brake off.
+  dispatch_rate_max: 10
+  dispatch_rate_window_seconds: 120
   # The range rail: limits enforced in code on every write.
   rail:
     adjacent_budget: 200

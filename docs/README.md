@@ -106,6 +106,11 @@
       <td width="50%">定时触发任务的配置、运行与管理。</td>
     </tr>
     <tr>
+      <td width="22%"><strong>云文档协同</strong></td>
+      <td width="28%"><a href="zh/云文档协同.md">云文档协同</a></td>
+      <td width="50%">agent 作为协作者进入 Google 与飞书文档：对话里读改，批注里 @ 即在锚定段落内修改。</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>技能</strong></td>
       <td width="28%"><a href="zh/技能.md">技能</a></td>
       <td width="50%">智能体技能挂载、调用与扩展机制；含 Server / Client 分离部署的技能同步接口。</td>

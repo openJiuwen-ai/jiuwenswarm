@@ -493,6 +493,25 @@ class WatchRegistry:
 
         return self._mutate(fn)
 
+    def withdraw_policy_grant(self, doc_id: str) -> bool:
+        """Remove a grant the adoption policy issued, leaving the document blank.
+
+        A policy grant only mirrors the configuration, so when the configuration
+        stops covering it the grant goes and the document reads as never granted:
+        no tombstone, and no ``revoke`` line, so the policy may issue again later.
+        A revoked entry, or one any other issuer made, is the owner's word and stays.
+        """
+
+        def fn(data: dict) -> bool:
+            entry = data["watches"].get(doc_id)
+            if entry is None or entry.get("revoked") or entry.get("issued_by") != "policy":
+                return False
+            del data["watches"][doc_id]
+            self.audit("withdraw", doc_id, mode=entry.get("mode"))
+            return True
+
+        return self._mutate(fn)
+
     def revoke_all(self) -> int:
         """The kill switch (D8): one action, every standing mandate gone. Each
         entry stays as a flagged tombstone, like a single revocation.
