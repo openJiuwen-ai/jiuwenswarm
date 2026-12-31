@@ -2224,6 +2224,8 @@ def test_sync_team_identity_metadata_persists_ready_team_for_any_activation(monk
             "session_id": "sess-runtime",
             "channel_id": "web",
             "team_name": "ready-team",
+            "cache_bust": True,
+            "sync_write": True,
         }
     ]
 

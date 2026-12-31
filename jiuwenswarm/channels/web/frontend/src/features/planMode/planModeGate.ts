@@ -21,18 +21,21 @@
  *   - 两条用户路径（输入框精确输入、建议菜单选中）都先过
  *     `InputArea.executeSlashCommand` 的前置守卫，那里调本闸门并把 `reason`
  *     弹成轻量提示条，命中就消费掉这次输入、不翻开关；
- *   - 集群会话更早被 `slashCommands/registry.ts` 的 `planCommand.execute`
- *     整体拦下（`ctx.mode === 'team'` 直接回一条"仅对单 agent 开放"），根本走不到
- *     切换逻辑；
+ *   - 个人版集群会话更早被 `slashCommands/registry.ts` 的 `planCommand.execute`
+ *     整体拦下（`ctx.mode === 'team' && !isEnterprise()` 直接回一条"仅对单 agent 开放"）；
+ *     企业版集群会话会进入 `planCommand.execute`，但仍必须经过上述 `executeSlashCommand`
+ *     前置守卫（建队锁在这里统一判定），不能绕过守卫直接执行 `planCommand`；
  *   - 因此 `registry.ts` 的 `togglePlanFromSlash` 只是竞态兜底，它自己只判忙态
- *     （复用本文件的 `isSessionBusyForPlanToggle`）与 Goal 互锁，不判集群锁——它
- *     只对非集群会话可达，集群锁在那里恒为假，两侧结论不会分叉。
+ *     （复用本文件的 `isSessionBusyForPlanToggle`）与 Goal 互锁，不判集群锁——它的
+ *     正确前提是调用方已通过 `evaluatePlanToggle` 守卫，两侧结论一致。
  */
 
 import { useChatStore } from '../../stores/chatStore';
 import { useGoalStore } from '../../stores/goalStore';
 import { usePlanStore } from '../../stores/planStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
+import { isEnterprise } from '../../edition';
 import { hasUnfinishedGoal } from '../../components/ChatPanel/slashCommands/semantics';
 import {
   PLAN_ENTRY_SOURCE_PLAN_TOGGLE,
@@ -102,6 +105,20 @@ function sessionHasHistory(sessionId: string): boolean {
 }
 
 /**
+ * 企业版 Team Plan 的"已建队"判据：团队行已存在（会话已绑定 team_name，
+ * 或团队选择器已拉到该会话的 team 列表）。不以会话 ID 或是否发过消息判断。
+ */
+function sessionTeamExists(sessionId: string): boolean {
+  const store = useSessionStore.getState();
+  const session = store.currentSession?.session_id === sessionId
+    ? store.currentSession
+    : store.sessions.find((item) => item.session_id === sessionId) ?? null;
+  if (session?.team_name?.trim()) return true;
+  const teams = useTeamSelectorStore.getState().runtimes[sessionId]?.teams;
+  return Array.isArray(teams) && teams.length > 0;
+}
+
+/**
  * 集群会话的计划开关是否已被建队冻结（双向只读）。
  *
  * 集群的计划能力是建队时的一次性决定：`enable_team_plan` 与 leader 的
@@ -122,7 +139,8 @@ function sessionHasHistory(sessionId: string): boolean {
 function isTeamPlanToggleLocked(sessionId: string): boolean {
   if (sessionId === NEW_CONVERSATION_SESSION_ID) return false;
   if (useSessionStore.getState().runtimes[sessionId]?.mode !== 'team') return false;
-  return sessionHasHistory(sessionId);
+  // 企业版 Team Plan 以"团队行已存在"为建队信号；个人版维持原有历史判断。
+  return isEnterprise() ? sessionTeamExists(sessionId) : sessionHasHistory(sessionId);
 }
 
 /**

@@ -110,9 +110,9 @@ export function togglePlanFromSlash(
   // 同一套 planModeGate 判断（ask_user 待回答时 isProcessing 已回到 false，
   // 只看它的旧闸门会漏放）。默认参数便于单测注入。
   //
-  // 这里只判忙态与 Goal 互锁、不判 planModeGate 的集群锁：本函数只对非集群会话
-  // 可达（集群在下面 planCommand.execute 的 `ctx.mode === 'team'` 处已整体拦下），
-  // 集群锁在此恒为假。真正的用户路径也都先过 InputArea 的守卫，这里是竞态兜底。
+  // 这里只判忙态与 Goal 互锁；额外的团队锁由 InputArea 的 evaluatePlanToggle
+  // 守卫统一执行（企业版 Team Plan 建队后不可切换）。真正的用户路径也都先过
+  // InputArea 的守卫，这里是竞态兜底。
   sessionBusy: boolean = isSessionBusyForPlanToggle(sessionId),
 ): PlanSlashToggleResult {
   planStore.ensureRuntime(sessionId);
@@ -197,7 +197,6 @@ export function parseSlashLine(raw: string): { name: string; args: string } {
 
 export function findSlashCommand(name: string): SlashCommand | undefined {
   const lower = name.toLowerCase();
-  if (lower === 'plan' && isEnterprise()) return undefined;
   return SLASH_COMMANDS.find((c) => c.name === lower);
 }
 
@@ -595,7 +594,8 @@ const mcpCommand: SlashCommand = {
  * /plan —— 翻转 planStore 的 Plan 开关（纯本地，不调后端）。
  * 面板选中或精确输入 `/plan` 时立即翻转，带参数的文本不进入此路径。
  * 开启时置 explicitEntry，下一条真实消息带 agent.plan + plan_entry_source；
- * 集群（team）不支持，与工具栏开关一致。
+ * 个人版集群（team）不支持，与工具栏开关一致；企业版 Team Plan 在首条消息前可切换，
+ * 建队后由 planModeGate 锁定。
  *
  * 「会话进行中 / 等待 ask_user 回答 / 有未完成目标」时不允许切换：`togglePlanFromSlash`
  * 里用 `isSessionBusyForPlanToggle`（planModeGate）+ Goal 互斥判断，与输入框旁的
@@ -606,8 +606,8 @@ const planCommand: SlashCommand = {
   name: 'plan',
   requiresSession: false,
   execute: async (ctx) => {
-    // 集群不支持：仅回提示；正常开关静默（状态已由工具栏可视化）
-    if (ctx.mode === 'team') {
+    // 个人版集群不支持：仅回提示；企业版 Team Plan 由命令目录勾选与建队锁共同控制。
+    if (ctx.mode === 'team' && !isEnterprise()) {
       ctx.addMessage(
         ctx.sessionId,
         commandResultMessage(ctx.inputLine, i18n.t('chat.slash.planTeamUnsupported')),
