@@ -92,8 +92,11 @@ def _is_under_file_roots(roots: FileHttpRoots, target: Path) -> bool:
             bound_agent = get_agent_root_dir().resolve()
             if bound_agent not in checks:
                 checks.append(bound_agent)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "file_http._is_under_file_roots ignored agent root lookup error: %s",
+                type(exc).__name__,
+            )
         for root in checks:
             if os.path.commonpath([str(root), str(target_resolved)]) == str(root):
                 return True
@@ -137,8 +140,11 @@ def is_download_path_allowed(target: Path, roots: FileHttpRoots | None = None) -
 
         if is_path_under_directory(get_projectless_tasks_dir(), resolved):
             return True
-    except Exception:  # noqa: BLE001 - best-effort; fall through to deny
-        pass
+    except Exception as exc:  # noqa: BLE001 - best-effort; fall through to deny
+        logger.debug(
+            "file_http.is_download_path_allowed ignored projectless lookup error: %s",
+            type(exc).__name__,
+        )
     return False
 
 
@@ -476,8 +482,11 @@ def _resolve_session_title(session_dir: Path, history: list[dict[str, Any]]) -> 
             title = metadata.get("title") if isinstance(metadata, dict) else None
             if isinstance(title, str) and title.strip():
                 return title.strip()
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            pass
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            logger.debug(
+                "file_http._resolve_session_title ignored metadata read error: %s",
+                type(exc).__name__,
+            )
     for record in history:
         if record.get("role") == "user":
             content = record.get("content")

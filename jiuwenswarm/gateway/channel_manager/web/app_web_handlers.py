@@ -459,8 +459,11 @@ def _values_match(parsed_val: Any, resolved_val: Any) -> bool:
         return True
     try:
         return float(parsed_val) == float(resolved_val)
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as exc:
+        logger.debug(
+            "app_web_handlers._values_match ignored (TypeError, ValueError): %s",
+            type(exc).__name__,
+        )
     return str(parsed_val if parsed_val is not None else "") == str(
         resolved_val if resolved_val is not None else ""
     )
@@ -1402,8 +1405,11 @@ async def _clear_agent_config_cache(agent_client=None) -> None:
             await agent_client.send_request(env)
         else:
             get_config()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "app_web_handlers._clear_agent_config_cache failed: %s",
+            type(exc).__name__,
+        )
 
 
 async def _restart_agent_browser_runtime(agent_client=None) -> None:
@@ -7557,8 +7563,11 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                         pd = meta.get("project_dir")
                         if isinstance(pd, str) and pd.strip():
                             params["project_dir"] = pd.strip()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "app_web_handlers._cron_job_create ignored metadata read error: %s",
+                        type(exc).__name__,
+                    )
             if hasattr(reg, "web_create_job"):
                 job = await reg.web_create_job(params, sid, aid)
             else:
@@ -8265,8 +8274,11 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             # Cleanup temp file
             try:
                 temp_zip_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "app_web_handlers._harness_import_handler cleanup ignored: %s",
+                    type(exc).__name__,
+                )
 
     channel.register_method("harness.import", _harness_import_handler)
 

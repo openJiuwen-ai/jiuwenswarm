@@ -32,8 +32,11 @@ def _header_map(headers: Any) -> dict[str, str]:
     try:
         for k, v in headers.items():
             out[str(k)] = str(v)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "web_http_dispatch._header_map ignored headers iteration error: %s",
+            type(exc).__name__,
+        )
     return out
 
 

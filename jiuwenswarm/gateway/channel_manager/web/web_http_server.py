@@ -115,8 +115,11 @@ async def _wait_http_listen(
         writer.close()
         try:
             await writer.wait_closed()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "web_http_server._wait_http_listen ignored writer close error: %s",
+                type(exc).__name__,
+            )
         return
     raise TimeoutError(
         f"web http not accepting connections on {host}:{port} within {timeout}s",
@@ -253,7 +256,10 @@ async def stop_web_http_server(server: Any, task: asyncio.Task[Any] | None) -> N
         task.cancel()
         try:
             await task
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as exc:
+            logger.debug(
+                "web_http_server.stop_web_http_server ignored CancelledError: %s",
+                type(exc).__name__,
+            )
         except Exception:  # noqa: BLE001
             logger.debug("[WebHTTP] serve task stop error", exc_info=True)

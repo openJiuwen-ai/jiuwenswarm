@@ -119,8 +119,11 @@ def _cron_live_inflight_locally(session_id: str) -> bool:
             cron_live_bus, "_subscribers", {},
         ):
             return True
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "web_http_app._cron_live_inflight_locally ignored live bus lookup error: %s",
+            type(exc).__name__,
+        )
     try:
         from jiuwenswarm.gateway.cron.tenant_registry import CronTenantRegistry
 
@@ -1239,8 +1242,11 @@ def _coerce_query_value(raw: str) -> Any:
     try:
         if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
             return int(text)
-    except ValueError:
-        pass
+    except ValueError as exc:
+        logger.debug(
+            "web_http_app._coerce_query_value ignored ValueError: %s",
+            type(exc).__name__,
+        )
     return text
 
 
