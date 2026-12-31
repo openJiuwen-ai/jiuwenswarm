@@ -2579,7 +2579,7 @@ documents:
         targets: []
         reason: AgentServer 测试覆盖评测装配、最小运行时和预热边界。
   feature-impl/F_20261214_2142_local-ut-evidence.md:
-    source_sha256: 3935d8a78f2e64ee61965a1d56d24c4c0aa4a6d12e6f9c219dd79a2234500809
+    source_sha256: 6029281463f21ce6f28f240d45eea88947117a62049467c40d56d463b649d610
     references:
       <未声明>:
         disposition: not-applicable
