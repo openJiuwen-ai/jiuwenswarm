@@ -224,6 +224,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261211_1511_app-market-pending-open](jiuwenswarm/channels/desktop/B_20261211_1511_app-market-pending-open.md) | B | 应用市场重复打开等待原生窗口实际加载结果 | taozhenyu | 无独立 D：局部修复桌面窗口打开结果，沿用应用市场窗口和导航所有权规约。 |
 | [B_20261215_1230_electron-locked-dependencies](scripts/B_20261215_1230_electron-locked-dependencies.md) | B | 修复 Windows Electron 打包重复刷新 JiuwenMemory 导致的依赖校验失败 | XinchenZzz | 无独立 D：恢复既有锁文件约束，沿用外层依赖准备和冻结产物校验流程。 |
+| [B_20261231_1141_single-file-picker](jiuwenswarm/channels/desktop/B_20261231_1141_single-file-picker.md) | B | 修复单文件选择误开父目录并支持按后缀过滤 | lizhiyuan | 无独立 D：问题单 8759 修复现有单文件选择接口，未单独立项设计。 |
 
 <a id="module-extension-runtime"></a>
 
@@ -1679,6 +1680,7 @@ generated: true
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 | [B_20261224_2002_symphony-mermaid-labels](jiuwenswarm/channels/web/B_20261224_2002_symphony-mermaid-labels.md) | B | 编排流程图遇到带引号的节点标签时回退为源码 | lin-xiaoyu | 无独立 D：修复既有编排工具结果的前端展示，沿用 planned_graph 数据格式，无独立设计。 |
 | [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
+| [B_20261231_1141_single-file-picker](jiuwenswarm/channels/desktop/B_20261231_1141_single-file-picker.md) | B | 修复单文件选择误开父目录并支持按后缀过滤 | lizhiyuan | 无独立 D：问题单 8759 修复现有单文件选择接口，未单独立项设计。 |
 | [B_20261223_1725_popup-surface-slot](jiuwenswarm/channels/web/frontend/B_20261223_1725_popup-surface-slot.md) | B | 主题壁纸下弹出层随面板不透明度变透明，内容重叠看不清 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 已有的弹出层变量，修正各弹出层读取的变量，并把它加入 tokens 白名单，无独立 D。 |
 
 <a id="module-unclassified"></a>

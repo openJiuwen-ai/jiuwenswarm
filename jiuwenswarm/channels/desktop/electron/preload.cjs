@@ -79,7 +79,13 @@ const desktopApi = Object.freeze({
   abortBlobSave: transferId => invoke('desktop:abort-blob-save', transferId),
   selectProjectDirectory: () => invoke('desktop:select-project-directory'),
   selectLocalFiles: (allowMultiple, initialDir) => invoke('desktop:select-local-files', allowMultiple, initialDir),
-  selectLocalFilePath: (initialPath, title) => invoke('desktop:select-local-file-path', initialPath, title),
+  supportsFileDialogExtensions: () => true,
+  selectLocalFilePath: (initialPath, title, extensions) => {
+    if (extensions == null || (Array.isArray(extensions) && !extensions.length)) {
+      return invoke('desktop:select-local-file-path', initialPath, title);
+    }
+    return invoke('desktop:select-local-file-path', initialPath, title, extensions);
+  },
   describeLocalFiles: paths => invoke('desktop:describe-local-files', paths),
   describeDroppedFiles: files => {
     // File objects cannot cross IPC. Resolve their native paths in the preload.
@@ -164,6 +170,7 @@ contextBridge.exposeInMainWorld('pywebview', {
     abort_blob_save: desktopApi.abortBlobSave,
     select_project_directory: desktopApi.selectProjectDirectory,
     select_local_files: desktopApi.selectLocalFiles,
+    supports_file_dialog_extensions: desktopApi.supportsFileDialogExtensions,
     select_local_file_path: desktopApi.selectLocalFilePath,
     describe_local_files: desktopApi.describeLocalFiles,
     get_clipboard_files: desktopApi.getClipboardFiles,

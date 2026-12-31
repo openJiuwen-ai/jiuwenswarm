@@ -181,6 +181,17 @@ uv run jiuwenswarm-start
 npm run build
 ```
 
+#### 在系统对话框中选择一个文件
+
+前端可以调用 `src/features/workspace/projectDirectoryPicker.ts` 里的 `selectProjectFile`。例如，选择表格时传入
+`{ initialPath: 'D:\\data', extensions: ['.xlsx', '.csv'] }`。目录已存在时直接打开该目录。传入文件路径时打开文件所在目录。
+桌面端使用本机对话框，浏览器通过 `path.select_file` 在运行网关的机器上打开对话框。
+浏览器端需要支持 `extensions` 的 Gateway。旧版本可能打开上级目录并忽略筛选条件，前端仍会校验所选文件的后缀。
+
+后缀只对本次选择生效。省略 `extensions` 或传入 `null`、`[]` 时沿用原有选择方式。三方 Agent 的程序选择仍在
+Windows 上默认显示可执行文件并可切换到全部文件，在其他平台上不限制后缀。
+如果桌面宿主不支持指定的过滤条件，调用方会收到 `unsupported`，此时可提示用户升级或手动填写路径。
+
 #### TUI 修改
 
 修改 TUI（终端用户界面）相关代码后，运行开发模式进行调试：

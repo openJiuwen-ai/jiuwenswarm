@@ -1,7 +1,9 @@
+import inspect
 import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -148,6 +150,101 @@ def test_window_api_select_local_files_delegates(monkeypatch, tmp_path: Path):
     assert called["allow_multiple"] is False
     assert called["initial_dir"] is None
     assert out[0]["filename"] == "x.txt"
+
+    picker = Mock(return_value=None)
+    monkeypatch.setattr(runtime, "select_local_file_path", picker)
+    # pywebview strips the receiver before exposing the zero-argument method to JavaScript.
+    assert inspect.ismethod(api.supports_file_dialog_extensions)
+    assert inspect.getfullargspec(api.supports_file_dialog_extensions).args[1:] == []
+    assert api.supports_file_dialog_extensions()
+    assert api.select_local_file_path("agent", "Select CLI") is None
+    picker.assert_called_once_with(initial_path="agent", title="Select CLI")
+    assert api.select_local_file_path("data", "Import", ["csv"]) is None
+    picker.assert_called_with(initial_path="data", title="Import", extensions=["csv"])
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_single_file_picker_keeps_directory_and_resets_filters(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    platform: str,
+) -> None:
+    runtime = _runtime()
+    data = tmp_path / "data.csv"
+    data.mkdir()
+    sheet = data / "Report.XLSX"
+    sheet.touch()
+    cli = data / "agent.cmd"
+    cli.touch()
+    dialog = Mock(side_effect=[(str(sheet),), str(cli), None])
+    runtime.window = SimpleNamespace(create_file_dialog=dialog)
+    monkeypatch.setattr(desktop_app, "sys", SimpleNamespace(platform=platform))
+
+    picked = runtime.select_local_file_path(str(data), "Import", [".XLSX", "csv ", ".Csv"])
+    assert picked == str(sheet.resolve())
+    patterns = "*.xlsx;*.csv;*.XLSX;*.CSV" if platform == "linux" else "*.xlsx;*.csv"
+    dialog.assert_called_once_with(
+        desktop_app.webview.FileDialog.OPEN,
+        directory=str(data),
+        allow_multiple=False,
+        file_types=(f"Allowed files ({patterns})",),
+    )
+
+    assert runtime.select_local_file_path(str(cli), "Select CLI") == str(cli.resolve())
+    defaults = ("Executable files (*.exe)", "All files (*.*)") if platform == "win32" else ()
+    dialog.assert_called_with(
+        desktop_app.webview.FileDialog.OPEN,
+        directory=str(data),
+        allow_multiple=False,
+        file_types=defaults,
+    )
+    assert runtime.select_local_file_path(str(data / "missing" / "file"), None, []) is None
+    assert dialog.call_args.kwargs["directory"] == str(Path.home())
+    assert dialog.call_args.kwargs["file_types"] == defaults
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["csv", [None], [3], [""], [" * "], ["..csv"], ["csv", "../xlsx"], ["csv;*.exe"]],
+)
+def test_invalid_single_file_filters_do_not_open_a_dialog(invalid: object) -> None:
+    runtime = _runtime()
+    dialog = Mock()
+    runtime.window = SimpleNamespace(create_file_dialog=dialog)
+    with pytest.raises(ValueError, match="Invalid file extension"):
+        runtime.select_local_file_path(extensions=invalid)
+    dialog.assert_not_called()
+
+
+def test_single_file_filter_never_retries_without_restrictions(tmp_path: Path) -> None:
+    runtime = _runtime()
+    dialog = Mock(side_effect=[str(tmp_path / ".csv"), str(tmp_path / "a.csv.exe"), None])
+    runtime.window = SimpleNamespace(create_file_dialog=dialog)
+    with pytest.raises(ValueError, match="UNSUPPORTED_FILE_FILTER"):
+        runtime.select_local_file_path(extensions=["c++"])
+    dialog.assert_not_called()
+    for _ in range(2):
+        with pytest.raises(ValueError, match="does not match"):
+            runtime.select_local_file_path(extensions=["csv"])
+    assert runtime.select_local_file_path(extensions=["csv"]) is None
+    assert dialog.call_count == 3
+
+
+def test_single_file_dialog_error_is_logged_without_exposing_the_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = _runtime()
+    dialog = Mock(side_effect=OSError("failed to open /private/data.csv"))
+    runtime.window = SimpleNamespace(create_file_dialog=dialog)
+    log_error = Mock()
+    monkeypatch.setattr(desktop_app.logger, "error", log_error)
+
+    with pytest.raises(RuntimeError, match="^FILE_DIALOG_FAILED$") as failure:
+        runtime.select_local_file_path(extensions=["csv"])
+    assert failure.value.__suppress_context__
+    log_error.assert_called_once_with("[desktop] local file path picker failed: %s", "OSError")
+    assert dialog.call_count == 1
+
+    assert runtime.select_local_file_path(None, "Select CLI") is None
+    assert dialog.call_count == 2
 
 
 def test_native_file_dialogs_are_serialized(monkeypatch):
