@@ -313,3 +313,30 @@ def test_background_updates_coalesce_and_stay_with_original_listener(monkeypatch
     assert "synthetic-private-value" not in caplog.text
     if not replace_listener:
         assert listener.model_defaults == managed._default_model_settings(model_config("third"))
+
+
+def test_managed_media_defaults_sync_on_start_and_reload(tmp_path, monkeypatch):
+    pytest.importorskip("jiuwen_memory.api")
+    monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path)
+    service = managed.ManagedMemoryHttp()
+    config = model_config("main")
+    for kind in ("audio", "video"):
+        config["models"][kind] = {"enabled": True, "model_client_config": {
+            "api_base": "https://example.invalid/v1", "api_key": "test-media-key",
+            "model_name": kind, "client_provider": "OpenAI",
+        }}
+    options = {"sdk": {"globals": {"embedder_dim": 64}, "embedder": {
+        "default": {"target": "hashing", "params": {"tokenizer": "default"}},
+    }}}
+    service.start(config, options)
+    try:
+        models = service._listener.server.video_library.models
+        security = _build_security_provider("local", "developer")()
+        initial = models.read(security)["models"]
+        assert initial["vision"]["model"] == "video"
+        assert initial["asr"]["model"] == "audio"
+        config["models"]["audio"]["enabled"] = False
+        service.sync_default_model(config)
+        assert not models.read(security)["models"]["asr"]["enabled"]
+    finally:
+        service.stop()

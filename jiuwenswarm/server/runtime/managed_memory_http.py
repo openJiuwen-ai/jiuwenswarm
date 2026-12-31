@@ -28,6 +28,8 @@ from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_po
 from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
+from jiuwenswarm.server.runtime.managed_memory_models import host_media_defaults
+
 logger = logging.getLogger(__name__)
 _HOST = "127.0.0.1"
 _MAX_CONNECTIONS = 32
@@ -271,6 +273,15 @@ def _default_model_settings(host_config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sync_media_defaults(server, values, org, user):
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import _build_security_provider
+
+    models = getattr(getattr(server, "video_library", None), "models", None)
+    update = getattr(models, "update_host_defaults", None)
+    if values and callable(update):
+        update(values, _build_security_provider(org, user)())
+
+
 def _publish_model_defaults(server: Any, settings: dict[str, Any], org: str, user: str) -> bool:
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         _build_security_provider,
@@ -509,8 +520,6 @@ class ManagedMemoryHttp:
 
     def schedule_default_model(self, host_config: dict[str, Any]) -> None:
         """Coalesce pending updates without waiting for Memory during chat reload."""
-        if not _default_model_settings(host_config):
-            return
         with self._model_queue_lock:
             # Connection resolution reads package configuration, so defer it too.
             self._pending_model = (self._listener, deepcopy(host_config))
@@ -537,12 +546,29 @@ class ManagedMemoryHttp:
                     _sync_bundled_local_model(pending[1])
                 else:
                     self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
+                    self._sync_listener_media(pending[0], pending[1])
             except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
                 logger.warning("Memory default model update failed (%s)", type(exc).__name__)
 
+    def _sync_listener_media(self, expected, host):
+        values = host_media_defaults(host)
+        if not values:
+            return
+        with self._model_lock:
+            with self._lock:
+                if expected is None or self._listener is not expected or not expected.thread.is_alive():
+                    return
+                expected.httpd.begin_management_call()
+            try:
+                _sync_media_defaults(expected.server, values, expected.identity_org, expected.identity_user)
+            finally:
+                expected.httpd.end_management_call()
+
     def sync_default_model(self, host_config: dict[str, Any]) -> None:
         """Update only the inherited base; Portal overrides keep their priority."""
-        self._sync_model_settings(self._listener, _default_model_settings(host_config))
+        expected = self._listener
+        self._sync_model_settings(expected, _default_model_settings(host_config))
+        self._sync_listener_media(expected, host_config)
 
     def _sync_model_settings(self, expected: _Listener | None, settings: dict[str, Any]) -> None:
         if not settings or expected is None:
@@ -680,6 +706,10 @@ class ManagedMemoryHttp:
                 server, _default_model_settings(host_config) if inherits else {}, org, user,
             )
             server.start()
+            try:
+                _sync_media_defaults(server, host_media_defaults(host_config), org, user)
+            except Exception as exc:
+                logger.warning("Memory media defaults unavailable (%s)", type(exc).__name__)
             self._replay_membership_changes(server.api, root, org, user)
             httpd = _MemoryHTTPServer((_HOST, 0), _listener_handler(server, org, user))
             thread = Thread(target=httpd.serve_forever, name="managed-memory-http", daemon=True)
