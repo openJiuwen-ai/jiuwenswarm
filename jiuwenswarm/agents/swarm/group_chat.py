@@ -1142,6 +1142,20 @@ class RunTeam(_GroupTool):
                 *(child.agents["leader"].tools or []),
                 BuiltinToolSpec(type=COMPLETE_RUN, params={"key": team_key}),
             ]
+            permission_group_params = {
+                "group_id": self.context.session_id,
+                "group_member_name": self.backend.member_name,
+                "group_execution_id": execution["execution_id"] if execution is not None else None,
+            }
+            for child_agent in child.agents.values():
+                if not getattr(child_agent, "rails", None):
+                    continue
+                child_agent.rails = [
+                    rail.model_copy(update={"params": {**(rail.params or {}), **permission_group_params}})
+                    if rail.type == "swarm.permission_interrupt"
+                    else rail
+                    for rail in child_agent.rails
+                ]
             if execution is not None:
                 child.agents["leader"].tools.append(BuiltinToolSpec(type=BEGIN_TEAM_TASK, params={"key": team_key}))
                 from jiuwenswarm.agents.swarm.group_execution import GROUP_ASK_USER

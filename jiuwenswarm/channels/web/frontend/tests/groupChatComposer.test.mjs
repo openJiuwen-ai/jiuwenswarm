@@ -110,3 +110,102 @@ test('a typed @ opens the menu at the caret and Enter replaces only that trigger
     assert.equal(composer.find('mention-menu'), null);
   }
 });
+
+test('group permission interrupt renders AuthorizationPrompt, ignores raw team frames, and submits approval', async (t) => {
+  const sent = [];
+  const listeners = new Map();
+  t.mock.method(webClient, 'on', (eventName, handler) => {
+    const handlers = listeners.get(eventName) ?? new Set();
+    handlers.add(handler);
+    listeners.set(eventName, handlers);
+    return () => handlers.delete(handler);
+  });
+  const emit = (eventName, payload) => {
+    for (const handler of listeners.get(eventName) ?? []) {
+      handler({ event: eventName, payload });
+    }
+  };
+  t.mock.method(webClient, 'request', async (method, params) => {
+    if (method === 'group.get') return group;
+    if (method === 'group.history.get') return { messages: [], total: 0 };
+    if (method === 'group.execution.list') return { executions: [], total: 0 };
+    if (method === 'chat.send') {
+      sent.push(params);
+      return { request_id: params.request_id, accepted: true };
+    }
+    throw new Error(`Unexpected request: ${method}`);
+  });
+  t.mock.method(webClient, 'sendFireAndForget', async () => {});
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => root.render(createElement(GroupChatWorkspace, {
+    groupId: group.group_id,
+    directory: { lastUpdated: null },
+  })));
+  assert.ok((listeners.get('chat.ask_user_question')?.size ?? 0) > 0, 'workspace subscribes to ask_user events');
+
+  // Raw team-stream permission frames lack group_id and must not render unanswerable cards.
+  act(() => {
+    emit('chat.ask_user_question', {
+      event_type: 'chat.ask_user_question',
+      session_id: group.group_id,
+      source: 'permission_interrupt',
+      request_id: 'raw-tool-call-id',
+      member_name: member.member_name,
+      questions: [{
+        header: '权限审批: write_file',
+        question: 'Allow writing file?',
+        options: [
+          { value: 'allow_once', label: '本次允许' },
+          { value: 'reject', label: '拒绝' },
+        ],
+      }],
+    });
+  });
+  assert.equal(host.querySelector('[data-testid="interaction-slot-auth-prompt"]'), null);
+
+  // Group-owned permission card pushed via GroupQuestions carries group_id and renders AuthorizationPrompt.
+  act(() => {
+    emit('chat.ask_user_question', {
+      event_type: 'chat.ask_user_question',
+      group_id: group.group_id,
+      session_id: group.group_id,
+      source: 'permission_interrupt',
+      request_id: 'group-perm-req-1',
+      member_name: member.member_name,
+      questions: [{
+        header: '权限审批: write_file',
+        question: 'Allow writing file?',
+        options: [
+          { value: 'allow_once', label: '本次允许' },
+          { value: 'reject', label: '拒绝' },
+        ],
+      }],
+    });
+  });
+
+  const prompt = host.querySelector('[data-testid="interaction-slot-auth-prompt"]');
+  assert.ok(prompt, 'AuthorizationPrompt is rendered for permission_interrupt');
+  assert.equal(prompt.getAttribute('data-request-id'), 'group-perm-req-1');
+  const allowButton = host.querySelector('[data-testid="interaction-slot-auth-action-button"][data-variant="allow-once"]');
+  assert.ok(allowButton, 'Allow-once button is rendered');
+
+  await act(async () => {
+    allowButton.click();
+  });
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].group_id, group.group_id);
+  assert.equal(sent[0].request_id, 'group-perm-req-1');
+  assert.deepEqual(sent[0].answers, [
+    { question: 'Allow writing file?', selected_options: ['allow_once'] },
+  ]);
+  assert.equal(host.querySelector('[data-testid="interaction-slot-auth-prompt"]'), null);
+});
