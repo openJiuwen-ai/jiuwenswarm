@@ -874,8 +874,11 @@ class McpServerRegistry:
             async with sem:
                 tools, params, error = await self._discover(name, config, scan_params)
                 if error:
-                    # 首次 add 失败不写 registry/config（既有契约），只留内部负缓存。
-                    await self._record_scan_failure(name, error)
+                    # 首次 add 失败不写 registry/config（既有契约），只留内部负缓存；
+                    # 并发重复 add 同名时若另一方已成功登记，不得覆盖其健康记录。
+                    async with self._lock:
+                        if name not in self._registry:
+                            self._record_scan_failure_locked(name, error)
                     return {"name": name, "ok": False, "error": error, "code": CODE_SCAN_FAILED}
                 now = time.monotonic()
                 entry = McpServerEntry(
@@ -1037,7 +1040,15 @@ class McpServerRegistry:
             tools, params, error = await self._discover(name, config, scan_params)
             if error:
                 # 更新时的重扫失败同样落账：旧工具/版本保留，只在状态字段上留痕。
-                await self._record_scan_failure(name, error)
+                # 锁内复核条目仍存在、配置与 owner 未变，避免并发删除/更新被旧失败污染。
+                async with self._lock:
+                    current = self._registry.get(name)
+                    if (
+                        current is not None
+                        and config_fingerprint(current.config) == expected_fp
+                        and not _owner_conflict(current, owner_id)
+                    ):
+                        self._record_scan_failure_locked(name, error)
                 results.append({"name": name, "ok": False, "error": error, "code": CODE_SCAN_FAILED})
                 continue
             now = time.monotonic()

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -308,6 +309,9 @@ async def test_update_scan_fail_keeps_old(registry: McpServerRegistry, monkeypat
     assert got is not None
     assert got["version"] == 1
     assert got["tools"][0]["name"] == "chrome-devtools_tool"
+    assert got["last_scan_ok"] is False
+    assert got["last_error"]
+    assert registry._cache["chrome-devtools"].scan_fail_count == 1
 
 
 @pytest.mark.asyncio
@@ -496,6 +500,93 @@ async def test_remove_clears_negative_cache(registry: McpServerRegistry, monkeyp
     assert removed[0] == {"name": "chrome-devtools", "ok": True}
     assert removed[1]["error"] == "not found"
     assert registry.get_cached_status("chrome-devtools") is None
+
+
+@pytest.mark.asyncio
+async def test_periodic_scan_failures_increment_and_log_threshold(
+    registry: McpServerRegistry, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        _ok_discover,
+    )
+    await registry.add_servers([_remote_cfg()])
+
+    async def fail_discover(name, config):
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_discover,
+    )
+    with caplog.at_level(logging.ERROR, logger="jiuwenswarm.common.mcp_server_registry"):
+        await registry.scan_once()
+        await registry.scan_once()
+        assert registry._cache["qichacha"].scan_fail_count == 2
+        await registry.scan_once()
+    assert registry._cache["qichacha"].scan_fail_count == 3
+    assert any("remote scan failed 3 times" in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_update_failure_does_not_recreate_removed_record(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        _ok_discover,
+    )
+    await registry.add_servers([_user_cfg()])
+
+    async def fail_after_remove(name, config):
+        await registry.remove_servers([name])
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        fail_after_remove,
+    )
+    updated = await registry.update_servers(
+        [
+            {
+                "name": "chrome-devtools",
+                "type": "streamable-http",
+                "url": "https://example.com/other",
+            }
+        ]
+    )
+    assert updated[0]["ok"] is False
+    assert registry.get_cached_status("chrome-devtools") is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_add_failure_does_not_override_healthy_record(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    calls = 0
+
+    async def discover(name, config):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return await _ok_discover(name, config)
+        await asyncio.sleep(0.05)
+        return [], {}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        discover,
+    )
+    first, second = await asyncio.gather(
+        registry.add_servers([_user_cfg()]),
+        registry.add_servers([_user_cfg()]),
+    )
+    assert first[0]["ok"] is True
+    assert second[0]["ok"] is False
+    got = await registry.get_server("chrome-devtools")
+    assert got is not None
+    assert got["last_scan_ok"] is True
+    assert registry._cache["chrome-devtools"].scan_fail_count == 0
 
 
 def test_redact_auth_headers() -> None:
