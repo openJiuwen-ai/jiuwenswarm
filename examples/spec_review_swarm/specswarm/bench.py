@@ -17,10 +17,22 @@ import platform
 import statistics
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+
+import logging
+
+logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+logger = logging.getLogger(__name__)
+
+
+def _log(*args):
+    """通过 logging 输出与 CLI 等价的文本，保持脚本输出契约不变。"""
+    logger.info(" ".join(str(arg) for arg in args))
+LOCAL_TZ = timezone(timedelta(hours=8))
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, BASE)
+sys.path.append(BASE)
 
 from agents.rules import evaluate
 from core.controller import SwarmController
@@ -53,13 +65,14 @@ def main():
     cited = 0
     for f in findings:
         parts = f["citation"].split()
-        if len(parts) >= 2 and (parts[0] + (" " + parts[1] if parts[0].startswith("JTG/T") else ""), parts[-1]) in valid_articles:
+        code = parts[0] + (" " + parts[1] if parts[0].startswith("JTG/T") else "")
+        if len(parts) >= 2 and (code, parts[-1]) in valid_articles:
             cited += 1
         elif any(f["citation"].endswith(a) and f["citation"].startswith(c) for c, a in valid_articles):
             cited += 1
 
     result = {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": datetime.now(LOCAL_TZ).isoformat(timespec="seconds"),
         "environment": {
             "python": platform.python_version(),
             "platform": platform.platform(),
@@ -94,19 +107,19 @@ def main():
     with open(path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
 
-    print("=" * 60)
-    print("规审蜂群 SpecSwarm · 性能基线实测")
-    print("=" * 60)
-    print("Python %s | 第三方依赖 0 | 联网 否 | LLM 密钥 否" % platform.python_version())
-    print("语料条文 %d 条 | 单轮产生结论 %d 条" % (len(jtg_corpus.CORPUS), len(findings)))
-    print("规则引擎 R1–R11：均值 %.4f ms / 轮（1000 轮，中位数 %.4f ms）"
+    _log("=" * 60)
+    _log("规审蜂群 SpecSwarm · 性能基线实测")
+    _log("=" * 60)
+    _log("Python %s | 第三方依赖 0 | 联网 否 | LLM 密钥 否" % platform.python_version())
+    _log("语料条文 %d 条 | 单轮产生结论 %d 条" % (len(jtg_corpus.CORPUS), len(findings)))
+    _log("规则引擎 R1–R11：均值 %.4f ms / 轮（1000 轮，中位数 %.4f ms）"
           % (result["rule_engine_R1_R11"]["mean_ms"], result["rule_engine_R1_R11"]["median_ms"]))
-    print("蜂群端到端 9 步：均值 %.4f ms / 轮（20 轮，中位数 %.4f ms）"
+    _log("蜂群端到端 9 步：均值 %.4f ms / 轮（20 轮，中位数 %.4f ms）"
           % (result["swarm_end_to_end"]["mean_ms"], result["swarm_end_to_end"]["median_ms"]))
-    print("确定性校验：%s" % ("通过（同输入同输出）" if result["determinism"]["same_input_same_output"] else "失败"))
-    print("条文回引覆盖率：%.2f%%" % result["conclusion_integrity"]["citation_coverage"])
-    print("结论统计：%s" % result["conclusion_integrity"]["levels"])
-    print("已写入：%s" % path)
+    _log("确定性校验：%s" % ("通过（同输入同输出）" if result["determinism"]["same_input_same_output"] else "失败"))
+    _log("条文回引覆盖率：%.2f%%" % result["conclusion_integrity"]["citation_coverage"])
+    _log("结论统计：%s" % result["conclusion_integrity"]["levels"])
+    _log("已写入：%s" % path)
     return 0 if result["determinism"]["same_input_same_output"] else 1
 
 
