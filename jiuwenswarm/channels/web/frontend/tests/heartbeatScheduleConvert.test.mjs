@@ -14,6 +14,7 @@ test('emptyHeartbeatScheduleForm defaults to a 30-minute interval with the given
   const form = emptyHeartbeatScheduleForm('Asia/Shanghai');
   assert.equal(form.kind, 'interval');
   assert.equal(form.intervalSeconds, 1800);
+  assert.equal(form.intervalMinutesText, '30');
   assert.equal(form.timezone, 'Asia/Shanghai');
 });
 
@@ -22,6 +23,7 @@ test('scheduleDtoToForm/scheduleFormToDto round-trip for interval', () => {
   const form = scheduleDtoToForm(dto, 'Asia/Shanghai');
   assert.equal(form.kind, 'interval');
   assert.equal(form.intervalSeconds, 900);
+  assert.equal(form.intervalMinutesText, '15');
   assert.deepEqual(scheduleFormToDto(form), dto);
 });
 

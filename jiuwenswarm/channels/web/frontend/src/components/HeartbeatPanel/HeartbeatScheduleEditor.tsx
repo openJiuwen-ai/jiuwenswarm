@@ -2,6 +2,12 @@ import { useTranslation } from 'react-i18next';
 import type { HeartbeatScheduleFormValue } from './heartbeatScheduleConvert';
 import type { HeartbeatScheduleKind } from '../../types/heartbeat';
 import { validateHeartbeatCronExpr } from './heartbeatCronValidation';
+import {
+  heartbeatIntervalSecondsToMinutesText,
+  minHeartbeatIntervalMinutes,
+  parseHeartbeatIntervalMinutesText,
+  validateHeartbeatIntervalMinutesText,
+} from './heartbeatInterval';
 import { TIMEZONE_OPTIONS } from '../CronPanel/constants';
 import SimpleSelect from '../CronPanel/SimpleSelect';
 import DatePicker from '../CronPanel/DatePicker';
@@ -20,8 +26,10 @@ const TIMEZONE_SELECT_OPTIONS = TIMEZONE_OPTIONS.map((tz) => ({ value: tz, label
 
 export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSeconds }: HeartbeatScheduleEditorProps) {
   const { t } = useTranslation();
-  const minIntervalMinutes = Math.max(1, Math.ceil(minIntervalSeconds / 60));
-  const intervalMinutes = Math.max(minIntervalMinutes, Math.round(value.intervalSeconds / 60));
+  const minIntervalMinutes = minHeartbeatIntervalMinutes(minIntervalSeconds);
+  const intervalMinutesText =
+    value.intervalMinutesText ?? heartbeatIntervalSecondsToMinutesText(value.intervalSeconds);
+  const intervalError = validateHeartbeatIntervalMinutesText(intervalMinutesText, minIntervalSeconds);
   const cronError =
     value.kind === 'cron' && value.cronExpr.trim() ? validateHeartbeatCronExpr(value.cronExpr).error : undefined;
   // "单次"用：今天之前的日期不可选；选中日期正好是今天时，当前时刻之前的时间点也不可选。
@@ -50,20 +58,46 @@ export default function HeartbeatScheduleEditor({ value, onChange, minIntervalSe
       </div>
 
       {value.kind === 'interval' && (
-        <div className="flex items-center gap-2" data-testid="heartbeat-panel-interval-row">
-          <span className="text-sm text-text" data-testid="heartbeat-panel-interval-label">{t('heartbeat.schedule.interval.label')}</span>
-          <input
-            type="number"
-            min={minIntervalMinutes}
-            value={intervalMinutes}
-            onChange={(e) => {
-              const minutes = Math.max(minIntervalMinutes, Math.floor(Number(e.target.value) || minIntervalMinutes));
-              onChange({ ...value, intervalSeconds: minutes * 60 });
-            }}
-            className="w-24 rounded-md border border-border bg-card px-2 py-1 text-sm"
-            data-testid="heartbeat-panel-interval-input"
-          />
-          <span className="text-sm text-text-muted" data-testid="heartbeat-panel-interval-unit">{t('heartbeat.schedule.interval.unit')}</span>
+        <div className="space-y-1">
+          <div className="flex items-center gap-2" data-testid="heartbeat-panel-interval-row">
+            <span className="text-sm text-text" data-testid="heartbeat-panel-interval-label">{t('heartbeat.schedule.interval.label')}</span>
+            {/* 受控数字输入用文本草稿承接：清空/输入过程中不回填最小值，只有合法值才同步 intervalSeconds */}
+            <input
+              type="text"
+              inputMode="numeric"
+              value={intervalMinutesText}
+              aria-invalid={intervalError ? true : undefined}
+              aria-describedby={intervalError ? 'heartbeat-panel-interval-hint' : undefined}
+              onChange={(e) => {
+                const text = e.target.value;
+                const minutes = parseHeartbeatIntervalMinutesText(text);
+                if (minutes !== null && minutes >= minIntervalMinutes) {
+                  onChange({ ...value, intervalMinutesText: text, intervalSeconds: minutes * 60 });
+                } else {
+                  onChange({ ...value, intervalMinutesText: text });
+                }
+              }}
+              className={`w-24 rounded-md border bg-card px-2 py-1 text-sm ${
+                intervalError ? 'border-danger' : 'border-border'
+              }`}
+              data-testid="heartbeat-panel-interval-input"
+            />
+            <span className="text-sm text-text-muted" data-testid="heartbeat-panel-interval-unit">{t('heartbeat.schedule.interval.unit')}</span>
+          </div>
+          {intervalError && (
+            <p
+              id="heartbeat-panel-interval-hint"
+              className="text-xs text-danger"
+              data-testid="heartbeat-panel-interval-hint"
+              data-variant={intervalError}
+            >
+              {intervalError === 'min'
+                ? t('heartbeat.schedule.interval.minHint', { min: minIntervalMinutes })
+                : intervalError === 'invalid'
+                  ? t('heartbeat.schedule.interval.invalid')
+                  : t('heartbeat.schedule.interval.required')}
+            </p>
+          )}
         </div>
       )}
 
