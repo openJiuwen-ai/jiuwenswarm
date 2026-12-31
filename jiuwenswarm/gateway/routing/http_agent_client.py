@@ -311,8 +311,11 @@ class HttpSseAgentServerClient(AgentServerClient):
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            except (asyncio.CancelledError, Exception) as exc:  # noqa: BLE001
+                logger.debug(
+                    "http_agent_client.disconnect ignored (asyncio.CancelledError, Exception): %s",
+                    type(exc).__name__,
+                )
         handlers = list(self._push_handlers)
         for handler_task in handlers:
             handler_task.cancel()
@@ -621,8 +624,11 @@ def _response_json(response: httpx.Response, *, request_id: str) -> dict[str, An
         parsed = response.json()
         if isinstance(parsed, dict):
             return parsed
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "http_agent_client._response_json ignored Exception: %s",
+            type(exc).__name__,
+        )
     return {
         "request_id": request_id,
         "ok": False,
@@ -639,8 +645,11 @@ def _bytes_json(body: bytes, *, request_id: str) -> dict[str, Any]:
         parsed = json.loads(body.decode("utf-8") or "{}")
         if isinstance(parsed, dict):
             return parsed
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "http_agent_client._bytes_json ignored Exception: %s",
+            type(exc).__name__,
+        )
     return {
         "request_id": request_id,
         "ok": False,

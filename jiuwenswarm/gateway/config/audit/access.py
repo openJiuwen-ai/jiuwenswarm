@@ -122,8 +122,11 @@ async def reload_audit_log_config_from_db(
         logger.warning("[audit] cold load skipped: %s", exc, exc_info=True)
         try:
             apply_audit_log_config_payload(None, service=process_service)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "access.reload_audit_log_config_from_db ignored Exception: %s",
+                type(exc).__name__,
+            )
         return {"ok": False, "source": "disabled", "service": process_service}
 
 

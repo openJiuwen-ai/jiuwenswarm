@@ -349,8 +349,11 @@ class WebSocketAgentServerClient(AgentServerClient):
             self._receiver_task.cancel()
             try:
                 await self._receiver_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "agent_client.disconnect ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._receiver_task = None
 
         # 清理所有队列
@@ -810,8 +813,11 @@ async def mock_agent_server_handler(ws: Any) -> None:
                 )
                 wire = encode_agent_response_for_wire(resp, response_id=req_id)
                 await ws.send(json.dumps(wire, ensure_ascii=False))
-    except websockets.exceptions.ConnectionClosed:
-        pass
+    except websockets.exceptions.ConnectionClosed as exc:
+        logger.debug(
+            "agent_client.mock_agent_server_handler ignored websockets.exceptions.ConnectionClosed: %s",
+            type(exc).__name__,
+        )
     except Exception as e:
         logger.exception("[MockAgentServer] 处理异常: %s", e)
 

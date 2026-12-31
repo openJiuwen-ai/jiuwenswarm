@@ -71,8 +71,11 @@ class FileTransferHandler:
             self._cleanup_task.cancel()
             try:
                 await self._cleanup_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "file_transfer_handler.stop_cleanup_task ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._cleanup_task = None
             logger.info("[FileTransferHandler] 后台清理任务已停止")
 

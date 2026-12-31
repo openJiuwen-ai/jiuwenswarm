@@ -144,8 +144,11 @@ class RedisSessionStorage(SessionStorage):
             val = (get_config().get("gateway") or {}).get("instance_id")
             if val and str(val).strip():
                 return str(val).strip()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "session_storage._get_claw_id ignored Exception: %s",
+                type(exc).__name__,
+            )
         import os
 
         env_id = os.getenv("JIUWENCLAW_ID", "").strip()

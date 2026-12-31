@@ -333,8 +333,11 @@ class BaseWsChannel(BaseWebChannel):
         if q is not None and writer is not None and not writer.done():
             try:
                 q.put_nowait(None)  # 哨兵：发完残余帧后退出
-            except asyncio.QueueFull:
-                pass
+            except asyncio.QueueFull as exc:
+                logger.debug(
+                    "base_ws_channel._drain_and_cleanup_writer ignored asyncio.QueueFull: %s",
+                    type(exc).__name__,
+                )
             try:
                 # 给 writer 一个 flush 窗口；ws 已断时它会快速失败退出
                 await asyncio.wait_for(writer, timeout=5.0)
@@ -345,10 +348,16 @@ class BaseWsChannel(BaseWebChannel):
                 writer.cancel()
                 try:
                     await writer
-                except (asyncio.CancelledError, Exception):
-                    pass
-            except Exception:
-                pass  # writer 内部异常已记录，此处吞掉避免影响断连流程
+                except (asyncio.CancelledError, Exception) as exc:
+                    logger.debug(
+                        "base_ws_channel._drain_and_cleanup_writer ignored (asyncio.CancelledError, Exception): %s",
+                        type(exc).__name__,
+                    )
+            except Exception as exc:
+                logger.debug(
+                    "base_ws_channel._drain_and_cleanup_writer ignored Exception: %s",
+                    type(exc).__name__,
+                )
         if writer is not None and not writer.done():
             writer.cancel()
         self._writers.pop(ws_id, None)
@@ -372,8 +381,11 @@ class BaseWsChannel(BaseWebChannel):
             if writer is not None and not writer.done():
                 try:
                     await writer
-                except (asyncio.CancelledError, Exception):
-                    pass
+                except (asyncio.CancelledError, Exception) as exc:
+                    logger.debug(
+                        "base_ws_channel._shutdown_all_writers ignored (asyncio.CancelledError, Exception): %s",
+                        type(exc).__name__,
+                    )
             self._send_queues.pop(ws_id, None)
         logger.info(
             "[%s] shutdown %d writers on channel stop", self.channel_id, len(ws_ids),
