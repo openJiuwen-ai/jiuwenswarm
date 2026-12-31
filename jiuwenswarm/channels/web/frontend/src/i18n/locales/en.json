@@ -5675,6 +5675,15 @@
     "selectEntryHint": "Click an entry to see path, zone, and size. Files can be previewed or downloaded."
   },
   "agentManagement": {
+    "limits": {
+      "name": "The name cannot exceed {{limit}} characters.",
+      "description": "The description cannot exceed {{limit}} characters.",
+      "persona": "The expert persona cannot exceed 32 KiB ({{limit}} UTF-8 bytes).",
+      "instruction": "The team introduction cannot exceed 32 KiB ({{limit}} UTF-8 bytes).",
+      "skills": "Each expert can use up to {{limit}} skills, including shared team skills.",
+      "mcps": "Each expert can have up to {{limit}} connectors.",
+      "members": "A team can have up to {{limit}} members, including the leader."
+    },
     "title": "Expert Management",
     "subtitle": "Create and manage reusable Expert assets",
     "tabsLabel": "Expert management categories",

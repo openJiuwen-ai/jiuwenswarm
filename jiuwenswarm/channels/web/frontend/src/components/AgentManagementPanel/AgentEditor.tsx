@@ -4,12 +4,17 @@ import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { type AgentDraft, type McpOption, type RequestStatus, type SkillOption } from '../../features/agentManagement';
-import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '../../features/agentManagement/limits';
+import {
+  AGENT_DESCRIPTION_MAX_LENGTH,
+  AGENT_NAME_MAX_LENGTH,
+  EXPERT_LIMITS,
+  exceededExpertLimit,
+} from '../../features/agentManagement/limits';
 import { AgentTagPicker } from './AgentTagPicker';
 import { DeleteCardIcon } from './cardActions';
 import { SkillPickerDrawer } from './SkillPickerDrawer';
 import { McpPickerDrawer } from '../ConnectorMarket/McpPickerDrawer';
-import { PageCard, Tabs, Input, Textarea, FieldError, Switch, RadioGroup } from '../ui';
+import { toast, PageCard, Tabs, Input, Textarea, FieldError, Switch, RadioGroup } from '../ui';
 import { FormPageLayout } from '../ConnectorMarket/FormPageLayout';
 
 type AgentEditorProps = {
@@ -68,7 +73,11 @@ export function AgentEditor({
     }),
     [draft.description, draft.name, draft.persona, t],
   );
-  const hasErrors = Object.values(errors).some(Boolean);
+  const limitField = exceededExpertLimit(draft);
+  const hasErrors = !!limitField || Object.values(errors).some(Boolean);
+  const formError = touched && limitField
+    ? t(`agentManagement.limits.${limitField}`, { limit: EXPERT_LIMITS[limitField] })
+    : error;
   const selectedSkills = skillOptions.filter((skill) => draft.skillRefs.includes(skill.id));
   const selectedMcps = mcpOptions.filter((mcp) => draft.mcpRefs.includes(mcp.id));
 
@@ -147,9 +156,9 @@ export function AgentEditor({
         }
         confirmLoading={saving}
         footerSlot={
-          error ? (
+          formError ? (
             <div className="agent-management-form-error" role="alert" data-testid="agent-management-editor-error">
-              {error}
+              {formError}
             </div>
           ) : null
         }
@@ -445,6 +454,13 @@ export function AgentEditor({
           initialSelectedIds={draft.skillRefs}
           onClose={() => setSkillDialogOpen(false)}
           onConfirm={(ids) => {
+            if (ids.length > EXPERT_LIMITS.skills) {
+              toast.open({
+                variant: 'error',
+                content: t('agentManagement.limits.skills', { limit: EXPERT_LIMITS.skills }),
+              });
+              return;
+            }
             update({ skillRefs: ids });
             setSkillDialogOpen(false);
           }}
@@ -463,6 +479,13 @@ export function AgentEditor({
           initialSelectedIds={draft.mcpRefs}
           onClose={() => setMcpDialogOpen(false)}
           onConfirm={(ids) => {
+            if (ids.length > EXPERT_LIMITS.mcps) {
+              toast.open({
+                variant: 'error',
+                content: t('agentManagement.limits.mcps', { limit: EXPERT_LIMITS.mcps }),
+              });
+              return;
+            }
             update({ mcpRefs: ids });
             setMcpDialogOpen(false);
           }}

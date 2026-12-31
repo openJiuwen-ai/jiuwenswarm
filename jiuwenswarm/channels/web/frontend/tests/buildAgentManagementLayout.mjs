@@ -26,6 +26,8 @@ await build({
   stdin: {
     contents: `
       export { AgentManagementPanel } from './src/components/AgentManagementPanel/index.tsx';
+      export { AgentEditor } from './src/components/AgentManagementPanel/AgentEditor.tsx';
+      export { expertLimitFromError } from './src/features/agentManagement/limits.ts';
       export { webClient } from './src/services/webClient';
     `,
     resolveDir: process.cwd(),

@@ -58,6 +58,7 @@ import {
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
+import { EXPERT_LIMITS, expertLimitFromError } from '../../features/agentManagement/limits';
 import { assetIssueKeyForKind, discardAssetPackage, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
@@ -160,6 +161,8 @@ function getFriendlyErrorMessage(
   fallback: string,
   translate: (key: string, options?: Record<string, unknown>) => string,
 ): string {
+  const field = expertLimitFromError(error);
+  if (field) return translate(`agentManagement.limits.${field}`, { limit: EXPERT_LIMITS[field] });
   const message = typeof error === 'string' ? error : getErrorMessage(error, fallback);
   const code =
     error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || '') : '';
@@ -1579,7 +1582,7 @@ export function AgentManagementPanel({
       // UNCERTAIN_CODES 对齐。
       if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) importSettled = true;
       const issueKey = assetIssueKeyForKind(error, kind);
-      const message = issueKey === 'assetTransfer.errors.requestFailed'
+      const message = expertLimitFromError(error) || issueKey === 'assetTransfer.errors.requestFailed'
         ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
         : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);

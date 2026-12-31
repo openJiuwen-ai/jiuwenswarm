@@ -914,6 +914,9 @@ class ManagementRequests:
             error_payload: dict[str, Any] = {
                 "error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc),
             }
+            if isinstance(exc, package_manager.ExpertConfigLimitError):
+                error_payload["detail_key"] = exc.detail_key
+                error_payload["detail_params"] = exc.detail_params
             if isinstance(exc, package_manager.AgentGroupConnectorsPending):
                 error_payload["pending_connectors"] = exc.pending_connectors
                 error_payload["detail_key"] = exc.detail_key

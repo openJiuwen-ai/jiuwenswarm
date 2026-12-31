@@ -5672,6 +5672,15 @@
     "selectEntryHint": "点击左侧条目查看路径、zone、大小等信息；文件可预览与下载"
   },
   "agentManagement": {
+    "limits": {
+      "name": "名称最多 {{limit}} 个字符。",
+      "description": "描述最多 {{limit}} 个字符。",
+      "persona": "专家人设不能超过 32 KiB（UTF-8 编码，{{limit}} 字节）。",
+      "instruction": "专家团介绍不能超过 32 KiB（UTF-8 编码，{{limit}} 字节）。",
+      "skills": "每名专家最多使用 {{limit}} 个技能，含专家团共享技能。",
+      "mcps": "每名专家最多绑定 {{limit}} 个连接器。",
+      "members": "专家团最多 {{limit}} 人，含团长。"
+    },
     "title": "专家管理",
     "subtitle": "创建并管理专家，快速复用专家资产",
     "tabsLabel": "专家管理分类",
