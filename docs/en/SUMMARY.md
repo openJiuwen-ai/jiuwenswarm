@@ -27,6 +27,7 @@
   - [Slash Command Architecture](SlashCommandArchitecture.md)
   - [Tool Permissions & Security](ToolPermissionsSecurity.md)
   - [Scheduled tasks](ScheduledTasks.md)
+  - [Cloud-document co-editing](CloudDoc.md)
   - [Task planning](TaskPlanning.md)
   - [Memory](Memory.md)
   - [Auto Memory](AutoMemory.md)

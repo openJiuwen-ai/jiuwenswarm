@@ -96,6 +96,11 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
       <td width="50%">Configuration, execution, and management of scheduled tasks.</td>
     </tr>
     <tr>
+      <td width="22%"><strong>Cloud-document Co-editing</strong></td>
+      <td width="28%"><a href="en/CloudDoc.md">Cloud-document Co-editing</a></td>
+      <td width="50%">The agent as a collaborator in Google and Feishu documents: edits from chat, and in the anchored passage when mentioned in a comment.</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>Skills</strong></td>
       <td width="28%"><a href="en/Skills.md">Skills</a></td>
       <td width="50%">Agent skill mounting, invocation, and extension mechanisms.</td>

@@ -1,0 +1,12 @@
+requires_sdk: false
+requires_transport: true
+id: co-scribe
+name: Co-scribe
+version: 0.1.0
+description: >-
+  Watches the configured cloud documents for comments that mention the agent and
+  hands each one to the AgentServer as a turn; on with clouddoc.enabled
+author: jiuwenswarm
+min_jiuwenswarm_version: "0.2.11"
+package_type: application
+dependencies: {}
