@@ -15,9 +15,9 @@ ARG AGENT_SECURITY_REPOS=https://gitcode.com/openJiuwen/agent-security.git
 ARG AGENT_SECURITY_COMMIT
 ARG AGENT_GATEWAY_REPOS=https://gitcode.com/openJiuwen/agent-gateway.git
 ARG AGENT_GATEWAY_BRANCH=develop
-# EE needs collective member removal and explicit daily writes.
+# EE needs indexed collective memory and host-bound personal schedules.
 ARG AGENT_MEMORY_REPOS=https://gitcode.com/openJiuwen/agent-memory.git
-ARG AGENT_MEMORY_COMMIT=54fa543c0f0bf6e82b21218d5339dadbe413b271
+ARG AGENT_MEMORY_COMMIT=fbaab4709f67044e3d38e307c28004f1c28dfcf1
 ARG PIP_EXTRA_ARGS="-i https://mirrors.aliyun.com/pypi/simple/"
 
 # 业务用户 app(1000)

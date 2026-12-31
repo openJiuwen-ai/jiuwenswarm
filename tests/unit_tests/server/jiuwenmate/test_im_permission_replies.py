@@ -351,10 +351,15 @@ async def test_cancel_accepted_during_preflight_wins_over_saved_im_approval(host
         original_schedule(saved_approval)
 
     monkeypatch.setattr(host.manager, "_schedule_permission_resume", check_schedule)
-    view = await host.manager.decide_permission_approval(
-        approval.approval_id, decision="approve", access=_requests(host)[0].record.access,
-        channel=approval.route.channel, target_id=approval.route.target_id, app_id=approval.route.app_id,
-        tool_call_id="call-1",
-    )
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(host.manager._recover_permission_approvals(notify=False))
+        view = await host.manager.decide_permission_approval(
+            approval.approval_id, decision="approve", access=_requests(host)[0].record.access,
+            channel=approval.route.channel, target_id=approval.route.target_id, app_id=approval.route.app_id,
+            tool_call_id="call-1",
+        )
     assert view.state.outcome == "cancelled"
+    approvals = PermissionApprovalRepository(host.db)
+    await settle(lambda: approvals.get(approval.approval_id).status == "consumed")
     assert not resumed
+    assert _requests(host)[0].outcome == "cancelled"
