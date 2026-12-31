@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_01 / overview-and-boundaries |
 | 关联模块 | jiuwenswarm/common/（全包） |
-| 最近一次修订日期 | 2026-10-13 |
+| 最近一次修订日期 | 2026-12-31 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -52,7 +52,7 @@ utils.py 是**路径管理中枢 + 日志体系装配 + 杂项通用工具**的�
 | 路径中枢 | `get_root_dir` / `get_logs_dir` / `get_agent_workspace_dir` 等 `get_*` 族 | `JIUWENSWARM_DATA_DIR`（默认 `~/.jiuwenswarm`）为根的 runtime layout；经 path_provider 分发支持多租户/会话（[[S_08]]） |
 | 日志装配 | `setup_logger` / `update_log_levels` / `mask_sensitive` / `install_source_record_masking` | 20MB×20 滚动；源头脱敏装在 `LogRecordFactory` 层（覆盖 openjiuwen / openai / httpx 等第三方 logger），失败仅计数 + 首报 stderr 不阻断（fail-open） |
 | 工作区准备 | `prepare_workspace` / `init_user_workspace` | 会话/用户工作区目录初始化 |
-| 模型参数修复 | `fix_json_arguments` | `json.loads` → `json_repair` → 手工补引号 的三级修复链 |
+| 模型参数修复 | `fix_json_arguments` | `json.loads` → `safe_repair_loads`（`safe_json_repair.py` guard：长度上限 / 超时 / 并发闸门，惰性加载 `json_repair`）→ 手工补引号 的三级修复链 |
 | 异步与探测 | `AsyncLRUCache` / `wait_for_tcp_port` / `wait_for_pid_exit` / `normalize_tenant_scope_id` | `normalize_tenant_scope_id` 禁 `__`（防与内部双下划线键冲突） |
 
 **已知遗留**：`AsyncLRUCache` 在文件内定义了两次（约 L3712 与 L3922，后者覆盖前者且语义

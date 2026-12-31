@@ -1,5 +1,6 @@
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -505,3 +506,58 @@ def test_record_usage_supports_openjiuwen_usage_metadata():
         assert usage["records"][0]["source"] == "usage_metadata"
     finally:
         reset_llm_token_usage()
+
+
+@pytest.mark.asyncio
+async def test_complete_json_async_requests_string_repair_and_returns_result(monkeypatch):
+    client = create_llm_client(_llm_config())
+    setattr(client, "_model", _FakeInvokeModel())
+    calls = []
+
+    def _fake_repair(content, **kwargs):
+        calls.append((content, kwargs))
+        return '{"repaired": true}'
+
+    monkeypatch.setattr("jiuwenswarm.symphony.llm.safe_repair_json", _fake_repair)
+
+    result = await client.complete_json_async(system_prompt="system", user_content="user")
+
+    assert result == '{"repaired": true}'
+    assert calls == [('{"ok": true}', {"return_objects": False})]
+
+
+@pytest.mark.asyncio
+async def test_complete_json_async_raises_when_repair_guard_returns_empty(monkeypatch):
+    client = create_llm_client(_llm_config())
+    setattr(client, "_model", _FakeInvokeModel())
+    monkeypatch.setattr(
+        "jiuwenswarm.symphony.llm.safe_repair_json",
+        lambda content, **kwargs: "",
+    )
+
+    with pytest.raises(RuntimeError, match=r"^Custom context response JSON repair failed\.$"):
+        await client.complete_json_async(
+            system_prompt="system",
+            user_content="user",
+            error_context="Custom context",
+        )
+
+
+@pytest.mark.asyncio
+async def test_complete_json_async_oversized_response_skips_json_repair(monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_JSON_REPAIR_MAX_CHARS", "16")
+    oversized_content = '{"ok": true, "extra": 1}'
+    assert len(oversized_content) > 16
+
+    class _OversizedModel:
+        async def invoke(self, **kwargs):
+            return SimpleNamespace(content=oversized_content)
+
+    client = create_llm_client(_llm_config())
+    setattr(client, "_model", _OversizedModel())
+
+    with patch("json_repair.repair_json") as mocked_repair:
+        with pytest.raises(RuntimeError, match=r"^LLM response JSON repair failed\.$"):
+            await client.complete_json_async(system_prompt="system", user_content="user")
+
+    mocked_repair.assert_not_called()

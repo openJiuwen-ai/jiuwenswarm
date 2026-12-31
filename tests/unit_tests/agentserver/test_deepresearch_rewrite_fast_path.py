@@ -411,6 +411,69 @@ async def test_run_rewrite_fast_path_repairs_unescaped_quotes_before_retry():
     ]
 
 
+_MALFORMED_MODEL_OUTPUT = (
+    '{"units":[{"unit_id":"unit_1","slots":[{"slot_id":"slot_1",'
+    '"text":"品牌在"向上冲高"与"向下兼容"之间形成张力"}]}],'
+    '"facts_added":false}'
+)
+
+
+def test_decode_model_result_repairs_malformed_model_output():
+    payload, adjustments = fast_path_module._decode_model_result(
+        _MALFORMED_MODEL_OUTPUT,
+        _PREPARED["units"],
+    )
+
+    assert adjustments == ("json_repair",)
+    assert payload == {
+        "units": [
+            {
+                "unit_id": "unit_1",
+                "slots": [
+                    {
+                        "slot_id": "slot_1",
+                        "text": '品牌在"向上冲高"与"向下兼容"之间形成张力',
+                    }
+                ],
+            }
+        ],
+        "facts_added": False,
+    }
+
+
+def test_decode_model_result_degrades_when_repair_guard_returns_none(monkeypatch):
+    monkeypatch.setattr(fast_path_module, "safe_repair_loads", lambda _content: None)
+
+    with pytest.raises(fast_path_module.ModelOutputError) as exc_info:
+        fast_path_module._decode_model_result(
+            _MALFORMED_MODEL_OUTPUT,
+            _PREPARED["units"],
+        )
+
+    assert exc_info.value.reason == "json_invalid"
+
+
+@pytest.mark.asyncio
+async def test_run_rewrite_fast_path_degrades_when_repair_guard_rejects(monkeypatch):
+    monkeypatch.setattr(fast_path_module, "safe_repair_loads", lambda _content: None)
+    model = AsyncMock(return_value=SimpleNamespace(content=_MALFORMED_MODEL_OUTPUT))
+    commit = AsyncMock()
+
+    result = await run_rewrite_fast_path(
+        _query(),
+        prepare_invoke=AsyncMock(return_value=_json_result(_PREPARED)),
+        model_invoke=model,
+        commit_invoke=commit,
+    )
+
+    assert result is not None
+    assert result.status == "error"
+    assert result.error_code == "MODEL_OUTPUT_INVALID"
+    assert result.model_calls == 2
+    assert result.model_output_error_reason == "json_invalid"
+    commit.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_run_rewrite_fast_path_returns_final_reason_after_two_invalid_outputs():
     model = AsyncMock(

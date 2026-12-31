@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 
-import json_repair
+from jiuwenswarm.common.safe_json_repair import safe_repair_loads
 
 
 _ENVELOPE_RE = re.compile(
@@ -445,7 +445,7 @@ def _decode_model_result(
             if not (stripped.startswith("{") and stripped.endswith("}")):
                 raise ModelOutputError("json_invalid") from bare_error
             try:
-                payload = json_repair.loads(stripped)
+                payload = safe_repair_loads(stripped)
                 _validate_json_value_bounds(
                     payload,
                     max_text_bytes=_MODEL_JSON_MAX_BYTES,

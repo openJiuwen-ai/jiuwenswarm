@@ -14,6 +14,7 @@ from threading import Lock
 from typing import Any, Dict, Iterator, List, Optional
 
 from jiuwenswarm.common.reasoning_injector import inject_reasoning_params
+from jiuwenswarm.common.safe_json_repair import safe_repair_json
 
 LLM_IDENTITY_SCHEMA_VERSION = "JiuwenSwarm-llm-identity-v1"
 
@@ -338,8 +339,6 @@ class JiuwenSwarmChatClient:
         ]
 
     def _json_content_from_response(self, response: Any, error_context: str) -> str:
-        from json_repair import repair_json
-
         content = extract_message_content(response)
         if not content:
             raise RuntimeError(f"{error_context} response content is empty.")
@@ -348,7 +347,10 @@ class JiuwenSwarmChatClient:
             response=response,
             operation=error_context,
         )
-        return repair_json(content, return_objects=False)
+        repaired = safe_repair_json(content, return_objects=False)
+        if not repaired:
+            raise RuntimeError(f"{error_context} response JSON repair failed.")
+        return repaired
 
     async def _invoke(
         self,
