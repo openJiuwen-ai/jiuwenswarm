@@ -224,12 +224,15 @@ call_llm / stream_llm
 
 ### adapter / 外层侧事件
 
-[[S_07]] 中的 `FallbackProgressRail` 将 `OutputSchema(type="tool_update")` 直接写入外层主会话。
+[[S_04]] 的原生 `call_llm` 与 [[S_07]] 的 `FallbackProgressRail` 通过
+`report_tool_progress` 将 `OutputSchema(type="tool_update")` 直接写入外层主会话。
 adapter 的 `_parse_stream_chunk` 将其归一为 `chat.tool_update`。该路径不经过 Turbo 内部的
 session 排水、executor 缓冲或工具层的 skip 集和 `_prepare_parent_stream_output` 反向映射。
 
 | event_type | 产生点 | 语义 |
 |---|---|---|
+| 原生 `call_llm` 的 `chat.tool_update` | 绑定主会话及工具 ID 后，收到非空正文或推理片段且距离调用开始或上次更新至少 30 秒时发送 | 每次调用独立计时，重试沿用计时。只带外层工具名、调用 ID 和 `in_progress`。空帧、用量帧和无响应期间不续期 |
+| 原生 `call_llm` 的 `chat.processing_status` | 每次有效模型进度同时写入主会话一个空载荷 `thinking`，由 adapter 转换 | 单智能体 relay 通过 `system_info` 更新请求级无帧计时。状态不含模型内容，不刷新实质进展计时。降级完成回调不发此帧 |
 | 降级期间的 `chat.tool_update` | FallbackProgressRail 在模型或工具调用完成后写入主会话 | 沿用 `skill_acceleration_exec` 的外层 `tool_call_id`，状态为 `in_progress`，不带参数、正文或子代理结果 |
 | `chat.tool_call(pending_approval)` + `chat.tool_update` + `chat.ask_user_question` | harness `__interaction__` 转换（外层 tool_call_id 对齐） | HITL 三件套前两帧 |
 | `chat.invocation_paused` | adapter 流末 `hitl_pending_stream`（is_complete=True） | 暂停终结帧；gateway 转 is_final=False in_progress |

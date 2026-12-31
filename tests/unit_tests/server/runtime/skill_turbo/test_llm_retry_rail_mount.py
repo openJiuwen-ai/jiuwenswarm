@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -115,6 +115,136 @@ def _make_executor(
         patch.object(SkillTurboExecutor, "_build_llm_retry_rail", return_value=rail),
     ):
         return SkillTurboExecutor(_env(client), config=ExecutorConfig())
+
+
+@pytest.fixture
+def outer_tool():
+    from jiuwenswarm.server.runtime.skill_turbo.context_binding import (
+        bind_skill_turbo_context,
+        reset_skill_turbo_context,
+    )
+
+    session = SimpleNamespace(write_stream=AsyncMock())
+    inputs = SimpleNamespace(tool_name="skill_acceleration_exec", tool_call=SimpleNamespace(id="outer"))
+    ctx = SimpleNamespace(inputs=inputs)
+    bind_skill_turbo_context(ctx, request_metadata={}, parent_session=SimpleNamespace(_parent=session))
+    try:
+        yield session.write_stream
+    finally:
+        reset_skill_turbo_context(ctx)
+
+
+async def test_call_llm_reports_only_live_progress_before_return(outer_tool):
+    from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import _parse_stream_chunk
+
+    client = MagicMock()
+    client.invoke = AsyncMock(return_value=_chunk("x" * 33, usage_metadata={"total_tokens": 42}))
+    clock = MagicMock()
+    clock.monotonic.return_value = 0
+
+    async def stream(messages, **kwargs):
+        assert kwargs["request_purpose"] == "skill_turbo"
+        for seconds in range(10, 361, 10):
+            clock.monotonic.return_value = seconds
+            yield _chunk(reasoning="thinking") if seconds <= 30 else _chunk("x")
+        assert outer_tool.await_count == 24
+        clock.monotonic.return_value = 400
+        yield _chunk(usage_metadata={"total_tokens": 42})
+
+    client.stream = stream
+    ex = _make_executor(client, rail=None)
+    with patch.object(executor_mod, "time", clock), patch.object(ex, "_emit_llm_usage") as usage:
+        assert await ex.call_llm("prompt") == "x" * 33
+    usage.assert_awaited_once()
+    assert usage.await_args.args[1] == {"total_tokens": 42}
+    assert outer_tool.await_count == 24
+    for update, status in zip(outer_tool.await_args_list[::2], outer_tool.await_args_list[1::2]):
+        frame = update.args[0]
+        assert frame.type == "tool_update"
+        assert frame.payload == {"tool_update": {
+            "tool_name": "skill_acceleration_exec", "tool_call_id": "outer", "status": "in_progress",
+        }}
+        assert _parse_stream_chunk(status.args[0]) == {
+            "event_type": "chat.processing_status", "is_processing": True, "current_task": "thinking",
+        }
+
+
+async def test_outer_tool_update_failure_still_reports_processing(outer_tool, monkeypatch):
+    monkeypatch.setattr(executor_mod, "_MODEL_PROGRESS_INTERVAL_S", 0)
+    outer_tool.side_effect = [RuntimeError("tool update failed"), None]
+    client, _ = _client_with_stream_outputs([["result"]])
+    ex = _make_executor(client, rail=None)
+    assert await ex.call_llm("prompt") == "result"
+    assert [call.args[0].type for call in outer_tool.await_args_list] == ["tool_update", "thinking"]
+
+
+async def test_parallel_outer_calls_keep_independent_results_and_progress(outer_tool, monkeypatch):
+    monkeypatch.setattr(executor_mod, "_MODEL_PROGRESS_INTERVAL_S", 0)
+    client = MagicMock()
+
+    async def stream(messages, **kwargs):
+        page = messages[-1]["content"]
+        yield _chunk(page)
+        await asyncio.sleep(0)
+        yield _chunk("-done")
+
+    client.stream = stream
+    ex = _make_executor(client, rail=None)
+    results = await asyncio.gather(ex.call_llm("A", concurrent=True), ex.call_llm("B", concurrent=True))
+    assert results == ["A-done", "B-done"]
+    assert [call.args[0].type for call in outer_tool.await_args_list] == ["tool_update", "thinking"] * 4
+
+
+async def test_outer_model_retry_discards_failed_stream(outer_tool):
+    client, calls = _client_with_stream_outputs([[_exact_repeat_text()], ["clean", "-result"]])
+    ex = _make_executor(client, rail=_retry_rail())
+    assert await ex.call_llm("prompt") == "clean-result"
+    assert calls == [2]
+    outer_tool.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["first_chunk", "idle_chunk"])
+async def test_outer_model_frame_timeout(outer_tool, stage):
+    from openjiuwen.core.foundation.llm.model import Model
+    from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+
+    async def stream(**kwargs):
+        if stage == "idle_chunk":
+            yield AssistantMessageChunk(content="partial")
+        await asyncio.Event().wait()
+
+    model = Model.__new__(Model)
+    model.model_config = SimpleNamespace(model_name="test")
+    model.model_client_config = SimpleNamespace(stream_first_chunk_timeout=0.05, stream_idle_timeout=0.05)
+    model._client = SimpleNamespace(stream=stream)
+    ex = _make_executor(model, rail=None)
+    with pytest.raises(Exception, match=f"stage={stage}"):
+        await asyncio.wait_for(ex.call_llm("prompt"), timeout=2)
+    outer_tool.assert_not_awaited()
+
+
+async def test_outer_model_silence_and_cancel(outer_tool):
+    waiting = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def stream(messages, **kwargs):
+        try:
+            yield _chunk()
+            waiting.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    client = MagicMock()
+    client.stream = stream
+    ex = _make_executor(client, rail=_retry_rail())
+    task = asyncio.create_task(ex.call_llm("prompt"))
+    await asyncio.wait_for(waiting.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed.is_set()
+    outer_tool.assert_not_awaited()
 
 
 class TestLlmRetryRailMount:

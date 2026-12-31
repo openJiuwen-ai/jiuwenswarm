@@ -145,6 +145,7 @@ logger = logging.getLogger(__name__)
 
 # LLM 最大输出 token 数；可通过 LLM_MAX_TOKENS 环境变量覆盖，默认 65536
 _DEFAULT_LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "65536"))
+_MODEL_PROGRESS_INTERVAL_S = 30.0
 
 
 def resolve_skill_turbo_thinking_kwargs(
@@ -2215,6 +2216,40 @@ class SkillTurboExecutor:
 
         thinking_kwargs = resolve_skill_turbo_thinking_kwargs(thinking, client)
 
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+            get_subagent_parent_session,
+        )
+        from jiuwenswarm.server.runtime.skill_turbo.context_binding import report_tool_progress
+        from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import get_current_request_metadata
+
+        outer_session = get_subagent_parent_session()
+        tool_call_id = (get_current_request_metadata() or {}).get("turbo_tool_call_id")
+        last_progress = time.monotonic()
+
+        async def request(**kwargs):
+            nonlocal last_progress
+            if outer_session is None or not tool_call_id:
+                return await client.invoke(messages, **kwargs)
+
+            # 外层工具只接收活性事件。每次尝试独立聚合，失败轮的部分输出不能进入下一轮。
+            content, reasoning = [], []
+            usage = None
+            async for chunk in client.stream(messages, **kwargs):
+                usage = getattr(chunk, "usage_metadata", None) or usage
+                text = getattr(chunk, "content", None)
+                thought = getattr(chunk, "reasoning_content", None)
+                if not text and not thought:
+                    continue
+                if text:
+                    content.append(text)
+                if thought:
+                    reasoning.append(thought)
+                now = time.monotonic()
+                if now - last_progress >= _MODEL_PROGRESS_INTERVAL_S:
+                    last_progress = now
+                    await report_tool_progress(outer_session, tool_call_id, model_active=True)
+            return SimpleNamespace(content="".join(content), reasoning_content="".join(reasoning), usage_metadata=usage)
+
         # 每次 call_llm 独立重置重试计数，避免整份 plan 共享 2 次额度。
         await self._run_rail_hook("before_invoke", ctx)
 
@@ -2226,7 +2261,6 @@ class SkillTurboExecutor:
                 try:
                     await self._run_rail_hook("before_model_call", ctx)
 
-                    # 使用 Model.invoke() 调用 LLM（受实例级 Semaphore 限流保护）
                     logger.debug(
                         "[SkillTurboExecutor] call_llm max_tokens=%s node=%s",
                         _DEFAULT_LLM_MAX_TOKENS,
@@ -2234,12 +2268,13 @@ class SkillTurboExecutor:
                     )
                     async with self._llm_concurrency_guard():
                         try:
-                            response = await client.invoke(
-                                messages,
+                            response = await request(
                                 max_tokens=_DEFAULT_LLM_MAX_TOKENS,
                                 request_purpose="skill_turbo",
                                 **thinking_kwargs,
                             )
+                        except AbortError:
+                            raise
                         except Exception as inv_exc:
                             if thinking_kwargs and is_skill_turbo_thinking_param_error(
                                 inv_exc
@@ -2249,8 +2284,7 @@ class SkillTurboExecutor:
                                     "bare retry once: %s",
                                     inv_exc,
                                 )
-                                response = await client.invoke(
-                                    messages,
+                                response = await request(
                                     max_tokens=_DEFAULT_LLM_MAX_TOKENS,
                                     request_purpose="skill_turbo",
                                 )
@@ -2263,7 +2297,7 @@ class SkillTurboExecutor:
                     reasoning_content = getattr(response, "reasoning_content", None)
                     result = response.content
 
-                    # 非流式路径无 chunk 循环：用合成 chunk 跑同一套 inspector（写前端 / 发 usage 之前）。
+                    # call_llm 聚合完整响应后再检查，避免向外层发送中间结果。
                     # 顺序与 stream_llm 一致：先 inspector，通过后再发 usage，避免失败轮重复用量。
                     await self._run_stream_chunk_inspectors(
                         ctx,
