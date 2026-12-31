@@ -95,7 +95,11 @@ def _run_once_worker() -> None:
 
 
 def reclaim_now() -> None:
-    """Run one gc.collect() + malloc_trim(0) synchronously on the caller thread."""
+    """Run one gc.collect() + malloc_trim(0) synchronously on the caller thread.
+
+    Blocks for the duration of the collection (can take seconds) and must not be
+    called from an event loop or request path; use ``request_reclaim()`` there.
+    """
     _run_reclaim()
 
 
