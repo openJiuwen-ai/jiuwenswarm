@@ -12,6 +12,8 @@ import os
 import json
 import datetime
 
+LOCAL_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
 
 def retrieve_norms(corpus, design):
     """工具：规范检索。按设计输入主题从 JTG 规范语料召回相关条文。"""
@@ -49,7 +51,7 @@ def save_memory(design, out_dir):
         "preferred_specs": ["JTG D60", "JTG B01", "JTG H10", "JTG F40", "JTG 抗震规范"],
         "last_project": design.get("项目", ""),
         "structure_type": design.get("结构类型", ""),
-        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "updated_at": datetime.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
     }
     path = os.path.join(out_dir, "memory.json")
     with open(path, "w", encoding="utf-8") as f:
@@ -59,7 +61,7 @@ def save_memory(design, out_dir):
 
 def render_report(design, findings, stats, cite_ok):
     """工具：报告生成。汇总审查结论生成结构化合规审查报告与审查意见草案。"""
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    now = datetime.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
     lines = []
     lines.append("# 规审蜂群 SpecSwarm · 合规审查报告")
     lines.append("")
