@@ -1,6 +1,5 @@
 {
   "common": {
-    "expandAndPin": "展开并固定",
     "confirm": "确认",
     "cancel": "取消",
     "close": "关闭",
@@ -27,6 +26,7 @@
       "go": "确定"
     },
     "all": "全部",
+    "expandAndPin": "展开并固定",
     "retry": "重试"
   },
   "notification": {
@@ -41,7 +41,9 @@
     "minutesAgo": "{{count}} 分钟前",
     "hoursAgo": "{{count}} 小时前",
     "daysAgo": "{{count}} 天前",
-    "artifactCount": "{{count}} 个产物"
+    "artifactCount": "{{count}} 个产物",
+    "more": "还有 {{count}} 条",
+    "loadMore": "展开更多"
   },
   "approvals": {
     "myTitle": "我的申请",
@@ -383,7 +385,6 @@
     "previewFailed": "文件预览加载失败",
     "docxPreviewFailed": "Word 文档预览加载失败",
     "presentationPreviewFailed": "PowerPoint 演示文稿预览加载失败",
-    "presentationLoadFailed": "PowerPoint 演示文稿下载失败，无法预览",
     "presentationResourceLimitExceeded": "PowerPoint 演示文稿内容规模超过浏览器预览上限，请下载后查看",
     "presentationTooLarge": "超过 {{size}} 的 PowerPoint 演示文稿无法在浏览器中预览，请下载后查看",
     "presentationSlides": "幻灯片",
@@ -405,7 +406,8 @@
     "spreadsheetEmptySheet": "此工作表为空",
     "spreadsheetSheetTabsLabel": "工作表",
     "spreadsheetTableLabel": "{{sheet}} 工作表预览",
-    "invalidJson": "JSON 或 JSONL 内容无效"
+    "invalidJson": "JSON 或 JSONL 内容无效",
+    "presentationLoadFailed": "PowerPoint 演示文稿下载失败，无法预览"
   },
   "teams": {
     "title": "团队管理",
@@ -491,22 +493,22 @@
     "stop": "停止",
     "modelSelector": {
       "tooltip": "切换对话使用的模型",
-      "tooltipSessionLocked": "当前会话不支持切换模型，新建会话可选择",
-      "tooltipLockedEnterprise": "企业版模型统一配置，不支持修改",
+      "clusterLockedTooltip": "集群模式使用配置的默认模型，不支持修改",
       "configured": "已配置模型",
       "addModel": "添加自定义模型",
       "placeholder": "选择模型",
-      "empty": "暂无可用模型，请先在设置中添加模型"
+      "empty": "暂无可用模型，请先在设置中添加模型",
+      "tooltipSessionLocked": "当前会话不支持切换模型，新建会话可选择",
+      "tooltipLockedEnterprise": "企业版模型统一配置，不支持修改"
     },
     "modeSwitchDisabledProcessing": "当前对话运行中，请新建对话后选择模式",
     "configLockedHistory": "会话已有消息，请新建会话后更改配置",
+    "cronSessionPermLocked": "定时任务会话由无人值守规则接管，不支持手动切换授权模式",
     "modeSwitchTitle": "切换模式",
     "modeSwitchConfirm": "当前会话有历史消息，切换模式将新建会话。是否继续？",
     "skills": "技能",
-    "swarmSkills": "团队技能",
     "skillsToggle": "查看已安装技能",
     "noInstalledSkills": "暂无已安装技能",
-    "noInstalledSwarmSkills": "暂无已安装团队技能",
     "skillsSearchPlaceholder": "搜索技能名称或描述",
     "skillsManage": "技能管理",
     "skillsAdd": "添加到输入栏",
@@ -518,6 +520,66 @@
     "contextCompressionCompleted": "本轮完成上下文压缩 {{count}} 次",
     "historyLoading": "历史数据加载中…",
     "historyLoadMore": "加载更多历史消息",
+    "config": {
+      "mode": {
+        "cluster": "集群模式",
+        "clusterDesc": "深度推理，复杂需求，长任务处理",
+        "singleAgent": "单Agent模式"
+      },
+      "permission": {
+        "default": "默认权限",
+        "defaultDesc": "编辑外部文件和使用互联网时始终询问",
+        "fullAccess": "完全访问权限",
+        "fullAccessDesc": "可不受限制地访问互联网和您电脑上的任何文件",
+        "sessionGrantAll": "会话级全量授权",
+        "sessionGrantAllDesc": "本会话内常规操作不再弹窗确认，高危操作仍会拦截",
+        "sessionGrantAllWarning": {
+          "title": "告警",
+          "body1": "开启后，本会话内的常规工具操作将不再逐次弹窗确认，直至会话结束或手动关闭。",
+          "body2": "以下操作仍会弹窗确认：",
+          "body3": "删除与提权：递归/强制删除（rm -r/-f、find 批量删除）、提权命令（sudo/su）",
+          "body4": "网络执行：从网络下载并执行（curl | bash）、反弹/绑定 shell、数据外传（文件上传、scp）、远程执行（ssh）",
+          "body5": "路径防护：工作区外路径写入（/etc、/tmp 等）、执行工作区外脚本（如 python3 /tmp/xxx.py）、管理员配置的敏感文件（如 .env）",
+          "body6": "系统操作：磁盘分区与裸设备写（mkfs、dd）、关机重启、资源耗尽攻击（fork 炸弹）",
+          "cancel": "取消",
+          "confirm": "仍然开启"
+        },
+        "fullAccessWarning": {
+          "title": "告警",
+          "body1": "在完全访问模式下，Jiuwen无需你的批准即可编辑你电脑上的任何文件，并执行可联网的命令。",
+          "body2": "启用完全访问权限前请谨慎评估。此操作将显著增加数据丢失、泄露或异常行为的风险。",
+          "cancel": "取消",
+          "confirm": "仍然继续"
+        },
+        "enterpriseFullAccess": "会话级全量授权",
+        "enterpriseFullAccessDesc": "本会话内常规操作不再弹窗确认，高危操作仍会拦截",
+        "enterpriseSetFailedTitle": "授权设置失败",
+        "enterpriseSetFailed": "会话授权模式未能生效，已恢复为服务端当前的权限模式，请重试。",
+        "enterpriseUnknown": "权限模式未知",
+        "enterpriseUnknownRetry": "未能获取当前会话的权限模式，点击重试",
+        "enterpriseLoadFailedTitle": "权限模式获取失败",
+        "enterpriseLoadFailed": "无法获取当前会话的权限模式，已按“未知”显示。请检查网络连接后点击权限选择器重试。",
+        "enterpriseDefaultDesc": "常规操作按权限规则逐次弹窗确认",
+        "enterpriseWarning": {
+          "title": "开启完全授权",
+          "body1": "完全授权会减少本会话普通操作的重复确认，但权限护栏不会关闭。",
+          "body2": "该选择会作为新会话默认值并直接生效；切回\"默认权限\"将立即恢复逐次确认，换个会话将重新确认。",
+          "risksTitle": "以下危险操作仍会弹窗确认：",
+          "risks": [
+            "高危命令（如删除系统文件、修改注册表等）",
+            "文件删除、覆盖等破坏性操作",
+            "任意带参数的 rm 删除命令（如 rm file、rm -rf build）",
+            "访问敏感文件路径（如 .ssh、.env、密钥文件等）",
+            "违反网络安全规则的操作",
+            "管理员配置的拒绝规则",
+            "无法明确判定风险的操作"
+          ],
+          "cancel": "取消",
+          "confirm": "确认开启"
+        }
+      }
+    },
+    "noInstalledSwarmSkills": "暂无已安装团队技能",
     "teamSession": {
       "label": "专家团",
       "boundHint": "已绑定；可在加号菜单切换其他专家团。",
@@ -537,53 +599,7 @@
     "skillGroupSwarm": "团队技能（协作剧本）",
     "swarmSkillBadge": "团队技能",
     "swarmSkillStartCollab": "用团队技能开始协作",
-    "swarmSkillStartCollabHint": "未选择专家团时，用协作剧本在本场组人办事。这不是召唤一个专家团。",
-    "config": {
-      "mode": {
-        "cluster": "集群模式",
-        "clusterDesc": "深度推理，复杂需求，长任务处理",
-        "singleAgent": "单Agent模式"
-      },
-      "permission": {
-        "default": "默认权限",
-        "defaultDesc": "编辑外部文件和使用互联网时始终询问",
-        "fullAccess": "完全访问权限",
-        "fullAccessDesc": "可不受限制地访问互联网和您电脑上的任何文件",
-        "enterpriseFullAccess": "会话级全量授权",
-        "enterpriseFullAccessDesc": "本会话内常规操作不再弹窗确认，高危操作仍会拦截",
-        "enterpriseSetFailedTitle": "授权设置失败",
-        "enterpriseSetFailed": "会话授权模式未能生效，已恢复为服务端当前的权限模式，请重试。",
-        "enterpriseUnknown": "权限模式未知",
-        "enterpriseUnknownRetry": "未能获取当前会话的权限模式，点击重试",
-        "enterpriseLoadFailedTitle": "权限模式获取失败",
-        "enterpriseLoadFailed": "无法获取当前会话的权限模式，已按“未知”显示。请检查网络连接后点击权限选择器重试。",
-        "enterpriseDefaultDesc": "常规操作按权限规则逐次弹窗确认",
-        "fullAccessWarning": {
-          "title": "告警",
-          "body1": "在完全访问模式下，Jiuwen无需你的批准即可编辑你电脑上的任何文件，并执行可联网的命令。",
-          "body2": "启用完全访问权限前请谨慎评估。此操作将显著增加数据丢失、泄露或异常行为的风险。",
-          "cancel": "取消",
-          "confirm": "仍然继续"
-        },
-        "enterpriseWarning": {
-          "title": "开启完全授权",
-          "body1": "完全授权会减少本会话普通操作的重复确认，但权限护栏不会关闭。",
-          "body2": "该选择会作为新会话默认值并直接生效；切回\"默认权限\"将立即恢复逐次确认，换个会话将重新确认。",
-          "risksTitle": "以下危险操作仍会弹窗确认：",
-          "risks": [
-            "高危命令（如删除系统文件、修改注册表等）",
-            "文件删除、覆盖等破坏性操作",
-            "任意带参数的 rm 删除命令（如 rm file、rm -rf build）",
-            "访问敏感文件路径（如 .ssh、.env、密钥文件等）",
-            "违反网络安全规则的操作",
-            "管理员配置的拒绝规则",
-            "无法明确判定风险的操作"
-          ],
-          "cancel": "取消",
-          "confirm": "确认开启"
-        }
-      }
-    }
+    "swarmSkillStartCollabHint": "未选择专家团时，用协作剧本在本场组人办事。这不是召唤一个专家团。"
   },
   "autoHarness": {
     "busy": "当前已有 Auto-Harness 任务在运行",
@@ -690,15 +706,15 @@
   "plan": {
     "toolbarTag": "计划",
     "closeTag": "退出计划模式",
-    "closeTagDisabled": "回答完成或取消后才能退出计划模式",
-    "toolbarUnavailableGoal": "当前已有进行中的目标，暂不可选择计划",
-    "toolbarUnavailableProcessing": "对话进行中，暂不可选择计划",
     "approvalPrompt": "计划已生成，请选择下一步。",
     "executePrompt": "计划已批准，请按计划开始执行。",
     "approvalExecute": "执行",
     "approvalSkip": "跳过",
     "approvalNext": "下一步",
-    "approvalInputPlaceholder": "填写修改意见后点击「下一步」；留空点击「跳过」"
+    "approvalInputPlaceholder": "填写修改意见后点击「下一步」；留空点击「跳过」",
+    "closeTagDisabled": "回答完成或取消后才能退出计划模式",
+    "toolbarUnavailableGoal": "当前已有进行中的目标，暂不可选择计划",
+    "toolbarUnavailableProcessing": "对话进行中，暂不可选择计划"
   },
   "goal": {
     "formSubmit": "确定",
@@ -706,7 +722,6 @@
     "editTitle": "编辑目标",
     "toolbarTag": "目标",
     "toolbarUnavailable": "当前已有进行中的目标，请先完成或清除",
-    "toolbarUnavailablePlan": "计划模式进行中，暂不可选择目标",
     "closeTag": "取消目标",
     "badge": "目标",
     "status": {
@@ -731,7 +746,8 @@
       "tokens": "累计 Token",
       "lastAssessment": "最近评估",
       "lastStopReason": "最近停止原因"
-    }
+    },
+    "toolbarUnavailablePlan": "计划模式进行中，暂不可选择目标"
   },
   "sessions": {
     "title": "会话管理",
@@ -1098,8 +1114,7 @@
     "status": {
       "label": "状态",
       "enabled": "已启用",
-      "disabled": "已禁用",
-      "expired": "已过期"
+      "disabled": "已禁用"
     },
     "skillnet": {
       "usageNoticeTitle": "提示",
@@ -1546,19 +1561,6 @@
       "memberNameFormatInvalid": "成员名称必须以小写字母开头，后跟小写字母、数字或连字符",
       "referencedByTeams": "被 {{count}} 个 Team 引用"
     },
-    "sensitiveMask": {
-      "title": "网页回答脱敏",
-      "hint": "关闭时原文直出。打开后，命中片段留前 3 后 4 个字符，中间换成四个星号，至少藏住 4 个字符。只影响网页展示，不改历史文件。",
-      "enabled": "启用脱敏",
-      "name": "名称",
-      "pattern": "正则",
-      "add": "添加规则",
-      "remove": "删除",
-      "save": "保存",
-      "saved": "已保存",
-      "loadFailed": "读取脱敏配置失败",
-      "saveFailed": "保存脱敏配置失败"
-    },
     "groups": {
       "modelDefault": {
         "label": "默认模型（主对话）",
@@ -1616,10 +1618,6 @@
         "label": "工具安全护栏",
         "hint": "控制工具调用时的权限检查"
       },
-      "sandbox": {
-        "label": "沙箱",
-        "hint": "打开后命令在沙箱里执行，默认关闭"
-      },
       "a2ui": {
         "label": "A2UI",
         "hint": "开启或关闭生成式界面渲染与 A2UI 运行时提示词"
@@ -1631,10 +1629,6 @@
       "diagnosis": {
         "label": "轨迹诊断",
         "hint": "开启后可在「一键定位」对会话进行自动问题分析；在线诊断依赖轨迹界面已开启，离线模式仅需上传/导入日志"
-      },
-      "rsi": {
-        "label": "启用 RSI",
-        "hint": "显示侧边栏「RSI」入口，可创建并查看 Harness 优化和产物优化（论文、程序）的 RSI 任务；关闭后隐藏该入口。"
       },
       "swarmflow": {
         "label": "SwarmFlow",
@@ -1663,6 +1657,14 @@
       "proactive": {
         "label": "主动推荐",
         "hint": "自动分析用户需求，主动提供建议；调度频率请在定时任务面板调整"
+      },
+      "sandbox": {
+        "label": "沙箱",
+        "hint": "打开后命令在沙箱里执行，默认关闭"
+      },
+      "rsi": {
+        "label": "启用 RSI",
+        "hint": "显示侧边栏「RSI」入口，可创建并查看 Harness 优化和产物优化（论文、程序）的 RSI 任务；关闭后隐藏该入口。"
       }
     },
     "booleanLabels": {
@@ -1743,6 +1745,19 @@
       "proactiveIntEmpty": "{{field}} 不能为空，需为 {{lo}}-{{hi}} 的正整数",
       "proactiveIntNotInteger": "{{field}} 必须是正整数（{{lo}}-{{hi}}），当前值无效：{{value}}",
       "proactiveIntOutOfRange": "{{field}} 需为 {{lo}}-{{hi}} 的正整数，当前：{{value}}"
+    },
+    "sensitiveMask": {
+      "title": "网页回答脱敏",
+      "hint": "关闭时原文直出。打开后，命中片段留前 3 后 4 个字符，中间换成四个星号，至少藏住 4 个字符。只影响网页展示，不改历史文件。",
+      "enabled": "启用脱敏",
+      "name": "名称",
+      "pattern": "正则",
+      "add": "添加规则",
+      "remove": "删除",
+      "loadFailed": "读取脱敏配置失败",
+      "save": "保存",
+      "saved": "已保存",
+      "saveFailed": "保存脱敏配置失败"
     }
   },
   "cron": {
@@ -1836,7 +1851,6 @@
       "loadFailed": "运行记录加载失败",
       "noArtifacts": "本趟没有产物",
       "workspaceDir": "工作空间",
-      "truncatedHint": "运行记录总数仅统计最近 {{count}} 条，可继续翻页查看更早记录",
       "status": {
         "completed": "完成",
         "aborted": "已中止",
@@ -1845,7 +1859,8 @@
         "awaiting_approval": "待审批",
         "running": "运行中",
         "skipped": "跳过"
-      }
+      },
+      "truncatedHint": "运行记录总数仅统计最近 {{count}} 条，可继续翻页查看更早记录"
     },
     "confirm": {
       "deleteTitle": "删除",
@@ -3150,26 +3165,13 @@
     }
   },
   "mermaid": {
-    "rendering": "绘制中…",
-    "zoomIn": "放大",
-    "zoomOut": "缩小",
-    "fitView": "适应视图"
-  },
-  "diagram": {
     "image": "图片",
     "code": "代码",
-    "moreActions": "更多图表操作",
-    "downloadImage": "下载为图片",
     "copyCode": "复制代码",
-    "copied": "已复制",
-    "copyFailed": "复制失败",
-    "preparingImage": "正在生成图片…",
-    "downloadImageFailed": "图片保存失败"
-  },
-  "svg": {
-    "streaming": "绘制中…",
-    "invalid": "SVG 代码存在异常",
-    "previewTitle": "SVG 图片预览"
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "fitView": "适应视图",
+    "rendering": "绘制中…"
   },
   "authPrompt": {
     "title": "操作授权",
@@ -3675,35 +3677,24 @@
       }
     }
   },
-  "auth": {
-    "title": "登录 JiuwenSwarm",
-    "subtitle": "输入你的账号与密码以继续",
-    "username": "账号",
-    "usernamePlaceholder": "输入账号",
-    "password": "密码",
-    "passwordPlaceholder": "输入密码",
-    "login": "登录",
-    "loggingIn": "登录中…",
-    "invalidCredentials": "账号或密码错误",
-    "loginFailed": "登录失败,请稍后重试",
-    "authRequired": "需要登录后才能访问",
-    "secureHint": "登录后将自动保持登录状态",
-    "logout": "登出"
+  "diagram": {
+    "image": "图片",
+    "code": "代码",
+    "moreActions": "更多图表操作",
+    "downloadImage": "下载为图片",
+    "copyCode": "复制代码",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "preparingImage": "正在生成图片…",
+    "downloadImageFailed": "图片保存失败"
+  },
+  "svg": {
+    "streaming": "绘制中…",
+    "invalid": "SVG 代码存在异常",
+    "previewTitle": "SVG 图片预览"
   },
   "heartbeat": {
-    "status": {
-      "running": "执行中",
-      "scheduled": "已排期",
-      "paused": "已暂停",
-      "completed": "已完成",
-      "expired": "已过期"
-    },
     "schedule": {
-      "tab": {
-        "interval": "按间隔",
-        "cron": "Cron 表达式",
-        "once": "单次"
-      },
       "interval": {
         "label": "每隔",
         "unit": "分钟回到当前会话"
@@ -3718,6 +3709,11 @@
         "interval": "每 {{minutes}} 分钟回到当前会话",
         "cron": "{{expr}}（{{timezone}}）回到当前会话",
         "once": "{{date}} {{time}} 回到当前会话一次"
+      },
+      "tab": {
+        "interval": "按间隔",
+        "cron": "Cron 表达式",
+        "once": "单次"
       }
     },
     "errors": {
@@ -3745,15 +3741,6 @@
       "titleEdit": "编辑心跳任务",
       "back": "返回"
     },
-    "concurrencyPolicy": {
-      "skip": "跳过（skip）",
-      "queue": "排队（queue）",
-      "replace": "替换（replace）"
-    },
-    "sessionDeletedPolicy": {
-      "disable": "停用任务",
-      "completed": "标记为已完成"
-    },
     "panel": {
       "title": "心跳任务",
       "loading": "加载中…",
@@ -3767,7 +3754,6 @@
       "resumeFromCompletedHint": "任务已完成或到期，点击恢复将按当前调度重新激活（需先编辑为未来时间）",
       "delete": "删除",
       "deleteConfirm": "确定删除心跳任务「{{name}}」吗？",
-      "filterLabel": "状态",
       "filterAll": "全部",
       "searchPlaceholder": "按名称或提示词搜索",
       "emptyFiltered": "没有符合筛选条件的心跳任务",
@@ -3804,6 +3790,22 @@
         "failed": "取消失败，状态待确认"
       }
     },
+    "status": {
+      "running": "执行中",
+      "scheduled": "已排期",
+      "paused": "已暂停",
+      "completed": "已完成",
+      "expired": "已过期"
+    },
+    "concurrencyPolicy": {
+      "skip": "跳过（skip）",
+      "queue": "排队（queue）",
+      "replace": "替换（replace）"
+    },
+    "sessionDeletedPolicy": {
+      "disable": "停用任务",
+      "completed": "标记为已完成"
+    },
     "runState": {
       "succeeded": "上次运行成功",
       "failed": "上次运行失败",
@@ -3819,10 +3821,6 @@
     },
     "title": "RSI",
     "createExperiment": "创建 RSI 任务",
-    "empty": {
-      "title": "暂无 RSI 任务",
-      "hint": "支持创建 Harness 优化、论文优化和程序优化的 RSI 任务"
-    },
     "intro": {
       "title": "RSI·递归自我改进",
       "lead": "让AI越用越强—从「会干活」到「越干越好」",
@@ -3856,10 +3854,6 @@
       "artifactTypeLabel": "产物类型",
       "subtypePaper": "论文",
       "subtypeProgram": "程序",
-      "subtypePpt": "PPT",
-      "pptHint": "只对话并生成 Brief，不进入优化。",
-      "pptStart": "开始对话",
-      "pptModelLabel": "对话模型",
       "optimizerModelLabel": "优化模型",
       "evaluationMethodLabel": "评测方法",
       "evaluationMethodAgent": "Agent评测",
@@ -3870,17 +3864,14 @@
       "datasetPlaceholder": "请选择本地评测集 JSON 文件",
       "datasetTip": "请选择单个评测 JSON 文件；顶层为 cases 数组，每题包含 case_id、input，可选 assets 与 reference",
       "datasetFieldTipTitle": "评测集字段格式",
-      "browse": "浏览",
       "maxIterationsLabel": "最大迭代轮次",
       "maxRuntimeLabel": "最大时间限制",
       "maxRuntimeUnit": "小时",
       "maxRuntimeTip": "仅统计有效执行时间；等待用户确认期间不计入。支持小数，如 0.1 表示 6 分钟。默认 12 小时。",
-      "searchWidthLabel": "最大搜索宽度",
       "optimizationInstructionLabel": "优化指令（可选，优化指令和论文必须上传一个）",
       "optimizationInstructionPlaceholder": "优化指令与产物至少上传一个",
       "paperLabel": "论文文件夹（可选，优化指令和论文必须上传一个）",
       "paperPlaceholder": "选择论文文件夹路径",
-      "paperPickerTitle": "选择论文文件夹",
       "paperInfoBar": "论文优化将以 LaTeX 文件夹作为产物，并尝试生成 PDF。请确保运行环境已安装 MiKTeX 或 TeX Live，且 latexmk 或 pdflatex 可用，否则 PDF 可能无法生成。",
       "webProxyLabel": "文献检索代理（可选）",
       "webProxyPlaceholder": "例如：http://127.0.0.1:7890",
@@ -3889,14 +3880,10 @@
       "webProxyNotConfigured": "未配置（建议配置代理）",
       "programLabel": "程序路径",
       "programPlaceholder": "选择程序文件夹路径",
-      "validate": "校验",
-      "validating": "校验中…",
       "valid": "校验通过，共 {{count}} 条样本",
       "invalid": "校验未通过",
       "sampleUnknown": "校验通过",
       "modelPlaceholder": "选择模型",
-      "freeModels": "免费模型",
-      "customModels": "自定义模型",
       "submit": "创建",
       "cancel": "取消",
       "infoBar": "请预先安装、调用evolve-design技能，创建产物优化的依赖项，填写程序路径",
@@ -3921,7 +3908,214 @@
       "presentationTemplatePlaceholder": "选择本地模板 .pptx 或 .html 文件",
       "presentationMaterialsLabel": "原材料（可选，PDF、Word 或图片所在文件夹）",
       "presentationMaterialsPlaceholder": "选择原材料文件夹",
-      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。",
+      "subtypePpt": "PPT",
+      "pptHint": "只对话并生成 Brief，不进入优化。",
+      "pptStart": "开始对话",
+      "pptModelLabel": "对话模型",
+      "browse": "浏览",
+      "searchWidthLabel": "最大搜索宽度",
+      "paperPickerTitle": "选择论文文件夹",
+      "validate": "校验",
+      "validating": "校验中…",
+      "freeModels": "免费模型",
+      "customModels": "自定义模型"
+    },
+    "configDialog": {
+      "title": "配置信息",
+      "readonly": "只读"
+    },
+    "artifact": {
+      "empty": "暂无产物文件",
+      "noHarnessSnapshot": "该节点尚未生成 Harness 包",
+      "loadFailed": "产物加载失败",
+      "selectFile": "请选择文件",
+      "copied": "已复制",
+      "copyFailed": "复制失败",
+      "latexPreview": "预览",
+      "latexSource": "源码"
+    },
+    "detail": {
+      "optimizationResult": "优化结果",
+      "bestArtifact": "当前最优产物",
+      "prunedReason": "剪枝原因",
+      "skippedReason": "跳过原因",
+      "viewDetail": "查看详情",
+      "baselineScore": "基线分数",
+      "usage": "用量（token）",
+      "runtime": "运行时长",
+      "iterations": "迭代轮次",
+      "evalCount": "组合评测",
+      "pruned": "剪枝",
+      "harnessProcess": "Harness 优化过程",
+      "paperProcess": "论文优化过程",
+      "programProcess": "程序优化过程",
+      "currentBest": "当前最优版本",
+      "harnessNodeHint": "节点代表一套 Harness 组合；点击节点查看本轮改动和评测结果",
+      "paperNodeHint": "节点代表一个论文版本；点击节点查看改动、阶段和未采用原因",
+      "programNodeHint": "并行候选按完成顺序出现；候选达标后停止搜索，已在评测的候选可能稍后完成",
+      "estimatedCost": "实际估算成本：{{cost}} 元",
+      "othersInherit": "其余继承",
+      "legendBestPath": "当前最优",
+      "legendEvaluated": "未采用",
+      "legendPending": "进行中",
+      "legendFailed": "失败",
+      "legendPruned": "已剪枝",
+      "actionConfig": "配置信息",
+      "actionDelete": "删除",
+      "actionPause": "暂停任务",
+      "actionStop": "停止任务",
+      "actionUnknownError": "未知错误",
+      "actionFailed": "操作失败：{{message}}",
+      "actionInstallSuccess": "{{taskName}} - {{snapshotName}} 安装成功！",
+      "actionClose": "关闭",
+      "actionResume": "继续任务",
+      "actionInstall": "安装插件",
+      "actionDownload": "下载",
+      "actionCancel": "取消",
+      "actionConfirm": "确定",
+      "tagType": "类型",
+      "tagMaxIterations": "最大迭代轮次",
+      "tagMaxRuntime": "最大时间限制",
+      "tagCreatedAt": "创建时间",
+      "expandView": "放大查看",
+      "locate": "定位",
+      "evaluating": "正在评测",
+      "progress": "进度",
+      "bestArtifactPrefix": "最优产物",
+      "changeSummary": "本次改动",
+      "evaluationResult": "评测结果",
+      "score": "得分",
+      "parentScore": "父节点",
+      "scoreDelta": "差值",
+      "failureReason": "失败原因",
+      "rejectionReason": "未采用原因",
+      "inheritFrom": "继承自",
+      "baselineDescription": "这是本次优化的起始版本。",
+      "noChangeSummary": "沿用父版本，暂无结构化改动摘要。",
+      "nodeArtifact": "节点产物",
+      "technicalInfo": "技术信息",
+      "nodeId": "节点 ID",
+      "nodeType": "生命周期",
+      "close": "关闭",
+      "deleteTitle": "删除 RSI 任务",
+      "deleteBody": "删除后 RSI 任务数据不可恢复，确定删除该任务吗？",
+      "pauseTitle": "暂停 RSI 任务",
+      "pauseBody": "暂停后将停止当前优化进程，确定暂停该 RSI 任务吗？",
+      "stopTitle": "停止 RSI 任务",
+      "stopBody": "停止后将终止当前优化任务，确定停止该 RSI 任务吗？",
+      "queuedTitle": "当前 RSI 任务正在排队",
+      "queuedHint": "下面还有 1 个任务正在优化中，请耐心等待",
+      "viewPaper": "查看论文",
+      "viewArtifact": "查看产物",
+      "runningStage": "运行中",
+      "nodeHint": "节点展示每轮候选、阶段和评测结果；点击节点查看完整信息",
+      "selectedNode": "当前选中",
+      "inherit": "继承",
+      "statusCreated": "已创建",
+      "statusQueued": "排队中",
+      "statusRunning": "优化中",
+      "statusCompleted": "已完成",
+      "statusFailed": "任务失败",
+      "statusPaused": "已暂停",
+      "statusTerminated": "已终止",
+      "actionStart": "开始训练",
+      "actionTerminate": "终止",
+      "tagStatus": "状态",
+      "tagMaxSearchWidth": "最大搜索宽度",
+      "candidate": "候选",
+      "processing": "处理中…"
+    },
+    "stage": {
+      "scoreSuffix": " · 得分 {{score}}",
+      "caseRunning": "评测用例 {{index}}/{{total}} 评测中",
+      "casePassed": "评测用例 {{index}}/{{total}} 通过",
+      "caseFailed": "评测用例 {{index}}/{{total}} 未通过",
+      "caseError": "评测用例 {{index}}/{{total}} 执行异常",
+      "caseSkipped": "评测用例 {{index}}/{{total}} 已跳过",
+      "analysisRunning": "正在分析失败用例",
+      "analysisDone": "失败用例分析完成",
+      "analysisError": "失败用例分析异常",
+      "candidateRunning": "正在生成候选 {{index}}/{{total}}",
+      "candidateDone": "候选 {{index}}/{{total}} 生成完成",
+      "candidateError": "候选 {{index}}/{{total}} 生成失败"
+    },
+    "pptCompare": {
+      "title": "对比版本",
+      "close": "关闭",
+      "summary": "问题变化摘要",
+      "baselineOpen": "基线 {{version}} 未解决",
+      "targetOpen": "{{version}} 剩余未解决",
+      "openDelta": "未解决问题净变化",
+      "unavailable": "暂无数据",
+      "overview": "从 {{before}} 到 {{after}}，共记录新增 {{new_count}} 个问题、解决 {{resolved_count}} 个、重开 {{reopened_count}} 个。",
+      "excerpts": "查看评估原文节选",
+      "generateSummary": "生成 AI 摘要",
+      "generatingSummary": "正在生成 AI 摘要…",
+      "modelSource": "AI 摘要 · 根据所选版本区间的代表性评估记录整理",
+      "noSummaryEvidence": "暂无足够的评估记录可供概括。",
+      "summaryFailed": "摘要生成失败。请确认任务的优化模型可用后重试。",
+      "noTracking": "暂无可用的问题追踪数据。",
+      "partial": "部分轮次缺少追踪数据或评估覆盖不完整，统计仅包含已记录的变动。",
+      "before": "较早版本",
+      "after": "较新版本",
+      "new": "新增问题",
+      "resolved": "已解决问题",
+      "reopened": "重新打开",
+      "new_issues": "新增问题摘要",
+      "resolved_issues": "已解决问题摘要",
+      "previewUnavailable": "此版本暂无可预览的 PPT。",
+      "loadError": "加载对比失败，请重新打开对比或选择其他版本。",
+      "loading": "正在加载版本…"
+    },
+    "pptWorkbench": {
+      "slides": "幻灯片",
+      "versions": "版本",
+      "processTree": "过程树",
+      "pageOf": "第 {{current}} / {{total}} 页",
+      "acceptSlide": "确认本页",
+      "accepted": "已确认",
+      "slideFeedback": "本页反馈",
+      "globalFeedback": "全局反馈",
+      "pageIssues": "本页问题",
+      "pageFeedback": "本页反馈",
+      "scores": "评分",
+      "noIssues": "本页暂无问题",
+      "noSlideFeedback": "暂无本页反馈",
+      "noGlobalFeedback": "暂无全局反馈",
+      "slideFeedbackInput": "本页反馈内容",
+      "slideFeedbackPlaceholder": "例如：请加强本页结论句、减少文字密度",
+      "globalFeedbackInput": "全局反馈内容",
+      "globalFeedbackPlaceholder": "例如：统一图表配色、调整整体叙事节奏",
+      "submitFeedback": "提交反馈",
+      "feedbackSubmitted": "反馈已提交",
+      "renderPending": "幻灯片渲染中…",
+      "renderFailed": "渲染失败",
+      "retryRender": "重试渲染",
+      "mockPreviewHint": "预览示意（无远端图片时用标题占位）",
+      "processTreeSoon": "过程树入口将在后续版本接入",
+      "openIssueCount": "未关闭问题 {{count}}",
+      "downloadPptx": "下载 PPTX",
+      "openFullscreen": "打开",
+      "closeFullscreen": "关闭",
+      "totalScore": "总分",
+      "briefSubmitted": "已确认，继续生成中",
+      "scoreContent": "内容完整度",
+      "scoreVisual": "视觉一致性",
+      "scoreStory": "叙事节奏",
+      "scoreInstruction": "指令遵循",
+      "scoreQuality": "演示质量",
+      "feedbackSoon": "反馈联调将在 P1 接入",
+      "briefConfirmTitle": "确认优化目标",
+      "briefConfirmHint": "生成前需要补充一点 Brief 信息，确认后将继续生成演示文稿。",
+      "briefAnswerLabel": "你的回答",
+      "briefAnswerPlaceholder": "例如：面向旅游推介会，突出景点与行程建议",
+      "briefConfirmSubmit": "确认并继续",
+      "briefSubmitting": "提交中…"
+    },
+    "empty": {
+      "title": "暂无 RSI 任务",
+      "hint": "支持创建 Harness 优化、论文优化和程序优化的 RSI 任务"
     },
     "pptChat": {
       "title": "PPT Brief",
@@ -3946,198 +4140,6 @@
         "template-dir": "模板目录",
         "edit-file": "修改文件"
       }
-    },
-    "configDialog": {
-      "title": "配置信息",
-      "readonly": "只读"
-    },
-    "artifact": {
-      "empty": "暂无产物文件",
-      "noHarnessSnapshot": "该节点尚未生成 Harness 包",
-      "loadFailed": "产物加载失败",
-      "selectFile": "请选择文件",
-      "copied": "已复制",
-      "copyFailed": "复制失败",
-      "latexPreview": "预览",
-      "latexSource": "源码"
-    },
-    "detail": {
-      "optimizationResult": "优化结果",
-      "bestArtifact": "当前最优产物",
-      "viewPaper": "查看论文",
-      "prunedReason": "剪枝原因",
-      "skippedReason": "跳过原因",
-      "viewDetail": "查看详情",
-      "viewArtifact": "查看产物",
-      "baselineScore": "基线分数",
-      "usage": "用量（token）",
-      "runtime": "运行时长",
-      "iterations": "迭代轮次",
-      "evalCount": "组合评测",
-      "pruned": "剪枝",
-      "harnessProcess": "Harness 优化过程",
-      "paperProcess": "论文优化过程",
-      "programProcess": "程序优化过程",
-      "runningStage": "运行中",
-      "currentBest": "当前最优版本",
-      "nodeHint": "节点展示每轮候选、阶段和评测结果；点击节点查看完整信息",
-      "harnessNodeHint": "节点代表一套 Harness 组合；点击节点查看本轮改动和评测结果",
-      "paperNodeHint": "节点代表一个论文版本；点击节点查看改动、阶段和未采用原因",
-      "programNodeHint": "并行候选按完成顺序出现；候选达标后停止搜索，已在评测的候选可能稍后完成",
-      "estimatedCost": "实际估算成本：{{cost}} 元",
-      "selectedNode": "当前选中",
-      "inherit": "继承",
-      "othersInherit": "其余继承",
-      "legendBestPath": "当前最优",
-      "legendEvaluated": "未采用",
-      "legendPending": "进行中",
-      "legendFailed": "失败",
-      "legendPruned": "已剪枝",
-      "statusCreated": "已创建",
-      "statusQueued": "排队中",
-      "statusRunning": "优化中",
-      "statusCompleted": "已完成",
-      "statusFailed": "任务失败",
-      "statusPaused": "已暂停",
-      "statusTerminated": "已终止",
-      "actionConfig": "配置信息",
-      "actionDelete": "删除",
-      "actionPause": "暂停任务",
-      "actionStop": "停止任务",
-      "actionUnknownError": "未知错误",
-      "actionFailed": "操作失败：{{message}}",
-      "actionInstallSuccess": "{{taskName}} - {{snapshotName}} 安装成功！",
-      "actionClose": "关闭",
-      "actionResume": "继续任务",
-      "actionStart": "开始训练",
-      "actionInstall": "安装插件",
-      "actionDownload": "下载",
-      "actionTerminate": "终止",
-      "actionCancel": "取消",
-      "actionConfirm": "确定",
-      "tagType": "类型",
-      "tagStatus": "状态",
-      "tagMaxIterations": "最大迭代轮次",
-      "tagMaxRuntime": "最大时间限制",
-      "tagMaxSearchWidth": "最大搜索宽度",
-      "tagCreatedAt": "创建时间",
-      "expandView": "放大查看",
-      "locate": "定位",
-      "evaluating": "正在评测",
-      "candidate": "候选",
-      "progress": "进度",
-      "bestArtifactPrefix": "最优产物",
-      "changeSummary": "本次改动",
-      "evaluationResult": "评测结果",
-      "score": "得分",
-      "parentScore": "父节点",
-      "scoreDelta": "差值",
-      "failureReason": "失败原因",
-      "rejectionReason": "未采用原因",
-      "inheritFrom": "继承自",
-      "baselineDescription": "这是本次优化的起始版本。",
-      "noChangeSummary": "沿用父版本，暂无结构化改动摘要。",
-      "nodeArtifact": "节点产物",
-      "processing": "处理中…",
-      "technicalInfo": "技术信息",
-      "nodeId": "节点 ID",
-      "nodeType": "生命周期",
-      "close": "关闭",
-      "deleteTitle": "删除 RSI 任务",
-      "deleteBody": "删除后 RSI 任务数据不可恢复，确定删除该任务吗？",
-      "pauseTitle": "暂停 RSI 任务",
-      "pauseBody": "暂停后将停止当前优化进程，确定暂停该 RSI 任务吗？",
-      "stopTitle": "停止 RSI 任务",
-      "stopBody": "停止后将终止当前优化任务，确定停止该 RSI 任务吗？",
-      "queuedTitle": "当前 RSI 任务正在排队",
-      "queuedHint": "下面还有 1 个任务正在优化中，请耐心等待"
-    },
-    "stage": {
-      "caseRunning": "评测用例 {{index}}/{{total}} 评测中",
-      "casePassed": "评测用例 {{index}}/{{total}} 通过",
-      "caseFailed": "评测用例 {{index}}/{{total}} 未通过",
-      "caseError": "评测用例 {{index}}/{{total}} 执行异常",
-      "caseSkipped": "评测用例 {{index}}/{{total}} 已跳过",
-      "analysisRunning": "正在分析失败用例",
-      "analysisDone": "失败用例分析完成",
-      "analysisError": "失败用例分析异常",
-      "candidateRunning": "正在生成候选 {{index}}/{{total}}",
-      "candidateDone": "候选 {{index}}/{{total}} 生成完成",
-      "candidateError": "候选 {{index}}/{{total}} 生成失败",
-      "scoreSuffix": " · 得分 {{score}}"
-    },
-    "pptCompare": {
-      "title": "对比版本",
-      "close": "关闭",
-      "before": "较早版本",
-      "after": "较新版本",
-      "new": "新增问题",
-      "resolved": "已解决问题",
-      "reopened": "重新打开",
-      "summary": "问题变化摘要",
-      "baselineOpen": "基线 {{version}} 未解决",
-      "targetOpen": "{{version}} 剩余未解决",
-      "openDelta": "未解决问题净变化",
-      "unavailable": "暂无数据",
-      "overview": "从 {{before}} 到 {{after}}，共记录新增 {{new_count}} 个问题、解决 {{resolved_count}} 个、重开 {{reopened_count}} 个。",
-      "excerpts": "查看评估原文节选",
-      "generateSummary": "生成 AI 摘要",
-      "generatingSummary": "正在生成 AI 摘要…",
-      "modelSource": "AI 摘要 · 根据所选版本区间的代表性评估记录整理",
-      "new_issues": "新增问题摘要",
-      "resolved_issues": "已解决问题摘要",
-      "noSummaryEvidence": "暂无足够的评估记录可供概括。",
-      "summaryFailed": "摘要生成失败。请确认任务的优化模型可用后重试。",
-      "noTracking": "暂无可用的问题追踪数据。",
-      "partial": "部分轮次缺少追踪数据或评估覆盖不完整，统计仅包含已记录的变动。",
-      "previewUnavailable": "此版本暂无可预览的 PPT。",
-      "loadError": "加载对比失败，请重新打开对比或选择其他版本。",
-      "loading": "正在加载版本…"
-    },
-    "pptWorkbench": {
-      "slides": "幻灯片",
-      "versions": "版本",
-      "processTree": "过程树",
-      "pageOf": "第 {{current}} / {{total}} 页",
-      "acceptSlide": "确认本页",
-      "accepted": "已确认",
-      "slideFeedback": "本页反馈",
-      "globalFeedback": "全局反馈",
-      "pageIssues": "本页问题",
-      "pageFeedback": "本页反馈",
-      "scores": "评分",
-      "scoreContent": "内容完整度",
-      "scoreVisual": "视觉一致性",
-      "scoreStory": "叙事节奏",
-      "scoreInstruction": "指令遵循",
-      "scoreQuality": "演示质量",
-      "noIssues": "本页暂无问题",
-      "noSlideFeedback": "暂无本页反馈",
-      "noGlobalFeedback": "暂无全局反馈",
-      "slideFeedbackInput": "本页反馈内容",
-      "slideFeedbackPlaceholder": "例如：请加强本页结论句、减少文字密度",
-      "globalFeedbackInput": "全局反馈内容",
-      "globalFeedbackPlaceholder": "例如：统一图表配色、调整整体叙事节奏",
-      "submitFeedback": "提交反馈",
-      "feedbackSubmitted": "反馈已提交",
-      "renderPending": "幻灯片渲染中…",
-      "renderFailed": "渲染失败",
-      "retryRender": "重试渲染",
-      "mockPreviewHint": "预览示意（无远端图片时用标题占位）",
-      "processTreeSoon": "过程树入口将在后续版本接入",
-      "feedbackSoon": "反馈联调将在 P1 接入",
-      "openIssueCount": "未关闭问题 {{count}}",
-      "downloadPptx": "下载 PPTX",
-      "openFullscreen": "打开",
-      "closeFullscreen": "关闭",
-      "totalScore": "总分",
-      "briefConfirmTitle": "确认优化目标",
-      "briefConfirmHint": "生成前需要补充一点 Brief 信息，确认后将继续生成演示文稿。",
-      "briefAnswerLabel": "你的回答",
-      "briefAnswerPlaceholder": "例如：面向旅游推介会，突出景点与行程建议",
-      "briefConfirmSubmit": "确认并继续",
-      "briefSubmitting": "提交中…",
-      "briefSubmitted": "已确认，继续生成中"
     }
   },
   "swarmflow": {
@@ -4153,8 +4155,6 @@
     "clickToReply": "点击回复",
     "waitingForHuman": "等待回复 {{count}}",
     "noWorkflow": "暂无工作流",
-    "layoutIndented": "缩进树",
-    "layoutOrgChart": "架构图",
     "layoutGraph": "流程图",
     "pauseResumeHint": "暂停/恢复",
     "stopHint": "停止",
@@ -4173,17 +4173,6 @@
     "budgetUnlimited": "无限制",
     "budgetExhaustedSession": "会话预算耗尽",
     "budgetExhaustedWorkflow": "运行预算耗尽",
-    "toggleLabel": "动态工作流",
-    "tagHint": "本次会话已启用动态工作流",
-    "closeTag": "关闭动态工作流",
-    "closeTagDisabled": "会话进行中，无法关闭",
-    "configTitle": "动态工作流配置",
-    "configReadonlyHint": "会话已开启，配置不可修改",
-    "budgetPanelTitle": "SwarmFlow 预算",
-    "budgetPanelHint": "设置本次会话的 Token 上限。",
-    "budgetPlaceholder": "输入数字",
-    "budgetActualHint": "本次配置上限：{{count}} tokens",
-    "workflowList": "工作流列表",
     "verifyReviewing": "评审中…",
     "verifyReviewingShort": "评审中",
     "verifyPass": "✓ 通过",
@@ -4208,9 +4197,22 @@
     "sectionError": "错误",
     "charUnit": "字符",
     "clickToViewDetail": "点击查看详情",
-    "runIdTooltip": "运行 ID：{{id}}",
     "forkFromSession": "分叉自 {{name}}",
-    "forkChildSession": "子会话分叉"
+    "forkChildSession": "子会话分叉",
+    "layoutIndented": "缩进树",
+    "layoutOrgChart": "架构图",
+    "toggleLabel": "动态工作流",
+    "tagHint": "本次会话已启用动态工作流",
+    "closeTag": "关闭动态工作流",
+    "closeTagDisabled": "会话进行中，无法关闭",
+    "configTitle": "动态工作流配置",
+    "configReadonlyHint": "会话已开启，配置不可修改",
+    "budgetPanelTitle": "SwarmFlow 预算",
+    "budgetPanelHint": "设置本次会话的 Token 上限。",
+    "budgetPlaceholder": "输入数字",
+    "budgetActualHint": "本次配置上限：{{count}} tokens",
+    "workflowList": "工作流列表",
+    "runIdTooltip": "运行 ID：{{id}}"
   },
   "mcpApp": {
     "loading": "正在加载应用…",

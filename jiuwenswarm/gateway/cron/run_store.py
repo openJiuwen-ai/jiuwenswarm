@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import datetime, timezone as dt_timezone
@@ -318,6 +319,144 @@ async def update_run_session(run_id: str, exec_session_id: str) -> None:
         )
     except Exception:  # noqa: BLE001
         logger.warning("[CronRun] backfill exec session failed run_id=%s", rid, exc_info=True)
+
+
+
+def _settled_row_updates(
+    row: dict[str, Any],
+    now: datetime,
+    result_summary: str | None,
+    file_items: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """收口行的更新集：状态之外补齐耗时/摘要/产物（有数据才写，不覆盖旧值）。
+
+    产物为合并语义：行上既有产物（网关重启兜底场景已带首轮产物）与
+    传入增量合并后统一去重（同键新帧覆盖、保留首帧顺序），仅合并集
+    为空不写，避免重启场景丢行上既有产物（检视 SF-12669-R6-002）。
+    """
+    updates: dict[str, Any] = {
+        "status": "completed",
+        "finished_at": now,
+        "updated_at": now,
+    }
+    if row.get("started_at") is not None:
+        try:
+            started = row["started_at"]
+            if isinstance(started, str):
+                started = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=dt_timezone.utc)
+            updates["duration_ms"] = int(max(0.0, (now - started).total_seconds() * 1000))
+        except Exception:  # noqa: BLE001
+            pass
+    summary = str(result_summary or "").strip()
+    if summary:
+        updates["result_summary"] = _truncate_summary(summary)
+    if file_items:
+        existing = row.get("artifacts")
+        if isinstance(existing, str):
+            try:
+                existing = json.loads(existing)
+            except Exception:  # noqa: BLE001
+                existing = []
+        if not isinstance(existing, list):
+            existing = []
+        # 行上既有在前、新传入在后：normalize 同键取最新帧（新值胜出）、
+        # 保留首帧顺序，新键追加尾部。
+        merged = [it for it in existing if isinstance(it, dict)] + [
+            it for it in file_items if isinstance(it, dict)
+        ]
+        artifacts, artifact_count = normalize_artifacts(merged)
+        if artifacts:
+            updates["artifacts"] = artifacts
+            updates["artifact_count"] = artifact_count
+            updates["workspace_dir"] = _common_workspace_dir(artifacts)
+    return updates
+
+
+async def settle_awaiting_runs_for_session(
+    exec_session_id: str,
+    *,
+    result_summary: str | None = None,
+    file_items: list[dict[str, Any]] | None = None,
+) -> int:
+    """续跑收口兜底：把该执行会话上滞留 awaiting_approval 的行标为完成。
+
+    网关在暂停与用户答复之间重启过时，调度器内存态已无该 run，仅靠
+    内存回写会漏——按 exec_session_id 直接修库（幂等，无行则零改）。
+    续跑终稿正文/产物由调用方随收口一并传入，摘要与耗时同步刷新。"""
+    sid = str(exec_session_id or "").strip()
+    if not sid:
+        return 0
+    settled = 0
+    try:
+        store = await _require_store()
+        rows = await store.list(
+            _TABLE,
+            filters={"exec_session_id": sid, "status": "awaiting_approval"},
+            limit=20,
+        )
+        now = _utc_now()
+        for row in rows:
+            await store.update(
+                _TABLE,
+                {"run_id": row.get("run_id")},
+                _settled_row_updates(row, now, result_summary, file_items),
+            )
+            settled += 1
+            logger.info(
+                "[CronRun] stale awaiting row settled by resume session=%s run_id=%s",
+                sid,
+                row.get("run_id"),
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[CronRun] settle stale awaiting failed session=%s", sid, exc_info=True,
+        )
+    return settled
+
+
+async def settle_timedout_runs_for_session(
+    exec_session_id: str,
+    *,
+    result_summary: str | None = None,
+    file_items: list[dict[str, Any]] | None = None,
+) -> int:
+    """迟到终稿修正：把该执行会话上已按超时收口的行修正为完成。
+
+    超时分支的标记与 CHAT_CANCEL 和 AgentServer 端完成是异步赛跑：
+    agent 先完成时会话保留完整结果而运行历史行已记超时。迟到终稿
+    落在 push 路径时按 exec_session_id 直接修库（幂等，无行则零改），
+    摘要与耗时随迟到终稿一并刷新。"""
+    sid = str(exec_session_id or "").strip()
+    if not sid:
+        return 0
+    settled = 0
+    try:
+        store = await _require_store()
+        rows = await store.list(
+            _TABLE,
+            filters={"exec_session_id": sid, "status": "timeout"},
+            limit=20,
+        )
+        now = _utc_now()
+        for row in rows:
+            await store.update(
+                _TABLE,
+                {"run_id": row.get("run_id")},
+                _settled_row_updates(row, now, result_summary, file_items),
+            )
+            settled += 1
+            logger.info(
+                "[CronRun] timed-out row settled by late final session=%s run_id=%s",
+                sid,
+                row.get("run_id"),
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[CronRun] settle timed-out rows failed session=%s", sid, exc_info=True,
+        )
+    return settled
 
 
 async def finish_run(

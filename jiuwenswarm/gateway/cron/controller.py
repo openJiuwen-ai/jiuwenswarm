@@ -462,6 +462,17 @@ class CronController:
             )
 
         job = await self._store.update_job(job_id, patch)
+        # 暂停后重新启用：next_run_at 仍停在暂停前的旧时刻。先重算到下一个
+        # 未来时刻并写库再 reload，重新启用即从下一趟开始，不补发暂停期间
+        # 已过期的旧趟（补发会在执行历史里多出一条旧时刻的记录）。
+        if not bool(existing.enabled) and bool(job.enabled):
+            from jiuwenswarm.gateway.cron.db_schedule import (
+                refresh_job_next_run_at,
+                should_use_db_schedule,
+            )
+
+            if should_use_db_schedule():
+                await refresh_job_next_run_at(job)
         await self._scheduler.reload()
         return job.to_dict()
 

@@ -435,9 +435,10 @@ async def test_identity_scopes_isolate_same_named_users(memory_store) -> None:
         user_id="admin", limit=20, group_id="__none__", bot_id="bot-1",
     )
     assert {item["title"] for item in out_b["items"]} == {"定时任务「乙」已完成", "会话任务已完成"}
-    # 查询不带身份：退化为仅按 user（兼容内部调用）。
+    # 查询不带身份：只看通配行（身份行属于具体租户，跨租户不可见）。
     out_plain = await notification_store.list_notifications(user_id="admin", limit=20)
-    assert len(out_plain["items"]) == 3
+    assert {item["title"] for item in out_plain["items"]} == {"会话任务已完成"}
+    assert out_plain["unread_count"] == 1
 
 
 @pytest.mark.asyncio
@@ -455,8 +456,10 @@ async def test_identity_scoped_mark_and_delete(memory_store) -> None:
         run_id="rb", job_id="job-b", job_name="乙",
         group_id="__none__", bot_id="bot-1",
     )
-    plain = await notification_store.list_notifications(user_id="admin", limit=20)
-    nid_b = next(i["nid"] for i in plain["items"] if i["title"].startswith("定时任务「乙」"))
+    scoped_b = await notification_store.list_notifications(
+        user_id="admin", limit=20, group_id="__none__", bot_id="bot-1",
+    )
+    nid_b = next(i["nid"] for i in scoped_b["items"] if i["title"].startswith("定时任务「乙」"))
     # 租户 A 拿租户 B 的 nid：标记不到、删不掉。
     marked = await notification_store.mark_read(
         user_id="admin", ids=[nid_b], group_id="group-a", bot_id="bot-1",
