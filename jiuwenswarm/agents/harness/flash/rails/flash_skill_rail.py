@@ -556,15 +556,26 @@ class FlashSkillRail(DeepAgentRail):
                 self._resolved_manifest = candidate
                 return candidate
 
-        # manifest 缺失会让 740 清单降级（全部已加载技能，或 fallback_skills
-        # 白名单），manifest 的启用语义丢失——属于部署级故障，必须留 ERROR +
-        # 候选路径，否则全程静默（每 rail 一次，``_manifest_missing`` 缓存保证
-        # 不刷屏）。
-        logger.error(
-            "FlashSkillRail: 未找到 %s，技能清单降级（启用集语义丢失）。已搜索候选路径: %s",
+        # manifest 缺失的分级：
+        # - 配置了 manifest_path 却找不到（或 skills_dirs 解析异常导致候选为空）：
+        #   部署明确预期有 manifest，丢失 = 硬故障 → ERROR；
+        # - 未配置 manifest_path、环境本无 manifest（云端直挂技能目录是这种常态）：
+        #   清单走「全部已加载技能」，无 default_enabled 策展——这是受支持的
+        #   部署形态，不是故障 → WARNING 留痕即可。
+        # 两条都每 rail 一次（``_manifest_missing`` 缓存保证不刷屏）。
+        message = (
+            "FlashSkillRail: 未找到 %s，清单将使用全部已加载技能"
+            "（无 default_enabled 策展）。已搜索候选路径: %s"
+        )
+        args: tuple = (
             _MANIFEST_FILENAME,
             "; ".join(str(c) for c in candidates) or "<空：skills_dirs 为空或解析失败>",
         )
+        expected = self._manifest_path is not None
+        if expected or not candidates:
+            logger.error(message + "（部署预期有 manifest，请检查挂载/路径）", *args)
+        else:
+            logger.warning(message, *args)
         self._manifest_missing = True
         return None
 

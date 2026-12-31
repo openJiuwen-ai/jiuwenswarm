@@ -2214,16 +2214,13 @@ flash:
     enabled: true                 # 7xx 技能域常驻重组（manifest 启用集精简清单）
     manifest_path: ""             # 空=自动解析各 skills 根目录 manifest.yaml
     catalog_description_max_length: 800
-    catalog_max_entries: 100      # 启用集永不截断；仅约束 manifest 之外的本地私有补充
-    # 降级白名单：manifest 缺失/解析失败时，清单只展示这些已加载技能（配置序=优先级；
-    # 盘上不存在的自动跳过并记 INFO）。语义是「产品失明地板」——覆盖核心产品能力面，
-    # 不是 manifest 启用集的镜像；仅产品核心能力变更时才需要改这里。
-    fallback_skills:
-      - docx-craft
-      - xlsx-craft
-      - pptx-craft
-      - deepresearch
-      - video-generator
+    catalog_max_entries: 100      # 启用集永不截断；仅约束 manifest 之外的本地补充
+    # 降级白名单（选配，默认空）：manifest 缺失/解析失败时清单只展示这些已加载
+    # 技能（配置序=优先级；盘上不存在的自动跳过并记 INFO）。
+    # ⚠️ 只在「部署预期有 manifest 但可能失明」时填写（如钉了 manifest_path 的
+    # 环境做保底）；无 manifest 是常态的部署（如云端直挂技能目录）必须留空——
+    # 非空会把清单从「全部已加载技能」塌缩成白名单几个，属回归。
+    fallback_skills: []
   state:
     enabled: true                 # 820 时间事实迁 attachment
   pressure:

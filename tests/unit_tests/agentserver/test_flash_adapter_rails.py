@@ -1588,11 +1588,12 @@ def test_flash_skill_rail_fallback_skills_config_passthrough() -> None:
     assert rail._fallback_whitelist == ["docx-craft", "xlsx-craft"]
 
 
-def test_shipped_template_declares_fallback_skills_floor():
-    """模板默认带「产品失明地板」白名单：非空、全是技能名、办公三件套在列。
+def test_shipped_template_declares_skill_catalog_defaults():
+    """模板 skill_catalog 默认：fallback_skills 必须为空（云端无 manifest 是常态）。
 
-    manifest 缺失的降级模式下清单只剩这份地板——模板改空或删掉核心技能
-    时此测试会拦住（配套维护契约见 config.yaml 注释）。
+    非空白名单会把无 manifest 部署的清单从「全部已加载技能」塌缩成白名单
+    几条——曾误设 5 技能地板造成云端回归（见 F_09 云端修正节）。白名单是
+    按部署选配的失明保底，模板只声明键、默认空。
     """
     import yaml as _yaml
 
@@ -1602,9 +1603,5 @@ def test_shipped_template_declares_fallback_skills_floor():
         resolve_shipped_template_config_path().read_text(encoding="utf-8")
     )
     catalog = template["flash"]["skill_catalog"]
-    floor = catalog.get("fallback_skills")
-    assert isinstance(floor, list) and floor, "fallback_skills 模板默认不能为空"
-    assert all(isinstance(n, str) and n.strip() for n in floor)
-    for core in ("docx-craft", "xlsx-craft", "pptx-craft"):
-        assert core in floor, f"产品失明地板缺核心技能 {core}"
+    assert catalog.get("fallback_skills") == [], "fallback_skills 模板默认必须为空列表"
     assert catalog.get("catalog_max_entries") == 100

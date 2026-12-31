@@ -884,3 +884,33 @@ async def test_truncation_flags_independent_between_paths(
         [("x1", "一"), ("x2", "二"), ("x3", "三")], "cn"
     )
     assert any("全局截断" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_manifest_missing_ambient_logs_warning_not_error(
+    tmp_path, caplog, monkeypatch
+) -> None:
+    """未配置 manifest_path 且环境本无 manifest（云端常态）：WARNING 而非 ERROR。
+
+    无 manifest 是受支持的部署形态（清单 = 全部已加载技能，无策展），刷
+    ERROR 会让运维误判故障；只有「配置了 manifest_path 却找不到」才是硬故障。
+    """
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("jiuwenswarm"), "propagate", True)
+    caplog.set_level(logging.WARNING)
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    # 无 manifest_path；skills_dir 存在但没有 manifest.yaml
+    rail = FlashSkillRail(
+        skills_dirs=[str(tmp_path / "skills")],
+        fallback_skills_provider=lambda: [("cloud-skill", "云端已加载技能")],
+    )
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    missing_logs = [r for r in caplog.records if "未找到 manifest.yaml" in r.getMessage()]
+    assert missing_logs, "应留痕（WARNING）"
+    assert all(r.levelname == "WARNING" for r in missing_logs), "常态缺 manifest 不得打 ERROR"
+    catalog = builder.sections["skill_catalog"].content["cn"]
+    assert "cloud-skill" in catalog  # 清单 = 全部已加载技能（白名单默认空）

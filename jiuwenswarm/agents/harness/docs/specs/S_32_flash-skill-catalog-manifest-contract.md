@@ -32,9 +32,9 @@
 1. **清单构成**：740 清单条目 ⊆ manifest 启用集 ∪ (manifest 未收录的本地已加载私有技能)。manifest 禁用项——`default_enabled: false` 或 meta 非法——**0 次出现**，即使其盘上存在且已被 SkillUseRail 加载。可测形式：`set(catalog) ⊆ {manifest 启用} ∪ {本地技能} − {manifest 收录但未启用}`。
 2. **合并过滤集合 = manifest 全量名集**：`_parse_manifest` 第二产物；含禁用条目与 meta 非法条目的**有效名字**（manifest 知道它存在即视为已覆盖，防其经 fallback 回流）；空名 / 非字符串名跳过。**禁止回退为启用名集合**——历史缺陷曾用启用名集合过滤，371 条 manifest 禁用技能回流、清单从 30 条常开膨胀到 401 条（[[F_09]] 背景）。
 3. **启用集永不截断**：manifest 启用条目按 YAML 声明序**全量**进入清单；`catalog_max_entries` 只约束 manifest 之外的私有补充，预算 = `max(0, max_entries − len(启用集))`。启用集自身超上限 → 全量展示 + WARNING（可观测突破，不静默切片）。渲染层对 manifest 路径**不得二次全局切片**（`_render_catalog(precut=True)` 绕过内部截断）。
-4. **降级白名单**：manifest 缺失/解析失败且 `fallback_skills` 非空时，清单 = 白名单 ∩ 已加载技能，**按白名单配置序**（配置序 = 优先级）；白名单为空（默认）保持旧行为（全部已加载技能、扫描序、全局截断）；白名单命中为空或 fallback 为空 → 渲染「清单不可用」提示。白名单是 manifest 启用集之外的手工副本，语义为「产品失明地板」，不是启用集镜像。
+4. **降级白名单（选配，默认空）**：manifest 缺失/解析失败且 `fallback_skills` 非空时，清单 = 白名单 ∩ 已加载技能，**按白名单配置序**（配置序 = 优先级）；白名单为空（默认）= 全部已加载技能（扫描序、全局截断）；白名单命中为空或 fallback 为空 → 渲染「清单不可用」提示。**⚠️ 无 manifest 是受支持的部署常态**（云端直挂技能目录、无 relay 仓——清单 = 全部已加载技能就是其正常形态），此类部署**必须保持白名单为空**：非空会把清单从全部已加载技能塌缩成白名单几个条目。白名单只适用于「部署预期有 manifest、把失明当故障」的环境做保底。
 5. **一次解析双产物**：`_parse_manifest` 返回 `(启用条目, 全量名集)`；`None` = 解析失败（回退）、`([], ∅)` = 成功但无启用（照常接管注入空清单）——二者必须区分。缓存键 `(mtime_ns, size)`，失败不缓存（每轮重试），成功缓存至文件变化。
-6. **once 可观测性三标记互不吞并**：`_manifest_missing` 粘性（manifest 缺失 ERROR 每 rail 一次）、`_parse_fail_logged`（解析失败 ERROR once，**恢复后复位**）、`_extras_truncation_logged`（manifest 路径私有截断 WARNING once）与 `_fallback_truncation_logged`（fallback 全局截断，search_skill 不可见时升 **ERROR**——清单是唯一发现入口，被截技能对模型不可达属硬故障）。禁止共用标记（「先补充截断、后 manifest 损坏」序列里第二类日志会被吞）。
+6. **once 可观测性三标记互不吞并**：`_manifest_missing` 粘性（manifest 缺失分级——配置了 `manifest_path` 却找不到或候选为空 = **ERROR** 硬故障；未配置且环境本无 manifest = **WARNING** 常态留痕，每 rail 一次）、`_parse_fail_logged`（解析失败 ERROR once，**恢复后复位**）、`_extras_truncation_logged`（manifest 路径私有截断 WARNING once）与 `_fallback_truncation_logged`（fallback 全局截断，search_skill 不可见时升 **ERROR**——清单是唯一发现入口，被截技能对模型不可达属硬故障）。禁止共用标记（「先补充截断、后 manifest 损坏」序列里第二类日志会被吞）。
 7. **skills_dirs 解析失败不得静默**：adapter `_build_flash_skill_rail` 内 `_resolve_skill_dirs()` 抛异常必须 `exc_info` 留痕（仍回退 `[]`，不阻断 rail 构建）——「技能全体消失但零日志」必须可归因。
 
 ## 接口契约
@@ -66,7 +66,8 @@
 
 | 分支 | 行为 |
 |---|---|
-| manifest 缺失 | ERROR（含全部候选路径）→ 白名单（非空）或全量 fallback；`_manifest_missing` 粘性 |
+| manifest 缺失（配置了 manifest_path / 候选为空） | ERROR（含全部候选路径）→ 白名单（非空）或全量 fallback；`_manifest_missing` 粘性 |
+| manifest 缺失（未配置，云端常态） | WARNING 留痕 → 全部已加载技能（清单正常形态，非降级） |
 | manifest 解析失败 | ERROR once（恢复复位）→ 同上降级 |
 | skills_dirs 解析异常（adapter） | WARNING + 堆栈；skills_dirs=[] → manifest 候选为空 → 走缺失分支 |
 | fallback provider 异常 | WARNING + 空列表 → 清单不可用提示 |
@@ -88,12 +89,14 @@
 | 解析失败连续多轮 | ERROR 仅一条 | 逐轮刷屏 | `test_parse_failure_error_logged_once_and_resets_on_recovery` |
 | 先私有截断、后 manifest 损坏 | 两类日志都在 | 共用标记则第二类被吞 | `test_truncation_flags_independent_between_paths` |
 | manifest 热更新（mtime/size 变） | 重解析，名集同步 | 旧缓存残留 | `test_manifest_cache_invalidates_on_file_change` |
-| 启动时 manifest 未挂载 | 该 rail 实例终身降级（`_manifest_missing` 粘性） | 已知边界：白名单兜底 + ERROR 留痕 | 手工契约（检查单第 2 条） |
+| 启动时 manifest 未挂载（预期有的环境） | 该 rail 实例终身走 fallback（`_manifest_missing` 粘性） | 已知边界：ERROR 留痕逼修根因 | 手工契约（检查单第 2 条） |
+| 云端常态：未配置 manifest_path、技能目录无 manifest | WARNING + 清单 = 全部已加载技能（≤ 上限） | 误配非空白名单 → 清单塌缩 | `test_manifest_missing_ambient_logs_warning_not_error`、`test_shipped_template_declares_skill_catalog_defaults` |
 
 ## 修改检查单
 
 - **改合并过滤 / 白名单 / 预算语义** → 必须同步 N1–N4 与对应单测（先红后绿）；确认过滤集合是全量名集不是启用名集合。
-- **relay 侧改 `default_enabled`** → 核对 `resources/config.yaml` 的 `fallback_skills` 地板是否需要同步（**手工契约**，代码无法强制；白名单语义是「产品失明地板」而非启用集镜像，只有核心能力变更才需要动）。
+- **relay 侧改 `default_enabled`** → 核对 `fallback_skills`（若该部署配置了）是否需要同步（**手工契约**，代码无法强制）。
+- **改 `fallback_skills` 模板默认** → 必须保持空列表：无 manifest 部署（云端）的清单 = 全部已加载技能，非空默认即回归（曾误设 5 技能地板，[[F_09]] 云端修正节）。
 - **改 `catalog_max_entries`** → 代码默认值与模板 `config.yaml` **两处同步**——模板显式值覆盖代码默认，只改一处不生效。
 - **动 once 标记** → 保持四标记独立（解析失败 / 私有截断 / fallback 截断 / 启用超限），不得合并。
 - **改尾注文案** → 语义必须如实描述被截对象（manifest 路径=私有补充超预算；fallback 路径=全局前 N 条），不得混用。
