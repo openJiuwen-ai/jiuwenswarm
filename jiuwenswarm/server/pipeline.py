@@ -322,6 +322,39 @@ async def _consume_runtime_approval_reply(ctx: RequestContext, request: AgentReq
     return True
 
 
+async def _emit_chat_cancelled(ctx: RequestContext, request: AgentRequest) -> None:
+    """流式对话被取消时补发 ``chat.cancelled`` 终态帧（尽力而为）。
+
+    显式 interrupt / 停机取消流式任务后，流会直接结束且不再产生任何终态帧，
+    订阅端只能一直停在“处理中”。在重抛 ``CancelledError`` 之前向当前 sink
+    补一帧终态；发送失败（如客户端已断开）只记 debug，不覆盖原始取消语义。
+    """
+    if not request.is_stream or request.req_method not in (
+        ReqMethod.CHAT_SEND,
+        ReqMethod.CHAT_RESUME,
+    ):
+        return
+    try:
+        from jiuwenswarm.server.agent_http_server import chat_cancelled_frame
+
+        await asyncio.wait_for(
+            ctx.sink.send_wire(
+                chat_cancelled_frame(
+                    request.request_id or "",
+                    session_id=request.session_id or "",
+                    channel_id=request.channel_id or "",
+                )
+            ),
+            timeout=2.0,
+        )
+    except Exception:  # noqa: BLE001 - 收尾失败不得影响取消传播
+        logger.debug(
+            "[AgentWebSocketServer] 发送 chat.cancelled 终态帧失败: request_id=%s",
+            request.request_id,
+            exc_info=True,
+        )
+
+
 async def dispatch_parsed_request(
     ctx: RequestContext,
     request: AgentRequest,
@@ -434,6 +467,7 @@ async def dispatch_parsed_request(
                 request.session_id,
             )
             _pipeline_status = STATUS_CANCELLED
+            await _emit_chat_cancelled(ctx, request)
             raise
         except WebSocketConnectionClosed as e:
             _pipeline_status = STATUS_CLIENT_GONE

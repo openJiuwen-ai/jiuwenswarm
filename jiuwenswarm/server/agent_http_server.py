@@ -467,6 +467,36 @@ def _frame_event_name(frame: dict[str, Any]) -> str:
     return "message"
 
 
+def chat_cancelled_frame(
+    request_id: str,
+    *,
+    session_id: str = "",
+    channel_id: str = "",
+) -> dict[str, Any]:
+    """构建显式停止/中断时补发的 ``chat.cancelled`` 终态 wire 帧。
+
+    与其它 ``chat.*`` 业务事件同形：``AgentResponseChunk`` 经
+    ``encode_agent_chunk_for_wire`` 编码为 ``e2a.chunk``，业务事件名落在
+    ``body.event_type``。订阅端（HTTP/SSE 或经 Gateway 转发的 web 前端）按
+    事件名识别取消终态，避免流在取消后静默结束、UI 一直停在“处理中”。
+    """
+    from jiuwenswarm.common.e2a.wire_codec import encode_agent_chunk_for_wire
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+
+    payload: dict[str, Any] = {"event_type": "chat.cancelled", "cancelled": True}
+    if request_id:
+        payload["request_id"] = request_id
+    if session_id:
+        payload["session_id"] = session_id
+    chunk = AgentResponseChunk(
+        request_id=request_id,
+        channel_id=channel_id or "web",
+        payload=payload,
+        is_complete=False,
+    )
+    return encode_agent_chunk_for_wire(chunk, response_id=request_id, sequence=0)
+
+
 def frame_to_http_envelope(
     frame: dict[str, Any] | None, request_id: str
 ) -> tuple[dict[str, Any], int]:
