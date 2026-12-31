@@ -171,6 +171,8 @@ observability:
 
 #### 4.4.3 Local `file` mode + offline upload (offline / two-phase)
 
+> ⚠️ **Soft-disabled in the current version**: with `exporter: file` the export gate always reads as closed and no `traces-*.jsonl` is produced (including `/debug` forced export). The two-phase flow in this section and Section 5 is unavailable in the current version and kept for reference only; use 4.4.1 / 4.4.2 / 4.4.4 to export.
+
 For when you cannot stay connected to a backend, or want to accumulate a batch of traces before replaying. See [Section 5](#5-local-file-mode-offline-upload-to-langfuse).
 
 #### 4.4.4 console (quick verification)
@@ -219,6 +221,8 @@ When you cannot (or don't want to) stay connected to a Collector, use the `file`
 - `session.id` is read by Langfuse from span attributes, not from the filename.
 
 ### 5.2 Step 1 — configure the file exporter
+
+> ⚠️ **Soft-disabled in the current version**: configuring `exporter: file` as below writes no `traces-*.jsonl` (the export gate always reads as closed). This flow is unavailable in the current version and kept for reference only.
 
 Edit `~/.jiuwenswarm/config/config.yaml` (the `observability` section covers both Agent and Code):
 
@@ -282,7 +286,7 @@ Exit codes: `0` all succeeded; `1` some lines failed; `2` path not found or no `
 
 - **Use `127.0.0.1`, not `localhost`**: on macOS, `getaddrinfo("localhost")` returns IPv6 `::1` first; Docker Desktop's IPv6 port-forward returns `502 Bad Gateway`, failing every upload. The script defaults to `127.0.0.1`; if you pass `--endpoint`, keep it that way.
 - **Data directory**: the script defaults to `~/.jiuwenswarm/.trace`; if `JIUWENSWARM_DATA_DIR` is set it reads `<that dir>/.trace`, matching the file exporter's output path.
-- **Cleanup**: `*.jsonl` older than `file_retention_days` is lazily deleted by the exporter (a sweep runs at most every 64 exports) — no manual cleanup needed.
+- **Cleanup**: `*.jsonl` older than `file_retention_days` is lazily deleted by the exporter (a sweep runs at most every 64 exports) — no manual cleanup needed. (The file export is soft-disabled in the current version: no new files are produced and the lazy sweep no longer triggers.)
 - **Stop the stack**: `docker-compose down` (keep data) / `docker-compose down -v` (remove data volumes too).
 
 ---
@@ -295,7 +299,7 @@ Exit codes: `0` all succeeded; `1` some lines failed; `2` path not found or no `
 |------|------|
 | Agent | `~/.jiuwenswarm/.agent/traces/dump-agent-<session_id>.txt` |
 | Code | `~/.jiuwenswarm/.code/traces/dump-code-<session_id>.txt` |
-| OTel file mode | `~/.jiuwenswarm/.trace/traces-<YYYY-MM-DD>.jsonl` |
+| OTel file mode | `~/.jiuwenswarm/.trace/traces-<YYYY-MM-DD>.jsonl` (soft-disabled in the current version; no new files) |
 
 - A local dump is **one file per session**, opened in append mode: rounds of one session append chronologically, separated by `run start` / `run end` boundaries.
 - The `session_id` is sanitised to safe characters and cannot escape its directory.
@@ -419,6 +423,8 @@ observability:
 > The export fields (exporter / endpoint / sampling / redaction, ...) are shared by Team and Agent/Code. Legacy `agent_observability` / `team_observability` sections are migrated into this section automatically on upgrade.
 
 > **How the two blocks relate**: `debug_trace` controls Agent/Code local text dumps; `observability.enabled` controls export for Team, Agent and Code in the same process (the shipped template defaults it to false — SQLite only, no jsonl). UI and evolution request span capture without enabling export. The SQLite trajectory data plane records unconditionally: `trajectory_ui.diagnosis_enabled` only toggles the diagnosis entry and `trajectory_ui.enabled` is a legacy key kept for compatibility. Sampling and redaction still apply during capture. A debug run with `debug_trace.<mode>.otel_enabled=true` explicitly forces capture **and export**, even when `observability.enabled=false`. This override remains active until Agent observability shuts down, so it does not end with that debug request. File/OTLP/Langfuse destinations use the shared exporter settings; text dumps are local files and do not require the observability backend stack.
+>
+> **The file trace exporter is soft-disabled**: `observability.exporter: file` is still accepted (existing configs keep loading), but the export gate reads as closed — neither the `enabled` switch, a `/debug` force nor the sticky override writes any `traces-*.jsonl`. The provider still comes up, the SQLite trajectory store and evolution capture are unaffected, and the telemetry-logs file exporter is unaffected. The shipped template default is now `otlp_grpc`.
 
 ### 7.3 Resolution rules (debug_trace)
 
@@ -445,7 +451,7 @@ By mode, under `~/.jiuwenswarm/.agent/traces/` or `.code/traces/`. If `JIUWENSWA
 Make sure `include_subagent_flow` is not `false`, and that this round is actually a debug state (`/debug` or config always-on). In a non-debug state the subagent takes the original path and is not recorded. (Subagent data flow currently applies to Agent / Code only.)
 
 **Q: I enabled OTel but there is no trace in Langfuse / the collector?**
-First verify spans are produced with `exporter: console` or `exporter: file`; in `file` mode check that `~/.jiuwenswarm/.trace/` contains `*.jsonl`. For always-online mode, confirm the `endpoint` is correct and the Collector is up (`docker-compose up`). See [Logging System](Logs.md) to check whether the service started normally.
+First verify spans are produced with `exporter: console` (`exporter: file` is soft-disabled and writes no `*.jsonl`, so it cannot serve as a verification path). For always-online mode, confirm the `endpoint` is correct and the Collector is up (`docker-compose up`). See [Logging System](Logs.md) to check whether the service started normally.
 
 **Q: Offline file-mode upload fails with 502 for every line?**
 Almost always because the endpoint was written as `localhost`. On macOS use `127.0.0.1:4318` instead (see 5.5).

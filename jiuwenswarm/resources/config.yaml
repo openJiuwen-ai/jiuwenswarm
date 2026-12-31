@@ -688,8 +688,11 @@ telemetry:
 # 可观测性配置（OTel；Team 与单 Agent / Coding Agent 共用）
 # ============================================================
 # 与 Gateway 使用的 telemetry 不同，本段配置 Agent / Team / Code 共用的
-# OTel provider 与导出目标；enabled 只控制导出（file jsonl / OTLP /
-# Langfuse）。轨迹 UI、演进和插件可以在 enabled=false 时独立申请 span
+# OTel provider 与导出目标；enabled 只控制导出（OTLP / Langfuse / console）。
+# exporter: file 已软禁用：配置仍被接受（存量配置可继续加载），但导出
+# 闸门视为关闭，不写任何 traces-*.jsonl（含 /debug 强制导出场景）；
+# 插件遥测日志（telemetry_logs.exporter: file）不受影响。
+# 轨迹 UI、演进和插件可以在 enabled=false 时独立申请 span
 # 采集，不触发导出；SQLite 轨迹数据面（见 trajectory_ui 段）恒记录，
 # 不依赖本开关。模板默认 false：只落 SQLite，不产 jsonl。
 # 其余字段是各路径共用的导出配置。OTel 一个进程只允许一个全局
@@ -707,7 +710,7 @@ telemetry:
 # ============================================================
 observability:
   enabled: false                    # 导出开关（Team / Agent / Code 共用）；SQLite 轨迹记录不受此开关影响
-  exporter: file                    # otlp_grpc / otlp_http / langfuse / console / file
+  exporter: otlp_grpc               # otlp_grpc / otlp_http / langfuse / console / file（file 已软禁：不写 trace jsonl）
   endpoint: http://localhost:4317   # OTLP endpoint（file 模式不需要）
   service_name: jiuwenswarm         # 服务名称（OTel resource service.name）
   sample_rate: 1.0                  # 采样率 (0.0-1.0)
