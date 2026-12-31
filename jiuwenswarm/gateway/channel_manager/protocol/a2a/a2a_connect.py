@@ -521,8 +521,11 @@ class A2AChannel(BaseChannel):
             try:
                 await server_task
             # The original startup exception is the actionable one.
-            except BaseException:
-                pass
+            except BaseException as exc:
+                logger.debug(
+                    "a2a_connect.start ignored BaseException: %s",
+                    type(exc).__name__,
+                )
             listen_socket.close()
             self._listen_socket = None
             self._uvicorn_server = None

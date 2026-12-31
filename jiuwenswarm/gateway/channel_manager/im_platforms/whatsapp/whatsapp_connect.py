@@ -89,8 +89,11 @@ class WhatsAppChannel(BaseChannel):
             self._connect_task.cancel()
             try:
                 await self._connect_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "whatsapp_connect.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             self._connect_task = None
 
         if self._ws is not None:
@@ -193,10 +196,16 @@ class WhatsAppChannel(BaseChannel):
             process.kill()
             try:
                 await process.wait()
-            except Exception:  # noqa: BLE001
-                pass
-        except Exception:  # noqa: BLE001
-            pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "whatsapp_connect._stop_bridge_process ignored Exception: %s",
+                    type(exc).__name__,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "whatsapp_connect._stop_bridge_process ignored Exception: %s",
+                type(exc).__name__,
+            )
 
     async def _reconnect_loop(self) -> None:
         while self._running:
@@ -316,8 +325,11 @@ class WhatsAppChannel(BaseChannel):
                     "last_message_id": message_id,
                 },
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "whatsapp_connect._handle_inbound_message ignored Exception: %s",
+                type(exc).__name__,
+            )
 
         handled = False
         if self._on_message_cb is not None:

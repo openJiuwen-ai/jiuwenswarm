@@ -173,8 +173,11 @@ class MessageStore:
                     content_str = body.content
                     content_data = json.loads(content_str)
                     return content_data.get("text", "")
-            except (json.JSONDecodeError, AttributeError):
-                pass
+            except (json.JSONDecodeError, AttributeError) as exc:
+                logger.debug(
+                    "platform_message._parse_history_message_content ignored (json.JSONDecodeError, AttributeError): %s",
+                    type(exc).__name__,
+                )
 
             return getattr(item, "content", "") or ""
         elif msg_type == "interactive":
@@ -208,8 +211,11 @@ class MessageStore:
                             extract_text_from_elem(elem)
 
                         return "\n".join(texts) if texts else "[interactive card]"
-            except (json.JSONDecodeError, AttributeError):
-                pass
+            except (json.JSONDecodeError, AttributeError) as exc:
+                logger.debug(
+                    "platform_message._parse_history_message_content ignored (json.JSONDecodeError, AttributeError): %s",
+                    type(exc).__name__,
+                )
 
             return "[interactive]"
         else:

@@ -411,8 +411,11 @@ class DingTalkChannel(BaseChannel):
                 await asyncio.wait_for(self._stream_task, timeout=5.0)
             except asyncio.TimeoutError:
                 logger.warning("等待钉钉 Stream 任务取消超时")
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "dingtalk_connect.stop ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
             except Exception as e:
                 logger.warning(f"等待钉钉 Stream 任务取消时出错: {e}")
         self._stream_task = None

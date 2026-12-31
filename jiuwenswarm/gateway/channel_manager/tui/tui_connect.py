@@ -735,8 +735,11 @@ def _load_env_from_file() -> dict[str, str]:
                     key, _, val = stripped.partition("=")
                     val = val.strip('"').strip("'")
                     result[key] = val
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug(
+            "tui_connect._load_env_from_file ignored OSError: %s",
+            type(exc).__name__,
+        )
     return result
 
 
@@ -778,12 +781,18 @@ def tui_session_matches_project_dir(
         return False
     try:
         project_dir = os.path.realpath(project_dir)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug(
+            "tui_connect.tui_session_matches_project_dir ignored OSError: %s",
+            type(exc).__name__,
+        )
     try:
         session_project = os.path.realpath(session_project)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug(
+            "tui_connect.tui_session_matches_project_dir ignored OSError: %s",
+            type(exc).__name__,
+        )
     session_norm = os.path.normcase(os.path.normpath(session_project))
     project_norm = os.path.normcase(os.path.normpath(project_dir))
     if session_norm == project_norm:
@@ -1469,8 +1478,11 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
         if project_dir:
             try:
                 project_dir = os.path.realpath(project_dir)
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.debug(
+                    "tui_connect._session_list ignored OSError: %s",
+                    type(exc).__name__,
+                )
         current_sid = str(session_id or "").strip()
 
         cli_sessions = []
@@ -1497,8 +1509,11 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
             if sp:
                 try:
                     sp = os.path.realpath(sp)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.debug(
+                        "tui_connect._session_list ignored OSError: %s",
+                        type(exc).__name__,
+                    )
             s["project_dir"] = sp
             # 会话首条消息时记录的分支；存量会话无该字段时回填空串（前端按"兜底显示"处理）
             s["git_branch"] = str(ch_meta.get("git_branch") or "").strip()
@@ -2773,8 +2788,11 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                         if 0 <= _idx < len(_raw_defaults) and isinstance(_raw_defaults[_idx], dict):
                             _target_entry = _raw_defaults[_idx]
                             _target_idx = _idx
-                    except (ValueError, TypeError):
-                        pass
+                    except (ValueError, TypeError) as exc:
+                        logger.debug(
+                            "tui_connect._switch_mutate ignored (ValueError, TypeError): %s",
+                            type(exc).__name__,
+                        )
                 if _target_entry is None:
                     for _i, _e in enumerate(_raw_defaults):
                         if not isinstance(_e, dict):
@@ -3188,8 +3206,11 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                         pd = meta.get("project_dir")
                         if isinstance(pd, str) and pd.strip():
                             params["project_dir"] = pd.strip()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "tui_connect._cron_job_create ignored Exception: %s",
+                        type(exc).__name__,
+                    )
             job = await cc.create_job(params)
             await channel.send_response(ws, req_id, ok=True, payload={"job": job})
         except Exception as exc:

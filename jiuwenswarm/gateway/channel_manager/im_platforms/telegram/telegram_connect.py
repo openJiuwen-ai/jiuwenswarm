@@ -213,8 +213,11 @@ class TelegramChannel(BaseChannel):
         if msg.session_id and msg.session_id.startswith("telegram_"):
             try:
                 return int(msg.session_id.split("_")[1])
-            except (IndexError, ValueError):
-                pass
+            except (IndexError, ValueError) as exc:
+                logger.debug(
+                    "telegram_connect._get_chat_id_from_message ignored (IndexError, ValueError): %s",
+                    type(exc).__name__,
+                )
 
         return None
 

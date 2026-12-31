@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -9,6 +10,8 @@ from typing import Any
 
 import requests
 
+
+logger = logging.getLogger(__name__)
 
 FEISHU_API_BASE = "https://open.feishu.cn/open-apis"
 TOKEN_REFRESH_MARGIN_SECONDS = 60
@@ -199,8 +202,11 @@ class FeishuStreamingSession:
         except Exception:
             try:
                 await self._cardkit.close_card(self._card_id, "", self._next_sequence())
-            except CardKitError:
-                pass
+            except CardKitError as exc:
+                logger.debug(
+                    "feishu_streaming_card.start ignored CardKitError: %s",
+                    type(exc).__name__,
+                )
             raise
 
     def replace(self, text: str) -> None:

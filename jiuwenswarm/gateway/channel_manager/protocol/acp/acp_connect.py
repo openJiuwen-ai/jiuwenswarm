@@ -1252,8 +1252,11 @@ class AcpChannel(BaseChannel):
             task.cancel()
             try:
                 await task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "acp_connect._clear_request_context ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
 
     def _session_has_pending_client_rpcs(self, session_id: str | None) -> bool:
         sid = str(session_id or "").strip()
@@ -1628,8 +1631,11 @@ class AcpChannel(BaseChannel):
             reader_task.cancel()
             try:
                 await reader_task
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                logger.debug(
+                    "acp_connect._close_gateway_connection ignored asyncio.CancelledError: %s",
+                    type(exc).__name__,
+                )
 
         ws = self._gateway_ws
         self._gateway_ws = None
