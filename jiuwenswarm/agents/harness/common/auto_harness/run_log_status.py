@@ -326,43 +326,38 @@ def read_key_events_reverse(log_path: Path, max_events: int = 20) -> list[dict[s
     events: list[dict[str, Any]] = []
 
     try:
-        with log_path.open("r", encoding="utf-8") as f:
-            f.seek(0, 2)  # 文件末尾
-            file_size = f.tell()
-
+        with log_path.open("rb") as f:
+            pos = f.seek(0, 2)
             chunk_size = 4096
-            buffer = ""
-            pos = file_size
+            fragments: list[bytes] = []
 
             while pos > 0 and len(events) < max_events:
                 read_size = min(chunk_size, pos)
                 pos -= read_size
                 f.seek(pos)
-                chunk = f.read(read_size)
-                buffer = chunk + buffer
+                lines = f.read(read_size).split(b"\n")
 
-                lines = buffer.split("\n")
-                buffer = lines[0]
-
-                for line in reversed(lines[1:]):
+                for index in range(len(lines) - 1, -1, -1):
+                    line = lines[index]
+                    # A block may start inside a UTF-8 character. Keep bytes
+                    # until the preceding newline or the start of the file.
+                    if index == 0 and pos > 0:
+                        fragments.append(line)
+                        break
+                    if fragments:
+                        fragments.append(line)
+                        line = b"".join(reversed(fragments))
+                        fragments.clear()
                     if not line.strip():
                         continue
                     try:
-                        entry = json.loads(line)
-                        if entry.get("event_type") in KEY_EVENT_TYPES:
-                            events.append(entry)
-                    except json.JSONDecodeError:
+                        entry = json.loads(line.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
                         continue
-
-            # The first line of the file (or the only line) remains in `buffer`
-            # after the loop exits at pos == 0 and must still be parsed.
-            if pos == 0 and len(events) < max_events and buffer.strip():
-                try:
-                    entry = json.loads(buffer)
-                    if entry.get("event_type") in KEY_EVENT_TYPES:
+                    if isinstance(entry, dict) and entry.get("event_type") in KEY_EVENT_TYPES:
                         events.append(entry)
-                except json.JSONDecodeError:
-                    pass
+                        if len(events) == max_events:
+                            return events
 
     except Exception as exc:
         logger.warning("[AutoHarnessRunLogStatus] Failed to reverse read %s: %s", log_path, exc)
