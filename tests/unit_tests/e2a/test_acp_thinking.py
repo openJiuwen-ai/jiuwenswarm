@@ -10,6 +10,23 @@ from jiuwenswarm.acp.session_protocol import ACP_THINKING_PARAM
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 
+def test_acp_hides_overrides_for_models_with_explicit_custom_reasoning(monkeypatch: pytest.MonkeyPatch):
+    from jiuwenswarm.common import config
+    from jiuwenswarm.server.runtime.acp_thinking import thinking_config_options
+
+    client = {
+        "model_name": "gpt-5", "client_provider": "OpenAI", "api_base": "https://api.openai.com", "api_key": "test",
+    }
+    profile = {"template": "openai", "level": "high", "value": "high"}
+    entries = [
+        {"model_client_config": {**client, "extensions": {"reasoning_profile": profile}}},
+        {"model_client_config": client},
+    ]
+    monkeypatch.setattr(config, "get_default_models", lambda: entries)
+    assert thinking_config_options("gpt-5#0") == []
+    assert thinking_config_options("gpt-5#1")[0]["category"] == "thought_level"
+
+
 def test_acp_thinking_applies_to_turn_and_resets_to_configured_default(monkeypatch):
     base = Model(
         model_client_config=ModelClientConfig(

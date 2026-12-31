@@ -77,6 +77,7 @@ generated: true
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
+| [model-management](#module-model-management) |
 | [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
@@ -676,6 +677,14 @@ generated: true
 | [S_04_team-automatic-recovery](jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 | [S_06_web-background-notification](jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 
+<a id="module-model-management"></a>
+
+## model-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
+
 <a id="module-observability"></a>
 
 ## observability
@@ -750,6 +759,7 @@ generated: true
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 | [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
+| [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
 
 <a id="module-unclassified"></a>
 

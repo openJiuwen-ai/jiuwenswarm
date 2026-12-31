@@ -15,6 +15,12 @@ from urllib.parse import urlparse
 from pydantic import TypeAdapter, ValidationError
 
 from jiuwenswarm.common.context_window import parse_positive_int
+from jiuwenswarm.common.custom_reasoning import (
+    check_no_overrides,
+    client_plan,
+    get_profile,
+    invalid_profile,
+)
 from jiuwenswarm.common.model_error_messages import is_non_retryable_model_error
 from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, ModelSelectionError
 
@@ -362,7 +368,41 @@ def _validate_routing(value: Any, location: str, errors: list[str]) -> None:
     # but are neither executed nor forwarded to Core in model-pool mode.
 
 
+def validate_profile_budget(client: Mapping[str, Any], request: Mapping[str, Any]) -> None:
+    """Require room for the answer in addition to a custom thinking budget."""
+    plan = client_plan(client)
+    if plan is None:
+        return
+    native_budget = plan.sdk_params.get("thinking", {}).get("budget_tokens")
+    budget = plan.extra_body.get("thinking_budget") or native_budget
+    limit = parse_positive_int(request.get("max_tokens"))
+    if budget and limit and limit <= budget:
+        raise invalid_profile()
+
+
+def validate_profile_route(
+    client: Mapping[str, Any],
+    group_request: Mapping[str, Any] | None,
+    route_overrides: Mapping[str, Any] | None,
+) -> None:
+    """Check the last non-null output limit, matching Core's model, group, route order."""
+    check_no_overrides(group_request)
+    check_no_overrides(route_overrides)
+    # The model's own limit was checked independently. A route may raise a lower group cap.
+    for layer in (route_overrides, group_request):
+        if isinstance(layer, Mapping) and layer.get("max_tokens") is not None:
+            validate_profile_budget(client, layer)
+            return
+
+
 def validate_models_config(models: dict[str, Any]) -> list[str]:
+    try:
+        return _validate_models_config(models)
+    except ModelSelectionError as exc:
+        return [str(exc)]
+
+
+def _validate_models_config(models: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     if not isinstance(models, dict):
         return ["models must be an object"]
@@ -374,6 +414,7 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
         return ["models.defaults, models.agentos and models.groups must be arrays"]
 
     model_ids: set[str] = set()
+    custom_clients: dict[str, Mapping[str, Any]] = {}
     for source, entries in (("defaults", defaults), ("agentos", agentos)):
         for index, entry in enumerate(entries):
             if not isinstance(entry, dict):
@@ -415,6 +456,12 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
                     errors.append(
                         f"{source}[{index}].model_client_config.supports_vision must be a boolean or null"
                     )
+                if get_profile(client) is not None:
+                    if source != "defaults" or entry.get("vendor_key") or entry.get("plan"):
+                        raise invalid_profile()
+                    check_no_overrides(request)
+                    validate_profile_budget(client, request if isinstance(request, dict) else {})
+                    custom_clients[model_id] = client
                 reason = vendor_provider_error(client)
                 if reason:
                     errors.append(f"{source}[{index}].model_client_config: {reason}")
@@ -457,6 +504,10 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
             route_ids.add(route_id)
             if model_id not in model_ids:
                 errors.append(f"group {group_id!r} references missing model_id {model_id!r}")
+            if model_id in custom_clients:
+                validate_profile_route(
+                    custom_clients[model_id], group.get("request_config"), route.get("request_overrides"),
+                )
             _validate_patch(route.get("request_overrides"), f"group {group_id!r} route {route_id!r}", errors)
         _validate_patch(group.get("request_config"), f"group {group_id!r}.request_config", errors)
         _validate_routing(group.get("routing"), f"group {group_id!r}.routing", errors)
@@ -466,6 +517,6 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
 
 
 def raise_if_invalid(models: dict[str, Any]) -> None:
-    errors = validate_models_config(models)
+    errors = _validate_models_config(models)
     if errors:
         raise ModelSelectionError(MODEL_GROUP_INVALID, "; ".join(errors), errors=errors)
