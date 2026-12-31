@@ -284,8 +284,11 @@ def _try_set_pdeathsig() -> None:
 
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         libc.prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "jiuwenbox_runner._try_set_pdeathsig ignored error: %s",
+            type(exc).__name__,
+        )
 
 
 class JiuwenBoxRunner:

@@ -489,8 +489,11 @@ class SandboxManager:
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            except (asyncio.CancelledError, Exception) as exc:  # noqa: BLE001
+                logger.debug(
+                    "sandbox_manager.stop_idle_reaper ignored task exit error: %s",
+                    type(exc).__name__,
+                )
         except Exception:  # noqa: BLE001
             logger.exception("idle reaper raised on shutdown")
         finally:
@@ -520,8 +523,11 @@ class SandboxManager:
                 await asyncio.wait_for(stop_event.wait(), timeout=check_interval)
                 # Stop event fired -> exit cleanly.
                 return
-            except asyncio.TimeoutError:
-                pass
+            except asyncio.TimeoutError as exc:
+                logger.debug(
+                    "sandbox_manager._idle_reaper_loop poll timeout: %s",
+                    type(exc).__name__,
+                )
 
             now = datetime.now(timezone.utc)
             cutoff = now.timestamp() - idle_timeout

@@ -164,8 +164,11 @@ def _save_copy(data: dict[str, Any]) -> None:
             # tmp 残留清理 (best-effort).
             try:
                 tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as cleanup_exc:
+                logger.debug(
+                    "sandbox_policy_render._save_copy ignored tmp cleanup error: %s",
+                    type(cleanup_exc).__name__,
+                )
 
 
 def _norm_str_list(values: list[Any]) -> list[str]:

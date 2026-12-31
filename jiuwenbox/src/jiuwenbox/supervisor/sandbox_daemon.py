@@ -293,8 +293,11 @@ def _handle_exec(conn: socket.socket, header: dict[str, Any], state: DaemonState
         except subprocess.TimeoutExpired:
             try:
                 proc.kill()
-            except ProcessLookupError:
-                pass
+            except ProcessLookupError as exc:
+                logger.debug(
+                    "sandbox_daemon._handle_exec kill ignored ProcessLookupError: %s",
+                    type(exc).__name__,
+                )
             try:
                 stdout_bytes, stderr_bytes = proc.communicate(timeout=5.0)
             except subprocess.TimeoutExpired:
@@ -324,8 +327,11 @@ def _handle_exec(conn: socket.socket, header: dict[str, Any], state: DaemonState
                     error="bad_request",
                 ),
             )
-        except OSError:
-            pass
+        except OSError as send_exc:
+            logger.debug(
+                "sandbox_daemon._handle_exec ignored bad_request send error: %s",
+                type(send_exc).__name__,
+            )
     except Exception as exc:  # pragma: no cover - defensive guard
         logger.exception("Unhandled error while handling exec request")
         try:
@@ -338,8 +344,11 @@ def _handle_exec(conn: socket.socket, header: dict[str, Any], state: DaemonState
                     error="internal",
                 ),
             )
-        except OSError:
-            pass
+        except OSError as send_exc:
+            logger.debug(
+                "sandbox_daemon._handle_exec ignored internal_error send error: %s",
+                type(send_exc).__name__,
+            )
 
 
 def _os_error_response(exc: OSError, fallback: str = "io_error") -> dict[str, Any]:
@@ -562,8 +571,11 @@ def _snapshot_replace(
             existing_acl = _snapshot_read_access_acl(fd)
         finally:
             os.close(fd)
-    except FileNotFoundError:
-        pass
+    except FileNotFoundError as exc:
+        logger.debug(
+            "sandbox_daemon._snapshot_replace ignored FileNotFoundError: %s",
+            type(exc).__name__,
+        )
     name = f".{leaf}-{secrets.token_hex(12)}.tmp"
     temporary = name if directory_fd is not None else os.path.join(parent, name)
     fd = os.open(
@@ -610,8 +622,11 @@ def _snapshot_replace(
                 info = os.stat(temporary, follow_symlinks=False, **kwargs)
                 if (info.st_dev, info.st_ino) == (owned.st_dev, owned.st_ino):
                     os.unlink(temporary, **kwargs)
-            except FileNotFoundError:
-                pass
+            except FileNotFoundError as exc:
+                logger.debug(
+                    "sandbox_daemon._snapshot_replace cleanup ignored FileNotFoundError: %s",
+                    type(exc).__name__,
+                )
 
 
 def file_snapshot_operation(header: dict, content: bytes = b"") -> tuple[dict, bytes]:
@@ -767,8 +782,11 @@ def _handle_write_file(conn: socket.socket, header: dict[str, Any]) -> None:
     finally:
         try:
             os.close(fd)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug(
+                "sandbox_daemon._handle_write_file ignored close error: %s",
+                type(exc).__name__,
+            )
 
     _send_response(conn, {"v": PROTOCOL_VERSION, "ok": True})
 
@@ -862,8 +880,11 @@ def _handle_read_file(conn: socket.socket, header: dict[str, Any]) -> None:
         finally:
             try:
                 os.close(fd)
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.debug(
+                    "sandbox_daemon._handle_read_file ignored close error: %s",
+                    type(exc).__name__,
+                )
     except OSError as exc:
         _send_response(conn, _os_error_response(exc, "read_failed"))
         return
@@ -1388,12 +1409,18 @@ def _handle_connection(conn: socket.socket, state: DaemonState) -> None:
     finally:
         try:
             conn.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug(
+                "sandbox_daemon._handle_connection ignored shutdown error: %s",
+                type(exc).__name__,
+            )
         try:
             conn.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug(
+                "sandbox_daemon._handle_connection ignored close error: %s",
+                type(exc).__name__,
+            )
         state.end_request()
 
 
@@ -1439,8 +1466,11 @@ def _adopted_listener() -> Iterator[socket.socket]:
     finally:
         try:
             listener.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug(
+                "sandbox_daemon._adopted_listener ignored close error: %s",
+                type(exc).__name__,
+            )
 
 
 def _accept_loop(listener: socket.socket, state: DaemonState) -> None:
