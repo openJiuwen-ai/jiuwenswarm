@@ -6,7 +6,7 @@ import json
 import stat
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, sentinel
+from unittest.mock import MagicMock, Mock, call, sentinel
 
 import pytest
 
@@ -34,7 +34,9 @@ class ExplodingString:
 def windows_security(monkeypatch: pytest.MonkeyPatch) -> Mock:
     security = MagicMock()
     security.OpenProcessToken.return_value = Mock(spec=["close"])
-    security.GetTokenInformation.return_value = (sentinel.user, 0)
+    security.WinBuiltinAdministratorsSid = sentinel.admins
+    security.GetTokenInformation.side_effect = [(sentinel.user, 0), sentinel.user]
+    security.CreateWellKnownSid.side_effect = lambda kind, domain: kind
     monkeypatch.setitem(sys.modules, "win32api", Mock(GetCurrentProcess=lambda: sentinel.process))
     monkeypatch.setitem(sys.modules, "win32con", Mock(TOKEN_QUERY=sentinel.query))
     monkeypatch.setitem(sys.modules, "win32security", security)
@@ -63,8 +65,59 @@ def test_windows_audit_requires_process_owner(windows_security: Mock, owner: obj
             _audit_files._check_windows_acl(path)
     windows_security.OpenProcessToken.assert_called_once_with(sentinel.process, sentinel.query)
     handle = windows_security.OpenProcessToken.return_value
-    windows_security.GetTokenInformation.assert_called_once_with(handle, windows_security.TokenUser)
+    assert windows_security.GetTokenInformation.call_args_list == [
+        call(handle, windows_security.TokenUser), call(handle, windows_security.TokenOwner),
+    ]
     handle.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("owner", "default_owner", "extra_grant", "error"),
+    [
+        (sentinel.user, sentinel.user, None, None),
+        (sentinel.user, sentinel.admins, None, None),
+        (sentinel.admins, sentinel.admins, None, None),
+        (sentinel.admins, sentinel.user, None, "audit_owner_or_dacl"),
+        (sentinel.other, sentinel.other, None, "audit_owner_or_dacl"),
+        (sentinel.admins, sentinel.admins, sentinel.everyone, "audit_shared_dacl"),
+        (sentinel.user, sentinel.user, sentinel.everyone, "audit_shared_dacl"),
+    ],
+)
+def test_windows_private_directory_acl(
+    windows_security: Mock, owner: object, default_owner: object, extra_grant: object, error: str | None,
+) -> None:
+    security = windows_security
+    security.GetTokenInformation.side_effect = [(sentinel.user, 0), default_owner]
+    descriptor = security.GetFileSecurity.return_value
+    descriptor.GetSecurityDescriptorOwner.return_value = owner
+    dacl = descriptor.GetSecurityDescriptorDacl.return_value
+    grants = [security.WinLocalSystemSid, security.WinBuiltinAdministratorsSid, security.WinCreatorOwnerRightsSid]
+    if extra_grant is not None:
+        grants.append(extra_grant)
+    dacl.GetAceCount.return_value = len(grants)
+    dacl.GetAce.side_effect = lambda i: ((security.ACCESS_ALLOWED_ACE_TYPE, 0), sentinel.mask, grants[i])
+
+    path = Path("permission_audit")
+    if error is None:
+        _audit_files._check_windows_acl(path)
+    else:
+        with pytest.raises(PermissionError, match=error):
+            _audit_files._check_windows_acl(path)
+
+
+def test_windows_audit_rejects_null_dacl(windows_security: Mock) -> None:
+    descriptor = windows_security.GetFileSecurity.return_value
+    descriptor.GetSecurityDescriptorOwner.return_value = sentinel.user
+    descriptor.GetSecurityDescriptorDacl.return_value = None
+    with pytest.raises(PermissionError, match="audit_owner_or_dacl"):
+        _audit_files._check_windows_acl(Path("permission_audit"))
+
+
+@pytest.mark.skipif(sys.platform != "win32" or sys.version_info < (3, 13), reason="Windows private mkdir")
+def test_windows_audit_first_write(tmp_path: Path) -> None:
+    path = tmp_path / "data" / "permission_audit" / "auto_permission.jsonl"
+    _audit_files.append_audit_record(path, lambda fd: b"{}\n")
+    assert path.read_bytes() == b"{}\n"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux owner-only audit file check")

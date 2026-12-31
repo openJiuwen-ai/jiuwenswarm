@@ -10,6 +10,11 @@ files:
   - jiuwenswarm/agents/harness/common/rails/permissions/_audit_files.py
   - jiuwenswarm/common/utils.py
   - tests/unit_tests/agentserver/permissions/test_audit_rotation.py
+  - jiuwenswarm/agents/harness/common/rails/permissions/reviewer_redaction.py
+  - jiuwenswarm/extensions/video_duplex/tests/backend/test_task_diagnostics.py
+  - tests/system_tests/test_readonly_observation_live.py
+  - tests/unit_tests/agentserver/permissions/test_persistent_audit.py
+  - tests/unit_tests/agentserver/permissions/test_reviewer_local_audit.py
 designs: [D-20261228-1456-audit-jsonl-rotation]
 ---
 
@@ -32,3 +37,11 @@ designs: [D-20261228-1456-audit-jsonl-rotation]
 独立交付以 releases/0.2.10 的 `c803cd67b5` 为基线，保留原有 60 秒默认值，模板仅新增持久审计开关，双语文档只更新审计说明。生产实现和测试与前一候选一致。独立环境重新验证实现、配置、用户文档和测试候选树 `39c998c301de1f2d18bcbde9602e3800e11105c4`，256 项通过，14 个模拟审批场景和 24 次满容量轮转通过。该树不含开发记录和索引。
 
 未运行真实模型、界面全链路或 macOS、Windows 原生验证。多文件改名不保证崩溃时的事务性，缺失记录不会重放。
+
+## 检视修订
+
+`5cd191156f` 修复了 Python 3.11.4 下 Reviewer 脱敏时可能吞掉嵌套命令前缀的问题。`reviewer_redaction.py` 用原子分组替换占有式重复，继续遮蔽敏感字面值，同时保留需要审批的命令证据。持久审计的字段白名单未变。
+
+Windows 首次创建私有目录时，DACL 可以通过 `OWNER RIGHTS` 授权属主。提权进程还可能以本机管理员组作为新对象的默认属主。旧检查会在这两种情况下误拒写入。现在同时读取 `TokenUser` 和 `TokenOwner`，按持久审计契约核实属主后再检查 DACL。
+
+在 Windows 上用 Python 3.13.15 分别复现了用户属主的 `audit_shared_dacl` 和管理员组默认属主的 `audit_owner_or_dacl`。修复后两种属主的 ACL 校验均通过，提权进程的首次写入、追加、20 MiB 轮转及备份权限校验也通过。Linux 模拟用例另覆盖非默认管理员组、任意其他组、额外共享授权和 NULL DACL。

@@ -193,6 +193,8 @@ Persistent auditing is off by default and uses a separate file from `permissions
 
 On Linux, new logs and lock files are owner-only (`0600`). Backups retain the original private permissions. Only private Linux files can associate a redacted model recommendation with the Host decision using the same invocation ID. The recommendation stays in the local audit. Other platforms record only standard fields. Existing shared files receive only standard fields until rotation would be required, at which point writing stops.
 
+On Windows, the process user must own the data root, audit directory, logs and lock file. The local Administrators group can also own them if it is the process token’s default owner. Limit access to the process user, SYSTEM and local administrators. The writer accepts `OWNER RIGHTS` after verifying ownership.
+
 Oversized files, incomplete final lines, unsafe permissions and write failures trigger rate-limited warnings. Missed records are not backfilled. Approval decisions and standard permission logging are unaffected. To recover, stop all writers, check ownership and permissions on the data root and audit directory, move affected files to a separate restricted directory, then restart the writers and verify that new records appear.
 
 JSON mode constrains response syntax, not the correctness of the approval decision. An unsupported format or invalid response uses the existing manual-review fallback without retrying. The Reviewer must supply a valid outcome, reason code, and rationale. Host discards fields outside the Reviewer contract and still applies the allowed-outcome and approval checks.
