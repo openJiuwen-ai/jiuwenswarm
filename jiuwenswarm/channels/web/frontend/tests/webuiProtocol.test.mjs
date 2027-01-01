@@ -185,6 +185,32 @@ test('error frame is normalized and requires a code', () => {
   assert.equal(missingCode.failure.code, 'SCHEMA_ERROR');
 });
 
+test('error frame keeps a translation hint and drops a malformed one', () => {
+  const params = { path: 'huge.js', actual_bytes: 5242881, limit_bytes: 5242880, limit: '5 MiB', scope: 'static_asset' };
+  const hinted = protocol.processErrorFrame({
+    ...demoErrorFrame({ code: 'RESOURCE_LIMIT_EXCEEDED', message: 'fallback' }),
+    detail_key: 'webui.resourceLimitExceeded', detail_params: params,
+  });
+  assert.equal(hinted.ok, true);
+  assert.equal(hinted.value.detailKey, 'webui.resourceLimitExceeded');
+  assert.deepEqual(hinted.value.detailParams, params);
+
+  const filtered = protocol.processErrorFrame({
+    ...demoErrorFrame({ code: 'RESOURCE_LIMIT_EXCEEDED', message: 'fallback' }),
+    detail_key: 'webui.resourceLimitExceeded',
+    detail_params: { path: 'huge.js', nested: { a: 1 }, bad: Number.NaN, list: [1] },
+  });
+  assert.equal(filtered.ok, true);
+  assert.deepEqual(filtered.value.detailParams, { path: 'huge.js' });
+
+  for (const detail_key of [undefined, '', 42, null]) {
+    const plain = protocol.processErrorFrame({ ...demoErrorFrame({ code: 'SCHEMA_ERROR', message: 'bad tree' }), detail_key });
+    assert.equal(plain.ok, true);
+    assert.equal(plain.value.detailKey, undefined);
+    assert.equal(plain.value.message, 'bad tree');
+  }
+});
+
 test('same demo tree can be rebuilt and keeps deterministic keys', () => {
   const first = protocol.processRenderFrame(demoRenderFrame());
   const second = protocol.processRenderFrame(demoRenderFrame());

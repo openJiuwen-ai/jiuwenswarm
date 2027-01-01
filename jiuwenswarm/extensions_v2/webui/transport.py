@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
 from jiuwenswarm.extensions_v2.webui.constants import (
@@ -48,12 +49,17 @@ class RenderTransport:
         message: str = "",
         *,
         revision: int = 0,
+        detail_key: str = "",
+        detail_params: Mapping[str, Any] | None = None,
     ) -> bool:
-        return await self._send(
-            target,
-            FRAME_RENDER_ERROR,
-            {"target": target.to_payload(), "revision": revision, "code": code, "message": message},
-        )
+        payload: dict[str, Any] = {
+            "target": target.to_payload(), "revision": revision, "code": code, "message": message,
+        }
+        # Optional i18n hint; message stays the fallback for clients that do not translate the key.
+        if detail_key:
+            payload["detail_key"] = detail_key
+            payload["detail_params"] = dict(detail_params or {})
+        return await self._send(target, FRAME_RENDER_ERROR, payload)
 
     async def _send(self, target: RenderTarget, event_type: str, payload: dict[str, Any]) -> bool:
         message: dict[str, Any] = {

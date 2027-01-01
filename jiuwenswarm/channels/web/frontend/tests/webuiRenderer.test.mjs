@@ -25,7 +25,7 @@ import {
   DEMO_SLOT_SINGLE,
   demoCatalog,
 } from '../node_modules/.cache/webui-renderer/testing/demoCatalog.js';
-import { demoClearFrame, demoRenderFrame } from '../node_modules/.cache/webui-renderer/testing/fixtures.js';
+import { demoClearFrame, demoErrorFrame, demoRenderFrame } from '../node_modules/.cache/webui-renderer/testing/fixtures.js';
 
 const WebUIExtensionRoot = withReadyWorkspace(extensionHost);
 
@@ -828,6 +828,74 @@ test('retained component state survives replace but resets after batched clear a
       transport.injectRenderFrame(frame(1));
     });
     assert.equal(button().textContent, '0');
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    restoreDom();
+  }
+});
+
+import enLocale from '../src/i18n/locales/en.json' with { type: 'json' };
+import zhLocale from '../src/i18n/locales/zh.json' with { type: 'json' };
+
+test('resource limit errors are translated in the instance banner and fall back to the backend message', async () => {
+  const restoreDom = installDom();
+  const { transport, runtime } = setup();
+  const registry = createRendererRegistry({ demo: createProbeAdapter().Adapter });
+  const root = createRoot(document.getElementById('root'));
+  const fallback = "WebUI resource 'huge.js' exceeds 5 MiB (5,242,881 bytes > 5,242,880 bytes). Split the bundle.";
+  const params = { path: 'huge.js', actual_bytes: 5242881, limit_bytes: 5242880, limit: '5 MiB', scope: 'static_asset' };
+  const banner = () => document.querySelector('.webui-instance-error[data-variant="RESOURCE_LIMIT_EXCEEDED"]');
+  const renderWith = async (lng, resources) => {
+    const i18n = i18next.createInstance();
+    await i18n.init({ lng, fallbackLng: false, resources });
+    await act(async () => root.render(
+      createElement(I18nextProvider, { i18n }, createElement(WebUIInstanceView, { runtime, registry, instanceKey: INSTANCE_KEY })),
+    ));
+  };
+  const locales = { en: { translation: enLocale }, zh: { translation: zhLocale } };
+  try {
+    for (const key of ['resourceLimitExceeded', 'resourceLimitExceededUnnamed', 'resourceDirectoryLimitExceeded']) {
+      assert.equal(typeof enLocale.webui[key], 'string', 'en webui.' + key);
+      assert.equal(typeof zhLocale.webui[key], 'string', 'zh webui.' + key);
+    }
+
+    await renderWith('zh', locales);
+    await act(async () => transport.injectErrorFrame({
+      ...demoErrorFrame({ revision: 0, code: 'RESOURCE_LIMIT_EXCEEDED', message: fallback }),
+      detail_key: 'webui.resourceLimitExceeded', detail_params: params,
+    }));
+    assert.notEqual(banner(), null);
+    assert.match(banner().textContent, /WebUI 资源“huge\.js”超过 5 MiB 上限/);
+    assert.match(banner().textContent, /5242881 字节 > 5242880 字节/);
+    assert.equal(banner().getAttribute('data-variant'), 'RESOURCE_LIMIT_EXCEEDED');
+
+    await renderWith('en', locales);
+    assert.match(banner().textContent, /WebUI resource 'huge\.js' exceeds 5 MiB \(5242881 bytes > 5242880 bytes\)/);
+
+    // A frame that is already displayed still shows the translated banner above the content.
+    await act(async () => transport.injectRenderFrame(demoRenderFrame({ revision: 1 })));
+    await act(async () => transport.injectErrorFrame({
+      ...demoErrorFrame({ revision: 1, code: 'RESOURCE_LIMIT_EXCEEDED', message: fallback }),
+      detail_key: 'webui.resourceDirectoryLimitExceeded',
+      detail_params: { ...params, path: '', scope: 'resource_directory' },
+    }));
+    assert.match(banner().textContent, /resource directory exceeds 5 MiB/);
+
+    // Unknown key: fall back to the backend message instead of showing the key.
+    await act(async () => transport.injectRenderFrame(demoRenderFrame({ revision: 2 })));
+    await act(async () => transport.injectErrorFrame({
+      ...demoErrorFrame({ revision: 2, code: 'RESOURCE_LIMIT_EXCEEDED', message: fallback }),
+      detail_key: 'webui.notTranslatedYet', detail_params: params,
+    }));
+    assert.equal(banner().textContent, fallback);
+
+    // No translation hint: the message is shown as before.
+    await act(async () => transport.injectRenderFrame(demoRenderFrame({ revision: 3 })));
+    await act(async () => transport.injectErrorFrame(
+      demoErrorFrame({ revision: 3, code: 'RESOURCE_LIMIT_EXCEEDED', message: fallback }),
+    ));
+    assert.equal(banner().textContent, fallback);
   } finally {
     await act(async () => root.unmount());
     runtime.dispose();

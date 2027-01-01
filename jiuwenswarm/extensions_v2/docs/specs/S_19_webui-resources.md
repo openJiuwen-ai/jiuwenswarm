@@ -26,7 +26,10 @@ AgentServer 插件负责生成和写入页面文件；宿主负责提供受管�
 
 路径使用 ASCII 字母、数字、点、下划线、连字符和斜杠，必须为规范相对路径，拒绝绝对路径、穿越、控制字符、反斜杠、URL 转义、Windows 保留名、尾随点、符号链接及仅大小写不同的重复文件。
 允许的扩展名与 MIME 在 common/webui_resources.py 维护。每文件上限 1 MiB；每个生成目录最多 64 文件、4 MiB；同一包激活及作用域最多 32 个目录（含未发布目录）。静态文件按请求校验路径、文件类型和大小，不复制到临时目录。
+例外：插件安装包 `assets/` 下的静态 `.js`、`.css`（按扩展名不区分大小写）单文件上限为 5 MiB，用于离线打包的前端库等较大静态资源。该上限可由环境变量 `JIUWENSWARM_WEBUI_MAX_STATIC_RESOURCE_BYTES`（字节数）调整，取值钳制在 [1 MiB, 5 MiB]；未设置、非整数时使用默认 5 MiB。生成目录中的文件、其他扩展名的静态文件仍为 1 MiB。5 MiB 经 Base64 编码约 6.67 MiB，仍在 8 MiB 内部消息帧预算内。并发读取按在途字节总量限制为 16 MiB，超出时排队等待；读取按 64 KiB 分块进行，释放读取额度时不受连续取消打断。
 无文件、预算、路径或状态错误抛 ValueError；无效归属、未激活包或关闭作用域抛 PermissionError；未取消时 I/O 错误原样抛出，取消时按上述异常规则处理。
+文件或目录超过字节上限时抛出 `WebUIResourceLimitError`（`ValueError` 子类，定义于 common/webui_resources.py），携带 `relative_path`、`actual_bytes`、`limit_bytes`、`scope`（`static_asset`、`resource_file` 或 `resource_directory`）和 `suggestion`。`user_message()` 返回不含本地路径、URL 或令牌的英文说明，作为日志与旧客户端的兜底；`detail_key` 与 `detail_params()` 提供前端翻译键（`webui.resourceLimitExceeded`、`webui.resourceLimitExceededUnnamed`、`webui.resourceDirectoryLimitExceeded`）及插值参数 `path`、`actual_bytes`、`limit_bytes`、`limit`、`scope`。安装或启动对账时宿主扫描包内 `assets/`，对超限静态文件记录告警，不阻止安装。
+错误对外表现：内部 `webui.resource.read` 超限时 AgentServer 返回失败响应，`code` 为 `RESOURCE_TOO_LARGE`，`error` 为 `user_message()`，并附 `detail_key`、`detail_params`；成功响应附 `static_asset: bool`，表示文件来自安装包静态 assets。Gateway 将 `RESOURCE_TOO_LARGE` 映射为 HTTP 413。插件事件处理器在渲染期间因资源超限被跳过、且本次渲染没有投递帧时，宿主下发 `webui.render.error`，`code` 为 `RESOURCE_LIMIT_EXCEEDED`，`message` 为 `user_message()`，同样附 `detail_key`、`detail_params`，前端据此按界面语言显示错误提示。
 
 ## URL 与访问
 

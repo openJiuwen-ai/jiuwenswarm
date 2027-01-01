@@ -298,6 +298,35 @@ test('error frames attach to active instances and create error-only instances', 
   assert.notEqual(active.frame, null);
 });
 
+test('error frames carry the translation hint into the instance error', () => {
+  const { transport, runtime } = setup();
+  const params = { path: 'huge.js', actual_bytes: 5242881, limit_bytes: 5242880, limit: '5 MiB', scope: 'static_asset' };
+  transport.injectErrorFrame({
+    ...demoErrorFrame({ revision: 0, code: 'RESOURCE_LIMIT_EXCEEDED', message: 'fallback' }),
+    detail_key: 'webui.resourceLimitExceeded', detail_params: params,
+  });
+  const errorOnly = runtime.getInstance(INSTANCE_KEY);
+  assert.equal(errorOnly.state, 'error');
+  assert.deepEqual(errorOnly.error, {
+    code: 'RESOURCE_LIMIT_EXCEEDED', message: 'fallback', detailKey: 'webui.resourceLimitExceeded', detailParams: params,
+  });
+
+  transport.injectRenderFrame(demoRenderFrame({ revision: 1 }));
+  assert.equal(runtime.getInstance(INSTANCE_KEY).error, null);
+  transport.injectErrorFrame({
+    ...demoErrorFrame({ revision: 1, code: 'RESOURCE_LIMIT_EXCEEDED', message: 'fallback' }),
+    detail_key: 'webui.resourceDirectoryLimitExceeded', detail_params: { scope: 'resource_directory' },
+  });
+  const active = runtime.getInstance(INSTANCE_KEY);
+  assert.equal(active.state, 'active');
+  assert.equal(active.error.detailKey, 'webui.resourceDirectoryLimitExceeded');
+  assert.deepEqual(active.error.detailParams, { scope: 'resource_directory' });
+
+  transport.injectRenderFrame(demoRenderFrame({ revision: 2 }));
+  transport.injectErrorFrame(demoErrorFrame({ revision: 2, code: 'DELIVERY_FAILED', message: 'plain' }));
+  assert.deepEqual(runtime.getInstance(INSTANCE_KEY).error, { code: 'DELIVERY_FAILED', message: 'plain' });
+});
+
 test('clearSession drops one session without touching another', () => {
   const { transport, runtime } = setup();
   transport.injectRenderFrame(demoRenderFrame());
