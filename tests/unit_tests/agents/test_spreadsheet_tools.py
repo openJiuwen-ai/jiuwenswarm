@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -312,3 +313,221 @@ async def test_read_excel_last_page_reports_total_rows(tmp_path: Path) -> None:
     })
 
     assert "Showing rows 2-2 of 2" in result
+
+
+def _wide_rows(count: int) -> list[list[str]]:
+    """Build data rows whose rendered page exceeds the default max_chars."""
+    return [[f"r{i}"] + [f"{i}-" + "x" * 100] * 10 for i in range(1, count + 1)]
+
+
+def _visible_row_ids(output: str) -> list[int]:
+    """Return the data row ids rendered in a read_spreadsheet Markdown table."""
+    return [int(m) for m in re.findall(r"^\| r(\d+) \|", output, re.MULTILINE)]
+
+
+async def _read_all_pages(file_path: Path, max_pages: int = 20) -> list[int]:
+    """Follow next-page hints until exhausted and return every row id seen."""
+    seen: list[int] = []
+    start_row = 1
+    for _ in range(max_pages):
+        output = await read_spreadsheet.invoke(
+            {"file_path": str(file_path), "start_row": start_row}
+        )
+        assert len(output) <= 30_000
+        ids = _visible_row_ids(output)
+        assert ids, output[:300]
+        shown = re.search(r"Showing rows (\d+)-(\d+)", output)
+        assert shown is not None
+        assert (int(shown.group(1)), int(shown.group(2))) == (ids[0], ids[-1])
+        seen.extend(ids)
+        hint = re.search(r"`start_row=(\d+)`", output)
+        if hint is None:
+            return seen
+        assert int(hint.group(1)) == ids[-1] + 1
+        start_row = int(hint.group(1))
+    raise AssertionError("pagination did not finish")
+
+
+@pytest.mark.asyncio
+async def test_read_csv_truncation_reports_shown_rows_and_next_page(tmp_path: Path) -> None:
+    """Verify a page cut by max_chars states the rows shown and how to continue."""
+    csv_file = tmp_path / "wide.csv"
+    lines = [",".join(["id"] + [f"c{j}" for j in range(10)])]
+    lines += [",".join(row) for row in _wide_rows(120)]
+    csv_file.write_text("\n".join(lines), encoding="utf-8")
+
+    first = await read_spreadsheet.invoke({"file_path": str(csv_file)})
+    ids = _visible_row_ids(first)
+    assert 1 < len(ids) < 50
+    assert f"(CSV, Showing rows 1-{ids[-1]} of 120)" in first
+    assert f"`start_row={ids[-1] + 1}`" in first
+    assert "max_chars=30000" in first
+    assert "[Output truncated at" not in first
+
+    assert await _read_all_pages(csv_file) == list(range(1, 121))
+
+
+@pytest.mark.asyncio
+async def test_read_excel_truncation_reports_shown_rows_and_next_page(tmp_path: Path) -> None:
+    """Verify Excel pages cut by max_chars, including the last page, stay continuous."""
+    excel_file = tmp_path / "wide.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Data"
+    sheet.append(["id"] + [f"c{j}" for j in range(10)])
+    for row in _wide_rows(60):
+        sheet.append(row)
+    workbook.create_sheet(title="Other").append(["a"])
+    workbook.save(str(excel_file))
+
+    # The final page (rows 31-60, total known) still needs a hint once cut short.
+    last = await read_spreadsheet.invoke(
+        {"file_path": str(excel_file), "start_row": 31, "max_rows": 30}
+    )
+    ids = _visible_row_ids(last)
+    assert ids[0] == 31 and ids[-1] < 60
+    assert f"Showing rows 31-{ids[-1]} of 60)" in last
+    assert f"`start_row={ids[-1] + 1}`" in last
+    assert "[Tip: Pass `sheet_name` to read data from other available sheets.]" in last
+    assert len(last) <= 30_000
+
+    assert await _read_all_pages(excel_file) == list(range(1, 61))
+
+
+_RETRY_HINT = "and a larger `max_chars` (up to 100000) to read it in full.]"
+
+
+@pytest.mark.asyncio
+async def test_read_csv_single_long_row_asks_for_larger_max_chars(tmp_path: Path) -> None:
+    """Verify a row larger than max_chars is flagged, never skipped via start_row+1."""
+    csv_file = tmp_path / "huge_row.csv"
+    header = ",".join(f"c{j}" for j in range(20))
+    rows = [",".join([f"r{i}"] + ["y" * 120] * 19) for i in (1, 2)]
+    csv_file.write_text("\n".join([header] + rows), encoding="utf-8")
+
+    for start_row in (1, 2):
+        result = await read_spreadsheet.invoke(
+            {"file_path": str(csv_file), "max_chars": 1_000, "start_row": start_row}
+        )
+        assert len(result) <= 1_000
+        assert f"Showing rows {start_row}-{start_row} of 2, row {start_row} truncated)" in result
+        assert "[Output truncated at 1000 chars.]" in result
+        assert result.endswith(
+            f"[Note: Row {start_row} does not fit in max_chars=1000 and is shown truncated. "
+            f"Call `read_spreadsheet` with `start_row={start_row}` " + _RETRY_HINT
+        )
+        assert f"start_row={start_row + 1}" not in result
+
+    full = await read_spreadsheet.invoke(
+        {"file_path": str(csv_file), "max_chars": 100_000, "max_rows": 1}
+    )
+    assert "Showing rows 1-1 of 2" in full
+    assert "truncated" not in full
+    assert "`start_row=2`" in full
+
+
+@pytest.mark.asyncio
+async def test_read_excel_header_wider_than_max_chars(tmp_path: Path) -> None:
+    """Verify a header wider than max_chars does not claim a row was shown."""
+    excel_file = tmp_path / "wide_header.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Data"
+    sheet.append([f"h{j}-" + "z" * 110 for j in range(20)])
+    sheet.append(["r1"] + ["v"] * 19)
+    sheet.append(["r2"] + ["v"] * 19)
+    workbook.save(str(excel_file))
+
+    result = await read_spreadsheet.invoke(
+        {"file_path": str(excel_file), "max_chars": 1_000}
+    )
+    assert len(result) <= 1_000
+    assert "(Showing rows 1-1 of 2, row 1 truncated)" in result
+    assert "| r1 |" not in result
+    assert "[Output truncated at 1000 chars.]" in result
+    assert result.endswith(
+        "[Note: Row 1 does not fit in max_chars=1000 and is shown truncated. "
+        "Call `read_spreadsheet` with `start_row=1` " + _RETRY_HINT
+    )
+    assert "start_row=2" not in result
+
+
+@pytest.mark.asyncio
+async def test_read_csv_oversized_row_at_max_chars_ceiling_moves_on(tmp_path: Path) -> None:
+    """Verify a row that cannot fit even at the max_chars ceiling is skipped, not retried."""
+    csv_file = tmp_path / "ceiling.csv"
+    header = ",".join(f"c{j}" for j in range(900))
+    long_row = ",".join(["w" * 120] * 900)
+    csv_file.write_text("\n".join([header, long_row, "short", long_row]), encoding="utf-8")
+
+    first = await read_spreadsheet.invoke(
+        {"file_path": str(csv_file), "max_chars": 100_000}
+    )
+    assert len(first) <= 100_000
+    assert "Showing rows 1-1 of 3, row 1 truncated)" in first
+    assert first.endswith(
+        "[Note: Row 1 does not fit in max_chars=100000 (the maximum) and cannot be shown "
+        "in full. Call `read_spreadsheet` with `start_row=2` to read the next rows.]"
+    )
+    assert "larger `max_chars`" not in first
+
+    last = await read_spreadsheet.invoke(
+        {"file_path": str(csv_file), "max_chars": 100_000, "start_row": 3}
+    )
+    assert len(last) <= 100_000
+    assert "Showing rows 3-3 of 3, row 3 truncated)" in last
+    assert last.endswith(
+        "[Note: Row 3 does not fit in max_chars=100000 (the maximum) "
+        "and cannot be shown in full.]"
+    )
+    assert "start_row=" not in last
+
+
+@pytest.mark.asyncio
+async def test_read_excel_oversized_row_with_unknown_total(tmp_path: Path) -> None:
+    """Verify the truncated-row summary reads cleanly when the total is unknown."""
+    excel_file = tmp_path / "unknown_total.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append([f"c{j}" for j in range(20)])
+    sheet.append(["r1"] + ["y" * 120] * 19)
+    sheet.append(["r2"] + ["y" * 120] * 19)
+    sheet.append(["r3"])
+    workbook.save(str(excel_file))
+
+    result = await read_spreadsheet.invoke(
+        {"file_path": str(excel_file), "max_chars": 1_000, "start_row": 2, "max_rows": 1}
+    )
+    assert len(result) <= 1_000
+    assert "(Showing rows 2-2, row 2 truncated)**" in result
+    assert "Call `read_spreadsheet` with `start_row=2` and a larger `max_chars`" in result
+
+
+@pytest.mark.asyncio
+async def test_read_spreadsheet_untruncated_output_unchanged(tmp_path: Path) -> None:
+    """Verify pages within max_chars keep the exact pre-existing format."""
+    csv_file = tmp_path / "small.csv"
+    csv_file.write_text("ID,Value\n1,a\n2,b\n3,c\n", encoding="utf-8")
+
+    result = await read_spreadsheet.invoke(
+        {"file_path": str(csv_file), "max_rows": 2}
+    )
+    assert result == (
+        "**File: small.csv (CSV, Showing rows 1-2 of 3)**\n\n"
+        "| ID | Value |\n| --- | --- |\n| 1 | a |\n| 2 | b |\n\n"
+        "[Note: Additional rows available. Call `read_spreadsheet` with "
+        "`start_row=3` to read the next page.]"
+    )
+
+    excel_path = _create_sample_excel(tmp_path)
+    excel_result = await read_spreadsheet.invoke(
+        {"file_path": str(excel_path), "max_rows": 1}
+    )
+    assert excel_result == (
+        "**File: company_data.xlsx | Sheet: Employees (Showing rows 1-1)**\n"
+        "Sheets: **[Employees]** (active), Finances\n\n"
+        "| ID | Name | Department |\n| --- | --- | --- |\n| 1 | Alice | R&D |\n\n"
+        "[Note: Additional rows available in sheet 'Employees'. "
+        "Call `read_spreadsheet` with `start_row=2` to inspect more.]\n"
+        "[Tip: Pass `sheet_name` to read data from other available sheets.]"
+    )
