@@ -2,7 +2,12 @@
 
 import { buildManualDesignerNode, templateForAssetKind } from './designerCanvasNodes';
 import { uniqueAssetFilename } from './designerAssetLibraryStore';
-import { localPathToFileUri, uploadDesignerAsset } from './designerAssetUrl';
+import {
+  DESIGNER_UPLOAD_MAX_BYTES,
+  DESIGNER_VIDEO_UPLOAD_MAX_BYTES,
+  localPathToFileUri,
+  uploadDesignerAsset,
+} from './designerAssetUrl';
 import type { AssetRef, DesignerGraphNode } from './executionGraphTypes';
 import { isUploadedMediaNode } from './mediaNodeConfig';
 
@@ -13,9 +18,8 @@ export const DESIGNER_UPLOAD_ACCEPT = 'image/*,video/*,audio/*';
 /** Error message thrown for files over the upload limit; the server answers with the same code. */
 export const DESIGNER_UPLOAD_TOO_LARGE = 'file_too_large';
 
-// Mirror MAX_DESIGNER_UPLOAD_BYTES / MAX_DESIGNER_VIDEO_UPLOAD_BYTES in designer_upload_http.py.
-const DESIGNER_UPLOAD_MAX_BYTES = 32 * 1024 * 1024;
-const DESIGNER_VIDEO_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+// 上限与 designer_upload_http.py 的 MAX_DESIGNER_UPLOAD_BYTES /
+// MAX_DESIGNER_VIDEO_UPLOAD_BYTES 对齐；单一事实源在 designerAssetUrl.ts。
 
 export function isDesignerUploadTooLarge(file: Pick<File, 'size' | 'type'>): boolean {
   const isVideo = file.type.toLowerCase().startsWith('video/');
