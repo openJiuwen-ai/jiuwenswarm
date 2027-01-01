@@ -118,7 +118,7 @@ while time.monotonic()-start<1.2: pass
 while not (p/'release').exists(): time.sleep(0.01)
 """, timeout_seconds=15)))
         await ready(work / "ready")
-        await wait_until(lambda: bool(observer.leaves))
+        await wait_until(lambda observer=observer: bool(observer.leaves))
         leaf, = observer.leaves
         quota = (leaf / "cpu.max").read_text().strip()
         assert quota == ("25000 100000" if limited else "max 100000"), quota
@@ -171,7 +171,7 @@ finally:
     for pid in pids: os.waitpid(pid,0)
 """, timeout_seconds=15)))
         await ready(work / "ready")
-        await wait_until(lambda: bool(observer.leaves))
+        await wait_until(lambda observer=observer: bool(observer.leaves))
         leaf, = observer.leaves
         assert int((leaf / "pids.max").read_text()) == maximum
         before = counters(leaf / "pids.events")
@@ -180,7 +180,7 @@ finally:
         hit, count = json.loads((work / "done").read_text())
         after = counters(leaf / "pids.events")
         members = list(map(int, (leaf / "cgroup.procs").read_text().split()))
-        await wait_until(lambda: set(members) <= observer.live_pids())
+        await wait_until(lambda members=members, observer=observer: set(members) <= observer.live_pids())
         observer.record("pids", {
             "limit": maximum, "before": before, "after": after, "members": members, "created": count,
         })
@@ -244,7 +244,7 @@ while not (p/'release').exists(): time.sleep(0.01)
         assert (after["oom_kill"] > before["oom_kill"]) == (memory == 80)
         assert (-signal.SIGKILL in codes) == (memory == 80)
         heartbeat = (other / "heartbeat").read_text()
-        await wait_until(lambda: (other / "heartbeat").read_text() != heartbeat)
+        await wait_until(lambda heartbeat=heartbeat: (other / "heartbeat").read_text() != heartbeat)
         assert not b_task.done(), "unrelated in-flight B was stopped by A"
         (work / "release").touch()
         result = await asyncio.wait_for(task, 15)

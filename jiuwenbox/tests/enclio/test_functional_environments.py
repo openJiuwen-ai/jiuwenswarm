@@ -305,7 +305,7 @@ for child in children: os.waitpid(child,0)
                 members = set(map(int, (leaves["pids"] / "cgroup.procs").read_text().split()))
                 from quality_observation import wait_until
 
-                await wait_until(lambda: members <= observer.live_pids())
+                await wait_until(lambda members=members, observer=observer: members <= observer.live_pids())
             if limited and mode in ("cpu", "combined"):
                 assert after["cpu"]["nr_throttled"] > before["cpu"]["nr_throttled"]
             (work / "release").touch()
