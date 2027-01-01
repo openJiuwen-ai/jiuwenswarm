@@ -136,9 +136,10 @@ class Catalog:
         return allowed - denied
 
     @staticmethod
-    def _matches(row: Any, user: User, group: str) -> bool:
+    def _matches(row: Any, user: User, group: str, bot_id: str = "") -> bool:
         return (
-            _active(row) and _matches_agent_rule(row.match_expr, user.user_id, group)
+            _active(row)
+            and _matches_agent_rule(row.match_expr, user.user_id, group, bot_id)
         )
 
     async def contexts(
@@ -163,7 +164,7 @@ class Catalog:
         matched = 0
         for row in await db.execute(query):
             for group, name in user.groups.items():
-                if not self._matches(row, user, group):
+                if not self._matches(row, user, group, bot_id=row.resource_id):
                     continue
                 matched += 1
                 runtime_template_id = self._resolve_runtime(
@@ -249,7 +250,7 @@ class Catalog:
             agent = (await db.execute(select(self.agents).where(
                 self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
-            if agent is None or not self._matches(agent, user, group):
+            if agent is None or not self._matches(agent, user, group, bot_id=bot):
                 return None
         return await self.instance(db, jid)
 
