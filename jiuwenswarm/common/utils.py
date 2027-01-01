@@ -71,6 +71,39 @@ from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common import paths as _paths
 from jiuwenswarm.common.paths import logger
 
+# 兼容导出：0.2.11 重构把 paths 函数改为直连引用后，部分外部插件和历史代码仍
+# 从 jiuwenswarm.common.utils 导入下面这些路径函数。这里补一层只读再导出，避免老
+# 插件在加载阶段直接 ImportError。新增路径函数请直接从 jiuwenswarm.common.paths 导入。
+get_agent_home_dir = _paths.get_agent_home_dir
+get_agent_root_dir = _paths.get_agent_root_dir
+get_agent_sessions_dir = _paths.get_agent_sessions_dir
+get_agent_skills_dir = _paths.get_agent_skills_dir
+get_agent_teams_dir = _paths.get_agent_teams_dir
+get_agent_workspace_dir = _paths.get_agent_workspace_dir
+get_builtin_skills_dir = _paths.get_builtin_skills_dir
+get_checkpoint_dir = _paths.get_checkpoint_dir
+get_config_dir = _paths.get_config_dir
+get_config_file = _paths.get_config_file
+get_cron_jobs_path = _paths.get_cron_jobs_path
+get_deepagent_todo_dir = _paths.get_deepagent_todo_dir
+get_deepagent_user_md_path = _paths.get_deepagent_user_md_path
+get_default_project_session_workspace_dir = _paths.get_default_project_session_workspace_dir
+get_default_project_workspace_dir = _paths.get_default_project_workspace_dir
+get_env_file = _paths.get_env_file
+get_gateway_config_file = _paths.get_gateway_config_file
+get_gateway_config_template = _paths.get_gateway_config_template
+get_heartbeat_jobs_path = _paths.get_heartbeat_jobs_path
+get_logs_dir = _paths.get_logs_dir
+get_package_avatar_cache_dir = _paths.get_package_avatar_cache_dir
+get_project_skills_dirs = _paths.get_project_skills_dirs
+get_root_dir = _paths.get_root_dir
+get_runtime_state_path = _paths.get_runtime_state_path
+get_user_home = _paths.get_user_home
+get_user_workspace_dir = _paths.get_user_workspace_dir
+get_workspace_dir = _paths.get_workspace_dir
+migrate_profile_data_root_layout = _paths.migrate_profile_data_root_layout
+reset_path_caches = _paths.reset_path_caches
+
 _LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
 _LOG_FILE_BACKUP_COUNT = 20
 _JSONL_LOG_LOCK = threading.Lock()
