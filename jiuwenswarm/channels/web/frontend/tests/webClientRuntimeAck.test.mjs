@@ -1784,3 +1784,28 @@ test('worker replacement with failed Team recovery still emits WORKER_EXECUTION_
     FakeWebSocket.instance = previousSocket;
   }
 });
+
+test('a background completion can only settle its owning request', () => {
+  const sessionId = 'background-turn-ownership';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  store.setProcessing(sessionId, true);
+  try {
+    const fixture = roundLifecycleFixture(new webClient.constructor(), sessionId);
+    const complete = turnRequestId => fixture.handler({ payload: {
+      session_id: sessionId,
+      message_origin: 'background_tool_notification',
+      request_id: 'original-request',
+      turn_request_id: turnRequestId,
+      is_processing: false,
+      is_complete: true,
+      runtime_state_revision: 12,
+    } });
+    complete('other-request');
+    assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+    complete('original-request');
+    assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+  } finally {
+    store.removeRuntime(sessionId);
+  }
+});
