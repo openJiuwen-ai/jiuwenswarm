@@ -1333,6 +1333,7 @@ class JiuwenExpertTeamLauncher:
         channel_id: str | None = None,
         share_db_from_team_id: str | None = None,
         team_id: str | None = None,
+        package_version: str | None = None,
         enable_organization: bool | None = None,
         leader_tools: list[Any] | None = None,
         leader_rails: list[Any] | None = None,
@@ -1356,6 +1357,14 @@ class JiuwenExpertTeamLauncher:
         )
         package_dir = await self._locate_group(group_name)
         agent_group_package = await asyncio.to_thread(load_agent_group_package_bundle, package_dir)
+        if package_version is not None:
+            from jiuwenswarm.server.runtime.extension_package_manager import disabled_agent_group_runtimes
+
+            if str(agent_group_package.manifest.get("version") or "") != package_version:
+                raise ValueError("expert group version no longer matches the reservation")
+            disabled = disabled_agent_group_runtimes(agent_group_package)
+            if disabled:
+                raise ValueError(f"Expert team requires disabled runtimes: {', '.join(disabled)}")
         team_id = str(team_id or "").strip() or await self._allocate_team_id()
         runtime = self._get_runtime()
         resolved_channel = _resolve_launch_channel_id(channel_id, session_id)
@@ -1404,7 +1413,7 @@ class JiuwenExpertTeamLauncher:
                 agent, team_id=team_id, limit=quota_limit, owner=quota_owner,
             )
 
-            if donor_backend is not None:
+            if donor_backend is not None or package_version is not None:
                 await self._materialize_expert_team_in_db(
                     agent,
                     team_id=team_id,
@@ -1413,7 +1422,8 @@ class JiuwenExpertTeamLauncher:
                     display_name=display_name,
                     spec=spec,
                 )
-                self._verify_shared_database(agent, donor_backend)
+                if donor_backend is not None:
+                    self._verify_shared_database(agent, donor_backend)
 
             try:
                 save_organization_team_identity(

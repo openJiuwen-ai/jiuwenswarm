@@ -336,6 +336,28 @@ def _seed_valid_agent_group(
     return package
 
 
+def test_remote_organization_directory_returns_portable_avatars(extension_workspace: Path) -> None:
+    from jiuwenswarm.server.runtime.organization_nodes import DirectoryQuery, OrganizationNodes
+
+    package = _seed_valid_agent_group(extension_workspace, "research", under="local")
+    _seed_valid_agent_group(extension_workspace, "other", under="local")
+    for directory in (package, package / "agents" / "leader"):
+        manifest = directory / "manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        manifest.write_text(json.dumps({**data, "avatar": "logo.png"}), encoding="utf-8")
+        Image.new("RGB", (128, 128), "blue").save(directory / "logo.png")
+
+    query = DirectoryQuery(session_id="session", kind="web_groups", allowed_groups=["research"])
+    service = OrganizationNodes.__new__(OrganizationNodes)
+    card, = _run(service._directory(query))
+    assert card["name"] == "research"
+    assert card["avatar"].startswith("data:image/webp;base64,")
+    assert card["members"][0]["avatar"].startswith("data:image/webp;base64,")
+    assert not card["members"][1]["avatar"]
+    local = next(item for item in catalog.list_agent_groups() if item["name"] == "research")
+    assert local["avatar"].startswith("/file-api/download?")
+
+
 def test_group_list_externalizes_large_inline_avatars(
     extension_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,

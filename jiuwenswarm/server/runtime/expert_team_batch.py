@@ -72,8 +72,12 @@ async def _prepare_owner(
 
     owner_group = str(metadata.get("agent_group_name") or "").strip()
     if not owner_id and first_group:
-        owner_group = first_group
-        await _validate_package(owner_group)
+        from jiuwenswarm.server.runtime.organization_nodes import current_org_nodes, uses_organization_directory
+
+        settings = current_org_nodes().settings if uses_organization_directory(session_id) else None
+        if settings is None or settings.expert_group_nodes.get(first_group, settings.node_id) == settings.node_id:
+            owner_group = first_group
+            await _validate_package(owner_group)
     request_metadata = {**metadata, **(request.metadata or {})}
     if owner_group:
         request_metadata["agent_group_name"] = owner_group
@@ -238,6 +242,7 @@ async def _invite_groups(
 ) -> list[dict[str, Any]]:
     """Use durable membership to deduplicate even after a browser/server restart."""
     from jiuwenswarm.server.runtime.team_organization_identity_store import load_organization_team_identity
+    from jiuwenswarm.server.runtime.organization_nodes import uses_organization_directory
 
     existing: dict[str, str] = {}
     if owner_group_name:
@@ -247,6 +252,11 @@ async def _invite_groups(
         name = identity.get("agent_group_name")
         if name:
             existing.setdefault(name, leader.team_id)
+    distributed = uses_organization_directory(session_id)
+    if distributed:
+        from jiuwenswarm.server.runtime.organization_nodes import current_org_nodes
+
+        existing.update(await current_org_nodes().placed_packages(organization.organization_id, session_id, names))
     # The identity file is best effort in the launcher. Live specs provide the
     # fallback while the process is alive; membership still gates every entry.
     for active in await team_runtime.pool.teams_for_session(session_id):
@@ -261,7 +271,8 @@ async def _invite_groups(
             results.append({"agent_group_name": name, "status": "existing", "team_id": existing[name]})
             continue
         try:
-            await _validate_package(name)
+            if not distributed:
+                await _validate_package(name)
             result = await runtime.create_and_invite_expert_team(
                 organization_id=organization.organization_id,
                 owner_team_id=organization.owner_team_id,

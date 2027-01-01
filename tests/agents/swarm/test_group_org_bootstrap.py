@@ -2535,6 +2535,21 @@ async def test_swarm_dissolve_erases_rows_without_stopping_experts(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_distributed_release_failure_preserves_owner_for_retry(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from openjiuwen.agent_teams.organization import PostgresOrgDbContext
+
+    group = _MemoryGroup(monkeypatch, organization_id=ORG)
+    runtime = SimpleNamespace(release_membership=AsyncMock(side_effect=TimeoutError("remote offline")))
+    pool = SimpleNamespace(db_context=Mock(spec=PostgresOrgDbContext), dissolve_organization=AsyncMock())
+    await bootstrap.dissolve_completed_swarm_organization(
+        org_runtime=runtime, task_pool=pool, session_id=SESSION, organization_id=ORG, owner_team_id="leader",
+    )
+    pool.dissolve_organization.assert_not_awaited()
+    assert group.state["organization_id"] == ORG
+
+
+@pytest.mark.asyncio
 async def test_swarm_dissolve_still_clears_the_group_when_live_release_fails(monkeypatch):
     group = _MemoryGroup(
         monkeypatch,

@@ -103,8 +103,8 @@ def cached_package_avatar_url(
     return url
 
 
-def resolve_package_avatar_url(raw: object, *, package_dir: Path | None = None) -> str:
-    """Return a remote URL, a signed HTTP URL for raster images, or a small inline SVG."""
+def resolve_package_avatar_url(raw: object, *, package_dir: Path | None = None, portable: bool = False) -> str:
+    """Use bounded thumbnails instead of node-local download URLs for cross-node catalogs."""
     if not isinstance(raw, str):
         return ""
     value = raw.strip()
@@ -138,6 +138,14 @@ def resolve_package_avatar_url(raw: object, *, package_dir: Path | None = None) 
             data = path.read_bytes()
             if suffix == ".svg":
                 return _inline_svg(data)
+        if portable and data:
+            from .marketplace.hub_avatar_cache import thumbnail
+
+            try:
+                return thumbnail(data)
+            except Exception:  # A malformed image must not hide the Team.
+                logger.debug("Unable to generate portable package avatar", exc_info=True)
+                return ""
         return _cache_avatar(data, suffix) if data else ""
     except (OSError, ValueError):
         logger.debug("Unable to resolve package avatar", exc_info=True)

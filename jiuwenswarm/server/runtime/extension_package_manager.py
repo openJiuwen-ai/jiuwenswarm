@@ -3034,8 +3034,8 @@ async def list_plugin_packages_with_hub(
     )
 
 
-def list_agent_groups(params: dict | None = None) -> list[dict]:
-    """List AgentGroup definitions from resources shelf and user storage."""
+def list_agent_groups(params: dict | None = None, *, remote_groups: set[str] | None = None) -> list[dict]:
+    """List installed groups, limiting cross-node replies to allowed groups with portable avatars."""
     if not _agent_group_catalog_bound():
         return []
     from openjiuwen.agent_teams.experts import load_agent_group_package
@@ -3083,12 +3083,15 @@ def list_agent_groups(params: dict | None = None) -> list[dict]:
 
     cards: list[dict] = []
     for source, package_dir in sorted(candidates, key=newest_first):
+        if remote_groups is not None and package_dir.name not in remote_groups:
+            continue
         try:
             card = _build_agent_group_card(
                 package_dir,
                 source=source,
                 marketplace=market.get(package_dir.name),
                 load_package=load_agent_group_package,
+                portable_avatars=remote_groups is not None,
             )
         except (OSError, ValueError):
             logger.warning(
@@ -3233,6 +3236,7 @@ def _build_agent_group_card(
     marketplace: dict | None,
     load_package: Any,
     include_details: bool = False,
+    portable_avatars: bool = False,
 ) -> dict:
     """Build the public AgentGroup card without leaking paths or prompts.
 
@@ -3271,6 +3275,7 @@ def _build_agent_group_card(
                 "avatar": resolve_package_avatar_url(
                     member_card.avatar if member_card is not None else None,
                     package_dir=package_dir / "agents" / member_id,
+                    portable=portable_avatars,
                 ),
             }
         )
@@ -3308,7 +3313,9 @@ def _build_agent_group_card(
         "tags": tags if isinstance(tags, list) else [],
         "source": source,
         "installed": installed,
-        "avatar": resolve_package_avatar_url(manifest.get("avatar"), package_dir=package_dir),
+        "avatar": resolve_package_avatar_url(
+            manifest.get("avatar"), package_dir=package_dir, portable=portable_avatars,
+        ),
         "memberCount": len(members),
         "members": members,
         "skills": skills,
