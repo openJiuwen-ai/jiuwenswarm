@@ -167,6 +167,8 @@ async def uninstall(package_id: str) -> ActivationReport
 - 仅全部完成才返回 SUCCESS，并在操作锁外通知 inactive callback；清理失败保留 Core 记录供重试。
 - 既无生效记录也无副本：返回 agent-core 的 `EXTENSION_PACKAGE_NOT_INSTALLED`。
 - 被依赖或在途时返回 agent-core 的拒绝结果，不删除文件。
+- 持久 state/store 数据（`<state_dir>/<package_id>/`、store 中该包的数据）只在该 `package_id` 没有其它已安装副本时删除。升级、切换版本、禁用和冲突停用保留数据；卸载单个版本或 Bundle 时，只要还有其它副本（包括状态为 `failed` 但仍在磁盘上的副本、无账本记录的物化副本，以及其它 Bundle 中的同 ID 成员）也保留。已进入 `uninstalling` 的墓碑副本不算剩余副本。
+- 卸载已成功后，持久数据清理失败只记录 warning，卸载结果仍为 SUCCESS。
 
 ### 5.6 重载
 

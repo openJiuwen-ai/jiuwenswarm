@@ -173,7 +173,9 @@ AgentServer 将目录传给 `ExtensionManager(store_dir=...)`，由门面构造
 
 资源回调复用既有视图清理方法，不修改 WebUI 的消息投递与错误语义。
 停机先撤销 Handler，再以 shutdown 原因等待资源清理，成功后释放记录和上下文；安装副本与 store 均保留。
-成功卸载才删除包数据，重载保留数据。Core 的 CRUD 与文件契约引用其 store 规约，不在本仓重复定义。
+成功卸载才删除包数据，重载保留数据。
+
+同一 `package_id` 的持久 state/store 数据按副本归属：升级、切换版本、禁用、冲突停用，以及仍有其它已安装副本（含加载失败但仍在磁盘上的副本、无账本记录的物化副本）时的部分卸载都保留数据；只有最后一个副本被卸载后才删除。卸载完成后的数据清理失败只记 warning，不改变已成功的卸载结果。Core 的 CRUD 与文件契约引用其 store 规约，不在本仓重复定义。
 
 验证入口为 `tests/unit_tests/extensions_v2/test_store_persistence.py`、`test_config.py` 和
 `management/test_management_shutdown.py`；方案见 [F_27 store 持久化](F_27_store-persistence.md)。
