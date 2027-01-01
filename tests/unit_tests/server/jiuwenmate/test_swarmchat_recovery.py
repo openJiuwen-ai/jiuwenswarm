@@ -694,10 +694,18 @@ async def test_aclose_times_out_stuck_accepting_task(tmp_path, monkeypatch):
         await never.wait()
 
     manager.accept_swarmchat_message.side_effect = stuck_accept
-    monkeypatch.setattr(module, "SCAN_TIME_BUDGET_SECONDS", 0.05)
+    # 只把关闭前的排空窗口压短，扫描预算给足。两者都压到 50ms 时，机器一忙
+    # 扫描会在走到 accept 之前就超时，started 永远等不到，用例红的原因与 aclose 无关。
+    monkeypatch.setattr(module, "SCAN_TIME_BUDGET_SECONDS", 30.0)
     monkeypatch.setattr(module, "CLOSE_DRAIN_TIMEOUT_SECONDS", 0.05)
 
-    await bridge.catch_up()
-    assert started.is_set()
-    # aclose must not hang forever on a detached accepting task that never returns.
-    await asyncio.wait_for(bridge.aclose(), timeout=0.5)
+    scan = asyncio.create_task(bridge.catch_up())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=10.0)
+        # aclose 在 catch_up 仍在跑、accept 卡住不返回时也不能 hang。
+        await asyncio.wait_for(bridge.aclose(), timeout=0.5)
+    finally:
+        scan.cancel()
+        # 收尾只做清理：扫描侧在已关闭的桥上可能抛非 CancelledError，
+        # 不能让这类异常盖掉 aclose 的断言结论（否则又是一条与 aclose 无关的偶发红）。
+        await asyncio.gather(scan, return_exceptions=True)
