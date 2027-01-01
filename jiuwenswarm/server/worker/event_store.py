@@ -22,7 +22,7 @@ from agent_gateway.common.session_message import SESSION_MESSAGE_OWNER_SCOPE_MET
 from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.schema.message import BACKGROUND_TASK_METHODS, ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
 from jiuwenswarm.server.ipc.protocol import load_agent_request, request_scope
 
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 _INTERACTION_MARKERS = ("ask_user", "permission", "approval", "interrupted")
 _SESSION_INSPECTION_METHODS = frozenset({
+    *BACKGROUND_TASK_METHODS,
     ReqMethod.HISTORY_GET,
     ReqMethod.TEAM_LIST,
     ReqMethod.ORG_SNAPSHOT,

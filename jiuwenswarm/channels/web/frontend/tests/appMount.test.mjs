@@ -267,19 +267,15 @@ test('personal switches the saved Agent conversation to Team and restores its ro
   const created = [];
   const switches = [];
   const reads = [];
-  const finalListeners = new Set();
+  let emit;
+  let panelReads = 0;
   await withMountedApp({
     edition: 'personal',
     setupClient(client) {
       client.getState = () => 'ready';
       client.connect = async () => {};
       client.sendFireAndForget = async () => {};
-      const subscribe = client.on.bind(client);
-      client.on = (event, listener) => {
-        if (event !== 'chat.final') return subscribe(event, listener);
-        finalListeners.add(listener);
-        return () => finalListeners.delete(listener);
-      };
+      emit = (event, payload) => client.injectEvent({ type: 'event', event, payload: { session_id: sessionId, ...payload } });
       client.request = async (method, params) => {
         switch (method) {
           case 'session.create':
@@ -287,6 +283,9 @@ test('personal switches the saved Agent conversation to Team and restores its ro
             return { session_id: sessionId };
           case 'session.get_metadata':
             return { session_id: sessionId, mode: 'agent', message_count: 1, is_processing: false };
+          case 'background_task.list':
+            panelReads++;
+            return { session_id: sessionId, agent_id: 'a', run_generation: 1, tasks: [] };
           case 'mode.set':
             switches.push(params);
             return { mode: params.mode, changed: true };
@@ -308,16 +307,24 @@ test('personal switches the saved Agent conversation to Team and restores its ro
       assert.equal(window.location.pathname, `/chat/${sessionId}`);
       assert.deepEqual(reads, []);
       await act(async () => {
-        for (const listener of finalListeners) {
-          listener({ type: 'event', event: 'chat.final', payload: { session_id: sessionId, content: 'Done' } });
-        }
+        emit('chat.final', { content: 'Done' });
+        // Only a committed processing status releases the mode selector.
+        emit('chat.processing_status', { is_processing: false, is_complete: true, runtime_state_revision: 1 });
       });
+      assert.ok(panelReads > 0);
+      const beforeSwitch = panelReads;
       await selectTeamMode(window);
       assert.deepEqual(switches, [{
         session_id: sessionId, mode: 'team.work.normal', expected_mode: 'agent.work.normal',
       }]);
       assert.equal(window.location.pathname, `/chat/${sessionId}`);
       assert.deepEqual(reads, [['team.history.get', sessionId], ['team.snapshot', sessionId]]);
+      await act(async () => emit('background_task.changed', {
+        content: JSON.stringify({ session_id: sessionId, agent_id: 'a', run_generation: 1 }),
+      }));
+      assert.equal(panelReads, beforeSwitch);
+      assert.equal(byId('tool-panel-background'), null);
+      assert.equal(byId('chat-panel-move-to-background'), null);
       const members = byId('tool-panel-team-members-pane')
         .querySelectorAll('[data-testid="team-area-task-planning-task-title"]');
       assert.deepEqual(Array.from(members, row => row.textContent), ['@writer Writer']);

@@ -5578,6 +5578,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
       webClient.on('chat.tool_update', ({ payload }) => {
+        // The active session's background task subscription owns handoff candidates.
+        if (typeof payload.can_move_to_background === 'boolean') return;
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         applyToolUpdatePayload(sessionId, payload);

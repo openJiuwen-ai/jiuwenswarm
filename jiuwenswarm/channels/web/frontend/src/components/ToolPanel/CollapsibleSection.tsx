@@ -39,6 +39,7 @@ interface CollapsibleSectionProps {
   showCollapseButton?: boolean;
   dataTestId?: string;
   defaultCollapsed?: boolean;
+  unmountOnCollapse?: boolean;
   autoExpandOnContent?: boolean;
   expanded?: boolean;
 }
@@ -56,6 +57,7 @@ export function CollapsibleSection({
   showCollapseButton = true,
   dataTestId = 'collapsible-section',
   defaultCollapsed = false,
+  unmountOnCollapse = false,
   autoExpandOnContent = false,
   expanded: expandedProp = false,
 }: CollapsibleSectionProps) {
@@ -109,6 +111,9 @@ export function CollapsibleSection({
           </span>
           {showCollapseButton && (
             <button
+              type="button"
+              aria-label={title}
+              aria-expanded={!collapsed}
               onClick={e => {
                 e.stopPropagation();
                 handleToggleCollapse();
@@ -135,7 +140,7 @@ export function CollapsibleSection({
         )}
       </div>
       <div className="collapsible-section__content flex-1 min-h-0" data-testid={`${dataTestId}-content`} style={collapsed ? { display: 'none' } : undefined}>
-        {children}
+        {collapsed && unmountOnCollapse ? null : children}
         {showExpandAll && (
           <div className="collapsible-section__expand-all" data-testid={`${dataTestId}-expand-all`}>
             <button onClick={handleExpandAll} className="w-full text-left text-xs text-text-muted hover:text-text pt-4 pb-0">
