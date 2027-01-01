@@ -298,6 +298,119 @@ async def test_unsupported_inputs_fail_without_dispatch(setup_runtime, params):
     runtime._prepare_chat_turn.assert_not_awaited()
 
 
+@pytest.fixture
+def persisted_input(tmp_path, monkeypatch):
+    """Start with real IM metadata and no registration in the new Runtime."""
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    sessions = tmp_path / "agent" / "sessions"
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
+    req = request("after-restart")
+    req.channel_id = "feishu"
+    req.session_id = "feishu-restart"
+    session_metadata.init_session_metadata(
+        session_id=req.session_id, channel_id=req.channel_id, mode="agent", persist_session=True,
+    )
+    yield req
+    session_metadata.remove_session_metadata_cache(req.session_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_mode", ["steer", "follow_up"])
+@pytest.mark.parametrize("unary", [False, True])
+async def test_persisted_input_reclaims_idle_session(setup_runtime, persisted_input, input_mode, unary):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    runtime, agent, manager = setup_runtime
+    req = persisted_input
+    req.params["input_mode"] = input_mode
+    req.is_stream = not unary
+    assert runtime._session_coordinator.snapshot_session(req.session_id) is None
+    agent.release.set()
+
+    events = await runtime.invoke(req) if unary else await collect(runtime.stream(req))
+
+    assert [e.event_type for e in events] == (["chat.final"] if unary else ["runtime.accepted", "chat.final"])
+    if not unary:
+        assert events[0].payload["input_delivery"] == "chat"
+        assert events[0].payload["execution_id"] == events[1].payload["execution_id"]
+    assert all(e.session_id == req.session_id for e in events)
+    assert runtime._session_coordinator.snapshot_session(req.session_id).channel_id == req.channel_id
+    assert lifecycle.state("session", req.session_id)["runtime_owner"] == lifecycle.current_runtime_owner()
+    runtime._prepare_chat_turn.assert_awaited_once()
+    manager.get_agent_for_session_nowait.assert_not_called()
+    assert not agent.delivered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unary", [False, True])
+@pytest.mark.parametrize(("kind", "reason"), [
+    ("bound", "targeted execution has ended or changed"),
+    ("image", "image supplemental input requires an active execution"),
+])
+async def test_persisted_input_keeps_idle_target_checks(setup_runtime, persisted_input, monkeypatch, kind, reason, unary):
+    from jiuwenswarm.runtime.session_input import SessionInputTargetError
+    from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
+
+    runtime, agent, _ = setup_runtime
+    req = persisted_input
+    req.is_stream = not unary
+    before = lifecycle.state("session", req.session_id)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_default_equipment_mcp_names", lambda: ["docs"])
+    assert session_metadata.get_session_equipment(req.session_id, cache_bust=True) == {}
+    if kind == "bound":
+        req.params["expected_execution_id"] = "previous-execution"
+    else:
+        req.params["media_items"] = [{
+            "type": "image", "path": "uploads/shot.png", "filename": "shot.png", "mime_type": "image/png",
+        }]
+
+    with pytest.raises(SessionInputTargetError, match=reason):
+        if unary:
+            await runtime.invoke(req)
+        else:
+            async for event in runtime.stream(req):
+                pytest.fail(f"unexpected event before rejection: {event.event_type}")
+    assert session_metadata.get_session_equipment(req.session_id, cache_bust=True) == {}
+    assert lifecycle.state("session", req.session_id) == before
+    assert runtime._session_coordinator.snapshot_session(req.session_id) is None
+    runtime._prepare_chat_turn.assert_not_awaited()
+    assert not agent.delivered
+
+
+@pytest.mark.asyncio
+async def test_persisted_input_cannot_claim_another_channel(setup_runtime, persisted_input):
+    runtime, agent, _ = setup_runtime
+    persisted_input.channel_id = "other"
+    with pytest.raises(RuntimeStateError, match="not owned"):
+        await collect(runtime.stream(persisted_input))
+    assert runtime._session_coordinator.snapshot_session(persisted_input.session_id) is None
+    runtime._prepare_chat_turn.assert_not_awaited()
+    assert not agent.delivered
+
+
+@pytest.mark.asyncio
+async def test_persisted_input_respects_live_runtime_owner(setup_runtime, persisted_input, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    runtime, agent, _ = setup_runtime
+    session_id = persisted_input.session_id
+    owner = lifecycle.current_runtime_owner()
+    owner["pid"] += 1
+    with lifecycle.resource_lock("session", session_id):
+        state = lifecycle.state("session", session_id)
+        state["runtime_owner"] = owner
+        lifecycle.save_locked("session", session_id, state)
+    monkeypatch.setattr(lifecycle, "runtime_owner_alive", lambda candidate: candidate == owner)
+
+    with pytest.raises(lifecycle.LifecycleError, match="another live AgentServer"):
+        await collect(runtime.stream(persisted_input))
+    assert lifecycle.state("session", session_id)["runtime_owner"] == owner
+    assert runtime._session_coordinator.snapshot_session(session_id) is None
+    runtime._prepare_chat_turn.assert_not_awaited()
+    assert not agent.delivered
+
+
 @pytest.mark.asyncio
 async def test_unowned_input_does_not_create_another_agent(setup_runtime):
     runtime, agent, _ = setup_runtime
