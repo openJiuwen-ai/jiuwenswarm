@@ -2,6 +2,9 @@ import type { Session, WsEvent } from '../../types';
 import type { WebUIComponentEvent, WebUIWireNode, WebUIPreferenceBinding } from '../webui/contracts/wire.js';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
+import type { ConversationQuery } from '../chatTimeline/conversationQueries';
+
+export type { ConversationQuery };
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 /** Relative to RPC params. Array entries are literal keys, including any dots. */
@@ -157,6 +160,16 @@ export interface WebUIOps {
   };
   readonly assets: { url(packagePath: string): string };
   readonly conversationInput: { setDraft(text: string): Promise<void> };
+  /**
+   * The questions of the conversation a session view is shown in. Only a mounted session view of a host
+   * that provides the capability can use it; elsewhere both calls reject as unavailable.
+   */
+  readonly conversation: {
+    /** Every question loaded for this conversation, oldest first, including unpublished history. */
+    queries(): Promise<ConversationQuery[]>;
+    /** Bring the timeline to the row of a key `queries()` returned. `false` when it is not one of them. */
+    reveal(key: string): Promise<boolean>;
+  };
   readonly messages: {
     send(name: string, payload: JsonValue): Promise<JsonValue>;
     /** Dispatch within the current Handler task using yield*. */

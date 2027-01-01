@@ -23,6 +23,8 @@ const {
   pageInvocation,
   retainViewAddress,
   subscribeWsEvents,
+  notifyConversationQueriesChanged,
+  setActiveConversationQuery,
   webClient,
   webUIInstanceKey,
   WebUIHost,
@@ -1223,3 +1225,116 @@ test('message slots only receive session frames matching their instanceKey reque
   unmountS1R2();
   unmountS2R1();
 });
+
+// ---- The host session event for the questions of a conversation ----
+
+const NAVIGATOR_SOURCE = `
+    export const seen = [];
+    export function register(registrar) {
+      registrar.registerEventHandler('ui.ready', (_event, ops) => { seen.push(['ready', ops.page.sessionId]); },
+        { viewId: 'sample' });
+      registrar.registerWsEventHandler('conversation.queries', (frame, ops) => {
+        seen.push([frame.event, { ...frame.payload }, ops.page.sessionId, Object.keys(frame).sort().join()]);
+      }, { viewId: 'sample' });
+    }`;
+
+test('conversation.queries reaches a subscribed view when the host changes its questions, without a Web Client',
+  async (t) => {
+    const page = await mountPage(t,
+      [{ ...descriptor('pkg.one', [view('sample', HEADER, 'session')]), source: NAVIGATOR_SOURCE }],
+      { events: null });
+    const seen = page.plugins['pkg.one'].seen;
+    await until(() => seen.length === 1, 'the view is ready without a Web Client');
+    const settled = () => act(async () => { await settle(); });
+    const revision = notifyConversationQueriesChanged('s1');
+    await settled();
+    assert.deepEqual(seen, [
+      ['ready', 's1'],
+      ['conversation.queries', { session_id: 's1', revision }, 's1', 'event,payload,type'],
+    ], 'the frame names the event and carries the session and its revision');
+    const before = seen.length;
+    notifyConversationQueriesChanged('s2');
+    await settled();
+    assert.equal(seen.length, before, 'a change of another conversation is not delivered');
+    // The host comes to show another conversation: only that conversation is delivered from now on.
+    await page.render({ header: 's2' });
+    await until(() => seen.at(-1)?.[0] === 'ready' && seen.at(-1)?.[1] === 's2', 'the view is shown in s2');
+    notifyConversationQueriesChanged('s1');
+    await settled();
+    const second = notifyConversationQueriesChanged('s2');
+    await settled();
+    assert.deepEqual(seen.slice(before), [
+      ['ready', 's2'],
+      ['conversation.queries', { session_id: 's2', revision: second }, 's2', 'event,payload,type'],
+    ]);
+    await page.unmount();
+    const afterUnmount = seen.length;
+    notifyConversationQueriesChanged('s2');
+    await settled();
+    assert.equal(seen.length, afterUnmount, 'an unmounted view receives nothing');
+  });
+
+test('the host event is not subscribed on the Web Client and is delivered next to real frames', async (t) => {
+  const page = await mountPage(t, [
+    {
+      ...descriptor('pkg.one', [view('sample', HEADER, 'session')]),
+      source: `
+    export const seen = [];
+    export function register(registrar) {
+      ${READY('sample')}
+      registrar.registerWsEventHandler('${USAGE}', (frame) => { seen.push([frame.event, frame.payload.request_id]); },
+        { viewId: 'sample' });
+      registrar.registerWsEventHandler('conversation.queries', (frame) => { seen.push([frame.event, frame.payload.revision]); },
+        { viewId: 'sample' });
+    }`,
+    },
+  ]);
+  const seen = page.plugins['pkg.one'].seen;
+  const { client } = page;
+  await until(() => client.subscriptions(USAGE) === 1, 'the view listens for its socket event');
+  assert.equal(client.listeners(), 1, 'the host event needs no listener on the Web Client');
+  let revision;
+  await act(async () => {
+    client.send(usage('s1', 'one'));
+    revision = notifyConversationQueriesChanged('s1');
+    await settle();
+  });
+  assert.deepEqual(seen, [[USAGE, 'one'], ['conversation.queries', revision]],
+    'both kinds of event reach their handlers');
+  await page.unmount();
+  assert.equal(client.listeners(), 0);
+});
+
+test('conversation.current_query reaches a subscribed view when the question at the reading position changes',
+  async (t) => {
+    const settleFrames = () => act(async () => { await settle(); });
+    const page = await mountPage(t, [
+      { ...descriptor('pkg.one', [view('sample', HEADER, 'session')]), source: `
+    export const seen = [];
+    export const state = { ready: false };
+    export function register(registrar) {
+      registrar.registerEventHandler('ui.ready', () => { state.ready = true; }, { viewId: 'sample' });
+      registrar.registerWsEventHandler('conversation.current_query', (frame, ops) => {
+        seen.push([ops.page.sessionId, frame.payload.key]);
+      }, { viewId: 'sample' });
+    }` },
+    ]);
+    const { seen, state } = page.plugins['pkg.one'];
+    await until(() => state.ready, 'the view is ready');
+    await settleFrames();
+    await act(async () => { setActiveConversationQuery('s1', 'q-1'); });
+    await settleFrames();
+    assert.deepEqual(seen, [['s1', 'q-1']], 'the frame names the question at the reading position');
+    const before = seen.length;
+    await act(async () => { setActiveConversationQuery('s1', 'q-1'); });
+    await settleFrames();
+    assert.equal(seen.length, before, 'the same question is not announced again');
+    await act(async () => { setActiveConversationQuery('s1', null); });
+    await settleFrames();
+    assert.deepEqual(seen.at(-1), ['s1', null], 'leaving every question behind announces no current question');
+    await page.unmount();
+    const afterUnmount = seen.length;
+    await act(async () => { setActiveConversationQuery('s1', 'q-2'); });
+    await settleFrames();
+    assert.equal(seen.length, afterUnmount, 'an unmounted view receives nothing');
+  });

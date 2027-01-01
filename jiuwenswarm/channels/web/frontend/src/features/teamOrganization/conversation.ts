@@ -80,12 +80,32 @@ export function organizationOwnerStopTarget(sessionId: string): string | null {
   return !runtime?.selectedTeamId || runtime.selectedTeamId === ownerId ? ownerId : null;
 }
 
+function resolveOrganizationConversationKey(
+  sessionId: string | null,
+  enabled: boolean,
+  teams: ReturnType<typeof useTeamSelectorStore.getState>['runtimes'][string]['teams'] | undefined,
+  selectedId: string | null | undefined,
+): string {
+  const team = teams?.find((item) => item.team_id === selectedId);
+  return conversationKey(sessionId ?? '', enabled && team && !team.is_owner ? team.team_id : null);
+}
+
 export function useOrganizationConversationKey(sessionId: string | null): string {
   const enabled = useTeamOrganizationUiEnabled();
   const selectedId = useTeamSelectorStore((state) => (sessionId ? state.runtimes[sessionId]?.selectedTeamId : null));
   const teams = useTeamSelectorStore((state) => (sessionId ? state.runtimes[sessionId]?.teams : undefined));
-  const team = teams?.find((item) => item.team_id === selectedId);
-  return conversationKey(sessionId ?? '', enabled && team && !team.is_owner ? team.team_id : null);
+  return resolveOrganizationConversationKey(sessionId, enabled, teams, selectedId);
+}
+
+/** The conversation a session shows, read outside a render; the same rule as the hook above. */
+export function organizationConversationKey(sessionId: string): string {
+  const runtime = useTeamSelectorStore.getState().runtimes[sessionId];
+  return resolveOrganizationConversationKey(
+    sessionId,
+    isTeamOrganizationUiEnabled(),
+    runtime?.teams,
+    runtime?.selectedTeamId,
+  );
 }
 
 export async function sendExpertMessage(

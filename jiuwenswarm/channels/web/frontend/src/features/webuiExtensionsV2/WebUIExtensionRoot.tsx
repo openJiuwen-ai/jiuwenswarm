@@ -20,6 +20,7 @@ import { beginPlaybackCheck, type PlaybackCheck } from './playbackSelection';
 import { combineSignals } from './combineSignals';
 import { NeutralBrand, STATIC_NEUTRAL_ID } from '../webui/react/WebUISplashGate';
 import { WebUIExtensionView, type EntryFrameStatus } from './WebUIExtensionView';
+import type { PageHostBindings } from './pageInstances';
 import './extensionHost.css';
 
 interface ExtensionRuntimeContext {
@@ -337,6 +338,8 @@ interface ExtensionSlotProps {
   enterWorkspace?: (signal: AbortSignal) => Promise<void>;
   setDraft?: (text: string) => void;
   setService?: (serviceId: string) => void | Promise<void>;
+  /** Questions of the conversation the views are shown in; only session instances receive it. */
+  conversation?: PageHostBindings['conversation'];
   packageId?: string;
   instanceKey?: string;
   className?: string;

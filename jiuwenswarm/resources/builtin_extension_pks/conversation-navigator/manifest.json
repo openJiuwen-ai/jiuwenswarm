@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "conversation-navigator",
+    "version": "1.0.0",
+    "domain": "webui"
+  },
+  "display": {
+    "name": {
+      "zh": "对话定位",
+      "en": "Conversation navigator"
+    },
+    "description": {
+      "zh": "浮在对话右侧列出当前会话的用户提问，点击即可定位到对应消息。",
+      "en": "Lists the questions of the current conversation in a panel over the chat and brings the timeline to the one you pick."
+    }
+  },
+  "frontend": {
+    "entry": "assets/index.mjs"
+  },
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution",
+        "id": "panel",
+        "slot": "conversation.panel.right",
+        "scope": "session",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      }
+    ]
+  }
+}

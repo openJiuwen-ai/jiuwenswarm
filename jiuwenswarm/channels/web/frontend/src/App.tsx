@@ -10,7 +10,7 @@ import { hasPendingPlanApproval, HistoryRefreshQueue } from './features/historyR
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
-import { isEnterprise, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
+import { isEnterprise, supportsWebUIExtensions, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
 import {
   isTeamSessionLive,
   mergeLiveTeamMessagesDuringHistory,
@@ -126,6 +126,17 @@ import {
   prefetchHistoryBatches,
 } from './features/historyPagination';
 import { deleteSessionViewport } from './features/chatTimeline/sessionViewportCache';
+import {
+  conversationQueriesFingerprint,
+  getActiveConversationQuery,
+  notifyConversationQueriesChanged,
+  selectConversationQueries,
+} from './features/chatTimeline/conversationQueries';
+import {
+  clearTimelineReveal,
+  requestTimelineReveal,
+  settleTimelineReveal,
+} from './features/chatTimeline/timelineNavigation';
 import { isPlanWireMode, resolvePlanWireMode, stripPlanSuffix } from './features/planMode/wireMode';
 import { commitSessionMode, type SessionModeCommitOutcome } from './features/sessionMode/commitSessionMode';
 import { canSwitchSessionModeInPlace } from './features/sessionMode/inPlaceModeSwitch';
@@ -179,6 +190,7 @@ import {
   UserAnswer,
   ModelEntry,
   type MessageForkPoint,
+  type Message,
   type ModelSelection,
   type Session,
   type WebError,
@@ -328,7 +340,11 @@ import './App.css';
 import { setComfyuiWorkflowEnabled } from './features/designer/comfyuiFeatureConfig';
 import { useAcpSessionStore } from './stores/acpSessionStore';
 import { setTeamOrganizationUiEnabled } from './features/teamOrganization/featureConfig';
-import { organizationOwnerStopTarget } from './features/teamOrganization/conversation';
+import {
+  organizationConversationKey,
+  organizationOwnerStopTarget,
+  useOrganizationConversationKey,
+} from './features/teamOrganization/conversation';
 import {
   isOrganizationOwnerStopped,
   organizationOwnerStateRevision,
@@ -495,6 +511,12 @@ function restoreUnsentInput(sessionId: string, content: string): void {
   useChatStore.getState().setInputValue(sessionId, content);
   window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId, value: content } }));
 }
+
+const EMPTY_MESSAGES: Message[] = [];
+/** 内置页内插件「对话定位」的包标识；它的面板浮在对话右侧，不进入右侧工作区的页签。 */
+const CONVERSATION_NAVIGATOR_PACKAGE_ID = 'conversation-navigator';
+/** 提问少于这个数时不显示刻度导航：一两问的会话不需要定位。 */
+const MIN_NAVIGATOR_QUERIES = 2;
 
 function waitForNextPaint(): Promise<void> {
   return new Promise((resolve) => {
@@ -1476,6 +1498,60 @@ function AppContent({
   const historyPagerMeta = useChatStore((s) => s.runtimes[sessionId]?.historyPagerMeta ?? null);
   const setPaused = useChatStore((s) => s.setPaused);
   const messages = useChatStore((s) => s.runtimes[sessionId]?.messages ?? []);
+  // 对话定位：提问列表与 ChatPanel 读取同一份会话消息。团队会话的运行时键可能带 teamId，
+  // 而 historyPagerMeta 以 sessionId 为键，两者与 ChatTimelineList 的读法保持一致。
+  const organizationKey = useOrganizationConversationKey(sessionId);
+  const conversationMessages = useChatStore((s) => s.runtimes[organizationKey]?.messages ?? EMPTY_MESSAGES);
+  const conversationQueries = useMemo(() => selectConversationQueries(conversationMessages), [conversationMessages]);
+  const conversationQueriesSignature = useMemo(
+    () => conversationQueriesFingerprint(conversationQueries),
+    [conversationQueries],
+  );
+  const conversationQueriesSeenRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!sessionId || sessionId === NEW_CONVERSATION_ID) return;
+    const seen = conversationQueriesSeenRef.current;
+    if (seen.get(sessionId) === conversationQueriesSignature) return;
+    seen.set(sessionId, conversationQueriesSignature);
+    notifyConversationQueriesChanged(sessionId);
+  }, [sessionId, conversationQueriesSignature]);
+
+  /**
+   * 对话定位：把当前会话的时间线定位到某条用户提问。顺序是「校验 → 登记定位请求 → 发布历史批次」，
+   * 时间线随后在目标行出现时滚动并高亮。只发布已写入 chatStore 的批次，不向服务端抓取更多历史。
+   */
+  const revealConversationMessage = useCallback(async (sid: string, key: string): Promise<boolean> => {
+    if (!sid || sid === NEW_CONVERSATION_ID || sessionIdRef.current !== sid) return false;
+    const readMessages = () =>
+      useChatStore.getState().runtimes[organizationConversationKey(sid)]?.messages ?? EMPTY_MESSAGES;
+    const target = selectConversationQueries(readMessages()).find((query) => query.key === key);
+    if (!target) return false;
+    // 先登记：ChatPanel 在订阅回调里同步把阅读意图改为「用户已向上滚动」，早于任何历史发布。
+    const request = requestTimelineReveal(sid, key);
+    const targetBatchSeq = target.historyBatchSeq;
+    if (targetBatchSeq !== undefined) {
+      const isCurrent = () => sessionIdRef.current === sid;
+      const readMeta = () => useChatStore.getState().runtimes[sid]?.historyPagerMeta;
+      if (isCurrent() && (readMeta()?.publishedBatchSeq ?? 0) < targetBatchSeq) setHistoryPrepending(true);
+      try {
+        // 发布期间切换会话时继续推进目标会话的批次，但 historyPrepending 只对当前显示的会话生效。
+        for (;;) {
+          const meta = readMeta();
+          if (!meta || meta.publishedBatchSeq >= targetBatchSeq) break;
+          setHistoryPagerMeta(sid, { ...meta, publishedBatchSeq: meta.publishedBatchSeq + 1 });
+          await waitForNextPaint();
+        }
+      } finally {
+        if (isCurrent()) setHistoryPrepending(false);
+      }
+      if (!isCurrent()) {
+        // 用户已切走：丢弃请求，切回该会话时视口不跳动。
+        settleTimelineReveal(sid, request.nonce);
+        return false;
+      }
+    }
+    return true;
+  }, [setHistoryPagerMeta]);
   const isLoadingHistory = useChatStore((s) => s.runtimes[sessionId]?.isLoadingHistory ?? false);
   const replaceHistoryMessages = useChatStore((s) => s.replaceHistoryMessages);
   const restoreReasoningSegments = useChatStore((s) => s.restoreReasoningSegments);
@@ -1646,27 +1722,71 @@ function AppContent({
   const resetHarnessStore = useHarnessStore((s) => s.reset);
   const isElectron = Boolean(window.jiuwenDesktop?.isElectron);
   const appMarketPreview = useSessionStore(s => s.runtimes[sessionId ?? '']?.appMarketPreview);
+  const conversationNavigatorHost = useMemo(() => ({
+    // 每一项带 active：当前阅读位置对应的提问，列表据此加长它右端的横线。
+    queries: (sid: string) => {
+      const activeKey = getActiveConversationQuery(sid);
+      return selectConversationQueries(
+        useChatStore.getState().runtimes[organizationConversationKey(sid)]?.messages ?? EMPTY_MESSAGES,
+      ).map((query) => (query.key === activeKey ? { ...query, active: true } : query));
+    },
+    reveal: (sid: string, key: string) => revealConversationMessage(sid, key),
+  }), [revealConversationMessage]);
   const webUIPanels = useWebUIPanels({
     slotId: 'conversation.panel.right',
     sessionId: sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null,
     styles: rightPanelWebUIStyles,
     autoOpenEnabled: mode !== 'auto_harness',
+    conversation: conversationNavigatorHost,
   });
+  // 「对话定位」浮在对话右侧中部，不占用右侧工作区：它的面板不进入工作区的页签，其余插件页签照常。
+  const conversationNavigatorPanel = useMemo(() => webUIPanels.panels.find(
+    (panel) => panel.packageId === CONVERSATION_NAVIGATOR_PACKAGE_ID,
+  ) ?? null, [webUIPanels.panels]);
+  const workspacePanelList = useMemo(() => webUIPanels.panels.filter(
+    (panel) => panel.packageId !== CONVERSATION_NAVIGATOR_PACKAGE_ID,
+  ), [webUIPanels.panels]);
+  const workspaceHiddenPanels = useMemo(() => webUIPanels.hiddenPanels.filter(
+    (panel) => panel.packageId !== CONVERSATION_NAVIGATOR_PACKAGE_ID,
+  ), [webUIPanels.hiddenPanels]);
+  const workspacePanels = { ...webUIPanels, panels: workspacePanelList, hiddenPanels: workspaceHiddenPanels };
+  // 刻度导航只在个人版、非 auto_harness、已有会话且内置页内插件已被发现时显示。
+  const conversationNavigatorAvailable = supportsWebUIExtensions()
+    && mode !== 'auto_harness'
+    && sessionId !== NEW_CONVERSATION_ID
+    && conversationNavigatorPanel !== null;
+  const revealCurrentConversationMessage = useCallback(
+    (key: string) => revealConversationMessage(sessionId, key),
+    [revealConversationMessage, sessionId],
+  );
+  // 会话里有两问以上时自动出现竖向刻度；悬停或键盘聚焦展开提问列表，不需要点击入口。
+  const conversationNavigatorFlyout = useMemo(() => (
+    conversationNavigatorPanel && conversationNavigatorAvailable && conversationQueries.length >= MIN_NAVIGATOR_QUERIES
+      ? {
+          title: conversationNavigatorPanel.title || t('chatUi.conversationNavigator'),
+          sessionId,
+          queries: conversationQueries.map((query) => ({ key: query.key, text: query.text })),
+          onReveal: revealCurrentConversationMessage,
+          content: webUIPanels.renderPanel(conversationNavigatorPanel.key),
+        }
+      : undefined
+  ), [conversationNavigatorPanel, conversationNavigatorAvailable, conversationQueries, revealCurrentConversationMessage,
+    webUIPanels.renderPanel, t, sessionId]);
   useEffect(() => {
     const request = webUIPanels.openRequest;
     if (!request || request.sessionId !== sessionId) return;
-    if (mode === 'auto_harness' || !webUIPanels.panels.some((panel) => panel.key === request.key)) {
+    if (mode === 'auto_harness' || !workspacePanelList.some((panel) => panel.key === request.key)) {
       webUIPanels.consumeOpenRequest(request.id, false);
       return;
     }
     handleToggleDetailPanel(true);
-  }, [webUIPanels.openRequest, webUIPanels.consumeOpenRequest, webUIPanels.panels, sessionId, mode, handleToggleDetailPanel]);
+  }, [webUIPanels.openRequest, webUIPanels.consumeOpenRequest, workspacePanelList, sessionId, mode, handleToggleDetailPanel]);
   const toolPanelHasContent = useMemo(() => {
     if (appMarketPreview) return true;
     // Electron 下工具面板始终可达（内置浏览器页签等桌面能力），但新建会话首页
     // 没有任何会话内容，悬浮收起条不应出现（tool-panel-collapsed 首页闪现 bug）。
     if (isElectron) return sessionId !== NEW_CONVERSATION_ID;
-    if (mode !== 'auto_harness' && (webUIPanels.panels.length > 0 || (panelExpanded && panelPreference.panelId))) {
+    if (mode !== 'auto_harness' && (workspacePanelList.length > 0 || (panelExpanded && panelPreference.panelId))) {
       return true;
     }
     const hasMessages = messages.length > 0;
@@ -1682,7 +1802,7 @@ function AppContent({
           || hasMessages
           || hasCodeEnvironment;
     }
-  }, [appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, webUIPanels.panels.length]);
+  }, [appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, workspacePanelList.length]);
   // 单 agent 模式同样复用集群模式的展开布局（百分比宽度 + 可拖拽分割线），
   // 避免右侧面板与聊天面板平分空间导致宽度与集群模式不一致；auto_harness 走收起态分支。
   // 心跳面板打开时，团队/代码审核面板让出右侧工作区（两者互斥，不共同占用宽度）。
@@ -5631,6 +5751,7 @@ function AppContent({
       useGoalStore.getState().removeRuntime(id);
       usePlanStore.getState().removeRuntime(id);
       deleteSessionViewport(id);
+      clearTimelineReveal(id);
     }
     useWorkspaceStore.getState().removeSessions([...deleted]);
     if (routeSessionId && deleted.has(routeSessionId)) {
@@ -6556,6 +6677,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onNavigateToAgents={handleNavigateToAgentManagement}
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
+                        conversationNavigatorFlyout={conversationNavigatorFlyout}
                         permissionProfile={httpReadOnly ? savedPermission?.profile ?? null : composerPermissionProfile}
                         boundTeamPermission={boundTeamPermission}
                         pendingPermissionChange={mode === 'agent' && !!permissionDraft}
@@ -6638,7 +6760,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 {/* Tool Panel / Expanded Team Panel */}
                 {!toolPanelHidden && trajectoryTaskPanelAvailable && !showConversationNotFound && !heartbeatPanelOpen && (
                   <ToolPanel
-                    webUIPanels={webUIPanels}
+                    webUIPanels={workspacePanels}
                     sessionId={sessionId}
                     project={sessionProject}
                     consumeNewSessionPromotion={consumeNewSessionPromotion}

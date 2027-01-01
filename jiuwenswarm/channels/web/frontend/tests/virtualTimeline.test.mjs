@@ -80,6 +80,7 @@ async function fixture({ heights, viewportHeight, initialState, keys: providedKe
   });
   const root = createRoot(scrollRoot);
   let savedState;
+  let extraProps = {};
   const render = () => root.render(h(VirtualTimeline, {
     items: keys.map((key) => ({ key })),
     renderItem: (item) => item.key,
@@ -87,6 +88,7 @@ async function fixture({ heights, viewportHeight, initialState, keys: providedKe
     onSaveState: (state) => { savedState = state; },
     canLoadOlderHistory: false,
     historyRequestKey: 'session:1',
+    ...extraProps,
   }));
   try {
     await act(async () => render());
@@ -94,6 +96,11 @@ async function fixture({ heights, viewportHeight, initialState, keys: providedKe
       scrollRoot,
       indexes: () => Array.from(scrollRoot.querySelectorAll('[data-index]'), (row) => Number(row.dataset.index)),
       rowKeys: () => Array.from(scrollRoot.querySelectorAll('[data-index]'), (row) => row.getAttribute('data-variant')),
+      /** Render again with these props layered over the fixture's. */
+      rerender: async (props) => {
+        extraProps = { ...extraProps, ...props };
+        await act(async () => render());
+      },
       save: async () => {
         await act(async () => root.unmount());
         return savedState;
@@ -289,5 +296,57 @@ test('unmount snapshots use the live DOM offset before a scroll event is dispatc
     initialState: state,
   }, async ({ scrollRoot }) => {
     assert.equal(scrollRoot.scrollTop, 3200);
+  });
+});
+
+test('a reveal scrolls to its row once the row is published, reports it once and marks the row', async () => {
+  const allRows = Array.from({ length: 100 }, (_, index) => `row-${index}`);
+  const items = (keys) => keys.map((key) => ({ key }));
+  await fixture({ heights: Array(100).fill(120), viewportHeight: 600, keys: allRows.slice(20) },
+    async ({ scrollRoot, indexes, rowKeys, rerender }) => {
+      const settled = [];
+      const revealed = () => scrollRoot.querySelector('[data-reveal="target"]')?.getAttribute('data-variant');
+      // The target belongs to a history batch that is not published yet: nothing scrolls, nothing is reported.
+      await rerender({
+        revealRequest: { key: 'row-5', nonce: 7 },
+        highlightKey: 'row-5',
+        onRevealSettled: (key, nonce) => settled.push([key, nonce]),
+      });
+      assert.equal(scrollRoot.scrollTop, 0);
+      assert.deepEqual(settled, []);
+      assert.equal(revealed(), undefined, 'a row that is not rendered carries no mark');
+
+      // The batch is published: the timeline scrolls to the row and reports the request once.
+      await rerender({ items: items(allRows) });
+      assert.deepEqual(settled, [['row-5', 7]]);
+      assert.ok(indexes().includes(5), 'the target row is mounted');
+      assert.equal(revealed(), 'row-5');
+      const top = scrollRoot.querySelector('[data-variant="row-5"]').getBoundingClientRect().top;
+      assert.ok(Math.abs(top) < 2, `the target row starts at the top of the viewport, got ${top}`);
+      assert.equal(scrollRoot.scrollTop, 5 * 128);
+
+      // Rendering again with the same request does not report it a second time.
+      await rerender({ highlightKey: null });
+      assert.deepEqual(settled, [['row-5', 7]]);
+      assert.equal(revealed(), undefined, 'the highlight mark follows highlightKey');
+
+      // A newer request is a new reveal.
+      await rerender({ revealRequest: { key: 'row-10', nonce: 8 } });
+      assert.deepEqual(settled, [['row-5', 7], ['row-10', 8]]);
+      assert.ok(indexes().includes(10), 'the new target row is mounted');
+      assert.equal(scrollRoot.scrollTop, 10 * 128);
+    });
+});
+
+test('a reveal lands on its row when the rows above differ from the estimated height', async () => {
+  // Alternating short and tall rows: the estimate (120) is wrong for every row, as in a real conversation.
+  const heights = Array.from({ length: 200 }, (_, index) => (index % 2 === 0 ? 48 : 320));
+  const target = 150;
+  await fixture({ heights, viewportHeight: 600 }, async ({ scrollRoot, indexes, rerender }) => {
+    await rerender({ revealRequest: { key: `row-${target}`, nonce: 1 }, onRevealSettled: () => {} });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    assert.ok(indexes().includes(target), `the target row is mounted, got ${indexes()[0]}..${indexes().at(-1)}`);
+    const top = scrollRoot.querySelector(`[data-variant="row-${target}"]`).getBoundingClientRect().top;
+    assert.ok(Math.abs(top) < 2, `the target row starts at the top of the viewport, got ${top}`);
   });
 });

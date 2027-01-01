@@ -61,6 +61,9 @@ interface MessageListProps {
   teamLeaderIdentityOverride?: TeamLeaderIdentity | null;
   teamGroupIdentityOverride?: AgentGroupIdentity | null;
   onForkFromMessage?: (message: Message) => Promise<void>;
+  revealRequest?: { readonly key: string; readonly nonce: number } | null;
+  highlightKey?: string | null;
+  onRevealSettled?: (key: string, nonce: number) => void;
   /** The designer dock is narrow; render in normal flow so expanding content reflows. */
   virtualized?: boolean;
   /** Render long user messages verbatim without collapse toggle (static/readonly views). */
@@ -94,6 +97,10 @@ interface ChatTimelineListProps {
   /** 内容不足一屏时继续发布已存在的更早历史。 */
   canLoadOlderHistory?: boolean;
   onLoadOlderHistory?: () => void | Promise<void>;
+  /** 对话定位：目标行已发布时滚动到该行并回调；静态时间线不消费。 */
+  revealRequest?: { readonly key: string; readonly nonce: number } | null;
+  highlightKey?: string | null;
+  onRevealSettled?: (key: string, nonce: number) => void;
 }
 
 type TimelineDerivationInput = {
@@ -672,6 +679,9 @@ export function ChatTimelineList({
   teamLeaderIdentityOverride,
   teamGroupIdentityOverride,
   onForkFromMessage,
+  revealRequest,
+  highlightKey,
+  onRevealSettled,
 }: ChatTimelineListProps) {
   const isTeamMode = mode === 'team';
   // A detached file preview has no live roster. Never borrow the currently open conversation.
@@ -1231,6 +1241,9 @@ export function ChatTimelineList({
           canLoadOlderHistory={canLoadOlderHistory}
           onLoadOlderHistory={onLoadOlderHistory}
           historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
+          revealRequest={revealRequest}
+          highlightKey={highlightKey}
+          onRevealSettled={onRevealSettled}
         />
       </>
     );
@@ -1259,6 +1272,9 @@ export function MessageList({
   teamLeaderIdentityOverride,
   teamGroupIdentityOverride,
   onForkFromMessage,
+  revealRequest,
+  highlightKey,
+  onRevealSettled,
   virtualized,
   disableCollapse,
 }: MessageListProps) {
@@ -1284,6 +1300,9 @@ export function MessageList({
       teamLeaderIdentityOverride={teamLeaderIdentityOverride}
       teamGroupIdentityOverride={teamGroupIdentityOverride}
       onForkFromMessage={onForkFromMessage}
+      revealRequest={revealRequest}
+      highlightKey={highlightKey}
+      onRevealSettled={onRevealSettled}
       virtualized={virtualized}
       disableCollapse={disableCollapse}
     />

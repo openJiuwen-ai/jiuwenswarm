@@ -678,6 +678,64 @@ if (frame.payload.request_id !== ops.page.instanceKey) return;
 
 Web Client 统一管理登录身份。切换账号触发重连时，旧连接上尚未投递的事件和正在执行的回调随断线失效。仍挂载的视图会继续接收新连接上属于当前会话的事件。
 
+### 列出并定位当前会话的提问
+
+右侧工作区的会话视图可以读取当前会话里用户的提问，并让宿主把聊天时间线定位到其中一条。在清单的 `ui.items` 中声明 `conversation.panel.right` 槽位的会话视图，根组件使用 `Panel` 或 `Iframe`：
+
+```json
+{
+  "type": "web.slot.contribution",
+  "id": "navigator",
+  "slot": "conversation.panel.right",
+  "scope": "session",
+  "renderer": { "kind": "webui-tree" }
+}
+```
+
+把下面的处理器放入 `register(registrar)`。`ui.ready` 读取提问并绘制列表，点击某一行时把该行的 `key` 交还给宿主：
+
+```js
+registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+  const queries = await ops.conversation.queries();
+  await ops.ui.render({ root: {
+    component: 'Panel',
+    props: { title: ops.page.locale === 'zh' ? '提问' : 'Questions' },
+    children: queries.map((query) => ({
+      component: 'Button',
+      props: { type: 'text', block: true, value: query.text },
+      events: { 'ui.click': { id: 'reveal', args: { key: query.key } } },
+    })),
+  } });
+}, { viewId: 'navigator' });
+
+registrar.registerEventHandler('ui.click', ({ input }, ops) =>
+  ops.conversation.reveal(input.args.key), { actionId: 'reveal' });
+```
+
+- `await ops.conversation.queries()` 返回当前会话已加载的全部提问，按时间顺序排列，包含尚未显示的早期历史。每项包含 `key`（时间线行标识，定位时原样回传）、`id`、`text`（空白折叠、最多 120 个字符的预览）、`timestamp`、可选的 `historyBatchSeq`（所在历史批次，缺省表示实时消息）、`attachments`（随消息发送的图片与文件数量）、`supplemental`（是否为对执行中任务的补充输入）和可选的 `active`（为 `true` 表示这是当前阅读位置对应的提问）。斜杠命令输出、心跳自动轮次、来自其他会话的后台请求和工具交付的结果不在其中。
+- `await ops.conversation.reveal(key)` 让时间线滚动到该提问并短暂高亮，成功返回 `true`。`key` 不是当前会话的提问时返回 `false`，视口不变，插件应重新读取列表。提问位于尚未显示的历史批次时，宿主先把已加载的历史发布到该批次再定位，不会向服务端请求更多历史。
+- 两项能力只作用于视图所在的会话，由宿主根据挂载位置决定，插件不能指定其他会话。应用视图、草稿视图，以及宿主没有提供这项能力的会话视图（例如群聊工作区）调用时抛出 `WebUI operation is unavailable in the current context`，插件应捕获并显示空态。读取失败或没有提问时不要让 `ui.ready` 抛错，否则宿主会移除该视图的内容。
+- 列表较长时把行分到多个容器节点，每个容器的 `children` 不超过 100 项，整棵树不超过 512 个节点。
+
+当前会话的提问发生变化时，宿主通过会话事件 `conversation.queries` 通知，订阅方式与会话 WebSocket 事件相同：
+
+```js
+registrar.registerWsEventHandler('conversation.queries', async (_frame, ops) => {
+  const queries = await ops.conversation.queries(); // 重新读取后重绘
+  await renderQuestions(ops, queries);
+}, { viewId: 'navigator' });
+```
+
+回调收到 `{ type: 'event', event: 'conversation.queries', payload: { session_id, revision } }`，`revision` 在该会话每次变化时增大，可用于比较是否变化。事件由宿主在当前会话新增提问或写入历史批次时直接投递，不经过 WebSocket，也不依赖连接状态；助手回复的流式正文不触发。`ui.ready` 成功后开始投递，视图卸载或切换会话后不再投递。
+
+阅读位置变化时宿主投递 `conversation.current_query`，`payload` 为 `{ session_id, key }`（`key` 是当前提问的行标识，没有时为 `null`）。重新读取列表即可拿到带 `active` 的提问，例如用来加长当前提问对应的横线：
+
+```js
+registrar.registerWsEventHandler('conversation.current_query', async (_frame, ops) => {
+  await renderQuestions(ops, await ops.conversation.queries());
+}, { viewId: 'navigator' });
+```
+
 ### 为页内视图设置样式
 
 在上例的 `register` 中注册侧栏视图，保留原有的 `ui.ready` 处理器。`styleSheet` 接收 CSS 文本。使用构建工具时也可以把 CSS 文件作为文本导入。

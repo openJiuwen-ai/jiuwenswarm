@@ -6174,6 +6174,7 @@
   "chatUi": {
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
+    "conversationNavigator": "Conversation navigator",
     "skillApproval": {
       "leader": "Leader · {{name}}",
       "teammate": "Teammate · {{name}}",

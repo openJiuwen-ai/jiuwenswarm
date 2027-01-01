@@ -30,7 +30,7 @@ import type {
 } from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
 import { requestService } from './serviceRequest';
-import type { ExtensionActivation, Invocation } from './webuiOps';
+import type { ConversationHostBinding, ExtensionActivation, Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
 /** Slots whose instance key is the request id of a reply or a failed turn the conversation shows. */
@@ -64,6 +64,8 @@ export interface PageHostBindings {
   readonly enterWorkspace?: Invocation['enterWorkspace'];
   readonly entryCleared?: () => void;
   readonly applyAppearance?: Invocation['applyAppearance'];
+  /** The questions of the conversation the mounted view is shown in; handed to session instances only. */
+  readonly conversation?: ConversationHostBinding;
 }
 
 /** A declared view of a package, with the host capabilities a mount of it hands to what it renders. */
@@ -287,6 +289,20 @@ export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunnin
         }
       : {}),
     ...(host?.applyAppearance ? { applyAppearance: host.applyAppearance } : {}),
+    ...(caller.scope === 'session' && host?.conversation
+      ? {
+          conversation: {
+            queries: () => {
+              assertCurrent();
+              return host.conversation!.queries();
+            },
+            reveal: (key: string) => {
+              assertCurrent();
+              return host.conversation!.reveal(key);
+            },
+          },
+        }
+      : {}),
     locale: caller.registry.locale,
     signal,
     ...(caller.scope === 'session' ? { sessionId: caller.sessionId } : {}),

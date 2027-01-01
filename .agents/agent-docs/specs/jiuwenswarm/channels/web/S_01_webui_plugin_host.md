@@ -12,6 +12,7 @@ files:
   - jiuwenswarm/channels/web/service_requests.py
   - jiuwenswarm/channels/web/frontend/vite.config.ts
   - jiuwenswarm/channels/web/frontend/src/features/webuiExtensionsV2/
+  - jiuwenswarm/channels/web/frontend/src/features/chatTimeline/
   - jiuwenswarm/extensions_v2/management/webui_package_manager.py
   - jiuwenswarm/extensions_v2/webui/
 ---
@@ -81,3 +82,18 @@ WebUI 插件在 `manifest.json` 的 `frontend.services` 中按 ID 声明服务�
 请求由同源的 Python Web 接口 `POST /ws/webui-service/requests` 转发，不依赖 Gateway 连接。Web 服务在发送前和交付结果前核对已提交的发布及桌面启动会话，网络访问期间不持有发布锁。只对命中路径写入本次凭据，未绑定的查询字段保持原样；不登记连接、不保存凭据、不跟随重定向、不自动重试。已到达设备的操作无法撤回。
 
 设备状态码作为数据传递，宿主请求成功时返回 HTTP 200 和 `X-WebUI-Service-Response`，插件收到 `{ status, body }`，由插件判断业务结果。宿主拒绝或转发失败与设备状态码分开处理。同源插件共享页面信任边界。声明示例及参数限制见[插件开发指南](../../../../../../jiuwenswarm/extensions_v2/webui/README.md#单次-http-服务请求)。
+
+## 会话提问与时间线定位
+
+个人版聊天页的宿主向 `conversation.panel.right` 槽位的页内会话视图提供 `ops.conversation`；其他宿主挂载的视图不提供。两项能力都只作用于调用它的视图所在的会话，宿主以 `ops.page.sessionId` 为唯一依据，插件不能指定其他会话。
+
+1. **读取提问。** `await ops.conversation.queries()` 返回当前会话已加载的全部用户提问，按消息顺序排列，包含尚未发布到时间线的历史批次。每项为 `{ key, id, text, timestamp, historyBatchSeq?, attachments, supplemental, active? }`：`key` 等于该提问在时间线中的行标识；`text` 为空白折叠并截断到 120 个字符的预览；`historyBatchSeq` 缺省表示实时消息；`attachments` 为随消息发送的图片与文件数量；`supplemental` 表示它是对执行中任务的补充输入；`active` 为 true 表示它是当前阅读位置对应的提问（时间线里最后一个位于视口上沿以下的提问），没有对应的提问时各项都不带该字段。收录规则与时间线一致：斜杠命令输出、心跳自动轮次、跨会话后台请求、A2UI 客户端事件、仅用于恢复任务进度的记录以及工具交付的结果不属于提问。
+2. **定位。** `await ops.conversation.reveal(key)` 让当前会话的时间线滚动到 `key` 对应的行并短暂高亮，成功返回 `true`。`key` 不是当前会话的提问时返回 `false`，视口与历史发布进度都不变。目标行位于尚未发布的已加载历史批次时，宿主先按单批发布的节奏把历史发布到该批次，再滚动。定位只改变历史发布进度、视口位置和一个短暂的高亮状态，不修改消息或会话事实，也不触发向服务端抓取更多历史。
+3. **作用域与失败语义。** 应用视图、草稿视图以及宿主未提供该能力的会话视图调用任一方法时抛出 `WebUI operation is unavailable in the current context`，与其他宿主能力一致。处理器结束后 `ops` 失效，沿用现有规则。
+
+宿主通过既有会话事件通道投递两种合成帧，插件都用 `registrar.registerWsEventHandler(name, handler, { viewId })` 订阅，投递规则与真实会话帧相同，区别在于：帧由宿主产生，不经过 WebSocket，也不依赖连接状态；`ui.ready` 成功后开始投递，视图卸载或切换会话后停止。
+
+- `conversation.queries`：当前会话的提问集合变化（新增用户提问或写入历史批次）时投递，助手回复的流式正文增量不触发；`payload` 为 `{ session_id, revision }`，`revision` 在该会话每次变化时增大。
+- `conversation.current_query`：当前阅读位置对应的提问变化时投递；`payload` 为 `{ session_id, key }`，`key` 是该提问的行标识，没有对应的提问时为 `null`。插件应重新调用 `ops.conversation.queries()` 读取带 `active` 的列表。
+
+使用示例见[插件开发指南](../../../../../../jiuwenswarm/extensions_v2/webui/README.md#列出并定位当前会话的提问)。
