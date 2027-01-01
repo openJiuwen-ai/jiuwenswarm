@@ -1,17 +1,29 @@
 import type { ComponentType } from 'react';
 
 import type {
+  ApplicationPluginBeforeTurnContext,
   ApplicationPluginContribution,
   ApplicationPluginSettingsProps,
+  ApplicationPluginTaskComposerProps,
   ApplicationPluginTaskInputActionProps,
   ApplicationPluginTaskRuntimeProps,
 } from './types';
+import {
+  registerApplicationPluginTaskHooks,
+  runApplicationPluginBeforeChatSend,
+  runApplicationPluginBeforeTurn,
+} from './taskHooks';
+import { useSessionStore } from '../stores/sessionStore';
 import './applicationPlugins.css';
+
+export { registerApplicationPluginTaskHooks };
 
 type BundledPluginModule = {
   applicationPluginBeforeChatSend?: (sessionId: string) => Promise<void>;
+  applicationPluginBeforeTurn?: (ctx: ApplicationPluginBeforeTurnContext) => Promise<void>;
   applicationPluginId?: string;
   applicationPluginSettings?: ComponentType<ApplicationPluginSettingsProps>;
+  applicationPluginTaskComposer?: ComponentType<ApplicationPluginTaskComposerProps>;
   applicationPluginTaskInputAction?: ComponentType<ApplicationPluginTaskInputActionProps>;
   applicationPluginTaskRuntime?: ComponentType<ApplicationPluginTaskRuntimeProps>;
   default?: ComponentType;
@@ -19,14 +31,44 @@ type BundledPluginModule = {
 
 const bundledModules = import.meta.glob<BundledPluginModule>('../../../../../extensions/*/frontend/index.tsx', { eager: true });
 
+if (typeof window !== 'undefined') {
+  (window as unknown as { workswarmRegisterPluginHooks?: typeof registerApplicationPluginTaskHooks }).workswarmRegisterPluginHooks =
+    registerApplicationPluginTaskHooks;
+}
+
 export async function flushApplicationConversationHistory(sessionId: string): Promise<void> {
-  await Promise.all(Object.values(bundledModules).map((module) =>
-    module.applicationPluginBeforeChatSend?.(sessionId),
-  ));
+  await runApplicationPluginBeforeChatSend(
+    sessionId,
+    Object.values(bundledModules).map((module) => module.applicationPluginBeforeChatSend),
+  );
+}
+
+function createEnableSessionMcp(sessionId: string): (mcpName: string) => void {
+  return (mcpName: string) => {
+    const normalized = String(mcpName || '').trim();
+    if (!normalized || !sessionId || sessionId === 'new') return;
+    const store = useSessionStore.getState();
+    const runtime = store.getRuntime(sessionId);
+    if (runtime?.appliedPresetMcps?.includes(normalized)) return;
+    store.addEnabledMcp(sessionId, normalized);
+  };
+}
+
+/** Persist plugin-managed session inputs before dispatching a turn. Errors abort submission. */
+export async function applicationPluginBeforeTurn(ctx: ApplicationPluginBeforeTurnContext): Promise<void> {
+  const enrichedCtx: ApplicationPluginBeforeTurnContext = {
+    enableSessionMcp: createEnableSessionMcp(ctx.sessionId),
+    ...ctx,
+  };
+  await runApplicationPluginBeforeTurn(
+    enrichedCtx,
+    Object.values(bundledModules).map((module) => module.applicationPluginBeforeTurn),
+  );
 }
 
 const bundledComponents = new Map<string, ComponentType>();
 const bundledSettingsComponents = new Map<string, ComponentType<ApplicationPluginSettingsProps>>();
+const bundledTaskComposers: ComponentType<ApplicationPluginTaskComposerProps>[] = [];
 const bundledTaskInputActions: ComponentType<ApplicationPluginTaskInputActionProps>[] = [];
 const bundledTaskRuntimes: ComponentType<ApplicationPluginTaskRuntimeProps>[] = [];
 for (const module of Object.values(bundledModules)) {
@@ -35,6 +77,9 @@ for (const module of Object.values(bundledModules)) {
   }
   if (module.applicationPluginId && module.applicationPluginSettings) {
     bundledSettingsComponents.set(module.applicationPluginId, module.applicationPluginSettings);
+  }
+  if (module.applicationPluginTaskComposer) {
+    bundledTaskComposers.push(module.applicationPluginTaskComposer);
   }
   if (module.applicationPluginTaskInputAction) {
     bundledTaskInputActions.push(module.applicationPluginTaskInputAction);
@@ -48,6 +93,13 @@ export function applicationPluginSettingsComponent(
   pluginId: string,
 ): ComponentType<ApplicationPluginSettingsProps> | undefined {
   return bundledSettingsComponents.get(pluginId);
+}
+
+export function ApplicationPluginTaskComposers(props: ApplicationPluginTaskComposerProps) {
+  if (bundledTaskComposers.length === 0) return null;
+  return bundledTaskComposers.map((Composer, index) => (
+    <Composer key={`application-plugin-task-composer-${index}`} {...props} />
+  ));
 }
 
 export function ApplicationPluginTaskInputActions(props: ApplicationPluginTaskInputActionProps) {
