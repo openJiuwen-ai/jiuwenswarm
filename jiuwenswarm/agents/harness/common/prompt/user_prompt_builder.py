@@ -51,6 +51,8 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_PROMPT_PREFIX_ZH,
 )
 
+from jiuwenswarm.common.paths import get_agent_root_dir
+
 IMAGE_CONTENT_OMITTED = (
     "[Image content omitted from chat-model context. Use the original image "
     "path or a vision tool when image analysis is required.]"
@@ -955,17 +957,84 @@ def _text_from_content_part(part: Any) -> str | None:
     return None
 
 
+_SENSITIVE_IMAGE_PATH_PREFIXES = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/root",
+    "/boot",
+)
+_SENSITIVE_IMAGE_PATH_SEGMENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube"})
+
+
+def _is_blocked_inline_image_path(path: Path) -> bool:
+    """Reject sensitive host paths and credential directories for inline image reading."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return True
+    posix_str = resolved.as_posix()
+    for prefix in _SENSITIVE_IMAGE_PATH_PREFIXES:
+        if posix_str != prefix and not posix_str.startswith(prefix + "/"):
+            continue
+        if prefix != "/root":
+            return True
+        try:
+            agent_root = get_agent_root_dir().resolve()
+        except (OSError, RuntimeError):
+            return True
+        if agent_root == Path("/root") or not resolved.is_relative_to(agent_root):
+            return True
+    lower_parts = {part.lower() for part in resolved.parts}
+    if lower_parts & _SENSITIVE_IMAGE_PATH_SEGMENTS:
+        return True
+    name_lower = resolved.name.lower()
+    if name_lower == ".env" or name_lower.startswith(".env."):
+        return True
+    return False
+
+
+def _matches_inline_image_magic(data: bytes, mime_type: str) -> bool:
+    """Verify file header magic bytes match the declared inline image MIME type."""
+    if mime_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if mime_type == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if mime_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
 def _image_data_uri_from_path(path_text: str, mime_type: str) -> str:
-    path = Path(path_text.strip())
-    if not path.is_file():
+    raw_text = (path_text or "").strip()
+    if not raw_text or "\x00" in raw_text:
         return ""
     if mime_type not in _VISION_INLINE_IMAGE_MIME_TYPES:
         return ""
+    path = Path(raw_text)
+    if path.is_symlink() or _is_blocked_inline_image_path(path):
+        logger.warning("Rejected unsafe multimodal image attachment path: %r", raw_text)
+        return ""
+    if not path.is_file():
+        return ""
     try:
+        size = path.stat().st_size
+        if size <= 0 or size > _MAX_VISION_INLINE_IMAGE_BYTES:
+            return ""
         data = path.read_bytes()
     except OSError:
         return ""
     if not data or len(data) > _MAX_VISION_INLINE_IMAGE_BYTES:
+        return ""
+    if not _matches_inline_image_magic(data, mime_type):
+        logger.warning(
+            "Rejected multimodal image attachment whose bytes do not match %s: %r",
+            mime_type,
+            raw_text,
+        )
         return ""
     encoded = base64.b64encode(data).decode("ascii")
     return f"data:{mime_type};base64,{encoded}"
