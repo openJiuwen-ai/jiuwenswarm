@@ -64,9 +64,21 @@ function recoveryFrameHeight(value: unknown): number | null {
   return Math.ceil(message.height);
 }
 
+function positionRecoveryDialog(frame: HTMLIFrameElement, list: HTMLDivElement, targetOrigin: string) {
+  const bounds = frame.getBoundingClientRect();
+  const viewport = list.getBoundingClientRect();
+  const visibleTop = Math.max(bounds.top, viewport.top, 0);
+  const visibleBottom = Math.min(bounds.bottom, viewport.bottom, window.innerHeight);
+  if (visibleBottom <= visibleTop) return;
+  const centerY = Math.round((visibleTop + visibleBottom) / 2 - bounds.top);
+  const availableHeight = Math.floor(visibleBottom - visibleTop);
+  frame.contentWindow?.postMessage({ type: RECOVERY_DIALOG_POSITION_MESSAGE, centerY, availableHeight }, targetOrigin);
+}
+
 export function SystemPluginRecoverySettings() {
   const { t, i18n } = useTranslation();
   const runtime = useOptionalWebUIAppContext()?.runtime;
+  const listRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState(INITIAL_FRAME_HEIGHT);
@@ -161,21 +173,18 @@ export function SystemPluginRecoverySettings() {
   useEffect(() => {
     if (!url || !dialogOpen) return undefined;
     const targetOrigin = new URL(url).origin;
-    const updateDialogPosition = () => {
-      const frame = frameRef.current;
-      const frameWindow = frame?.contentWindow;
-      if (!frame || !frameWindow) return;
-      const bounds = frame.getBoundingClientRect();
-      const visibleTop = Math.max(bounds.top, 0);
-      const visibleBottom = Math.min(bounds.bottom, window.innerHeight);
-      if (visibleBottom <= visibleTop) return;
-      const centerY = Math.round((visibleTop + visibleBottom) / 2 - bounds.top);
-      frameWindow.postMessage({ type: RECOVERY_DIALOG_POSITION_MESSAGE, centerY }, targetOrigin);
-    };
+    const frame = frameRef.current;
+    const list = listRef.current;
+    if (!frame || !list) return undefined;
+    const updateDialogPosition = () => positionRecoveryDialog(frame, list, targetOrigin);
     updateDialogPosition();
+    const observer = new ResizeObserver(updateDialogPosition);
+    observer.observe(list);
+    observer.observe(frame);
     window.addEventListener('resize', updateDialogPosition);
     window.addEventListener('scroll', updateDialogPosition, true);
     return () => {
+      observer.disconnect();
       window.removeEventListener('resize', updateDialogPosition);
       window.removeEventListener('scroll', updateDialogPosition, true);
     };
@@ -185,17 +194,13 @@ export function SystemPluginRecoverySettings() {
     if (!selectedRecordId || !url || dialogOpen || restoring) return;
     const frame = frameRef.current;
     const frameWindow = frame?.contentWindow;
-    if (!frame || !frameWindow) return;
-    const bounds = frame.getBoundingClientRect();
-    const visibleTop = Math.max(bounds.top, 0);
-    const visibleBottom = Math.min(bounds.bottom, window.innerHeight);
-    if (visibleBottom > visibleTop) {
-      const centerY = Math.round((visibleTop + visibleBottom) / 2 - bounds.top);
-      frameWindow.postMessage({ type: RECOVERY_DIALOG_POSITION_MESSAGE, centerY }, new URL(url).origin);
-    }
+    const list = listRef.current;
+    if (!frame || !frameWindow || !list) return;
+    const targetOrigin = new URL(url).origin;
+    positionRecoveryDialog(frame, list, targetOrigin);
     frameWindow.postMessage(
       { type: RECOVERY_OPEN_CONFIRM_COMMAND_MESSAGE, recordId: selectedRecordId },
-      new URL(url).origin,
+      targetOrigin,
     );
   };
 
@@ -224,16 +229,18 @@ export function SystemPluginRecoverySettings() {
               </button>
             </div>
           </div>
-          <iframe
-            className="system-plugin-recovery__frame"
-            data-testid="system-plugin-recovery-frame"
-            ref={frameRef}
-            referrerPolicy="no-referrer"
-            scrolling="no"
-            src={url}
-            style={{ height: `${frameHeight}px` }}
-            title={t('settingsPanel.categories.systemPluginRecovery')}
-          />
+          <div ref={listRef} className="system-plugin-recovery__list" data-testid="settings-system-plugin-recovery-list">
+            <iframe
+              className="system-plugin-recovery__frame"
+              data-testid="system-plugin-recovery-frame"
+              ref={frameRef}
+              referrerPolicy="no-referrer"
+              scrolling="no"
+              src={url}
+              style={{ height: `${frameHeight}px` }}
+              title={t('settingsPanel.categories.systemPluginRecovery')}
+            />
+          </div>
         </>
       ) : loading ? (
         <div className="system-plugin-recovery__loading" role="status" data-testid="system-plugin-recovery-loading">

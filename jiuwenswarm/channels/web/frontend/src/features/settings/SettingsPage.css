@@ -147,6 +147,19 @@
   margin: 0 auto;
 }
 
+/* Give recovery the space below any settings notices, without changing page scrolling. */
+.settings-page__content:has(.settings-page__module[data-settings-module='systemPluginRecovery']) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.settings-page__module[data-settings-module='systemPluginRecovery'] {
+  flex: 1;
+  container-type: size;
+  --settings-module-height: 100cqh;
+}
+
 .settings-page__item {
   display: grid;
   min-width: 0;

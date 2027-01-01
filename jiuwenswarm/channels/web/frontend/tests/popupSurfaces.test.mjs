@@ -44,7 +44,6 @@ const ALLOWED_CSS = {
   'features/designer/components/DesignerPage.css .designer-storyboard-table__row-delete': 'round icon button',
   'features/jiuwenmate/jiuwenmate.css .jiuwenmate-create__footer': 'sticky action bar of the creation page',
   'features/jiuwenmate/jiuwenmate.css .jiuwenmate-office__carousel-nav': 'round arrow buttons of the carousel',
-  'features/settings/modules/systemPluginRecovery/SystemPluginRecoverySettings.css .system-plugin-recovery__actions': 'sticky header of a page',
   'features/webui/presentation/PresentationOverlay.css .webui-presentation-overlay__close': 'icon button',
   'features/webui/renderer/adapters/webuiIframe/Iframe.css .webui-iframe__notice': 'shown in place of the page; the loading notice above a page is a popup',
 };
