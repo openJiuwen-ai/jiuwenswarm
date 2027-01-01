@@ -345,6 +345,15 @@ async def test_two_sessions_keep_model_and_query_context_separate(query_host):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("tokens", "expected"), [(144, 14), (145, 15), (146, 15), (285.0, 29), (1200, 100)])
+async def test_usage_rounds_half_percent_up_and_caps_at_100(query_host, tokens, expected):
+    host, _, _, _ = query_host
+    context = SessionContext("session-a", metadata={"session_usage_info": _window(tokens=tokens)})
+    usage = (await _read(host, context, "usage"))["values"]["usage"]
+    assert usage["context"] == {"tokens": tokens, "window": 1000, "percent": expected}
+
+
+@pytest.mark.asyncio
 async def test_unknown_bound_usage_never_falls_back_or_invents_zero(query_host):
     host, context, _, _ = query_host
     unknown = SessionContext("session-a", metadata={"session_usage_info": None})
