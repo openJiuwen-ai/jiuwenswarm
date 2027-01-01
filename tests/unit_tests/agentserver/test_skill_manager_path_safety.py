@@ -654,6 +654,81 @@ async def test_team_skills_hub_validate_rejects_missing_description(tmp_path):
     assert "description" in result["detail"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["swarm-skill", "team-skill"])
+async def test_team_skills_hub_validate_infers_swarm_and_checks_roles(tmp_path: Path, kind: str) -> None:
+    manager = _manager(tmp_path)
+    src = tmp_path / "swarm-review"
+    src.mkdir()
+    skill_md = src / "SKILL.md"
+    header = f"---\nname: swarm-review\ndescription: Review evidence\nkind: {kind}\nroles:\n  - id: claims\n"
+    skill_md.write_text(header + "  - id: checker\n---\nReview.\n", encoding="utf-8")
+
+    result = await manager.handle_skills_team_skills_hub_validate({"path": str(src)})
+    assert result["success"] is True
+    assert result["skill_type"] == "teamskills"
+
+    skill_md.write_text(header + "---\nReview.\n", encoding="utf-8")
+    result = await manager.handle_skills_team_skills_hub_validate({"path": str(src)})
+    assert result["success"] is False
+    assert any("at least 2" in error for error in result["errors"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("roles", ["", "roles: []\n", "roles:\n"])
+async def test_team_skills_hub_validate_script_only_swarmflow(tmp_path: Path, roles: str) -> None:
+    manager = _manager(tmp_path)
+    src = tmp_path / "script-flow"
+    (src / "scripts").mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: script-flow\ndescription: Run workflow\nkind: swarm-skill\n"
+        f"{roles}---\n## Workflow\nRun scripts/workflow.py\n## Files\nscripts/workflow.py\n",
+        encoding="utf-8",
+    )
+    (src / "skill_display.md").write_text("Script flow\n", encoding="utf-8")
+    params = {"path": str(src)}
+    missing = await manager.handle_skills_team_skills_hub_validate(params)
+    assert missing["success"] is False
+
+    (src / "scripts" / "workflow.py").write_text("raise AssertionError('must not execute')\n", encoding="utf-8")
+    result = await manager.handle_skills_team_skills_hub_validate(params)
+    assert result["success"] is True
+    assert result["skill_type"] == "teamskills"
+
+    (src / "workflow.md").write_text("Mixed layout\n", encoding="utf-8")
+    mixed = await manager.handle_skills_team_skills_hub_validate(params)
+    assert mixed["success"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("roles", ["[{id: claims}]", "{}", "''"])
+async def test_team_skills_hub_validate_script_does_not_mask_invalid_roles(tmp_path: Path, roles: str) -> None:
+    src = tmp_path / "invalid-roles"
+    (src / "scripts").mkdir(parents=True)
+    (src / "scripts" / "workflow.py").write_text("pass\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        f"---\nname: invalid-roles\ndescription: Check roles\nkind: swarm-skill\nroles: {roles}\n---\nBody\n",
+        encoding="utf-8",
+    )
+    result = await _manager(tmp_path).handle_skills_team_skills_hub_validate({"path": str(src)})
+    assert result["success"] is False
+    assert any("roles" in error for error in result["errors"])
+
+
+@pytest.mark.asyncio
+async def test_team_skills_hub_validate_preserves_default_and_explicit_type(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    src = tmp_path / "good-skill"
+    _write_valid_skill(src)
+    result = await manager.handle_skills_team_skills_hub_validate({"path": str(src)})
+    assert result["success"] is True
+    assert result["skill_type"] == "skill"
+
+    result = await manager.handle_skills_team_skills_hub_validate({"path": str(src), "skill_type": "teamskills"})
+    assert result["success"] is False
+    assert any("roles" in error for error in result["errors"])
+
+
 def _deep_member_rel() -> str:
     """构造解压后总长必超 Windows MAX_PATH(260) 的成员相对路径。
 
