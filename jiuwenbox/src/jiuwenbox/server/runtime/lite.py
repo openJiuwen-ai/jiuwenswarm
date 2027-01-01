@@ -1488,10 +1488,26 @@ print(json.dumps(out, ensure_ascii=False))
 # ---------------------------------------------------------------------- #
 # Service-level deployment facts (host paths and budgets, not policy)
 # ---------------------------------------------------------------------- #
+ENV_LITE_ALLOW_HOST_PROC = "JIUWENBOX_LITE_ALLOW_HOST_PROC"
+
+
+def _env_flag_enabled(name: str) -> bool:
+    raw = os.getenv(name, "")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def build_default_deployment() -> Deployment:
     """Build the engine Deployment from process facts and env (design §12.1)."""
     bwrap = os.getenv("JIUWENBOX_LITE_BWRAP") or shutil.which("bwrap") or "/usr/bin/bwrap"
     sandbox_python = os.getenv("JIUWENBOX_LITE_SANDBOX_PYTHON") or "/usr/bin/python3"
+    allow_host_proc = _env_flag_enabled(ENV_LITE_ALLOW_HOST_PROC)
+    if allow_host_proc:
+        logger.warning(
+            "%s is enabled: Lite sandboxes will bind the host /proc and can "
+            "read process metadata from other sandboxes and services on this "
+            "host. Use only in restricted containers that cannot mount a fresh procfs.",
+            ENV_LITE_ALLOW_HOST_PROC,
+        )
     runtime_mounts = tuple(
         Mount(source=src, target=src, kind="directory", mode="ro")
         for src in ("/usr", "/lib", "/lib64", "/etc/ssl/certs")
@@ -1507,5 +1523,6 @@ def build_default_deployment() -> Deployment:
         # without proxy control, matching ProcessRuntime. This is the engine
         # Deployment capability flag, not a new policy-selection switch.
         allow_host_network=True,
+        allow_host_proc=allow_host_proc,
         backing_root=_backing_root(),
     )

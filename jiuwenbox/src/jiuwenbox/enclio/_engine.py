@@ -16,6 +16,7 @@ from pathlib import Path
 from jiuwenbox.models.policy import SyscallPolicy
 from jiuwenbox.supervisor.environment import build_process_env
 from jiuwenbox.supervisor.seccomp import build_seccomp_filter
+from jiuwenbox.supervisor.visible_proc import ensure_visible_proc
 
 from ._filters import build_proxy_worker_guard_bpf, build_tool_worker_guard_bpf
 from ._linux import (
@@ -421,6 +422,10 @@ class LiteSandboxEngine:
     ):
         package_root = str(Path(__file__).resolve().parents[2])
         self._deployment = snapshot_deployment(deployment, package_root)
+        # Restricted hosts with masked /proc need a child-free witness mount
+        # before bwrap can mount a fresh procfs; mirrors ProcessRuntime.
+        if platform.system() == "Linux" and not self._deployment["allow_host_proc"]:
+            ensure_visible_proc()
         # engine的最大并发数
         self._slots = asyncio.Semaphore(self._deployment["max_concurrent"])
         self._coordinator = coordinator or InstanceCoordinator(self._deployment["max_resident_instances"])

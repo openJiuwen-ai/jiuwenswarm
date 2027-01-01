@@ -743,6 +743,11 @@ create request takes precedence over the policy field. Accepted values are
   shares the host network namespace, in which case in-sandbox egress/ingress
   rules are not installed (as with the default runtime). Use `isolated` when you
   need egress restrictions.
+- Process visibility: Lite mounts a fresh procfs in a private PID namespace by
+  default, so commands only see processes in their own sandbox. Restricted
+  containers that cannot mount a fresh procfs can set
+  `JIUWENBOX_LITE_ALLOW_HOST_PROC=1`, which binds the host `/proc` and exposes
+  process metadata from the host and other sandboxes; use it only when required.
 - Capabilities and LSM: the lite runtime does not ask for extra Linux
   capabilities. In container deployments you may need to relax seccomp,
   AppArmor, and system-path restrictions so that the nested isolation can start;
@@ -759,6 +764,7 @@ create request takes precedence over the policy field. Accepted values are
 | `JIUWENBOX_LITE_BWRAP` | `bwrap` on `PATH`, else `/usr/bin/bwrap` | Path to the `bubblewrap` binary. |
 | `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | Python interpreter made available inside the sandbox. |
 | `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>-<instance_hash>` (scoped by the server instance) | Host directory holding per-run backing data, including per-sandbox workspaces; must be writable by the server. |
+| `JIUWENBOX_LITE_ALLOW_HOST_PROC` | unset (fresh private procfs) | Bind the container's host `/proc` into Lite sandboxes instead of mounting a fresh procfs. Only for restricted containers where procfs mounting fails; enabling exposes host/other-sandbox process metadata. |
 
 Default backing roots are now scoped by the server instance so two server
 instances sharing a uid cannot collide on the same sandbox ID. In a

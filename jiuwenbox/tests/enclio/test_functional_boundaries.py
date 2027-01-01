@@ -251,6 +251,19 @@ async def test_network_namespace_and_no_proxy(vm_deployment, vm_policy, mode):
     assert proxy == {}
 
 
+async def test_private_procfs_hides_host_processes(vm_engine, vm_policy):
+    host_pid = str(os.getpid())
+    result = await vm_engine.run(vm_policy, command("""
+import os, sys
+pids = [name for name in os.listdir('/proc') if name.isdigit()]
+assert sys.argv[1] not in pids, (sys.argv[1], pids)
+assert str(os.getpid()) in pids
+print('private-procfs')
+""", host_pid))
+    successful(result)
+    assert result.stdout == b'private-procfs\n'
+
+
 async def test_backing_requires_root_and_reserved_target(vm_engine, vm_policy):
     for filesystem in (FilesystemPolicy(directories=["/data"]), FilesystemPolicy(read_write=["/jiuwenbox/x"])):
         result = await vm_engine.run(replace(vm_policy, filesystem_policy=filesystem), command("print('wrong')"))

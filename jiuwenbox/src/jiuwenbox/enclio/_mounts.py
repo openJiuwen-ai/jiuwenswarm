@@ -150,11 +150,12 @@ def build_mounts(config: dict, plan: CompiledPlan | dict) -> BwrapConfig:
     bwrap.uid, bwrap.gid = uid, gid
     bwrap.unshare_net = mode != "host"
     bwrap.unshare_cgroup = False
-    # Reuse the container's procfs for userns sandboxes. A masked /proc can
-    # make the kernel reject a fresh proc mount in a nested user namespace;
-    # binding sidesteps that check but exposes other processes in this
-    # container, so it stays scoped to this enclio-built (userns) sandbox.
-    bwrap.bind_proc = bwrap.unshare_user
+    # Mount a fresh procfs in the sandbox PID namespace by default. Binding
+    # the container's /proc exposes every host/container process to user
+    # commands. Restricted containers that cannot mount a fresh procfs can
+    # explicitly opt in through Deployment.allow_host_proc
+    # (JIUWENBOX_LITE_ALLOW_HOST_PROC).
+    bwrap.bind_proc = bwrap.unshare_user and bool(config.get("allow_host_proc", False))
     bwrap.cap_drop = ["ALL"]
     bwrap.as_pid_1 = True
 

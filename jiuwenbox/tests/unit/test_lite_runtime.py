@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import shutil
 import socket
@@ -900,7 +901,6 @@ class TestPolicyGuards:
         blocked_domain, and an explicit CIDR all coexist. Under
         default:deny, a failing allowed_domain produces no allowed IPs.
         """
-        import logging
         import jiuwenbox.supervisor.network as netmod
 
         netmod._domain_ip_cache.clear()
@@ -1485,6 +1485,22 @@ class TestNetworkMode:
         from jiuwenbox.server.runtime.lite import build_default_deployment
 
         assert build_default_deployment().allow_host_network is True
+
+    @staticmethod
+    def test_default_deployment_host_proc_requires_explicit_opt_in(monkeypatch, caplog):
+        from jiuwenbox.server.runtime import lite
+
+        monkeypatch.delenv(lite.ENV_LITE_ALLOW_HOST_PROC, raising=False)
+        assert lite.build_default_deployment().allow_host_proc is False
+
+        monkeypatch.setenv(lite.ENV_LITE_ALLOW_HOST_PROC, "0")
+        assert lite.build_default_deployment().allow_host_proc is False
+
+        monkeypatch.setenv(lite.ENV_LITE_ALLOW_HOST_PROC, "1")
+        with caplog.at_level(logging.WARNING):
+            deployment = lite.build_default_deployment()
+        assert deployment.allow_host_proc is True
+        assert lite.ENV_LITE_ALLOW_HOST_PROC in caplog.text
 
     @staticmethod
     def test_isolated_mode_passes_through_with_egress():
