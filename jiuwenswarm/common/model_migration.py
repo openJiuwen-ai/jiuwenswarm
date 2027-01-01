@@ -43,6 +43,10 @@ def migrate_legacy_model_selections() -> dict[str, int]:
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    # Valid JSON that is not an object (null, [], 1) is a corrupt
+                    # file: skip it, never let it abort the whole migration (#7987).
+                    continue
                 if isinstance(data.get("model_selection"), dict):
                     continue
                 old = str(data.get("model") or "").strip()
