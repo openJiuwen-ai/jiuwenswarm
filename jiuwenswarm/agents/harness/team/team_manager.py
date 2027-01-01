@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import math
 import re
 import time
 import weakref
@@ -56,8 +55,10 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import 
     has_pending_skill_evolution_approval,
 )
 from jiuwenswarm.agents.harness.team.config_loader import (
+    TEAM_STREAM_TIMEOUT_SECONDS,
     get_effective_team_model_entries,
     load_team_spec_dict,
+    with_team_stream_timeouts,
 )
 from jiuwenswarm.agents.harness.team.rail_registry import (
     WeakRegistry, WeakRegistryList, weak_mount, weak_pair, weak_value,
@@ -98,6 +99,7 @@ from jiuwenswarm.common.config import (
     get_symphony_evolution_enabled,
     selects_login_model,
 )
+from jiuwenswarm.common.model_config_validation import MODEL_STREAM_TIMEOUT_FIELDS, parse_model_timeout
 from jiuwenswarm.common.observability_config import (
     is_observability_enabled,
     observability_export_settings,
@@ -2178,17 +2180,19 @@ class TeamManager:
                 models_config = catalog_config.get("models") or {}
                 for key, config_key, default in (
                     ("timeout_seconds", "group_routing_timeout_seconds", 360),
-                    ("stream_first_chunk_timeout", "group_stream_first_chunk_timeout_seconds", 300),
-                    ("stream_idle_timeout", "group_stream_idle_timeout_seconds", 120),
+                    ("stream_first_chunk_timeout", "group_stream_first_chunk_timeout_seconds", TEAM_STREAM_TIMEOUT_SECONDS),
+                    ("stream_idle_timeout", "group_stream_idle_timeout_seconds", TEAM_STREAM_TIMEOUT_SECONDS),
                 ):
                     raw_timeout = routing.get(key)
-                    if raw_timeout is None:
+                    if key not in routing or (key == "timeout_seconds" and raw_timeout is None):
                         raw_timeout = models_config.get(config_key, default)
-                    try:
-                        timeout = float(raw_timeout)
-                        if not math.isfinite(timeout) or timeout <= 0:
-                            raise ValueError("timeout must be positive and finite")
-                    except (TypeError, ValueError):
+                        if key in MODEL_STREAM_TIMEOUT_FIELDS and raw_timeout == "":
+                            raw_timeout = default
+                    if key in MODEL_STREAM_TIMEOUT_FIELDS and raw_timeout is None:
+                        routing[key] = None
+                        continue
+                    timeout = parse_model_timeout(raw_timeout)
+                    if timeout is None:
                         logger.warning(
                             "Invalid model group %s value %r; using %s seconds",
                             key, raw_timeout, default,
@@ -2196,7 +2200,19 @@ class TeamManager:
                         timeout = float(default)
                     routing[key] = timeout
                 resolved = resolved.model_copy(update={"routing": routing})
+                options = routing
+            else:
+                # A pinned route can still compile to a one-deployment router.
+                # In both cases the selected model owns its stream settings.
+                model = resolved.routes[0].model if isinstance(resolved, ResolvedModelGroup) else resolved
+                options = with_team_stream_timeouts(getattr(model, "client_options", {}))
             compiled = compile_model_selection(resolved)
+            # Core compiles router settings separately from the outer stream deadlines.
+            stream_timeouts = {
+                key: float(options[key]) if options[key] is not None else None
+                for key in MODEL_STREAM_TIMEOUT_FIELDS
+            }
+            compiled.model_client_config = compiled.model_client_config.model_copy(update=stream_timeouts)
         except ModelSelectionError:
             # Stable catalog / permission failures are meaningful to callers.
             raise
@@ -2322,6 +2338,7 @@ class TeamManager:
         spec_dict["model_router"] = None
         spec_dict["model_intelli_router"] = None
         client = compiled.model_client_config
+        stream_timeouts = {key: getattr(client, key) for key in MODEL_STREAM_TIMEOUT_FIELDS}
         provider = getattr(client, "client_provider", "")
         provider = getattr(provider, "value", provider)
         if selection.type == "model_group" and str(provider) == "intelli_router":
@@ -2334,7 +2351,10 @@ class TeamManager:
             # until the router reports the model that actually served a call.
             group_name = TeamManager._model_group_display_name(selection.id)
             for entry in spec_dict["model_pool"]:
-                entry.setdefault("metadata", {})["model_group"] = {
+                # The pool materializer only carries the router and TLS settings.
+                metadata = entry.setdefault("metadata", {})
+                metadata.setdefault("client", {}).update(stream_timeouts)
+                metadata["model_group"] = {
                     "id": selection.id,
                     "display_name": group_name,
                 }
@@ -2362,6 +2382,7 @@ class TeamManager:
             return
 
         client = client.model_dump(exclude_none=True)
+        client.update(stream_timeouts)
         request = (
             compiled.model_request_config.model_dump(
                 exclude_none=True,
@@ -2575,7 +2596,7 @@ class TeamManager:
 
             pool_entries: list[dict] = []
             for entry in effective_models:
-                mcc = entry.get("model_client_config") or {}
+                mcc = with_team_stream_timeouts(entry.get("model_client_config") or {})
                 mco = entry.get("model_config_obj") or {}
                 if not mcc.get("model_name"):
                     continue
@@ -2597,7 +2618,8 @@ class TeamManager:
                     metadata={
                         "client": {
                             k: v for k, v in mcc.items()
-                            if k not in ("model_name", "api_key", "api_base", "client_provider") and v is not None
+                            if k not in ("model_name", "api_key", "api_base", "client_provider")
+                            and (v is not None or k in MODEL_STREAM_TIMEOUT_FIELDS)
                         },
                         # 新声明下方言由 endpoint_profile 表达(client_provider 多数为 OpenAI)。
                         # 同时透传 profile 供下游需要区分 DeepSeek/DashScope 等方言时使用。

@@ -18,6 +18,7 @@ from jiuwenswarm.common.team_goal_config import normalize_team_goal
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.auth.login_credentials import bare_model_name
 from jiuwenswarm.common.config import coerce_config_bool, coerce_subtask_depth, get_config, get_default_models
+from jiuwenswarm.common.model_config_validation import MODEL_STREAM_TIMEOUT_FIELDS
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.runtime.opencode_zen import get_zen_free_model_entries
 
@@ -30,6 +31,13 @@ from jiuwenswarm.common.team_template_config import (
 )
 
 logger = logging.getLogger(__name__)
+
+TEAM_STREAM_TIMEOUT_SECONDS = 180.0
+
+
+def with_team_stream_timeouts(client: dict[str, Any]) -> dict[str, Any]:
+    """Apply Team defaults without overwriting explicit values, including null."""
+    return dict.fromkeys(MODEL_STREAM_TIMEOUT_FIELDS, TEAM_STREAM_TIMEOUT_SECONDS) | client
 
 
 def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
@@ -277,7 +285,7 @@ def _sanitize_team_member_model(model: dict[str, Any]) -> dict[str, Any]:
     """
     if not isinstance(model, dict):
         return model
-    model_client_config = dict(model.get("model_client_config") or {})
+    model_client_config = with_team_stream_timeouts(model.get("model_client_config") or {})
     # Keep UI hints that only exist on ``model_config_obj``, then let an
     # already-built ``model_request_config`` override overlapping keys.
     model_config_obj = dict(model.get("model_config_obj") or {})

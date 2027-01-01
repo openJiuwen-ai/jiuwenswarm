@@ -415,6 +415,21 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         return deepcopy(value)
 
 
+def _drop_unset_group_stream_overrides(raw: dict[str, Any], resolved: dict[str, Any]) -> None:
+    """Let Team and single-agent failover supply their own stream defaults."""
+    models = raw.get("models")
+    if not isinstance(models, dict):
+        return
+    # Older templates supplied the single-agent defaults in the placeholders.
+    # Only these exact references are implicit. Keep literal numbers and null.
+    for key, name, legacy in (
+        ("group_stream_first_chunk_timeout_seconds", "JIUWENSWARM_MODEL_GROUP_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS", 300),
+        ("group_stream_idle_timeout_seconds", "JIUWENSWARM_MODEL_GROUP_STREAM_IDLE_TIMEOUT_SECONDS", 120),
+    ):
+        if models.get(key) in (f"${{{name}}}", f"${{{name}:-{legacy}}}") and not os.getenv(name):
+            resolved["models"].pop(key, None)
+
+
 def _normalize_config(config: dict[str, Any] | None) -> None:
     """后处理配置，将需要结构化的字符串字段解析为原生类型。
 
@@ -608,6 +623,7 @@ def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> di
     names, has_exec_ref, has_secret_ref = facts
     values = tuple(os.getenv(name) for name in names)
     resolved = resolve_env_vars(base)
+    _drop_unset_group_stream_overrides(base, resolved)
     _normalize_config(resolved)
     _decrypt_media_model_sections(resolved)
     # Credential resolvers and crypto extensions can recover without any YAML,
