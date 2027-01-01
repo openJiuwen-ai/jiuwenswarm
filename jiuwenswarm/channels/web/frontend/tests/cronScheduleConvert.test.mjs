@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
   cronExprToSchedule,
   scheduleToCronExpr,
+  summarizeSchedule,
 } from '../node_modules/.cache/cron-schedule-convert/scheduleConvert.mjs';
 
 test('recognizes month alpha aliases when parsing yearly and once expressions', () => {
@@ -67,4 +69,33 @@ test('cronExprToSchedule rejects sub-min minute intervals so expression tab keep
     intervalUnit: 'minutes',
     everyMinutes: 5,
   });
+});
+
+function localeT(lang) {
+  const dict = JSON.parse(
+    readFileSync(new URL(`../src/i18n/locales/${lang}.json`, import.meta.url), 'utf8'),
+  );
+  return (key, params = {}) => {
+    const value = key.split('.').reduce((node, part) => (node == null ? undefined : node[part]), dict);
+    if (typeof value !== 'string') return key;
+    return value.replace(/\{\{(\w+)\}\}/g, (match, name) =>
+      Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+    );
+  };
+}
+
+test('fifth week of month summary resolves a localized label', () => {
+  const schedule = cronExprToSchedule('0 0 9 ? * 1#5 *');
+  assert.deepEqual(schedule, {
+    kind: 'monthlyWeekday',
+    time: '09:00',
+    weekdays: [1],
+    weekOfMonth: 5,
+  });
+  for (const lang of ['zh', 'en']) {
+    const summary = summarizeSchedule(schedule, localeT(lang));
+    assert.ok(!summary.includes('cron.schedule.weekOfMonth'), `${lang}: ${summary}`);
+    assert.ok(!summary.includes('{{'), `${lang}: ${summary}`);
+    assert.ok(summary.includes(lang === 'zh' ? '第五周' : 'week 5'), summary);
+  }
 });
