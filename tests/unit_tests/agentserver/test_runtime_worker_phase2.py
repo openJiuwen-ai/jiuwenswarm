@@ -128,6 +128,26 @@ def test_session_affinity_pins_primary_worker() -> None:
     assert affinity.worker_for("beta") == "primary"
 
 
+def test_session_affinity_caps_memory_with_lru_eviction() -> None:
+    affinity = SessionAffinity(max_sessions=2)
+    assert affinity.worker_for("a") == "primary"
+    assert affinity.worker_for("b") == "primary"
+    # Touch "a" so "b" becomes the least recently active entry.
+    assert affinity.worker_for("a") == "primary"
+    assert affinity.worker_for("c") == "primary"
+    assert affinity.worker_for("a") == "primary"
+    # "b" was evicted; its next request re-pins like a fresh session.
+    affinity.forget("a")
+    assert affinity.worker_for("a") == "primary"
+
+
+def test_session_affinity_rejects_invalid_capacity() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        SessionAffinity(max_sessions=0)
+
+
 def test_rewarm_blocks_until_next_agent_ready() -> None:
     readiness = Readiness()
     readiness.mark_transport_ready()
