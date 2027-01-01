@@ -124,7 +124,7 @@ async def handle_stream(ctx: RequestContext) -> None:
         return
     request = ctx.request
     services = ctx.services
-    from jiuwenswarm.server.worker.execution_support import _TurnOutcomeTracker
+    from jiuwenswarm.server.worker.execution_support import _ChatTiming, _TurnOutcomeTracker
     from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
         PLAN_MODE_EXITED_EVENT_TYPE,
     )
@@ -135,6 +135,7 @@ async def handle_stream(ctx: RequestContext) -> None:
         targeted_expert_runtime_stream,
     )
 
+    timing = _ChatTiming()
     session_id = organization_stream_key(request)
     resume_state = await services.open_session_message_resume(request)
     resume_outcome = "unknown"
@@ -176,6 +177,7 @@ async def handle_stream(ctx: RequestContext) -> None:
             if event.event_type == PLAN_MODE_EXITED_EVENT_TYPE:
                 await _send_control_event(event)
                 continue
+            timing.observe(event)
             outcome_tracker.observe(event)
             await services.persist_repeated_session_question(event, resume_state)
             chunk_count += 1
@@ -216,6 +218,7 @@ async def handle_stream(ctx: RequestContext) -> None:
         try:
             # 尽早阻止新的 keepalive；Runtime 清理仍先完成，以尽快释放其资源。
             keepalive.signal_stop()
+            timing.finish(request.request_id, chunk_count)
             try:
                 if runtime_stream is not None:
                     close_stream = getattr(runtime_stream, "aclose", None)

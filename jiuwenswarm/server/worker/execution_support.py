@@ -7,6 +7,7 @@ from __future__ import annotations
 from weakref import WeakValueDictionary
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -127,6 +128,35 @@ class _SessionMessageResumeState:
     interrupt_request_id: str
     interrupt_source: str
     waiting_user: bool = False
+
+
+class _ChatTiming:
+    _phases = {
+        "chat.llm_call_start": "model_start",
+        "chat.llm_call_end": "model_end",
+        "chat.tool_call": "tool_start",
+        "chat.tool_result": "tool_result",
+        "chat.delta": "text",
+        "chat.final": "text",
+    }
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.first: dict[str, float] = {}
+
+    def observe(self, event: RuntimeEvent) -> None:
+        phase = self._phases.get(event.event_type)
+        if not phase or phase in self.first:
+            return
+        if phase == "text" and not (isinstance(event.payload, dict) and event.payload.get("content")):
+            return
+        self.first[phase] = round((time.monotonic() - self.started) * 1000, 1)
+
+    def finish(self, request_id: str, chunks: int) -> None:
+        logger.info(
+            "[AgentServer] chat timing request_id=%s elapsed_ms=%.1f chunks=%d first_observed_ms=%s",
+            request_id, (time.monotonic() - self.started) * 1000, chunks, self.first,
+        )
 
 
 @dataclass(slots=True)
