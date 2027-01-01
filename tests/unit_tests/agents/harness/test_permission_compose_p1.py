@@ -8,11 +8,16 @@ whole-tool ask; deny still wins.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+import yaml
 from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.harness.security import PermissionLevel
 
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
     compose_host_effective_permissions,
+    permission_rail_required,
 )
 
 
@@ -329,3 +334,62 @@ def test_user_can_disable_shell_guard_flags() -> None:
     sg = effective["shell_guard"]
     assert sg["unknown_structure"] is False
     assert sg["interpreter_sink"] is False
+
+
+async def test_high_risk_command_asks_with_master_switch_off() -> None:
+    """Once enabled, builtin account checks ask even when the master switch is off."""
+    resource = Path(__file__).parents[4] / "jiuwenswarm/resources/config.yaml"
+    template = yaml.safe_load(resource.read_text(encoding="utf-8"))["permissions"]
+    manager = get_permission_manager()
+
+    async def verdict(global_permissions: dict, command: str) -> str:
+        effective = compose_host_effective_permissions(global_permissions=global_permissions)
+        result = await manager.check_permission("bash", {"command": command}, config=effective)
+        return str(result.permission.value)
+
+    assert template["high_risk_command"]["enabled"] is False
+    shipped = {
+        "enabled": False,
+        "always_on_components": template["always_on_components"],
+        "high_risk_command": template["high_risk_command"],
+    }
+    assert await verdict(shipped, "useradd -m test") == "allow"
+
+    enabled = {**shipped, "high_risk_command": {**template["high_risk_command"], "enabled": True}}
+    effective = compose_host_effective_permissions(global_permissions=enabled)
+    assert effective["always_on_components"] == ["host_guard", "high_risk_command"]
+    empty = {**enabled, "always_on_components": []}
+    assert compose_host_effective_permissions(global_permissions=empty)["always_on_components"] == []
+
+    from agent_shield.tool_permission.toolguard.high_risk_command_builtins import (
+        builtin_high_risk_hit,
+    )
+
+    assert builtin_high_risk_hit("useradd -m test")
+    for command in (
+        "useradd -m test",
+        "echo x > //etc/sudoers",
+        "cp a /etc/sudoers 2>/dev/null",
+        "net user test /add",
+    ):
+        assert await verdict(enabled, command) == "ask"
+    for command in (
+        "ls -la",
+        "cat /etc/passwd",
+        "cp /etc/passwd /tmp/passwd.bak",
+        'echo "useradd -m x"',
+    ):
+        assert await verdict(enabled, command) == "allow"
+
+
+def test_high_risk_command_mounts_rail_without_always_on_key() -> None:
+    assert permission_rail_required(
+        {"enabled": False, "high_risk_command": {"enabled": True}}
+    )
+    assert not permission_rail_required(
+        {
+            "enabled": False,
+            "always_on_components": [],
+            "high_risk_command": {"enabled": True},
+        }
+    )
