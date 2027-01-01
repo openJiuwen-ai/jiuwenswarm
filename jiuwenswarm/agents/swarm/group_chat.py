@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -59,6 +60,19 @@ _waiting_runs: set[str] = set()
 _session_tails: dict[str, asyncio.Task] = {}
 PRIVATE_TASK_POLICY = "swarm.group_private_task_policy"
 BEGIN_TEAM_TASK = "swarm.group_begin_team_task"
+
+
+def _configured_timeout(name: str, default: float) -> float:
+    """Allow operators to tighten the private-team stale wait without editing core defaults."""
+    raw = str(os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", name, raw)
+        return default
+    return value if value > 0 else default
 
 
 def resolve_group_members(session_id: str, requested, *, is_first_request: bool):
@@ -1191,7 +1205,10 @@ class RunTeam(_GroupTool):
                 update={
                     "prompt": (child.leader.prompt or "")
                     + "\nSubmit the final deliverable with complete_team_run. "
-                    "Do not finish with only a plain-text reply or clean_team."
+                    "Do not finish with only a plain-text reply or clean_team. "
+                    "Members that can write to the team outputs directory already deliver files there; "
+                    "review those files directly instead of creating a separate summarizer expert unless a "
+                    "member's output is missing or unusable."
                 }
             )
             state.update(
@@ -1204,12 +1221,23 @@ class RunTeam(_GroupTool):
             future = asyncio.get_running_loop().create_future()
             _results[team_key] = future
 
+            stale_claim = _configured_timeout(
+                "SWARM_STALE_CLAIM_IDLE_TIMEOUT", child.stale_claim_idle_timeout,
+            )
+            stale_pending = _configured_timeout(
+                "SWARM_STALE_PENDING_IDLE_TIMEOUT", child.stale_pending_idle_timeout,
+            )
+            try:
+                child = child.model_copy(update={
+                    "stale_claim_idle_timeout": stale_claim,
+                    "stale_pending_idle_timeout": stale_pending,
+                })
+            except AttributeError:
+                pass
             idle_since: float | None = None
             idle_elapsed = 0.0
             idle_board: tuple | None = None
-            idle_timeout = _PRIVATE_IDLE_GRACE_WINDOWS * max(
-                child.stale_claim_idle_timeout, child.stale_pending_idle_timeout,
-            )
+            idle_timeout = _PRIVATE_IDLE_GRACE_WINDOWS * max(stale_claim, stale_pending)
 
             def leave_idle():
                 nonlocal idle_since, idle_elapsed

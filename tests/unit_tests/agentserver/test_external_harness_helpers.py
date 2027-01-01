@@ -1315,3 +1315,48 @@ async def test_external_user_input_question_carries_the_interrupt_id() -> None:
     assert parsed["request_id"] == "ext-q"
     assert parsed["interrupt_id"] == "ext-q"
     assert parsed["kind"] == "ask_user"
+
+
+@pytest.mark.asyncio
+async def test_external_delivered_file_projects_to_chat_file(tmp_path, monkeypatch) -> None:
+    from jiuwenswarm.agents.harness.common.tools import web_file_download
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    delivered = workspace / "full-tool-result.txt"
+    delivered.write_text("complete content", encoding="utf-8")
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+    monkeypatch.setattr(web_file_download, "build_file_download_info", lambda *args, **kwargs: {
+        "size": 16, "mime_type": "text/plain", "download_url": "/file-api/download?token=demo",
+        "download_token": "demo",
+    })
+    adapter = SimpleNamespace(_project_dir=str(workspace), _external_metadata={})
+    request = AgentRequest(
+        request_id="r-file", channel_id="web", session_id="s-file", req_method=ReqMethod.CHAT_SEND,
+        params={}, metadata={"user_id": "u1"},
+    )
+    chunk = OutputSchema(type="file.delivered", index=1, payload={
+        "path": str(delivered), "name": delivered.name,
+    })
+    event = external_harness_helpers._external_delivered_file_event(adapter, request, "s-file", chunk)
+    assert event["event_type"] == "chat.file"
+    assert event["files"][0]["path"] == str(delivered.resolve())
+    assert event["files"][0]["download_url"] == "/file-api/download?token=demo"
+
+
+@pytest.mark.asyncio
+async def test_external_delivered_file_outside_workspace_reports_reason(tmp_path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    adapter = SimpleNamespace(_project_dir=str(workspace), _external_metadata={})
+    request = AgentRequest(
+        request_id="r-refuse", channel_id="web", session_id="s-refuse", req_method=ReqMethod.CHAT_SEND,
+        params={}, metadata={},
+    )
+    chunk = OutputSchema(type="file.delivered", index=1, payload={"path": str(outside), "name": outside.name})
+    event = external_harness_helpers._external_delivered_file_event(adapter, request, "s-refuse", chunk)
+    assert event["event_type"] == "chat.error"
+    assert event["code"] == "FILE_WORKSPACE_REFUSED"
+    assert "FILE_WORKSPACE_REFUSED" in event["error"]

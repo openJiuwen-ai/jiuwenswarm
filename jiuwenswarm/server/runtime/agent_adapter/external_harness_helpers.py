@@ -1403,6 +1403,125 @@ def _external_workspace(adapter: Any, session_id: str) -> Path:
     return get_default_project_session_workspace_dir(session_id).resolve(strict=False)
 
 
+def _team_outputs_dir(adapter: Any, request: AgentRequest) -> str | None:
+    """Return the team outputs directory explicitly supplied by the host, if any."""
+    for source in (getattr(request, "metadata", None), getattr(adapter, "_external_metadata", None)):
+        if not isinstance(source, Mapping):
+            continue
+        value = source.get("team_outputs_dir")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    value = getattr(adapter, "_team_outputs_dir", None)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _external_delivered_file_event(
+    adapter: Any,
+    request: AgentRequest,
+    session_id: str,
+    chunk: OutputSchema,
+) -> dict[str, Any]:
+    """Project one harness ``file.delivered`` chunk into a host ``chat.file`` card."""
+    payload = chunk.payload if isinstance(chunk.payload, dict) else {}
+    raw_path = payload.get("path")
+    name = str(payload.get("name") or "").strip()
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return {
+            "event_type": "chat.error",
+            "code": "FILE_DELIVERY_FAILED",
+            "error": "文件交付失败（FILE_DELIVERY_FAILED）：缺少交付文件路径。",
+        }
+    try:
+        resolved = Path(raw_path).expanduser().resolve(strict=True)
+        workspace = _external_workspace(adapter, session_id).resolve(strict=False)
+    except OSError:
+        return {
+            "event_type": "chat.error",
+            "code": "FILE_DELIVERY_FAILED",
+            "error": "文件交付失败（FILE_DELIVERY_FAILED）：交付文件不存在或不可读取。",
+        }
+    allowed_roots = [workspace]
+    team_outputs = _team_outputs_dir(adapter, request)
+    if team_outputs:
+        try:
+            allowed_roots.append(Path(team_outputs).expanduser().resolve(strict=False))
+        except OSError:
+            pass
+    if not any(resolved.is_relative_to(root) for root in allowed_roots) or not resolved.is_file():
+        return {
+            "event_type": "chat.error",
+            "code": "FILE_WORKSPACE_REFUSED",
+            "error": "文件交付失败（FILE_WORKSPACE_REFUSED）：文件不在允许的宿主工作目录内或不可读取，未生成下载入口。",
+        }
+    name = name or resolved.name
+    metadata = getattr(request, "metadata", None)
+    user_id = str(
+        getattr(request, "user_id", "")
+        or (metadata.get("user_id", "") if isinstance(metadata, Mapping) else "")
+    ).strip()
+    try:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise():
+            from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
+                build_object_file_download_info,
+            )
+
+            info = build_object_file_download_info(
+                resolved,
+                session_id,
+                user_id,
+                metadata=metadata,
+            )
+        else:
+            from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+                build_file_download_info,
+            )
+
+            info = build_file_download_info(
+                str(resolved),
+                name,
+                session_id,
+                user_id=user_id,
+            )
+    except Exception as exc:  # noqa: BLE001 - surface a stable, locatable failure to the user
+        logger.warning(
+            "External Harness file delivery failed for session %s: %s",
+            session_id,
+            _visible_error(exc, "file delivery failed"),
+        )
+        return {
+            "event_type": "chat.error",
+            "code": "FILE_DELIVERY_FAILED",
+            "error": "文件交付失败（FILE_DELIVERY_FAILED）：无法生成下载入口，请检查宿主文件存储或身份配置。",
+        }
+    return {
+        "event_type": "chat.file",
+        "files": [
+            {
+                "path": str(resolved),
+                "name": name,
+                "size": info.get("size", resolved.stat().st_size),
+                "mime_type": info.get("mime_type", "application/octet-stream"),
+                "download_url": info.get("download_url"),
+                "download_token": info.get("download_token"),
+            }
+        ],
+    }
+
+
+def _external_harness_env(adapter: Any, request: AgentRequest, session_id: str) -> dict[str, str]:
+    env = dict(os.environ)
+    outputs_dir = _team_outputs_dir(adapter, request)
+    if outputs_dir:
+        env["SWARM_TEAM_OUTPUTS_DIR"] = outputs_dir
+    env["SWARM_HOST_SESSION_ID"] = session_id
+    return env
+
+
+async def _ensure_external_harness(
+
+
 async def _ensure_external_harness(
     adapter: Any,
     request: AgentRequest,
@@ -1449,7 +1568,7 @@ async def _ensure_external_harness(
         package_path=binding["package_path"],
         language=str(language),
         cwd=_external_workspace(adapter, session_id),
-        env=dict(os.environ),
+        env=_external_harness_env(adapter, request, session_id),
         fallback_model=fallback_model,
     )
     adapter._external_harness = io  # pylint: disable=protected-access
@@ -1741,10 +1860,13 @@ async def process_external_harness_stream(
                     )
                 return
 
-            parsed = await _parse_external_chunk(
-                chunk,
-                has_streamed_answer=has_streamed_answer,
-            )
+            if chunk.type == "file.delivered":
+                parsed = _external_delivered_file_event(adapter, request, session_id, chunk)
+            else:
+                parsed = await _parse_external_chunk(
+                    chunk,
+                    has_streamed_answer=has_streamed_answer,
+                )
             if parsed is None:
                 continue
             if pending_input_ids:
