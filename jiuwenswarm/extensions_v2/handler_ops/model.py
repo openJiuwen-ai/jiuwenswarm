@@ -238,7 +238,9 @@ async def model_list(ops: EventHandlerOps) -> dict[str, Any]:
 
 
 def register_model_ops(bus: ExtensionEventBus) -> None:
-    """Contribute the read-only ``ops.model`` namespace during ``ops.build``."""
+    """Contribute the ``ops.model`` namespace during ``ops.build``."""
+
+    from jiuwenswarm.extensions_v2.model_invocation import invoke
 
     async def build(
         event: Event,
@@ -251,6 +253,7 @@ def register_model_ops(bus: ExtensionEventBus) -> None:
             raise TypeError("ops.build must return EventHandlerOpsBuilder")
         builder.add_namespace("model")
         builder.add_method("model", "list", model_list)
+        builder.add_method("model", "invoke", invoke)
         return builder
 
     bus.register_event_handler(

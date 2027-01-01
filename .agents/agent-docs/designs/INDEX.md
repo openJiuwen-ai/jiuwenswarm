@@ -249,6 +249,7 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261223-1209-session-create](active/D_20261223_1209_session-create/design.md) | 在会话创建前开放插件处理 | in-development | 刘瑜 | core | 2026-12-25 |
 | [D-20261226-1731-server-start](active/D_20261226_1731_server-start/design.md) | Worker 首次就绪时通知插件 | in-development | 刘瑜 | core | 2026-12-28 |
+| [D-20261231-0905-output-checkpoint-binding](active/D_20261231_0905_output-checkpoint-binding/design.md) | 输出检查订阅授权和模型复核 | in-development | CodehubTTG | core | 2026-12-31 |
 
 ### 开发后 (archive)
 
