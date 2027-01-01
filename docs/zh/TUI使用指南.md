@@ -126,9 +126,9 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | **TUI 本地** | 在 `CommandService` 中注册，输入后由 TUI 直接执行，不当作普通聊天发给 Agent。 |
 | **经 TUI 调后端 RPC** | 仍为本地解析的命令，但内部通过 `ctx.request(...)` 或 `sendMessage` 调用 AgentServer / Gateway 能力。 |
 
-当前 **已注册** 的顶层命令来自 `createBuiltinCommands()`（`registry.ts`），按名称排序如下表。
+当前 **已注册** 的顶层命令来自 `createBuiltinCommands()`（`registry.ts`）如下表；`hidden: true` 的命令标为「不在 `/help` 显示」，但仍可执行。
 
-> **与文档 [Slash命令表.md](Slash命令表.md) 的差异**：`jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/` 下另有 `cancel.ts`、`new.ts`、`sessions.ts` 等实现文件，但当前没有把它们注册为独立顶层命令。`/new` 仍然可用，因为它是 `/clear` 的别名；默认构建没有独立 `/cancel`，中断任务请优先使用 **`Ctrl+C`**（第一次中断，连按两次退出）。`/switch` 仅在 `agentos-tui` 托管环境（`AGENTOS_TUI_SUPERVISED=1`）中注册，用于 `/switch claude`、`/switch list` 等第三方 TUI handoff；它不同于 Gateway 受控频道的模式切换指令。Gateway 侧行为仍以 `gateway/slash_command.py` 与 Slash命令表为准。
+> **与文档 [Slash命令表.md](Slash命令表.md) 的差异**：`jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/` 下另有 `cancel.ts`、`sessions.ts` 等实现文件，但没有注册为独立顶层命令（`/sessions` 是 `/session` 的别名），默认构建没有独立 `/cancel`，中断任务请优先使用 **`Ctrl+C`**（第一次中断，连按两次退出）。`/new` 是 `new.ts` 注册的独立顶层命令（`/new [--work | --code [directory]] [--persist|--persist-session]`），不是 `/clear` 的别名。`/switch` 仅在 `agentos-tui` 托管环境（`AGENTOS_TUI_SUPERVISED=1`）中注册，只接受 `/switch list`（列出已注册的三方 agent 并交互选择，其余写法报 `Unknown switch target`），不同于 Gateway 受控频道的模式切换指令。Gateway 侧行为仍以 `gateway/slash_command.py` 与 Slash命令表为准。
 
 ### 命令总表
 
@@ -138,7 +138,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | `/keybindings` | `/keybind` | 查看/编辑/重置 TUI 快捷键配置 | `/keybindings`、`/keybindings list` | 全部 |
 | `/hooks` | - | 浏览已配置的 hooks（只读） | `/hooks` | 全部 |
 | `/exit` | `/quit` | 退出 TUI | `/exit` | 全部 |
-| `/clear` | `/reset`, `/new` | 新建会话 ID、清空当前 transcript（忙时拒绝） | `/clear` | 全部 |
+| `/clear` | `/reset` | 新建会话 ID、清空当前 transcript（忙时拒绝） | `/clear` | 全部 |
 | `/copy` | - | 复制最近第 N 条助手回复到剪贴板 | `/copy` 或 `/copy 2` | 全部 |
 | `/theme` | - | 切换深/浅色主题 | `/theme dark` | 全部 |
 | `/color` | - | 设置提示条强调色 | `/color blue` | 全部 |
@@ -146,10 +146,10 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | `/config` | `/settings`, `/setting` | 查看/设置后端配置 | `/config`、`/config get`、`/config set key value` | 全部 |
 | `/context` | - | 查看上下文窗口占用与 Token 用量明细 | `/context` | 全部 |
 | `/diff` | - | 交互式回顾按轮次 diff + 未提交工作树改动 | `/diff` | 全部 |
-| `/evolve` | - | 触发技能演进 | `/evolve myskill 修正错误处理` | Agent / Team（见下） |
-| `/evolve_list` | - | 列出某技能的演进条目 | `/evolve_list myskill` | Agent / Team |
-| `/evolve_rebuild` | - | 从归档与演进记录重建 SKILL.md | `/evolve_rebuild myskill 强化错误处理` | Agent / Team |
-| `/evolve_simplify` | - | 整理、合并某技能的演进经验 | `/evolve_simplify myskill 合并重复经验` | Agent / Team |
+| `/evolve` | - | 触发技能演进 | `/evolve myskill 修正错误处理` | 仅 `agent.work.plan` 与 team 全系列（见下） |
+| `/evolve_list` | - | 列出某技能的演进条目 | `/evolve_list myskill` | 仅 `agent.work.plan` 与 team 全系列 |
+| `/evolve_rebuild` | - | 从归档与演进记录重建 SKILL.md | `/evolve_rebuild myskill 强化错误处理` | 仅 `agent.work.plan` 与 team 全系列 |
+| `/evolve_simplify` | - | 整理、合并某技能的演进经验 | `/evolve_simplify myskill 合并重复经验` | 仅 `agent.work.plan` 与 team 全系列 |
 | `/init` | - | 在 **Code 模式** 下初始化 `JIUWENSWARM.md` / `JIUWENSWARM.local.md` | `/init` | **仅 `code.*`** |
 | `/mcp` | - | 管理 MCP 服务 | `/mcp list`、`/mcp add ...` | 全部 |
 | `/mode` | - | 切换或查看模式 | `/mode`、`/mode agent`、`/mode team` | 全部 |
@@ -174,6 +174,18 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | `/simplify` | - | 代码精简审查（复用性、质量、效率），自动修复问题 | `/simplify`、`/simplify src/auth/` | **仅 `code.*`** |
 | `/swarmflow` | - | SwarmFlow 开关/状态/预算（`on`/`off`/`--budget`） | `/swarmflow on` | **推荐 `team`** |
 | `/swarmflows` | `/swarmworkflows` | 全屏 SwarmFlow 运行树 | `/swarmflows` | **推荐 `team`**（需 `/swarmflow on`） |
+| `/new` | - | 新建并切换会话（独立命令，不是 `/clear` 的别名） | `/new`、`/new --work`、`/new --code [目录]`、`/new --persist` | 全部 |
+| `/persist` | - | 创建 Persist 会话并发送首条任务 | `/persist 修复登录问题` | 全部 |
+| `/recap` | - | 立即生成一行会话回顾 | `/recap` | 全部 |
+| `/cron` | `/crontab` | 定时任务管理 | `/cron list`、`/cron add ...` | 全部 |
+| `/statusline` | `/sl` | 配置 TUI 底部状态栏的自定义命令 | `/statusline set ...` | 全部 |
+| `/auto-harness` | - | Auto-Harness 任务管理（run / schedule / issue） | `/auto-harness schedule list` | 全部 |
+| `/autofix-pr` | - | 修复当前分支的开放 PR 直到检查通过并处理完评审意见 | `/autofix-pr 123`、`/autofix-pr --watch` | **仅 `code.*`** |
+| `/debug` | - | 为本轮请求开启调试 dump | `/debug <prompt>` | 全部 |
+| `/usage` | - | 查看本次会话 token 用量（不在 `/help` 显示） | `/usage` | 全部 |
+| `/session` | `/remote`, `/sessions` | 查看远程会话 URL 与二维码（不在 `/help` 显示） | `/session` | 全部 |
+| `/plugin` | `/plugins`, `/marketplace` | 管理插件（list / install / uninstall / enable / disable / marketplace；不在 `/help` 显示） | `/plugin list` | 全部 |
+| `/reload-plugins` | - | 激活待生效的插件变更（不在 `/help` 显示） | `/reload-plugins` | 全部 |
 
 > SwarmFlow 完整说明见 **[TUI 使用 SwarmFlow 指南](TUI使用SwarmFlow指南.md)**。
 
@@ -361,9 +373,9 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 适用条件：
 
-- Agent 普通或规划模式：自动建议面向普通 Skill；上述命令可用。
-- Team 模式：自动建议面向 Team/Swarm Skill；`/evolve <skill_name> [user_intent]`、`/evolve_list`、`/evolve_simplify`、`/evolve_rebuild` 可用。
-- 无参数 `/evolve` 在 Agent 模式下返回待处理演进记录摘要；Team 模式会要求补充 Skill 名称，演进意图仍为可选。
+- 仅放行 `agent.work.plan` 与 team 全系列（`team.work.normal`、`team.work.plan`、`team.code.normal`、`team.code.plan`）；上述命令在这些模式下可用，分别走单 Agent 与团队演进运行时。
+- `agent.work.normal`、`agent.code.*` 等其余模式下 TUI 直接拒绝，提示 `<当前模式> 模式下演进功能不可用。`
+- 无参数 `/evolve` 在 `agent.work.plan` 下返回待处理演进记录摘要；Team 模式会要求补充 Skill 名称，演进意图仍为可选。
 
 审批与状态：
 
