@@ -203,6 +203,7 @@ class WorkerGatewayBridge:
                 # than silently skip output on an otherwise healthy session.
                 await conn.close()
             logger.warning("[Worker] wire_send_failed request_id=%s dispatch_id=%s wire_id=%s "
+                           "path=Worker->Front->Gateway impact=response_delivery cause=unknown "
                            "generation=%s critical=%s retained=%s error_type=%s",
                            request_id, dispatch_id, wire_id, self._holder.generation, critical,
                            replayable, type(exc).__name__)

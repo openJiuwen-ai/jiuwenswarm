@@ -2024,7 +2024,8 @@ class RuntimeSupervisor:
                     message["_http_push_delivered"] = True
                 return None
             logger.warning(
-                "[Supervisor] dropped worker wire; no Gateway connection request_id=%s",
+                "[Supervisor] dropped worker wire; no Gateway connection request_id=%s "
+                "path=AgentServer->Gateway stage=front_route cause=no_active_route",
                 request_id,
             )
             return None
@@ -2100,7 +2101,8 @@ class RuntimeSupervisor:
         except asyncio.TimeoutError:
             error = "Gateway forwarding timed out"
             logger.warning(
-                "[Supervisor] %s; request_id=%s timeout=%.1fs generation=%s",
+                "[Supervisor] %s; request_id=%s timeout=%.1fs generation=%s "
+                "path=AgentServer->Gateway impact=response_delivery cause=unknown",
                 error,
                 request_id,
                 _FORWARD_TIMEOUT,
@@ -2110,7 +2112,8 @@ class RuntimeSupervisor:
             self._fail_forwarding(route_key, error)
         except Exception:  # noqa: BLE001
             logger.warning(
-                "[Supervisor] dropped worker wire; Gateway forward failed request_id=%s",
+                "[Supervisor] dropped worker wire; Gateway forward failed request_id=%s "
+                "path=AgentServer->Gateway impact=response_delivery cause=unknown",
                 request_id,
                 exc_info=True,
             )
@@ -2686,9 +2689,9 @@ class RuntimeSupervisor:
                                request.request_id, code)
         except Exception:  # noqa: BLE001
             logger.warning(
-                "[Supervisor] Gateway error delivery failed; request_id=%s error=%s",
+                "[Supervisor] error_delivery_failed path=AgentServer->Gateway request_id=%s original_code=%s",
                 request.request_id,
-                error,
+                code,
                 exc_info=True,
             )
         finally:

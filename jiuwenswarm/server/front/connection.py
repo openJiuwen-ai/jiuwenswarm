@@ -172,7 +172,9 @@ class ConnectionHandler:
                 task.add_done_callback(lambda finished: self._request_done(tasks, finished, ws))
         except WebSocketConnectionClosed as exc:
             logger.info(
-                "[Front] 连接关闭: %s",
+                "[Front] 连接关闭: peer=Gateway connection_id=%s close_initiator=%s %s",
+                id(ws),
+                "Gateway" if exc.rcvd_then_sent is True else "AgentServer" if exc.rcvd_then_sent is False else "unknown",
                 format_ws_diagnostics(
                     {"remote": remote, "active_tasks": len(tasks)},
                     describe_ws_peer(ws),

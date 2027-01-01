@@ -171,7 +171,7 @@ async def test_send_wire_payload_counts_utf8_bytes(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_oversized_unary_sends_e2a_error(monkeypatch):
+async def test_oversized_unary_sends_e2a_error(monkeypatch, caplog):
     monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 2048)
     source = encode_agent_response_for_wire(
         AgentResponse(
@@ -190,6 +190,8 @@ async def test_oversized_unary_sends_e2a_error(monkeypatch):
 
     fallback = json.loads(ws.sent[0])
     assert fallback["response_kind"] == "e2a.error"
+    assert "response_too_large stage=websocket_encode" in caplog.text
+    assert "x" * 100 not in caplog.text
     assert fallback["request_id"] == "r-unary"
     assert fallback["session_id"] == "session-1"
     assert fallback["agent_ref"] == {"mode": "code", "id": "default"}

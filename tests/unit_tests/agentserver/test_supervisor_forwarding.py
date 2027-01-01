@@ -377,6 +377,7 @@ async def test_send_timeout_fails_request_without_worker_restart(
         assert result["code"] == "GATEWAY_FORWARD_FAILED"
         assert "Gateway" in result["error"]
         assert "timed out" in caplog.text
+        assert "path=AgentServer->Gateway impact=response_delivery cause=unknown" in caplog.text
         assert not conn.closed and not pump.done()
         assert supervisor._restart_count == 0
 

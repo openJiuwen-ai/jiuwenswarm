@@ -7,6 +7,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -155,7 +157,36 @@ async def test_front_logs_send_failure_without_changing_exception(caplog):
     assert raised.value is failure
     assert "reason=send_failed request_id=delivery-request" in caplog.text
     assert "error_type=ConnectionError" in caplog.text
+    assert "close_initiator=unknown" in caplog.text
     assert "private-exception-detail" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("received_first,source", [(True, "Gateway"), (False, "AgentServer")])
+async def test_front_reports_close_direction_without_reason_text(caplog, received_first, source):
+    failure = ConnectionClosedError(Close(1011, "private-detail"), Close(1011, ""), received_first)
+
+    async def send(raw):
+        raise failure
+
+    with pytest.raises(ConnectionClosedError) as raised:
+        await EventForwarder().send({}, ws=SimpleNamespace(send=send), send_lock=asyncio.Lock())
+    assert raised.value is failure
+    assert f"close_initiator={source} peer_close_code=1011" in caplog.text
+    assert "private-detail" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acquired,stage", [(2.0, "front_send_lock"), (1.0, "front_wire_send")])
+async def test_front_slow_stage_uses_existing_timings(monkeypatch, caplog, acquired, stage):
+    ticks = iter((1.0, acquired, 2.0))
+    monkeypatch.setattr("jiuwenswarm.server.front.event_forwarder.time", SimpleNamespace(monotonic=ticks.__next__))
+
+    async def send(raw):
+        pass
+
+    assert await EventForwarder().send({}, ws=SimpleNamespace(send=send), send_lock=asyncio.Lock())
+    assert f"slow_forward path=AgentServer->Gateway dominant_stage={stage}" in caplog.text
 
 
 @pytest.mark.asyncio
