@@ -266,7 +266,7 @@ async def test_cancelled_card_expires_and_next_call_can_proceed(rail, cancel_sco
 async def test_displayed_labels_and_tool_arguments_reach_parent(rail, monkeypatch, language, allow_label):
     from jiuwenswarm.agents.harness.common.rails.permissions import subagent_approval
 
-    monkeypatch.setattr(subagent_approval, "resolved_runtime_language", lambda: language)
+    monkeypatch.setattr(subagent_approval, "resolved_turn_language", lambda: language)
     turn, cards = parent_turn()
     await rail.before_invoke(turn)
     ctx = context(CHILD, "read_file", {"file_path": "visible.txt", "password": "private-example-value"})

@@ -492,6 +492,9 @@ async def test_prepared_graph_guidance_keeps_the_original_candidate_scope(prepar
 @pytest.mark.parametrize("language", ["cn", "en"])
 async def test_automatic_route_and_failure_follow_turn_language(monkeypatch, language):
     monkeypatch.setattr(orchestration_rail, "resolved_runtime_language", lambda: language)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.i18n.resolved_turn_language", lambda: language,
+    )
     rail, _, _, outer, _ = await _active()
     rail.system_prompt_builder = SystemPromptBuilder(language=language)
     await rail.before_model_call(_model_ctx(outer))

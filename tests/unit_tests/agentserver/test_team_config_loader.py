@@ -2003,43 +2003,53 @@ def test_goal_enablement_rejects_an_old_core_schema(monkeypatch: pytest.MonkeyPa
         load_team_spec_dict(config_base=config)
 
 
-def test_team_runtime_language_memo_en_overrides_yaml_zh(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Request memo (UI language) must win over config_base preferred_language zh."""
+def test_enterprise_team_runtime_language_defaults_to_english(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enterprise team Work reads work_runtime_language, defaulting to en."""
     from jiuwenswarm.enterprise.config import preferred_language as pref
 
     _set_gateway_db(monkeypatch, db_type="mariadb")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"work_runtime_language": "en", "preferred_language": "zh"},
+    )
     config = _config_with_team({"leader": {}, "teammate": {}})
     config["preferred_language"] = "zh"
-    with pref.bind_preferred_language_memo(user_id="alice", language="en"):
+    with pref.bind_preferred_language_memo(user_id="alice", language="zh"):
         spec = load_team_spec_dict(config_base=config)
     assert spec["language"] == "en"
 
 
-def test_team_runtime_language_falls_back_to_yaml_zh_without_memo(
+def test_enterprise_team_runtime_language_honors_work_runtime_zh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No request memo → resolve_preferred_language / yaml zh → harness cn."""
+    """work_runtime_language=zh switches enterprise team spec language to cn."""
     from jiuwenswarm.enterprise.config import preferred_language as pref
 
     _set_gateway_db(monkeypatch, db_type="mariadb")
-    monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"work_runtime_language": "zh", "preferred_language": "en"},
+    )
     config = _config_with_team({"leader": {}, "teammate": {}})
-    config["preferred_language"] = "en"  # config_base alone must not override memo/yaml path
-    assert pref.resolve_preferred_language() == "zh"
-    spec = load_team_spec_dict(config_base=config)
+    with pref.bind_runtime_mode(mode="team.work.normal"):
+        spec = load_team_spec_dict(config_base=config)
     assert spec["language"] == "cn"
 
 
-def test_team_runtime_language_follows_turn_language(
+def test_personal_team_runtime_language_follows_configured_preference(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Turn language (not ui_language) drives the team harness spec language."""
+    """Personal team keeps preferred_language and ignores the turn lock."""
     from jiuwenswarm.enterprise.config import preferred_language as pref
 
-    _set_gateway_db(monkeypatch, db_type="mariadb")
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
     config = _config_with_team({"leader": {}, "teammate": {}})
     config["preferred_language"] = "zh"
+    config["work_runtime_language"] = "en"
     with pref.bind_preferred_language_memo(user_id="alice", language="en"):
-        spec = load_team_spec_dict(config_base=config)
-    assert spec["language"] == "en"
+        with pref.bind_runtime_mode(mode="team.work.normal"):
+            spec = load_team_spec_dict(config_base=config)
+    assert spec["language"] == "cn"

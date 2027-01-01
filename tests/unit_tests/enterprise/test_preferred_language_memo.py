@@ -480,3 +480,41 @@ async def test_model_response_language_read_priority(
     monkeypatch.setattr(db_queries, "list_records", list_records)
 
     assert await pref.resolve_model_response_language_async("u1") == expected
+
+
+def test_work_runtime_language_ignores_turn_lock(monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "zh", "work_runtime_language": "en"},
+    )
+    with pref.bind_runtime_mode(mode="agent.work.normal"):
+        with pref.bind_preferred_language_memo(
+            user_id=None, language="zh", session_language="zh", preference_language="zh",
+        ):
+            assert pref.resolve_runtime_language() == "en"
+            assert pref.resolve_turn_runtime_language() == "cn"
+
+
+def test_enterprise_team_runtime_language_defaults_to_work_config(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "zh", "work_runtime_language": "en"},
+    )
+    with pref.bind_runtime_mode(mode="team.work.normal"):
+        with pref.bind_preferred_language_memo(
+            user_id="alice", language="zh", preference_language="zh",
+        ):
+            assert pref.resolve_runtime_language() == "en"
+
+
+def test_personal_team_runtime_language_follows_preference(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "zh", "work_runtime_language": "en"},
+    )
+    with pref.bind_runtime_mode(mode="team.work.normal"):
+        with pref.bind_preferred_language_memo(user_id=None, language="en"):
+            assert pref.resolve_runtime_language() == "cn"

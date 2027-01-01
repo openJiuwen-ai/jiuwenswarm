@@ -26,11 +26,11 @@ files:
 
 ## 范围与语言选择
 
-Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选择显示语言。普通 Code 默认 `en`；个人 Work 默认 `en`，可由 `work_runtime_language: zh/cn` 切换中文；企业版与团队保持原语言解析规则。不得依据用户本轮消息是否包含中文修改运行语言，不改变面向用户的回复语言。
+Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选择显示语言。普通 Code 默认 `en`。个人 Work 与企业版 Work（含企业版 `team.work.*`）默认 `en`，可由 `work_runtime_language: zh/cn` 切换中文。个人版团队与 `auto_harness` 读配置偏好。不得依据用户本轮消息是否包含中文修改运行语言，不改变面向用户的回复语言。回合锁与团队会话锁不选择这项语言。
 
-个人 Work 的模型运行语言与界面语言独立。超长输入、SESSION_BUSY、AskUser 交互提示及熔断终止消息
+个人 Work 与企业版 Work 的模型运行语言与界面语言独立。超长输入、SESSION_BUSY、AskUser 交互提示及熔断终止消息
 使用 `_resolve_user_facing_runtime_language()`，由既有用户可见语言策略归一为 `cn/en`；
-不能因为模型默认英文，就把中文界面的这些提示切成英文。Code、企业版与团队延续各自既有策略。
+不能因为模型默认英文，就把中文界面的这些提示切成英文。Code 延续既有策略。个人版团队的用户可见句继续跟配置偏好或既有回合规则。
 `build_permission_group(language=...)` 中的语言参数控制 AskUser Rail，不改变权限判定与授权范围。
 
 send_file 的工具说明和 schema 跟随模型运行语言，发送成功、失败等执行回显跟随用户可见语言。

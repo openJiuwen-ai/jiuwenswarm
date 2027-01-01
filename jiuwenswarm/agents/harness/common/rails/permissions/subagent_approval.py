@@ -31,7 +31,7 @@ from jiuwenswarm.agents.harness.common.rails.subagent_permission_rail import for
 from jiuwenswarm.agents.harness.common.rails.subagent_skill_authorization_rail import (
     build_context_expiry_sender, emit_subagent_approval,
 )
-from jiuwenswarm.common.i18n import resolved_runtime_language, t
+from jiuwenswarm.common.i18n import resolved_turn_language, t
 from jiuwenswarm.runtime.run_permissions import RUN_PERMISSIONS
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ class SubagentToolApprovals:
         self._parent_channel = TOOL_PERMISSION_CHANNEL_ID.get() or self.bound_channel_id
         if self._parent_channel == "web" and callable(getattr(session, "write_stream", None)):
             self._turn = ctx
-            self._language = resolved_runtime_language()
+            self._language = resolved_turn_language()
         else:
             self._turn = None
 

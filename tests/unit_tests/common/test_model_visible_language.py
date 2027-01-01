@@ -133,17 +133,19 @@ def test_catalog_runtime_language_matches_zh_and_en():
     assert not _has_cjk(english)
 
     with bind_preferred_language_memo(user_id=None, language="zh", session_language="en"):
-        assert resolved_runtime_language() == "en"
-        assert t("plan.approval.rejected", language=resolved_runtime_language()) == english
+        from jiuwenswarm.common.i18n import resolved_turn_language
+
+        assert resolved_turn_language() == "en"
+        assert t("plan.approval.rejected", language=resolved_turn_language()) == english
 
 
 def test_plan_approval_feedback_follows_session_then_preference():
     """Session lock wins over the preference memo."""
-    from jiuwenswarm.common.i18n import resolved_runtime_language, t
+    from jiuwenswarm.common.i18n import resolved_turn_language, t
     from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
 
     def feedback(message_id: str) -> str:
-        return t(message_id, language=resolved_runtime_language())
+        return t(message_id, language=resolved_turn_language())
 
     with bind_preferred_language_memo(user_id=None, language="en", session_language="zh"):
         assert "用户拒绝" in feedback("plan.approval.rejected")
@@ -151,15 +153,22 @@ def test_plan_approval_feedback_follows_session_then_preference():
         assert feedback("plan.approval.rejected") == "The user rejected this"
 
 
-def test_resolved_runtime_language_uses_enterprise_provider():
-    """Importing enterprise registers the provider; session lock drives harness codes."""
-    from jiuwenswarm.common.i18n import resolved_runtime_language
-    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+def test_resolved_runtime_language_ignores_session_lock(monkeypatch):
+    """Model runtime language no longer follows the turn / session lock."""
+    from jiuwenswarm.common.i18n import resolved_runtime_language, resolved_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        bind_preferred_language_memo,
+        bind_runtime_mode,
+    )
 
-    with bind_preferred_language_memo(user_id=None, language="zh", session_language="en"):
-        assert resolved_runtime_language() == "en"
-    with bind_preferred_language_memo(user_id=None, language="en", session_language="zh"):
-        assert resolved_runtime_language() == "cn"
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "zh", "work_runtime_language": "en"},
+    )
+    with bind_runtime_mode(mode="agent.work.normal"):
+        with bind_preferred_language_memo(user_id=None, language="zh", session_language="zh"):
+            assert resolved_runtime_language() == "en"
+            assert resolved_turn_language() == "cn"
 
 
 def test_resolved_ui_language_follows_preference_not_session():
@@ -169,23 +178,27 @@ def test_resolved_ui_language_follows_preference_not_session():
     )
     from jiuwenswarm.common.i18n import resolved_runtime_language, resolved_ui_language
     from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
-    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        bind_preferred_language_memo,
+        bind_runtime_mode,
+    )
 
     english = (
         "[153001] context execution error, reason: "
         "Detected that the model fell into repeated tool calls; "
         "this task has been automatically aborted."
     )
-    with bind_preferred_language_memo(
-        user_id=None,
-        language="en",
-        session_language="en",
-        preference_language="zh",
-    ):
-        assert resolved_ui_language() == "zh"
-        assert resolved_runtime_language() == "en"
-        assert resolve_ui_runtime_language() == "cn"
-        localized = localize_execution_guard_user_error(english)
+    with bind_runtime_mode(mode="agent.work.normal"):
+        with bind_preferred_language_memo(
+            user_id=None,
+            language="en",
+            session_language="en",
+            preference_language="zh",
+        ):
+            assert resolved_ui_language() == "zh"
+            assert resolved_runtime_language() == "en"
+            assert resolve_ui_runtime_language() == "cn"
+            localized = localize_execution_guard_user_error(english)
     assert "检测到模型陷入重复工具调用，已自动中止本次任务。" in localized
 
 

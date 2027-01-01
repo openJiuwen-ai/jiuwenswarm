@@ -624,7 +624,9 @@ class SymphonyOrchestrationRail(DeepAgentRail):
     @staticmethod
     def _pack_stop_message(route: PackRoute) -> str:
         """Report verified file receipts and failure codes without raw content or tool arguments."""
-        language = resolved_runtime_language()
+        from jiuwenswarm.common.i18n import resolved_turn_language
+
+        language = resolved_turn_language()
         if route.execution_failed:
             output = t("symphony.pack.execution_failed", language=language)
         else:
