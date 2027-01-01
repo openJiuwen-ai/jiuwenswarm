@@ -35,6 +35,7 @@ COPY --chown=1000:0 LICENSE OPEN_SOURCE_SOFTWARE_NOTICE.md ./
 COPY --chown=1000:0 jiuwenswarm/__init__.py ./jiuwenswarm/
 COPY --chown=1000:0 jiuwenswarm/channels/__init__.py ./jiuwenswarm/channels/
 COPY --chown=1000:0 jiuwenswarm/channels/web/__init__.py ./jiuwenswarm/channels/web/
+COPY --chown=1000:0 jiuwenswarm/channels/web/hub_oauth.py ./jiuwenswarm/channels/web/
 COPY --chown=1000:0 jiuwenswarm/channels/web/enterprise_web_server/ ./jiuwenswarm/channels/web/enterprise_web_server/
 RUN chgrp -R 0 /app/jiuwenswarm && chmod -R g+rwX /app/jiuwenswarm
 
