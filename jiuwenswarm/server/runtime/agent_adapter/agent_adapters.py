@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, AsyncIterator, Protocol, runtime_checkable
+from typing import Any, AsyncIterator, Callable, Protocol, runtime_checkable
 
 from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
 from jiuwenswarm.common.eval_mode import is_normal_mode
@@ -104,6 +104,23 @@ class AgentAdapter(Protocol):
     async def pending_interactions(self, session_id: str) -> list[dict[str, Any]]:
         """What the Session's paused turn still asks, as the events that asked it."""
         ...
+
+
+def make_a2ui_repair_call(adapter: AgentAdapter, session_id: str | None) -> Callable[[str], Any] | None:
+    """Resolve the existing session model only when a response needs repair."""
+    lookup = getattr(adapter, "_get_cached_session_adapter", None)
+    if not callable(lookup) or getattr(adapter, "_is_session_scoped_adapter", False):
+        return getattr(adapter, "repair_model_response", None)
+
+    def repair(prompt: str) -> Any:
+        # Streaming builds the pipeline before the first turn creates its child.
+        callback = getattr(lookup(session_id), "repair_model_response", None)
+        if not callable(callback):
+            logger.warning("A2UI repair skipped: no session repair callback available")
+            return None
+        return callback(prompt)
+
+    return repair
 
 
 def resolve_sdk_choice() -> str:

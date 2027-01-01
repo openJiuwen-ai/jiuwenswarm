@@ -22,6 +22,7 @@ from jiuwenswarm.common.chat_final import (
     ensure_final_mode_inplace,
 )
 from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
+from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import make_a2ui_repair_call
 from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
     EvolutionSentinelStreamFilter,
     is_no_user_output_sentinel,
@@ -100,7 +101,7 @@ class StreamResponsePipeline:
             resolve_final_timestamp=self.ports.resolve_final_record_timestamp,
         )
 
-        self.repair_call = getattr(self.adapter, "repair_model_response", None)
+        self.repair_call = make_a2ui_repair_call(self.adapter, request.session_id)
         self.retry_without_a2ui_call = retry_call
 
         # proactive 请求：source 标记在 request.params 里，由外层 proactive_adapter

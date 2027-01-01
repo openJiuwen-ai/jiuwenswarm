@@ -177,14 +177,12 @@ async def _validate_parseable_tagged_a2ui_fast_path(content: str) -> tuple[bool,
 def _a2ui_timeout_fallback(content: str) -> str:
     try:
         readable = get_protocol_spec().format_for_text_channel(content)
-        if readable:
-            return readable
     except Exception as exc:  # noqa: BLE001
         logger.exception("A2UI timeout fallback formatting failed: error=%s", exc)
-    stripped = strip_tagged_a2ui_blocks(content or "")
-    if stripped:
-        return stripped
-    return "A2UI 界面生成超时，请重试或改用普通文本结果。"
+        readable = ""
+    text = readable or strip_tagged_a2ui_blocks(content or "")
+    notice = "A2UI 界面生成超时，请重试或改用普通文本结果。"
+    return f"{text.rstrip()}\n\n{notice}" if text else notice
 
 
 def _coerce_model_message_content(message: Any) -> str:
