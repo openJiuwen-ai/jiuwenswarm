@@ -250,3 +250,36 @@ def test_web_discovery_rejects_a_registered_non_loopback_target(monkeypatch):
 
     assert status == 503
     assert json.loads(payload) == {"error": "recovery_unavailable"}
+
+
+def _lock_timeout_error():
+    import portalocker
+
+    return portalocker.exceptions.LockException("lock timed out")
+
+
+def test_sidecar_preview_lock_timeout_returns_conflict_json():
+    """A lock timeout is reported as a retryable 409 instead of a dropped connection (#7735)."""
+    server = SimpleNamespace(server_address=("127.0.0.1", _PORT),
+                             recovery=SimpleNamespace(preview=Mock(side_effect=_lock_timeout_error())),
+                             token=_TOKEN)
+    status, _, payload = _request(
+        _RecoveryHandler, server, "GET",
+        f"/system-plugin-recovery/api/preview?token={_TOKEN}&record_id=saved",
+        [f"Host: {_AUTHORITY}"],
+    )
+    assert status == 409
+    assert json.loads(payload) == {"error": "recovery preview is unavailable"}
+
+
+def test_sidecar_restore_lock_timeout_returns_conflict_json():
+    restore = Mock(side_effect=_lock_timeout_error())
+    server = SimpleNamespace(server_address=("127.0.0.1", _PORT),
+                             recovery=SimpleNamespace(restore=restore), token=_TOKEN)
+    status, _, payload = _request(
+        _RecoveryHandler, server, "POST", f"/system-plugin-recovery/api/restore?token={_TOKEN}",
+        [f"Host: {_AUTHORITY}", "Content-Type: application/json"], b'{"record_id":"saved"}',
+    )
+    assert status == 409
+    assert json.loads(payload) == {"error": "recovery could not update managed packages"}
+    restore.assert_called_once_with("saved")

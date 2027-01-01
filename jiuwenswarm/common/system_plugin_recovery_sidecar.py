@@ -8,6 +8,8 @@ import argparse
 import html
 import json
 import re
+
+import portalocker
 import secrets
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -567,7 +569,7 @@ class _RecoveryHandler(BaseHTTPRequestHandler):
             except RecoveryRecordNotFound:
                 self._json({"error": "record not found"}, status=HTTPStatus.NOT_FOUND)
                 return
-            except (OSError, ValueError):
+            except (OSError, ValueError, portalocker.exceptions.LockException):
                 self._json({"error": "recovery preview is unavailable"}, status=HTTPStatus.CONFLICT)
                 return
             self._json({"packages": packages})
@@ -596,7 +598,7 @@ class _RecoveryHandler(BaseHTTPRequestHandler):
         except RecoveryRecordNotFound:
             self._json({"error": "record not found"}, status=HTTPStatus.NOT_FOUND)
             return
-        except (OSError, ValueError):
+        except (OSError, ValueError, portalocker.exceptions.LockException):
             self._json({"error": "recovery could not update managed packages"}, status=HTTPStatus.CONFLICT)
             return
         self._json({"record": record, "restart_requested": True})
