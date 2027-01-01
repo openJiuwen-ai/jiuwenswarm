@@ -1,6 +1,10 @@
 # Swarm Organization User Guide
 
-Swarm Organization coordinates multiple independent Agent Teams. Each Team retains its own members, while Team Leaders share an organization task pool, reliable messages, and workspace to deliver a root task.
+> **Chinese version:** [中文](../zh/SwarmOrganization使用指南.md)
+>
+> This guide targets **development and integration**: the walkthroughs assume a source checkout (`uv sync` / `npm ci` / source dev startup). If you use an installed build, try the UI and switch first, then use this guide to check the expected behavior.
+
+Swarm Organization coordinates multiple independent [Agent Teams](AgentTeam.md). Each Team retains its own members, while Team Leaders share an organization task pool, reliable messages, and workspace to deliver a root task.
 
 > There is no separate `/organization` command. Enter Team mode and explicitly ask the Leader to create the Organization, expert Teams, and task tree with the injected `org_*` tools.
 
@@ -54,7 +58,7 @@ The configured `$agent_leader`, teammates, and Summary Team must have resolvable
 
 Summary Team uses the same default Team model configuration and cannot start if that configuration is missing. In this single-node setup, all Team Leaders share one AgentServer process, a `TeamDatabase` instance, and local artifact storage. SQLite and `inprocess` transport are suitable for testing; PostgreSQL alone does not enable cross-process Organization execution.
 
-Swarm Organization is experimental and disabled by default. Under **More → Configuration → Experimental → Swarm Organization**, turn on **Enable Swarm Organization UI**, or set the following in the user configuration, preserving existing experimental settings:
+Swarm Organization is experimental and disabled by default. Under **More → Settings → Experimental**, turn on **Enable Swarm Organization UI**, or set the following in the user configuration, preserving existing experimental settings:
 
 ```yaml
 experimental:
@@ -213,7 +217,7 @@ Use the user question tool to let me choose between Redis and local caching. Wai
 
 When the card appears, switch to the Owner. Check the asking team's name on the card, select an option and return to that team to verify its reply. You can also answer directly in that team's conversation. Submit each answer once. If several teams ask questions at the same time, check the team label or switch to the corresponding team first.
 
-## 5. Common questions
+## 5. Integration checklist
 
 Also check the experimental switch and Team isolation:
 
