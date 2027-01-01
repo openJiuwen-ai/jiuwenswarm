@@ -55,6 +55,7 @@ class SystemPromptPriority(IntEnum):
     FILE_ACCESS_AND_PLACEMENT = 87
     GOAL_PROTOCOL = 88
     CONTEXT_COMPRESSION_AND_RELOAD = 90
+    MEETING_PUBLICATION = 91
     TODO = 92
     COMPRESSION_RECALL = 93
     ETERNAL_CONVERSATION = 94
@@ -106,6 +107,7 @@ _SECTION_PRIORITIES = MappingProxyType({
     "goal_protocol": SystemPromptPriority.GOAL_PROTOCOL,
     "verification_contract": SystemPromptPriority.VERIFICATION_CONTRACT,
     "context_compression_and_reload": SystemPromptPriority.CONTEXT_COMPRESSION_AND_RELOAD,
+    "meeting_publication": SystemPromptPriority.MEETING_PUBLICATION,
     "todo": SystemPromptPriority.TODO,
     "compression_recall": SystemPromptPriority.COMPRESSION_RECALL,
     "eternal_conversation": SystemPromptPriority.ETERNAL_CONVERSATION,
