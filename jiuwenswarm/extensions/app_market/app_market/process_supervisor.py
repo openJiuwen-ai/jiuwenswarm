@@ -54,6 +54,10 @@ def _is_windows() -> bool:
     return sys.platform == "win32"
 
 
+_STOP_POLL_INITIAL_INTERVAL = 0.02
+_STOP_POLL_MAX_INTERVAL = 0.5
+
+
 class ProcessSupervisor:
     """进程生命周期管理器 — 负责应用进程的启动、停止和追踪"""
 
@@ -265,12 +269,18 @@ class ProcessSupervisor:
                     os.killpg(self._tracked.get(pid, pid), signal.SIGTERM)
 
             # 等待进程退出
-            deadline = asyncio.get_event_loop().time() + timeout
-            while asyncio.get_event_loop().time() < deadline:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            poll_interval = _STOP_POLL_INITIAL_INTERVAL
+            while loop.time() < deadline:
                 if not self.is_alive(pid):
                     self._logger.info("进程 %d 已停止", pid)
                     return await self._finish_stop(pid)
-                await asyncio.sleep(0.5)
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(poll_interval, remaining))
+                poll_interval = min(poll_interval * 2, _STOP_POLL_MAX_INTERVAL)
 
             # 超时后强制终止
             self._logger.warning("进程 %d 超时未退出，强制终止", pid)
