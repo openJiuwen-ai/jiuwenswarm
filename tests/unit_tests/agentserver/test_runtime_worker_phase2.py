@@ -128,6 +128,45 @@ def test_session_affinity_pins_primary_worker() -> None:
     assert affinity.worker_for("beta") == "primary"
 
 
+def test_session_affinity_evicts_least_recently_used() -> None:
+    affinity = SessionAffinity(max_sessions=2)
+    assert affinity.worker_for("s1") == "primary"
+    assert affinity.worker_for("s2") == "primary"
+    # Accessing s1 refreshes its recency, so s2 is evicted when s3 is added.
+    assert affinity.worker_for("s1") == "primary"
+    assert affinity.worker_for("s3") == "primary"
+
+    assert list(affinity._sessions) == ["s1", "s3"]
+
+
+def test_session_affinity_max_sessions_validation_and_blank_ids() -> None:
+    with pytest.raises(ValueError, match="max_sessions"):
+        SessionAffinity(max_sessions=0)
+    with pytest.raises(ValueError, match="max_sessions"):
+        SessionAffinity(max_sessions=-1)
+
+    affinity = SessionAffinity(max_sessions=1)
+    assert affinity.worker_for("s1") == "primary"
+    # Blank or None session ids must not be stored or evict existing sessions.
+    assert affinity.worker_for(None) == "primary"
+    assert affinity.worker_for("") == "primary"
+    assert affinity.worker_for("   ") == "primary"
+    assert list(affinity._sessions) == ["s1"]
+
+    assert affinity.worker_for("s2") == "primary"
+    assert list(affinity._sessions) == ["s2"]
+
+
+def test_session_affinity_forget_frees_slot_before_eviction() -> None:
+    affinity = SessionAffinity(max_sessions=2)
+    affinity.worker_for("s1")
+    affinity.worker_for("s2")
+    affinity.forget("s1")
+    affinity.worker_for("s3")
+
+    assert list(affinity._sessions) == ["s2", "s3"]
+
+
 def test_rewarm_blocks_until_next_agent_ready() -> None:
     readiness = Readiness()
     readiness.mark_transport_ready()
