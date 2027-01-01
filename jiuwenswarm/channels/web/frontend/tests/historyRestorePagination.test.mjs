@@ -214,6 +214,13 @@ test('a restored output-limit error with the model failure prefix also shows loc
   );
 });
 
+test('a restored output-limit error with the Chinese model failure prefix shows localized guidance', async () => {
+  await checkRestoredOutputLimit(
+    '[181001] 模型调用失败，原因: model hit its output limit ' +
+      '(finish_reason=length, output_tokens=256) before completing the response',
+  );
+});
+
 async function checkRestoredOutputLimit(error) {
   const state = restore();
   const errorRecord = {
