@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -527,6 +528,183 @@ def _posix_processes(monkeypatch, processes):
     monkeypatch.setattr(psutil, "process_iter", lambda *_args: iter(processes))
 
 
+def _denied_process(pid: int = 1430):
+    def open_files():
+        raise psutil.AccessDenied(pid=pid)
+
+    return SimpleNamespace(pid=pid, info={"pid": pid, "uids": (1000, 1000, 1000)}, open_files=open_files)
+
+
+def _holding_process(pid: int, path: Path):
+    return SimpleNamespace(
+        pid=pid,
+        info={"pid": pid, "uids": (1000, 1000, 1000)},
+        open_files=lambda: [SimpleNamespace(path=str(path))],
+    )
+
+
+def test_access_denied_process_is_skipped_and_later_processes_are_scanned(tmp_path, monkeypatch, caplog):
+    held = _stderr(tmp_path, 1)
+    held.write_bytes(b"live")
+    _posix_processes(monkeypatch, [_denied_process(), _holding_process(2000, held)])
+
+    active = output_logs._active_log_paths(tmp_path)
+
+    assert active is not None
+    assert os.path.normcase(str(held)) in active
+    assert active.denied is True
+    assert "skipped 1 process(es) without handle access (pid=1430)" in caplog.text
+
+
+def test_access_denied_warning_aggregates_pids_once(tmp_path, monkeypatch, caplog):
+    _posix_processes(monkeypatch, [_denied_process(1430), _denied_process(1431), _denied_process(1432)])
+
+    active = output_logs._active_log_paths(tmp_path)
+
+    assert active is not None and active.denied is True
+    records = [record for record in caplog.records if "without handle access" in record.getMessage()]
+    assert len(records) == 1
+    assert "skipped 3 process(es) without handle access (pid=1430)" in records[0].getMessage()
+
+
+def test_access_denied_process_deletes_unlocked_base_logs(tmp_path, monkeypatch):
+    bases = [_stderr(tmp_path, number) for number in range(4)]
+    for number, path in enumerate(bases):
+        path.write_bytes(b"old output")
+        _age(path, 130 - number)
+    _posix_processes(monkeypatch, [_denied_process(), _holding_process(2000, bases[3])])
+    monkeypatch.setattr(output_logs, "_log_handle_locked", lambda _path: False, raising=False)
+
+    output_logs.prune_worker_logs(tmp_path, max_bytes=32, backup_count=2)
+
+    assert not bases[0].exists()
+    assert bases[1].exists() and bases[2].exists()
+    assert bases[3].exists()
+
+
+def test_access_denied_process_prunes_archives_to_backup_count(tmp_path, monkeypatch):
+    archives = []
+    for number in range(4):
+        base = _stderr(tmp_path, number)
+        archive = base.with_name(f"{base.stem}_20261120_120000_{number}.log")
+        archive.write_bytes(b"closed archive")
+        _age(archive, 140 - number)
+        archives.append(archive)
+    _posix_processes(monkeypatch, [_denied_process()])
+    monkeypatch.setattr(output_logs, "_log_handle_locked", lambda _path: False, raising=False)
+
+    output_logs.prune_worker_logs(tmp_path, max_bytes=32, backup_count=2)
+
+    assert [path for path in archives if path.exists()] == archives[-2:]
+
+
+def test_access_denied_process_keeps_locked_base_and_temporary_logs(tmp_path, monkeypatch):
+    bases = [_stderr(tmp_path, number) for number in range(4)]
+    for number, path in enumerate(bases):
+        path.write_bytes(b"old output")
+        _age(path, 130 - number)
+    locked_base = bases[0]
+    locked_temp = bases[0].with_name(f"{bases[0].stem}_20261120_120000_123.tmp")
+    unlocked_temp = bases[0].with_name(f"{bases[0].stem}_20261120_120000_124.tmp")
+    for path in (locked_temp, unlocked_temp):
+        path.write_bytes(b"partial archive")
+        _age(path, 200)
+    locked = {locked_base, locked_temp}
+    _posix_processes(monkeypatch, [_denied_process()])
+    monkeypatch.setattr(
+        output_logs, "_log_handle_locked", lambda path: path in locked, raising=False,
+    )
+
+    output_logs.prune_worker_logs(tmp_path, max_bytes=32, backup_count=2)
+
+    assert locked_base.exists()
+    assert locked_temp.exists()
+    assert not unlocked_temp.exists()
+    assert not bases[1].exists()
+    assert bases[2].exists() and bases[3].exists()
+
+
+def test_log_handle_locked_distinguishes_free_and_held_handles(tmp_path, monkeypatch):
+    probe = getattr(output_logs, "_log_handle_locked", None)
+    if probe is None:
+        pytest.skip("lock probe helper is not present on this baseline")
+    path = tmp_path / "runtime-worker-probe.stderr.log"
+    path.write_bytes(b"content")
+    calls = []
+
+    def flock(fd, operation):
+        calls.append((fd, operation))
+
+    fake = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=flock)
+    monkeypatch.setitem(sys.modules, "fcntl", fake)
+
+    assert probe(path) is False
+    assert [operation for _, operation in calls] == [6, 8]
+
+
+@pytest.mark.parametrize("error", [BlockingIOError(errno.EWOULDBLOCK, "held"), OSError(errno.ENOLCK, "unsupported")])
+def test_log_handle_locked_keeps_file_when_probe_cannot_prove_closure(tmp_path, monkeypatch, error):
+    probe = getattr(output_logs, "_log_handle_locked", None)
+    if probe is None:
+        pytest.skip("lock probe helper is not present on this baseline")
+    path = tmp_path / "runtime-worker-probe.stderr.log"
+    path.write_bytes(b"content")
+
+    def flock(_fd, _operation):
+        raise error
+
+    fake = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=flock)
+    monkeypatch.setitem(sys.modules, "fcntl", fake)
+
+    assert probe(path) is True
+    assert probe(tmp_path / "missing.stderr.log") is True
+
+
+def test_log_handle_locked_treats_missing_fcntl_as_locked(tmp_path, monkeypatch):
+    probe = getattr(output_logs, "_log_handle_locked", None)
+    if probe is None:
+        pytest.skip("lock probe helper is not present on this baseline")
+    path = tmp_path / "runtime-worker-probe.stderr.log"
+    path.write_bytes(b"content")
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+
+    assert probe(path) is True
+
+
+def test_posix_open_worker_stderr_locks_handle(tmp_path, monkeypatch):
+    path = tmp_path / "runtime-worker-probe.stderr.log"
+    calls = []
+    fake = SimpleNamespace(
+        LOCK_EX=2, LOCK_NB=4,
+        flock=lambda fd, operation: calls.append((fd, operation)),
+    )
+    monkeypatch.setitem(sys.modules, "fcntl", fake)
+    monkeypatch.setattr(output_logs, "os", SimpleNamespace(name="posix"))
+
+    with output_logs.open_worker_stderr(path) as stream:
+        assert calls == [(stream.fileno(), 6)]
+        stream.write(b"locked output")
+
+    assert path.read_bytes() == b"locked output"
+
+
+def test_posix_open_worker_stderr_continues_when_lock_unavailable(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "runtime-worker-probe.stderr.log"
+
+    def flock(_fd, _operation):
+        raise OSError(errno.ENOLCK, "locks unavailable")
+
+    fake = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=flock)
+    monkeypatch.setitem(sys.modules, "fcntl", fake)
+    monkeypatch.setattr(output_logs, "os", SimpleNamespace(name="posix"))
+
+    with output_logs.open_worker_stderr(path) as stream:
+        stream.write(b"still writable")
+
+    assert path.read_bytes() == b"still writable"
+    assert "stderr log handle lock unavailable" in caplog.text
+
+
 def test_shared_volume_retention_keeps_foreign_and_unattributed_mutable_files(tmp_path, monkeypatch):
     retired = [_stderr(tmp_path, number) for number in range(5)]
     for number, path in enumerate(retired):
@@ -717,9 +895,10 @@ def test_posix_retention_keeps_base_logs_when_process_access_is_unknown(tmp_path
         path.write_bytes(b"possibly active")
         _age(path)
     _posix_processes(monkeypatch, [uncertain])
+    monkeypatch.setattr(output_logs, "_log_handle_locked", lambda _path: True, raising=False)
     output_logs.prune_worker_logs(tmp_path, max_bytes=32, backup_count=2)
     assert all(path.exists() for path in bases)
-    assert "process access denied (pid=10)" in caplog.text
+    assert "skipped 1 process(es) without handle access (pid=10)" in caplog.text
 
 
 def test_posix_retention_timeout_does_not_delete_unscanned_active_output(tmp_path, monkeypatch, caplog):
