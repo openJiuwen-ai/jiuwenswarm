@@ -26,6 +26,7 @@ COPY jiuwenswarm/channels/web/frontend/ ./
 COPY jiuwenswarm/scripts/ /build/jiuwenswarm/scripts/
 COPY jiuwenswarm/resources/ /build/jiuwenswarm/resources/
 # The icon generator also writes a Python whitelist outside the frontend tree.
+ENV NODE_OPTIONS=--max-old-space-size=4096
 RUN mkdir -p /build/jiuwenswarm/extensions_v2/webui \
     && npm run build
 
