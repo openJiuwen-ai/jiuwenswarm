@@ -177,3 +177,22 @@ test('a stale post-save refresh cannot overwrite a newer models.updated load', a
   assert.equal(view.find('settings-models-group-route-default-badge')?.dataset.variant, 'mdl_b',
     'the hung save-time refresh lands last but must not win');
 });
+
+test('models tab flags a placeholder model with a warning tag', async (t) => {
+  const placeholder = {
+    model_id: 'mdl_placeholder', model_name: 'your-model-name',
+    api_base: 'https://example.com/compatible-mode/v1', api_key: 'sk-xxxxxxxxx', has_api_key: true,
+    model_provider: 'OpenAI', reasoning_level: '', is_default: false, origin_index: 0,
+    unusable_reason: 'placeholder',
+  };
+  const usable = {
+    model_id: 'mdl_ok', model_name: 'local', api_base: 'https://api.openai.com/v1',
+    api_key: 'test-local-key', has_api_key: true, model_provider: 'OpenAI', reasoning_level: '',
+    is_default: true, origin_index: 1,
+  };
+  const view = await mount(t, { listModels: () => ({ models: [placeholder, usable], model_groups: [] }) });
+  const tags = document.querySelectorAll('[data-testid="settings-models-card-unusable-tag"]');
+  assert.equal(tags.length, 1);
+  assert.equal(tags[0].dataset.variant, 'mdl_placeholder');
+  assert.equal(tags[0].textContent, 'Placeholder API key');
+});

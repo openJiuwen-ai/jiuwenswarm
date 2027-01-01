@@ -1650,6 +1650,11 @@
       },
       "openaiAccount": "OpenAI 账号",
       "agentOsReadonly": "AgentOS 只读",
+      "unusableReason": {
+        "placeholder": "API Key 为占位值",
+        "incomplete": "配置不完整",
+        "invalid": "连接配置无效"
+      },
       "keepOneModel": "至少保留一个可编辑模型",
       "missingCustomName": "未命名配置",
       "reloadAfterFailure": "重新加载核对",

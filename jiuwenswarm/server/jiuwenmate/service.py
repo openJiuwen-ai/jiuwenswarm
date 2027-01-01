@@ -50,6 +50,7 @@ from jiuwenswarm.common.model_config_validation import (
     PLACEHOLDER_MODEL_NAMES,
     is_placeholder_model_entry,
     model_client_config_view,
+    model_client_unusable_reason,
 )
 from jiuwenswarm.server.jiuwenmate.spec_provider import (
     ConfigSnapshot,
@@ -130,17 +131,7 @@ class ModelProvider(Protocol):
 
 def is_configured_model_client(client: Any) -> bool:
     """A model entry whose client config can actually back a chat model."""
-    if not isinstance(client, dict) or is_placeholder_model_entry(client):
-        return False
-    if not all(isinstance(client.get(key), str) and client[key].strip()
-               for key in ("model_name", "api_base", "client_provider")):
-        return False
-    try:
-        # Reuse core's provider/authentication validation without making a model call.
-        ModelClientConfig(**client)
-    except (BaseError, ValueError, TypeError):
-        return False
-    return True
+    return model_client_unusable_reason(client) is None
 
 
 def placeholder_model_records(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -159,13 +150,7 @@ def placeholder_model_records(entries: list[dict[str, Any]]) -> list[dict[str, A
         if is_configured_model_client(client):
             continue
         client = client if isinstance(client, dict) else {}
-        if is_placeholder_model_entry(client):
-            reason_key = "placeholder"
-        elif not all(isinstance(client.get(key), str) and str(client.get(key)).strip()
-                     for key in ("model_name", "api_base", "client_provider")):
-            reason_key = "incomplete"
-        else:
-            reason_key = "invalid"
+        reason_key = model_client_unusable_reason(client) or "invalid"
         records.append({
             "alias": str(entry.get("alias") or client.get("model_name") or f"model#{index}"),
             "index": index,

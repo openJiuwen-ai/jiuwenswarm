@@ -696,6 +696,7 @@ generated: true
 | [B_20261217_2012_expert-plaza-search](jiuwenswarm/channels/web/frontend/B_20261217_2012_expert-plaza-search.md) | B | 专家广场按关键词搜索时混入无关的已安装专家 | dingchi | 无独立 D：修复现有广场搜索与个人目录的展示边界，沿用 agent_templates.list 契约，无独立设计。 |
 | [B_20261225_1700_enterprise-preset-name-conflict](jiuwenswarm/server/runtime/mcp/B_20261225_1700_enterprise-preset-name-conflict.md) | B | 企业版预置连接器与广场/自定义同名后运行时身份冲突 | meizi6 | 无独立 D：依据企业连接器整体设计中运行时身份为 mcp.servers[].name 的约定，以及 GitCode issue 8876 的已确认处理规则；无独立 D 文档。 |
 | [B_20261228_0852_icon-button-accessible-names](jiuwenswarm/channels/web/frontend/B_20261228_0852_icon-button-accessible-names.md) | B | 聊天区图标按钮缺少可访问名称 | xiaozouwyx | 无独立 D：仅补 aria-label 属性与回归用例，不改交互、布局或状态逻辑。 |
+| [B_20261228_0903_model-settings-placeholder-badge](jiuwenswarm/channels/web/frontend/B_20261228_0903_model-settings-placeholder-badge.md) | B | 设置→模型 占位或不可用连接缺少行内警示 | xiaozouwyx | 无独立 D：复用 jiuwenmate 目录已落地的不可用分类（placeholder/incomplete/invalid），仅把分类抽到 common 并在 models.list 透出，前端按 reason 渲染徽章。 |
 | [B_20261228_1749_enterprise-expert-chat-create-skill](jiuwenswarm/channels/web/frontend/B_20261228_1749_enterprise-expert-chat-create-skill.md) | B | 企业版聊天创建专家预选了不存在的内置总目录技能 | whds5279 | 无独立 D：前端入口预选技能与会话模式的局部修复，无独立设计。 |
 | [B_20261229_1155_enterprise-agent-picker](jiuwenswarm/channels/web/frontend/B_20261229_1155_enterprise-agent-picker.md) | B | 企业版历史会话的 Agent 选择页无法滚动到列表末尾 | yandong1109 | 无独立 D：企业版历史会话选择页的局部修复，沿用原有身份匹配和跳转规则，无独立设计。 |
 | [B_20261231_1025_heartbeat-interval-input-draft](jiuwenswarm/channels/web/frontend/B_20261231_1025_heartbeat-interval-input-draft.md) | B | 心跳间隔输入清空后回填最小值导致输入拼接，非整数草稿被静默改写 | mengliang0116 | 无独立 D：纯前端交互缺陷修复，沿用 HeartbeatPanel 既有表单值与提交门禁，无独立 D。社区 issue 与修复 PR 为事实源：GitCode issue |
@@ -997,6 +998,7 @@ generated: true
 | [B_20261218_1600_login-models-block-model-list](jiuwenswarm/common/B_20261218_1600_login-models-block-model-list.md) | B | 登录服务卡住时自定义模型列表超时 | zhangfuzhi | 无独立 D：局部修复，方案由用户确认后直接实施，没有独立设计；主要改动见 agent-gateway 仓同名记录。 |
 | [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [B_20261224_1419_mcp-prewarm-registration](jiuwenswarm/server/runtime/agent_adapter/B_20261224_1419_mcp-prewarm-registration.md) | B | Web 首轮重复启动已预热的 MCP，多服务串行等待 | zhongxiaotian | 无独立 D：直接修复已有启动预热复用契约，并让独立注册并发执行，未设独立设计。 |
+| [B_20261228_0903_model-settings-placeholder-badge](jiuwenswarm/channels/web/frontend/B_20261228_0903_model-settings-placeholder-badge.md) | B | 设置→模型 占位或不可用连接缺少行内警示 | xiaozouwyx | 无独立 D：复用 jiuwenmate 目录已落地的不可用分类（placeholder/incomplete/invalid），仅把分类抽到 common 并在 models.list 透出，前端按 reason 渲染徽章。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -1361,6 +1363,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261217_1343_jiuwenmate-placeholder-model-hint](B_20261217_1343_jiuwenmate-placeholder-model-hint.md) | B | 小九模型选择器静默丢弃未生效模型连接（占位 api_key 命中黑名单无引导） | ZHANgPP_ | 无独立 D：目录静默过滤契约（holes 保位 + name#index 寻址）不变的局部修复，仅透出被丢弃条目。 |
+| [B_20261228_0903_model-settings-placeholder-badge](jiuwenswarm/channels/web/frontend/B_20261228_0903_model-settings-placeholder-badge.md) | B | 设置→模型 占位或不可用连接缺少行内警示 | xiaozouwyx | 无独立 D：复用 jiuwenmate 目录已落地的不可用分类（placeholder/incomplete/invalid），仅把分类抽到 common 并在 models.list 透出，前端按 reason 渲染徽章。 |
 
 <a id="module-jiuwenswarm-server-management"></a>
 

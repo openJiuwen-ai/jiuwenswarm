@@ -75,6 +75,7 @@ from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_config_validation import (
     MODEL_STREAM_TIMEOUT_FIELDS,
     MODEL_TIMEOUT_FIELDS,
+    model_client_unusable_reason,
     parse_model_bool,
     parse_model_timeout,
     probe_model_connection,
@@ -1465,6 +1466,10 @@ async def models_list_handler(
                 "endpoint_profile": mcc.get("endpoint_profile") or "",
                 "extensions": mcc.get("extensions") or {},
             }
+            if not login_model:
+                unusable_reason = model_client_unusable_reason(mcc)
+                if unusable_reason:
+                    result_entry["unusable_reason"] = unusable_reason
             for key in MODEL_TIMEOUT_FIELDS:
                 if key not in mcc:
                     continue

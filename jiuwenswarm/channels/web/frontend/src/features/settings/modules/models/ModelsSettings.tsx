@@ -156,6 +156,10 @@ function modelIdentity(model: ModelEntry, index: number): string {
   return `${model.model_id ?? model.origin_index ?? `new-${index}`}:${model.model_name}:${model.alias ?? ''}`;
 }
 
+function isUnusableReason(value: unknown): value is NonNullable<ModelEntry['unusable_reason']> {
+  return value === 'placeholder' || value === 'incomplete' || value === 'invalid';
+}
+
 export function parseModelsPayload(payload: unknown): {
   models: ModelEntry[];
   modelGroups: ModelGroup[];
@@ -188,6 +192,7 @@ export function parseModelsPayload(payload: unknown): {
     ...model,
     api_key: typeof model.api_key === 'string' ? model.api_key : '',
     max_tokens: typeof model.max_tokens === 'number' ? model.max_tokens : undefined,
+    unusable_reason: isUnusableReason(model.unusable_reason) ? model.unusable_reason : undefined,
   }));
   return { models: normalizedModels, modelGroups, activeModel };
 }
@@ -640,6 +645,15 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
                 data-variant={model.model_id ?? model.origin_index ?? 'new'}
               >
                 {t('settingsPanel.models.agentOsReadonly')}
+              </Tag>
+            ) : null}
+            {model.unusable_reason ? (
+              <Tag
+                variant="warning"
+                data-testid="settings-models-card-unusable-tag"
+                data-variant={model.model_id ?? model.origin_index ?? 'new'}
+              >
+                {t(`settingsPanel.models.unusableReason.${model.unusable_reason}`)}
               </Tag>
             ) : null}
           </div>

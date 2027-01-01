@@ -259,6 +259,29 @@ def is_placeholder_model_entry(mcc: dict | None) -> bool:
     )
 
 
+def model_client_unusable_reason(client: Any) -> str | None:
+    """Classify a configured model client that cannot back a chat model.
+
+    Returns ``"placeholder"`` / ``"incomplete"`` / ``"invalid"``, or ``None``
+    when core's ``ModelClientConfig`` accepts the client.
+    """
+    client = client if isinstance(client, dict) else {}
+    if is_placeholder_model_entry(client):
+        return "placeholder"
+    if not all(isinstance(client.get(key), str) and str(client.get(key)).strip()
+               for key in ("model_name", "api_base", "client_provider")):
+        return "incomplete"
+    try:
+        # Reuse core's provider/authentication validation without making a model call.
+        from openjiuwen.core.common.exception.errors import BaseError
+        from openjiuwen.core.foundation.llm import ModelClientConfig
+
+        ModelClientConfig(**client)
+    except (BaseError, ValueError, TypeError):
+        return "invalid"
+    return None
+
+
 def model_client_config_view(mcc: Any) -> dict[str, Any]:
     if isinstance(mcc, dict):
         return {key: mcc.get(key, "") or "" for key in ("api_base", "api_key", "model_name")}
