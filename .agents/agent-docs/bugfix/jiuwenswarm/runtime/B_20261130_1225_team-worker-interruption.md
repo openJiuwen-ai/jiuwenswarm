@@ -139,3 +139,9 @@ develop 本轮前端 266 passed / 5 failed，5 项均与相同冻结目标的独
 最终完整服务使用全新隔离数据，通过实际 Core create_task(pending) / claim_task API 建立持久化任务归属。此前预览夹具只发出带归属的事件而未持久化归属，及依赖显示名大小写、develop 专属 testid 的定位失败均单独保留；未计作最终通过。首段业务受控，后续原生 Team 使用本地确定性模型；截图展示测试数据，不是原生产会话复刻。前端源码以外未改后端逻辑或依赖，前轮更大范围后端证据保留其原范围，本轮没有重跑整组。
 
 本轮详细结果、冻结目标、候选文件指纹、实际界面截图、只读 SQLite/历史核对、服务清理及远端状态位于 D:/work_space/.codex-temp/issue6795-team-detail-preview-20261201/。证据不覆盖原 wheel、其他平台或远程模型长稳。
+
+## 2026-12-13 替换 Worker 的续跑确认
+
+在 develop `4c22285a`，替换 Worker 返回 `intent=resume`、`success=true`、`has_active_task=false`、`work_stopped=true`、`resumable=false` 时，Web 清除了处理标志，但旧消息仍在流式输出，任务板也未冻结。该分支在出队前收尾当前会话的思考段、普通流和 Leader 消息，并沿用 `runtime_unavailable` 标记。保留任务历史和其他会话的活动流。
+
+在前端目录执行 `node --test --test-name-pattern="cold Team|normally paused Team" tests/webSocketStreamBoundary.test.mjs`。加入双会话用例后，修复前 5 项失败，修复后 8 项通过。测试覆盖替换 Worker 的确认消息和普通暂停续跑，不验证自然语言“继续”是否重复执行工具。

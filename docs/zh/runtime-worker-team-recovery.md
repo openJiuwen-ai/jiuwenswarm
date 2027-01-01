@@ -21,7 +21,7 @@ Team 正在准备、尚未安装 monitor 时，`runtime_available` 保持 null�
 
 替换 Worker 没有旧 Agent 时，`chat.interrupt_result` 回显请求的 `intent`，并返回 `has_active_task=false`、`work_stopped=true`、`resumable=false`、`outcome=already_idle`。此确认表示当前没有执行中的旧任务，不表示旧 Team 已恢复。
 
-续跑确认只有在 `has_active_task=true` 时恢复运行展示；没有活跃任务时同样收尾旧流并保持历史任务冻结。
+续跑确认只有在 `has_active_task=true` 时恢复运行展示。替换 Worker 确认旧任务已停止且无法续跑时，Web 在发送排队消息前收尾旧流并冻结历史任务的运行展示。其他会话不受影响。
 
 Worker 丢失、不可续跑的冷停止和冷恢复前遗留的运行任务使用 `progress_frozen_reason=runtime_unavailable` 区分普通暂停。发送新请求、恢复其他任务、重发数据库状态快照或仅更新任务内容（即使附带数据库状态）都不会解除这类冻结；只有该任务自己的实时状态转换才恢复其运行展示。冷恢复在新 Leader 开始执行前，将遗留任务的冻结事件写入会话历史，因此后续请求完成、运行时已经存在时再次刷新页面，也不会把旧任务误画成仍在运行。普通暂停的有效续跑保持原有行为。 成员的丢失执行提示同样保留到该成员的真实活动，发送确认不会清空它；成员自己的状态或任务活动到达后按成员解除。 成员名册快照（包括实时 monitor 返回的名册）保留丢失执行的停转提示，由对应成员或任务的真实活动解除。普通断线提示仍可在名册对账后清理。
 
