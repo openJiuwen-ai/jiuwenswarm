@@ -3,8 +3,10 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import {
   AssetTransferError,
+  assetIssueDetailMessage,
   assetIssueKey,
   assetIssueKeyForKind,
+  assetIssueMessage,
   discardAssetPackage,
   exportAssetToLocalFile,
   importAssetFromFile,
@@ -199,6 +201,46 @@ test('upload rejection carries the server contract code and status', async () =>
     (err) => err.code === 'ASSET_LIMIT_EXCEEDED' && err.status === 413 && err.message === 'upload too large',
   );
   assert.equal(assetIssueKey(await promise.catch((e) => e)), 'assetTransfer.errors.limitExceeded');
+});
+
+test('413 upload rejection carries detail_key/detail_params and renders the specific limit', async () => {
+  const body = {
+    code: 'ASSET_LIMIT_EXCEEDED',
+    message: 'upload too large',
+    error: 'upload too large',
+    detail_key: 'assetTransfer.errors.zipTooLarge',
+    detail_params: { sizeMB: '62.2', limitMB: '50.0' },
+  };
+  const err = await uploadAssetPackage(zipFile(), {
+    fetchImpl: async () => fakeResponse({ ok: false, status: 413, json: async () => body }),
+  }).catch((e) => e);
+  assert.ok(err instanceof AssetTransferError);
+  assert.equal(err.code, 'ASSET_LIMIT_EXCEEDED');
+  assert.equal(err.detailKey, 'assetTransfer.errors.zipTooLarge');
+  assert.deepEqual(err.detailParams, { sizeMB: '62.2', limitMB: '50.0' });
+  // 伪翻译器把 detail_key + 参数拼出来：证明展示层拿到的是具体规格而非笼统超限文案。
+  const t = (key, params) => `${key}:${JSON.stringify(params ?? {})}`;
+  assert.equal(
+    assetIssueDetailMessage(err, t),
+    'assetTransfer.errors.zipTooLarge:{"sizeMB":"62.2","limitMB":"50.0"}',
+  );
+  assert.equal(assetIssueMessage(err, t), assetIssueDetailMessage(err, t));
+  // 无 detail_key 的旧响应仍回退 code 通用文案
+  const legacy = { payload: { code: 'ASSET_LIMIT_EXCEEDED' } };
+  assert.equal(assetIssueDetailMessage(legacy, t), null);
+  assert.equal(assetIssueMessage(legacy, t), t('assetTransfer.errors.limitExceeded'));
+  // WebError.payload 透传的新字段同样能取到（导入/暂存 RPC 路径）
+  const rpcError = {
+    payload: {
+      code: 'ASSET_LIMIT_EXCEEDED',
+      detail_key: 'assetTransfer.errors.singleFileTooLarge',
+      detail_params: { fileName: 'root/big.bin', sizeMB: '80.0', limitMB: '64.0' },
+    },
+  };
+  assert.equal(
+    assetIssueDetailMessage(rpcError, t),
+    'assetTransfer.errors.singleFileTooLarge:{"fileName":"root/big.bin","sizeMB":"80.0","limitMB":"64.0"}',
+  );
 });
 
 test('non-JSON upload response falls back to ASSET_UPLOAD_FAILED', async () => {

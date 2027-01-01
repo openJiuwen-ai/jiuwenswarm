@@ -64,6 +64,10 @@ class AssetError(Exception):
 
     ``to_payload()`` 输出 ``{"error": message, "code": code}``，与现有 WS
     handler 的错误形状一致，入口层可直接作为 ``AgentResponse.payload``。
+
+    ``detail_key`` / ``detail_params`` 是前端 i18n 的细化文案契约（与技能
+    上传的 ``skill_http_error_body`` 同形）：超限拒绝时用它告诉用户具体哪项
+    规格超限、上限多少，前端优先按 detail_key 渲染（见 assetTransfer.ts）。
     """
 
     def __init__(
@@ -72,18 +76,26 @@ class AssetError(Exception):
         message: str = "",
         *,
         details: dict[str, Any] | None = None,
+        detail_key: str = "",
+        detail_params: dict[str, Any] | None = None,
     ) -> None:
         if code not in AssetErrorCode.ALL:
             raise ValueError(f"not a contract asset error code: {code!r}")
         self.code = code
         self.message = message or code
         self.details = dict(details or {})
+        self.detail_key = detail_key if isinstance(detail_key, str) else ""
+        self.detail_params = dict(detail_params or {})
         super().__init__(self.message)
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"error": self.message, "code": self.code}
         if self.details:
             payload["details"] = dict(self.details)
+        if self.detail_key:
+            payload["detail_key"] = self.detail_key
+            if self.detail_params:
+                payload["detail_params"] = dict(self.detail_params)
         return payload
 
 
@@ -130,9 +142,76 @@ def asset_http_error_status(code: str) -> int:
     return _HTTP_STATUS.get(code, 400)
 
 
-def asset_http_error_body(code: str, message: str) -> dict[str, str]:
+def format_size_mb(num_bytes: int) -> str:
+    """Format byte counts for i18n detail_params (one decimal MB), same as skills upload."""
+    return f"{max(0, int(num_bytes)) / (1024 * 1024):.1f}"
+
+
+def archive_limit_detail(
+    limit_kind: str,
+    *,
+    limit: int | None = None,
+    actual: int | None = None,
+    file_name: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """Map an archive limit kind to the frontend i18n detail_key and its params.
+
+    The keys live in ``assetTransfer.errors.*`` (zh.json / en.json); the same
+    wording names the exact spec and its limit so the user knows what to fix
+    instead of only hearing "limit exceeded".
+    """
+    if limit_kind == "zip_size":
+        return (
+            "assetTransfer.errors.zipTooLarge",
+            {
+                "sizeMB": format_size_mb(actual or 0),
+                "limitMB": format_size_mb(limit or 0),
+            },
+        )
+    if limit_kind == "single_file":
+        return (
+            "assetTransfer.errors.singleFileTooLarge",
+            {
+                "fileName": file_name or "",
+                "sizeMB": format_size_mb(actual or 0),
+                "limitMB": format_size_mb(limit or 0),
+            },
+        )
+    if limit_kind == "total_size":
+        return (
+            "assetTransfer.errors.totalSizeTooLarge",
+            {
+                "sizeMB": format_size_mb(actual or 0),
+                "limitMB": format_size_mb(limit or 0),
+            },
+        )
+    if limit_kind == "file_count":
+        return (
+            "assetTransfer.errors.tooManyFiles",
+            {"limit": int(limit or 0), "actual": int(actual or 0)},
+        )
+    if limit_kind == "depth":
+        return (
+            "assetTransfer.errors.pathTooDeep",
+            {"limit": int(limit or 0), "actual": int(actual or 0)},
+        )
+    return "", {}
+
+
+def asset_http_error_body(
+    code: str,
+    message: str,
+    *,
+    detail_key: str = "",
+    detail_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """HTTP 错误响应体，与 /file-api/skills/* 的 {code, message, error} 形状一致。"""
-    return {"code": code, "message": message, "error": message}
+    body: dict[str, Any] = {"code": code, "message": message, "error": message}
+    if isinstance(detail_key, str) and detail_key.strip():
+        body["detail_key"] = detail_key.strip()
+        if isinstance(detail_params, dict) and detail_params:
+            body["detail_params"] = detail_params
+    return body
 
 
 def map_internal_error(exc: BaseException) -> AssetError | None:
@@ -141,6 +220,10 @@ def map_internal_error(exc: BaseException) -> AssetError | None:
     :class:`AssetError` 的 ``.code`` 是契约码、不在内部码映射表内，本函数
     对其返回 None。入口层的收敛顺序：``AssetError`` 以 isinstance 判定后
     原样透传 → 本函数查表映射 → 未命中时以 INTERNAL_ERROR 兜底。
+
+    ``LIMIT_EXCEEDED`` 若携带 ``limit_kind``（safe_archive 的体量/深度护栏），
+    一并换算成前端 i18n 的 ``detail_key``/``detail_params``，避免只显示笼统的
+    “文件数量、单文件或压缩包体积超出限制”。
     """
     internal_code = getattr(exc, "code", None)
     if not isinstance(internal_code, str):
@@ -148,10 +231,21 @@ def map_internal_error(exc: BaseException) -> AssetError | None:
     mapped = _PACKAGE_BUILD_CODE_MAP.get(internal_code)
     if mapped is None:
         return None
+    detail_key = ""
+    detail_params: dict[str, Any] = {}
+    if mapped == AssetErrorCode.LIMIT_EXCEEDED:
+        detail_key, detail_params = archive_limit_detail(
+            str(getattr(exc, "limit_kind", "") or ""),
+            limit=getattr(exc, "limit", None),
+            actual=getattr(exc, "actual", None),
+            file_name=str(getattr(exc, "file_name", "") or ""),
+        )
     return AssetError(
         mapped,
         str(exc) or internal_code,
         details={"internal_code": internal_code},
+        detail_key=detail_key,
+        detail_params=detail_params,
     )
 
 

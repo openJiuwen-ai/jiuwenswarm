@@ -12,6 +12,7 @@ import { buildRuntimeIdentityHeaders, getRuntimeScope } from '../services/runtim
 import { readFileAsBase64 } from '../services/enterpriseSkillUpload';
 import { webRequest } from '../services/webClient';
 import { saveBlobWithResult, type BlobSaveResult } from '../utils/desktopSave';
+import { readErrorDetail } from '../utils/errorDetail';
 import { getWebTransport } from '../utils/env';
 import { generateUuidV4 } from '../utils/uuid';
 
@@ -53,14 +54,27 @@ export interface AssetTransferDeps {
 export class AssetTransferError extends Error {
   code: string;
   status?: number;
+  /** 服务端下发的细化文案 key + 插值参数（如超限时的具体规格与上限）。 */
+  detailKey?: string;
+  detailParams?: Record<string, unknown>;
 
-  constructor(code: string, message: string, status?: number) {
+  constructor(
+    code: string,
+    message: string,
+    status?: number,
+    detailKey?: string,
+    detailParams?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'AssetTransferError';
     this.code = code;
     this.status = status;
+    this.detailKey = detailKey;
+    this.detailParams = detailParams;
   }
 }
+
+export type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
 
 const ASSET_UPLOAD_ENDPOINT = '/file-api/assets/upload-temp';
 const ASSET_DISCARD_ENDPOINT = '/file-api/assets/upload-discard';
@@ -124,6 +138,22 @@ export function assetIssueKeyForKind(
   if (kind === 'group' || kind === 'agent_group') return 'assetTransfer.errors.alreadyExistsGroup';
   if (kind === 'agent' || kind === 'agent_template') return 'assetTransfer.errors.alreadyExistsAgent';
   return key;
+}
+
+/**
+ * 服务端细化文案：失败响应带 detail_key 时按它渲染（可带 detail_params 插值，
+ * 例如“压缩包 62.2MB，超过 50.0MB 上限”）；没有时返回 null 交由调用方回退
+ * code 通用文案。
+ */
+export function assetIssueDetailMessage(value: unknown, t: TranslateFn): string | null {
+  const { detailKey, detailParams } = readErrorDetail(value);
+  if (!detailKey) return null;
+  return t(detailKey, detailParams ?? {});
+}
+
+/** 失败对象 → 展示文案：优先 detail_key（说明具体规格），否则回退 code 通用映射。 */
+export function assetIssueMessage(value: unknown, t: TranslateFn): string {
+  return assetIssueDetailMessage(value, t) ?? t(assetIssueKey(value));
 }
 
 /** assets.export：取短效下载信息，不触发保存（供自定义下载流程复用）。 */
@@ -266,13 +296,25 @@ export async function uploadAssetPackage(file: File, deps: AssetTransferDeps = {
     );
   }
   const data = (await response.json().catch(() => null)) as
-    | { path?: string; code?: string; message?: string }
+    | { path?: string; code?: string; message?: string; detail_key?: string; detail_params?: Record<string, unknown> }
     | null;
   if (!response.ok || typeof data?.path !== 'string' || !data.path) {
     // 服务端拒绝时带契约码（如 413 ASSET_LIMIT_EXCEEDED），原样透传；
-    // 非 JSON 响应体（代理 502 等）落本地兜底码。
+    // 超限响应还带 detail_key/detail_params（哪项规格超限、上限多少），
+    // 一并挂到错误上供展示层渲染具体文案；非 JSON 响应体落本地兜底码。
     const code = typeof data?.code === 'string' && data.code ? data.code : 'ASSET_UPLOAD_FAILED';
-    throw new AssetTransferError(code, data?.message || `upload failed: HTTP ${response.status}`, response.status);
+    const detailKey = typeof data?.detail_key === 'string' && data.detail_key ? data.detail_key : undefined;
+    const detailParams =
+      data?.detail_params && typeof data.detail_params === 'object' && !Array.isArray(data.detail_params)
+        ? data.detail_params
+        : undefined;
+    throw new AssetTransferError(
+      code,
+      data?.message || `upload failed: HTTP ${response.status}`,
+      response.status,
+      detailKey,
+      detailParams,
+    );
   }
   return data.path;
 }

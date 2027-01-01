@@ -2,6 +2,7 @@ import { gatewayFetch } from '../../services/gatewayFetch';
 import { matchesAssetName } from '../../features/assetNameSearch';
 import {
   AssetTransferError,
+  assetIssueDetailMessage,
   assetIssueKey,
   exportAssetToLocalFile,
 } from '../../features/assetTransfer';
@@ -1292,9 +1293,10 @@ export function SkillPanel({
           showMessage('success', t('skills.actions.exportSuccess', { name: skillName }));
         }
       } catch (error) {
+        const detailMessage = assetIssueDetailMessage(error, t);
         const key =
           error instanceof AssetTransferError ? assetIssueKey(error.code) : assetIssueKey(error);
-        showMessage('error', t(key, { name: skillName }));
+        showMessage('error', detailMessage ?? t(key, { name: skillName }));
       } finally {
         setExportingSkill(false);
       }

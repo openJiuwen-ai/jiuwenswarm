@@ -30,7 +30,11 @@ from typing import Any
 
 from jiuwenswarm.common.safe_archive import ArchiveLimits
 from jiuwenswarm.server.runtime.assets.contract import is_illegal_filename
-from jiuwenswarm.server.runtime.assets.errors import AssetError, AssetErrorCode
+from jiuwenswarm.server.runtime.assets.errors import (
+    AssetError,
+    AssetErrorCode,
+    archive_limit_detail,
+)
 
 STAGING_TTL_SECONDS = 3600
 
@@ -82,7 +86,15 @@ def store_staged_package(
     if not str(filename).lower().endswith(".zip"):
         raise AssetError(AssetErrorCode.INVALID_PACKAGE, "资产包仅支持 .zip 格式")
     if size_bytes > limits.zip_bytes:
-        raise AssetError(AssetErrorCode.LIMIT_EXCEEDED, "压缩包体积超限")
+        detail_key, detail_params = archive_limit_detail(
+            "zip_size", limit=limits.zip_bytes, actual=size_bytes
+        )
+        raise AssetError(
+            AssetErrorCode.LIMIT_EXCEEDED,
+            "压缩包体积超限",
+            detail_key=detail_key,
+            detail_params=detail_params,
+        )
 
     upload_root = assets_upload_root()
     prune_stale_entries(upload_root)

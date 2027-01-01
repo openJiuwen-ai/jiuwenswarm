@@ -42,10 +42,27 @@ class SafeArchiveError(ValueError):
     内部码：``UNSAFE_PATH`` / ``LIMIT_EXCEEDED`` / ``CREDENTIAL_VALUE`` /
     ``OUTPUT_INSIDE_SOURCE`` / ``SOURCE_CHANGED`` / ``EMPTY_SOURCE`` /
     ``INVALID_PACKAGE``（损坏、加密或不支持的压缩包）。
+
+    ``LIMIT_EXCEEDED`` 可携带触发限制的具体项（``limit_kind`` 取值：
+    ``zip_size`` / ``single_file`` / ``total_size`` / ``file_count`` /
+    ``depth``，以及 ``limit`` / ``actual`` / ``file_name``），供入口层把
+    “哪里超限、上限多少”透出给用户；不填时保持原状，仅按通用超限处理。
     """
 
-    def __init__(self, code: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        limit_kind: str = "",
+        limit: int | None = None,
+        actual: int | None = None,
+        file_name: str = "",
+    ) -> None:
         self.code = code
+        self.limit_kind = limit_kind
+        self.limit = limit
+        self.actual = actual
+        self.file_name = file_name
         super().__init__(code)
 
 
@@ -129,11 +146,34 @@ def _check_file_limits(
 ) -> None:
     """收集时的体量与深度护栏，超限抛 ``LIMIT_EXCEEDED``。"""
     if len(files) > limits.max_files:
-        raise SafeArchiveError("LIMIT_EXCEEDED")
-    if info.st_size > limits.file_bytes or total > limits.total_bytes:
-        raise SafeArchiveError("LIMIT_EXCEEDED")
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="file_count",
+            limit=limits.max_files,
+            actual=len(files),
+        )
+    if info.st_size > limits.file_bytes:
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="single_file",
+            limit=limits.file_bytes,
+            actual=info.st_size,
+            file_name=rel,
+        )
+    if total > limits.total_bytes:
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="total_size",
+            limit=limits.total_bytes,
+            actual=total,
+        )
     if len(PurePosixPath(rel).parts) > limits.max_depth:
-        raise SafeArchiveError("LIMIT_EXCEEDED")
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="depth",
+            limit=limits.max_depth,
+            actual=len(PurePosixPath(rel).parts),
+        )
 
 
 def collect_archive_files(
@@ -329,10 +369,20 @@ def _iter_bounded_chunks(
         if not chunk:
             return
         copied += len(chunk)
-        if copied > file_limit or (
-            total_limit is not None and consumed + copied > total_limit
-        ):
-            raise SafeArchiveError("LIMIT_EXCEEDED")
+        if copied > file_limit:
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="single_file",
+                limit=file_limit,
+                actual=copied,
+            )
+        if total_limit is not None and consumed + copied > total_limit:
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="total_size",
+                limit=total_limit,
+                actual=consumed + copied,
+            )
         yield chunk
 
 
@@ -405,7 +455,16 @@ def _copy_one_file(
             output.parent.mkdir(parents=True, exist_ok=True)
             target = output.open("xb")
         try:
-            copied = _stream_copy_into(stream, target, file_hash, limits, consumed)
+            try:
+                copied = _stream_copy_into(stream, target, file_hash, limits, consumed)
+            except SafeArchiveError as exc:
+                if (
+                    exc.code == "LIMIT_EXCEEDED"
+                    and exc.limit_kind == "single_file"
+                    and not exc.file_name
+                ):
+                    exc.file_name = rel.as_posix()
+                raise
         finally:
             if target:
                 target.close()
@@ -457,7 +516,9 @@ def _stat_source(value: Path) -> os.stat_result:
     return before
 
 
-def _copy_path_into_entry(value: Path, dest, limits: ArchiveLimits) -> None:
+def _copy_path_into_entry(
+    value: Path, dest, limits: ArchiveLimits, *, file_name: str = ""
+) -> None:
     """把源文件流式写入 zip 条目，全程防 TOCTOU。
 
     ``O_NOFOLLOW`` 打开最终分量，打开后复核 dev/ino 与常规文件类型，
@@ -477,8 +538,17 @@ def _copy_path_into_entry(value: Path, dest, limits: ArchiveLimits) -> None:
                 before.st_ino,
             ) != (current.st_dev, current.st_ino):
                 raise SafeArchiveError("UNSAFE_PATH")
-            for chunk in _iter_bounded_chunks(src, limits.file_bytes):
-                dest.write(chunk)
+            try:
+                for chunk in _iter_bounded_chunks(src, limits.file_bytes):
+                    dest.write(chunk)
+            except SafeArchiveError as exc:
+                if (
+                    exc.code == "LIMIT_EXCEEDED"
+                    and exc.limit_kind == "single_file"
+                    and not exc.file_name
+                ):
+                    exc.file_name = file_name
+                raise
             _check_source_stable(src, current)
     except OSError:
         raise SafeArchiveError("UNSAFE_PATH") from None
@@ -518,10 +588,23 @@ def write_zip_entries(
     使用 ``ZIP_STORED`` 以满足 Hub 压缩比限制）。
     """
     zip_path = Path(zip_path)
-    if len(entries) > limits.max_files or any(
-        len(PurePosixPath(k).parts) > limits.max_depth for k in entries
-    ):
-        raise SafeArchiveError("LIMIT_EXCEEDED")
+    if len(entries) > limits.max_files:
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="file_count",
+            limit=limits.max_files,
+            actual=len(entries),
+        )
+    for arcname in entries:
+        parts = PurePosixPath(arcname).parts
+        if len(parts) > limits.max_depth:
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="depth",
+                limit=limits.max_depth,
+                actual=len(parts),
+                file_name=arcname,
+            )
     expanded = 0
     completed = False
     try:
@@ -529,8 +612,21 @@ def write_zip_entries(
             for arcname, value in sorted(entries.items()):
                 before, size = _entry_weight(value)
                 expanded += size
-                if size > limits.file_bytes or expanded > limits.total_bytes:
-                    raise SafeArchiveError("LIMIT_EXCEEDED")
+                if size > limits.file_bytes:
+                    raise SafeArchiveError(
+                        "LIMIT_EXCEEDED",
+                        limit_kind="single_file",
+                        limit=limits.file_bytes,
+                        actual=size,
+                        file_name=arcname,
+                    )
+                if expanded > limits.total_bytes:
+                    raise SafeArchiveError(
+                        "LIMIT_EXCEEDED",
+                        limit_kind="total_size",
+                        limit=limits.total_bytes,
+                        actual=expanded,
+                    )
                 info = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
                 info.compress_type = compression
                 mode = 0o755 if before is not None and before.st_mode & 0o111 else 0o644
@@ -539,11 +635,21 @@ def write_zip_entries(
                     if isinstance(value, bytes):
                         dest.write(value)
                     else:
-                        _copy_path_into_entry(value, dest, limits)
+                        _copy_path_into_entry(value, dest, limits, file_name=arcname)
                 if zip_path.stat().st_size > limits.zip_bytes:
-                    raise SafeArchiveError("LIMIT_EXCEEDED")
+                    raise SafeArchiveError(
+                        "LIMIT_EXCEEDED",
+                        limit_kind="zip_size",
+                        limit=limits.zip_bytes,
+                        actual=zip_path.stat().st_size,
+                    )
         if zip_path.stat().st_size > limits.zip_bytes:
-            raise SafeArchiveError("LIMIT_EXCEEDED")
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="zip_size",
+                limit=limits.zip_bytes,
+                actual=zip_path.stat().st_size,
+            )
         completed = True
     finally:
         if not completed:
@@ -648,7 +754,13 @@ def _entry_parts(name: str, limits: ArchiveLimits) -> PurePosixPath:
     if not parts.parts:
         raise SafeArchiveError("UNSAFE_PATH")
     if len(parts.parts) > limits.max_depth:
-        raise SafeArchiveError("LIMIT_EXCEEDED")
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="depth",
+            limit=limits.max_depth,
+            actual=len(parts.parts),
+            file_name=name,
+        )
     return parts
 
 
@@ -662,9 +774,14 @@ def _extract_one(
     target.parent.mkdir(parents=True, exist_ok=True)
     copied = 0
     with archive.open(info, "r") as src, target.open("wb") as out:
-        for chunk in _iter_bounded_chunks(src, limits.file_bytes):
-            copied += len(chunk)
-            out.write(chunk)
+        try:
+            for chunk in _iter_bounded_chunks(src, limits.file_bytes):
+                copied += len(chunk)
+                out.write(chunk)
+        except SafeArchiveError as exc:
+            if exc.code == "LIMIT_EXCEEDED" and exc.limit_kind == "single_file" and not exc.file_name:
+                exc.file_name = info.filename
+            raise
     # 压缩包申报的权限位不可信：只保留"可执行/不可执行"语义（0o755/0o644），
     # 丢弃 group/other 写位与 setuid/setgid/sticky，杜绝全局可写落盘。
     declared_mode = (info.external_attr >> 16) & 0o777
@@ -686,7 +803,12 @@ def _extract_entries(
     has_top_level_file = False
     infos = archive.infolist()
     if len(infos) > limits.max_files:
-        raise SafeArchiveError("LIMIT_EXCEEDED")
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="file_count",
+            limit=limits.max_files,
+            actual=len(infos),
+        )
     for info in infos:
         parts = _entry_parts(info.filename, limits)
         if stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
@@ -705,12 +827,30 @@ def _extract_entries(
             target.mkdir(parents=True, exist_ok=True)
             continue
         declared_total += info.file_size
-        if info.file_size > limits.file_bytes or declared_total > limits.total_bytes:
-            raise SafeArchiveError("LIMIT_EXCEEDED")
+        if info.file_size > limits.file_bytes:
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="single_file",
+                limit=limits.file_bytes,
+                actual=info.file_size,
+                file_name=info.filename,
+            )
+        if declared_total > limits.total_bytes:
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="total_size",
+                limit=limits.total_bytes,
+                actual=declared_total,
+            )
         copied = _extract_one(archive, info, target, limits)
         actual_total += copied
         if actual_total > limits.total_bytes:
-            raise SafeArchiveError("LIMIT_EXCEEDED")
+            raise SafeArchiveError(
+                "LIMIT_EXCEEDED",
+                limit_kind="total_size",
+                limit=limits.total_bytes,
+                actual=actual_total,
+            )
         files.append(parts.as_posix())
     return files, actual_total, top_level_dirs, has_top_level_file
 
@@ -742,7 +882,12 @@ def extract_archive_safely(
     except OSError:
         raise SafeArchiveError("INVALID_PACKAGE") from None
     if zip_size > limits.zip_bytes:
-        raise SafeArchiveError("LIMIT_EXCEEDED")
+        raise SafeArchiveError(
+            "LIMIT_EXCEEDED",
+            limit_kind="zip_size",
+            limit=limits.zip_bytes,
+            actual=zip_size,
+        )
     dest_dir.mkdir(parents=True, exist_ok=True)
     files: list[str]
     actual_total: int

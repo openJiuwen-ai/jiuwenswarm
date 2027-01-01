@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import stat
 import zipfile
 from pathlib import Path
@@ -17,6 +18,7 @@ from jiuwenswarm.common.safe_archive import (
     EXCLUDED_FILES,
     ArchiveLimits,
     SafeArchiveError,
+    _copy_path_into_entry,
     collect_archive_files,
     copy_files_digest,
     extract_archive_safely,
@@ -586,3 +588,62 @@ def test_marketplace_aliases_point_to_common_layer():
     assert asset_package_builder.PackageBuildError is SafeArchiveError
     assert asset_package_builder.PackageLimits is ArchiveLimits
     assert asset_package_builder.collect_publish_files is collect_archive_files
+
+
+# ------------------------------------------------- 超限细节（供 UI 说明具体规格）
+
+
+def test_limit_errors_carry_limit_details(tmp_path):
+    """LIMIT_EXCEEDED 携带具体哪项超限与实际上限，供前端说明“什么不符合规格”。"""
+    zip_path = tmp_path / "big.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("root/f.txt", "x" * 100)
+    with pytest.raises(SafeArchiveError) as exc:
+        extract_archive_safely(zip_path, tmp_path / "dest", limits=ArchiveLimits(zip_bytes=10))
+    assert exc.value.code == "LIMIT_EXCEEDED"
+    assert exc.value.limit_kind == "zip_size"
+    assert exc.value.limit == 10
+    assert exc.value.actual == zip_path.stat().st_size
+
+    many = tmp_path / "many.zip"
+    with zipfile.ZipFile(many, "w") as archive:
+        for index in range(5):
+            archive.writestr(f"root/f{index}.txt", "x")
+    with pytest.raises(SafeArchiveError) as exc:
+        extract_archive_safely(many, tmp_path / "dest2", limits=ArchiveLimits(max_files=3))
+    assert exc.value.limit_kind == "file_count"
+    assert exc.value.limit == 3
+    assert exc.value.actual == 5
+
+    deep = tmp_path / "deep.zip"
+    with zipfile.ZipFile(deep, "w") as archive:
+        archive.writestr("root/a/b/c/f.txt", "x")
+    with pytest.raises(SafeArchiveError) as exc:
+        extract_archive_safely(deep, tmp_path / "dest3", limits=ArchiveLimits(max_depth=2))
+    assert exc.value.limit_kind == "depth"
+    assert exc.value.limit == 2
+
+    big = tmp_path / "bigfile.zip"
+    with zipfile.ZipFile(big, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("root/big.txt", "A" * 100000)
+    with pytest.raises(SafeArchiveError) as exc:
+        extract_archive_safely(big, tmp_path / "dest4", limits=ArchiveLimits(file_bytes=1000))
+    assert exc.value.limit_kind == "single_file"
+    assert exc.value.file_name == "root/big.txt"
+    assert exc.value.limit == 1000
+    with pytest.raises(SafeArchiveError) as exc:
+        extract_archive_safely(big, tmp_path / "dest5", limits=ArchiveLimits(total_bytes=1000))
+    assert exc.value.limit_kind == "total_size"
+    assert exc.value.limit == 1000
+
+
+def test_copy_path_into_entry_single_file_limit_carries_file_name(tmp_path):
+    """打包/复制流的 single_file 超限也要带上文件名，避免前端文案出现空文件名。"""
+    source = tmp_path / "big.bin"
+    source.write_bytes(b"x" * 100)
+    with pytest.raises(SafeArchiveError) as exc:
+        _copy_path_into_entry(source, io.BytesIO(), ArchiveLimits(file_bytes=10), file_name="root/big.bin")
+    assert exc.value.code == "LIMIT_EXCEEDED"
+    assert exc.value.limit_kind == "single_file"
+    assert exc.value.limit == 10
+    assert exc.value.file_name == "root/big.bin"

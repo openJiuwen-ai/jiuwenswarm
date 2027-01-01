@@ -3406,6 +3406,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self._write_json(status, payload)
 
     def _handle_assets_upload_temp(self) -> None:
+        from jiuwenswarm.common.safe_archive import ArchiveLimits
+        from jiuwenswarm.server.runtime.assets.errors import (
+            AssetErrorCode,
+            asset_http_error_body,
+            format_size_mb,
+        )
         from jiuwenswarm.server.runtime.assets.upload_http import (
             MAX_ASSETS_UPLOAD_BYTES,
             handle_assets_upload_temp_http,
@@ -3416,13 +3422,20 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             # 不消费请求体就提前应答会复位连接，浏览器收不到 413 JSON
             # 而报 "Failed to fetch"（与 _handle_designer_upload 同一处理）。
             self._discard_request_body(length)
+            # 与 skills upload-temp 的 413 同形：带 detail_key 与 size/limit
+            # 插值参数，前端据此说明“压缩包多大、上限多少”，不再只显示笼统
+            # 的“超出限制”。
             self._write_json(
                 413,
-                {
-                    "code": "ASSET_LIMIT_EXCEEDED",
-                    "message": "upload too large",
-                    "error": "upload too large",
-                },
+                asset_http_error_body(
+                    AssetErrorCode.LIMIT_EXCEEDED,
+                    "上传包超过限制",
+                    detail_key="assetTransfer.errors.zipTooLarge",
+                    detail_params={
+                        "sizeMB": format_size_mb(length),
+                        "limitMB": format_size_mb(ArchiveLimits().zip_bytes),
+                    },
+                ),
             )
             return
         status, payload = handle_assets_upload_temp_http(

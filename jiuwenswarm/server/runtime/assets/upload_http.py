@@ -49,8 +49,16 @@ MAX_ASSETS_UPLOAD_BYTES = ArchiveLimits().zip_bytes + 2 * 1024 * 1024
 MAX_ASSETS_DISCARD_BYTES = 64 * 1024
 
 
-def _reject(code: str, message: str) -> tuple[int, dict[str, Any]]:
-    return asset_http_error_status(code), asset_http_error_body(code, message)
+def _reject(
+    code: str,
+    message: str,
+    *,
+    detail_key: str = "",
+    detail_params: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    return asset_http_error_status(code), asset_http_error_body(
+        code, message, detail_key=detail_key, detail_params=detail_params
+    )
 
 
 def handle_assets_upload_temp_http(
@@ -89,7 +97,12 @@ def handle_assets_upload_temp_http(
                 limits=limits,
             )
         except AssetError as exc:
-            return _reject(exc.code, exc.message)
+            return _reject(
+                exc.code,
+                exc.message,
+                detail_key=exc.detail_key,
+                detail_params=exc.detail_params,
+            )
         # as_posix：Windows 服务端的暂存路径也统一正斜杠形态，契约层
         # （parse_import_params）按反斜杠非法拒绝，POSIX 上两者等价。
         return 200, {"path": dest.as_posix()}
