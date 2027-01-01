@@ -14,7 +14,7 @@ import stat
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 import os
 from functools import cache
 from pathlib import Path, PurePosixPath
