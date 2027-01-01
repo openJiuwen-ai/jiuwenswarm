@@ -2355,3 +2355,10 @@ recommendation:
   # 话题推荐模型：models 中某个模型的 model_id。
   # 未配置时为空，不自动使用聊天模型。
   model: ""
+
+# Auto requires an explicit boolean request flag and an active model-routing extension.
+model_routing:
+  enabled: false
+  timeout_seconds: 2
+thinking:
+  compat_profile: develop

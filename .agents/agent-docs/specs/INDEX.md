@@ -131,6 +131,7 @@ generated: true
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
 | [S_28_server-end](jiuwenswarm/extensions_v2/S_28_server-end.md) | S | Worker 系统关闭事件 | y00841611 | — |
 | [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
+| [S_30_model-before-bind](jiuwenswarm/extensions_v2/S_30_model-before-bind.md) | S | 模型绑定前推荐与请求隔离 | CodehubTTG | — |
 
 <a id="module-agent-server"></a>
 
@@ -180,6 +181,7 @@ generated: true
 | [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
 | [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 | [S_29_server-start](jiuwenswarm/extensions_v2/S_29_server-start.md) | S | Worker 启动事件 server.start | 刘瑜 | — |
+| [S_30_model-before-bind](jiuwenswarm/extensions_v2/S_30_model-before-bind.md) | S | 模型绑定前推荐与请求隔离 | CodehubTTG | — |
 
 <a id="module-extension-webui"></a>
 

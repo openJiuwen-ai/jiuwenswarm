@@ -5869,6 +5869,10 @@ async def _process_team_message_stream(
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import extract_permission_user_content
     from jiuwenswarm.common.team_memory_binding import team_memory_user_context
 
+    member_context = inputs.get("_member_model_context")
+    if member_context:
+        run_context = dict(run_context or {})
+        run_context["extra"] = {**(run_context.get("extra") or {}), **member_context}
     human_text = extract_permission_user_content(inputs.get("query"))
     if human_text:
         run_context = team_memory_user_context(run_context, human_text)
@@ -6308,6 +6312,9 @@ async def _process_team_message_stream(
                         query = f"{query.rstrip()}\n\n{note}"
                         query_text = query
         request_metadata = dict(request.metadata or {})
+        request_metadata.pop("enable_routing", None)
+        if isinstance(request.params, dict) and request.params.get("enable_routing") is True:
+            request_metadata["enable_routing"] = True
         if group_input is not None:
             request_metadata["type"] = "group_chat"
             from jiuwenswarm.agents.swarm.group_chat import resolve_group_members
