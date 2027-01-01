@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, Loading } from '../../../../components/ui';
 import { settingsActionIcons, settingsEmptyBoxIllustration } from '../../../../assets/settings';
@@ -10,7 +11,14 @@ import { useSettingsSource } from '../../services/SettingsSourceProvider';
 import { useSettingsConfig } from '../../services/useSettingsConfig';
 import { SETTINGS_CONFIG_CHANGED_EVENT } from '../../services/settingsContract';
 import { JevConfigDialog } from '../models/JevConfigDialog';
-import { createEmptyJevDraft, createJevDraft, JEV_PRESETS, validateJevDraft, type JevDraft } from './jevSettings';
+import {
+  buildDecisionTestPayload,
+  createEmptyJevDraft,
+  createJevDraft,
+  JEV_PRESETS,
+  validateJevDraft,
+  type JevDraft,
+} from './jevSettings';
 
 export function JevKeySettings({ disabled }: SettingsCustomItemProps) {
   const { t } = useTranslation();
@@ -21,8 +29,48 @@ export function JevKeySettings({ disabled }: SettingsCustomItemProps) {
   const [clearing, setClearing] = useState(false);
   const [clearingBusy, setClearingBusy] = useState(false);
   const [clearError, setClearError] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [probeToast, setProbeToast] = useState<{ success: boolean; message: string } | null>(null);
+  const probeRequestId = useRef(0);
+  const probeToastTimer = useRef<number | null>(null);
   const draft = createJevDraft(values, config);
   const refresh = async () => patchLocal(await request<Record<string, unknown>>('path.get'));
+  useEffect(() => () => {
+    if (probeToastTimer.current !== null) window.clearTimeout(probeToastTimer.current);
+  }, []);
+  const showProbeToast = useCallback((toast: { success: boolean; message: string }) => {
+    if (probeToastTimer.current !== null) window.clearTimeout(probeToastTimer.current);
+    setProbeToast(toast);
+    probeToastTimer.current = window.setTimeout(() => {
+      setProbeToast(null);
+      probeToastTimer.current = null;
+    }, 3000);
+  }, []);
+  const testDecisionModel = async () => {
+    if (testing || !isConnected) return;
+    const requestId = ++probeRequestId.current;
+    setTesting(true);
+    try {
+      await request('config.validate_model', buildDecisionTestPayload({
+        provider: draft.provider,
+        model: draft.model,
+        api_base: draft.api_base,
+      }), { timeoutMs: 60_000 });
+      if (requestId !== probeRequestId.current) return;
+      showProbeToast({ success: true, message: t('settingsPanel.models.validationOk') });
+    } catch (failure) {
+      if (requestId !== probeRequestId.current) return;
+      const detail = failure instanceof Error ? failure.message.trim() : '';
+      showProbeToast({
+        success: false,
+        message: detail
+          ? t('settingsPanel.models.validationFailedWithDetail', { detail })
+          : t('settingsPanel.models.validationFailed'),
+      });
+    } finally {
+      if (requestId === probeRequestId.current) setTesting(false);
+    }
+  };
   const saveDraft = async (next: JevDraft) => {
     if (!next.provider) throw new Error(t('settingsPanel.models.validation.vendorSelectionRequired'));
     // Persist the credential before activating a newly selected provider.
@@ -62,7 +110,7 @@ export function JevKeySettings({ disabled }: SettingsCustomItemProps) {
     ? t('settingsPanel.browser.providerCustom')
     : JEV_PRESETS[draft.provider].label;
   const configured = values.jev_key_configured === true;
-  const actionsDisabled = disabled || !isConnected || loading || Boolean(error) || clearingBusy;
+  const actionsDisabled = disabled || !isConnected || loading || Boolean(error) || clearingBusy || testing;
   const metadata = `${providerName} · ${draft.model}`;
   return (
     <>
@@ -110,6 +158,15 @@ export function JevKeySettings({ disabled }: SettingsCustomItemProps) {
               </div>
               <div className="settings-model-card__actions">
                 <Button
+                  icon={<settingsActionIcons.test aria-hidden />}
+                  aria-label={t('settingsPanel.models.testConnection')}
+                  title={t('settingsPanel.models.testConnection')}
+                  loading={testing}
+                  disabled={actionsDisabled}
+                  onClick={() => void testDecisionModel()}
+                  data-testid="settings-models-jev-test-btn"
+                />
+                <Button
                   icon={<settingsActionIcons.edit aria-hidden />}
                   aria-label={t('common.modify')}
                   title={t('common.modify')}
@@ -152,6 +209,18 @@ export function JevKeySettings({ disabled }: SettingsCustomItemProps) {
         onConfirm={() => void confirmClear()}
         onCancel={() => { if (!clearingBusy) setClearing(false); }}
       />
+      {probeToast ? (
+        <div
+          className={`settings-models__toast settings-models__toast--${probeToast.success ? 'success' : 'error'}`}
+          role={probeToast.success ? 'status' : 'alert'}
+          aria-live="polite"
+          data-testid="settings-models-jev-toast"
+          data-variant={probeToast.success ? 'success' : 'error'}
+        >
+          {probeToast.success ? <Check aria-hidden /> : null}
+          <span>{probeToast.message}</span>
+        </div>
+      ) : null}
     </>
   );
 }

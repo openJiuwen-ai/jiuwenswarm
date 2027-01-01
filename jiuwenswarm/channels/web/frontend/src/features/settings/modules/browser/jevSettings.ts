@@ -14,6 +14,20 @@ export const JEV_PRESETS = {
   custom: { label: '', api_base: '', model: 'jev-1.13.0', keyField: 'jev_custom_api_key' },
 } as const;
 
+/** ``config.validate_model`` operation for the decision model functional probe. */
+export const DECISION_TEST_OPERATION = 'validate_decision';
+
+/** Saved card fields for the decision probe; blank fields fall back to saved settings on the server. */
+export function buildDecisionTestPayload(draft?: Partial<JevDraft>): Record<string, unknown> {
+  const payload: Record<string, unknown> = { operation: DECISION_TEST_OPERATION };
+  if (!draft) return payload;
+  for (const key of ['provider', 'model', 'api_base'] as const) {
+    const value = String(draft[key] ?? '').trim();
+    if (value) payload[key] = value;
+  }
+  return payload;
+}
+
 export type JevProvider = keyof typeof JEV_PRESETS;
 export type JevDraft = {
   provider: JevProvider | '';

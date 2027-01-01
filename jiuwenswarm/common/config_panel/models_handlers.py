@@ -63,6 +63,14 @@ from jiuwenswarm.common.security.security_gateway import (
     is_secret_reference,
     resolve_secret_reference,
 )
+from jiuwenswarm.common.config_panel.decision_model_probe import (
+    OPERATION_DECISION,
+    config_validate_decision_handler,
+)
+from jiuwenswarm.common.config_panel.media_model_probe import (
+    PROBE_OPERATIONS as MEDIA_PROBE_OPERATIONS,
+    config_validate_media_model_handler,
+)
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
@@ -1141,7 +1149,11 @@ async def config_validate_model_handler(
 
     With ``operation="list_models"`` no chat completion is sent; the call lists
     the models the draft connection offers instead (see
-    :func:`config_list_models_handler`).
+    :func:`config_list_models_handler`). The ``validate_embed`` and
+    ``validate_decision`` operations probe the vector model and browser
+    decision model connections instead (see
+    :mod:`jiuwenswarm.common.config_panel.media_model_probe` and
+    :mod:`jiuwenswarm.common.config_panel.decision_model_probe`).
     """
     if max_tokens_bounds is None:
         max_tokens_bounds = {
@@ -1171,8 +1183,15 @@ async def config_validate_model_handler(
             ws, req_id, ok=True, payload={"reasoning_params": {**plan.sdk_params, **plan.extra_body}},
         )
         return
-    if str(params.get("operation") or "").strip() == MODEL_LIST_OPERATION:
+    operation = str(params.get("operation") or "").strip()
+    if operation == MODEL_LIST_OPERATION:
         await config_list_models_handler(channel, ws, req_id, params)
+        return
+    if operation in MEDIA_PROBE_OPERATIONS:
+        await config_validate_media_model_handler(channel, ws, req_id, params, operation)
+        return
+    if operation == OPERATION_DECISION:
+        await config_validate_decision_handler(channel, ws, req_id, params)
         return
     api_base = str(params.get("api_base") or "").strip()
     api_key = str(params.get("api_key") or "").strip()

@@ -58,7 +58,11 @@ def bind_websocket(plugin):
 
 
 async def check_connection() -> None:
-    config = VllmOmniConfig.from_environment()
+    await check_connection_for(VllmOmniConfig.from_environment())
+
+
+async def check_connection_for(config: VllmOmniConfig) -> None:
+    """Probe the duplex handshake for an explicit connection (no media data)."""
     headers = {"Authorization": "Bearer " + config.api_key} if config.api_key else {}
     async with websockets.connect(config.endpoint(), additional_headers=headers, close_timeout=1) as socket:
         async def send(event: dict) -> None:

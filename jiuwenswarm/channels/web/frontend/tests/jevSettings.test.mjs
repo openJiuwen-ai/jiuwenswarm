@@ -6,7 +6,7 @@ const bundle = await build({
   entryPoints: ['src/features/settings/modules/browser/jevSettings.ts'],
   bundle: true, format: 'esm', platform: 'node', write: false,
 });
-const { JEV_PRESETS, createEmptyJevDraft, createJevDraft, validateJevDraft } = await import(
+const { JEV_PRESETS, buildDecisionTestPayload, createEmptyJevDraft, createJevDraft, validateJevDraft } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
 );
 
@@ -64,4 +64,21 @@ test('display names are required, bounded, and independent from model names', ()
   assert.ok(validateJevDraft({ ...draft, display_name: ' ' }).display_name);
   assert.ok(validateJevDraft({ ...draft, display_name: 'x'.repeat(101) }).display_name);
   assert.deepEqual(validateJevDraft({ ...draft, display_name: '决策模型'.repeat(25) }), {});
+});
+
+test('decision probe payload carries draft fields and omits blank values', () => {
+  assert.deepEqual(buildDecisionTestPayload(), { operation: 'validate_decision' });
+  assert.deepEqual(buildDecisionTestPayload({
+    provider: 'openrouter',
+    model: ' typesafe/jev-1.13 ',
+    api_base: ' https://openrouter.ai/api/alpha ',
+  }), {
+    operation: 'validate_decision',
+    provider: 'openrouter',
+    model: 'typesafe/jev-1.13',
+    api_base: 'https://openrouter.ai/api/alpha',
+  });
+  assert.deepEqual(buildDecisionTestPayload({ provider: 'custom', model: '  ' }), {
+    operation: 'validate_decision', provider: 'custom',
+  });
 });

@@ -78,6 +78,7 @@ class ReqMethod(Enum):
     MULTIMODAL_MODELS_GET = "multimodal.models.get"
     MULTIMODAL_MODELS_UPSERT = "multimodal.models.upsert"
     MULTIMODAL_MODELS_DELETE = "multimodal.models.delete"
+    MULTIMODAL_MODELS_TEST_CONNECTION = "multimodal.models.test_connection"
     MULTIMODAL_TOOLS_UPDATE = "multimodal.tools.update"
     MULTIMODAL_CONFIG_APPLY = "multimodal.config.apply"
     MODELS_LIST = "models.list"
