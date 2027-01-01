@@ -104,6 +104,20 @@ class TestProjectorProgress:
 
 
 class TestUsageRecorder:
+    def test_replayed_snapshot_does_not_reduce_iteration_usage(self, usage):
+        first = {"tokens": {"input": 10, "output": 2, "cache_hit": 3}, "call_count": 1}
+        updated = {"tokens": {"input": 15, "output": 4, "cache_hit": 5}, "call_count": 2}
+        usage.record_cumulative("rsi-t1", first, iteration=1)
+        usage.record_cumulative("rsi-t1", updated, iteration=1)
+        usage.record_cumulative("rsi-t1", {"tokens": {"input": 30}, "call_count": 3}, iteration=2)
+        before = usage.get("rsi-t1")
+
+        usage.record_cumulative("rsi-t1", first, iteration=1)
+
+        assert usage.get("rsi-t1") == before
+        assert before["per_iteration"][0]["usage"]["tokens"] == updated["tokens"]
+        assert before["per_iteration"][1]["usage"]["tokens"]["input"] == 30
+
     def test_record_and_get(self, usage):
         usage.record("rsi-t1", "N1", RsiModelCall(model="m1", call_count=1, tokens=Tokens(input=10, output=5)))
         usage.record("rsi-t1", "N1", RsiModelCall(model="m1", call_count=1, tokens=Tokens(input=5, output=2)))
