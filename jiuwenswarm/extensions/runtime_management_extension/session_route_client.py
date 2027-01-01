@@ -296,9 +296,14 @@ def _json_object(response: httpx.Response) -> dict:
 
 
 def _error_from_response(response: httpx.Response, body: dict) -> RouteError:
+    """Prefer known error codes and retry HTTP 429 and 5xx by default.
+
+    已知业务错误码优先。没有业务错误码时，HTTP 429 和 5xx 归为可重试的传输错误。
+    """
     code = str(body.get("error_code") or "").strip()
+    retryable_status = response.status_code == 429 or response.status_code >= 500
     if not code:
-        code = "TRANSPORT" if response.status_code >= 500 else "VALIDATION"
+        code = "TRANSPORT" if retryable_status else "VALIDATION"
     message = str(body.get("error_message") or body.get("message") or "").strip()
     if not message:
         message = f"request failed: http={response.status_code} code={code}"
@@ -313,7 +318,7 @@ def _error_from_response(response: httpx.Response, body: dict) -> RouteError:
         cls = RetryableRouteError
     elif code in _FATAL_CODES:
         cls = FatalRouteError
-    elif response.status_code >= 500 or response.status_code == 429:
+    elif retryable_status:
         cls = RetryableRouteError
     else:
         cls = FatalRouteError
