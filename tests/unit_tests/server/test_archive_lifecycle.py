@@ -1459,6 +1459,33 @@ async def test_cancelled_archive_admission_finishes_under_its_owner(archive, mon
         await service.close()
 
 
+@pytest.mark.asyncio
+async def test_weak_locks_still_guard_concurrent_operations():
+    service = SessionArchiveService(runtime=None)
+    async with service.lock("session", "sess_concurrent"):
+        with pytest.raises(lc.LifecycleError, match="already running"):
+            async with service.lock("session", "sess_concurrent"):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_lock_entry_is_released_when_operation_ends():
+    import gc
+    import weakref
+
+    service = SessionArchiveService(runtime=None)
+    async with service.lock("session", "sess_weak"):
+        holder = service._locks.get(("session", "sess_weak"))
+        assert holder is not None and holder.locked()
+        ref = weakref.ref(holder)
+        del holder
+    gc.collect()
+    # No strong reference survives the async-with body, so the weak
+    # dictionary entry is collected instead of leaking per session.
+    assert ref() is None
+    assert service._locks.get(("session", "sess_weak")) is None
+
+
 @pytest.mark.parametrize("action", ["archive", "unarchive"])
 @pytest.mark.asyncio
 async def test_recovery_candidate_disk_io_yields(archive, monkeypatch, action):
