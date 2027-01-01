@@ -72,6 +72,30 @@ def isolated_tenant_plane(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(TenantAgentPool, "_instance", None)
 
 
+def _reset_workspace_quota_process_cache() -> None:
+    """Drop process-wide quota policy, grant, and usage caches."""
+    from jiuwenswarm.enterprise.capabilities.workspace import quota as quota_mod
+
+    quota_mod.clear_used_bytes_cache()
+    quota_mod._DB_POLICIES = []
+    quota_mod._DB_GRANTS = []
+    quota_mod._DB_LOADED = False
+    quota_mod._DB_LOADED_AT = 0.0
+
+
+@pytest.fixture(autouse=True)
+def isolate_workspace_quota_process_cache() -> Iterator[None]:
+    """Prevent quota cache leftovers from blocking later enterprise file writes.
+
+    Policy reload keeps a 60s TTL. A previous test that called
+    ``set_db_policy_cache`` with a zero-limit row would otherwise make
+    later uploads fail with ``WORKSPACE_QUOTA_EXCEEDED``.
+    """
+    _reset_workspace_quota_process_cache()
+    yield
+    _reset_workspace_quota_process_cache()
+
+
 @pytest.fixture
 def ttse_plugin_source(tmp_path: Path) -> Path:
     """Copy the versioned contract fixture without requiring local plugin assets."""

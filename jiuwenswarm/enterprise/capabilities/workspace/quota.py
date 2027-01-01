@@ -101,6 +101,7 @@ def _get_quota_identity() -> dict[str, str]:
 
 
 _DB_POLICIES: list[dict[str, Any]] = []
+_DB_GRANTS: list[dict[str, Any]] = []
 _DB_LOADED = False
 _DB_LOADED_AT = 0.0
 
@@ -138,9 +139,18 @@ def get_db_policy_cache() -> list[dict[str, Any]]:
     return list(_DB_POLICIES)
 
 
-def set_db_policy_cache(rows: list[dict[str, Any]]) -> None:
-    global _DB_POLICIES, _DB_LOADED, _DB_LOADED_AT
+def get_db_grant_cache() -> list[dict[str, Any]]:
+    return list(_DB_GRANTS)
+
+
+def set_db_policy_cache(
+    rows: list[dict[str, Any]],
+    grants: list[dict[str, Any]] | None = None,
+) -> None:
+    global _DB_POLICIES, _DB_GRANTS, _DB_LOADED, _DB_LOADED_AT
     _DB_POLICIES = [dict(row) for row in rows if isinstance(row, dict)]
+    grant_rows = [] if grants is None else grants
+    _DB_GRANTS = [dict(row) for row in grant_rows if isinstance(row, dict)]
     _DB_LOADED = True
     _DB_LOADED_AT = time.monotonic()
 
@@ -562,17 +572,17 @@ def _pick_policy(
     group_id: str,
     bot_id: str,
 ) -> dict[str, Any] | None:
-    """命中 enabled 策略中 priority 最小的一条。
+    """Pick the enabled admin policy with the lowest priority.
 
-    priority 越小越优先（类似 Unix nice，不是「数值越大越优先」）。
-    审批扩容写入 ``priority=-1``，因此恒先于管理员的非负策略。
+    Lower priority wins. Approval grants are selected separately and override
+    every admin policy for the same triple.
     """
     from agent_gateway.config.enterprise.expressions import matches
 
     identity = {"user_id": user_id, "group_id": group_id, "bot_id": bot_id}
     hits: list[tuple[int, dict[str, Any]]] = []
     for row in policies:
-        if not bool(row.get("enabled", True)):
+        if not bool(row.get("enabled", True)) or not _is_admin_policy(row):
             continue
         try:
             if not matches(_decode_match_expr(row.get("match_expr")), identity):
@@ -598,6 +608,80 @@ def _pick_policy(
         return None
     hits.sort(key=lambda item: item[0])
     return hits[0][1]
+
+
+def _is_admin_policy(row: dict[str, Any]) -> bool:
+    source = str(row.get("source") or "").strip().lower()
+    if source == "approval":
+        return False
+    if str(row.get("source_order_num") or "").strip() and source != "manual":
+        return False
+    return True
+
+
+def _grant_updated_at_key(row: dict[str, Any]) -> str:
+    value = row.get("updated_at")
+    if value is None:
+        return ""
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return str(isoformat())
+    return str(value)
+
+
+def _pick_grant(
+    grants: list[dict[str, Any]],
+    *,
+    user_id: str,
+    group_id: str,
+    bot_id: str,
+) -> dict[str, Any] | None:
+    hits: list[dict[str, Any]] = []
+    for row in grants:
+        if not bool(row.get("enabled", True)):
+            continue
+        if str(row.get("user_id") or "") != user_id:
+            continue
+        if str(row.get("group_id") or "") != group_id:
+            continue
+        if str(row.get("bot_id") or "") != bot_id:
+            continue
+        hits.append(row)
+    if not hits:
+        return None
+    # The schema keeps one grant per triple. If dirty duplicates exist, pick the
+    # latest update and break ties by grant_id so selection does not follow DB order.
+    hits.sort(
+        key=lambda row: (_grant_updated_at_key(row), str(row.get("grant_id") or "")),
+        reverse=True,
+    )
+    return hits[0]
+
+
+def _pick_leftover_approval_policy(
+    policies: list[dict[str, Any]],
+    *,
+    user_id: str,
+    group_id: str,
+    bot_id: str,
+) -> dict[str, Any] | None:
+    from agent_gateway.config.enterprise.expressions import matches
+
+    identity = {"user_id": user_id, "group_id": group_id, "bot_id": bot_id}
+    for row in policies:
+        if not bool(row.get("enabled", True)) or _is_admin_policy(row):
+            continue
+        try:
+            if matches(_decode_match_expr(row.get("match_expr")), identity):
+                return row
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "leftover approval policy %s skipped: match_expr %r evaluation failed: %r",
+                row.get("policy_id"),
+                row.get("match_expr"),
+                exc,
+            )
+    return None
 
 
 def resolve_tenant_root(tenant_root: Path | None = None) -> Path:
@@ -629,7 +713,22 @@ def _snapshot_for_used(
     bot_id: str,
 ) -> QuotaSnapshot:
     policies = get_db_policy_cache() if db_policies_loaded() else []
-    policy = _pick_policy(policies, user_id=user_id, group_id=group_id, bot_id=bot_id)
+    grants = get_db_grant_cache() if db_policies_loaded() else []
+    grant = _pick_grant(grants, user_id=user_id, group_id=group_id, bot_id=bot_id)
+    if grant is not None:
+        return compute_quota_status(
+            used,
+            coerce_policy_int(grant.get("limit_bytes"), 0),
+            soft_percent=coerce_policy_int(grant.get("soft_percent"), 80),
+            hard_percent=coerce_policy_int(grant.get("hard_percent"), 100),
+            source_policy_id=str(grant.get("grant_id") or ""),
+        )
+    leftover = _pick_leftover_approval_policy(
+        policies, user_id=user_id, group_id=group_id, bot_id=bot_id
+    )
+    policy = leftover or _pick_policy(
+        policies, user_id=user_id, group_id=group_id, bot_id=bot_id
+    )
     if policy is None:
         return compute_quota_status(
             used,
@@ -787,6 +886,7 @@ __all__ = [
     "estimate_text_write_additional",
     "fallback_limit_bytes",
     "get_cached_used",
+    "get_db_grant_cache",
     "get_db_policy_cache",
     "has_cached_used",
     "is_workspace_quota_enabled",
