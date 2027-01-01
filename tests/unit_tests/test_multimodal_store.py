@@ -839,3 +839,20 @@ def test_optional_realtime_import_failure_preserves_catalogue_and_can_retry(cata
     assert len(store.read()["models"]) == len(before["models"]) + 1
     store.initialize()
     assert len(store.read()["models"]) == len(before["models"]) + 1
+
+
+def test_startup_failure_reports_field_level_summary(monkeypatch, tmp_path):
+    from jiuwenswarm.common import multimodal_store as store_module
+
+    def damaged(_store):
+        raise MultimodalError("MM_CONFIG_READ_FAILED", {"field_errors": [
+            {"field": "multimodal.tools.vision.model_id", "key": "not_found", "model_id": "mm_x"},
+        ]})
+
+    monkeypatch.setattr(store_module.MultimodalStore, "initialize", damaged)
+    monkeypatch.setattr(store_module, "get_config_file", lambda: tmp_path / "config.yaml")
+    with pytest.raises(RuntimeError) as error:
+        store_module.initialize_multimodal_models()
+    message = str(error.value)
+    assert "multimodal.tools.vision.model_id" in message
+    assert "not_found" in message

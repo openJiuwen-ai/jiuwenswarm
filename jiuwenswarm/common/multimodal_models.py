@@ -23,6 +23,35 @@ class MultimodalError(Exception):
         self.payload = {"code": code, "message_key": f"settingsPanel.multimodal.errors.{code}", **(details or {})}
 
 
+def config_read_error(field: str, key: str = "invalid", **details: Any) -> MultimodalError:
+    """Build a catalogue error naming the broken field, never a connection value."""
+    entry: dict[str, Any] = {"field": field, "key": key}
+    entry.update({name: value for name, value in details.items() if value is not None})
+    return MultimodalError("MM_CONFIG_READ_FAILED", {"field_errors": [entry]})
+
+
+def describe_error(error: MultimodalError) -> str:
+    """Render one log line: ``<code>: <field> [<reason>] ...`` without secrets."""
+    entries = error.payload.get("field_errors")
+    parts: list[str] = []
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            text = str(entry.get("field") or "multimodal")
+            key = entry.get("key")
+            if isinstance(key, str) and key not in ("", "invalid"):
+                text += f" [{key}]"
+            if "model_id" in entry:
+                text += f" model_id={entry['model_id']}"
+            if "actual" in entry:
+                text += f" actual={entry['actual']}"
+            if "missing" in entry:
+                text += f" missing={entry['missing']}"
+            parts.append(text)
+    return f"{error.code}: " + "; ".join(parts) if parts else str(error.code)
+
+
 def valid_model_id(value: Any) -> bool:
     if not isinstance(value, str) or not value.startswith("mm_"):
         return False
@@ -148,33 +177,83 @@ def validate_model(model: Any) -> dict[str, Any]:
 
 
 def validate_catalogue(state: Any) -> None:
-    """Check stored identity/references without imposing new form requirements."""
-    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] != 1:
-        raise MultimodalError("MM_UNSUPPORTED_SCHEMA")
+    """Check stored identity/references and name the exact broken field."""
+    if not isinstance(state, dict):
+        raise config_read_error("multimodal", "type", expected="mapping",
+                                actual=type(state).__name__)
+    schema_version = state.get("schema_version")
+    if type(schema_version) is not int:
+        raise MultimodalError("MM_UNSUPPORTED_SCHEMA", {"field_errors": [
+            {"field": "multimodal.schema_version", "key": "type", "expected": "integer",
+             "actual": type(schema_version).__name__},
+        ]})
+    if schema_version != 1:
+        raise MultimodalError("MM_UNSUPPORTED_SCHEMA", {"field_errors": [
+            {"field": "multimodal.schema_version", "key": "unsupported", "actual": schema_version},
+        ]})
     models, tools = state.get("models"), state.get("tools")
-    if not isinstance(models, list) or not isinstance(tools, dict) or set(tools) != set(CAPABILITIES):
-        raise MultimodalError("MM_CONFIG_READ_FAILED")
-    ids = set()
-    for model in models:
-        if not isinstance(model, dict) or not valid_model_id(model.get("model_id")):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        caps = model.get("capabilities")
-        if (model["model_id"] in ids or model.get("purpose") not in ("understanding", "generation", "realtime")
-                or not _valid_capabilities(caps, model["purpose"])):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        if (not isinstance(model.get("connection"), dict) or not isinstance(model.get("display_name"), str)
-                or not isinstance(model.get("legacy_options", {}), dict)):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        ids.add(model["model_id"])
+    if not isinstance(models, list):
+        raise config_read_error("multimodal.models", "type", expected="list",
+                                actual=type(models).__name__)
+    if not isinstance(tools, dict):
+        raise config_read_error("multimodal.tools", "type", expected="mapping",
+                                actual=type(tools).__name__)
+    missing = [tool for tool in CAPABILITIES if tool not in tools]
+    if missing:
+        raise config_read_error("multimodal.tools", "missing", missing=", ".join(missing))
+    unexpected = sorted(set(tools) - set(CAPABILITIES))
+    if unexpected:
+        # 手写坏 YAML 的键可能是数字/布尔：非字符串键直接 join 会抛 TypeError，被
+        # _load 兜底成 parse_failed，恰好丢掉本条要给的字段级定位。
+        raise config_read_error(
+            "multimodal.tools", "unexpected",
+            unexpected=", ".join(str(key) for key in unexpected),
+        )
+    ids: set[str] = set()
+    for index, model in enumerate(models):
+        prefix = f"multimodal.models[{index}]"
+        if not isinstance(model, dict):
+            raise config_read_error(prefix, "type", expected="mapping",
+                                    actual=type(model).__name__)
+        model_id = model.get("model_id")
+        if not valid_model_id(model_id):
+            raise config_read_error(f"{prefix}.model_id", "invalid", actual=model_id)
+        if model_id in ids:
+            raise config_read_error(f"{prefix}.model_id", "duplicate", model_id=model_id)
+        purpose = model.get("purpose")
+        if purpose not in ("understanding", "generation", "realtime"):
+            raise config_read_error(f"{prefix}.purpose", "invalid", actual=purpose)
+        if not _valid_capabilities(model.get("capabilities"), purpose):
+            raise config_read_error(f"{prefix}.capabilities", "invalid",
+                                    actual=model.get("capabilities"))
+        if not isinstance(model.get("connection"), dict):
+            raise config_read_error(f"{prefix}.connection", "type", expected="mapping",
+                                    actual=type(model.get("connection")).__name__)
+        if not isinstance(model.get("display_name"), str):
+            raise config_read_error(f"{prefix}.display_name", "type", expected="string",
+                                    actual=type(model.get("display_name")).__name__)
+        if not isinstance(model.get("legacy_options", {}), dict):
+            raise config_read_error(f"{prefix}.legacy_options", "type", expected="mapping",
+                                    actual=type(model.get("legacy_options")).__name__)
+        ids.add(model_id)
     for tool in CAPABILITIES:
         binding = tools[tool]
-        if not isinstance(binding, dict) or not isinstance(binding.get("enabled"), bool):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
+        if not isinstance(binding, dict):
+            raise config_read_error(f"multimodal.tools.{tool}", "type", expected="mapping",
+                                    actual=type(binding).__name__)
+        if not isinstance(binding.get("enabled"), bool):
+            raise config_read_error(f"multimodal.tools.{tool}.enabled", "type", expected="boolean",
+                                    actual=type(binding.get("enabled")).__name__)
         model_id = binding.get("model_id")
-        if model_id is not None:
-            model = next((m for m in models if m["model_id"] == model_id), None)
-            if model is None or tool not in model["capabilities"]:
-                raise MultimodalError("MM_CONFIG_READ_FAILED")
+        if model_id is None:
+            continue
+        model = next((item for item in models if item["model_id"] == model_id), None)
+        if model is None:
+            raise config_read_error(f"multimodal.tools.{tool}.model_id", "not_found",
+                                    model_id=model_id)
+        if tool not in model["capabilities"]:
+            raise config_read_error(f"multimodal.tools.{tool}.model_id", "capability_mismatch",
+                                    model_id=model_id, purpose=model.get("purpose"))
 
 
 def references(state: dict, model_id: str) -> list[str]:

@@ -14,7 +14,8 @@ from ruamel.yaml import YAML
 from jiuwenswarm.common.config import config_write_lock, load_yaml_round_trip
 from jiuwenswarm.common.config_persistence import commit_multimodal, publish_environment
 from jiuwenswarm.common.multimodal_models import (
-    CAPABILITIES, MultimodalError, normalize_legacy_model, public_snapshot, references, transition, validate_catalogue,
+    CAPABILITIES, MultimodalError, describe_error, normalize_legacy_model, public_snapshot, references,
+    transition, validate_catalogue,
 )
 from jiuwenswarm.common.multimodal_projection import (
     ALIASES, FIELDS, migrate_catalogue, model_block, project_catalogue, resolve_legacy,
@@ -46,7 +47,9 @@ def _credentials(value, *, encrypt: bool, secret: bool = False, environment_refe
         try:
             return crypto.encrypt(value) if encrypt else crypto.decrypt(value)
         except Exception:
-            raise MultimodalError("MM_CONFIG_READ_FAILED") from None
+            raise MultimodalError("MM_CONFIG_READ_FAILED", {"field_errors": [
+                {"field": "multimodal.models.connection.api_key", "key": "credential_failed"},
+            ]}) from None
     return value
 
 
@@ -104,8 +107,10 @@ class MultimodalStore:
             return raw, state
         except MultimodalError:
             raise
-        except Exception:
-            raise MultimodalError("MM_CONFIG_READ_FAILED") from None
+        except Exception as exc:
+            raise MultimodalError("MM_CONFIG_READ_FAILED", {"field_errors": [
+                {"field": "multimodal", "key": "parse_failed", "actual": type(exc).__name__},
+            ]}) from None
 
     @staticmethod
     def _commit(path: Path, raw: dict, state: dict, extra_updates: dict | None = None) -> dict[str, str | None]:
@@ -204,4 +209,10 @@ class MultimodalStore:
 
 def initialize_multimodal_models() -> None:
     """Migrate and project saved settings before Runtime consumers start."""
-    MultimodalStore().initialize()
+    path = get_config_file()
+    try:
+        MultimodalStore().initialize()
+    except MultimodalError as error:
+        summary = describe_error(error)
+        logger.error("[Config] multimodal 配置校验失败 (%s)：%s", path, summary)
+        raise RuntimeError(f"multimodal configuration invalid in {path}: {summary}") from error
