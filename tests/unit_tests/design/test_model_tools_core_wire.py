@@ -296,27 +296,16 @@ async def test_empty_reply_retries_once_at_lower_temperature(monkeypatch: pytest
     assert [call["temperature"] for call in wire.calls] == [0.4, 0.2]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["", '{"ok":true,"spatial_lock":{},'])
-@pytest.mark.parametrize("second", ['{"ok":true}', "", '{"ok":'])
-async def test_plan_validation_retries_unusable_reply_once(
-    monkeypatch: pytest.MonkeyPatch, first: str, second: str,
-) -> None:
+def test_graph_binding_does_not_call_configured_model(monkeypatch: pytest.MonkeyPatch) -> None:
     from jiuwenswarm.server.runtime.designer.orchestration import Director
 
     model = "deepseek-v4-flash"
     _settings(monkeypatch, {"api_base": "https://api.deepseek.com", "model_name": model})
-    wire = _OpenAIWire([_completion(model, first), _completion(model, second)]).install(monkeypatch)
+    wire = _OpenAIWire([]).install(monkeypatch)
     director = Director()
     graph = {"nodes": [], "edges": [], "metadata": {"modality_plan": {"global_rating_modality": "text"}}}
-    if second == '{"ok":true}':
-        assert (await director.validate_plan(graph))["ok"] is True
-    else:
-        with pytest.raises(DesignerLlmError):
-            await director.validate_plan(graph)
-
-    assert [call["temperature"] for call in wire.calls] == [0.4, 0.2]
-    assert wire.calls[0]["messages"] == wire.calls[1]["messages"]
+    assert director.validate_plan_structure(graph)["ok"]
+    assert wire.calls == []
 
 
 @pytest.mark.asyncio

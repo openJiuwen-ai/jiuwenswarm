@@ -210,21 +210,24 @@ export function DesignerMediaSettingsMenu({ nodeId, nodeType }: DesignerMediaSet
 
   const commitDuration = (raw: string) => {
     if (!caps || editingLocked || seconds === null) return;
-    const next = clampDuration(raw, caps.video.min_sec, caps.video.max_sec);
-    if (next === null) {
+    const parsed = clampDuration(raw, caps.video.min_sec, caps.video.max_sec);
+    if (parsed === null) {
       setDurationDraft(String(seconds));
       return;
     }
+    const next = effectiveVideoDuration(nodeId, parsed, caps);
     setDurationDraft(String(next));
     if (next !== seconds) {
       updateNodeConfig(nodeId, (config) => ({ ...config, duration_sec: next }));
     }
   };
 
-  const sliderPct =
-    seconds !== null && caps
-      ? ((seconds - caps.video.min_sec) / Math.max(1, caps.video.max_sec - caps.video.min_sec)) * 100
-      : 0;
+  const durationOptions = caps?.video.supported_durations ?? [];
+  const indexed = durationOptions.length > 0;
+  const sliderMin = indexed ? 0 : (caps?.video.min_sec ?? 0);
+  const sliderMax = indexed ? durationOptions.length - 1 : (caps?.video.max_sec ?? 0);
+  const sliderValue = seconds === null ? sliderMin : indexed ? durationOptions.indexOf(seconds) : seconds;
+  const sliderPct = 100 * (sliderValue - sliderMin) / Math.max(1, sliderMax - sliderMin);
 
   return (
     <>
@@ -285,15 +288,17 @@ export function DesignerMediaSettingsMenu({ nodeId, nodeType }: DesignerMediaSet
                     type="range"
                     className="designer-media-settings__slider"
                     style={{ '--designer-slider-pct': `${sliderPct}%` } as CSSProperties}
-                    min={caps.video.min_sec}
-                    max={caps.video.max_sec}
+                    min={sliderMin}
+                    max={sliderMax}
                     step={1}
-                    value={seconds}
+                    value={sliderValue}
+                    aria-valuetext={String(seconds)}
                     disabled={editingLocked}
                     aria-label={t('designer.toolbar.duration')}
                     onChange={(event) => {
                       if (editingLocked) return;
-                      const next = Number(event.target.value);
+                      const value = Number(event.target.value);
+                      const next = indexed ? durationOptions[value] : value;
                       updateNodeConfig(nodeId, (config) => ({ ...config, duration_sec: next }));
                     }}
                   />

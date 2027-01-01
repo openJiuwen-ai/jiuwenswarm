@@ -9,40 +9,9 @@ images, and upstream outputs so a later rerun can reuse them.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
-
-_NEGATIVE_LINE = re.compile(
-    r"(?i)("
-    r"already[_\s-]?done|"
-    r"already finished|"
-    r"already delivered|"
-    r"already staged|"
-    r"already spoken|"
-    r"do not restage|"
-    r"do not repeat|"
-    r"do not redo|"
-    r"do not restate|"
-    r"do not reseat|"
-    r"do not film|"
-    r"do not copy|"
-    r"do not draw|"
-    r"do not attach the peopled|"
-    r"prior speech|"
-    r"previous clip had|"
-    r"previous wan|"
-    r"forbidden speech|"
-    r"please do not repeat"
-    r")"
-)
-
-_BLOCK_START = re.compile(
-    r"(?i)^(already[_\s-]?done|prior speech|previous clip had|previous wan|"
-    r"character consistency|same-scene consistency gate)\b"
-)
-
 
 def scrub_negative_wan_prompt(text: str) -> str:
     """Drop already-done / do-not-repeat / quoted prior-speech lines from a Wan prompt."""
@@ -50,7 +19,8 @@ def scrub_negative_wan_prompt(text: str) -> str:
     skip_block = False
     for line in str(text or "").splitlines():
         stripped = line.strip()
-        if _BLOCK_START.search(stripped):
+        if stripped.upper().startswith(("ALREADY_DONE", "ALREADY DONE", "PRIOR SPEECH", "PREVIOUS CLIP HAD",
+                                        "PREVIOUS WAN", "CHARACTER CONSISTENCY", "SAME-SCENE CONSISTENCY GATE")):
             skip_block = True
             continue
         if skip_block:
@@ -60,18 +30,8 @@ def scrub_negative_wan_prompt(text: str) -> str:
             if stripped.startswith("-") or stripped.startswith("•"):
                 continue
             skip_block = False
-        if stripped and _NEGATIVE_LINE.search(stripped):
-            sentences = re.split(r"(?<=[.!?])\s+", stripped)
-            cleaned = [s for s in sentences if s and not _NEGATIVE_LINE.search(s)]
-            if not cleaned:
-                continue
-            indent = line[: len(line) - len(line.lstrip())]
-            kept.append(indent + " ".join(cleaned))
-            continue
         kept.append(line)
-    out = "\n".join(kept)
-    out = re.sub(r"\n{3,}", "\n\n", out).strip()
-    return out
+    return "\n".join(kept).strip()
 
 
 def positive_continuity_clause(
@@ -178,7 +138,7 @@ def capture_regenerate_packet(
     upstream_ids: list[str] = []
     for key in ("inputs", "character_node_ids"):
         upstream_ids.extend(str(x) for x in (cfg.get(key) or []) if str(x).strip())
-    for key in ("scene_node_id", "continuity_clip_node_id", "previous_clip_node_id"):
+    for key in ("scene_node_id",):
         val = str(cfg.get(key) or "").strip()
         if val:
             upstream_ids.append(val)
@@ -235,9 +195,7 @@ def capture_regenerate_packet(
         "scene_node_id": str(cfg.get("scene_node_id") or ""),
         "on_screen": [str(x) for x in (cfg.get("on_screen") or []) if str(x)],
         "seat_anchors": cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else None,
-        "previous_clip_action": str(cfg.get("previous_clip_action") or ""),
-        "previous_clip_wan_prompt": str(cfg.get("previous_clip_wan_prompt") or ""),
-        "reference_images": image_paths[:8],
+        "reference_images": list(reference_images) if reference_images is not None else image_paths,
         "upstream": upstream,
     }
 
@@ -286,7 +244,7 @@ def apply_regenerate_packet(
         or (run.get("metadata") or {}).get("use_prior_feedback")
     )
     packet = cfg.get("regenerate_packet") if isinstance(cfg.get("regenerate_packet"), dict) else {}
-    if not use_prior or not packet:
+    if (graph.get("metadata") or {}).get("approved_storyboard") or not use_prior or not packet:
         return prompt, list(reference_paths)
     for key in (
         "clip_action",
@@ -298,8 +256,6 @@ def apply_regenerate_packet(
         "scene_node_id",
         "on_screen",
         "seat_anchors",
-        "previous_clip_action",
-        "previous_clip_wan_prompt",
     ):
         if not cfg.get(key) and packet.get(key):
             cfg[key] = packet[key]

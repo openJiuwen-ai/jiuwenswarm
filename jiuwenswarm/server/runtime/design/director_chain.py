@@ -9,8 +9,7 @@ reimplemented here — every step delegates to the ``Director`` methods in
 ``script_analysis.analyze_creative_brief``. This module only owns:
 
 * step sequencing (media intent → analyze → reference reads → materialize
-  graph → author brief → review brief → author storyboard → review
-  storyboard → design execution graph → validate → delegate stamp);
+  graph → author brief → author storyboard → compile graph → bind tools);
 * keeping the bound canvas identity (graph id, session, project, references,
   canvas media settings) across the Director's graph rebuilds;
 * error translation (``DesignerLlmError`` → ``DirectorChainError`` with a
@@ -154,14 +153,20 @@ async def run_director_chain(
     try:
         intent = await extract_media_intent(prompt)
         video, image = _media_settings_for(graph, intent)
+        motion_reference = any(ref.get("kind") == "video" for ref in refs)
         analysis = await analyze_creative_brief(
             analysis_prompt_with_references(prompt, refs),
             timeout_sec=_SCRIPT_ANALYSIS_TIMEOUT_SEC,
             reference_images=[str(item.get("path") or "") for item in image_refs],
             film_duration_sec=intent.film_duration_sec,
+            motion_reference=motion_reference,
         )
         if not isinstance(analysis, dict) or str(analysis.get("source") or "") != "llm":
             raise DirectorChainError("模型未返回可用的角色/镜头分析")
+        if motion_reference:
+            analysis["motion_reference"] = True
+        if intent.generate_scene_cards is False:
+            analysis["generate_scene_cards"] = False
         if image_refs:
             reads = await classify_reference_images(prompt, image_refs, analysis)
             if not reads:
@@ -176,6 +181,7 @@ async def run_director_chain(
         )
         meta = dict(composed.get("metadata") or {})
         meta["scenario"] = "video"
+        analysis = meta.get("script_analysis") or analysis
         meta["script_analysis"] = analysis
         meta["director_composed_on_bootstrap"] = True
         meta["freeze_clip_topology"] = True
@@ -195,11 +201,9 @@ async def run_director_chain(
 
         director = Director()
         await director.author_creative_brief(composed)
-        await director.review_brief(composed)
         await director.author_storyboard(composed)
-        await director.review_storyboard(composed)
-        await director.design_execution_graph(composed)
-        await director.validate_plan(composed)
+        director.build_execution_graph(composed)
+        director.validate_plan_structure(composed)
         composed = apply_runtime_delegate(composed)
         _restore_identity(
             composed,

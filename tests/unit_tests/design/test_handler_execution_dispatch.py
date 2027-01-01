@@ -202,3 +202,32 @@ async def test_coordinator_executes_real_comfyui_handler_and_repeats_single_node
     assert all(call[1]["api_base"] == "http://omni.test/v1" for call in calls)
     assert build_worker.call_count == 2
     worker.run.assert_not_called()
+
+
+@pytest.mark.parametrize("role", ["brief", "storyboard"])
+async def test_authored_text_publishes_without_worker_or_review(role, monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.designer.handlers import text_nodes
+
+    node_id = f"n_{role}"
+    node = {"id": node_id, "type": "text", "config": {"pipeline": role, "delegate": "agent"}}
+    text = "# Keep this exact text — Maya raises the key."
+    graph = {"nodes": [node], "metadata": {f"approved_{role}": text, "structured_storyboard": True}}
+    run = {"run_id": "run_1", "node_states": {}}
+    bridge = DesignEventBridge(run, None, graph=graph)
+    inner = SimpleNamespace(run=AsyncMock(side_effect=AssertionError("Unexpected worker")))
+    monkeypatch.setattr(text_nodes, "complete_designer_node_text", AsyncMock(side_effect=AssertionError("Unexpected author")))
+    monkeypatch.setattr(text_nodes, "parse_storyboard_shots", lambda *a: pytest.fail("Unexpected table parse"))
+
+    def save(name, content):
+        path = tmp_path / (name + ".md")
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(text_nodes, "write_workspace_text", save)
+    backend = MediaGuaranteeBackend(inner, graph=graph, run=run, bridge=bridge, media_root=tmp_path)
+    result = await backend.run("Rewrite everything", {"label": node_id}, {})
+    inner.run.assert_not_called()
+    text_nodes.complete_designer_node_text.assert_not_called()
+    assert result.text.startswith(text)
+    assert run["node_states"][node_id]["text"] == result.text
+    assert next(tmp_path.glob("*.md")).read_text(encoding="utf-8") == result.text

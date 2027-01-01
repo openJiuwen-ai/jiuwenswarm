@@ -20,12 +20,11 @@ from jiuwenswarm.common.schema.designer_graph import (
     RUN_STATUS_COMPLETED,
     DesignerGraphValidationError,
     expand_shot_nodes,
-    preserve_expanded_shot_nodes,
     normalize_execution_graph,
     node_pipeline,
     repair_overlapping_pipeline_layout,
 )
-from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
+from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore, preserve_expanded_shot_nodes
 from tests.unit_tests.design.graph_fixtures import make_pipeline_graph
 
 
@@ -166,6 +165,8 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     assert any(edge["source"] == "n_clip_2" and edge["target"] == "n_compose" for edge in expanded["edges"])
     assert any(edge["source"] == "n_storyboard" and edge["target"] == "n_clip_3" for edge in expanded["edges"])
     clips = [node for node in expanded["nodes"] if node_pipeline(node) == NODE_ROLE_CLIP]
+    assert all(set(n["config"]["inputs"]).isdisjoint(clip_ids) for n in clips)
+    assert not any(e["source"] in clip_ids and e["target"] in clip_ids for e in expanded["edges"])
     compose_layout = compose.get("layout") or {}
     clip_right = max(
         float((node.get("layout") or {}).get("x") or 0)
@@ -174,6 +175,25 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     )
     assert compose_layout["x"] >= clip_right
     _assert_nodes_do_not_overlap(expanded["nodes"])
+
+
+@pytest.mark.parametrize("edge_id", ["e_n_clip_1_n_clip_3", "e_n_clip_1_n_clip_3_42ac1100"])
+def test_stale_save_keeps_uploaded_motion_but_never_a_generated_clip(edge_id) -> None:
+    bootstrap = make_pipeline_graph(project_id="proj_refs", prompt="three shots")
+    expanded = expand_shot_nodes(bootstrap, 3)
+    expanded["edges"].extend([
+        {"id": edge_id, "source": "n_clip_1", "target": "n_clip_3", "kind": "data"},
+        {"id": "manual_ref", "source": "n_ref_01", "target": "n_clip_3", "kind": "data"},
+    ])
+    upload = {"id": "n_ref_01", "type": "video", "label": "Motion", "config": {"interaction_mode": "upload"}}
+    bootstrap["nodes"].append(upload)
+    expanded["nodes"].append(deepcopy(upload))
+    restored = preserve_expanded_shot_nodes(bootstrap, expanded)
+    incoming = {e["source"] for e in restored["edges"] if e["target"] == "n_clip_3"}
+    assert "n_ref_01" in incoming and "n_clip_1" not in incoming
+    assert "n_clip_2" not in incoming
+    assert {"n_storyboard", "n_scene"} <= incoming
+    assert not any(e["source"] == "n_clip_1" and e["target"] == "n_clip_2" for e in restored["edges"])
 
 
 def test_preserve_node_output_refs_keeps_storyboard_uri() -> None:

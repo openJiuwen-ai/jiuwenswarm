@@ -8,87 +8,27 @@ into both image and video prompts.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-_COLOR = (
-    r"(?:light|dark|pale|deep|bright|muted|navy|charcoal|beige|cream|ivory|khaki|"
-    r"olive|maroon|burgundy|teal|coral|pastel|black|white|grey|gray|blue|red|green|"
-    r"brown|tan|pink|purple|yellow|orange|gold|silver|denim)"
-)
-_COLOR_PHRASE = rf"(?:{_COLOR}(?:[\s\-]+{_COLOR})*)"
-
-_ACCESSORY_RE = re.compile(
-    r"\b(?P<item>glasses|eyeglasses|sunglasses|watch|belt|scarf|hat|cap|tie|necklace|"
-    r"earrings|backpack|handbag|bag|briefcase)\b",
-    re.I,
-)
-
-
-def _clean_bit(*parts: str) -> str:
-    raw = " ".join(p.strip() for p in parts if p and str(p).strip())
-    return re.sub(r"\s+", " ", raw).strip(" -,").lower()
-
-
-def _window_before(blob: str, end: int, *, span: int = 48) -> str:
-    return blob[max(0, end - span):end]
-
-
-def _color_in(window: str) -> str:
-    matches = list(re.finditer(_COLOR_PHRASE, window, flags=re.I))
-    if not matches:
-        return ""
-    return _clean_bit(matches[-1].group(0))
-
-
-def _styles_in(window: str, tokens: tuple[str, ...]) -> str:
-    found: list[str] = []
-    low = window.lower()
-    for tok in tokens:
-        if re.search(rf"\b{re.escape(tok)}\b", low):
-            found.append(tok)
-    return " ".join(found)
-
-
-_TOP_STYLES = (
-    "short-sleeve",
-    "short sleeve",
-    "long-sleeve",
-    "long sleeve",
-    "sleeveless",
-    "button-up",
-    "button up",
-    "button-down",
-    "collared",
-    "polo",
-    "v-neck",
-    "crew-neck",
-    "turtleneck",
-    "fitted",
-    "loose",
-    "oversized",
-)
-_BOTTOM_STYLES = (
-    "slim",
-    "straight",
-    "wide-leg",
-    "wide leg",
-    "cropped",
-    "pleated",
-    "ripped",
-    "skinny",
-    "relaxed",
-)
-_DRESS_STYLES = ("midi", "maxi", "mini", "cocktail", "evening", "casual")
 _SLOT_KEYS = ("top=", "bottom=", "outfit=")
 CLOTHING_SLOTS = ("outfit", "top", "bottom", "outerwear", "footwear", "accessories")
 CLOTHING_PARTS_RULE = (
     "Every characters[] entry MUST carry clothing_parts — garment slots outfit (one-piece "
     "dress/suit/robe), top, bottom, outerwear, footwear, accessories — each with style and "
-    "color, written in content_language; leave a slot empty when it does not apply. "
-    "description locks face, age, hair, and body; clothing_parts is the wardrobe authority. "
+    "color, keeping user-specified garments verbatim; leave a slot empty when it does not apply. "
+    "Use one layer per slot. Describe permanent appearance in description, with stable visible details "
+    "in identity_attrs as separate key-to-text entries (e.g. surface, markings, hair). "
+    "Use only established details. Keep clothing separate. "
 )
-_SLOT_LABEL_RE = re.compile(r"\b(?:top|bottom|outfit|footwear|outerwear|accessories)\s*=\s*")
+
+
+def appearance(raw: dict) -> dict[str, str]:
+    attrs = raw.get("identity_attrs")
+    if not isinstance(attrs, dict):
+        return {}
+    excluded = {*CLOTHING_SLOTS, "wardrobe", "occlusion_rule"}
+    return {k: v.strip() for k, v in attrs.items() if isinstance(k, str) and k not in excluded
+            and isinstance(v, str) and v.strip() and v != "unspecified"}
 
 
 def _has_clothing_slots(text: str) -> bool:
@@ -103,10 +43,10 @@ def normalize_clothing_parts(raw: Any) -> dict[str, str]:
     for slot in CLOTHING_SLOTS:
         value = raw.get(slot)
         if isinstance(value, (list, tuple)):
-            items = [re.sub(r"\s+", " ", str(v)).strip() for v in value]
+            items = [" ".join(str(v).split()) for v in value]
             text = ", ".join(item for item in items if item)
         else:
-            text = re.sub(r"\s+", " ", str(value or "")).strip()
+            text = " ".join(str(value or "").split())
         # Slot values are joined with ";" / "=" in costume_lock.
         text = text.replace("=", " ").replace(";", ",").strip(" ,，;；.。")
         if text:
@@ -120,89 +60,27 @@ def wearable_phrase(text: str, *, name: str = "", lang: str = "en") -> str:
         clause_separator,
     )
 
-    raw = re.sub(r"\s+", " ", str(text or "")).strip()
-    if name:
-        raw = re.sub(rf"(?i)^{re.escape(name.strip())}\s*[:：]\s*", "", raw).strip()
-    raw = _SLOT_LABEL_RE.sub("", raw)
-    raw = re.sub(r"\s*[;；]\s*", clause_separator(lang), raw)
-    return raw.strip(" ,，;；.。")
+    raw = str(text or "").replace("：", ":").strip()
+    if name and raw.partition(":")[0].casefold() == name.strip().casefold():
+        raw = raw.partition(":")[2]
+    values = []
+    for part in raw.replace("；", ";").split(";"):
+        slot, _, value = part.partition("=")
+        label = value if slot.strip() in CLOTHING_SLOTS else part
+        if label.strip():
+            values.append(label.strip())
+    return clause_separator(lang).join(values).strip(" ,，;；.。")
 
 
 def extract_clothing_parts(text: str) -> dict[str, str]:
-    """Fallback parse of English garment words when the LLM gave no clothing_parts."""
-    blob = re.sub(r"\s+", " ", (text or "").strip())
-    parts: dict[str, str] = {}
-    if not blob:
-        return parts
-
-    m = re.search(
-        r"\b(?P<item>dress|gown|suit|jumpsuit|romper)\b",
-        blob,
-        re.I,
-    )
-    if m:
-        window = _window_before(blob, m.start())
-        parts["outfit"] = _clean_bit(
-            _color_in(window),
-            _styles_in(window, _DRESS_STYLES),
-            m.group("item"),
-        )
-
-    m = re.search(
-        r"\b(?P<item>shirt|blouse|tee|t[\s\-]?shirt|top|sweater|jumper|hoodie|"
-        r"tank[\s\-]?top|camisole|henley|cardigan)\b",
-        blob,
-        re.I,
-    )
-    if m:
-        window = _window_before(blob, m.start())
-        parts["top"] = _clean_bit(
-            _color_in(window),
-            _styles_in(window, _TOP_STYLES),
-            m.group("item"),
-        )
-
-    m = re.search(
-        r"\b(?P<item>trousers|pants|jeans|slacks|chinos|shorts|skirt|leggings|"
-        r"cargo[\s\-]?pants)\b",
-        blob,
-        re.I,
-    )
-    if m:
-        window = _window_before(blob, m.start())
-        parts["bottom"] = _clean_bit(
-            _color_in(window),
-            _styles_in(window, _BOTTOM_STYLES),
-            m.group("item"),
-        )
-
-    m = re.search(
-        r"\b(?P<item>jacket|coat|blazer|windbreaker|parka|trench|vest)\b",
-        blob,
-        re.I,
-    )
-    if m:
-        window = _window_before(blob, m.start())
-        parts["outerwear"] = _clean_bit(_color_in(window), m.group("item"))
-
-    m = re.search(
-        r"\b(?P<item>shoes|sneakers|boots|loafers|heels|sandals|trainers|oxfords|flats)\b",
-        blob,
-        re.I,
-    )
-    if m:
-        window = _window_before(blob, m.start())
-        parts["footwear"] = _clean_bit(_color_in(window), m.group("item"))
-
-    accessories = []
-    for m in _ACCESSORY_RE.finditer(blob):
-        item = m.group("item").lower()
-        if item not in accessories:
-            accessories.append(item)
-    if accessories:
-        parts["accessories"] = ", ".join(accessories[:6])
-
-    return parts
+    """Decode saved slot records only. Free-form clothing stays in the original text."""
+    parts = {}
+    for field in text.replace("；", ";").split(";"):
+        key, _, value = field.partition("=")
+        slot = key.rpartition(":")[2].strip()
+        if slot in CLOTHING_SLOTS and value.strip():
+            parts[slot] = value.strip()
+    return normalize_clothing_parts(parts)
 
 
 def format_clothing_slots(parts: dict[str, str] | None, *, fallback: str = "") -> str:
@@ -212,7 +90,7 @@ def format_clothing_slots(parts: dict[str, str] | None, *, fallback: str = "") -
     bits = [f"{key}={parts[key]}" for key in order if key in parts]
     if bits:
         return "; ".join(bits)
-    fb = re.sub(r"\s+", " ", (fallback or "").strip())
+    fb = " ".join((fallback or "").split())
     return fb[:280] if fb else ""
 
 
@@ -231,14 +109,7 @@ def detailed_costume_lock_for_character(ch: dict[str, Any] | None) -> str:
         return ""
     name = str(ch.get("name") or ch.get("id") or "character").strip()
     existing_parts = normalize_clothing_parts(ch.get("clothing_parts"))
-    blob = " ".join(
-        str(ch.get(k) or "")
-        for k in ("costume_lock", "description", "wardrobe_lock", "prompt")
-    )
-    attrs = ch.get("identity_attrs") if isinstance(ch.get("identity_attrs"), dict) else {}
-    if attrs.get("wardrobe"):
-        blob = f"{blob} {attrs.get('wardrobe')}"
-    parts = dict(existing_parts) if existing_parts else extract_clothing_parts(blob)
+    parts = existing_parts or extract_clothing_parts(str(ch.get("costume_lock") or ""))
     if not parts and str(ch.get("costume_lock") or "").strip():
         # Already structured (top=...; bottom=...).
         raw = str(ch.get("costume_lock") or "")
@@ -254,14 +125,8 @@ def enrich_character_clothing(ch: dict[str, Any]) -> str:
     """Stamp clothing_parts + detailed costume_lock onto a character dict. Returns lock."""
     if not isinstance(ch, dict):
         return ""
-    blob = " ".join(
-        str(ch.get(k) or "")
-        for k in ("description", "costume_lock", "wardrobe_lock")
-    )
     attrs = ch.get("identity_attrs") if isinstance(ch.get("identity_attrs"), dict) else {}
-    if attrs.get("wardrobe"):
-        blob = f"{blob} {attrs.get('wardrobe')}"
-    parts = normalize_clothing_parts(ch.get("clothing_parts")) or extract_clothing_parts(blob)
+    parts = normalize_clothing_parts(ch.get("clothing_parts")) or extract_clothing_parts(str(ch.get("costume_lock") or ""))
     if parts:
         ch["clothing_parts"] = parts
     lock = detailed_costume_lock_for_character(ch)
@@ -301,7 +166,7 @@ def clothing_lock_clause(
     for_clip: bool = False,
 ) -> str:
     """Prompt block injected into clip specs and clips."""
-    text = re.sub(r"\s+", " ", (costume_lock or "").strip())
+    text = " ".join((costume_lock or "").split())
     if not text:
         return ""
     where = "this clip (match Image 1 + character specs)" if for_clip else "this clip spec"

@@ -11,7 +11,6 @@ from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
 from jiuwenswarm.server.runtime.designer.script_analysis import (
     _normalize_llm_analysis,
     _normalize_shot_blocking,
-    heuristic_analysis,
 )
 
 _VALID = {"char_1", "char_2", "char_3"}
@@ -63,7 +62,7 @@ def test_normalize_blocking_empty_when_nothing_declared() -> None:
 
 
 def test_normalize_llm_analysis_carries_blocking_into_clips() -> None:
-    base = heuristic_analysis("A two shot film in a courtyard.")
+    base = {"user_prompt": "A two shot film in a courtyard."}
     parsed = {
         "story_name": "Courtyard",
         "characters": [

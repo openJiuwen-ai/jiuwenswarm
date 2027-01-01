@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import re
 from typing import Any
 
 
@@ -82,12 +81,12 @@ def infer_language_lock(prompt: str, *, hint: str | None = None) -> str:
         if any(kw in lower or kw in text for kw in kws):
             return code
     # Script detection: CJK density → zh; Hangul → ko; Hiragana/Katakana → ja.
-    if re.search(r"[\u3040-\u30ff]", text):
+    if any("\u3040" <= ch <= "\u30ff" for ch in text):
         return "ja"
-    if re.search(r"[\uac00-\ud7af]", text):
+    if any("\uac00" <= ch <= "\ud7af" for ch in text):
         return "ko"
-    cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
-    latin = len(re.findall(r"[A-Za-z]", text))
+    cjk = sum("\u4e00" <= ch <= "\u9fff" for ch in text)
+    latin = sum(ch.isascii() and ch.isalpha() for ch in text)
     if cjk >= 8 and cjk >= latin:
         return "zh"
     return "en"
@@ -286,25 +285,33 @@ _NO_MUSIC_MARKERS = (
     "无bgm",
 )
 
+def _mentions(text: str, markers: tuple[str, ...]) -> bool:
+    from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import _mentions_name
+
+    return any(_mentions_name(text, marker) for marker in markers)
+
+
+def _declined_tracks(prompt: str) -> set[str]:
+    """Handle a coordinated list under one explicit negative, within a single sentence."""
+    text = prompt.casefold().translate(str.maketrans(".;!?。；！？,", "|||||||| "))
+    tracks = set()
+    for clause in text.split("|"):
+        words = clause.strip().split()
+        if words and words[0] in {"no", "without"}:
+            tracks.update(words[1:])
+    return tracks
+
 
 def prompt_declines_music(prompt: str) -> bool:
-    """True when the user asked for silence or explicitly for no music / BGM."""
-    text = (prompt or "").lower()
-    return prompt_requests_full_silence(text) or any(marker in text for marker in _NO_MUSIC_MARKERS)
+    return prompt_requests_full_silence(prompt) or _mentions(prompt, _NO_MUSIC_MARKERS) or "music" in _declined_tracks(prompt)
 
 
 def prompt_requests_full_silence(prompt: str) -> bool:
-    """True when the user asked for no audio at all."""
-    text = (prompt or "").lower()
-    return any(marker in text for marker in _FULL_SILENCE_MARKERS)
+    return _mentions(prompt, _FULL_SILENCE_MARKERS)
 
 
 def user_declined_speech(prompt: str) -> bool:
-    """True only when the user asked for silence or a mime-like performance."""
-    text = (prompt or "").lower()
-    if prompt_requests_full_silence(text):
-        return True
-    return any(marker in text for marker in _NO_DIALOGUE_MARKERS)
+    return prompt_requests_full_silence(prompt) or _mentions(prompt, _NO_DIALOGUE_MARKERS) or "dialogue" in _declined_tracks(prompt)
 
 
 def apply_default_speech_policy(audio: dict[str, Any], prompt: str = "") -> dict[str, Any]:
@@ -315,6 +322,11 @@ def apply_default_speech_policy(audio: dict[str, Any], prompt: str = "") -> dict
     for one, because no clip can render it and no music node exists.
     """
     out = dict(audio or {})
+    if prompt_declines_music(prompt):
+        out.update(include_music=False, bgm_lock={})
+    if out.get("policy") == "diegetic_only":
+        out.update(policy="diegetic_only", include_speech=False, include_music=False)
+        return out
     if str(out.get("policy") or "") == "silent" or user_declined_speech(prompt):
         out["include_speech"] = False
         if str(out.get("policy") or "") == "silent" or prompt_requests_full_silence(prompt):
@@ -451,9 +463,21 @@ def detect_music_request(prompt: str) -> dict[str, bool]:
         "不要背景音乐",
         "没有配乐",
     )
-    declined = any(m in text for m in declined_markers)
+    declined = prompt_declines_music(text) or any(m in text for m in declined_markers)
     requested = any(m in text for m in requested_markers) and not declined
     return {"requested": requested, "declined": declined}
+
+
+def stamp_track_policy(cfg: dict, audio: dict) -> None:
+    """Silence is an explicit policy even for shots with neither speech nor music."""
+    if not audio.get("policy"):
+        return
+    cfg["audio_policy"] = audio["policy"]
+    if audio["policy"] == "silent":
+        cfg.update(include_music=False, include_speech=False, speech_by_character={}, speech_line="",
+                   sfx=[], bgm_lock={}, clip_embedded_audio=False)
+    elif audio.get("include_music") is False:
+        cfg.update(include_music=False, bgm_lock={})
 
 
 def resolve_audio_intent_flags(meta: dict[str, Any] | None, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -531,6 +555,8 @@ def clip_needs_dialogue_audio(flags: dict[str, Any] | None) -> bool:
 def should_request_video_audio(cfg: dict[str, Any] | None, meta: dict[str, Any] | None) -> bool:
     """Native clip audio is dialogue-only. BGM is mixed after concat, never in-clip."""
     flags = resolve_audio_intent_flags(meta, cfg)
+    if flags.get("policy") == "diegetic_only":
+        return True
     return clip_needs_dialogue_audio(flags)
 
 
@@ -654,6 +680,7 @@ def stamp_audio_fields_on_clip_config(
     include_speech = bool(audio.get("include_speech") or by_char or speech_line)
     cfg["audio_policy"] = policy
     if policy == "silent":
+        cfg["bgm_lock"] = {}
         include_speech = False
         by_char = {}
         speech_line = ""
@@ -679,14 +706,5 @@ def stamp_audio_fields_on_clip_config(
         cfg["video_audio"] = bool(
             include_speech and video_model_supports_native_audio()
         )
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-            scrub_restated_speech,
-        )
 
-        cfg = scrub_restated_speech(cfg)
-        if bool(cfg.get("speech_continuation_only")) and not str(cfg.get("speech_line") or "").strip():
-            cfg["include_speech"] = False
-    except Exception:  # noqa: BLE001
-        pass
     return cfg

@@ -35,7 +35,7 @@ def test_child_walk_away_is_finished_event_not_replayed() -> None:
     assert not any(e.get("character_id") == "char_dad" and e["type"] == "exit" for e in events)
 
 
-def test_seat_hold_and_exit_stamp_onto_next_clip() -> None:
+def test_prior_exit_and_seats_cannot_override_next_shot() -> None:
     graph = {"nodes": [], "metadata": {}}
     src = {
         "setting_id": "set_1",
@@ -74,21 +74,12 @@ def test_seat_hold_and_exit_stamp_onto_next_clip() -> None:
         graph=graph,
         characters=chars,
     )
-    done = " ".join(out.get("already_done") or []).lower()
-    assert "child" in done
-    assert "left" in done or "walk" in done or "exit" in done
-    assert "char_child" in (out.get("offscreen") or [])
-    assert "char_child" not in (out.get("on_screen") or ["char_dad", "char_mum"])
-    seats = out.get("seat_anchors") or {}
-    assert "char_dad" in seats
-    assert "window" in str(seats["char_dad"]).lower()
-    clause = compact_wan_story_clause(out, characters=chars)
-    assert "SEAT HOLDS" in clause
-    assert "Dad" in clause
-    assert "window" in clause.lower()
-    assert "already_done" not in clause.lower()
-    assert "do not" not in clause.lower()
-    assert "Child" not in clause
+    assert "already_done" not in out and "previous_clip_wan_prompt" not in out
+    assert out["on_screen"] == nxt["on_screen"]
+    assert out["blocking"] == nxt["blocking"]
+    assert "seat_anchors" not in out and "exited_ids" not in out
+    assert graph == {"nodes": [], "metadata": {}}
+    assert "walked away" not in compact_wan_story_clause(out, characters=chars)
 
 
 def test_wan_api_clause_does_not_paste_prior_prompt_marker() -> None:
@@ -148,7 +139,7 @@ def test_wan_api_clause_does_not_paste_prior_prompt_marker() -> None:
         this_clip_index=2,
         this_action="family sits together",
     )
-    assert marker not in clause
+    assert marker not in clause and "child walked away" not in clause
     assert "NEW" in clause or "do not" in clause.lower()
 
 

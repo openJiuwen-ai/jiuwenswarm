@@ -8,7 +8,6 @@ planning target only; compose concatenates whatever the clips add up to.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 
@@ -22,14 +21,6 @@ _STOP = frozenset(
     """.split()
 )
 
-_COVERAGE_RE = re.compile(
-    r"\b(?:multi[- ]cams?|multi[- ]camera|coverage|"
-    r"same moment|different angles?|multiple angles?|several angles?)\b|"
-    r"多机位|同一时刻",
-    re.I,
-)
-
-
 def clamp_clip_duration(seconds: int | float | None, *, default: int = 5) -> int:
     """Clamp a clip to the configured video model's duration capacity."""
     from jiuwenswarm.server.runtime.designer.pipeline.model_capacity import (
@@ -41,12 +32,18 @@ def clamp_clip_duration(seconds: int | float | None, *, default: int = 5) -> int
     return snap_duration(value, active_video_capacity())
 
 
+def seconds_range(value: object) -> list[float]:
+    """Parse numeric seconds or a legacy display interval, without scanning prose."""
+    text = str(value).strip().translate(str.maketrans("–—~至到", "-----"))
+    fields = [part.strip().rstrip("sS秒").strip() for part in text.split("-")]
+    if len(fields) > 2 or any(not field.replace(".", "", 1).isdecimal() for field in fields):
+        return []
+    return [float(field) for field in fields]
+
+
 def timeline_seconds(timeline: str) -> float | None:
-    """Length of a ``start-end`` storyboard window, or None when it does not parse."""
-    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", timeline or "")]
-    if len(nums) >= 2 and nums[1] > nums[0]:
-        return nums[1] - nums[0]
-    return None
+    nums = seconds_range(timeline)
+    return nums[1] - nums[0] if len(nums) == 2 and nums[1] > nums[0] else None
 
 
 def duration_from_timeline(timeline: str, *, default: int = 5) -> int:
@@ -54,8 +51,32 @@ def duration_from_timeline(timeline: str, *, default: int = 5) -> int:
     return clamp_clip_duration(seconds if seconds is not None else default, default=default)
 
 
-def user_asked_coverage(prompt: str) -> bool:
-    return bool(_COVERAGE_RE.search(str(prompt or "")))
+def localize_beat_times(shot: dict) -> None:
+    """Convert film timestamps once, leaving the storyboard window and local beats intact."""
+    window = seconds_range(shot.get("timeline"))
+    if len(window) != 2:
+        return
+    start, end = window
+    duration = end - start
+    if duration <= 0:
+        return
+    timed = []
+    for beat in shot.get("state_beats") or []:
+        if not isinstance(beat, dict):
+            continue
+        label = seconds_range(beat.get("time"))
+        if label:
+            timed.append((beat, label))
+    values = [v for _, times in timed for v in times]
+    if not values or max(values) <= duration:
+        return
+    # Do not guess which clock an ambiguous mixed row used. Preserve action order.
+    absolute = min(values) >= start and max(values) <= end
+    for beat, times in timed:
+        if absolute:
+            beat["time"] = "-".join(f"{v - start:g}" for v in times) + "s"
+        else:
+            beat.pop("time", None)
 
 
 ANGLE_VIEWS = frozenset({"front", "left", "right", "side", "top", "bottom"})
@@ -114,7 +135,7 @@ def window_beat(prompt: str, clip_index: int, shot_count: int) -> str:
 
 
 def content_tokens(text: str) -> set[str]:
-    raw = re.findall(r"[A-Za-z0-9\u4e00-\u9fff]{2,}", (text or "").lower())
+    raw = "".join(c if c.isalnum() else " " for c in (text or "").lower()).split()
     return {t for t in raw if t not in _STOP}
 
 
@@ -157,11 +178,11 @@ def looks_like_full_story_restatement(text: str, user_prompt: str) -> bool:
 
 
 def first_sentence(text: str, *, limit: int = 220) -> str:
-    raw = re.sub(r"\s+", " ", str(text or "").strip())
+    raw = " ".join(str(text or "").split())
     if not raw:
         return ""
-    m = re.split(r"(?<=[.!?。！？])\s+", raw, maxsplit=1)
-    return (m[0] if m else raw)[:limit]
+    end = next((i for i, c in enumerate(raw, 1) if c in ".!?。！？" and raw[i:i + 1].isspace()), limit)
+    return raw[:min(limit, end)]
 
 
 def trim_restated_action(action: str, user_prompt: str, *, other_actions: list[str] | None = None) -> str:
@@ -173,11 +194,11 @@ def trim_restated_action(action: str, user_prompt: str, *, other_actions: list[s
         if looks_like_full_story_restatement(text, user_prompt):
             # Keep a short unique remainder vs the user prompt.
             up = content_tokens(user_prompt)
-            kept = [w for w in re.findall(r"\S+", text) if w.lower().strip(".,") not in up]
+            kept = [w for w in text.split() if w.lower().strip(".,") not in up]
             text = " ".join(kept)[:180] if kept else first_sentence(action, limit=120)
     for other in other_actions or []:
         if other and overlap_ratio(text, other) >= 0.75:
-            uniq = [w for w in re.findall(r"\S+", text) if w.lower() not in content_tokens(other)]
+            uniq = [w for w in text.split() if w.lower() not in content_tokens(other)]
             if uniq:
                 text = " ".join(uniq)[:180]
             break
@@ -220,7 +241,7 @@ def storyboard_fallback_beat(sb_text: str, clip_index: int = 1) -> str:
         line = raw.strip().strip("|").strip()
         if not line or line.startswith("#") or set(line) <= set("-|: "):
             continue
-        if re.match(r"(?i)^(shot|timeline|camera|storyboard|分镜)", line):
+        if line.casefold().startswith(("shot", "timeline", "camera", "storyboard", "分镜")):
             continue
         lines.append(line)
     if not lines:
@@ -232,19 +253,8 @@ def storyboard_fallback_beat(sb_text: str, clip_index: int = 1) -> str:
 
 def _beat_list_from_prompt(prompt: str, n: int) -> list[str]:
     n = max(1, int(n))
-    beats: list[str] = []
-    try:
-        from jiuwenswarm.server.runtime.designer.script_analysis import (
-            _is_non_story_beat,
-            _split_prompt_beats,
-        )
-
-        beats = [b for b in _split_prompt_beats(prompt) if b and not _is_non_story_beat(b)]
-    except Exception:  # noqa: BLE001
-        beats = []
-    if not beats:
-        parts = re.split(r"(?<=[.!?。！？])\s+", str(prompt or "").strip())
-        beats = [p.strip() for p in parts if len(p.strip()) > 12]
+    parts = str(prompt or "").translate(str.maketrans(".!?。！？", "\n" * 6)).splitlines()
+    beats = [p.strip() for p in parts if len(p.strip()) > 12]
     beats = [b for b in beats if b and not _duration_only_line(b)]
     if not beats:
         beats = [first_sentence(prompt, limit=200) or "this storyboard window only"]
@@ -272,7 +282,7 @@ def apply_shot_scope(
     out = dict(analysis or {})
     prompt = str(user_prompt or out.get("user_prompt") or "").strip()
     shots = [dict(s) for s in (out.get("clips") or []) if isinstance(s, dict)]
-    coverage = user_asked_coverage(prompt)
+    coverage = len(shots) > 1 and out.get("angle_coverage") is True
     beats = _beat_list_from_prompt(prompt, max(1, len(shots)))
     for i, shot in enumerate(shots):
         action = str(shot.get("action") or shot.get("character_action") or "").strip()

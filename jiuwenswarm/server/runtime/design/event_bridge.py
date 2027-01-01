@@ -84,6 +84,8 @@ class DesignEventBridge:
         ``output_refs`` — list-first downstream readers must never see a
         stale set from an earlier version.
         """
+        if self._produced.get(node_id) == produced:
+            return
         state = (self._run.setdefault("node_states", {}).setdefault(
             node_id, {"status": "pending", "started_at": None, "completed_at": None}
         ))

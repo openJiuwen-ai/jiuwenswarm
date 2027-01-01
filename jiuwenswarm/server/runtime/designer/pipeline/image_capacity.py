@@ -9,7 +9,6 @@ Seedream models take their documented tiers, vLLM-Omni serves 0.5K-2K, and anyth
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 IMAGE_RATIOS: tuple[str, ...] = ("16:9", "4:3", "1:1", "3:4", "9:16")
@@ -51,7 +50,7 @@ def image_capacity_for(model_id: str, backend: str | None) -> ImageModelCapacity
     # OpenRouter takes an aspect ratio, not pixel sizes, so tiers would have no effect.
     if backend is None or backend == OPENROUTER:
         return _ONE_K
-    key = re.sub(r"[^a-z0-9]+", "", (model_id or "").lower())
+    key = "".join(c for c in (model_id or "").lower() if c.isascii() and c.isalnum())
     if backend == MINIMAX or "minimaxh3image" in key or "h3image" in key:
         return _MINIMAX_H3
     if "qwenimage30" in key:

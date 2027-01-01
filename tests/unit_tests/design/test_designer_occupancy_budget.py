@@ -7,7 +7,6 @@ from jiuwenswarm.server.runtime.designer.pipeline.director_contract import (
     infer_shot_budget,
 )
 from jiuwenswarm.server.runtime.designer.script_analysis import (
-    heuristic_analysis,
     resolve_cast_token_list,
 )
 
@@ -29,30 +28,13 @@ def test_explicit_shot_count_en():
     assert _explicit_clip_count_from_prompt("four-shot sequence") == 4
 
 
-def test_heuristic_respects_三分镜_ceiling():
-    analysis = heuristic_analysis(PROMPT_3)
-    assert int(analysis.get("target_clip_count") or 0) == 3
-    assert len(analysis.get("clips") or []) <= 3
+def test_explicit_count_overrides_longer_authored_plan():
+    assert infer_shot_budget(PROMPT_3, {"target_clip_count": 7}) == 3
 
 
-def test_heuristic_leans_to_one_shot_without_explicit_count():
-    prompt = (
-        "I want the video of a man standing in a church explaining something from the Bible "
-        "and the crowd listened while another man gets up and leaves the church while the man "
-        "at the pulpit is still speaking, this man is sitting in the front, and then the camera "
-        "pans to a woman whose tears begin to flow as she nods gently agreeing with what the "
-        "man is saying and a child next to her listening profusely."
-    )
-    analysis = heuristic_analysis(prompt)
-    assert analysis.get("source") == "heuristic"
-    assert int(analysis.get("target_clip_count") or 0) == 1
-    shots = analysis.get("clips") or []
-    assert len(shots) == 1
-    shot = shots[0]
-    char_ids = [str(c.get("id")) for c in (analysis.get("characters") or []) if c.get("id")]
-    assert set(shot.get("on_screen") or []) == set(char_ids)
-    assert set(shot.get("character_ids") or []) == set(char_ids)
-    assert len(str(shot.get("clip_prompt") or "")) > 80
+def test_single_authored_shot_preserves_multiple_people():
+    prompt = "A man at a pulpit addresses a crowd while a woman and a child listen."
+    assert infer_shot_budget(prompt, {"clips": [{"on_screen": ["a", "b", "c"]}]}) == 1
 
 
 def test_smart_graph_shot_budget_ceiling():
@@ -75,9 +57,7 @@ def test_infer_shot_budget_trusts_llm_above_four():
 def test_normalize_llm_owns_shot_count_not_heuristic_ceiling():
     from jiuwenswarm.server.runtime.designer.script_analysis import _normalize_llm_analysis
 
-    base = heuristic_analysis(
-        "A short film about two friends walking through a market then sitting by a lake."
-    )
+    base = {"user_prompt": "A short film about two friends walking through a market then sitting by a lake."}
     parsed = {
         "story_name": "Market Lake",
         "characters": [

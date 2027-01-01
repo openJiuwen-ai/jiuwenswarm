@@ -30,7 +30,7 @@ import {
 import type { DesignerReactFlowNode } from '../../designerGraphAdapter';
 import { DesignerModalityTypeIcon } from '../../designerIcons';
 import { useDesignerRunStore } from '../../designerRunStore';
-import { isDesignerModerationError } from '../../designerRunView';
+import { designerErrorMessage } from '@/features/designer/designerRunView';
 import { useDesignerGraphEditingLocked } from '../../useDesignerGraphEditingLocked';
 import { useDesignerStore } from '../../designerStore';
 import { useDesignerUiStore } from '../../designerUiStore';
@@ -166,15 +166,16 @@ function DesignerNodeShell({
   /** Image and video generation replaces the spinner with a scrolling fill. */
   generatingShimmer?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const status = useDesignerRunStore(
     (state) => state.nodeStates[nodeId]?.status ?? 'pending',
   );
-  const nodeError = useDesignerRunStore((state) => {
+  const nodeFailure = useDesignerRunStore((state) => {
     const nodeState = state.nodeStates[nodeId];
     if (nodeState?.status !== DESIGNER_NODE_STATUS_FAILED) return '';
     return String(nodeState.error || '').trim();
   });
+  const nodeError = designerErrorMessage(nodeFailure, i18n.language);
   const statusClass =
     status === DESIGNER_NODE_STATUS_RUNNING
       ? ' is-running'
@@ -235,7 +236,7 @@ function DesignerNodeShell({
         <div className="designer-node__body">{body}</div>
         {nodeError ? (
           <p className="designer-node__error nodrag nopan nowheel" data-testid="designer-node-error" title={nodeError}>
-            {isDesignerModerationError(nodeError) ? t('designer.run.moderationBlocked') : nodeError}
+            {nodeError}
           </p>
         ) : null}
         <DesignerNodePortControl nodeId={nodeId} side="successor" />

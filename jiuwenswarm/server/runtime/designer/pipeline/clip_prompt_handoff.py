@@ -1,15 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Prior-shot consistency as storyboard notes — never paste full Wan prompts.
-
-Format injected into leaves:
-  PREVIOUS CLIP HAD … (context only — do not film again)
-  YOUR ASSIGNMENT (storyboard shot N — film ONLY this)
-"""
+"""Compatibility helpers for an individual storyboard assignment."""
 
 from __future__ import annotations
 
-import re
 from typing import Any
+
+from jiuwenswarm.common.schema.designer_graph import node_pipeline
 
 
 def _clip_nodes(graph: dict[str, Any]) -> list[dict[str, Any]]:
@@ -17,8 +13,7 @@ def _clip_nodes(graph: dict[str, Any]) -> list[dict[str, Any]]:
     for n in graph.get("nodes") or []:
         if not isinstance(n, dict):
             continue
-        cfg = n.get("config") if isinstance(n.get("config"), dict) else {}
-        if str(cfg.get("role") or "") == "clip":
+        if node_pipeline(n) == "clip":
             nodes.append(n)
     return sorted(
         nodes,
@@ -39,40 +34,16 @@ def wan_prompt_from_clip_node(node: dict[str, Any] | None) -> str:
 
 
 def _short_action(text: str) -> str:
-    raw = re.sub(r"\s+", " ", (text or "").strip())
-    for marker in (
-        "PRIOR CLIP",
-        "PRIOR CLIP",
-        "YOUR ASSIGNMENT",
-        "PREVIOUS CLIP HAD",
-        "LANGUAGE LOCK",
-        "STYLE LOCK",
-        "SCENE SPECS",
-        "CHARACTER CONSISTENCY",
-        "MASTER SCENE",
-    ):
-        if marker in raw.upper():
-            raw = raw.split(marker, 1)[0].strip()
-    for pat in (
-        r"Primary action for shot \d+:\s*(.+?)(?:\.|$)",
-        r"YOUR ASSIGNMENT[\s\S]*?Action:\s*(.+?)(?:\n|$)",
-        r"Character action:\s*(.+?)(?:\n|$)",
-        r"Action:\s*(.+?)(?:\n|$)",
-    ):
-        m = re.search(pat, raw, flags=re.IGNORECASE)
-        if m:
-            raw = m.group(1).strip()
-            break
-    return raw
+    return " ".join((text or "").split())[:200]
 
 
 def _action_from_clip_node(node: dict[str, Any] | None) -> str:
     if not isinstance(node, dict):
         return ""
     cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-    for key in ("clip_action", "character_action", "action", "previous_clip_action"):
+    for key in ("clip_action", "character_action", "action"):
         text = str(cfg.get(key) or "").strip()
-        if text and key != "previous_clip_action":
+        if text:
             return _short_action(text)
     return _short_action(wan_prompt_from_clip_node(node))
 
@@ -83,28 +54,8 @@ def collect_prior_clip_prompts(
     clip_index: int,
     max_clips: int = 6,
 ) -> list[dict[str, Any]]:
-    """Earlier clips as storyboard shots (oldest → newest)."""
-    out: list[dict[str, Any]] = []
-    for node in _clip_nodes(graph):
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        idx = int(cfg.get("clip_index") or 0) or 0
-        if idx <= 0 or idx >= int(clip_index or 0):
-            continue
-        action = _action_from_clip_node(node)
-        prompt = wan_prompt_from_clip_node(node)
-        if not action and not prompt:
-            continue
-        out.append(
-            {
-                "node_id": str(node.get("id") or ""),
-                "clip_index": idx,
-                "wan_prompt": prompt or "",
-                "clip_action": action or "",
-                "speech_line": str(cfg.get("speech_line") or ""),
-                "camera": str(cfg.get("camera") or ""),
-            }
-        )
-    return out[-max(1, int(max_clips)):]
+    """Legacy API. Completed nodes are never sources for another shot."""
+    return []
 
 
 def stamp_wan_prompt_handoff(
@@ -124,37 +75,22 @@ def stamp_wan_prompt_handoff(
     text = (prompt or "").strip()
     if not text and not clip_action:
         return notes
-    meta = dict(graph.get("metadata") or {})
-    log = dict(meta.get("clip_wan_prompt_log") or {})
-    key = str(node_id or f"n_clip_{clip_index}")
-    src = next((n for n in _clip_nodes(graph) if str(n.get("id") or "") == key), None)
+    matches = [n for n in _clip_nodes(graph) if (
+        n.get("id") == node_id if node_id else (n.get("config") or {}).get("clip_index") == clip_index)]
+    if len(matches) != 1:
+        return notes
+    src = matches[0]
+    key = str(src["id"])
     src_cfg = src.get("config") if isinstance(src, dict) else {}
     action = _short_action(clip_action or _action_from_clip_node(src) or text)
-    speech = (speech_line or str((src_cfg or {}).get("speech_line") or "")).strip()
-    log[key] = {
-        "clip_index": int(clip_index or 0),
-        "prompt": text,
-        "clip_action": action,
-        "speech_line": speech,
-    }
-    meta["clip_wan_prompt_log"] = log
-    graph["metadata"] = meta
-
-    for node in _clip_nodes(graph):
-        cfg = dict(node.get("config") or {})
-        idx = int(cfg.get("clip_index") or 0) or 0
-        nid = str(node.get("id") or "")
-        if idx == int(clip_index or 0) or nid == key:
-            if text:
-                cfg["last_wan_prompt"] = text
-                cfg["clip_prompt_preview"] = text
-            if action:
-                cfg["clip_action"] = cfg.get("clip_action") or action
-            cfg["handoff_artifact_ready"] = True
-            # Drop legacy prior-clip schedule wiring if present on older graphs.
-            cfg.pop("continuity_clip_node_id", None)
-            node["config"] = cfg
-            notes.append(f"{nid}: saved last_wan_prompt (no next-clip Wan stamp)")
+    cfg = dict(src_cfg or {})
+    if text:
+        cfg["last_wan_prompt"] = text
+        cfg["clip_prompt_preview"] = text
+    if action:
+        cfg.setdefault("clip_action", action)
+    src["config"] = cfg
+    notes.append(f"{key}: saved this shot's submitted prompt")
     return notes
 
 
@@ -178,42 +114,11 @@ def same_scene_prompt_gate_clause(
         "2) The Wan prompt MUST agree with that row (blocking, who is on screen, what "
         "happens in THIS window). Do not film another shot's action.",
     ]
-    if has_prior:
-        lines.append(
-            "3) Continue from the previous clip in this SAME setting: read "
-            "already_done / pose_holds / seat_anchors / forbidden_speech / end_state "
-            "as finished story STATE, then write a NEW motion prompt for THIS row only. "
-            "Do not paste or restage prior Wan text."
-        )
-        lines.append(
-            "4) Do NOT repeat actions / onsets / exits / walk-aways / dialogue / reseating "
-            "that already finished unless THIS storyboard row or the user prompt "
-            "explicitly asks to repeat them."
-        )
-    else:
-        lines.append(
-            "3) This is the first clip of the setting: animate the composed scene master; "
-            "do not restart later plot."
-        )
-    done = [str(x) for x in (already_done or []) if str(x).strip()]
-    if done:
-        lines.append("ALREADY FINISHED (do not redo unless this row asks): " + "; ".join(done[:8]))
+    lines.append("Do not repeat unrelated events. Keep the lines explicitly assigned to this row.")
     lines.append(
         "Keep clothing, language, occupancy, and seat locks. Identity/place from attached media."
     )
     return "\n".join(lines)
-
-
-def _same_setting(src: dict[str, Any] | None, dst: dict[str, Any] | None) -> bool:
-    """True only when both sides name the same setting_id.
-
-    Missing IDs do not count as a match — that would leak continuity across rooms.
-    """
-    a = str((src or {}).get("setting_id") or "").strip()
-    b = str((dst or {}).get("setting_id") or "").strip()
-    if not a or not b:
-        return False
-    return a == b
 
 
 def this_shot_assignment_clause(
@@ -232,50 +137,8 @@ def this_shot_assignment_clause(
         lines.append(f"- Camera: {str(camera).strip()}")
     if str(speech_line or "").strip():
         lines.append(f"- Speech this shot: {str(speech_line).strip()}")
-    done = [str(x) for x in (already_done or []) if str(x).strip()]
-    if done:
-        lines.append("- Already finished earlier (do not redo): " + "; ".join(done[:8]))
     lines.append(
         "Use the storyboard shot assigned to you above. Do not invent another shot's action."
-    )
-    return "\n".join(lines)
-
-
-def previous_clip_had_clause(prior: list[dict[str, Any]] | None) -> str:
-    items = [p for p in (prior or []) if isinstance(p, dict)]
-    if not items:
-        return ""
-    latest = items[-1]
-    beat = _short_action(str(latest.get("clip_action") or latest.get("wan_prompt") or ""))
-    lines = [
-        "PREVIOUS CLIP HAD THE FOLLOWING (context only — do NOT film / redo this):",
-        f"- Shot {latest.get('clip_index')} ({latest.get('node_id')}): {beat or '(prior shot)'}",
-    ]
-    if latest.get("speech_line"):
-        lines.append(
-            f"- Prior speech already delivered (do NOT restate): "
-            f"\"{str(latest.get('speech_line'))}\""
-        )
-        lines.append(
-            "Dialogue continuity: do not restart that line; only speak NEW words for This shot "
-            "(or stay silent if this shot has no new speech_line)."
-        )
-    if len(items) > 1:
-        earlier = "; ".join(
-            f"shot {p.get('clip_index')}: {_short_action(str(p.get('clip_action') or ''))}"
-            for p in items[:-1]
-            if p.get("clip_action") or p.get("clip_index")
-        )
-        if earlier:
-            lines.append(f"- Earlier clips already covered: {earlier}")
-    lines.append(
-        "Do not restart finished onsets/exits/dialogue from the previous clip "
-        "unless THIS storyboard row or the user prompt explicitly asks for a repeat."
-    )
-    lines.append(
-        "Write a NEW motion prompt that AGREES with YOUR ASSIGNMENT (this storyboard "
-        "shot) and CONTINUES from structured continuity state (already_done / holds / "
-        "forbidden_speech). Never paste prior Wan prose into this clip's Wan call."
     )
     return "\n".join(lines)
 
@@ -289,57 +152,7 @@ def handoff_clause_for_prompt(
     this_speech: str = "",
     already_done: list[str] | None = None,
 ) -> str:
-    """Previous-clip summary + this-shot assignment — never paste full prior Wan text."""
-    parts: list[str] = []
-    prev = previous_clip_had_clause(prior)
-    if prev:
-        parts.append(prev)
-    if int(this_clip_index or 0) > 0 or str(this_action or "").strip():
-        parts.append(
-            this_shot_assignment_clause(
-                clip_index=int(this_clip_index or 0),
-                action=this_action,
-                camera=this_camera,
-                speech_line=this_speech,
-                already_done=already_done,
-            )
-        )
-    if prior:
-        parts.append(
-            same_scene_prompt_gate_clause(
-                clip_index=int(this_clip_index or 0),
-                this_action=this_action,
-                this_camera=this_camera,
-                this_speech=this_speech,
-                already_done=already_done,
-                has_prior=True,
-            )
-        )
-    return "\n\n".join(parts)
-
-
-def clip_continuity_note(
-    *,
-    clip_index: int,
-    this_action: str = "",
-    this_camera: str = "",
-    prior_action: str = "",
-    prior_clip_index: int | None = None,
-) -> str:
-    """Continuity note for clips — no full prior generate.prompt paste."""
-    parts: list[str] = []
-    if prior_action.strip():
-        src = f"shot {prior_clip_index}" if prior_clip_index else "prior clip"
-        parts.append(
-            "PREVIOUS CLIP HAD THE FOLLOWING (context only — do NOT redraw that shot):\n"
-            f"- {src}: {_short_action(prior_action)}\n"
-            "Advance time; do not restart finished onsets unless storyboard asks."
-        )
-    parts.append(
-        this_shot_assignment_clause(
-            clip_index=clip_index,
-            action=this_action,
-            camera=this_camera,
-        ).replace("film ONLY", "draw ONLY").replace("Film ONLY", "Draw ONLY")
-    )
-    return "\n\n".join(parts)
+    """Accept older signatures without reading any other shot."""
+    return this_shot_assignment_clause(
+        clip_index=this_clip_index, action=this_action, camera=this_camera, speech_line=this_speech,
+    ) + "\nUse the current storyboard row to agree on blocking and explicitly repeated dialogue."

@@ -32,6 +32,14 @@ class GenerateShotVideo(Tool):
                     "properties": {
                         "shot_ticket": {"type": "string"},
                         "prompt": {"type": "string"},
+                        "reuse_history_attempt": {
+                            "type": "string",
+                            "description": "On explicit request to use an existing take, select its superseded_media ID. Reuses its original local video without a provider call.",
+                        },
+                        "replay_selected_version": {
+                            "type": "boolean",
+                            "description": "Only when the user explicitly requests replay of the selected original inputs. Use false for edits and ordinary regeneration.",
+                        },
                         "duration_seconds": {
                             "type": "number",
                             "description": "这一镜的时长，秒",
@@ -79,6 +87,8 @@ class GenerateShotVideo(Tool):
                 member="clip",
                 prompt=prompt,
                 duration_seconds=_seconds(data.get("duration_seconds")),
+                replay_selected_version=data.get("replay_selected_version") is True,
+                reuse_history_attempt=str(data.get("reuse_history_attempt") or ""),
             )
         except Exception as exc:  # noqa: BLE001
             return self._failure(prompt, str(exc))

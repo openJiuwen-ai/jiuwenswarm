@@ -35,7 +35,7 @@ def _two_clip_graph() -> dict:
     }
 
 
-def test_enforce_speech_uniqueness_clears_duplicate() -> None:
+def test_intentionally_repeated_speech_survives_same_setting_and_legacy_suppression() -> None:
     from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
         enforce_speech_uniqueness,
         merge_storyboard_consistency,
@@ -44,19 +44,16 @@ def test_enforce_speech_uniqueness_clears_duplicate() -> None:
     graph = _two_clip_graph()
     cfg = dict(graph["nodes"][1]["config"])
     out, notes = merge_storyboard_consistency(cfg, graph=graph)
-    assert "cleared_duplicate_speech" in notes or not str(out.get("speech_line") or "").strip()
-    assert not str(out.get("speech_line") or "").strip()
-    assert out.get("forbidden_speech")
-    assert out.get("end_state")
-    assert out.get("already_done")
+    assert out == cfg and notes == []
+    assert "already_done" not in out and "end_state" not in out
+    assert "forbidden_speech" not in out
 
     # Direct enforce path
     cfg2 = dict(graph["nodes"][1]["config"])
     cfg2["previous_clip_speech"] = "Oh no, it's Valentine's Day!"
     cfg2["forbidden_speech"] = ["Oh no, it's Valentine's Day!"]
     cleared, n2 = enforce_speech_uniqueness(cfg2, graph=graph)
-    assert not str(cleared.get("speech_line") or "").strip()
-    assert "cleared_duplicate_speech" in n2
+    assert cleared == cfg and n2 == []
 
 
 def test_cross_setting_does_not_carry_speech() -> None:

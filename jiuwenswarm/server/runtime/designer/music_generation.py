@@ -21,7 +21,6 @@ import binascii
 import json
 import logging
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,7 +62,7 @@ _YUE2_CAPTION_LIMIT = 4000
 _YUE2_MIN_FRAMES = 200
 _YUE2_MAX_FRAMES = 9000
 
-_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
+
 _OPENROUTER_DEFAULT_BASE = "https://openrouter.ai/api/v1"
 _LYRIA_MODEL = "google/lyria-3-pro-preview"
 # Lyria takes no length or instrumental field; both ride in the prompt.
@@ -122,7 +121,7 @@ def music_slot() -> MusicSlot:
     protocol = os.environ.get(f"{_ENV_PREFIX}_PROTOCOL", "").strip().lower()
     if protocol in MUSIC_BACKENDS:
         backend: str | None = protocol
-    elif _OPENROUTER_HOST.search(urlparse(api_base).hostname or ""):
+    elif ("." + (urlparse(api_base).hostname or "")).endswith(".openrouter.ai"):
         backend = OPENROUTER
     else:
         backend = None

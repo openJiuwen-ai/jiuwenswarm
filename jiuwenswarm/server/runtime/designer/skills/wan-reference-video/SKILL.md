@@ -26,19 +26,18 @@ Character (character1 / character2 …)
   "Image 3 is the scene: the library.") rendered from the files actually attached.
   Describe people by name in the story text.
 - Each **character** reference should contain **one** subject (single-subject **character_specs** plate).
-- Total refs are limited (typically ≤5) — prefer: optional continuity last-frames + on-screen **character_specs** + one **scene_specs**.
+- Total refs are limited (typically ≤5) — prefer: required **character_specs** + one **scene_specs**.
 - Keep the full motion prompt **≤4000 characters** (self-limit; pipeline sends full text).
 
 ## Attach order (Design clip unit)
 
-1. Optional same-scene **prior-clip last-frames** (newest first) — blocking / localization only.
-2. On-screen **character_specs** → `character1`, `character2`, …
-3. **Scene N** **scene_specs** **LAST** — empty of people.
+1. On-screen **character_specs** → `character1`, `character2`, …
+2. **Scene N** **scene_specs** **LAST** — empty of people.
 
 Authority:
 - **Identity / clothing** → **character_specs** (**character_consistency**)
 - **Geography / light** → **scene_specs** (**scene_consistency**)
-- **Start blocking** → newest prior last-frame (if any); else storyboard contact pose (**shot_consistency** across the clip chain)
+- **Start blocking** → the opening state and camera in this storyboard row
 
 ## Hard placement rules (all scenes)
 

@@ -51,34 +51,18 @@ AUTORUN_FAILURE_HINT = (
 )
 
 _PROMPT_CN = """# 画布建图（designer_graph_autorun）
-
-用户提出**全新的创作需求**（如"帮我做一个关于X的视频/广告/故事"）时调用：
-
-- `prompt`：用户的完整创作需求原文（或整理后的完整需求）——它是导演链的创意输入。用户在需求里写的画幅/分辨率/时长会被识别并写入画布设置。
-
-服务端会按导演链建图（分析→写创意简报→审核→写分镜→审核→生成执行图→校验），产出带完整锁体系的图并推送到画布。调用约定：
-
-- 建图成功后**直接调用 `swarmflow` 开始执行**（不带参数），不需要先询问用户；调用后告诉用户"图已生成，执行已开始，画布可看进度"。
-- 工具返回后，简明汇报图的结构（几个角色/场景/镜头）。
-- 用户明确说"先不要跑/先看看图"等拒绝执行的意思时，不要调用 run_graph，等用户确认。
-- 不要自己用 graph_patch 从零拼整图——graph_patch 只用于用户要求的小改（加减节点/改提示词/连线/删节点）。
-- 建图耗时较长（多次服务端模型调用）；执行期间可告诉用户正在生成。
+新作品即使画布上已有上传素材，也要将完整需求原文交给 designer_graph_autorun。导演链负责简报、分镜和素材连线。
+只用画布工具，不要查文件或源码。designer_graph_patch 只用于用户指定的局部修改。
+建图成功后直接调用无参数 swarmflow，简要汇报画布结构和进度。用户要求仅建图或暂不执行时，建图后停止。
 """
 
 _PROMPT_EN = """# Canvas authoring (designer_graph_autorun)
-
-Call this when the user brings a FRESH creative request ("make a video about
-X"). Pass the user's complete request as ``prompt``. The Director chain runs server-side (analyze → brief →
-review → storyboard → review → execution graph → validate), saves the
-composed graph to the canvas, and the tool returns a structure summary.
-
-On success, IMMEDIATELY call ``swarmflow`` (no args) to start the
-run — do not ask first; tell the user the graph is built, execution has
-started and progress is on the canvas. Only hold off when the user has
-explicitly said not to run yet. Report the structure briefly (roles/scenes/
-clips). Do NOT hand-assemble whole graphs with graph_patch; patch is for
-small user-driven edits only. Never suggest switching the model: Design
-runs on the model chosen in Settings > Agent.
+For every new film, including a canvas with existing uploads, pass the complete user request
+to designer_graph_autorun. The Director creates the brief, storyboard and reference wiring.
+Use only canvas tools. Skip file and source-code searches. Reserve designer_graph_patch for
+specific user edits. On success call swarmflow immediately without arguments and report the
+structure and progress. Stop after authoring if the user requested a preview or deferred execution.
+Keep the model selected in Settings > Agent.
 """
 
 
@@ -187,7 +171,7 @@ class DesignerAuthoringRail(DeepAgentRail):
             summary = ", ".join(f"{v}×{k}" for k, v in sorted(roles.items()))
             return (
                 f"建图完成：{len(nodes)} 个节点（{summary}）。"
-                "图已保存并推送到画布；请直接调用 swarmflow 开始执行。"
+                "图已保存并推送到画布。用户要求仅建图时到此停止，否则直接调用 swarmflow。"
             )
 
         card = ToolCard(
@@ -208,7 +192,7 @@ class DesignerAuthoringRail(DeepAgentRail):
                 "required": ["prompt"],
             },
             # The chain is SIX serial service-side LLM calls (analyze→brief→
-            # review→storyboard→review→graph→validate); each step owns its
+            # storyboard→compile graph→bind tools); each step owns its
             # internal timeout (call_model_tool timeout_sec + retries). The
             # generic 300s ability-manager deadline kills the chain mid-step
             # (first real run: author_creative_brief's 65536-max_tokens call
