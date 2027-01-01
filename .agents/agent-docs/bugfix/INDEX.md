@@ -997,6 +997,7 @@ generated: true
 | [B_20261218_1600_login-models-block-model-list](jiuwenswarm/common/B_20261218_1600_login-models-block-model-list.md) | B | 登录服务卡住时自定义模型列表超时 | zhangfuzhi | 无独立 D：局部修复，方案由用户确认后直接实施，没有独立设计；主要改动见 agent-gateway 仓同名记录。 |
 | [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [B_20261224_1419_mcp-prewarm-registration](jiuwenswarm/server/runtime/agent_adapter/B_20261224_1419_mcp-prewarm-registration.md) | B | Web 首轮重复启动已预热的 MCP，多服务串行等待 | zhongxiaotian | 无独立 D：直接修复已有启动预热复用契约，并让独立注册并发执行，未设独立设计。 |
+| [B_20261228_0905_permissions-profile-write-readback](jiuwenswarm/common/B_20261228_0905_permissions-profile-write-readback.md) | B | 权限档位写盘无回读校验，残留旧全局 permissions.enabled | xiaozouwyx | 无独立 D：仅给既有 update_config 增加可选的写后回读校验，并在权限档位写入处使用；不改 permissions 配置结构与会话级权限契约。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 

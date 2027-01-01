@@ -1364,11 +1364,14 @@ def config_write_lock(*, lock_timeout: float = 10.0, config_path: Path | None = 
         _CONFIG_WRITE_LOCK.release()
 
 
-def update_config(mutator, *, lock_timeout: float = 10.0) -> Any:
+def update_config(mutator, *, lock_timeout: float = 10.0, verify=None) -> Any:
     """跨进程互斥地读-改-写 config.yaml。
 
     portalocker 文件锁防跨进程并发（AgentServer+Gateway 两个 PID 同时写），
     threading.Lock 防同进程多线程。整个 load→mutate→dump 在锁内为原子临界区。
+
+    ``verify`` 可选：在锁内 dump 后重新读盘并把回读结果交给它校验（抛错即视为
+    本次写盘失败），用于必须确认落盘值的写入方。
 
     警告：双层锁均不可重入。mutator 内不得调用任何会再次进入 update_config
     的函数（ensure_defaults_list_in_config、update_default_models_in_config 等），
@@ -1383,6 +1386,8 @@ def update_config(mutator, *, lock_timeout: float = 10.0) -> Any:
         if new_data is None:
             return data
         dump_yaml_round_trip(CONFIG_YAML_PATH, new_data)
+        if verify is not None:
+            verify(load_yaml_round_trip(CONFIG_YAML_PATH))
         return new_data
 
 
@@ -1807,7 +1812,18 @@ def update_permissions_profile_in_config(profile: str) -> None:
         _ensure_evolution_config(data)["auto_save"] = get_evolution_auto_save_enabled(data)
         return data
 
-    update_config(_mutate)
+    def _verify(persisted: Any) -> None:
+        permissions = persisted.get("permissions") if isinstance(persisted, dict) else None
+        if (
+            not isinstance(permissions, dict)
+            or permissions.get("enabled") is not enabled
+            or permissions.get("mode") != mode
+        ):
+            raise OSError(
+                f"permissions profile write not persisted: expected enabled={enabled} mode={mode}"
+            )
+
+    update_config(_mutate, verify=_verify)
 
 
 def update_a4p_in_config(updates: dict[str, Any]) -> None:
