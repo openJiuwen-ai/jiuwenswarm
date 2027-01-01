@@ -2902,3 +2902,47 @@ async def test_eval_delete_retries_cleanup_after_stop(archive, eval_archive):
     assert (await service.session(sid, "delete", "web"))["ok"]
     assert not folder.exists()
     runtime.stop_session_for_archive.assert_awaited_once_with(session_id=sid, channel_id="owner")
+
+
+@pytest.mark.asyncio
+async def test_lock_entries_are_reclaimed_after_release(archive):
+    import gc
+
+    service, _, _, _ = archive
+    for index in range(10):
+        sid = f"ephemeral_{index}"
+        async with service.lock("session", sid):
+            assert ("session", sid) in service._locks
+    gc.collect()
+    assert len(service._locks) == 0
+
+
+@pytest.mark.asyncio
+async def test_lock_rejects_concurrent_operation_while_held(archive):
+    import gc
+
+    service, _, _, _ = archive
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_lock():
+        async with service.lock("session", "sess_busy"):
+            entered.set()
+            await release.wait()
+
+    holder = asyncio.create_task(hold_lock())
+    try:
+        await entered.wait()
+        gc.collect()
+        assert ("session", "sess_busy") in service._locks
+        with pytest.raises(lc.LifecycleError) as exc:
+            async with service.lock("session", "sess_busy"):
+                pass
+        assert exc.value.code == "OPERATION_IN_PROGRESS"
+        # Drop the exception traceback frame so its local reference to the lock is released.
+        del exc
+    finally:
+        release.set()
+        await holder
+    gc.collect()
+    assert ("session", "sess_busy") not in service._locks
