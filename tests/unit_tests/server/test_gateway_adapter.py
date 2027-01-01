@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1876,3 +1878,192 @@ async def test_owner_scopes_set_triggers_async_reload_callback(tmp_path, monkeyp
     assert response.ok is True
     assert response.payload["applied_without_restart"] is True
     assert reload_calls == [(["permissions"], {"reload_scopes": ["permissions"]})]
+
+
+# ── Workspace path-picker hardening ──────────────────────────────────────────
+
+
+class TestWorkspacePickerProtocol:
+    def _adapter(self) -> WorkspaceFileAdapter:
+        return WorkspaceFileAdapter()
+
+    async def test_legacy_budget_caps_images(self, monkeypatch, tmp_path):
+        for name in ("a.png", "b.png"):
+            (tmp_path / name).write_bytes(b"\x89PNG" + b"x" * (3 * 1024 * 1024))
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path,
+        )
+        listed = await self._adapter().handle(_request(ReqMethod.PATH_SELECT_FILES, {}))
+        assert listed.ok is True and listed.payload["cancelled"] is False
+        by_name = {item["filename"]: item for item in listed.payload["files"]}
+        assert "base64" in by_name["a.png"] and "base64" not in by_name["b.png"]
+        assert "error" not in by_name["b.png"]
+        assert len(json.dumps(listed.payload, ensure_ascii=False).encode("utf-8")) < 6 * 1024 * 1024
+
+    async def test_workspace_rejects_relative_escape_and_outside_symlink(
+        self, monkeypatch, tmp_path
+    ):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret = outside / "secret.png"
+        secret.write_bytes(b"\x89PNG" + b"s" * 16)
+        link = ws / "leak.png"
+        try:
+            link.symlink_to(secret)
+        except OSError:
+            pytest.skip("symlink creation not permitted")
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: ws,
+        )
+        adapter = self._adapter()
+        escape = await adapter.handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"initial_dir": "../outside"})
+        )
+        assert escape.ok is False and escape.payload["code"] == "BAD_REQUEST"
+        listed = await adapter.handle(_request(ReqMethod.PATH_SELECT_FILES, {}))
+        assert listed.ok is True and listed.payload["files"] == []
+
+
+class TestWorkspacePickerMigration:
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX descriptor enumeration")
+    async def test_workspace_skips_symlinks_fifo_and_reads_same_descriptor(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        pic = ws / "pic.png"
+        pic.write_bytes(b"\x89PNG\r\n\x1a\nimg")
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(b"\x89PNG\r\n\x1a\no")
+        try:
+            (ws / "leak.png").symlink_to(outside)
+            outside_dir = tmp_path / "outside-dir"
+            outside_dir.mkdir()
+            (ws / "leakdir").symlink_to(outside_dir, target_is_directory=True)
+            os.mkfifo(ws / "pipe")
+        except OSError:
+            pytest.skip("symlink/fifo creation not permitted")
+
+        def forbidden_path_read(self: Path):
+            raise AssertionError("workspace enumeration must not reopen by path")
+
+        monkeypatch.setattr(Path, "read_bytes", forbidden_path_read)
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: ws,
+        )
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {}),
+        )
+        assert resp.ok is True
+        by_name = {item["filename"]: item for item in resp.payload["files"]}
+        assert "pic.png" in by_name and by_name["pic.png"]["base64"]
+        assert "leak.png" not in by_name
+        assert "leakdir" not in by_name
+        assert "pipe" not in by_name
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX byte filenames")
+    async def test_workspace_skips_non_utf8_entry_without_failing_batch(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+
+        (tmp_path / "ok.txt").write_text("ok", encoding="utf-8")
+        raw = os.path.join(os.fsencode(tmp_path), b"bad\xff.txt")
+        fd = os.open(raw, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.write(fd, b"bad")
+        os.close(fd)
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: tmp_path,
+        )
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {}),
+        )
+        assert resp.ok is True
+        assert [item["filename"] for item in resp.payload["files"]] == ["ok.txt"]
+        json.dumps(resp.payload, ensure_ascii=False).encode("utf-8")
+
+    async def test_workspace_root_error_is_internal_and_link_target_rejected(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_access import (
+            WorkspaceRootError,
+        )
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        try:
+            (ws / "loop").symlink_to(ws / "loop")
+        except OSError:
+            pytest.skip("symlink creation not permitted")
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: ws,
+        )
+        bad_dir = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_DIRECTORY, {"initial_dir": "loop"}),
+        )
+        assert bad_dir.ok is False and bad_dir.payload["code"] == "BAD_REQUEST"
+        bad_files = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {"initial_dir": "loop"}),
+        )
+        assert bad_files.ok is False and bad_files.payload["code"] == "BAD_REQUEST"
+        assert "loop" not in str(bad_files.payload)
+
+        def fail_root(_base):
+            raise WorkspaceRootError("private /secret/root")
+
+        monkeypatch.setattr(workspace_file_adapter, "resolve_workspace_root", fail_root)
+        for method, params in (
+            (ReqMethod.PATH_SELECT_DIRECTORY, {"initial_dir": "sub"}),
+            (ReqMethod.PATH_SELECT_FILES, {}),
+        ):
+            resp = await WorkspaceFileAdapter().handle(_request(method, params))
+            assert resp.ok is False and resp.payload["code"] == "INTERNAL_ERROR"
+            assert "/secret" not in str(resp.payload)
+
+    async def test_workspace_rejects_nul_initial_dir(self):
+        adapter = WorkspaceFileAdapter()
+        for method in (
+            ReqMethod.PATH_SELECT_DIRECTORY,
+            ReqMethod.PATH_SELECT_FILES,
+        ):
+            resp = await adapter.handle(
+                _request(method, {"initial_dir": "sub\x00dir"})
+            )
+            assert resp.ok is False and resp.payload["code"] == "BAD_REQUEST"
+
+    async def test_portable_workspace_enumeration_reads_image_base64(
+        self, monkeypatch, tmp_path
+    ):
+        from jiuwenswarm.server.runtime.gateway_adapter import (
+            workspace_file_access,
+            workspace_file_adapter,
+        )
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        image = ws / "pic.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\nimg")
+        try:
+            (ws / "leak.png").symlink_to(tmp_path / "outside.png")
+        except OSError:
+            pytest.skip("symlink creation not permitted")
+        monkeypatch.setattr(
+            workspace_file_access, "_posix_descriptor_capable", lambda: False
+        )
+        monkeypatch.setattr(
+            workspace_file_adapter, "get_agent_workspace_dir", lambda: ws
+        )
+        resp = await WorkspaceFileAdapter().handle(
+            _request(ReqMethod.PATH_SELECT_FILES, {})
+        )
+        assert resp.ok is True
+        by_name = {item["filename"]: item for item in resp.payload["files"]}
+        assert set(by_name) == {"pic.png"}
+        assert base64.b64decode(by_name["pic.png"]["base64"]) == image.read_bytes()

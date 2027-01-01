@@ -89,7 +89,8 @@ async def test_current_protocol_without_birth_fields_is_refused_by_supervisor(
 
     hello = {"kind": "hello", "protocol": PROTOCOL_VERSION, "generation": 7, "pid": 123,
              "deployment_scope": deployment_scope(), "data_scope": data_scope(),
-             "code_identity": "a" * 64, "stub": False, "instance": "worker"}
+             "code_identity": "a" * 64, "stub": False, "instance": "worker",
+             "native_picker_allowed": False}
     if transport == "resident":
         with pytest.raises(RuntimeError, match=f"protocol {PROTOCOL_VERSION} HELLO requires a process identity"):
             resident_lifecycle.worker_process(hello, "worker")
@@ -97,6 +98,7 @@ async def test_current_protocol_without_birth_fields_is_refused_by_supervisor(
     monkeypatch.setenv("JIUWEN_HARMONY_RUNTIME", "1")
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", transport)
     front = RuntimeSupervisor(Readiness(), stub=False)
+    front._expected_native_picker_allowed = False
     front._launch_generation = 7
     peer = SimpleNamespace(recv=AsyncMock(return_value=hello), close=AsyncMock(), send=AsyncMock())
 
@@ -240,10 +242,12 @@ async def test_attached_supervisor_validates_ticks_or_cleans_failed_hello(
     monkeypatch.setenv("JIUWEN_HARMONY_RUNTIME", "1")
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", "front_loopback")
     front = RuntimeSupervisor(Readiness(), stub=False)
+    front._expected_native_picker_allowed = False
     front._launch_generation = 7
     hello = {"kind": "hello", "protocol": PROTOCOL_VERSION, "generation": 7, "pid": 123,
         "data_scope": data_scope(), "deployment_scope": deployment_scope(), "code_identity": "a" * 64,
-        "stub": False, "instance": "worker", "process_created": None, "process_start_ticks": 4242}
+        "stub": False, "instance": "worker", "process_created": None, "process_start_ticks": 4242,
+        "native_picker_allowed": False}
     hello["ipc_flow_control"] = "receive-credits-v1"
     peer = SimpleNamespace(recv=AsyncMock(return_value=hello), send=AsyncMock(), close=AsyncMock(),
                            enable_flow_control=AsyncMock())

@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
+from jiuwenswarm.common.native_picker.payload_budget import PICKER_BUDGET_BYTES
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.paths import (
@@ -60,20 +61,16 @@ from jiuwenswarm.server.runtime.gateway_adapter.base import (
     GatewayAdapter,
     build_error_response,
 )
+from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_access import (
+    WorkspacePathError,
+    WorkspaceRootError,
+    enumerate_workspace_files,
+    resolve_workspace_directory,
+    resolve_workspace_root,
+)
 
 logger = logging.getLogger(__name__)
 
-#: 文件枚举（path.select_files）排除的隐藏前缀
-_HIDDEN_PREFIXES: Final[tuple[str, ...]] = (".", "_")
-#: 文件枚举最多返回的条目数（防御性上限）
-_SELECT_FILES_LIMIT: Final[int] = 200
-
-_IMAGE_EXTENSIONS: Final[frozenset[str]] = frozenset(
-    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".jfif"}
-)
-#: ``path.select_files`` 的图片会经 E2A 返回 base64。保持原始内容不超过 4MB，
-#: 避免 4/3 膨胀后超过内部 WebSocket 的 8MB 帧上限。
-_SELECT_IMAGE_MAX_BYTES: Final[int] = 4 * 1024 * 1024
 # Keep base64 + E2A envelope well below the internal 8 MiB frame limit.
 _VERIFIED_DOWNLOAD_CHUNK_MAX_BYTES: Final[int] = 512 * 1024
 #: workspace.download 走 E2A content_b64 的原始字节上限（与 Gateway
@@ -184,32 +181,6 @@ def _parse_optional_str(params: dict[str, Any], key: str) -> str | None:
     if not isinstance(raw, str):
         raise ValueError(f"{key} must be string")
     return raw.strip() or None
-
-
-def _resolve_within_workspace(raw: str | None, base: Path) -> Path | None:
-    """把 initial_dir 解析为注入 workspace 根内的绝对路径（决策 D3 边界）。
-
-    - 空值 → 返回 workspace 根；
-    - 绝对路径 → 展开 ``~`` 后必须位于 base 内（commonpath 校验），否则视为越界；
-    - 相对路径 → 拼接在 base 下。
-    """
-    if not raw:
-        return base
-    candidate = Path(raw).expanduser()
-    if candidate.is_absolute():
-        try:
-            candidate.resolve(strict=False)
-        except OSError:
-            pass
-        base_resolved = base.resolve(strict=False)
-        try:
-            candidate_resolved = candidate.resolve(strict=False)
-        except OSError:
-            candidate_resolved = candidate
-        if candidate_resolved != base_resolved and base_resolved not in candidate_resolved.parents:
-            return None
-        return candidate_resolved
-    return (base / candidate).resolve(strict=False)
 
 
 def _attachment_allowed_roots(session_id: str | None) -> list[Path]:
@@ -643,39 +614,35 @@ class WorkspaceFileAdapter(GatewayAdapter):
             initial_dir = _parse_optional_str(params, "initial_dir")
         except ValueError as exc:
             return build_error_response(request, str(exc), code="BAD_REQUEST")
-
-        base = get_agent_workspace_dir()
         if not initial_dir:
-            # 无明确目标时不再把 workspace 根当作"已选中"返回（否则前端会直接
-            # 用目录名创建项目、默认选中 jiuwen workspace，且跳过命名步骤）。
-            # AgentOS/远程部署的容器内无法弹系统目录选择器，返回 UNSUPPORTED
-            # 让前端回退到手动输入表单（项目名 + 绝对路径，见
-            # frontend selectProjectDirectory 的 unsupported 分支）。
+            # Empty initial_dir keeps legacy UNSUPPORTED so callers do not treat
+            # the agent workspace root itself as a confirmed project directory.
             return build_error_response(
                 request,
                 "system directory picker is unavailable in this environment; "
                 "enter the project name and absolute path manually",
                 code="UNSUPPORTED",
             )
-        selected = _resolve_within_workspace(initial_dir, base)
-        if selected is None:
-            return build_error_response(
-                request,
-                "initial_dir must be inside the agent workspace",
-                code="BAD_REQUEST",
+        try:
+            root = resolve_workspace_root(get_agent_workspace_dir())
+            selected = resolve_workspace_directory(root, initial_dir)
+        except WorkspacePathError as exc:
+            return build_error_response(request, str(exc), code="BAD_REQUEST")
+        except WorkspaceRootError:
+            logger.warning(
+                "[WorkspaceFileAdapter] path.select_directory workspace root unavailable: "
+                "request_id=%s", request.request_id,
             )
-        if not selected.exists():
-            # 注入目录尚未创建：返回 cancelled，前端回落（与对话框取消同形）
+            return build_error_response(
+                request, "workspace root is unavailable", code="INTERNAL_ERROR"
+            )
+        if selected is None:
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=True,
                 payload={"path": None, "cancelled": True},
                 metadata=request.metadata,
-            )
-        if not selected.is_dir():
-            return build_error_response(
-                request, "path is not a directory", code="BAD_REQUEST"
             )
         return AgentResponse(
             request_id=request.request_id,
@@ -691,46 +658,39 @@ class WorkspaceFileAdapter(GatewayAdapter):
             initial_dir = _parse_optional_str(params, "initial_dir")
         except ValueError as exc:
             return build_error_response(request, str(exc), code="BAD_REQUEST")
-        raw_multiple = params.get("allow_multiple", True)
-        if not isinstance(raw_multiple, bool):
+        allow_multiple = params.get("allow_multiple", True)
+        if type(allow_multiple) is not bool:
             return build_error_response(
                 request, "allow_multiple must be boolean", code="BAD_REQUEST"
             )
-        # allow_multiple 仅影响前端交互，枚举行为一致；保留参数校验契约
 
         base = get_agent_workspace_dir()
-        selected_dir = _resolve_within_workspace(initial_dir, base)
-        if selected_dir is None:
-            return build_error_response(
-                request,
-                "initial_dir must be inside the agent workspace",
-                code="BAD_REQUEST",
+
+        def _run() -> list[dict[str, Any]]:
+            root = resolve_workspace_root(base)
+            return enumerate_workspace_files(
+                root, initial_dir, budget_bytes=PICKER_BUDGET_BYTES
             )
 
-        def _enumerate_files() -> list[dict[str, Any]]:
-            if not selected_dir.is_dir():
-                return []
-            files: list[dict[str, Any]] = []
-            try:
-                entries = sorted(selected_dir.iterdir(), key=lambda p: p.name.lower())
-            except OSError as exc:
-                logger.warning("[WorkspaceFileAdapter] path.select_files list failed: %s", exc)
-                return []
-            for entry in entries:
-                if not entry.is_file():
-                    continue
-                if entry.name.startswith(_HIDDEN_PREFIXES):
-                    continue
-                files.append(_describe_local_file(entry))
-                if len(files) >= _SELECT_FILES_LIMIT:
-                    break
-            return files
-
         try:
-            files = await asyncio.to_thread(_enumerate_files)
+            files = await asyncio.to_thread(_run)
+        except WorkspacePathError as exc:
+            return build_error_response(request, str(exc), code="BAD_REQUEST")
+        except WorkspaceRootError:
+            logger.warning(
+                "[WorkspaceFileAdapter] path.select_files workspace root unavailable: "
+                "request_id=%s", request.request_id,
+            )
+            return build_error_response(
+                request, "workspace root is unavailable", code="INTERNAL_ERROR"
+            )
         except Exception as exc:  # noqa: BLE001
-            logger.exception("[WorkspaceFileAdapter] path.select_files failed: %s", exc)
-            return build_error_response(request, str(exc), code="INTERNAL_ERROR")
+            logger.warning(
+                "[WorkspaceFileAdapter] path.select_files failed: error_type=%s", type(exc).__name__
+            )
+            return build_error_response(
+                request, "workspace file enumeration failed", code="INTERNAL_ERROR"
+            )
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -1095,40 +1055,3 @@ def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[s
         "size": size,
         "mime_type": mime_type or "application/octet-stream",
     }
-
-
-def _describe_local_file(path: Path) -> dict[str, Any]:
-    """与桌面端 select_local_files 同形的文件元数据。
-
-    - image 文件附带 ``base64`` 内容（≤4MB，``_SELECT_IMAGE_MAX_BYTES``），
-      供前端 ``InputArea`` 预览与上传（前端硬判 ``kind=image && base64``）；
-    - document 只返回路径元数据（内容经 CHAT_SEND 链路按 ``@path`` 引用）。
-    """
-    filename = path.name
-    mime_type, _ = mimetypes.guess_type(filename)
-    if not mime_type:
-        mime_type = "application/octet-stream"
-    suffix = path.suffix.lower()
-    kind = "image" if suffix in _IMAGE_EXTENSIONS else "document"
-    size = 0
-    try:
-        size = path.stat().st_size
-    except OSError:
-        pass
-    info: dict[str, Any] = {
-        "path": str(path),
-        "filename": filename,
-        "size": size,
-        "mime_type": mime_type,
-        "kind": kind,
-    }
-    if kind == "image" and 0 < size <= _SELECT_IMAGE_MAX_BYTES:
-        try:
-            info["base64"] = base64.b64encode(path.read_bytes()).decode("ascii")
-        except OSError as exc:
-            logger.warning(
-                "[WorkspaceFileAdapter] select_files 读取图片失败: %s error=%s",
-                path,
-                exc,
-            )
-    return info

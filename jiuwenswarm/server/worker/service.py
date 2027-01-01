@@ -116,6 +116,9 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     runtime_task: asyncio.Task | None = None
     beat_task = asyncio.create_task(_beat_loop(beat), name="worker-loop-beat")
     instance = bridge.events.instance
+    from jiuwenswarm.common.native_picker.policy import native_picker_allowed
+
+    worker_native_picker_allowed = native_picker_allowed()
     if trace_state is not None:
         trace_state["instance"] = instance
     recorder = _trace_recorder(trace_state)
@@ -155,6 +158,7 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                     generation=generation,
                     instance=instance,
                     code_identity_value=worker_code_identity,
+                    native_picker_allowed_value=worker_native_picker_allowed,
                 )
                 from jiuwenswarm.server.ipc.startup import await_startup_acceptance
 
@@ -567,11 +571,15 @@ async def _send_hello(
     generation: int,
     instance: str,
     code_identity_value: str | None = None,
+    native_picker_allowed_value: bool | None = None,
 ) -> dict[str, Any]:
     from jiuwenswarm.server.supervisor.identity import code_identity, data_scope, deployment_scope
     from jiuwenswarm.common.process_identity import process_identity_fields
     import psutil
+    from jiuwenswarm.common.native_picker.policy import native_picker_allowed
 
+    if native_picker_allowed_value is None:
+        native_picker_allowed_value = native_picker_allowed()
     try:
         process_fields = process_identity_fields(os.getpid())
     except (psutil.Error, OSError) as exc:
@@ -584,6 +592,7 @@ async def _send_hello(
             "pid": os.getpid(),
             "instance": instance,
             "stub": False,
+            "native_picker_allowed": bool(native_picker_allowed_value),
             "runtime_loaded": runtime_loaded,
             "generation": generation,
             "data_scope": data_scope(),

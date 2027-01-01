@@ -219,6 +219,9 @@ class RuntimeSupervisor:
         self._host = host
         self._port = port
         self._stub = stub
+        from jiuwenswarm.common.native_picker.policy import native_picker_allowed
+
+        self._expected_native_picker_allowed = False if stub else bool(native_picker_allowed())
         self._stub_ready_delay = stub_ready_delay
         self._stub_exit_on_request = stub_exit_on_request
         self._max_restarts = max_restarts
@@ -1313,10 +1316,24 @@ class RuntimeSupervisor:
                         expected = launch_identity or expected
                         if expected is None:
                             raise RuntimeError("Worker launch identity was not prepared before connecting")
-                        if protocol != PROTOCOL_VERSION or hello.get("code_identity") != expected:
+                        build_mismatch = protocol != PROTOCOL_VERSION or hello.get("code_identity") != expected
+                        capability = hello.get("native_picker_allowed")
+                        capability_mismatch = (
+                            type(capability) is not bool
+                            or capability != self._expected_native_picker_allowed
+                        )
+                        if build_mismatch or capability_mismatch:
                             if existing is None or attempt:
+                                if capability_mismatch:
+                                    raise RuntimeError(
+                                        "Worker native picker capability could not be confirmed"
+                                    )
                                 raise RuntimeError("new Worker build identity did not match its parent")
-                            logger.warning("[Supervisor] replacing resident Worker from a different code build")
+                            reason = (
+                                "a different native picker capability"
+                                if capability_mismatch else "a different code build"
+                            )
+                            logger.warning("[Supervisor] replacing resident Worker from %s", reason)
                             self._worker_reached_ready = False
                             try:
                                 await retire_worker(conn, hello, self._socket_path,
@@ -1464,6 +1481,14 @@ class RuntimeSupervisor:
                 if bool(hello.get("stub")) != self._stub:
                     self._fatal = True
                     self._fatal_reason = "attached Worker execution profile mismatch"
+                    raise RuntimeError(self._fatal_reason)
+                capability = hello.get("native_picker_allowed")
+                if (
+                    type(capability) is not bool
+                    or capability != self._expected_native_picker_allowed
+                ):
+                    self._fatal = True
+                    self._fatal_reason = "attached Worker native picker capability mismatch"
                     raise RuntimeError(self._fatal_reason)
                 import psutil
 
