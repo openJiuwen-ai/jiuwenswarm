@@ -286,3 +286,37 @@ def test_secret_file_path_respects_data_dir(
     assert file_download_token._get_secret_file_path() == (
         tmp_path / "data" / "config" / ".file_download_secret"
     )
+
+
+@pytest.mark.usefixtures("secret_file")
+def test_token_without_session_validates_as_no_expiration():
+    manager = file_download_token.WebFileDownloadManager()
+    token = manager.generate_token("/test.txt")
+
+    payload = manager.validate_token(token)
+
+    assert payload is not None
+    assert payload["path"] == "/test.txt"
+    assert payload.get("sid") == ""
+
+
+@pytest.mark.usefixtures("secret_file")
+def test_no_expiration_payload_with_blank_path_stays_invalid():
+    manager = file_download_token.WebFileDownloadManager()
+    token = manager.generate_token("/test.txt")
+    payload = manager.validate_token(token)
+    assert payload is not None
+    broken = dict(payload)
+    broken["path"] = ""
+    assert manager.validate_token(manager._sign_payload(broken)) is None
+
+
+@pytest.mark.usefixtures("secret_file")
+def test_no_expiration_payload_with_non_string_sid_stays_invalid():
+    manager = file_download_token.WebFileDownloadManager()
+    token = manager.generate_token("/test.txt")
+    payload = manager.validate_token(token)
+    assert payload is not None
+    broken = dict(payload)
+    broken["sid"] = None
+    assert manager.validate_token(manager._sign_payload(broken)) is None
