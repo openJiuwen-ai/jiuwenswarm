@@ -2628,7 +2628,15 @@ class TeamMigrationError(ValueError):
 
 
 def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
-    """Allow Team links only while every component stays inside the resolved home."""
+    """Allow Team links only while every component stays inside the resolved home.
+
+    Returns True when the path (or its missing tail) is safe to operate on. In
+    strict mode an out-of-home link that resolves to an existing target, or whose
+    target cannot be inspected (fail-closed ``OSError``), raises
+    :class:`TeamMigrationError`. A *dangling* out-of-home link (target missing)
+    returns False so the caller skips it: it exposes no data and will be rebuilt,
+    but must not be traversed in its current state.
+    """
     try:
         # SDK metadata paths retain the configured spelling, including home aliases.
         root = teams_home.absolute()
@@ -2656,12 +2664,30 @@ def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> 
             except FileNotFoundError:
                 # A missing tail is safe to create; no descendant can exist yet.
                 return True
-            if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
-                raise TeamMigrationError(
-                    "teams.errors.teamMigrationLinkedPathUnsupported",
-                    path=current,
-                    message=f"linked Team migration path is not supported: {current}",
-                )
+            if _is_link_stat(info):
+                resolved = current.resolve()
+                if not resolved.is_relative_to(resolved_root):
+                    # An out-of-home link that still resolves to an existing
+                    # target is always rejected. A *dangling* out-of-home link
+                    # (target missing, e.g. left behind when the data root moved
+                    # to ``profile/`` but the legacy compat dir links could not be
+                    # created on a runtime that forbids ``symlink(2)``) exposes no
+                    # data, so it is skipped (``return False``) instead of aborting
+                    # the whole migration: callers treat a False gate as "not safe
+                    # to touch now" and move on, and the path is rebuilt later.
+                    # The existence probe is fail-closed: an unreadable target
+                    # (``OSError``) counts as existing and is therefore rejected.
+                    try:
+                        target_exists = resolved.exists()
+                    except OSError:
+                        target_exists = True
+                    if not target_exists:
+                        return False
+                    raise TeamMigrationError(
+                        "teams.errors.teamMigrationLinkedPathUnsupported",
+                        path=current,
+                        message=f"linked Team migration path is not supported: {current}",
+                    )
         if not path.resolve().is_relative_to(resolved_root):
             raise TeamMigrationError(
                 "teams.errors.teamMigrationPathLeavesHome",
@@ -3038,7 +3064,9 @@ def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = 
 
     The configured Team home may itself be a compatibility link. Workspace
     links are supported when every linked component resolves inside that home;
-    a link outside it is rejected before its view or visibility is touched.
+    a link outside it is rejected before its view or visibility is touched. A
+    dangling out-of-home workspace link (target missing) is skipped, never
+    processed, so a broken compat link can no longer abort the whole scan.
 
     Idempotent: a second run writes no metadata, because the documents it wrote
     already carry ``AUTHORITY_MIGRATION`` and a seed never overwrites its own

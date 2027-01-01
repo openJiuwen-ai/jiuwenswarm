@@ -265,6 +265,48 @@ def test_migration_removes_an_empty_linked_view_without_removing_its_target(open
     assert not member_skill_visibility_path(TEAM_NAME, MEMBER_NAME).exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="dangling directory junction is unsupported on Windows")
+def test_safe_team_migration_path_skips_a_dangling_out_of_home_link(openjiuwen_home, tmp_path):
+    from jiuwenswarm.common.utils import _safe_team_migration_path
+
+    teams_home = get_agent_teams_home()
+    member_ws = teams_home / TEAM_NAME / "workspaces" / f"{MEMBER_NAME}_workspace"
+    missing = tmp_path / "gone" / "member_workspace"  # target does not exist -> dangling link
+    _make_directory_link(member_ws, missing)
+
+    # A dangling link exposes no data but must not be traversed: skip it.
+    assert _safe_team_migration_path(member_ws, teams_home, strict=True) is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="dangling directory junction is unsupported on Windows")
+def test_migrate_team_skill_views_skips_a_dangling_member_workspace_link(openjiuwen_home, tmp_path):
+    library = _make_library(tmp_path, ["skill-a"])
+    teams_home = get_agent_teams_home()
+    member_ws = teams_home / TEAM_NAME / "workspaces" / f"{MEMBER_NAME}_workspace"
+    missing = tmp_path / "gone" / "member_workspace"  # target does not exist -> dangling link
+    _make_directory_link(member_ws, missing)
+
+    # The scan must skip the dangling workspace instead of aborting, and must not
+    # read or write anything outside the team home.
+    assert migrate_team_skill_views(library_dir=library, strict=True) == 0
+    assert not missing.exists()
+
+
+def test_safe_team_migration_path_rejects_an_existing_out_of_home_link(openjiuwen_home, tmp_path):
+    from jiuwenswarm.common.utils import _safe_team_migration_path, TeamMigrationError
+
+    teams_home = get_agent_teams_home()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    member_ws = teams_home / TEAM_NAME / "workspaces" / f"{MEMBER_NAME}_workspace"
+    _make_directory_link(member_ws, outside)
+
+    # A resolvable link whose target lives outside the team home is still rejected.
+    with pytest.raises(TeamMigrationError) as exc_info:
+        _safe_team_migration_path(member_ws, teams_home, strict=True)
+    assert exc_info.value.detail_key == "teams.errors.teamMigrationLinkedPathUnsupported"
+
+
 def test_migration_rejects_a_workspace_link_that_leaves_then_returns_home(openjiuwen_home, tmp_path):
     library = _make_library(tmp_path, ["skill-a"])
     teams_home = get_agent_teams_home()
