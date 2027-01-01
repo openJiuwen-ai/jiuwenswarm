@@ -111,18 +111,23 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         try:
             payload = response.json()
         except Exception as exc:
-            raise RuntimeError(f"SwarmSkillHub API 响应不是合法 JSON: {exc}") from exc
+            raise SwarmSkillHubResponseError(
+                "source_response_invalid",
+                f"SwarmSkillHub API 响应不是合法 JSON: {exc}",
+            ) from exc
         if not isinstance(payload, dict):
-            raise RuntimeError("SwarmSkillHub API 响应格式错误")
+            raise SwarmSkillHubResponseError("source_response_invalid", "SwarmSkillHub API 响应格式错误")
         try:
             code = int(payload.get("code", 200))
         except (TypeError, ValueError) as exc:
-            raise RuntimeError("SwarmSkillHub API code 格式错误") from exc
+            raise SwarmSkillHubResponseError(
+                "source_response_invalid", "SwarmSkillHub API code 格式错误"
+            ) from exc
         if code != 200:
             raise RuntimeError(_text(payload.get("message")) or "SwarmSkillHub API 返回失败")
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise RuntimeError("SwarmSkillHub API data 格式错误")
+            raise SwarmSkillHubResponseError("source_response_invalid", "SwarmSkillHub API data 格式错误")
         return data
 
     async def search(
@@ -154,11 +159,13 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         data = await self._get_data("/api/v1/plugins", query)
         raw_items = data.get("items")
         if not isinstance(raw_items, list):
-            raise RuntimeError("SwarmSkillHub items 格式错误")
+            raise SwarmSkillHubResponseError("source_response_invalid", "SwarmSkillHub items 格式错误")
         items: list[SkillCandidate] = []
         for raw in raw_items:
             if not isinstance(raw, dict):
-                raise RuntimeError("SwarmSkillHub item 格式错误")
+                raise SwarmSkillHubResponseError(
+                    "source_response_invalid", "SwarmSkillHub item 格式错误"
+                )
             skill_id = _text(raw.get("asset_id") or raw.get("skill_id") or raw.get("id"))
             name = _text(raw.get("name")) or skill_id
             version_id = _text(raw.get("latest_version_id") or raw.get("version_id") or raw.get("latest_version"))
