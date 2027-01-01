@@ -1020,6 +1020,30 @@ test('#6361 new-conversation team draft stays switchable', () => {
   }
 });
 
+test('enterprise team plan lock follows team row existence, not message count', () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  try {
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    // 有历史但还没建队：仍可切换。
+    setupPlanSession({ sessionId: teamLockSession, mode: 'team', messageCount: 2 });
+    for (const decision of planReasons(teamLockSession)) assert.equal(decision.ok, true);
+    // 团队行已存在（会话绑定 team_name）：双向锁定。
+    useSessionStore.getState().setSessions([{
+      session_id: teamLockSession,
+      title: teamLockSession,
+      message_count: 2,
+      team_name: 'team-x',
+    }]);
+    for (const decision of planReasons(teamLockSession)) {
+      assert.equal(decision.ok, false);
+      assert.equal(decision.reason, 'plan.toolbarUnavailableTeamLocked');
+    }
+  } finally {
+    window.__JIUWENSWARM_EDITION__ = previousEdition;
+    cleanupPlanSession(teamLockSession);
+  }
+});
+
 test('#6361 single-agent sessions keep toggling plan across rounds', () => {
   try {
     setupPlanSession({ sessionId: teamLockSession, mode: 'agent', messageCount: 9 });

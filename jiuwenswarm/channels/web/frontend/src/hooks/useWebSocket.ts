@@ -4243,6 +4243,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             permission_selection: payload.permission_selection as PermissionSelection,
           });
         }
+        const teamName = typeof payload.team_name === 'string' ? payload.team_name.trim() : '';
+        if (teamName) {
+          useSessionStore.getState().updateSession(sessionId, { team_name: teamName });
+        }
         const runtime = useSessionStore.getState().getRuntime(sessionId);
         if (runtime?.mode !== 'team') return;
         if (

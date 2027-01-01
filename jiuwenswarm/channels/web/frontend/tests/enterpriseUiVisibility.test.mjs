@@ -232,7 +232,7 @@ for (const edition of ['enterprise', 'personal']) {
 }
 
 for (const edition of ['enterprise', 'personal']) {
-  test(`${edition} welcome shows the free-model campaign and Plan entries only in personal mode`, () =>
+  test(`${edition} welcome keeps the free-model campaign personal-only and gates plan by catalog`, () =>
     withChatTools(edition, async ({ render, byId }) => {
       const personal = edition === 'personal';
       useAuthStore.setState({ islogin: false });
@@ -245,9 +245,21 @@ for (const edition of ['enterprise', 'personal']) {
       assert.equal(Boolean(byId('chat-panel-free-models-claim')), personal);
       await act(async () => byId('chat-panel-input-attach-trigger').click());
       assert.ok(byId('chat-panel-input-attach-menu'));
+      // 命令目录为空（企业版模板未勾选 /plan）时企业版不展示计划入口。
       assert.equal(Boolean(byId('chat-panel-input-attach-menu-plan')), personal);
-      assert.equal(Boolean(findSlashCommand('PLAN')), personal);
+      // 注册表不再按版本屏蔽 /plan；企业版是否能执行由命令目录的 allowed_args 决定。
+      assert.ok(findSlashCommand('PLAN'));
       assert.ok(findSlashCommand('compact'));
+      if (edition === 'enterprise') {
+        assert.equal(
+          shouldExecuteRegisteredSlashCommand('plan', '', 'agent', { enterprise: true, allowedArgs: null }),
+          false,
+        );
+        assert.equal(
+          shouldExecuteRegisteredSlashCommand('plan', '', 'agent', { enterprise: true, allowedArgs: [] }),
+          true,
+        );
+      }
 
       await act(async () => useAuthStore.setState({ islogin: true }));
       assert.equal(byId('chat-panel-free-models-claim'), null);

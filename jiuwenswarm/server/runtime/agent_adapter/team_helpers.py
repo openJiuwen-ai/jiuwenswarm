@@ -1210,13 +1210,11 @@ def sync_team_identity_metadata(
         "session_id": session_id,
         "channel_id": _resolve_channel_id(channel_id),
         "team_name": ready_team_name,
+        "cache_bust": True,
+        "sync_write": True,
     }
     if team_leader_identity is not None:
-        metadata_kwargs.update(
-            team_leader_identity=team_leader_identity,
-            cache_bust=True,
-            sync_write=True,
-        )
+        metadata_kwargs["team_leader_identity"] = team_leader_identity
     update_session_metadata(**metadata_kwargs)
 
 
@@ -8566,6 +8564,7 @@ async def _consume_stream_with_query(
                 if parsed.get("event_type") == "team.runtime_ready":
                     ready_team_name = str(parsed.get("team_name") or team_spec.team_name)
                     activation_kind = str(parsed.get("activation_kind") or "").strip()
+                    parsed["team_name"] = ready_team_name
                     sync_team_identity_metadata(
                         channel_id=channel_id,
                         session_id=session_id,

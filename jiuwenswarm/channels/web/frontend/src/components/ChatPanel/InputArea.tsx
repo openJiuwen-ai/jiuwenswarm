@@ -1550,8 +1550,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (!activeSessionId || teamDispatchToggleDisabled) return;
     useSessionStore.getState().setTeamLeaderHarness(activeSessionId, next);
   };
+  // 企业版仅通过 /plan 斜杠命令开放计划模式，输入框 + 菜单里的计划开关保持隐藏。
   const canUsePlanMenu = !enterprise && supportsPlanMode(mode);
-  const planTagVisible = canUsePlanMenu && planActive;
+  // 「计划」chip 的显隐与 + 菜单开关解耦：企业版 /plan 开启后也要能看到当前计划状态。
+  const planTagVisible = supportsPlanMode(mode) && planActive;
   // 永续会话标记：只对真实会话展示（/persist 创建或后端会话列表带 persist_session 的会话），
   // 欢迎页在 session.create 之前没有可展示的持久化状态。
   const persistSessionActive = useSessionStore(

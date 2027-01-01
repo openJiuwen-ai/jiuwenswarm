@@ -227,3 +227,11 @@ test('enterprise team keeps checked /mcp arguments available', () => {
   assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'show jira', 'team', { enterprise: true, allowedArgs: ['show'] }), true);
   assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'team'), false);
 });
+
+test('enterprise team plan command requires catalog opt-in', () => {
+  assert.equal(shouldExecuteRegisteredSlashCommand('plan', '', 'team', { enterprise: true, allowedArgs: [] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('plan', '', 'team', { enterprise: true, allowedArgs: null }), false);
+  assert.equal(shouldExecuteRegisteredSlashCommand('plan', 'next', 'team', { enterprise: true, allowedArgs: [] }), false);
+  // 个人版 team 仍不开放斜杠命令。
+  assert.equal(shouldExecuteRegisteredSlashCommand('plan', '', 'team'), false);
+});

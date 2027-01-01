@@ -1117,6 +1117,26 @@ test('runtime activation replaces a pending snapshot of the stopped team', async
   } finally { await connection.dispose(); }
 });
 
+test('team.runtime_ready hydrates session team_name for the team plan lock', async (context) => {
+  const sid = 'team-runtime-ready-team-name';
+  const connection = await mountConnection(context, [sid], () => {
+    const store = useSessionStore.getState();
+    store.setMode(sid, 'team');
+    store.setSessions([{ session_id: sid, title: sid }]);
+  });
+  try {
+    connection.receive('team.runtime_ready', {
+      session_id: sid,
+      team_name: 'team-runtime-ready',
+      activation_kind: 'new_team_in_session',
+    });
+    const listed = useSessionStore.getState().sessions.find((item) => item.session_id === sid);
+    assert.equal(listed?.team_name, 'team-runtime-ready');
+  } finally {
+    await connection.dispose();
+  }
+});
+
 for (const [source, available] of [['db', null], ['db', true], ['live-scoped', true], ['live', true]]) {
   for (const partial of [false, true]) {
     test(`roster ${source}/${available} preserves lost execution after partial activity ${partial}`, async (context) => {
