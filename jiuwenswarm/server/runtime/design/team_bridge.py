@@ -25,6 +25,7 @@ import asyncio
 import logging
 import uuid
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from agent_gateway.common.mode_matrix import NEW_TEAM_DESIGN
@@ -33,6 +34,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 logger = logging.getLogger(__name__)
 
 DESIGNER_AGENT_GROUP = "designer"
+_DESIGNER_INSTALL_LOCK = Lock()
 
 # The event loop keeps only weak references to tasks; a bare create_task the
 # caller drops can be GC'd before it sends. Hold the push tasks until done.
@@ -55,6 +57,12 @@ def ensure_designer_agent_group_installed() -> None:
     checkout sharing this data dir may have installed a newer-dated copy whose
     tools import names this checkout does not have.
     """
+    # A chat round and a canvas rerun can now check and refresh the same copy concurrently.
+    with _DESIGNER_INSTALL_LOCK:
+        _install_or_refresh_designer_group()
+
+
+def _install_or_refresh_designer_group() -> None:
     from jiuwenswarm.server.runtime.extension_package_manager import (
         install_agent_group,
         resolve_agent_group_dir,
@@ -244,7 +252,7 @@ class DesignTeamBridge:
         )
         from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
 
-        ensure_designer_agent_group_installed()
+        await asyncio.to_thread(ensure_designer_agent_group_installed)
 
         store = DesignerGraphStore()
         registry = get_design_context_registry()
@@ -408,7 +416,7 @@ async def ensure_design_context(graph: Any) -> None:
     session_id = str(((graph or {}).get("metadata") or {}).get("session_id") or "").strip()
     if not graph_id or not session_id:
         return
-    ensure_designer_agent_group_installed()
+    await asyncio.to_thread(ensure_designer_agent_group_installed)
     store = DesignerGraphStore()
     registry = get_design_context_registry()
     context = registry.for_graph(graph_id)

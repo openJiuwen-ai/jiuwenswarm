@@ -43,10 +43,12 @@ class FakeResp:
 class FakeClient:
     def __init__(self, *, hang=False):
         self.sent = []
+        self.request_started = asyncio.Event()
         self._hang = hang
 
     async def send_request(self, envelope):
         self.sent.append(envelope)
+        self.request_started.set()
         if self._hang:
             await asyncio.sleep(3600)
         return FakeResp()
@@ -674,15 +676,17 @@ async def test_stopping_the_watcher_cancels_the_remote_turn(tmp_path):
     async def cancel_fn(*, session_id, request_id):
         cancelled.append((session_id, request_id))
 
+    client = FakeClient(hang=True)
     d = CloudDocDispatcher(
-        FakeClient(hang=True), store, WatcherConfig(turn_timeout_seconds=30),
+        client, store, WatcherConfig(turn_timeout_seconds=30),
         now_fn=lambda: 1000.0, cancel_fn=cancel_fn,
     )
-    task = asyncio.create_task(d(DOC, "c1", {"clouddoc": {"doc_id": DOC}, "prompt": "x"}))
-    await asyncio.sleep(0.05)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        task = group.create_task(d(DOC, "c1", {"clouddoc": {"doc_id": DOC}, "prompt": "x"}))
+        await client.request_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
     assert len(cancelled) == 1, "停止时必须取消对端回合"
 
 
@@ -747,29 +751,36 @@ async def test_a_turn_cut_short_while_counting_still_counts(kit, monkeypatch):
     """A cancel that lands while the turn count is being written must not drop it."""
     store, _ = kit
     real_bump = store.bump_turn_count
-    started = asyncio.Event()
+    bump_started = asyncio.get_running_loop().create_future()
+    release_bump = asyncio.Event()
 
     async def slow_bump(doc_id):
-        started.set()
-        await asyncio.sleep(0.05)
+        # Keep the shielded write alive until the dispatcher has handled its second cancellation.
+        bump_started.set_result(asyncio.current_task())
+        await release_bump.wait()
         return await real_bump(doc_id)
     monkeypatch.setattr(store, "bump_turn_count", slow_bump)
 
     async def cancel_fn(*, session_id, request_id):
         return None
 
+    client = FakeClient(hang=True)
     d = CloudDocDispatcher(
-        FakeClient(hang=True), store, WatcherConfig(turn_timeout_seconds=30),
+        client, store, WatcherConfig(turn_timeout_seconds=30),
         now_fn=lambda: 1000.0, cancel_fn=cancel_fn,
     )
-    task = asyncio.create_task(d(DOC, "c1", {"clouddoc": {"doc_id": DOC}, "prompt": "x"}))
-    await asyncio.sleep(0.02)
-    task.cancel()
-    await started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.sleep(0.1)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        task = group.create_task(d(DOC, "c1", {"clouddoc": {"doc_id": DOC}, "prompt": "x"}))
+        try:
+            await client.request_started.wait()
+            task.cancel()
+            bump_task = await asyncio.shield(bump_started)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release_bump.set()
+        await bump_task
     assert (await store.get_session(DOC))["turn_count"] == 1
 
 

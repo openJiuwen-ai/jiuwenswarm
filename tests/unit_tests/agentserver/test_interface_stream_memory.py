@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -381,6 +382,8 @@ async def test_closing_consumer_cancels_producer_blocked_on_full_queue(
 async def test_producer_close_cancellation_does_not_leave_consumer_waiting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    close_called = False
+
     class CloseCancellingStream:
         def __init__(self) -> None:
             self._yielded = False
@@ -400,6 +403,8 @@ async def test_producer_close_cancellation_does_not_leave_consumer_waiting(
             )
 
         async def aclose(self) -> None:
+            nonlocal close_called
+            close_called = True
             raise asyncio.CancelledError
 
     class FakeAdapter:
@@ -420,6 +425,9 @@ async def test_producer_close_cancellation_does_not_leave_consumer_waiting(
     monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
     monkeypatch.setattr(interface_module, "append_history_record", lambda **_kwargs: None)
 
+    # The timeout guards stream cancellation, not the thread-backed session lookup.
+    monkeypatch.setattr(interface_module, "restore_chat_send_equipment_params", AsyncMock())
+
     swarm = interface_module.JiuWenSwarm()
     request = AgentRequest(
         request_id="req-close-cancel",
@@ -435,3 +443,4 @@ async def test_producer_close_cancellation_does_not_leave_consumer_waiting(
 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(consume(), timeout=1.0)
+    assert close_called

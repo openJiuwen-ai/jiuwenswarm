@@ -296,6 +296,27 @@ Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 acti
 `application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。`application.menu` 仅接受无 UI 声明根 `MenuItem`，在个人版（`SessionSidebar`）和 JiuwenMate 团队版（`JiuwenMateRail`）共用同一个 `ApplicationMenuProvider` 订阅与 `ApplicationSidebar` 视图；切模式不重新触发 `ui.ready`。`MenuItem` 支持可选 `appModes`（`["personal"]` / `["team"]`，缺省两端生效）、`visible`（默认 `true`；为 `false` 时仅合并策略，不占位置、不发送展示回执，可省略 `title` 与 `icon` 但已提供值仍照常校验，且 `menuPolicy` 须含至少一项有效策略字段）、`order`、`disabled`、`opensMainPage`、`menuPolicy`、`extra` 与 `ui.click`。`menuPolicy` 支持 `enableOverflow`、`maxVisible`、`orderOverrides`（`[{ builtin, order }]`）、`visibilityOverrides`（`[{ builtin, visible }]`）与 `priority`；两类数组中的 `builtin` 须各自内部唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`。默认关闭“更多”溢出（`enableOverflow=false`），冲突时按 `priority` 降序、同优先级按 `(packageId, instanceKey, entry.key)` 字典升序裁决；断连实例仅跳过 `visible: false` 的隐藏声明，保留 `visible: true` 覆盖。点击打开主页面时先执行宿主未保存守卫，取消不发 `ui.click`；个人版与团队版内置键及全隐藏临时“恢复默认菜单”行为见 S_17 规约。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域或 `Button` 树编写的 `application.menu` 插件需同步迁移并重载。会话槽位需要真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
 [F_07](../docs/features/F_07_ui-contributions.md)。
 
+## 聊天输入框的模式菜单
+
+个人版 WebSocket 的工作和代码页面支持在集群或单 Agent 模式下添加选项。页内插件和 AgentServer 插件均可在 `ui.items` 声明 `web.slot.contribution`，指定 `slot: "conversation.input.mode.menu"`、`scope: "application"` 与 `renderer.kind: "webui-tree"`。在 `ui.ready` 中通过 `ops.ui.render` 提交以下根节点，菜单会将它放在集群与单 Agent 之间。
+
+```json
+{
+  "component": "SelectItem",
+  "props": {
+    "label": { "zh": "分析", "en": "Analyze" },
+    "value": "analyze",
+    "icon": "database",
+    "order": 150
+  },
+  "events": { "ui.change": { "id": "analysis.selection" } }
+}
+```
+
+宿主保留插件定义的 `value`。如需按值识别选项，由插件自行保证业务值唯一。选中“分析”或从浏览器偏好恢复它时，页内处理函数从 `event.input.data`、AgentServer 处理函数从 `event.event_input.payload["data"]` 读取 `{value, option}`。此时 `value` 为 `"analyze"`，`option` 为上例的公开属性。用户改选单 Agent 时，原选项收到 `value: "agent"` 和对应的原生选项。重复点击已选项不会再次通知。
+
+选择本身不修改原生执行模式。业务处理由插件决定。页内插件可按需[设置和清除动态参数](#为原生-rpc-提供动态参数)。应用级绑定会影响本页多个会话，插件主动禁用或隐藏选项前应自行清理业务状态。通知不阻塞发送，异步处理完成时间由插件管理。
+
 ## 在弹窗里保存草稿和提交表单
 
 页内插件和 AgentServer 插件都可以组合 Form、Button 和 Modal。只需提交时，省略 Form 上的事件声明。
@@ -645,7 +666,7 @@ registrar.registerWsEventHandler(
 
 同一视图对同一名称只能登记一次。宿主按完整名称精确匹配，拼写错误不会触发回调。只传 `viewId`，会话由实际挂载决定。回调收到 Web Client 解析的只读事件帧，字段以实际帧为准。示例由插件判断是否包含本轮用量。
 
-同一视图在一个会话中挂载多次时，普通会话槽位的每个已生效实例都会收到匹配事件。对于按 `requestId` 归属的回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`），宿主在投递前已按帧内请求 ID（依次读取 `payload.output_order.request_id`、`payload.request_id`、`payload.input_request_id`）与 `ops.page.instanceKey` 精确过滤：只有匹配当前轮次的实例会收到事件，缺失请求 ID 或属于其他轮次的帧会被直接跳过。
+同一视图在一个会话中挂载多次时，普通会话槽位的每个已生效实例都会收到匹配事件。对于按 `requestId` 归属的回复位置和报错位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`、`message.error.actions`），宿主在投递前已按帧内请求 ID（依次读取 `payload.output_order.request_id`、`payload.request_id`、`payload.input_request_id`）与 `ops.page.instanceKey` 精确过滤：只有匹配当前轮次的实例会收到事件，缺失请求 ID 或属于其他轮次的帧会被直接跳过。
 
 对普通会话槽位，若事件携带 `payload.request_id` 且只希望更新特定状态，仍可在回调开头自行判断：
 
@@ -692,7 +713,7 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 - `viewId` 必须是本包声明的视图，宿主据此确定槽位和作用域；`instanceKey` 由插件选定。同一包的两个视图可以使用相同的 `instanceKey`，它们是彼此独立的实例。在右侧面板位置，这样的两个实例是两个独立的页签，从右侧的加号列表按各自的标题打开。
 - 调用者的范围决定可以添加到哪里：所有视图都可向同包的应用槽位添加实例。草稿视图还可向当前草稿添加，会话视图还可向本会话添加。插件不能操作其他包或其他会话的实例。
-- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话对应轮次的 `requestId`（其中 `conversation.session.content.after` 在本轮出现首批带 `requestId` 的思考、工具或助手输出时即可挂载）。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在轮次的编号。
+- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话对应轮次的 `requestId`（其中 `conversation.session.content.after` 在本轮出现首批带 `requestId` 的思考、工具或助手输出时即可挂载）。报错位置（`message.error.actions`）的 `instanceKey` 必须是当前会话中出错那一轮的 `requestId`；网页端把该位置挂在出错轮次报错消息的内部右侧，报错消息不带请求 ID 时不挂载，静态历史预览中也不挂载。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在轮次的编号。
 - 不带 `target` 的请求作用于收到这次调用的实例。`target` 只表示画到哪个实例，不决定实例保留多久。`ops.page.viewId` 和 `ops.page.instanceKey` 给出这个实例的声明视图和键。
 - `visibleWhen: { key, default }` 让实例跟随客户端偏好，与 `Switch` 的 `preference` 使用同一份偏好。偏好关闭时实例收起并让出显示名额，实例和最新帧保留；重新打开后直接显示最新帧。
 - `clear` 只接受 `mode` 和可选的 `target`。带 `root`、`visibleWhen`、额外字段的 `target`，或使用字符串 `target` 的请求都会被拒绝，已有画面保持不变。

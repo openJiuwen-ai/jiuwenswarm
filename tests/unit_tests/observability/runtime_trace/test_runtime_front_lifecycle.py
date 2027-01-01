@@ -230,31 +230,15 @@ async def test_run_cancelled_after_startup_still_drains_shutdown(
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(lifecycle, "_runtime_root", lambda: tmp_path / "runtime")
 
-    events = []
+    startup_complete = asyncio.Event()
+    close_startup = app_agentserver._close_startup_root
 
-    class _BlockingEvent:
-        def __init__(self) -> None:
-            self.entered = asyncio.Event()
+    def observe_startup(recorder, outcome, reason_code):
+        close_startup(recorder, outcome, reason_code)
+        if outcome == "success":
+            startup_complete.set()
 
-        def set(self) -> None:
-            return None
-
-        async def wait(self) -> bool:
-            self.entered.set()
-            await asyncio.Event().wait()
-            return True
-
-    class _AsyncioProxy:
-        def __getattr__(self, name):
-            return getattr(asyncio, name)
-
-        @staticmethod
-        def Event():
-            event = _BlockingEvent()
-            events.append(event)
-            return event
-
-    monkeypatch.setattr(app_agentserver, "asyncio", _AsyncioProxy())
+    monkeypatch.setattr(app_agentserver, "_close_startup_root", observe_startup)
 
     class _Front:
         def __init__(self, host: str, port: int) -> None:
@@ -296,15 +280,11 @@ async def test_run_cancelled_after_startup_still_drains_shutdown(
         lambda: None,
     )
 
-    task = asyncio.create_task(app_agentserver._run("127.0.0.1", 1))
-    for _ in range(100):
-        if events:
-            break
-        await asyncio.sleep(0)
-    assert events, "stop event was not created"
-    await asyncio.wait_for(events[0].entered.wait(), 2)
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    async with asyncio.timeout(30), asyncio.TaskGroup() as group:
+        task = group.create_task(app_agentserver._run("127.0.0.1", 1))
+        await startup_complete.wait()
+        assert not task.done(), "Front exited before cancellation"
+        task.cancel()
 
     database = next((tmp_path / "runtime").glob("front/*.sqlite3"))
     conn = sqlite3.connect(database)

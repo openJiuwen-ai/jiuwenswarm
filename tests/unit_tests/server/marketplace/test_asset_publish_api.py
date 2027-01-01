@@ -66,6 +66,31 @@ def params(**kwargs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("force", [False, True])
+async def test_swarm_expert_reference_blocks_prepare_before_upload(api, force):
+    server, publisher, tmp_path = api
+    source = tmp_path / "resources"
+    (source / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo\nkind: swarm-skill\n---\nbody", encoding="utf-8",
+    )
+    (source / "workflow.py").write_text('options = {"agent_template": "reviewer"}', encoding="utf-8")
+    original = (source / "SKILL.md").read_bytes()
+    try:
+        with pytest.raises(PublishAPIError) as error:
+            await server.call("prepare", params(
+                kind="skill", local_id="demo", force=force,
+                metadata={"asset_name": "demo", "version": "1.0.0"},
+            ), gateway_user="browser-user")
+        assert error.value.code == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED"
+        assert error.value.field == "workflow.py"
+        assert publisher.calls == 0
+        assert not list((tmp_path / "state").rglob("artifact.zip"))
+        assert (source / "SKILL.md").read_bytes() == original
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("declares_roles", [False, True])
 @pytest.mark.parametrize("use_pack", [False, True])
 async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_checks(

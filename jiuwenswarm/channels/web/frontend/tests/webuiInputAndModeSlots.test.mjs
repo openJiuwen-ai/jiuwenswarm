@@ -12,6 +12,7 @@ import { createServer } from 'vite';
 import svgr from 'vite-plugin-svgr';
 
 import { withReadyWorkspace } from './fixtures/webuiWorkspace.mjs';
+import { loadCallback } from './loadProductionCallback.mjs';
 
 const virtualConsole = new VirtualConsole();
 virtualConsole.on('jsdomError', (error) => {
@@ -1462,6 +1463,494 @@ function injectContentAfterFrame(transport, sessionId, instanceKey, text, revisi
     root: { component: 'Text', props: { value: text } },
   });
 }
+
+const MODE_MENU = 'conversation.input.mode.menu';
+const PREFERENCE_KEY = 'jiuwenclaw_chat_mode_item';
+
+async function withModeMenu(t, run) {
+  const { ChatPanel } = await vite.ssrLoadModule('/src/components/ChatPanel/index.tsx');
+  const { requestParamBinder } = await vite.ssrLoadModule('/src/features/webui/client/requestParams.ts');
+  const { startup, plugin } = await armVirtualPagePackage(t, {
+    id: 'pkg.options',
+    version: '1.0.0',
+    entry: 'assets/index.mjs',
+    views: [{ id: 'pick', slot: MODE_MENU, scope: 'application', order: 0 }],
+    source: `
+      export const changes = [];
+      export function register(registrar) {
+        registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({
+          root: {
+            component: 'SelectItem',
+            props: {label: {zh: '页内分析', en: 'Local'}, value: 'auto', order: 50},
+            events: {'ui.change': {id: 'choose'}},
+          },
+        }), {viewId: 'pick'});
+        registrar.registerEventHandler('ui.change', async ({input}, ops) => {
+          changes.push(input.data);
+          if (input.data.value === 'auto') await ops.requestParams.set('chat.send', 'probe', true);
+          else await ops.requestParams.delete('chat.send', 'probe');
+        }, {actionId: 'choose'});
+      }
+    `,
+  });
+  const restore = withActiveTimelineSession(NEW_CONVERSATION_ID);
+  const previous = useWorkspaceStore.getState();
+  const saved = [PREFERENCE_KEY, 'jiuwenclaw_mode'].map((key) => [key, localStorage.getItem(key)]);
+  localStorage.removeItem(PREFERENCE_KEY);
+  t.after(() => {
+    restore();
+    useWorkspaceStore.setState(previous, true);
+    for (const [key, value] of saved) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  });
+  t.mock.method(webClient, 'request', async () => ({
+    skills: [],
+    commands: [],
+    groups: [],
+    agentGroups: [],
+    items: [],
+  }));
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [] });
+  const target = { scope: 'application', slot_id: MODE_MENU, package_id: 'pkg.options', instance_key: 'pick' };
+  const trigger = () => document.querySelector('[data-testid="chat-panel-mode-select-trigger"]');
+  const options = () => [...document.querySelectorAll('[data-testid="chat-panel-mode-select-option"]')];
+  const click = (el) =>
+    act(async () => {
+      el.click();
+    });
+  const choose = async (index) => {
+    await click(trigger());
+    await click(options()[index]);
+  };
+  const probe = () => requestParamBinder('chat.send')({ content: 'request' }).probe;
+  const switches = [];
+  const sessionIdRef = { current: 'new' };
+  const control = {
+    allow: true,
+    commit: async () => false,
+    enter: () => {},
+  };
+  const switchMode = loadCallback('App.tsx', 'handleSwitchMode', {
+    sessionIdRef,
+    useChatStore,
+    useSessionStore,
+    NEW_CONVERSATION_ID,
+    isPromptSubmitInFlight: () => false,
+    ensurePtcPermissionForModeSwitch: async () => control.allow,
+    isEnterprise: () => false,
+    getWebTransport: () => 'websocket',
+    canSwitchSessionModeInPlace: (_ctx, _from, to) => to !== 'ptc',
+    switchSessionModeInPlace: (_sid, _current, mode) => {
+      switches.push(mode);
+      return control.commit();
+    },
+    enterNewConversation: (mode) => control.enter(mode),
+    setMode: (sid, mode) => useSessionStore.getState().setMode(sid, mode),
+  });
+  await withWebUI(async ({ transport, runtime, registry, root }) => {
+    function render(id = 'new', mount = 0) {
+      return act(async () => {
+        sessionIdRef.current = id;
+        useChatStore.getState().ensureRuntime(id);
+        useSessionStore.getState().ensureRuntime(id);
+        useSessionStore.getState().setMode(id, 'agent');
+        useChatStore.getState().setActiveSessionId(id);
+        const panel = createElement(ChatPanel, {
+          key: mount,
+          conversationCreated: id !== 'new',
+          ptcEnabled: true,
+          onSendMessage: noop,
+          onSwitchMode: switchMode,
+          promptSuggestionBox: { text: '', suggestions: [], takeSubmission: () => null, markShown: noop },
+        });
+        root.render(
+          createElement(
+            I18nextProvider,
+            { i18n },
+            createElement(
+              A2UIProvider,
+              null,
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUIExtensionRoot,
+                  { startup, subscribePublicationChanged: () => noop },
+                  createElement(WebUISlotProvider, { sessionId: id === 'new' ? null : id }, panel),
+                ),
+              ),
+            ),
+          ),
+        );
+      });
+    }
+    const inject = (revision, props = {}, events = { 'ui.change': { id: 'pick' } }) =>
+      transport.injectRenderFrame({
+        target,
+        schema_version: 1,
+        revision,
+        mode: 'replace',
+        root: {
+          component: 'SelectItem',
+          props: { label: '服务端分析', value: 7, order: 150, ...props },
+          ...(events ? { events } : {}),
+        },
+      });
+    const changes = () =>
+      transport.dispatches
+        .filter((d) => d.event === 'ui.change' && d.target.slotId === MODE_MENU)
+        .map((d) => d.payload.data);
+    await render();
+    await waitUntil(() => runtime.getScopeSnapshot('', MODE_MENU).instanceKeys.length === 1, 'page select item');
+    await run({
+      render,
+      inject,
+      changes,
+      transport,
+      plugin,
+      target,
+      trigger,
+      options,
+      click,
+      choose,
+      probe,
+      switches,
+      runtime,
+      control,
+    });
+  });
+}
+
+test('chat menu merges both providers with builtins, shares the current option and preserves the native executor', async (t) =>
+  withModeMenu(
+    t,
+    async ({ render, inject, changes, transport, plugin, trigger, options, click, choose, probe, switches }) => {
+      await act(async () => inject(1));
+      await click(trigger());
+      assert.deepEqual(
+        options().map((el) => el.textContent),
+        ['页内分析', '集群模式', '服务端分析', '单Agent模式', 'PTC 模式'],
+      );
+      await click(options()[0]);
+      await choose(0);
+      assert.equal(plugin.changes.length, 1);
+      assert.equal(plugin.changes[0].value, 'auto');
+      assert.equal(probe(), true);
+      await render('active');
+      assert.equal(trigger().textContent, '页内分析');
+      assert.equal(
+        transport.dispatches.filter((d) => d.target.slotId === MODE_MENU && d.event === 'ui.ready').length,
+        1,
+      );
+      await choose(2);
+      assert.equal(trigger().textContent, '服务端分析');
+      assert.deepEqual(switches, []);
+      assert.equal(probe(), undefined);
+      assert.deepEqual(changes(), [{ value: 7, option: { label: '服务端分析', value: 7, order: 150 } }]);
+      assert.deepEqual(plugin.changes[1], changes()[0]);
+      await choose(1);
+      assert.deepEqual(switches, ['team']);
+      assert.equal(trigger().textContent, '服务端分析', 'failed native switch leaves selection intact');
+      await choose(3);
+      assert.equal(trigger().dataset.variant, 'agent');
+      assert.deepEqual(switches, ['team']);
+      assert.equal(changes().at(-1).value, 'agent');
+      assert.equal(changes().at(-1).option.value, 'agent');
+      assert.equal(plugin.changes.length, 2);
+      assert.equal(localStorage.getItem(PREFERENCE_KEY), null);
+      await choose(0);
+      await choose(3);
+      assert.equal(probe(), undefined);
+    },
+  ));
+
+test('selection follows instance identity even with duplicate values, replacement and disabled entries', async (t) =>
+  withModeMenu(t, async ({ inject, changes, transport, target, plugin, trigger, options, click, choose }) => {
+    await act(async () => inject(1, { value: 'auto' }));
+    await choose(2);
+    await choose(0);
+    assert.equal(trigger().textContent, '页内分析');
+    assert.equal(changes().length, 2);
+    assert.deepEqual(changes()[1], plugin.changes[0]);
+    await choose(2);
+    await act(async () => inject(2, { label: '重命名', order: 5, value: 'auto' }));
+    assert.equal(trigger().textContent, '重命名');
+    assert.equal(changes().length, 3);
+    await act(async () => inject(3, { disabled: true }));
+    assert.equal(trigger().dataset.variant, 'agent');
+    await click(trigger());
+    assert.ok(options()[2].disabled);
+    await click(trigger());
+    await act(async () => inject(4, {}, null));
+    await choose(2);
+    assert.equal(trigger().textContent, '服务端分析');
+    assert.equal(changes().length, 3);
+    await act(async () => {
+      transport.injectClearFrame({ target, schema_version: 1, revision: 5 });
+      inject(6);
+    });
+    assert.equal(trigger().dataset.variant, 'agent');
+    assert.equal(localStorage.getItem(PREFERENCE_KEY), null);
+  }));
+
+test('restoring a delayed choice notifies once and never overrides a more recent manual selection', async (t) =>
+  withModeMenu(t, async ({ render, inject, changes, plugin, trigger, choose, probe, transport }) => {
+    await act(async () => inject(1));
+    await choose(2);
+    await render('new', 1);
+    assert.equal(trigger().dataset.variant, 'agent');
+    await act(async () => inject(2));
+    assert.equal(trigger().textContent, '服务端分析');
+    assert.equal(changes().length, 2);
+    await render('new', 2);
+    await choose(2);
+    await act(async () => inject(3));
+    assert.equal(trigger().dataset.variant, 'agent');
+    assert.equal(changes().length, 2);
+    await choose(0);
+    await render('new', 3);
+    assert.equal(trigger().textContent, '页内分析');
+    assert.equal(probe(), true);
+    assert.equal(plugin.changes.length, 2);
+    await act(async () => inject(4));
+    t.mock.method(transport, 'dispatch', async () => ({ accepted: false, status: 'unhandled' }));
+    await choose(2);
+    assert.equal(trigger().textContent, '服务端分析');
+    await choose(3);
+    assert.equal(trigger().dataset.variant, 'agent');
+  }));
+
+test('a late native commit cannot cancel another session choice, and an accepted PTC navigation clears it', async (t) =>
+  withModeMenu(t, async ({ render, inject, changes, plugin, trigger, choose, switches, control }) => {
+    await render('first');
+    await act(async () => inject(1));
+    await choose(0);
+    let release;
+    control.commit = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    await choose(1);
+    assert.deepEqual(switches, ['team']);
+    await render('second');
+    await choose(2);
+    await act(async () => release(true));
+    assert.equal(trigger().textContent, '服务端分析');
+    assert.deepEqual(
+      plugin.changes.map((item) => item.value),
+      ['auto', 7],
+    );
+    control.allow = false;
+    await choose(4);
+    assert.equal(trigger().textContent, '服务端分析');
+    control.allow = true;
+    control.enter = (mode) => {
+      assert.equal(mode, 'ptc');
+      useChatStore.getState().setActiveSessionId('new');
+      useSessionStore.getState().setMode('new', mode);
+    };
+    await choose(4);
+    assert.deepEqual(
+      changes().map((item) => item.value),
+      [7, 'ptc'],
+    );
+    assert.equal(localStorage.getItem(PREFERENCE_KEY), null);
+    await render('new');
+    assert.equal(trigger().dataset.variant, 'agent');
+  }));
+
+test('reconnect waits for a fresh service item even if the server reuses its revision', async (t) =>
+  withModeMenu(t, async ({ inject, changes, transport, trigger, choose, plugin, probe }) => {
+    await act(async () => inject(1));
+    await choose(2);
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => transport.setConnectionState('connected'));
+    assert.equal(changes().length, 1);
+    assert.equal(trigger().dataset.variant, 'agent');
+    await act(async () => inject(1, { value: 'restored' }));
+    assert.deepEqual(
+      changes().map((change) => change.value),
+      [7, 'restored'],
+    );
+    await act(async () => {
+      transport.setConnectionState('disconnected');
+      transport.setConnectionState('connected');
+    });
+    await act(async () => inject(1, { value: 'latest' }));
+    assert.deepEqual(
+      changes().map((change) => change.value),
+      [7, 'restored', 'latest'],
+    );
+    await choose(0);
+    assert.equal(probe(), true);
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => transport.setConnectionState('connected'));
+    assert.deepEqual(
+      plugin.changes.map((change) => change.value),
+      ['auto', 'auto'],
+    );
+  }));
+
+test('a manual switch outlives delayed restoration but not another explicit choice of the same item', async (t) =>
+  withModeMenu(t, async ({ render, inject, changes, trigger, choose, control }) => {
+    await render('first');
+    await act(async () => inject(1));
+    await choose(2);
+    await render('first', 1);
+    let release;
+    control.commit = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    await choose(1);
+    await act(async () => inject(2));
+    assert.equal(trigger().textContent, '服务端分析');
+    await act(async () => {
+      useSessionStore.getState().setMode('first', 'team');
+      release(true);
+    });
+    assert.equal(trigger().dataset.variant, 'team');
+    assert.equal(localStorage.getItem(PREFERENCE_KEY), null);
+    assert.equal(changes().at(-1).value, 'team');
+    await choose(2);
+    await choose(3);
+    await render('second', 1);
+    await choose(0);
+    await choose(2);
+    await render('first', 1);
+    await act(async () => release(true));
+    assert.equal(trigger().textContent, '服务端分析');
+  }));
+
+test('overlapping ui.ready replays notify only the final service revision and rebind page choices', async (t) =>
+  withModeMenu(t, async ({ runtime, inject, transport, changes, choose, plugin, probe }) => {
+    await act(async () => inject(1));
+    await choose(2);
+    const { browserClientCapabilities } = await vite.ssrLoadModule('/src/features/webui/index.ts');
+    const { clearRequestParams } = await vite.ssrLoadModule('/src/features/webui/client/requestParams.ts');
+    const dispatch = transport.dispatch.bind(transport);
+    const pending = [];
+    t.mock.method(transport, 'dispatch', (request) => {
+      if (request.event === 'ui.ready' && request.target.slotId === MODE_MENU) {
+        return new Promise((resolve) => pending.push(() => resolve({ accepted: true, status: 'ready' })));
+      }
+      return dispatch(request);
+    });
+    const off = browserClientCapabilities.subscribe(({ phase }) => {
+      if (phase === 'changing') {
+        runtime.resetRequestContext();
+        clearRequestParams();
+      } else void runtime.refreshContributions();
+    });
+    try {
+      await act(async () => {
+        transport.setConnectionState('disconnected');
+        browserClientCapabilities.invalidate();
+        transport.setConnectionState('connected');
+      });
+      assert.equal(pending.length, 2);
+      await act(async () => {
+        inject(1, { value: 'first' });
+        pending.shift()();
+      });
+      assert.equal(changes().length, 1);
+      await act(async () => {
+        inject(2, { value: 'current' });
+        pending.shift()();
+      });
+      assert.deepEqual(
+        changes().map((item) => item.value),
+        [7, 'current'],
+      );
+      assert.equal(transport.dispatches.filter((d) => d.event === 'ui.change').at(-1).payload.revision, 2);
+      await choose(0);
+      await act(async () => browserClientCapabilities.invalidate());
+      assert.equal(probe(), true);
+      assert.deepEqual(
+        plugin.changes.map((item) => item.value),
+        ['auto', 'auto'],
+      );
+    } finally {
+      off();
+      await act(async () => {
+        for (const settle of pending) settle();
+      });
+    }
+  }));
+
+test('offline page choices still notify on select and on return to the current executor', async (t) =>
+  withModeMenu(t, async ({ transport, plugin, choose, trigger }) => {
+    await act(async () => transport.setConnectionState('disconnected'));
+    await choose(0);
+    await choose(2);
+    assert.deepEqual(
+      plugin.changes.map((item) => item.value),
+      ['auto', 'agent'],
+    );
+    assert.equal(trigger().dataset.variant, 'agent');
+    await act(async () => transport.setConnectionState('connected'));
+    assert.equal(plugin.changes.length, 2);
+  }));
+
+test('a displayed item sends both user changes before a slow ui.ready completes', async (t) =>
+  withModeMenu(t, async ({ runtime, inject, transport, changes, choose, target, trigger }) => {
+    const dispatch = transport.dispatch.bind(transport);
+    let settle;
+    t.mock.method(transport, 'dispatch', (request) => {
+      if (request.event !== 'ui.ready' || request.target.slotId !== MODE_MENU) return dispatch(request);
+      return new Promise((resolve) => {
+        settle = resolve;
+      });
+    });
+    let ready;
+    await act(async () => {
+      ready = runtime.refreshContributions();
+      inject(1);
+    });
+    await choose(2);
+    await choose(3);
+    await choose(2);
+    await act(async () => {
+      transport.injectClearFrame({ target, schema_version: 1, revision: 2 });
+      inject(3, { value: 45 });
+    });
+    assert.equal(trigger().dataset.variant, 'agent');
+    await act(async () => {
+      settle({ accepted: true, status: 'ready' });
+      await ready;
+    });
+    assert.deepEqual(
+      changes().map((item) => item.value),
+      [7, 'agent', 7],
+    );
+  }));
+
+test('no unconfirmed or disabled item acts as an active selection', async (t) =>
+  withModeMenu(t, async ({ runtime, transport, inject, trigger, click, options, choose, target }) => {
+    await act(async () => {
+      inject(1, { order: 100, disabled: true });
+      transport.injectRenderFrame({
+        target: { ...target, instance_key: 'invalid' },
+        schema_version: 1,
+        revision: 1,
+        mode: 'replace',
+        root: { component: 'ModeItem', props: { title: 'invalid' } },
+      });
+      inject(2, {}, { 'ui.click': { id: 'invalid' } });
+    });
+    await click(trigger());
+    assert.equal(options().length, 5);
+    assert.equal(options()[1].dataset.variant, 'team');
+    assert.equal(options()[2].disabled, true);
+    await click(trigger());
+    await choose(0);
+    await act(async () => useSessionStore.getState().setMode('new', 'team'));
+    assert.equal(trigger().textContent, '页内分析');
+    await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+    assert.equal(runtime.getScopeSnapshot('', MODE_MENU).mounted, false);
+  }));
 
 test('ChatTimelineList keeps conversation.session.content.after visible on team leader replies and hidden compact records', async () => {
   const sessionId = 'sess-team-slot';

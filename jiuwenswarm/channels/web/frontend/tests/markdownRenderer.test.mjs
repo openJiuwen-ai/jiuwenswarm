@@ -72,6 +72,28 @@ test('recognizes only code fences closed with a compatible marker and length', (
   assert.equal(isCompleteCodeFence(invalidBacktickInfo, { position: { start: { line: 1 }, end: { line: 3 } } }), false);
 });
 
+test('dispatches closed Mermaid fences inside blockquotes at the same quote depth', () => {
+  const node = { position: { start: { line: 2 }, end: { line: 4 } } };
+  const code = createElement('code', { className: 'language-mermaid' }, 'graph LR\n');
+  for (const lines of [
+    ['Intro', '> ```mermaid', '> graph LR', '> ```'],
+    ['Intro', '> > ~~~mermaid', '> > graph LR', '>>~~~~'],
+    ['Intro', '>\t~~~mermaid', '> graph LR', '> \t~~~'],
+  ]) {
+    const block = getFencedCodeBlock(code, lines, node);
+    assert.equal(getFencedCodeAdapter(block)?.language, 'mermaid');
+    assert.equal(block.code, 'graph LR');
+  }
+});
+
+test('keeps quoted Mermaid code pending until a compatible closing fence arrives', () => {
+  const node = { position: { start: { line: 1 }, end: { line: 3 } } };
+  for (const lastLine of ['> A --> B', '> ``', '> ~~~', '> > ```', '>     ```', '>\t  ```', '```']) {
+    assert.equal(isCompleteCodeFence(['> ```mermaid', '> graph LR', lastLine], node), false, lastLine);
+  }
+  assert.equal(isCompleteCodeFence(['```mermaid', 'graph LR', '> ```'], node), false);
+});
+
 test('extracts one typed fenced-code descriptor from one code element', () => {
   const node = { position: { start: { line: 1 }, end: { line: 3 } } };
   const contentLines = ['```svg', '<svg />', '```'];

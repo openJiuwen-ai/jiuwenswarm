@@ -46,6 +46,8 @@ export function createComponentRendererRegistry() {
     Popover: WebUIPopover,
     Switch: WebUISwitch,
     Select: WebUISelect,
+    // The owning selector renders the option with its own menu rows.
+    SelectItem: () => null,
     TreeSelect: WebUITreeSelect,
     Slider: WebUISlider,
     Tabs: WebUITabs,

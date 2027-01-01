@@ -300,6 +300,18 @@ class PermissionInterruptInput(ConstructionInput):
         attr="project_dir",
         description="Frontend/session project directory; merged into file_guard trusted_dirs.",
     )
+    group_id: str | None = param_field(
+        default=None,
+        description="Owning public group ID when projecting native permission interrupts into GroupQuestions.",
+    )
+    group_member_name: str | None = param_field(
+        default=None,
+        description="Public group member name owning this permission interrupt.",
+    )
+    group_execution_id: str | None = param_field(
+        default=None,
+        description="Private execution ID associated with this group permission interrupt.",
+    )
 
 
 class _TeamPlanPermissionInterruptRail:
@@ -464,6 +476,23 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
 
         rail.consume_team_tool_card = partial(consume_tool_card, ctx.session_id)
     permission = _TeamPlanPermissionInterruptRail(rail) if _is_team_plan_leader(ctx) else rail
+    group_id = inp.group_id or (
+        getattr(ctx, "session_id", None)
+        if "group_members" in request_meta
+        else None
+    )
+    if group_id:
+        from jiuwenswarm.agents.swarm.group_questions import GroupPermissionInterruptRail
+
+        permission = GroupPermissionInterruptRail(
+            permission,
+            ctx,
+            {
+                "group_id": group_id,
+                "member_name": inp.group_member_name or getattr(ctx, "member_name", None),
+                "execution_id": inp.group_execution_id,
+            },
+        )
     if member_scope is None or channel == "process_cli":
         return permission
     return [permission, member_scope.build_gate(rail, is_cron=is_cron)]

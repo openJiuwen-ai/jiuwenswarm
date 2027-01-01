@@ -1,6 +1,6 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-import type { ModelEntry } from '../../../types';
+import type { ModelEntry, ModelReasoningProfile } from '../../../types';
 
 export const SETTINGS_CONFIG_CHANGED_EVENT = 'jiuwen:settings-config-changed';
 
@@ -32,6 +32,7 @@ export type ModelValidationPayload = {
   model: string;
   model_provider: string;
   reasoning_level: string | undefined;
+  reasoning_profile?: ModelReasoningProfile | null;
   /** Stable persisted model ID so sg:// references can be binding-checked. */
   model_id?: string;
   /** Output limit from the unsaved draft; null explicitly tests the unlimited setting. */
@@ -412,6 +413,9 @@ export function buildModelValidationPayload(model: ModelEntry): ModelValidationP
     model_provider: model.model_provider,
     reasoning_level: model.reasoning_level,
   };
+  if (model.extensions?.reasoning_profile !== undefined) {
+    payload.reasoning_profile = model.extensions.reasoning_profile;
+  }
   if (model.model_id) payload.model_id = model.model_id;
   if (model.max_tokens !== undefined) payload.max_tokens = model.max_tokens;
   if (model.endpoint_profile) payload.endpoint_profile = model.endpoint_profile;

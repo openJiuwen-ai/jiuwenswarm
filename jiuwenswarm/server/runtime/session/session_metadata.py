@@ -36,6 +36,7 @@ from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation, is_normal_mode
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
 from jiuwenswarm.common.paths import get_agent_sessions_dir
+from jiuwenswarm.server.runtime.distributed_organization import new_organization_session_settings
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,
@@ -1023,10 +1024,14 @@ def _read_metadata_with_status(
     if transient is not None:
         return transient, False
     if lifecycle_state is None:
-        lifecycle_state = lc.state("session", session_id)
+        # Only the read path reuses the stamped lifecycle image; a cache-busting
+        # read goes to disk for the lifecycle state as it does for the metadata.
+        lifecycle_state = (
+            lc.state("session", session_id) if cache_bust else lc.session_state_image(session_id)
+        )
     generation = lifecycle_state.get("generation", 0)
     if lifecycle_state.get("write_blocked") or (
-        lc.session_paths(session_id)[1].exists() if archived is None else archived
+        lc.session_location(session_id).archived_exists if archived is None else archived
     ):
         # lifecycle 保护路径有独立的 raw_metadata 语义，此处不判定损坏。
         return lc.raw_metadata(session_id), False
@@ -1978,6 +1983,11 @@ def init_session_metadata(
         "status": "idle",
         "work_mode": resolved_work_mode,
     }
+    previous = _read_metadata(session_id)
+    metadata["organization_runtime"] = (
+        previous.get("organization_runtime", {"mode": "inprocess"})
+        if previous else new_organization_session_settings()
+    )
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
     if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
@@ -2193,6 +2203,7 @@ def update_session_metadata(
             "title": title or auto_title,
             "message_count": 1 if increment_message_count else 0,
             "mode": mode if mode is not None else "unknown",
+            "organization_runtime": new_organization_session_settings(),
             "team_name": team_name or "",
             "team_template_id": team_template_id or "",
             "agent_group_name": agent_group_name or "",
@@ -2484,6 +2495,7 @@ def sync_session_request_metadata(
             "title": "",
             "message_count": 0,
             "mode": mode if mode is not None and (explicit_mode_provided or single_use) else "unknown",
+            "organization_runtime": new_organization_session_settings(),
             "team_name": "",
             "team_template_id": "",
             "round_id": 0,
@@ -2733,8 +2745,10 @@ def get_session_metadata(
     transient = eval_sessions.read(session_id)
     if transient is not None:
         return transient
-    lifecycle_state = lc.state("session", session_id)
-    if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
+    lifecycle_state = (
+        lc.state("session", session_id) if cache_bust else lc.session_state_image(session_id)
+    )
+    if lifecycle_state.get("write_blocked") or lc.session_location(session_id).archived_exists:
         metadata = lc.raw_metadata(session_id)
         if isinstance(metadata, dict) and metadata and not metadata.get("session_id"):
             metadata = {**metadata, "session_id": session_id}
@@ -3453,8 +3467,7 @@ def get_all_sessions_metadata(
         # list must hide the Session while cleanup runs in the background.
         if lc.logically_deleted(state) or lc.logically_archived(state):
             continue
-        archived = lc.session_paths(session_id)[1].exists()
-        if archived:
+        if lc.session_paths(session_id)[1].exists():
             continue
         metadata, metadata_read_failed = _read_metadata_with_status(
             session_id, lifecycle_state=state, archived=False

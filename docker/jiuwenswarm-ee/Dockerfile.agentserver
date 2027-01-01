@@ -8,16 +8,16 @@ USER root
 ARG AGENT_RUNTIME_REPOS=https://gitcode.com/openJiuwen/agent-runtime.git
 ARG AGENT_RUNTIME_BRANCH=develop
 ARG AGENT_CORE_REPOS=https://gitcode.com/openJiuwen/agent-core.git
-ARG AGENT_CORE_BRANCH=develop
+ARG AGENT_CORE_COMMIT=develop
 ARG AGENT_PROTOCOL_REPOS=https://gitcode.com/openJiuwen/agent-protocol.git
 ARG AGENT_PROTOCOL_COMMIT
 ARG AGENT_SECURITY_REPOS=https://gitcode.com/openJiuwen/agent-security.git
 ARG AGENT_SECURITY_COMMIT
 ARG AGENT_GATEWAY_REPOS=https://gitcode.com/openJiuwen/agent-gateway.git
 ARG AGENT_GATEWAY_BRANCH=develop
-# EE needs collective member removal and explicit daily writes.
+# EE needs indexed collective memory and host-bound personal schedules.
 ARG AGENT_MEMORY_REPOS=https://gitcode.com/openJiuwen/agent-memory.git
-ARG AGENT_MEMORY_COMMIT=54fa543c0f0bf6e82b21218d5339dadbe413b271
+ARG AGENT_MEMORY_COMMIT=fbaab4709f67044e3d38e307c28004f1c28dfcf1
 ARG PIP_EXTRA_ARGS="-i https://mirrors.aliyun.com/pypi/simple/"
 
 # 业务用户 app(1000)
@@ -75,7 +75,7 @@ RUN fetch_source() { \
     && PINNED_NAMES='openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen-security|e2a|openjiuwen' \
     && PINNED_QUOTED="^[[:space:]]*\"($PINNED_NAMES)(\\[[^]]*\\][[:space:]]*( @ |[>=<!~;])|( @ |[>=<!~;])|\")" \
     && PINNED_SOURCES="^[[:space:]]*($PINNED_NAMES)[[:space:]]*=[[:space:]]*\\{" \
-    && fetch_source agent-core "${AGENT_CORE_REPOS}" "${AGENT_CORE_BRANCH}" \
+    && fetch_source agent-core "${AGENT_CORE_REPOS}" "${AGENT_CORE_COMMIT}" \
     && fetch_source agent-gateway "${AGENT_GATEWAY_REPOS}" "${AGENT_GATEWAY_BRANCH}" \
     && sed -E -i -e "/$PINNED_QUOTED/d" -e "/$PINNED_SOURCES/d" \
         /tmp/build/agent-core/pyproject.toml /tmp/build/agent-gateway/pyproject.toml \

@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "example.agent-spec-build", "domain": "agentserver", "version": "1.0.0"},
+  "display": {
+    "name": {"zh": "主代理构建示例", "en": "Agent build example"},
+    "description": {
+      "zh": "为 Work 和 Code 设置迭代上限和超时，并添加调用日志 Rail 和字符计数工具。",
+      "en": "Set Work and Code iteration and timeout limits, log invocation starts and add a character counter."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

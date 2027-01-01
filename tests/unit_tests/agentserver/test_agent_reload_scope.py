@@ -876,7 +876,7 @@ async def test_deep_adapter_global_reload_marks_sessions_stale_without_fanout(mo
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "_get_current_agent_rails", MagicMock(return_value=[])),
         patch.object(
             interface_module.JiuWenSwarmDeepAdapter,
-            "_make_deep_agent_config",
+            "_prepare_reload_candidate",
             MagicMock(
                 return_value=SimpleNamespace(
                     rails=[],
@@ -937,7 +937,10 @@ async def _reload_deep_adapter_config_for_test(
     async def _async_noop(*args, **kwargs):
         return None
 
-    def _make_config(self, *, model, config, config_base, agent_card, tool_cards, rails):
+    def _make_config(
+        self, *, model, config, config_base, agent_card, tool_cards, rails,
+        composed_subagents=None, defer_subagents=False, rail_registration_meta=None,
+    ):
         return deep_config_factory(model, agent_card, tool_cards, rails)
 
     configured_fields = []
@@ -999,7 +1002,7 @@ async def _reload_deep_adapter_config_for_test(
             "_get_current_agent_rails",
             MagicMock(return_value=[]),
         ),
-        patch.object(interface_module.JiuWenSwarmDeepAdapter, "_make_deep_agent_config", _make_config),
+        patch.object(interface_module.JiuWenSwarmDeepAdapter, "_prepare_reload_candidate", _make_config),
         patch.object(
             interface_module.JiuWenSwarmDeepAdapter,
             "_sync_active_evolution_review_agent_after_reload",
@@ -1678,7 +1681,7 @@ async def test_discovery_toggle_hot_reloads_tools_and_capture_without_resetting_
     monkeypatch.setattr(adapter, "_apply_reload_config_snapshot", snapshot)
     monkeypatch.setattr(adapter, "_create_model", lambda _: None)
     monkeypatch.setattr(adapter, "_get_current_agent_rails", lambda *_: [])
-    monkeypatch.setattr(adapter, "_make_deep_agent_config", lambda **kw: DeepAgentConfig(
+    monkeypatch.setattr(adapter, "_prepare_reload_candidate", lambda **kw: DeepAgentConfig(
         rails=kw["rails"], tools=kw["tool_cards"], auto_create_workspace=False,
         progressive_tool_enabled=False,
     ))

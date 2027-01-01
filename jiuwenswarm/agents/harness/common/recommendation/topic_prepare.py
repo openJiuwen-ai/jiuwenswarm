@@ -346,7 +346,10 @@ def load_generation_inputs(
     """Freeze state, active delta, and pre-generation exposure context once."""
 
     state = history.load_latest_history_state(store) or history.empty_history_state()
-    records = records_loader()
+    records = history.prepare_scan_records(
+        records_loader(),
+        state.get("history_ledger"),
+    )
     active = history.active_behaviors_from_records(
         state.get("history_ledger") or {}, records
     )
@@ -583,16 +586,23 @@ class TopicPreparePipeline:
         self._fetch = fetch
         self._classify_source = classify_source
 
-    async def refresh_state(self, config: ArkBackgroundConfig) -> str:
+    async def refresh_state(
+        self,
+        config: ArkBackgroundConfig,
+        *,
+        after_mapping: Callable[[], Awaitable[Any]] | None = None,
+    ) -> str:
         """Run the shared history/mapping/memory lane before v5 I1–I5."""
 
         audit = _ExternalInvocationAttemptAudit(self.store, now=self._now)
-        return await self._refresh_state(config, audit)
+        return await self._refresh_state(config, audit, after_mapping=after_mapping)
 
     async def _refresh_state(
         self,
         config: ArkBackgroundConfig,
         audit: _ExternalInvocationAttemptAudit,
+        *,
+        after_mapping: Callable[[], Awaitable[Any]] | None = None,
     ) -> str:
         if config.context_window_tokens is None:
             return "context_limit_unverified"
@@ -626,7 +636,7 @@ class TopicPreparePipeline:
                 model_provenance=config.safe_provenance(),
                 records_loader=self._records_loader,
                 now=self._now,
-            ).refresh(state_only_for_v5=True)
+            ).refresh(state_only_for_v5=True, after_mapping=after_mapping)
         except Exception:  # noqa: BLE001 - do not start I1–I5 on state failure
             return (
                 "background_model_unavailable"
@@ -654,7 +664,8 @@ class TopicPreparePipeline:
                 )
             )
             try:
-                persist_state_maintenance_receipt(
+                await asyncio.to_thread(
+                    persist_state_maintenance_receipt,
                     self.store,
                     state,
                     refresh_reason=refresh_reason,

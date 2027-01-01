@@ -105,6 +105,10 @@
     {
       "digest": "2ee549098bbfb7d311189c5bc73e4e58da92edd144e78e70f7140742e9586afd",
       "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
+    },
+    {
+      "digest": "347a9f9faecfd30593d7f67c7c936b8c7bbd20e58934280a17de409a94e6d858",
+      "revision": "d8f791df727ebce1c8803b7811f3571874585d1f"
     }
   ],
   "agent-creator": [
@@ -158,6 +162,10 @@
     }
   ],
   "jiuwen-system-plugin-dev": [
+    {
+      "digest": "95fd4a0b20ff19f418b167b993db34f0586b0415a7be7c4b4d5e010f697f634f",
+      "revision": "1a2326b318b9870d48563ef305eaba28d41b2965"
+    },
     {
       "digest": "bf7ff0d169bb2b137b0da0d8272e3f0bf1f60f1d75a55f15d71ecf78b8598c53",
       "revision": "119b0296a1854f6a3e9e945705b323489c134f31"
@@ -221,6 +229,10 @@
     {
       "digest": "95fd4a0b20ff19f418b167b993db34f0586b0415a7be7c4b4d5e010f697f634f",
       "revision": "1a2326b318b9870d48563ef305eaba28d41b2965"
+    },
+    {
+      "digest": "51fca118a38020681ba9efba8664c4eb167d7e0fcae326e3ee9d2044945f8667",
+      "revision": "817e029552286a504e804a11043756d543e5061a"
     }
   ],
   "local-doc-ocr": [

@@ -256,3 +256,9 @@ D 的 modules 可不关联，仅告警；已声明关联必须有效。历史模
 迁移批次须保留完整正文、稳定 ID、原作者／邮箱、原 designs／modules／files 和可靠的原时间精度。固定 `migration_source`（仓库相对原路径）、`migration_revision`／`migration_blob`（40 位 Git SHA）及 `migration_sha256`（原始 Git blob 字节的 SHA-256），保留已有 migration_previous_sources；旧来源不得被新来源覆盖。历史展示名用有原文依据的 path_date、path_time、path_topic 与必要说明，不补造分钟；无可靠日期时保留未定日期格式。
 
 `feature-impl/assets/**/migration-map.json` 使用原仓库相对路径到现行仓库相对路径的直接映射。实际迁移的每份 F 须有唯一原路径键、可用目标和可读的固定 Git 原稿，旧正文仅在该份承接完成后退役；不能把尚未迁移的旧 F 一并删除。原稿保全按上文内存保护 API 与逐份正文／来源核验执行，不提交全文快照。旧位置和来源读取继续兼容暂缓记录。
+
+## P 的路径与维护
+
+新 P 平铺在 `.agents/agent-docs/development-plans/P_YYYYMMDD_HHMM_<topic>.md`，用实际创建时间（Asia/Singapore）和小写短横线主题，id 与文件名去掉扩展名后相同。模块关系写在 modules。历史迁移保留原 ID、作者及时间精度，不补造日期或分钟。
+
+按设计组织主条目，每个有据主条目关联一份 D，使用 `plan-<D 标识>` 锚点，D 的 `plan` 反向指向该条目。没有设计的需求保留待设计。保留原子项、负责人、完成率、进展和验收证据。

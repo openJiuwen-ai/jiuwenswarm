@@ -1178,6 +1178,62 @@ const suggestionIds = () =>
     (item) => item.dataset.variant,
   );
 
+test('unmatched @/$ candidates fall back to normal Enter submission', async () => {
+  await mount({ sessionId: 'mention-enter-members' }, async ({ props, render, sessionId }) => {
+    const sent = [];
+    props.onSubmit = (text) => sent.push(text);
+    await render();
+    await act(async () => {
+      useSessionStore.getState().setTeamMembers(sessionId, [
+        { member_id: 'leader', name: 'Leader', status: 'idle' },
+      ]);
+    });
+    for (const text of ['@notexist', '$notexist']) {
+      await typeSlash(text);
+      assert.deepEqual(suggestionIds(), []);
+      assert.ok(byId('chat-panel-composer-suggestion-empty'));
+      await pressKey('Enter');
+      assert.equal(sent.at(-1), text);
+      assert.equal(byId('chat-panel-input').textContent, '');
+      assert.equal(document.querySelector('[data-testid="chat-panel-composer-suggestion"]'), null);
+    }
+    assert.equal(sent.length, 2);
+  });
+
+  await mount({ sessionId: 'mention-enter-assets' }, async ({ props, render, sessionId }) => {
+    const sent = [];
+    props.onSubmit = (text) => sent.push(text);
+    await render();
+    await act(async () => {
+      useSessionAssetsStore.setState({
+        bySession: {
+          [sessionId]: [{
+            asset_id: 'asset-notes',
+            name: 'notes.txt',
+            kind: 'document',
+            path: 'C:/test/notes.txt',
+            source: 'upload',
+            created_at: 0,
+          }],
+        },
+      });
+    });
+    try {
+      for (const text of ['@notexist', '$notexist']) {
+        await typeSlash(text);
+        assert.deepEqual(suggestionIds(), []);
+        assert.ok(byId('chat-panel-composer-suggestion-empty'));
+        await pressKey('Enter');
+        assert.equal(sent.at(-1), text);
+        assert.equal(byId('chat-panel-input').textContent, '');
+      }
+      assert.equal(sent.length, 2);
+    } finally {
+      await act(async () => useSessionAssetsStore.setState({ bySession: {} }));
+    }
+  });
+});
+
 for (const edition of ['enterprise', 'personal']) {
   for (const sessionId of ['new', `path-enter-${edition}`]) {
     test(`${edition}: Enter sends prose ending in an unmatched path in ${sessionId}`, async () => {

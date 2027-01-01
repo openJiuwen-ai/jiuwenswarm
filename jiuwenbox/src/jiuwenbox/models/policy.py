@@ -994,15 +994,26 @@ class ConchPolicy(BaseModel):
         return self
 
 
+class LitePolicy(BaseModel):
+    """Lite runtime execution options; ignored by ProcessRuntime/ConchRuntime."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_mode: Literal["persistent", "one_shot"] = "persistent"
+
+
 class SecurityPolicy(BaseModel):
     """Complete static security policy for a sandbox."""
 
     version: int = 1
     name: str = "default"
     # Execution backend: omitted / "process" keeps the persistent local runtime,
-    # "lite" selects the one-shot runtime. Selection reads the effective policy
-    # in SandboxManager.create_sandbox; an explicit sandbox_runtime request wins.
+    # "lite" selects the Enclio zero-privilege runtime (persistent by default,
+    # configurable to one_shot via ``lite.execution_mode``). Selection reads the
+    # effective policy in SandboxManager.create_sandbox; an explicit
+    # sandbox_runtime request wins.
     runtime: Literal["process", "lite"] = "process"
+    lite: LitePolicy = Field(default_factory=LitePolicy)
     environment: dict[str, str] = Field(default_factory=dict)
     filesystem_policy: FilesystemPolicy = Field(default_factory=FilesystemPolicy)
     process: ProcessPolicy = Field(default_factory=ProcessPolicy)

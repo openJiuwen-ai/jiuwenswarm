@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterGroupMembers, matchesMemberQuery, groupTimeline, groupMemberCandidates, groupMessageContent, executionResult, isBackgroundRefreshTimeout, mergeMessages, mergeExecutions, newMember, selectedMentions, safeAttachmentUrl, updateAttachments, formatFileSize } from '../node_modules/.cache/group-chat/features/groupChat/state.js';
+import { filterGroupMembers, matchesMemberQuery, groupTimeline, groupMemberCandidates, groupMessageContent, executionResult, isBackgroundRefreshTimeout, isGroupPermissionQuestion, isGroupQuestionEvent, mergeMessages, mergeExecutions, newMember, selectedMentions, safeAttachmentUrl, updateAttachments, formatFileSize } from '../node_modules/.cache/group-chat/features/groupChat/state.js';
 import { parseChatRoute, chatRoutePath } from '../node_modules/.cache/group-chat/multi-session/routing/route.js';
 
 const message = (id, timestamp, content = id) => ({ message_id: id, timestamp, content });
@@ -109,6 +109,21 @@ test('attachment links reject executable and protocol-relative URLs', () => {
   assert.equal(safeAttachmentUrl('data:text/html,evil'), undefined);
   assert.equal(safeAttachmentUrl('/file-api/raw-file?path=a'), '/file-api/raw-file?path=a');
   assert.equal(safeAttachmentUrl('https://example.com/report.md'), 'https://example.com/report.md');
+});
+
+test('group permission question helpers accept group-owned permission cards and reject raw team frames', () => {
+  assert.equal(isGroupPermissionQuestion({ source: 'permission_interrupt' }), true);
+  assert.equal(isGroupPermissionQuestion({ source: 'confirm_interrupt' }), true);
+  assert.equal(isGroupPermissionQuestion({ source: 'ask_user_interrupt' }), false);
+  assert.equal(isGroupPermissionQuestion({ source: 'colleague_permission' }), false);
+  assert.equal(isGroupPermissionQuestion(undefined), false);
+
+  assert.equal(isGroupQuestionEvent({ source: 'permission_interrupt', group_id: 'group-1' }, 'group-1'), true);
+  assert.equal(isGroupQuestionEvent({ source: 'confirm_interrupt', group_id: 'group-1' }, 'group-1'), true);
+  assert.equal(isGroupQuestionEvent({ source: 'permission_interrupt', session_id: 'group-1' }, 'group-1'), false);
+  assert.equal(isGroupQuestionEvent({ source: 'permission_interrupt', group_id: 'group-2' }, 'group-1'), false);
+  assert.equal(isGroupQuestionEvent({ source: 'ask_user_interrupt', session_id: 'group-1' }, 'group-1'), true);
+  assert.equal(isGroupQuestionEvent({ source: 'colleague_permission', session_id: 'group-1' }, 'group-1'), true);
 });
 
 const { build } = await import('esbuild');

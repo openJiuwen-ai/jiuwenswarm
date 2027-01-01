@@ -251,6 +251,13 @@ class SwarmSymphonyService:
         self._closing = False
         self._active_build_progress: _OrderedProgressDispatcher | None = None
 
+    async def graph_build_progress(self) -> dict[str, Any]:
+        """Read live build progress without scanning the capability inventory."""
+        config = load_symphony_config()
+        graph_dir = Path(config.storage.artifact_root) / "graph"
+        await self._repair_interrupted_build_state(graph_dir)
+        return await asyncio.to_thread(_compose_graph_status_payload, {"success": True}, graph_dir)
+
     async def graph_status(self) -> dict[str, Any]:
         config = load_symphony_config()
         graph_dir = Path(config.storage.artifact_root) / "graph"
@@ -1984,7 +1991,7 @@ def _compose_graph_status_payload(
     graph_payload: dict[str, Any],
     graph_dir: Path,
 ) -> dict[str, Any]:
-    """Merge cached graph facts with live build progress."""
+    """Attach live build progress and failure details to a status response."""
     payload = deepcopy(graph_payload)
     payload.update(_build_log_payload(graph_dir))
     _prefer_build_failure_detail(payload)

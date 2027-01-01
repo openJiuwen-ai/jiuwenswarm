@@ -33,9 +33,10 @@ import { requestService } from './serviceRequest';
 import type { ExtensionActivation, Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
-/** Slots whose instance key is the request id of an assistant reply the conversation shows. */
+/** Slots whose instance key is the request id of a reply or a failed turn the conversation shows. */
 export const MESSAGE_SLOTS: readonly string[] = [
   'message.assistant.meta', 'conversation.turn.footer.actions', 'conversation.session.content.after',
+  'message.error.actions',
 ];
 
 export type WebUIRenderFailure =

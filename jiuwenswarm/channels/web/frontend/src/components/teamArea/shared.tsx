@@ -220,10 +220,10 @@ export const getMemberAvatarKey = (member: TeamMember): string => {
 export const getMemberAvatarIdentity = (
   member: TeamMember,
 ): { cliAgent?: string; role?: string; mode?: string; agentTemplate?: string } => {
-  if (member.cli_agent) return { cliAgent: member.cli_agent };
+  const expertIdentity = member.agent_template ? { agentTemplate: member.agent_template } : {};
+  if (member.cli_agent) return { cliAgent: member.cli_agent, ...expertIdentity };
   if (member.role === 'human_agent' || member.mode === 'human') return { role: 'human_agent' };
-  if (member.agent_template) return { agentTemplate: member.agent_template };
-  return {};
+  return expertIdentity;
 };
 
 /** 名册辅助行：专家显示"展示名（成员名）"；普通成员无。 */

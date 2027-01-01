@@ -113,14 +113,61 @@ else:
             pass
 
 
+# Directories already created for lock or data files. Every file_lock() used to
+# mkdir its parent again; on a per-turn hot path that is a metadata operation
+# per lock that always ended in EEXIST. The cache is only a fast path: a
+# directory removed behind our back makes open() fail with FileNotFoundError
+# and the retry creates it again.
+_ENSURED_DIRS: set[str] = set()
+_ENSURED_DIRS_MAX = 4096
+_ENSURED_DIRS_LOCK = threading.Lock()
+
+
+def _ensure_directory(directory: Path) -> None:
+    """mkdir -p, skipping the syscall once this process has seen it succeed."""
+    key = str(directory)
+    with _ENSURED_DIRS_LOCK:
+        if key in _ENSURED_DIRS:
+            return
+    directory.mkdir(parents=True, exist_ok=True)
+    with _ENSURED_DIRS_LOCK:
+        if len(_ENSURED_DIRS) < _ENSURED_DIRS_MAX:
+            _ENSURED_DIRS.add(key)
+
+
+def _forget_directory(directory: Path) -> None:
+    with _ENSURED_DIRS_LOCK:
+        _ENSURED_DIRS.discard(str(directory))
+
+
+@contextmanager
+def _open_lock_file(lock_path: Path, parent: Path) -> Iterator[Any]:
+    """Open the lock file, recreating its parent once if it disappeared."""
+    entered = False
+    try:
+        with open(lock_path, "a+b") as handle:
+            entered = True
+            yield handle
+    except FileNotFoundError:
+        if entered:
+            raise
+        # The directory disappeared after it was ensured (archived session
+        # cleanup, workspace reset). Recreate it once and retry.
+        _forget_directory(parent)
+        _ensure_directory(parent)
+        with open(lock_path, "a+b") as handle:
+            yield handle
+
+
 @contextmanager
 def file_lock(data_path: Path, *, blocking: bool = True) -> Iterator[None]:
     """跨进程文件锁。锁文件为 ``<data_path>.lock``,与数据文件分离,
     因此数据文件的原子替换不会破坏锁。
     """
-    data_path.parent.mkdir(parents=True, exist_ok=True)
+    parent = data_path.parent
+    _ensure_directory(parent)
     lock_path = data_path.with_suffix(data_path.suffix + _LOCK_SUFFIX)
-    with open(lock_path, "a+b") as f:
+    with _open_lock_file(lock_path, parent) as f:
         # Windows needs one byte before locking. Concurrent first openers may
         # race while that byte is created, so retry its initialization.
         deadline = time.monotonic() + _LOCK_TIMEOUT_SEC

@@ -41,6 +41,13 @@ Existing browser authorization sessions retain Memory's normal lifetime. Enterpr
 The page obtains a fresh authorized URL on entry or reconnect. URLs are not persisted. Memory owns the inner menus,
 data permissions and model management. Swarm does not duplicate these features.
 
+To diagnose shutdown of a Swarm-managed Local service, check `run/swarm-result.json` in the memory home.
+A clean exit reports `closed` with an empty `pending` list. After a forced stop, Swarm confirms that the service
+has exited, acquires the service lock and verifies the instance identity. If the receipt still says `ready`,
+Swarm changes it to `failed` and records the reason. It preserves any `closed` or `failed` receipt and pending
+items the service wrote. Swarm removes that instance's `service.json` and `worker-session.json`. Configuration,
+stored memory and installation records remain in place. Writes in progress may be incomplete.
+
 In Personal Edition, **Model settings** changes the supported LLMs used by the built-in memory service, not the Swarm chat model.
 Saved overrides apply to subsequent model calls and survive restarts. They are stored in Memory's local configuration database,
 not written back to Swarm's YAML. Restoring a field removes its override and uses the startup value again.

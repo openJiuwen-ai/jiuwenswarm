@@ -14,6 +14,7 @@ const path = require('node:path');
 const DIRECTORY_NAMES = ['launcher', 'gateway', 'server', 'worker', 'channel', 'video'];
 const LOGGING_LINE = /^(?:["']logging["']|logging)\s*:/;
 const SETTING = /^(["']?)([\w-]+)\1\s*:\s*(.*)$/;
+const RAW_UNC_PATH = /^\\\\[^\\/"\r\n]+\\(?!\\)/;
 
 function withoutComment(line) {
   let quote = null;
@@ -34,7 +35,10 @@ function withoutComment(line) {
 function scalarText(text) {
   const value = text.trim();
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-    return value.slice(1, -1).replace(/\\(["\\/])/g, '$1');
+    const inner = value.slice(1, -1);
+    // Preserve the leading pair for UNC paths written with bare separators.
+    const decoded = inner.replace(/\\(["\\/])/g, '$1');
+    return RAW_UNC_PATH.test(inner) ? '\\' + decoded : decoded;
   }
   if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
     return value.slice(1, -1).replace(/''/g, "'");

@@ -20,6 +20,18 @@ ROOT = Path(__file__).resolve().parents[3]
 
 DESKTOP = ROOT / "jiuwenswarm/channels/desktop/electron"
 
+
+@pytest.mark.parametrize(("extension", "forward_args"), [("sh", '"$@"'), ("cmd", "%*")])
+def test_acp_launcher_forwards_arguments_to_agent_gateway(extension: str, forward_args: str) -> None:
+    script = (ROOT / f"scripts/run_gateway_acp.{extension}").read_text(encoding="utf-8")
+    assert f"-m agent_gateway.channel_manager.protocol.acp.acp_connect {forward_args}" in script
+
+
+def test_windows_acp_launcher_keeps_stderr_visible() -> None:
+    script = (ROOT / "scripts/run_gateway_acp.cmd").read_text(encoding="utf-8")
+    assert not re.search(r"2>\s*nul\b", script, re.IGNORECASE)
+
+
 @pytest.mark.parametrize("platform", ["windows", "macos"])
 def test_assembled_electron_contains_its_shutdown_dependency(platform, tmp_path):
     node = shutil.which("node")

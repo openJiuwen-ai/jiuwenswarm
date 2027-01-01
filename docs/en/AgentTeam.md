@@ -4,6 +4,8 @@
 
 Agent Team is a core collaboration feature of the JiuwenSwarm platform. It lets multiple agents form a team around one goal and complete complex work together. Unlike boosting a single agent’s capability, Agent Team emphasizes teamwork, division of labor, and continuous delivery.
 
+SwarmFlow experts selected through `agent_template` display a ⭐ badge for both native and third-party Harness runtimes. Claude Code and Codex experts retain their brand avatars. Expert entries in the member list display the same badge.
+
 When a team member uses the messaging tool to send to human members, the main conversation displays a copy for each human recipient and labels the recipient. Direct messages appear only for the addressed human. Multicasts to both humans and AI members create display copies for the human recipients only. Broadcasts create a copy for each human recipient. A message addressed to two humans therefore appears twice, with a distinct recipient label on each copy.
 
 ---
@@ -258,6 +260,8 @@ Changing visibility only rewrites those two JSON documents — no file-system wo
 > For detailed usage and development of Team Skills, see [Swarm Skills](SwarmSkills.md).
 
 ### 2.5 Team Memory
+
+Uninstalling an expert group revokes access to its team memory. Reinstalling it under the same account and project restores access for the main agent and returning experts in the current package. If the Local service is offline, the team retries when it next connects with the same installation identity. A new installation identity does not inherit access from the pending roster. Installing an already enabled group again leaves manually removed members out of the team.
 
 **Round definition**: In Agent Team, a round is one complete team collaboration cycle, typically including task assignment, execution, reporting, and consolidation.
 

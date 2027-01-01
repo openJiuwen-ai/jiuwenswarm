@@ -29,7 +29,7 @@ The helper projects identifiers and measurements. It intentionally omits content
 - **File or UI.** Check actual file existence and ownership independently of a tool's success. Compare `session_state_event`, `session_snapshot`, `metadata_response`, Web processing-state decisions and `history.replaced`. Inspect pending approvals, questions and other active dispatches before expecting idle.
 - **Test harness.** Check timestamps, fixtures, assertions, retries, timing and cleanup. The root pytest configuration can use a temporary home removed at teardown. Preserve authorized evidence while it exists. For Web E2E inspect report.json, backend.log, ui.log, screenshots and captured browser console. Separate a failing assertion from a product defect.
 
-For related historical evidence search by event or function in `.agents/agent-docs/{specs,bugfix,features}`. Use the same input, deployed code and observable outcome for verification. Do not create a project asset during investigation.
+For related historical evidence search by event or function in `.agents/agent-docs/{specs,bugfix,feature-impl}`. Use the same input, deployed code and observable outcome for verification. Do not create a project asset during investigation.
 
 ## Reading the execution evidence
 

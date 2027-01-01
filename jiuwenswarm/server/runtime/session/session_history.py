@@ -12,6 +12,7 @@ import math
 import os
 import queue
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -768,17 +769,71 @@ def _serialize_value(obj: Any) -> Any:
     return _serialize_value_with_flag(obj)[0]
 
 
-def _session_dir(session_id: str, *, create: bool = True) -> Path:
+def _session_dir(
+    session_id: str, *, create: bool = True, fenced: bool = True
+) -> Path:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     if not create:
         return lc.resolve_session(
             session_id, must_exist=False, sessions_root=get_agent_sessions_dir()
         )
-    with lc.resource_lock("session", session_id):
-        lc.write_guard(session_id)
-        session_dir = get_agent_sessions_dir() / session_id
-        session_dir.mkdir(parents=True, exist_ok=True)
-        return session_dir
+    session_dir = get_agent_sessions_dir() / session_id
+    # ``fenced`` is the default: take the session lock and pass the write guard
+    # before creating anything. A caller that already holds the lock behind
+    # ``write_guard`` passes ``False``; the repeat could not observe a change.
+    if fenced:
+        with lc.resource_lock("session", session_id):
+            lc.write_guard(session_id)
+            session_dir.mkdir(parents=True, exist_ok=True)
+            return session_dir
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return session_dir
+
+
+# Sessions roots with their resolved path. A root is resolved once per path;
+# a real directory under it cannot move the result.
+_RESOLVED_ROOTS: dict[str, Path] = {}
+_RESOLVED_ROOTS_LOCK = threading.Lock()
+_RESOLVED_ROOTS_MAX = 64
+
+
+def _resolved_within_root(session_dir: Path, sessions_root: Path) -> Path | None:
+    """Return ``session_dir`` resolved and inside the resolved root, else ``None``.
+
+    A real directory or file under the root needs no walk of its ancestors: the
+    root is resolved once and the entry cannot redirect the result. Links,
+    reparse points and missing entries keep the full resolution.
+    """
+    try:
+        entry = os.lstat(session_dir)
+    except OSError:
+        entry = None
+    if (
+        entry is not None
+        and not stat.S_ISLNK(entry.st_mode)
+        and not getattr(entry, "st_reparse_tag", 0)
+    ):
+        key = str(sessions_root)
+        with _RESOLVED_ROOTS_LOCK:
+            root = _RESOLVED_ROOTS.get(key)
+        if root is None:
+            try:
+                root = sessions_root.resolve(strict=False)
+            except OSError:
+                root = None
+            else:
+                with _RESOLVED_ROOTS_LOCK:
+                    _RESOLVED_ROOTS[key] = root
+                    while len(_RESOLVED_ROOTS) > _RESOLVED_ROOTS_MAX:
+                        _RESOLVED_ROOTS.pop(next(iter(_RESOLVED_ROOTS)))
+        if root is not None:
+            return root / session_dir.name
+    try:
+        resolved = session_dir.resolve(strict=False)
+        resolved.relative_to(sessions_root.resolve(strict=False))
+    except (ValueError, OSError):
+        return None
+    return resolved
 
 
 def resolve_session_dir(
@@ -814,22 +869,24 @@ def resolve_session_dir(
     # 目录内，通过后才允许创建。否则白名单一旦被绕过，mkdir(parents=True) 会
     # 先在 sessions 根目录之外越界创建目录，relative_to 才事后检测到——此时
     # 副作用已发生，越界空目录残留在磁盘上（虽不触发 rmtree，但仍是文件系统泄漏）。
-    try:
-        resolved = session_dir.resolve(strict=False)
-        resolved.relative_to(sessions_root.resolve(strict=False))
-    except (ValueError, OSError):
+    resolved = _resolved_within_root(session_dir, sessions_root)
+    if resolved is None:
         return None, "invalid session_id"
     if create:
         resolved.mkdir(parents=True, exist_ok=True)
     return resolved, None
 
 
-def _history_file(session_id: str, *, create: bool = True) -> Path:
-    return _session_dir(session_id, create=create) / _LEGACY_HISTORY_FILENAME
+def _history_file(
+    session_id: str, *, create: bool = True, fenced: bool = True
+) -> Path:
+    return _session_dir(session_id, create=create, fenced=fenced) / _LEGACY_HISTORY_FILENAME
 
 
-def _history_jsonl_file(session_id: str, *, create: bool = True) -> Path:
-    return _session_dir(session_id, create=create) / _JSONL_HISTORY_FILENAME
+def _history_jsonl_file(
+    session_id: str, *, create: bool = True, fenced: bool = True
+) -> Path:
+    return _session_dir(session_id, create=create, fenced=fenced) / _JSONL_HISTORY_FILENAME
 
 
 def use_legacy_history_json() -> bool:
@@ -1157,12 +1214,19 @@ def _append_record_unfenced(path: Path, record: dict[str, Any], *, durable: bool
     note_history_append(path, record, before, written_bytes=len(payload))
 
 
-def _ensure_jsonl_bootstrap(session_id: str) -> Path:
-    jsonl_path = _history_jsonl_file(session_id)
+def _ensure_jsonl_bootstrap(session_id: str, *, fenced: bool = True) -> Path:
+    """Return the JSONL history file, converting a legacy JSON history once.
+
+    Args:
+        session_id: Session whose main transcript is written.
+        fenced: Take the session lock and pass the write guard before creating
+            the directory. Callers that already hold both pass ``False``.
+    """
+    jsonl_path = _history_jsonl_file(session_id, fenced=fenced)
     if jsonl_path.exists():
         return jsonl_path
 
-    legacy_path = _history_file(session_id)
+    legacy_path = _history_file(session_id, fenced=fenced)
     if legacy_path.exists():
         from jiuwenswarm.server.runtime.session.history_replay import (
             HistoryReplayError,
@@ -1376,11 +1440,11 @@ def read_history_cursor_page(
                     "scanned_bytes": 0,
                 }
 
-            stat = path.stat()
-            device = int(stat.st_dev)
-            inode = int(stat.st_ino)
+            file_stat = path.stat()
+            device = int(file_stat.st_dev)
+            inode = int(file_stat.st_ino)
             if cursor_payload is None:
-                snapshot_end = int(stat.st_size)
+                snapshot_end = int(file_stat.st_size)
                 start_position = snapshot_end
             else:
                 try:
@@ -1393,7 +1457,7 @@ def read_history_cursor_page(
                 if (
                     device != expected_device
                     or inode != expected_inode
-                    or stat.st_size < snapshot_end
+                    or file_stat.st_size < snapshot_end
                 ):
                     raise HistorySnapshotChanged("history snapshot changed during restore")
                 if not 0 <= start_position <= snapshot_end:
@@ -1471,12 +1535,12 @@ def read_history_cursor_page(
             queue_guard.release()
 
 
-def _ensure_legacy_json_bootstrap(session_id: str) -> Path:
-    legacy_path = _history_file(session_id)
+def _ensure_legacy_json_bootstrap(session_id: str, *, fenced: bool = True) -> Path:
+    legacy_path = _history_file(session_id, fenced=fenced)
     if legacy_path.exists():
         return legacy_path
 
-    jsonl_path = _history_jsonl_file(session_id)
+    jsonl_path = _history_jsonl_file(session_id, fenced=fenced)
     if jsonl_path.exists():
         from jiuwenswarm.server.runtime.session.history_stream import (
             rewrite_legacy_json,
@@ -2290,8 +2354,8 @@ def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None
             if row.get("channel_id") == "video_duplex" and row.get("request_id") == append_key:
                 return row
         return None
-    stat = path.stat()
-    signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    file_stat = path.stat()
+    signature = (file_stat.st_dev, file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns)
     old_signature, offsets = _APPEND_INDEX.get(path, ((0, 0, 0, 0), {}))
     changed_in_place = signature[2] == old_signature[2] and signature != old_signature
     if old_signature[:2] != signature[:2] or signature[2] < old_signature[2] or changed_in_place:
@@ -2361,7 +2425,11 @@ def commit_history_record(
             WRITE_QUEUE.join()
         with lc.resource_lock("session", sid), FILE_LOCK:
             lc.write_guard(sid, generation=prepared.metadata.get("append_generation"))
-            path = _ensure_legacy_json_bootstrap(sid) if use_legacy_history_json() else _ensure_jsonl_bootstrap(sid)
+            path = (
+                _ensure_legacy_json_bootstrap(sid, fenced=False)
+                if use_legacy_history_json()
+                else _ensure_jsonl_bootstrap(sid, fenced=False)
+            )
             previous = _find_committed_append(path, append_key)
             if previous is not None:
                 marker = previous.get("_session_append")
@@ -2473,9 +2541,9 @@ def persist_worker_failure(
             if not retained_request:
                 return None
         path = (
-            _ensure_legacy_json_bootstrap(session_id)
+            _ensure_legacy_json_bootstrap(session_id, fenced=False)
             if use_legacy_history_json()
-            else _ensure_jsonl_bootstrap(session_id)
+            else _ensure_jsonl_bootstrap(session_id, fenced=False)
         )
         for previous in _iter_worker_failure_history(path, session_id, request_id):
             if previous.get("request_id") != request_id:

@@ -38,6 +38,7 @@ export interface WebUISlotEntry {
   readonly connected: boolean;
   readonly revision: number;
   readonly localFrameId: number;
+  readonly lifetimeId: number;
   readonly visible: boolean;
   readonly error: WebUIInstanceSnapshot['error'];
 }
@@ -86,6 +87,7 @@ function toSlotEntry(instance: WebUIInstanceSnapshot, visible: boolean): WebUISl
     connected: instance.connected,
     revision: frame?.revision ?? instance.revision,
     localFrameId: instance.localFrameId,
+    lifetimeId: instance.lifetimeId,
     visible,
     error: instance.error,
   };

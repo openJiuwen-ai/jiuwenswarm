@@ -22,6 +22,7 @@ same workspace at the same time.
 from __future__ import annotations
 
 import argparse
+import errno
 import getpass
 import hashlib
 import json
@@ -44,6 +45,7 @@ REFERENCE_PREFIX = "sg://"
 RECORD_NAMESPACE = "jiuwenswarm/config"
 MODEL_API_KEY_KIND = "model_api_key"
 MODEL_RECORD_PREFIX = f"{RECORD_NAMESPACE}/models/"
+MEDIA_RECORD_PREFIX = f"{RECORD_NAMESPACE}/media/"
 DEFAULT_LOCK_TIMEOUT = 10.0
 _MAX_REQUEST_BYTES = 16 * 1024 * 1024
 _SECURITY_GATEWAY_DISABLED_MESSAGE = (
@@ -155,6 +157,23 @@ def record_id_for_media_api_key(section: str) -> str:
     if section not in MEDIA_MODEL_SECTIONS:
         raise ValueError(f"unknown media model section: {section!r}")
     return f"{RECORD_NAMESPACE}/media/{section}/api_key"
+
+
+def _media_section_from_record_id(record_id: str) -> str:
+    """Return the media section for a canonical media record id, else ``""``."""
+    if not record_id.startswith(MEDIA_RECORD_PREFIX):
+        return ""
+    section = record_id[len(MEDIA_RECORD_PREFIX):]
+    suffix = "/api_key"
+    if not section.endswith(suffix):
+        return ""
+    section = section[:-len(suffix)]
+    try:
+        if record_id_for_media_api_key(section) == record_id:
+            return section
+    except ValueError:
+        pass
+    return ""
 
 
 def _media_api_key_record_ids(section: str) -> tuple[str, ...]:
@@ -1062,7 +1081,8 @@ def _write_config_atomic(
             fd = -1
             handle.write(content)
             if hasattr(os, "fchmod"):
-                os.fchmod(handle.fileno(), 0o600)
+                mode = previous.st_mode & 0o777 if previous is not None else 0o600
+                os.fchmod(handle.fileno(), mode)
             if hasattr(os, "fchown"):
                 uid = previous.st_uid if previous is not None else owner_uid
                 gid = previous.st_gid if previous is not None else owner_gid
@@ -1128,7 +1148,10 @@ def _check_fingerprint(secret: str, expected: str | None) -> None:
 def _operation_model_id(operation: dict[str, Any], media_section: str = "") -> str:
     raw = operation.get("model_id")
     if media_section:
-        return str(raw or media_section).strip()
+        if raw not in (None, ""):
+            if not isinstance(raw, str) or raw.strip() != media_section:
+                raise HelperError("SECRET_BINDING_MISMATCH", "model key binding mismatch")
+        return media_section
     return str(raw or "").strip()
 
 
@@ -1146,15 +1169,29 @@ def _model_record_id(model_id: Any, media_section: str = "") -> str:
         raise HelperError("INVALID_REQUEST", str(exc)) from exc
 
 
-def _reference_record_id(reference: Any) -> str:
+def _reference_record_id(reference: Any, *, allow_media: bool = True) -> str:
     if not is_secret_reference(reference):
         raise HelperError("INVALID_REFERENCE", "expected an sg:// reference")
     record_id = str(reference)[len(REFERENCE_PREFIX):]
-    if not record_id.startswith(MODEL_RECORD_PREFIX):
-        raise HelperError(
-            "INVALID_REFERENCE", "reference is outside the model-key namespace"
-        )
-    return record_id
+    if record_id.startswith(MODEL_RECORD_PREFIX):
+        return record_id
+    if allow_media and _media_section_from_record_id(record_id):
+        return record_id
+    raise HelperError(
+        "INVALID_REFERENCE", "reference is outside the model-key namespace"
+    )
+
+
+def _operation_media_section(
+    operation: dict[str, Any], *, infer_from_reference: bool = False
+) -> str:
+    media_section = str(operation.get("media_section") or "").strip()
+    if media_section or not infer_from_reference:
+        return media_section
+    reference = operation.get("reference")
+    if isinstance(reference, str) and is_secret_reference(reference):
+        return _media_section_from_record_id(str(reference)[len(REFERENCE_PREFIX):])
+    return ""
 
 
 def _snapshot_record(
@@ -1191,12 +1228,16 @@ def _restore_snapshots(
 
 def _operation_record_id(operation: dict[str, Any]) -> str | None:
     op_type = operation.get("type")
-    if op_type in ("set", "rebind", "copy", "delete"):
-        media_section = str(operation.get("media_section") or "")
-        if op_type == "delete":
-            return _reference_record_id(operation.get("reference"))
+    if op_type in ("set", "rebind", "copy"):
+        media_section = _operation_media_section(operation)
         model_id = _operation_model_id(operation, media_section)
         return _model_record_id(model_id, media_section)
+    if op_type == "delete":
+        record_id = _reference_record_id(operation.get("reference"))
+        media_section = _media_section_from_record_id(record_id)
+        if media_section:
+            _operation_model_id(operation, media_section)
+        return record_id
     return None
 
 
@@ -1209,7 +1250,9 @@ def _apply_one_operation(
     op_type = operation.get("type")
     api_base = str(operation.get("api_base") or "")
     field_path = str(operation.get("field_path") or "models.agentos")
-    media_section = str(operation.get("media_section") or "")
+    media_section = _operation_media_section(
+        operation, infer_from_reference=op_type == "verify"
+    )
     expected = _validate_fingerprint(operation.get("expected_fingerprint"))
     if op_type == "set":
         model_id = _operation_model_id(operation, media_section)
@@ -1248,7 +1291,7 @@ def _apply_one_operation(
         model_id = _operation_model_id(operation, media_section)
         record_id = _model_record_id(model_id, media_section)
         source_reference = operation.get("source_reference")
-        _reference_record_id(source_reference)
+        _reference_record_id(source_reference, allow_media=False)
         try:
             secret = get_secret(str(source_reference), vault=vault)
         except SecretNotFoundError as exc:
@@ -1270,10 +1313,13 @@ def _apply_one_operation(
         )
         return "reference", reference, record_id
     if op_type == "verify":
+        raw_reference = operation.get("reference")
+        if raw_reference:
+            _reference_record_id(raw_reference)
         model_id = _operation_model_id(operation, media_section)
         record_id = _model_record_id(model_id, media_section)
         canonical = reference_for_record(record_id)
-        reference = operation.get("reference") or canonical
+        reference = raw_reference or canonical
         if not isinstance(reference, str) or reference != canonical:
             raise HelperError(
                 "INVALID_REFERENCE", "verify reference must be the model reference"
@@ -1303,6 +1349,9 @@ def _apply_one_operation(
     if op_type == "delete":
         reference = operation.get("reference")
         record_id = _reference_record_id(reference)
+        derived_media_section = _media_section_from_record_id(record_id)
+        if derived_media_section:
+            _operation_model_id(operation, derived_media_section)
         deleted = delete_secret(str(reference), vault=vault)
         return "deleted", deleted, record_id
     raise HelperError("INVALID_REQUEST", f"unknown operation type: {op_type!r}")
@@ -1472,12 +1521,32 @@ def resolve_model_api_keys(
             reference = item.get("reference")
             if not is_secret_reference(reference):
                 raise HelperError("INVALID_REFERENCE", "item reference must be sg://")
-            _reference_record_id(reference)
+            record_id = _reference_record_id(reference)
+            media_section = str(item.get("media_section") or "").strip()
+            if media_section:
+                try:
+                    record_id_for_media_api_key(media_section)
+                except ValueError as exc:
+                    raise HelperError("INVALID_REQUEST", str(exc)) from exc
+            else:
+                media_section = _media_section_from_record_id(record_id)
             model_id = item.get("model_id")
-            if not isinstance(model_id, str) or not model_id.strip():
-                raise HelperError(
-                    "MODEL_ID_REQUIRED", "item model_id must be a non-empty string"
-                )
+            if media_section:
+                if model_id not in (None, ""):
+                    if (
+                        not isinstance(model_id, str)
+                        or model_id.strip() != media_section
+                    ):
+                        raise HelperError(
+                            "SECRET_BINDING_MISMATCH", "model key binding mismatch"
+                        )
+                expected_model_id = ""
+            else:
+                if not isinstance(model_id, str) or not model_id.strip():
+                    raise HelperError(
+                        "MODEL_ID_REQUIRED", "item model_id must be a non-empty string"
+                    )
+                expected_model_id = model_id.strip()
             api_base = item.get("api_base")
             if not isinstance(api_base, str):
                 raise HelperError("API_BASE_REQUIRED", "item api_base must be a string")
@@ -1485,7 +1554,8 @@ def resolve_model_api_keys(
                 secret = get_secret(
                     str(reference),
                     field_path=str(item.get("field_path") or ""),
-                    expected_model_id=model_id.strip(),
+                    expected_model_id=expected_model_id,
+                    media_section=media_section,
                     expected_api_base=api_base,
                     vault=vault,
                 )
@@ -1521,9 +1591,30 @@ def read_request_from_stdin() -> dict[str, Any]:
     return parsed
 
 
+def _write_stdout(data: bytes) -> None:
+    """Write all bytes to stdout, tolerating short writes and closed pipes."""
+    remaining = data
+    while remaining:
+        try:
+            written = os.write(1, remaining)
+        except InterruptedError:
+            continue
+        except BrokenPipeError:
+            return
+        except OSError as exc:
+            if exc.errno == errno.EINTR:
+                continue
+            if exc.errno == errno.EPIPE:
+                return
+            raise
+        if written <= 0:
+            return
+        remaining = remaining[written:]
+
+
 def emit_result(result: dict[str, Any], *, code: int = 0) -> int:
     data = json.dumps(result, ensure_ascii=False)
-    os.write(1, (data + "\n").encode("utf-8"))
+    _write_stdout((data + "\n").encode("utf-8"))
     return code
 
 
@@ -1533,7 +1624,7 @@ def emit_error(exc: BaseException) -> int:
     else:
         code, message = "INTERNAL_ERROR", type(exc).__name__
     data = json.dumps({"ok": False, "error": {"code": code, "message": message}})
-    os.write(1, (data + "\n").encode("utf-8"))
+    _write_stdout((data + "\n").encode("utf-8"))
     return 1
 
 

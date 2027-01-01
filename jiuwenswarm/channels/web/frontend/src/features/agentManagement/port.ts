@@ -88,6 +88,8 @@ export interface AgentGroupListOptions {
   filter?: 'builtin' | 'builtin+hub' | 'local' | 'all';
   cache_mode?: 'prefer_cache';
   query?: string;
+  purpose?: 'organization';
+  session_id?: string;
 }
 
 export interface AgentGroupUpdateOptions {

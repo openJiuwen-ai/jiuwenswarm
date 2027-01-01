@@ -1106,6 +1106,11 @@ interface MessageItemProps {
   hideMeta?: boolean;
   contentAfterRequestId?: string;
   contentAfterOwnedExternally?: boolean;
+  /**
+   * Session the actions of an error message belong to. It follows the interactive slots of the
+   * timeline, so it is empty where none are mounted: static history previews and work blocks.
+   */
+  errorActionsSessionId?: string;
   disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
@@ -1123,6 +1128,7 @@ export const MessageItem = memo(function MessageItem({
   hideMeta = false,
   contentAfterRequestId,
   contentAfterOwnedExternally = false,
+  errorActionsSessionId = '',
   disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
@@ -1661,6 +1667,30 @@ export const MessageItem = memo(function MessageItem({
 	         />
 	       );
 	     }
+
+    // The error of a failed turn is a full-width bar; its actions sit on the right of the bar.
+    if (message.turnError) {
+      return (
+        <div className="flex flex-col my-4 animate-fade-in">
+          <div className="flex w-full items-start gap-3 rounded-lg border border-border bg-secondary px-4 py-3 text-sm">
+            <div className="min-w-0 flex-1 text-text-muted" data-testid="chat-panel-system-message-bubble">
+              {content}
+            </div>
+            {message.turnErrorRequestId && errorActionsSessionId ? (
+              <div className="shrink-0">
+                <WebUIHost
+                  slotId="message.error.actions"
+                  sessionId={errorActionsSessionId}
+                  instanceKey={message.turnErrorRequestId}
+                  layout="row"
+                />
+              </div>
+            ) : null}
+          </div>
+          {contentAfterSlot}
+        </div>
+      );
+    }
 
     return (
       <>

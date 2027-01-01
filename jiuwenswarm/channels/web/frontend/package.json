@@ -205,7 +205,8 @@
     "test:extension-command": "node tests/runExtensionCommandTests.mjs",
     "test:new-conversation-project": "tsc src/multi-session/state/newConversationProject.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/new-conversation-project --skipLibCheck --noEmitOnError && node --test tests/newConversationProject.test.mjs",
     "test:sidebar-model": "tsc src/multi-session/sidebar/sidebarMenuSchema.ts src/multi-session/sidebar/sidebarModel.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/sidebar-model --skipLibCheck --noEmitOnError && node --test tests/sidebarModel.test.mjs",
-    "test:project-directories": "node --test tests/projectDirectoryList.test.mjs",
+    "test:project-directories": "node --test tests/projectDirectoryList.test.mjs tests/projectFilePicker.test.mjs",
+    "test:project-file-picker": "node --test tests/projectFilePicker.test.mjs",
     "test:project-archive-model": "tsc src/multi-session/sidebar/projectArchiveModel.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/project-archive-model --skipLibCheck --noEmitOnError && node --test tests/projectArchiveModel.test.mjs",
     "test:new-conversation-previous-session": "esbuild src/multi-session/state/newConversationPreviousSession.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/new-conversation-previous-session/newConversationPreviousSession.mjs && node --test tests/newConversationPreviousSession.test.mjs",
     "test:auto-reviewer-events": "esbuild src/features/tool-events/toolEventNormalizer.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/auto-reviewer-events/toolEventNormalizer.mjs && esbuild src/features/historyRestore.ts --bundle --platform=node --format=esm --define:import.meta.env.DEV=false --outfile=node_modules/.cache/auto-reviewer-events/historyRestore.mjs && node --test tests/autoReviewerEvents.test.mjs",
@@ -245,6 +246,8 @@
     "test:heartbeat-cron-validation": "tsc src/components/HeartbeatPanel/heartbeatCronValidation.ts src/components/CronPanel/cronExprValidation.ts src/components/CronPanel/cronMonthAlpha.ts src/components/CronPanel/cronWeekAlpha.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-cron-validation --skipLibCheck --noEmitOnError && node --test tests/heartbeatCronValidation.test.mjs",
     "test:heartbeat-status-text": "tsc src/components/HeartbeatPanel/heartbeatStatusText.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-status-text --skipLibCheck --noEmitOnError && node --test tests/heartbeatStatusText.test.mjs",
     "test:heartbeat-automation": "tsc src/utils/heartbeatAutomation.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-automation --skipLibCheck --noEmitOnError && node --test tests/heartbeatAutomation.test.mjs",
+    "test:heartbeat-interval": "esbuild src/components/HeartbeatPanel/heartbeatInterval.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/heartbeat-interval/heartbeatInterval.mjs && node --test tests/heartbeatInterval.test.mjs",
+    "test:heartbeat-interval-ui": "esbuild tests/fixtures/heartbeatIntervalUIExports.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/heartbeat-interval-ui/exports.mjs && node --test tests/heartbeatIntervalUI.test.mjs",
     "test:cross-session-message": "esbuild src/utils/crossSessionMessage.ts src/features/historyRestore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/cross-session-message --define:import.meta.env.DEV=false && node --test tests/crossSessionMessage.test.mjs",
     "test:agent-management": "esbuild src/features/agentManagement/accessDenied.ts src/features/agentManagement/adapter.ts src/features/agentManagement/installOutcome.ts src/features/agentManagement/pendingInstallQueue.ts src/features/agentManagement/port.ts src/features/agentManagement/selection.ts src/features/agentManagement/state.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-management && node tests/buildAgentManagementLayout.mjs && node --test tests/agentManagement.test.mjs tests/agentManagementLayout.test.mjs",
     "test:agent-group-runtime-selection": "node --test tests/agentGroupRuntimeSelection.test.mjs",
@@ -378,6 +381,7 @@
     "test:personal-context-capacity": "node --test tests/personalContextCapacity.test.mjs tests/personalContextCollectionSwitchUi.test.mjs tests/personalContextModeDuringFetch.test.mjs tests/personalContextRunState.test.mjs",
     "test:ui-toast": "tsc src/components/ui/Toast/toastStore.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/ui-toast --skipLibCheck --noEmitOnError && node --test tests/uiToastStore.test.mjs",
     "test:archived-task-grouping": "esbuild src/features/workspace/archivedTaskGrouping.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/archived-task-grouping/features/workspace/archivedTaskGrouping.js && node --test tests/archivedTaskGrouping.test.mjs",
+    "test:archived-tasks": "esbuild settings/modules/archivedTasks/ArchivedTasksSettings=src/features/settings/modules/archivedTasks/ArchivedTasksSettings.tsx settings/services/SettingsServicesProvider=src/features/settings/services/SettingsServicesProvider.tsx services/webClient=src/services/webClient.ts --bundle --splitting --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/archived-tasks --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} && node --test tests/archivedTasksSettings.test.mjs",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "lint:changed": "node scripts/lint-changed.mjs",
     "preview": "vite preview",
@@ -501,5 +505,9 @@
     "unified": "11.0.5",
     "vite": "^5.0.0",
     "vite-plugin-svgr": "^4.5.0"
+  },
+  "overrides": {
+    "uuid@^8.3.0": "^11.1.1",
+    "unzipper@^0.10.11": "^0.12.5"
   }
 }

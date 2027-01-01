@@ -7,7 +7,6 @@ author_email: chengshuo5@huawei.com
 modules: []
 files:
   - scripts/local_ut/
-  - .agents/skills/local-ut/
   - tests/unit_tests/scripts/test_local_ut_proof.py
   - tests/unit_tests/common/test_rea_setup.py
   - tests/unit_tests/deploy/test_refresh_user_config.py

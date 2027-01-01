@@ -3140,11 +3140,13 @@ class SkillManager:
 
     @staticmethod
     async def handle_skills_graph_status(params: dict) -> dict:
-        """Return Skill Graph build and freshness status."""
+        """Return build progress, including graph freshness unless progress_only is true."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
-        del params
-        return await get_swarm_symphony_service().graph_status()
+        service = get_swarm_symphony_service()
+        if (params or {}).get("progress_only") is True:
+            return await service.graph_build_progress()
+        return await service.graph_status()
 
     @staticmethod
     async def handle_skills_graph_get(params: dict) -> dict:
@@ -4769,6 +4771,7 @@ class SkillManager:
                     PublishIdentity("skill", skill_name, plugin_version),
                     {"description": description, "display_name": display_name}, Path(staging),
                     exclude_paths=(zip_path,),
+                    for_publish=False,
                 )
                 shutil.copyfile(package.artifact_path, zip_path)
                 checksum = package.artifact_sha256
@@ -5436,6 +5439,8 @@ class SkillManager:
 
     async def handle_skills_team_skills_hub_publish(self, params: dict) -> dict:
         """发布 TeamSkills；成功后仅写入本地远端发布元数据."""
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_adapters import PublishValidationError
+
         auth = self._resolve_teamskills_hub_auth(params)
         if auth.get("error"):
             return {"success": False, "detail": str(auth["error"])}
@@ -5515,6 +5520,15 @@ class SkillManager:
             raise
         except Exception as exc:
             logger.error("Team Skills Hub 发布失败: %s", exc)
+            if isinstance(exc, PublishValidationError) and exc.code == "SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED":
+                from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+                return {
+                    "success": False,
+                    "detail": t("skills.publish.expert_reference_unsupported", language=resolved_runtime_language()),
+                    "detail_key": "assetPublish.errors.swarmSkillExpertReference",
+                    "code": exc.code,
+                }
             return {
                 "success": False,
                 "detail": str(exc)[:500],
@@ -9903,6 +9917,22 @@ class SkillManager:
         return hosts or list(_IMPORT_LOCAL_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
 
     @staticmethod
+    def _skill_allowed_download_hosts_configured() -> bool:
+        raw = (os.getenv("SKILL_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
+        return any(token.strip() for token in raw.split(","))
+
+    @staticmethod
+    def _get_skill_allowed_download_hosts() -> list[str]:
+        raw = (os.getenv("SKILL_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
+        hosts: list[str] = []
+        for token in raw.split(","):
+            host = token.strip().lower()
+            if not host:
+                continue
+            hosts.append(host)
+        return hosts
+
+    @staticmethod
     def _assert_team_skills_hub_download_url_allowed(download_url: str) -> None:
         parsed = urlparse(download_url)
         if parsed.scheme not in {"http", "https"}:
@@ -9936,6 +9966,51 @@ class SkillManager:
             if SkillManager._team_skills_hub_host_matches_rule(host, rule):
                 return
         raise RuntimeError(f"远程导入 URL host 不在白名单: {host}")
+
+    @staticmethod
+    def _assert_legacy_skill_download_url_allowed(download_url: str) -> None:
+        """旧环境未配置 SKILL_ALLOWED_DOWNLOAD_HOSTS 时，沿用 import-local / TeamSkillsHub 白名单。"""
+        errors: list[str] = []
+        for checker in (
+            SkillManager._assert_import_local_download_url_allowed,
+            SkillManager._assert_team_skills_hub_download_url_allowed,
+        ):
+            try:
+                checker(download_url)
+                return
+            except RuntimeError as exc:
+                errors.append(str(exc))
+        host = (urlparse(download_url).hostname or "").strip().lower() or "unknown"
+        raise RuntimeError(
+            f"skill 下载 URL 主机不在白名单: {host}"
+            + (f" ({errors[0]})" if errors else "")
+            + "，请在 SKILL_ALLOWED_DOWNLOAD_HOSTS 中配置该主机"
+        )
+
+    @staticmethod
+    def _assert_skill_env_download_url_allowed(download_url: str) -> None:
+        if not SkillManager._skill_allowed_download_hosts_configured():
+            SkillManager._assert_legacy_skill_download_url_allowed(download_url)
+            return
+        parsed = urlparse(str(download_url or "").strip())
+        if parsed.scheme != "https":
+            raise RuntimeError("skill 下载 URL 必须使用 HTTPS")
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            raise RuntimeError("skill 下载 URL 缺少主机名")
+        if parsed.username or parsed.password:
+            raise RuntimeError("skill 下载 URL 不能包含用户信息")
+        for rule in SkillManager._get_skill_allowed_download_hosts():
+            if rule.startswith("."):
+                if host.endswith(rule):
+                    return
+                continue
+            if SkillManager._team_skills_hub_host_matches_rule(host, rule):
+                return
+        raise RuntimeError(
+            f"skill 下载 URL 主机不在白名单: {host}"
+            "，请在 SKILL_ALLOWED_DOWNLOAD_HOSTS 中配置该主机"
+        )
 
     @staticmethod
     def _get_import_local_forbidden_roots() -> list[Path]:
@@ -13478,7 +13553,12 @@ class SkillManager:
         *,
         allowed_hosts: tuple[str, ...] | None = None,
     ) -> None:
-        """校验 SkillHub / 远程归档下载 URL 的协议和主机白名单。"""
+        """校验 SkillHub / 远程归档下载 URL 的协议和主机白名单。
+
+        传入 ``allowed_hosts`` 时按技能源 ``download_policy`` 校验（SPI）。
+        未传入时优先按 ``SKILL_ALLOWED_DOWNLOAD_HOSTS`` 校验；该变量未配置时
+        回落 import-local / TeamSkillsHub 白名单，兼容旧环境升级。
+        """
         if allowed_hosts:
             parsed = urlparse(str(download_url or "").strip())
             host = (parsed.hostname or "").strip().lower()
@@ -13497,22 +13577,7 @@ class SkillManager:
                     "，请在来源 download_policy.allowed_hosts 中配置该主机"
                 )
             return
-        errors: list[str] = []
-        for checker in (
-            self._assert_import_local_download_url_allowed,
-            self._assert_team_skills_hub_download_url_allowed,
-        ):
-            try:
-                checker(download_url)
-                return
-            except RuntimeError as exc:
-                errors.append(str(exc))
-        host = (urlparse(download_url).hostname or "").strip().lower() or "unknown"
-        raise RuntimeError(
-            f"skill 下载 URL 主机不在白名单: {host}"
-            + (f" ({errors[0]})" if errors else "")
-            + "，请在来源 download_policy.allowed_hosts 中配置该主机"
-        )
+        self._assert_skill_env_download_url_allowed(download_url)
 
     @staticmethod
     def _normalize_skill_permissions(skill_dir: Path) -> None:

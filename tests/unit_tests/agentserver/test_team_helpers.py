@@ -1004,6 +1004,8 @@ def _runtime_followup_request(
     session_id: str,
     request_id: str,
     params: dict[str, Any] | None = None,
+    *,
+    persistent: bool = False,
 ) -> AgentRequest:
     """Build a follow-up request shaped like a real Runtime-submitted one.
 
@@ -1030,7 +1032,9 @@ def _runtime_followup_request(
         request_id=request_id,
         work_kind=SessionWorkKind.TEAM_REQUEST,
         channel_id="web",
-        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.NONE),
+        details=TeamExecutionDetails(
+            waiter_kind=TeamWaiterKind.PERSISTENT if persistent else TeamWaiterKind.NONE,
+        ),
     )
     return AgentRequest(
         request_id=request_id,
@@ -3829,7 +3833,9 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("first_outcome", ["success", "error", "cancel", "before_publication", "after_publication"])
+@pytest.mark.parametrize(
+    "first_outcome", ["success", "stale_waiter", "error", "cancel", "before_publication", "after_publication"],
+)
 async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, first_outcome):
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
         HOST_USER_ORIGIN_EXTERNAL,
@@ -3964,10 +3970,14 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
         monkeypatch.setattr(team_helpers, "_persist_team_notice", persist_notice)
 
     async def _submit(request_id, query):
-        request = AgentRequest(
-            session_id=session_id, request_id=request_id, channel_id="web",
-            metadata={}, params={"mode": "team"}, user_id="owner",
-        )
+        if first_outcome == "stale_waiter":
+            # Runtime classified both requests before the first waiter was registered.
+            request = _runtime_followup_request(session_id, request_id, persistent=True)
+        else:
+            request = AgentRequest(
+                session_id=session_id, request_id=request_id, channel_id="web",
+                metadata={}, params={"mode": "team"}, user_id="owner",
+            )
         if request_id == "req-gold":
             second_entered.set()
         inputs = {"query": query}
@@ -6248,6 +6258,68 @@ async def test_npc_team_stream_only_exposes_final_speech_and_turn_status(monkeyp
     )
     chunks = [chunk.payload async for chunk in team_helpers.process_team_message_stream(request, {}, None)]
     assert chunks == list(events[-2:])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("npc_team", [False, True])
+@pytest.mark.parametrize(
+    "scenario,notice_type,request_prefix",
+    [
+        ("requested_team_size", "requested_team_size", "team-size-"),
+        ("team_quota", "team_quota", "team-quota-"),
+    ],
+)
+async def test_enterprise_team_notice_history_skips_pipeline_duplicates_and_keeps_npc_team(
+    monkeypatch, _record_unattended_team_history, npc_team, scenario, notice_type, request_prefix,
+):
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def get_smart_permission_session(session_id):
+            return None
+
+    async def _prepare(**kwargs):
+        return team_helpers._FirstTeamRequestPreparation(
+            recovered_runtime=False, query=kwargs["query"], hide_dm=False, debug=False,
+        )
+
+    async def _fake_run_team_store(_func, *_args):
+        return ("团队配额已满", None)
+
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: _FakeManager())
+    monkeypatch.setattr(team_helpers, "_prepare_first_team_request", _prepare)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr("jiuwenswarm.common.team_runtime_registry.get_existing_team_manager", lambda: None)
+    monkeypatch.setattr("jiuwenswarm.infrastructure.db.team_store_actor.run_team_store", _fake_run_team_store)
+    if scenario == "requested_team_size":
+        monkeypatch.setattr(
+            team_helpers, "_explicit_team_size_refusal",
+            lambda *_a, **_kw: ("请求人数超限", {"kind": "requested_team_size"}),
+        )
+    else:
+        monkeypatch.setattr(team_helpers, "_explicit_team_size_refusal", lambda *_a, **_kw: None)
+    request = AgentRequest(
+        session_id="sess-team-notice-history",
+        request_id="req-team-notice",
+        channel_id="cli",
+        metadata={},
+        params={"mode": "team"},
+        trusted_runtime_binding={"app_role_team": True} if npc_team else None,
+    )
+    chunks = [
+        chunk.payload
+        async for chunk in team_helpers.process_team_message_stream(request, {"query": "创建团队"}, object())
+    ]
+    notices = [payload for payload in chunks if payload and payload.get("event_type") == "chat.notice"]
+    if npc_team:
+        assert not notices
+        assert len(_record_unattended_team_history) == 1
+        record = _record_unattended_team_history[0]
+        assert record["request_id"] == f"{request_prefix}req-team-notice"
+        assert record["event_type"] == "chat.notice"
+        assert record["extra"]["notice_type"] == notice_type
+    else:
+        assert len(notices) == 1 and notices[0]["notice_type"] == notice_type
+        assert _record_unattended_team_history == []
 
 
 @pytest.mark.anyio

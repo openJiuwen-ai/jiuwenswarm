@@ -5924,6 +5924,8 @@ async def _process_team_message_stream(
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
     npc_team = (getattr(request, "trusted_runtime_binding", None) or {}).get("app_role_team") is True
+    # npc_team drops chat.notice before the unified history writer, so the
+    # quota-notice early returns below persist explicitly only for npc_team.
     _a2ui_turn = None
     try:
         if npc_team:
@@ -6240,13 +6242,14 @@ async def _process_team_message_stream(
                 "code": QUOTA_EXCEEDED,
                 "quota": quota,
             }
-            _persist_team_notice(
-                channel_id,
-                session_id,
-                request_id=f"team-size-{rid}",
-                content=content,
-                event=event,
-            )
+            if npc_team:
+                _persist_team_notice(
+                    channel_id,
+                    session_id,
+                    request_id=f"team-size-{rid}",
+                    content=content,
+                    event=event,
+                )
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=channel_id,
@@ -6280,13 +6283,14 @@ async def _process_team_message_stream(
                         "message": notice,
                         "code": QUOTA_EXCEEDED,
                     }
-                    _persist_team_notice(
-                        channel_id,
-                        session_id,
-                        request_id=f"team-quota-{rid}",
-                        content=notice,
-                        event=event,
-                    )
+                    if npc_team:
+                        _persist_team_notice(
+                            channel_id,
+                            session_id,
+                            request_id=f"team-quota-{rid}",
+                            content=notice,
+                            event=event,
+                        )
                     yield AgentResponseChunk(
                         request_id=rid,
                         channel_id=channel_id,
@@ -6554,13 +6558,14 @@ async def _process_team_message_stream(
                             "default": default,
                         },
                     }
-                    _persist_team_notice(
-                        channel_id,
-                        session_id,
-                        request_id=f"team-predefined-size-{rid}",
-                        content=content,
-                        event=event,
-                    )
+                    if npc_team:
+                        _persist_team_notice(
+                            channel_id,
+                            session_id,
+                            request_id=f"team-predefined-size-{rid}",
+                            content=content,
+                            event=event,
+                        )
                     yield AgentResponseChunk(
                         request_id=rid,
                         channel_id=channel_id,
@@ -6957,14 +6962,12 @@ async def _process_team_message_stream(
                 "has_interactive_waiter",
                 None,
             )
+            # Runtime may have classified this request before the first waiter registered.
             needs_interactive_waiter = (
-                waiter_kind is TeamWaiterKind.PERSISTENT
-                if has_execution_context
-                else (
-                    not is_bounded_round
-                    and callable(has_interactive_waiter)
-                    and not has_interactive_waiter(session_id)
-                )
+                not is_bounded_round
+                and (not has_execution_context or waiter_kind is TeamWaiterKind.PERSISTENT)
+                and callable(has_interactive_waiter)
+                and not has_interactive_waiter(session_id)
             )
             from jiuwenswarm.enterprise.edition import is_enterprise
             from jiuwenswarm.enterprise.team.session_live import (
@@ -7952,6 +7955,36 @@ async def _wait_for_approval_owner(team_name: str, session_id: str, answer: Any,
     return False
 
 
+def _is_group_chat_team_spec(team_spec: Any) -> bool:
+    """Return True when the running TeamSpec represents a SwarmChat group."""
+    if getattr(team_spec, "conversation_mode", None) == "group_chat":
+        return True
+    metadata = getattr(team_spec, "metadata", None) or {}
+    if "group_members" in metadata:
+        return True
+    context = getattr(team_spec, "build_context", None)
+    request_metadata = getattr(context, "request_metadata", None) or {}
+    return request_metadata.get("type") == "group_chat"
+
+
+def _should_drop_stream_ask_user_question(
+    parsed: dict[str, Any],
+    *,
+    is_leader: bool,
+    is_group_chat_stream: bool,
+    session_id: str,
+) -> bool:
+    """Drop raw stream question frames that stay hidden or are published by GroupQuestions."""
+    if parsed.get("event_type") != "chat.ask_user_question":
+        return False
+    is_permission = parsed.get("source") == "permission_interrupt"
+    if not is_leader and not is_permission:
+        return True
+    if is_group_chat_stream and is_permission:
+        return parsed.get("group_id") != session_id
+    return False
+
+
 async def _consume_stream_with_query(
     channel_id: str | None,
     session_id: str,
@@ -7993,6 +8026,7 @@ async def _consume_stream_with_query(
     # only emits what is new. See _announce_team_roster.
     announced_members: set[str] = set()
     roster_team_name = str(getattr(team_spec, "team_name", "") or "")
+    is_group_chat_stream = _is_group_chat_team_spec(team_spec)
     npc_team = (getattr(team_spec, "metadata", None) or {}).get("app_role_team") is True
     npc_titles = {
         member.member_name: member.display_name for member in team_spec.predefined_members
@@ -8489,11 +8523,16 @@ async def _consume_stream_with_query(
                 if _is_duplicate_ask_user_question(parsed, emitted_ask_user_request_ids):
                     continue
                 # Teammate questions stay off the frontend, except the user
-                # permission card, which keeps the member identity.
-                if (
-                    not is_leader
-                    and parsed.get("event_type") == "chat.ask_user_question"
-                    and parsed.get("source") != "permission_interrupt"
+                # permission card in non-group Team sessions, which keeps the
+                # member identity. Group chat members publish permission_interrupt
+                # cards via GroupPermissionInterruptRail -> GroupQuestions (with
+                # group_id), so raw team-stream permission_interrupt frames without
+                # group_id are dropped without touching unwrapped rails.
+                if _should_drop_stream_ask_user_question(
+                    parsed,
+                    is_leader=is_leader,
+                    is_group_chat_stream=is_group_chat_stream,
+                    session_id=session_id,
                 ):
                     continue
                 parsed["rid"] = round_id

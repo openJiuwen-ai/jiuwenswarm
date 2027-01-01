@@ -27,6 +27,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, PlainScalarString
 
 from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
+from jiuwenswarm.common.custom_reasoning import prepare_profile_update
 from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
     KV_CACHE_AFFINITY_ENABLED_KEY,
@@ -40,6 +41,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
 from jiuwenswarm.common.kv_cache_affinity_config import (
     get_default_model_provider as resolve_default_model_provider,
 )
+from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
 from jiuwenswarm.common.model_config_validation import (
     MODEL_TIMEOUT_FIELDS,
     invalid_model_execution_fields,
@@ -678,7 +680,7 @@ def _read_with_retry(
             with open(filepath, "r", encoding="utf-8") as f:
                 from jiuwenswarm.common.yaml_utils import safe_yaml_load
 
-                parsed = safe_yaml_load(f) or {}
+                parsed = safe_yaml_load(normalize_logging_paths_yaml(f.read())) or {}
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
                     _YAML_PARSE_CACHE[cache_key] = _ParsedYaml(stamp, deepcopy(parsed))
@@ -1270,7 +1272,7 @@ def load_yaml_round_trip(config_path: Path):
     # Windows readers deny replacement while their file handle is open. Parsing
     # ruamel's full document can outlive the writer's retry window, so release
     # the handle after taking a complete snapshot, before constructing YAML nodes.
-    return rt.load(config_path.read_text(encoding="utf-8"))
+    return rt.load(normalize_logging_paths_yaml(config_path.read_text(encoding="utf-8")))
 
 
 def serialize_yaml_round_trip(data: Any) -> str:
@@ -2819,6 +2821,8 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
         value = saved.pop(key)
         if value or value in (None, ""):
             mcc[key] = str(value) if value else value
+    if "extensions" in saved:
+        mcc["extensions"] = saved.pop("extensions")
     temp = saved.pop("temperature", None)
     # An empty string means "unset" (same as models.replace_all); float("") raises.
     if temp is not None and not (isinstance(temp, str) and not temp.strip()):
@@ -2948,10 +2952,12 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
                 _protect_model_key(saved, current)
                 saved = _merge_model_update(current, saved)
                 prepare_model_affinity_update(saved, current, entry)
+                prepare_profile_update(saved, current, client_update)
                 defaults[index] = saved
                 break
         else:
             prepare_model_affinity_update(saved, {}, entry)
+            prepare_profile_update(saved, {}, client_update)
             defaults.append(saved)
             _remove_initial_model_placeholder(candidate, saved)
             _protect_model_key(saved, {})

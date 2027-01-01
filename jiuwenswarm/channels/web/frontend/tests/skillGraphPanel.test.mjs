@@ -117,6 +117,26 @@ test('opening the graph with orchestration disabled is quiet and keeps the build
   }
 });
 
+test('restoring the graph and polling idle or active builds request progress only', async (t) => {
+  const statusCalls = [];
+  const app = await setup(t, async (method, params, options) => {
+    if (method === 'skills.graph.status') statusCalls.push({ params, signal: options.signal });
+    if (method === 'skills.retrieval.status') return retrievalStatus;
+    return { success: true };
+  });
+  try {
+    await app.render(true);
+    assert.ok(statusCalls.some(({ signal }) => signal), 'restore request');
+    assert.ok(statusCalls.some(({ signal }) => !signal), 'idle poll');
+    const initialCalls = statusCalls.length;
+    await act(async () => app.getPanel().startIncrementalBuild());
+    assert.ok(statusCalls.length > initialCalls, 'active build poll');
+    for (const { params } of statusCalls) assert.deepEqual(params, { progress_only: true });
+  } finally {
+    await app.dispose();
+  }
+});
+
 test('a graph build can start when enabling orchestration with retrieval disabled', async (t) => {
   const calls = [];
   const app = await setup(t, async (method) => {

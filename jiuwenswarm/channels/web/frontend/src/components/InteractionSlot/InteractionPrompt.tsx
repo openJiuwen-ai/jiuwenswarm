@@ -29,6 +29,8 @@ const MAX_PAGES = 4;
 
 interface InteractionPromptProps {
   pending: AskUserQuestionPayload;
+  conversationId?: string;
+  teamLabel?: string;
   echoAnswer?: boolean;
   variant?: 'composer';
   onSubmit: (requestId: string, answers: UserAnswer[], source?: string) => Promise<boolean>;
@@ -86,7 +88,9 @@ function inlineChoices(text: string) {
   }
 }
 
-export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, variant, legacyCardAnchors = false }: InteractionPromptProps) {
+export function InteractionPrompt({
+  pending, onSubmit, conversationId, teamLabel, echoAnswer = true, variant, legacyCardAnchors = false,
+}: InteractionPromptProps) {
   const { t } = useTranslation();
   const addMessage = useChatStore((s) => s.addMessage);
   const isSwarmflowHuman = pending.source === 'swarmflow_human';
@@ -304,7 +308,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
       setSubmitting(true);
       const nextStates = overrides ?? statesRef.current;
       if (withEcho && echoAnswer) {
-        const sid = useChatStore.getState().activeSessionId;
+        const sid = conversationId ?? useChatStore.getState().activeSessionId;
         if (sid) {
           const message: Message = {
             id: `qa-summary-${pending.request_id || Date.now()}`,
@@ -321,7 +325,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
         pending.source,
       ).finally(() => setSubmitting(false));
     },
-    [submitting, pending, buildSummary, buildAnswers, addMessage, onSubmit, echoAnswer],
+    [submitting, pending, buildSummary, buildAnswers, addMessage, onSubmit, echoAnswer, conversationId],
   );
 
   const goPrev = useCallback(() => setPage((p) => Math.max(0, p - 1)), []);
@@ -402,6 +406,7 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
         <div className="ix-prompt__title" data-testid="interaction-slot-ix-title">
           <FileText size={15} strokeWidth={2} className="ix-prompt__title-icon" data-testid="interaction-slot-ix-title-icon" />
           <span data-testid="interaction-slot-ix-title-text">
+            {teamLabel && `${teamLabel} · `}
             {swarmflowPrefix}{variant === 'composer' ? t('interactionPrompt.title') : current.header || t('interactionPrompt.title')}
           </span>
         </div>

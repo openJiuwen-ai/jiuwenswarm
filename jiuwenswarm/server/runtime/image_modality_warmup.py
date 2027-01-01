@@ -56,10 +56,13 @@ logger = logging.getLogger(__name__)
 _WARMUP_TOTAL_TIMEOUT_SECONDS = 30.0
 
 
-def _format_probe_key(key: tuple[str, str]) -> str:
+_ProbeKey = tuple[str, str, str]
+
+
+def _format_probe_key(key: _ProbeKey) -> str:
     """Render a probe cache key for a log line."""
-    api_base, model_name = key
-    return f"api_base={api_base!r} model_name={model_name!r}"
+    api_base, model_name, api_mode = key
+    return f"api_base={api_base!r} model_name={model_name!r} api_mode={api_mode!r}"
 
 
 def _entry_label(origin: str, index: int, entry: dict[str, Any]) -> str:
@@ -79,7 +82,7 @@ def _entry_label(origin: str, index: int, entry: dict[str, Any]) -> str:
 class _ProbeTarget:
     """One probe cache key and every configuration entry that resolved to it."""
 
-    key: tuple[str, str]
+    key: _ProbeKey
     model: Model
     model_client_config: dict[str, Any]
     labels: list[str]
@@ -110,7 +113,7 @@ def _declared_image_support(target: _ProbeTarget) -> bool | None:
     return None
 
 
-def _enumerate_probe_targets(config_base: dict[str, Any]) -> dict[tuple[str, str], _ProbeTarget]:
+def _enumerate_probe_targets(config_base: dict[str, Any]) -> dict[_ProbeKey, _ProbeTarget]:
     """Group every configured model entry by the probe cache key it resolves to.
 
     Each entry is logged with the key it produced. The start-up log therefore
@@ -133,7 +136,7 @@ def _enumerate_probe_targets(config_base: dict[str, Any]) -> dict[tuple[str, str
     )
     logger.info("[ImageModalityWarmup] enumerating %d configured model entry(ies)", len(entries))
 
-    targets: dict[tuple[str, str], _ProbeTarget] = {}
+    targets: dict[_ProbeKey, _ProbeTarget] = {}
     counters = {"models.defaults": 0, "models.agentos": 0}
     for entry in entries:
         model_client_config = entry.get("model_client_config") or {}
@@ -236,7 +239,7 @@ def _neutralize_contested_target(target: _ProbeTarget) -> bool:
 def _build_probe_models(config_base: dict[str, Any]) -> list[Model]:
     """Build one Model per distinct probe cache key in ``models.defaults``.
 
-    The probe verdict is cached by ``(api_base, model_name)``. That key is
+    The probe verdict is cached by ``(api_base, model_name, api_mode)``. That key is
     computed after environment substitution, so entries written as different
     things can still land on one key. Such entries are probed once, and the
     probe then sends none of their request configuration. See

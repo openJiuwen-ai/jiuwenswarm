@@ -1,13 +1,20 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Swarm-managed enrollment for the shared document runtime."""
+"""Swarm-managed enrollment for collective memory."""
 
 import asyncio
+import hashlib
+import json
 import logging
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
+from threading import Lock
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_local_rejoin_lock = Lock()
 
 
 def supports_team_memory_membership() -> bool:
@@ -90,8 +97,6 @@ class _ManagedMembershipClient:
 @asynccontextmanager
 async def _membership_client(config=None, *, create=False, sdk_media_globals=None, managed_only=True):
     """Open a host-only management lease through the configured transport."""
-    from pathlib import Path
-
     from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
     from . import jiuwen_rail_builder as builder
@@ -133,7 +138,7 @@ async def _membership_client(config=None, *, create=False, sdk_media_globals=Non
         client = builder.trusted_http_client(options, {})
         try:
             await client.initialize()
-            if not client.collective_document:
+            if not (client.collective_document or getattr(client, "collective_index", False) is True):
                 yield None
                 return
             yield client, _admin_context(org, http=True), (org, space, user)
@@ -172,6 +177,8 @@ async def _prepare_members(config, coordinates, agents, *, sdk_media_globals=Non
             if lease is None:
                 return False
             client, admin, (org, space, user) = lease
+            if coordinates.get("team") and builder.get_jiuwen_builtin_mode(config) == "local":
+                await asyncio.to_thread(_restore_local_group, config, coordinates["team"], agents, retry=True)
             await _enroll_members(
                 client, org=org, space=space, user=user, agents=agents or (project_agent,),
                 project_agent=project_agent, coordinates=coordinates,
@@ -272,6 +279,167 @@ def apply_membership_change(api: Any, org: str, user: str, kind: str, subject: s
             api.remove_collective_members(dimension, [target], security=admin)
 
 
+def _package_memory_config() -> dict:
+    # The Worker may have connected Local since the package manager last read the configuration.
+    from . import jiuwen_rail_builder as builder
+    from .config import clear_config_cache
+
+    clear_config_cache()
+    return builder.load_memory_config()
+
+
+def restore_expert_group_memory(group: str, templates: Iterable[str]) -> None:
+    """Restore a validated roster only on the transition to installed."""
+    from jiuwenswarm.common.memory_config import uses_personal_memory_service
+    from jiuwenswarm.common.team_memory_binding import expert_memory_subject, team_memory_key
+    from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+    from . import jiuwen_rail_builder as builder
+
+    if not uses_personal_memory_service():
+        return
+    config = _package_memory_config()
+    if builder.get_jiuwen_builtin_mode(config) != "local":
+        managed_memory_http.restore_group_members(group, templates)
+        return
+    if not builder.is_jiuwen_builtin_memory(config) or not builder.local_memory_install_id(
+        builder.get_jiuwen_builtin_config(config),
+    ):
+        return
+    team = team_memory_key(*builder.get_collective_memory_owner(config), group)
+    agents = ("main_agent", *(expert_memory_subject(group, name) for name in templates))
+    _restore_local_group(config, team, agents)
+
+
+def _local_rejoin_path(install_id: str, team: str) -> Path:
+    from jiuwenswarm.common.paths import get_agent_root_dir
+
+    key = hashlib.sha256(json.dumps([install_id, team]).encode()).hexdigest()[:32]
+    return get_agent_root_dir() / "memory" / "local-rejoin" / f"{key}.json"
+
+
+def _read_local_rejoin(path: Path) -> tuple[str, list[str]] | None:
+    """Read a pending roster under the rejoin lock, discarding only malformed records."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        record = json.loads(data)
+    except (ValueError, RecursionError):
+        record = None
+    match record:
+        case [str() as connector, list() as agents]:
+            if connector and all(isinstance(name, str) and name for name in agents):
+                return connector, agents
+    logger.warning("Discarding Local Team memory restoration: invalid pending roster")
+    path.unlink(missing_ok=True)
+    return None
+
+
+def _cancel_local_rejoin(config: dict, team: str, subject: str = "") -> None:
+    """A later removal takes precedence over a pending reinstall."""
+    from jiuwenswarm.common.config_persistence import atomic_write
+
+    from . import jiuwen_rail_builder as builder
+
+    install_id = builder.local_memory_install_id(builder.get_jiuwen_builtin_config(config))
+    path = _local_rejoin_path(install_id, team)
+    with _local_rejoin_lock:
+        if not subject:
+            path.unlink(missing_ok=True)
+            return
+        record = _read_local_rejoin(path)
+        if record is None:
+            return
+        connector, agents = record
+        if subject in agents:
+            agents = [name for name in agents if name != subject]
+            atomic_write(path, json.dumps([connector, agents]).encode())
+
+
+def _restore_local_group(config: dict, team: str, agents: tuple[str, ...], *, retry: bool = False) -> None:
+    """Queue an install or retry it on the first Team turn with a live Local service."""
+    from jiuwenswarm.common.config_persistence import atomic_write
+
+    from . import jiuwen_rail_builder as builder
+
+    settings = builder.get_jiuwen_builtin_config(config)
+    install_id = builder.local_memory_install_id(settings)
+    if not install_id or Path(install_id).name != install_id or install_id in {".", ".."}:
+        return
+    queued = retry
+    try:
+        path = _local_rejoin_path(install_id, team)
+        if retry and not path.is_file():
+            return
+        with _local_rejoin_lock:
+            from jiuwen_memory_entry.local.install import select_install
+            from jiuwenswarm.server.runtime.memory_local_service import resolve_local_memory_home
+
+            home = resolve_local_memory_home(settings)
+            install = select_install(home, "jiuwenswarm", install_id=install_id)
+            if install is None or install.state != "connected" or not install.connector_id:
+                return
+            if retry:
+                record = _read_local_rejoin(path)
+                if record is None:
+                    return
+                connector, pending = record
+                if connector != install.connector_id:
+                    logger.warning("Discarding Local Team memory restoration: connector changed")
+                    path.unlink(missing_ok=True)
+                    return
+                agents = tuple(name for name in agents if name in pending)
+            else:
+                atomic_write(path, json.dumps([install.connector_id, agents]).encode())
+                queued = True
+            if _rejoin_departed_members(home, install, team, agents):
+                path.unlink(missing_ok=True)
+    except Exception as exc:
+        if not queued:
+            # The package manager reports installation failures before a retry file exists.
+            raise
+        logger.warning("Local Team memory restoration deferred (%s)", type(exc).__name__)
+
+
+def _rejoin_departed_members(home, install, team: str, agents: Iterable[str]) -> bool:
+    """Use the installed project's management endpoint without starting a Local service."""
+    from jiuwen_memory.api import Member, Scope
+    from jiuwen_memory_entry.local.client import ServiceClient
+    from jiuwen_memory_entry.local.discovery import live_discovery
+
+    instance = live_discovery(home)
+    if instance is None:
+        return False
+    token = (home.installs_dir / install.install_id / "token").read_text(encoding="utf-8").strip()
+    client = ServiceClient(instance, token, timeout=2.0)
+    status = client.status()
+    if not client.matches_installation(status, install.install_id, {
+        "actor": asdict(install.actor), "project": install.project, "connector_id": install.connector_id,
+    }):
+        raise RuntimeError("Local installation identity changed")
+    org, space, user = install.actor.org, install.project, install.actor.user
+    dimension = _dimension_type()(org, space, "team", team)
+
+    # The adapter only exposes the active roster. Query departures explicitly
+    # so installing a new group cannot grant access to a new subject.
+    def call(verb: str, **fields: Any) -> Any:
+        code, result = client.post("/local/swarm/collective", {
+            "verb": verb, "dimension": asdict(dimension), **fields,
+        })
+        if code != 200:
+            raise RuntimeError(f"Local membership request failed ({code})")
+        return result
+
+    departed = [row["scope"] for row in call("list_collective_members", status="departed")]
+    scopes = [Scope(org=org, space=space, user=user, agent=name) for name in agents]
+    members = [asdict(Member(scope)) for scope in scopes if asdict(scope) in departed]
+    if members:
+        call("add_collective_members", members=members)
+    return True
+
+
 async def _revoke_membership(kind: str, subject: str, *, config: dict | None = None,
                              team: str = "", project: str = "") -> None:
     from jiuwenswarm.enterprise import is_enterprise
@@ -281,7 +449,7 @@ async def _revoke_membership(kind: str, subject: str, *, config: dict | None = N
 
     if is_enterprise():
         return
-    config = builder.load_memory_config() if config is None else config
+    config = _package_memory_config() if config is None else config
     if not builder.is_jiuwen_builtin_memory(config):
         return
     if builder.get_jiuwen_builtin_mode(config) == "local":
@@ -300,6 +468,11 @@ async def _revoke_local_membership(kind: str, subject: str, config: dict, *,
 
     from . import jiuwen_rail_builder as builder
 
+    if kind == "group":
+        team = team_memory_key(*builder.get_collective_memory_owner(config), subject)
+        await asyncio.to_thread(_cancel_local_rejoin, config, team)
+    elif kind == "member" and team:
+        await asyncio.to_thread(_cancel_local_rejoin, config, team, subject)
     dimension_type = _dimension_type()
     async with asyncio.timeout(10), _membership_client(config) as lease:
         if lease is None:
@@ -311,8 +484,7 @@ async def _revoke_local_membership(kind: str, subject: str, config: dict, *,
         membership, admin, (org, space, user) = lease
         if kind == "group":
             # Same key the team was enrolled under; the Local space is the installed project.
-            group_team = team_memory_key(*builder.get_collective_memory_owner(config), subject)
-            dimension = dimension_type(org, space, "team", group_team)
+            dimension = dimension_type(org, space, "team", team)
             targets = await membership.active_collective_members(dimension, admin)
             if targets:
                 await membership.detach_collective(dimension, targets, admin)

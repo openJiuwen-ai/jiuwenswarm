@@ -16,6 +16,7 @@ import pytest
 from openjiuwen.core.events import Event, ExtensionEventBus, HandlerLevel
 
 from jiuwenswarm.extensions_v2 import assembly
+from jiuwenswarm.server.ipc.startup import startup_acceptance
 from jiuwenswarm.server.runtime import memory_local_service
 from jiuwenswarm.server.runtime.memory_local_service import LocalMemoryServiceOwner
 from jiuwenswarm.server.worker import capabilities, lifecycle, runtime_host, service
@@ -489,26 +490,45 @@ async def test_cancelled_startup_is_retained_until_worker_close(tmp_path, monkey
         await owner.close()
 
 
+@pytest.fixture
+def local_child(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.memory import local_connection
+
+    home = SimpleNamespace(root=tmp_path, service_config=tmp_path / "service.yaml", run_dir=tmp_path / "run")
+    home.service_config.write_text("{}", encoding="utf-8")
+    child = Mock(instance=None, home=home)
+    child.closed_status.return_value = None
+    child.force_stop.return_value = {"state": "killed"}
+    monkeypatch.setattr(memory_local_service, "_load_local_service", lambda: Mock(return_value=child))
+    monkeypatch.setattr(memory_local_service, "resolve_local_memory_home", lambda settings: home)
+    monkeypatch.setattr(local_connection, "ensure_local_memory_connection", lambda *a, **kw: {"install_id": "test"})
+    monkeypatch.setattr(local_connection, "sync_local_memory_default_model", lambda *a, **kw: None)
+    return child
+
+
 @pytest.mark.asyncio
-async def test_local_timeout_reaps_child_once():
-    service = Mock()
-    service.closed_status.return_value = None
-    service.force_stop.return_value = {"state": "killed"}
+async def test_local_timeout_reaps_child_once(local_child):
+    loop_thread = threading.get_ident()
+
+    def forced():
+        assert threading.get_ident() != loop_thread
+        local_child.request_stop.assert_called_once()
+        return {"state": "killed"}
+
+    local_child.force_stop.side_effect = forced
     owner = LocalMemoryServiceOwner()
-    owner._owner = service
+    await owner.prepare({}, {"managed": True})
     await owner.close(timeout=0.01)
     await owner.close()
-    service.request_stop.assert_called_once()
-    service.force_stop.assert_called_once()
+    local_child.request_stop.assert_called_once()
+    local_child.force_stop.assert_called_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["drain", "load", "cancelled"])
-async def test_worker_exit_reaps_local_child_when_runtime_shutdown_is_skipped(monkeypatch, failure):
-    child = Mock()
-    child.force_stop.return_value = {"state": "killed"}
+async def test_worker_exit_reaps_local_child_when_runtime_shutdown_is_skipped(monkeypatch, failure, local_child):
     owner = LocalMemoryServiceOwner()
-    owner._owner = child
+    await owner.prepare({}, {"managed": True})
     monkeypatch.setattr(memory_local_service, "local_memory_service", owner)
     source = SimpleNamespace(start=AsyncMock(), accept=AsyncMock(side_effect=asyncio.CancelledError), close=AsyncMock())
     monkeypatch.setattr(service, "_reap_owned_subprocesses", Mock())
@@ -526,21 +546,76 @@ async def test_worker_exit_reaps_local_child_when_runtime_shutdown_is_skipped(mo
     else:
         with pytest.raises(RuntimeError if failure == "drain" else asyncio.CancelledError):
             await worker
-    child.force_stop.assert_called_once()
+    local_child.request_stop.assert_called_once()
+    local_child.force_stop.assert_called_once()
     source.close.assert_awaited()
 
 
 @pytest.mark.asyncio
-async def test_worker_deadline_before_shutdown_event():
-    service = Mock()
-    service.force_stop.return_value = {"state": "killed"}
+async def test_worker_deadline_before_shutdown_event(local_child):
     owner = LocalMemoryServiceOwner()
-    owner._owner = service
+    await owner.prepare({}, {"managed": True})
+    owner.force_stop()
     owner.force_stop()
     await owner.close()
-    service.force_stop.assert_called_once()
+    local_child.request_stop.assert_called_once()
+    local_child.force_stop.assert_called_once()
     with pytest.raises(RuntimeError, match="stopping"):
         await owner.prepare({}, {"managed": True})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_fails", [False, True])
+async def test_cancel_during_local_force_stop_preserves_fatal_exit(monkeypatch, stop_fails):
+    incoming = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    stopping = asyncio.Event()
+    release = threading.Event()
+    fatal = service.WorkerForceExit("dispatch still running")
+    trace = Mock()
+    beat = service.LoopBeat()
+    close_tracking = Mock(wraps=beat.close_tracking)
+    monkeypatch.setattr(beat, "close_tracking", close_tracking)
+    monkeypatch.setattr(service, "LoopBeat", lambda: beat)
+    monkeypatch.setattr(service, "_trace_lifecycle", lambda state: trace)
+    monkeypatch.setattr(service, "_load_runtime", AsyncMock())
+    monkeypatch.setattr(service, "_close_worker", AsyncMock(side_effect=fatal))
+
+    async def send(frame):
+        if frame["kind"] == "hello":
+            await incoming.put(startup_acceptance(frame))
+            await incoming.put({"kind": "shutdown"})
+
+    def stop():
+        loop.call_soon_threadsafe(stopping.set)
+        assert release.wait(5)
+        if stop_fails:
+            raise OSError("Local stop failed")
+
+    force_stop = Mock(side_effect=stop)
+    monkeypatch.setattr(memory_local_service.local_memory_service, "force_stop", force_stop)
+    conn = SimpleNamespace(send=send, recv=incoming.get, close=AsyncMock())
+    source = SimpleNamespace(start=AsyncMock(), accept=AsyncMock(return_value=conn), close=AsyncMock(), generation=1)
+    worker = asyncio.create_task(service.serve_worker(
+        "", host="127.0.0.1", port=0, session_source=source, code_identity_value="test",
+    ))
+    try:
+        await asyncio.wait_for(stopping.wait(), timeout=5)
+        worker.cancel()
+        await asyncio.sleep(0)
+        assert not worker.done()
+        close_tracking.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    assert worker.exception() is fatal
+    force_stop.assert_called_once_with()
+    close_tracking.assert_called_once_with()
+    conn.close.assert_awaited_once_with()
+    source.close.assert_awaited_once_with()
+    trace.shutdown_runtime_trace.assert_called_once()
+    assert trace.shutdown_runtime_trace.call_args.kwargs["reason_code"] == "dispatch_stuck"
 
 
 @pytest.mark.asyncio

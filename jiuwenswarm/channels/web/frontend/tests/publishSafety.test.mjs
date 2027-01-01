@@ -77,6 +77,13 @@ test('Hub MCP validation rejection remains an actionable safe error', () => {
   );
 });
 
+test('SwarmSkill expert references have a dedicated publish error', () => {
+  assert.equal(
+    publishFailureKey({ code: 'SWARMSKILL_EXPERT_REFERENCE_UNSUPPORTED' }),
+    'swarmSkillExpertReference',
+  );
+});
+
 test('oauth start tolerates an empty error response', async () => {
   const previousWindow = globalThis.window;
   const previousFetch = globalThis.fetch;

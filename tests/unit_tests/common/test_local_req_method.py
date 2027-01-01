@@ -58,6 +58,8 @@ assert ReqMethod.VIDEO_CONVERSATION_APPEND.value == 'video.conversation.append'
     ("SESSION_DETACH", "session.detach"),
     ("ASSETS_EXPORT", "assets.export"),
     ("ASSETS_IMPORT", "assets.import"),
+    ("AGENT_TEMPLATES_EXPORT_LOCAL", "agent_templates.export_local"),
+    ("AGENT_GROUPS_EXPORT_LOCAL", "agent_groups.export_local"),
 ])
 def test_host_methods_not_in_gateway_catalog_keep_wire_values(name, wire_value):
     assert ReqMethod(wire_value) is ReqMethod[name]

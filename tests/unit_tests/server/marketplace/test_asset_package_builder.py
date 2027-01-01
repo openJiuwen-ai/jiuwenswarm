@@ -73,6 +73,31 @@ def test_deterministic_skill_snapshot_without_source_mutation(source, tmp_path):
     assert not list((tmp_path / "a").glob("*/snapshot"))
 
 
+def test_swarm_publish_ignores_scripts_excluded_from_the_archive(source, tmp_path):
+    (source / "SKILL.md").write_text(
+        "---\nname: test-skill\ndescription: Demo\nkind: swarm-skill\n---\nbody", encoding="utf-8",
+    )
+    archived = source / ".archive"
+    archived.mkdir()
+    (archived / "old.py").write_text('options = {"agent_template": "reviewer"}', encoding="utf-8")
+    package = build_asset_package(source, PublishIdentity("skill", "test-skill", "1.0.0"), {}, tmp_path / "out")
+    assert ".archive/" in package.excluded
+    assert all("old.py" not in file for file in package.files)
+
+
+def test_local_pack_keeps_swarm_expert_scripts(source, tmp_path):
+    (source / "SKILL.md").write_text(
+        "---\nname: test-skill\ndescription: Demo\nkind: swarm-skill\n---\nbody", encoding="utf-8",
+    )
+    script = b'options = {"agent_template": "reviewer"}'
+    (source / "workflow.py").write_bytes(script)
+    package = build_asset_package(
+        source, PublishIdentity("skill", "test-skill", "1.0.0"), {}, tmp_path / "out", for_publish=False,
+    )
+    with zipfile.ZipFile(package.artifact_path) as archive:
+        assert archive.read("test-skill/test-skill/workflow.py") == script
+
+
 def test_output_must_be_outside_source(source):
     with pytest.raises(PackageBuildError, match="OUTPUT_INSIDE_SOURCE"):
         build_asset_package(

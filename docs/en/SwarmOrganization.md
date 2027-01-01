@@ -1,23 +1,23 @@
-# Team Organization User Guide
+# Swarm Organization User Guide
 
-Team Organization coordinates multiple independent Agent Teams. Each Team retains its own members, while Team Leaders share an organization task pool, reliable messages, and workspace to deliver a root task.
+Swarm Organization coordinates multiple independent Agent Teams. Each Team retains its own members, while Team Leaders share an organization task pool, reliable messages, and workspace to deliver a root task.
 
 > There is no separate `/organization` command. Enter Team mode and explicitly ask the Leader to create the Organization, expert Teams, and task tree with the injected `org_*` tools.
 
-## 1. When to use Team Organization
+## 1. When to use Swarm Organization
 
-Use Team Organization when:
+Use Swarm Organization when:
 
 - Several specialist Teams, such as development, testing, research, and review, need to collaborate.
 - Teams need independent contexts and members while sharing task states and artifacts.
 - Child results require explicit review by an upstream Team.
 - Task, message, and aggregation state should remain recoverable after interruption.
 
-Prefer an ordinary Agent Team for role-based work within one Team. Team Organization currently handles one nonterminal root task at a time.
+Prefer an ordinary Agent Team for role-based work within one Team. Swarm Organization currently handles one nonterminal root task at a time.
 
 ## 2. Setup
 
-This guide uses the source repository's Web interface for two scenarios: starting the Owner from an installed expert group for a short report, and creating an ordinary Owner Team in Web for investment screening. No developer-specific expert-group files are needed. Prepare Git, uv, a Python version supported by `pyproject.toml`, and Node.js/npm; see the [Developer Guide](developer_guide.md). From a checkout containing Team Organization, run the following in the repository root:
+This guide uses the source repository's Web interface for two scenarios: starting the Owner from an installed expert group for a short report, and creating an ordinary Owner Team in Web for investment screening. No developer-specific expert-group files are needed. Prepare Git, uv, a Python version supported by `pyproject.toml`, and Node.js/npm; see the [Developer Guide](developer_guide.md). From a checkout containing Swarm Organization, run the following in the repository root:
 
 ```bash
 uv sync --locked
@@ -26,7 +26,7 @@ uv run --no-sync jiuwenswarm-init
 
 Use the dependencies recorded in `pyproject.toml` and `uv.lock`. Maintainers can use an editable agent-core source path for local integration and update the local lockfile, but must not commit that local dependency configuration. Skip initialization for an existing workspace. Configure models and credentials as described in [Quickstart](Quickstart.md). To select the official Python package index, use `uv sync --locked --default-index https://pypi.org/simple`; this does not change sources already recorded in the lockfile.
 
-Merge the following into the generated `~/.jiuwenswarm/config/config.yaml`, preserving existing models and other settings. Team Organization reuses `modes.team.jiuwen_team`; no top-level `organization` section is needed:
+Merge the following into the generated `~/.jiuwenswarm/config/config.yaml`, preserving existing models and other settings. Single-node setups use `modes.team.jiuwen_team` without a top-level `organization` section. For teams on different servers, see [Cross-node Swarm Organization](CrossNodeSwarmOrganization.md).
 
 ```yaml
 modes:
@@ -52,9 +52,9 @@ modes:
 
 The configured `$agent_leader`, teammates, and Summary Team must have resolvable model configurations. Agents without an explicit model inherit `models.default`. Preserve the initialized model routes, fill in service endpoints, model names, and credentials, and confirm a successful connection test in model settings. Models must support tool calls. Example 1 analyzes supplied assumptions without browsing; Example 2 requires access to specified public webpages and code files. Failed access must not be replaced with guessed evidence.
 
-Summary Team uses the same default Team model configuration and cannot start if that configuration is missing. The current Organization runtime is in-process: participating Team Leaders share one AgentServer process, the same `TeamDatabase` instance, and local artifact storage. SQLite and `inprocess` transport are suitable for testing; PostgreSQL alone does not enable cross-process Organization execution.
+Summary Team uses the same default Team model configuration and cannot start if that configuration is missing. In this single-node setup, all Team Leaders share one AgentServer process, a `TeamDatabase` instance, and local artifact storage. SQLite and `inprocess` transport are suitable for testing; PostgreSQL alone does not enable cross-process Organization execution.
 
-Team Organization is experimental and disabled by default. Under **More → Configuration → Experimental → Team Organization**, turn on **Enable Team Organization**, or set the following in the user configuration, preserving existing experimental settings:
+Swarm Organization is experimental and disabled by default. Under **More → Configuration → Experimental → Swarm Organization**, turn on **Enable Swarm Organization UI**, or set the following in the user configuration, preserving existing experimental settings:
 
 ```yaml
 experimental:
@@ -92,7 +92,7 @@ In **Expert Management → Expert Group Marketplace**, install the following gro
 | Technology Insight | Claim technology approach and risk work | `technology-insight` |
 | Software Architecture | Claim module design work | `software-architecture` |
 
-Use actual installed group names and catalog capabilities rather than inferring identifiers from names. See [Marketplace installation, tags, and capabilities](TeamOrganizationExpertAndSummary.md#13-marketplace-installation-tags-and-capabilities). Summary Team is created by the framework when needed and does not require installation.
+Use actual installed group names and catalog capabilities rather than inferring identifiers from names. See [Marketplace installation, tags, and capabilities](SwarmOrganizationExpertAndSummary.md#13-marketplace-installation-tags-and-capabilities). Summary Team is created by the framework when needed and does not require installation.
 
 Click **Use** on the Business Planning group. This opens a new Team session with that template selected. The first message builds its runtime Team, whose Leader becomes Owner after creating the Organization. Do not change templates in a session whose Team is already built.
 
@@ -103,7 +103,7 @@ The other two groups only need installation. The Owner creates independent runti
 Send this as one complete message. Include the execution constraints in child descriptions so awakened expert Teams receive them. Length limits bound the work, not its execution time:
 
 ```text
-Use Team Organization to produce a brief feasibility report for an internal knowledge Q&A assistant for a 10-person team.
+Use Swarm Organization to produce a brief feasibility report for an internal knowledge Q&A assistant for a 10-person team.
 
 Scope: members upload internal text documents and ask questions; answers cite document sources and explicitly state when the documents contain no answer. Consider only these features for the first version.
 
@@ -143,7 +143,7 @@ This example screens an investment using public information. An ordinary Owner T
 
 Complete section 2 and start Web as described in section 3.1. Install suitable Legal and Compliance,
 Technical Due Diligence and Coding, and Market and Commercial groups. If a template is missing, use the
-[manual configuration instructions](TeamOrganizationExpertAndSummary.md#12-create-expert-groups-manually-in-web).
+[manual configuration instructions](SwarmOrganizationExpertAndSummary.md#12-create-expert-groups-manually-in-web).
 Web attempts installation after creation. If prompted, connect the missing connectors and install the saved group
 from its details page. No generation script or handwritten registry is required.
 
@@ -198,6 +198,20 @@ This checks the collaboration flow, not identical model wording, timing, or tool
 ```text
 Check the collaboration without creating new work: identify the participating Teams, whether all four items are completed and accepted, whether final aggregation is complete, and where the recommendation is saved. Also report any unhandled Team messages.
 ```
+
+### 4.4 Switch teams and answer a question
+
+For cross-node use, deploy AgentServers that support remote team discovery, pending question recovery and cancellation of a specific turn. Configure the Gateway to connect directly to each node. Updating the Web frontend alone cannot enable these features. For delegated tasks, the executing node must also support questions from background tasks.
+
+After an expert team joins, select it near the message box to view its conversation and progress. Switch back to the Owner to follow the overall task. Switching changes which team you view and message within the same session.
+
+Select an expert team and send this prompt.
+
+```text
+Use the user question tool to let me choose between Redis and local caching. Wait for my choice, then reply only with the selected name.
+```
+
+When the card appears, switch to the Owner. Check the asking team's name on the card, select an option and return to that team to verify its reply. You can also answer directly in that team's conversation. Submit each answer once. If several teams ask questions at the same time, check the team label or switch to the corresponding team first.
 
 ## 5. Common questions
 

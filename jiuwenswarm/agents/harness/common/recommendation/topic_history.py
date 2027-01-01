@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 from contextvars import ContextVar
 import logging
@@ -18,7 +19,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
@@ -38,15 +39,16 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
 )
 from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import (
+    lifecycle as _session_lifecycle,
     session_history as _session_history_module,
 )
 from jiuwenswarm.server.runtime.session.session_history import (
+    collapse_file_content_blocks,
     get_read_history_path,
-    iter_history_jsonl_rows,
     load_history_records,
 )
 from jiuwenswarm.server.runtime.session.session_metadata import (
-    get_all_sessions_metadata,
+    is_non_listable_session_id,
 )
 from .topic_primitives import plain_int as _plain_int
 
@@ -74,6 +76,7 @@ _CURATION_BACKSTOP_SECONDS = 60 * 24 * 60 * 60
 
 _TOKEN_SAFETY_FACTOR = 1.25
 _MAPPING_RESERVED_OUTPUT_PER_RECORD = 128
+_MAPPING_BATCH_CONCURRENCY = 3
 _MEMORY_RESERVED_OUTPUT_TOKENS = 4096
 _PLANNER_RESERVED_OUTPUT_TOKENS = 2048
 _EXPERT_RESERVED_OUTPUT_TOKENS = 6144
@@ -85,26 +88,39 @@ GENERATION_DEADLINE_SECONDS = 55.0
 # Newest-by-last_message_at cap for recommendation history I/O. Model-side
 # summarizer/RID windows are applied after this load; without a hard read cap,
 # every completion would pull every visible history.jsonl into memory (OOM).
-# 50 covers the revision/profile window; RID's summary slice is 30. Byte
-# budgets below still bound total memory when those sessions are large.
-_ALL_SESSIONS_LIMIT = 50
+# 30 matches the summarizer and RID session slices. Older interests survive in
+# memory and in the ledger; they are not re-read on every completion.
+_ALL_SESSIONS_LIMIT = 30
 
-# Recommendation only needs the newest conversations. These budgets bound one
-# scan even when a stability run accumulated very long histories: a single
-# pathological file is skipped, and later (older) sessions are not opened once
-# the total read budget is spent. The newest session is always read.
+# Recommendation only needs the newest conversations. Every scanned session
+# is read from the tail and keeps recent user turns. The scan budget charges
+# the retained projection, not the raw JSONL size: tool and subagent bodies
+# are dropped, and charging the raw file made one long soak session consume
+# the whole window. The newest sessions up to ``_MIN_SCAN_SESSIONS`` are still
+# read after that budget is spent, so one large file cannot collapse the
+# window to a single conversation. Older interests stay in memory and the ledger.
 _MAX_SESSION_FILE_BYTES = 64 * 1024 * 1024
-_MAX_SCAN_BYTES = 128 * 1024 * 1024
+_MAX_SCAN_PROJECTED_BYTES = 8 * 1024 * 1024
+_MIN_SCAN_SESSIONS = 4
+# Soak transcripts grow past a few megabytes. Recommendation only needs the
+# newest user turns of a file; older rows stay in the ledger unread.
+_MAX_FULL_SESSION_SCAN_BYTES = 1 * 1024 * 1024
+_TAIL_SCAN_MAX_BYTES = 1 * 1024 * 1024
+_TAIL_SCAN_USER_TURNS = 24
+_SCAN_OMITTED_KEY = "_scan_omitted"
+_SCAN_OMITTED_RECORD: dict[str, Any] = {_SCAN_OMITTED_KEY: True}
+_SCAN_ORDINAL_KEY = "_scan_ordinal"
+_TAIL_SCAN_CHUNK_BYTES = 64 * 1024
 
 # One conversation turn enters the profile/summarizer far below this; the cap
 # only stops a pathological turn from being retained whole. The ledger witness
 # is compared under the same cap, so clipping is stable across rescans.
 _MAX_RETAINED_CONTENT_CHARS = 32_768
 
-# Choosing the newest sessions is the only step that still walks every session
-# directory. A completion drops the window so the next scan is fresh; the enable
-# seed and concurrent scopes then share one enumeration instead of each paying
-# for it. The window is tiny (session ids only) and safe to hold for seconds.
+# Newest session ids come from the sessions index. A missing index is built on
+# the worker thread before the scan, so recommendation does not walk every
+# session directory itself. A completion drops the window so the next scan is
+# fresh; the enable seed and concurrent scopes then share one enumeration.
 _SESSION_WINDOW_TTL_SECONDS = 2.0
 _SESSION_WINDOW_CACHE: dict[tuple[str, int], tuple[float, tuple[str, ...]]] = {}
 _SESSION_WINDOW_LOCK = threading.Lock()
@@ -116,16 +132,22 @@ _SESSION_RECORDS_CACHE: dict[
     tuple[str, int], tuple[float, dict[str, list[dict[str, Any]]]]
 ] = {}
 _SESSION_RECORDS_LOCK = threading.Lock()
-# A history.jsonl only grows between compactions. Keying the parsed projection
-# on (path, mtime, size, epoch) skips the parse for every unchanged session in
-# a repeated 128 MiB scan. Only one version per path is kept, and both the
-# entry count and the total source bytes are bounded; the cache is cleared on
-# completion.
+# A history.jsonl only grows between truncations. Keying the parsed projection
+# on (path, mtime, size) skips the parse for every unchanged session. A grown
+# file whose prefix tail is unchanged is parsed from the previous end only.
+# A completion drops the short window cache so a new session is enumerated, but
+# leaves this file cache: unchanged histories must not be re-read on every turn.
+# Only one version per path is kept, and both the entry count and the total
+# projected bytes are bounded.
 _SESSION_FILE_CACHE: dict[
-    tuple[str, int, int, int], tuple[int, list[dict[str, Any]]]
+    tuple[str, int, int], tuple[int, list[dict[str, Any]], str]
 ] = {}
-_SESSION_FILE_CACHE_LIMIT = 64
-_SESSION_FILE_CACHE_BYTE_LIMIT = 128 * 1024 * 1024
+# Last successful history fingerprint per store. An unchanged scan reuses the
+# ledger instead of rescoring every loaded row.
+_REFRESH_REUSE: dict[str, tuple[object, ...]] = {}
+_SESSION_FILE_CACHE_LIMIT = 32
+_SESSION_FILE_CACHE_BYTE_LIMIT = 32 * 1024 * 1024
+_HISTORY_TAIL_BYTES = 4096
 _SESSION_FILE_CACHE_BYTES = 0
 _SESSION_FILE_LOCK = threading.Lock()
 # A clear must not wait for an in-flight scan. The epoch lets a scan that
@@ -391,8 +413,8 @@ def _empty_ledger() -> dict[str, Any]:
 # completed-request boundary, consent filtering, witness/rescan identity, and
 # user content. The rest (model prompts, KV-cache and usage telemetry, subagent
 # scratch state) is transcript/UI data; keeping it would inflate the peak of a
-# scan that runs on every completion. Every row is retained so physical
-# ordinals stay aligned with the persisted ledger.
+# scan that runs on every completion. Retained scan rows carry their ledger
+# ordinal after alignment; unread prefix rows are not re-read to count them.
 _RECOMMENDATION_RECORD_FIELDS = (
     "id",
     "role",
@@ -437,18 +459,248 @@ def _recommendation_record(record: Any) -> Any:
     return projected
 
 
-def _read_recommendation_jsonl(path: Path) -> list[dict[str, Any]]:
+# Lines below this size are cheaper to decode whole. Longer transcript-only
+# rows skip building the unused body; user turns and final answers still
+# decode in full so clipped content and consent metadata stay intact.
+_CHEAP_JSONL_LINE_CHARS = 8_192
+_CHEAP_JSONL_DECODE_KEYS = frozenset(_RECOMMENDATION_RECORD_FIELDS) | {"metadata"}
+
+
+def _json_skip_ws(text: str, index: int) -> int:
+    length = len(text)
+    while index < length and text[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+def _json_scan_string(
+    text: str, index: int, *, decode: bool,
+) -> tuple[str | None, int]:
+    if index >= len(text) or text[index] != '"':
+        raise ValueError("expected string")
+    start = index
+    index += 1
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            end = index + 1
+            if decode:
+                return json.loads(text[start:end]), end
+            return None, end
+        if char == "\\":
+            index += 2
+            if index > length:
+                raise ValueError("unterminated escape")
+            continue
+        if ord(char) < 0x20:
+            raise ValueError("control character")
+        index += 1
+    raise ValueError("unterminated string")
+
+
+def _json_scan_number(
+    text: str, index: int, *, decode: bool,
+) -> tuple[Any, int]:
+    start = index
+    length = len(text)
+    if text[index] == "-":
+        index += 1
+    if index >= length or not text[index].isdigit():
+        raise ValueError("bad number")
+    if text[index] == "0":
+        index += 1
+    else:
+        while index < length and text[index].isdigit():
+            index += 1
+    if index < length and text[index] == ".":
+        index += 1
+        if index >= length or not text[index].isdigit():
+            raise ValueError("bad number")
+        while index < length and text[index].isdigit():
+            index += 1
+    if index < length and text[index] in "eE":
+        index += 1
+        if index < length and text[index] in "+-":
+            index += 1
+        if index >= length or not text[index].isdigit():
+            raise ValueError("bad number")
+        while index < length and text[index].isdigit():
+            index += 1
+    if decode:
+        return json.loads(text[start:index]), index
+    return None, index
+
+
+def _json_scan_value(
+    text: str, index: int, *, decode: bool,
+) -> tuple[Any, int]:
+    index = _json_skip_ws(text, index)
+    if index >= len(text):
+        raise ValueError("missing value")
+    char = text[index]
+    if char == '"':
+        return _json_scan_string(text, index, decode=decode)
+    if char == "{":
+        start = index
+        end = _json_scan_object(text, index, decode_keys=None if decode else frozenset())[1]
+        if decode:
+            return json.loads(text[start:end]), end
+        return None, end
+    if char == "[":
+        start = index
+        index += 1
+        index = _json_skip_ws(text, index)
+        if index < len(text) and text[index] == "]":
+            end = index + 1
+            return ([] if decode else None), end
+        while True:
+            _, index = _json_scan_value(text, index, decode=False)
+            index = _json_skip_ws(text, index)
+            if index < len(text) and text[index] == ",":
+                index += 1
+                continue
+            if index < len(text) and text[index] == "]":
+                end = index + 1
+                if decode:
+                    return json.loads(text[start:end]), end
+                return None, end
+            raise ValueError("expected comma or array end")
+    if text.startswith("true", index):
+        return (True if decode else None), index + 4
+    if text.startswith("false", index):
+        return (False if decode else None), index + 5
+    if text.startswith("null", index):
+        return (None if decode else None), index + 4
+    if char == "-" or char.isdigit():
+        return _json_scan_number(text, index, decode=decode)
+    raise ValueError("bad value")
+
+
+def _json_scan_object(
+    text: str,
+    index: int,
+    *,
+    decode_keys: frozenset[str] | None,
+) -> tuple[dict[str, Any] | None, int]:
+    if index >= len(text) or text[index] != "{":
+        raise ValueError("expected object")
+    index += 1
+    decoded: dict[str, Any] | None = {} if decode_keys is not None else None
+    index = _json_skip_ws(text, index)
+    if index < len(text) and text[index] == "}":
+        return decoded, index + 1
+    while True:
+        index = _json_skip_ws(text, index)
+        key, index = _json_scan_string(text, index, decode=True)
+        index = _json_skip_ws(text, index)
+        if index >= len(text) or text[index] != ":":
+            raise ValueError("expected colon")
+        index += 1
+        # decode_keys None means skip every value; a set selects keys to keep.
+        if decode_keys is None:
+            _, index = _json_scan_value(text, index, decode=False)
+        else:
+            value, index = _json_scan_value(
+                text, index, decode=str(key) in decode_keys,
+            )
+            if str(key) in decode_keys and decoded is not None:
+                decoded[str(key)] = value
+        index = _json_skip_ws(text, index)
+        if index < len(text) and text[index] == ",":
+            index += 1
+            continue
+        if index < len(text) and text[index] == "}":
+            return decoded, index + 1
+        raise ValueError("expected comma or object end")
+
+
+def _scan_recommendation_json_object(line: str) -> dict[str, Any]:
+    """Validate one JSON object and keep only recommendation fields."""
+
+    index = _json_skip_ws(line, 0)
+    decoded, end = _json_scan_object(
+        line, index, decode_keys=_CHEAP_JSONL_DECODE_KEYS - {"content"},
+    )
+    end = _json_skip_ws(line, end)
+    if end != len(line) or decoded is None:
+        raise ValueError("trailing data")
+    return decoded
+
+
+def _full_parse_history_object(line: str) -> dict[str, Any] | None:
+    try:
+        item = json.loads(line)
+    except Exception:  # noqa: BLE001 - skip the same bad rows the shared reader skips
+        return None
+    if not isinstance(item, dict):
+        return None
+    return item
+
+
+def _parse_recommendation_jsonl_line(line: str) -> dict[str, Any] | None:
+    """Parse one history row, avoiding a full decode of unused transcript bodies."""
+
+    if len(line) <= _CHEAP_JSONL_LINE_CHARS:
+        return _full_parse_history_object(line)
+    try:
+        scanned = _scan_recommendation_json_object(line)
+    except Exception:  # noqa: BLE001 - fall back to the shared decoder
+        return _full_parse_history_object(line)
+    role = str(scanned.get("role") or "").strip().lower()
+    event_type = scanned.get("event_type")
+    if role in {"user", "human"} or event_type in {None, "chat.final"}:
+        return _full_parse_history_object(line)
+    return scanned
+
+
+def _iter_recommendation_jsonl_lines(path: Path, *, start: int = 0):
+    if not path.exists():
+        return
+    offset = max(0, int(start))
+    if offset == 0:
+        with path.open("r", encoding="utf-8") as source:
+            yield from source
+        return
+    with path.open("rb") as raw:
+        raw.seek(offset)
+        source = io.TextIOWrapper(raw, encoding="utf-8")
+        try:
+            yield from source
+        finally:
+            source.detach()
+
+
+def _read_recommendation_jsonl(
+    path: Path, *, start: int = 0,
+) -> list[dict[str, Any]]:
     """Stream one JSONL history, retaining only recommendation fields.
 
-    The row parsing is the shared JSONL reader; the projection is what keeps a
-    recommendation scan's peak memory below a full transcript.
+    Row splitting stays ``\\n``-only. Oversized transcript rows are scanned
+    without building the unused body, then projected the same way as a full
+    decode. Bad rows are skipped so physical ordinals stay aligned with the
+    shared reader.
     """
 
+    rows: list[dict[str, Any]] = []
     try:
-        return [
-            _recommendation_record(item)
-            for item in iter_history_jsonl_rows(path)
-        ]
+        for raw_line in _iter_recommendation_jsonl_lines(path, start=start):
+            line = raw_line.rstrip("\r").strip()
+            if not line:
+                continue
+            item = _parse_recommendation_jsonl_line(line)
+            if item is None:
+                continue
+            content = item.get("content")
+            if (
+                item.get("role") in {"user", "human"}
+                and isinstance(content, str)
+                and "<file-content" in content
+            ):
+                item = dict(item)
+                item["content"] = collapse_file_content_blocks(content)
+            rows.append(_recommendation_record(item))
+        return rows
     except (OSError, UnicodeError) as exc:
         logger.warning("读取 history 失败，已跳过: %s", exc)
         return []
@@ -456,6 +708,354 @@ def _read_recommendation_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def load_session_records(session_id: str) -> list[dict[str, Any]]:
     """Read one session under the history write lock (narrow snapshot read)."""
+
+    return _load_session_records_from(session_id, start=0)
+
+
+def _project_parsed_history_item(item: dict[str, Any]) -> dict[str, Any]:
+    content = item.get("content")
+    if (
+        item.get("role") in {"user", "human"}
+        and isinstance(content, str)
+        and "<file-content" in content
+    ):
+        item = dict(item)
+        item["content"] = collapse_file_content_blocks(content)
+    return _recommendation_record(item)
+
+
+def _iter_jsonl_lines_reverse(path: Path):
+    """Yield ``(line_start, text)`` from the end of a JSONL file."""
+
+    with path.open("rb") as raw:
+        raw.seek(0, 2)
+        position = raw.tell()
+        buffer = b""
+        while position > 0:
+            read_size = min(_TAIL_SCAN_CHUNK_BYTES, position)
+            position -= read_size
+            raw.seek(position)
+            buffer = raw.read(read_size) + buffer
+            while True:
+                newline = buffer.rfind(b"\n")
+                if newline < 0:
+                    break
+                line = buffer[newline + 1:]
+                buffer = buffer[:newline]
+                yield position + newline + 1, line.decode("utf-8")
+        if buffer:
+            yield 0, buffer.decode("utf-8")
+
+
+def _pad_scan_prefix(
+    base_ordinal: int,
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if base_ordinal <= 0:
+        return list(rows)
+    return [_SCAN_OMITTED_RECORD] * base_ordinal + list(rows)
+
+
+def scan_row_ordinal(record: Mapping[str, Any] | Any, fallback: int) -> int:
+    """Ledger ordinal of one scan row, or the list index when unstamped."""
+
+    if isinstance(record, Mapping):
+        value = record.get(_SCAN_ORDINAL_KEY)
+        if isinstance(value, int) and value >= 0:
+            return value
+    return fallback
+
+
+def retained_scan_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop omitted placeholders and copy the retained scan rows."""
+
+    retained: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or is_scan_omitted(row):
+            continue
+        retained.append(dict(row))
+    return retained
+
+
+def dense_scan_records(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand stamped rows so list index matches the ledger ordinal."""
+
+    retained: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or is_scan_omitted(row):
+            continue
+        retained.append(dict(row))
+    if not retained:
+        return []
+    for index, row in enumerate(retained):
+        stamped = row.get(_SCAN_ORDINAL_KEY)
+        if not isinstance(stamped, int) or stamped < 0:
+            row[_SCAN_ORDINAL_KEY] = index
+    max_ordinal = max(int(row[_SCAN_ORDINAL_KEY]) for row in retained)
+    dense: list[dict[str, Any]] = [_SCAN_OMITTED_RECORD] * (max_ordinal + 1)
+    for row in retained:
+        ordinal = int(row[_SCAN_ORDINAL_KEY])
+        if 0 <= ordinal <= max_ordinal:
+            dense[ordinal] = row
+    return dense
+
+
+def _align_witness_key(record: Mapping[str, Any]) -> tuple[str, float, str]:
+    return (
+        _normalized_role(record),
+        timestamp_or_zero(record),
+        witness_digest(record.get("content")),
+    )
+
+
+def _align_entry_key(entry: Mapping[str, Any]) -> tuple[str, float, str]:
+    witness = entry.get("witness") or {}
+    return (
+        str(witness.get("role") or ""),
+        float(witness.get("timestamp_or_0") or 0.0),
+        _witness_value(witness),
+    )
+
+
+def _match_ledger_user_ordinals(
+    retained: Sequence[dict[str, Any]],
+    entries: Sequence[Mapping[str, Any]],
+) -> dict[int, int]:
+    """Map retained row indexes to ledger ordinals by ordered user witnesses."""
+
+    user_rows = [
+        (index, row)
+        for index, row in enumerate(retained)
+        if _normalized_role(row) == "user"
+    ]
+    assigned: dict[int, int] = {}
+    search_from = 0
+    for entry in entries:
+        key = _align_entry_key(entry)
+        found: int | None = None
+        for pos in range(search_from, len(user_rows)):
+            _index, row = user_rows[pos]
+            if _align_witness_key(row) == key:
+                found = pos
+                break
+        if found is None:
+            continue
+        assigned[user_rows[found][0]] = int(entry.get("ordinal", 0))
+        search_from = found + 1
+    return assigned
+
+
+def _place_aligned_rows(
+    retained: list[dict[str, Any]],
+    assigned: Mapping[int, int],
+) -> list[dict[str, Any]]:
+    """Place retained rows on ledger ordinals and drop rows before ordinal 0."""
+
+    if not assigned:
+        return []
+    ordinals: list[int | None] = [None] * len(retained)
+    for index, ordinal in assigned.items():
+        ordinals[index] = int(ordinal)
+    matched = sorted(assigned)
+    for left, right in zip(matched, matched[1:]):
+        if int(assigned[right]) - int(assigned[left]) != right - left:
+            continue
+        for index in range(left + 1, right):
+            ordinals[index] = int(assigned[left]) + (index - left)
+    first = matched[0]
+    for index in range(first):
+        ordinals[index] = int(assigned[first]) - (first - index)
+    last = matched[-1]
+    next_ordinal = int(assigned[last]) + 1
+    for index in range(last + 1, len(retained)):
+        if ordinals[index] is None:
+            ordinals[index] = next_ordinal
+            next_ordinal += 1
+    placed = [ordinal for ordinal in ordinals if ordinal is not None]
+    next_ordinal = (max(placed) if placed else -1) + 1
+    for index in range(len(retained)):
+        if ordinals[index] is None:
+            ordinals[index] = next_ordinal
+            next_ordinal += 1
+    kept: list[dict[str, Any]] = []
+    for index, row in enumerate(retained):
+        ordinal = ordinals[index]
+        if ordinal is None or ordinal < 0:
+            continue
+        row[_SCAN_ORDINAL_KEY] = ordinal
+        kept.append(row)
+    return kept
+
+
+def _place_rows_after_ledger(
+    retained: list[dict[str, Any]],
+    entries: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep a fully slid tail after the last registered ordinal."""
+
+    last_ordinal = max(int(entry.get("ordinal", 0)) for entry in entries)
+    for index, row in enumerate(retained):
+        row[_SCAN_ORDINAL_KEY] = last_ordinal + 1 + index
+    return retained
+
+
+def _align_one_session_scan_records(
+    rows: Sequence[dict[str, Any]],
+    session_state: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Recover ledger ordinals for a tail window without rereading the prefix."""
+
+    retained = retained_scan_rows(rows)
+    entries = [
+        entry
+        for entry in session_state.get("entries") or []
+        if isinstance(entry, Mapping) and not entry.get("retracted")
+    ]
+    entries.sort(key=lambda item: int(item.get("ordinal", 0)))
+    if not retained:
+        return []
+    if not entries:
+        return retained
+    assigned = _match_ledger_user_ordinals(retained, entries)
+    placed = _place_aligned_rows(retained, assigned)
+    if placed:
+        return placed
+    # A fully slid window has newer user timestamps and no shared witnesses.
+    # An in-place rewrite keeps the old timestamps, so local ordinals let rescan
+    # retract the changed rows instead of treating them as an unread prefix.
+    last_timestamp = max(
+        float((entry.get("witness") or {}).get("timestamp_or_0") or 0.0)
+        for entry in entries
+    )
+    current_timestamps = [
+        timestamp_or_zero(row)
+        for row in retained
+        if _normalized_role(row) == "user"
+    ]
+    if current_timestamps and min(current_timestamps) > last_timestamp:
+        return _place_rows_after_ledger(retained, entries)
+    return retained
+
+
+def prepare_scan_records(
+    records_by_session: Mapping[str, Sequence[dict[str, Any]]],
+    ledger: Mapping[str, Any] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Align tail windows to the ledger and expand them for ordinal lookup."""
+
+    sessions = (ledger or {}).get("sessions") or {}
+    prepared: dict[str, list[dict[str, Any]]] = {}
+    for session_id, rows in records_by_session.items():
+        session_state = sessions.get(session_id) or {}
+        if not isinstance(session_state, Mapping):
+            session_state = {}
+        prepared[str(session_id)] = dense_scan_records(
+            _align_one_session_scan_records(rows, session_state),
+        )
+    return prepared
+
+
+def _tail_scan_window(
+    rows: list[dict[str, Any]],
+    *,
+    user_turns: int,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Keep the newest user turns, returning the absolute start ordinal."""
+
+    if user_turns <= 0 or not rows:
+        return 0, list(rows)
+    seen = 0
+    start = 0
+    for ordinal in range(len(rows) - 1, -1, -1):
+        record = rows[ordinal]
+        if is_scan_omitted(record):
+            continue
+        role = str(record.get("role") or "").strip().lower()
+        if role in {"user", "human"}:
+            seen += 1
+            start = ordinal
+            if seen >= user_turns:
+                break
+    if seen < user_turns:
+        first_kept = 0
+        while first_kept < len(rows) and is_scan_omitted(rows[first_kept]):
+            first_kept += 1
+        return first_kept, [row for row in rows[first_kept:] if not is_scan_omitted(row)]
+    retained = [row for row in rows[start:] if not is_scan_omitted(row)]
+    return start, retained
+
+
+def _read_session_tail_records(path: Path) -> list[dict[str, Any]]:
+    """Read recent turns of a large history without retaining the prefix."""
+
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    collected: list[tuple[int, dict[str, Any]]] = []
+    user_turns = 0
+    exhausted = True
+    for line_start, raw_line in _iter_jsonl_lines_reverse(path):
+        text = raw_line.rstrip("\r").strip()
+        if not text:
+            continue
+        item = _parse_recommendation_jsonl_line(text)
+        if item is None:
+            continue
+        collected.append((line_start, _project_parsed_history_item(item)))
+        role = str(item.get("role") or "").strip().lower()
+        if role in {"user", "human"}:
+            user_turns += 1
+            if user_turns >= _TAIL_SCAN_USER_TURNS:
+                exhausted = False
+                break
+        # A long transcript can hold fewer than 24 user turns. Stop after the
+        # recent byte window once the newest user turn is already in hand.
+        if (
+            user_turns >= 1
+            and size - line_start >= _TAIL_SCAN_MAX_BYTES
+        ):
+            exhausted = False
+            break
+    collected.reverse()
+    return [dict(row) for _start, row in collected]
+
+
+def load_session_record_at(session_id: str, ordinal: int) -> dict[str, Any] | None:
+    """Return one projected row by absolute ordinal without retaining the file."""
+
+    if ordinal < 0:
+        return None
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    _session_history_module.WRITE_QUEUE.join()
+    with _session_history_module.FILE_LOCK:
+        path = get_read_history_path(sid)
+        if not path.exists():
+            return None
+        index = 0
+        try:
+            for raw_line in _iter_recommendation_jsonl_lines(path, start=0):
+                line = raw_line.rstrip("\r").strip()
+                if not line:
+                    continue
+                item = _parse_recommendation_jsonl_line(line)
+                if item is None:
+                    continue
+                if index == ordinal:
+                    return _project_parsed_history_item(item)
+                index += 1
+        except (OSError, UnicodeError) as exc:
+            logger.warning("读取 history 失败，已跳过: %s", exc)
+            return None
+    return None
+
+
+def _load_session_records_from(
+    session_id: str, *, start: int,
+) -> list[dict[str, Any]]:
+    """Read one session from a JSONL byte offset under the history write lock."""
 
     sid = str(session_id or "").strip()
     if not sid:
@@ -470,32 +1070,80 @@ def load_session_records(session_id: str) -> list[dict[str, Any]]:
             if not isinstance(records, list):
                 return []
             return [_recommendation_record(record) for record in records]
-        return _read_recommendation_jsonl(path)
+        return _read_recommendation_jsonl(path, start=start)
+
+
+def is_scan_omitted(record: Any) -> bool:
+    """True when a scan placeholder stands in for an unread prefix row."""
+
+    return isinstance(record, dict) and record.get(_SCAN_OMITTED_KEY) is True
+
+
+def projected_scan_bytes(rows: list[dict[str, Any]]) -> int:
+    """Retained size of one projected session, used by scan and cache budgets."""
+
+    total = 0
+    for row in rows:
+        if is_scan_omitted(row):
+            continue
+        total += 96
+        if not isinstance(row, dict):
+            continue
+        content = row.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        if isinstance(row.get("metadata"), dict):
+            total += 64
+    return total
+
+
+def _history_tail_hash(path: Path, size: int) -> str:
+    if size <= 0:
+        return ""
+    start = max(0, size - _HISTORY_TAIL_BYTES)
+    with path.open("rb") as source:
+        source.seek(start)
+        payload = source.read(size - start)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _history_ends_on_line(path: Path, size: int) -> bool:
+    if size <= 0:
+        return True
+    with path.open("rb") as source:
+        source.seek(size - 1)
+        return source.read(1) == b"\n"
+
+
+def session_history_present(session_id: str) -> bool:
+    """Return True when the session history file is still on disk.
+
+    Scan-budget omission and an oversized skip leave the file in place. A
+    missing file is the observable signal that the session was deleted.
+    """
+
+    try:
+        return get_read_history_path(session_id).is_file()
+    except OSError:
+        return False
 
 
 def load_recommendation_source_records(session_id: str) -> list[dict[str, Any]]:
     """Read one locator-source session under the scan's per-file budget.
 
-    A source is named by physical ordinal, so it cannot be read from the tail
-    alone; this still streams the file through the recommendation projection and
-    reads it under the same write lock a scan uses. A file above
-    ``_MAX_SESSION_FILE_BYTES`` is skipped exactly as a scan skips it, leaving
-    the source unresolved rather than retaining a pathological transcript whole.
+    A source is named by physical ordinal. The scan window keeps recent turns,
+    so inspect uses the same trimmed projection and does not re-read the prefix.
     """
 
+    path = get_read_history_path(session_id)
     try:
-        size = get_read_history_path(session_id).stat().st_size
+        size = path.stat().st_size
     except OSError:
         size = 0
-    if size > _MAX_SESSION_FILE_BYTES:
-        logger.warning(
-            "[Topic] source history skipped as oversized: session_id=%s bytes=%d limit=%d",
-            session_id,
-            size,
-            _MAX_SESSION_FILE_BYTES,
-        )
-        return []
-    return load_session_records(session_id)
+    return _trim_large_scan_rows(
+        _load_session_scan_records(session_id, path, size),
+        size,
+    )
 
 
 def set_run_records_snapshot(records: dict[str, list[dict[str, Any]]]) -> object:
@@ -518,19 +1166,110 @@ def clear_session_window_cache() -> None:
 
     The epoch changes before the dictionaries are cleared, and scans never hold
     these locks while reading history: a completion on the event loop must not
-    wait for an in-flight scan.
+    wait for an in-flight scan. Parsed file projections stay, keyed by mtime and
+    size, so an unchanged history is not read again.
     """
 
-    global _SESSION_CACHE_EPOCH, _SESSION_FILE_CACHE_BYTES
+    global _SESSION_CACHE_EPOCH
     with _SESSION_EPOCH_LOCK:
         _SESSION_CACHE_EPOCH += 1
     with _SESSION_RECORDS_LOCK:
         _SESSION_RECORDS_CACHE.clear()
+    with _SESSION_WINDOW_LOCK:
+        _SESSION_WINDOW_CACHE.clear()
+
+
+def clear_session_file_cache() -> None:
+    """Drop parsed history projections. Tests use this to isolate cache budgets."""
+
+    global _SESSION_FILE_CACHE_BYTES
     with _SESSION_FILE_LOCK:
         _SESSION_FILE_CACHE.clear()
         _SESSION_FILE_CACHE_BYTES = 0
-    with _SESSION_WINDOW_LOCK:
-        _SESSION_WINDOW_CACHE.clear()
+
+
+def _session_is_visible(session_id: str) -> bool:
+    """Whether recommendation may scan this active session directory."""
+
+    if not session_id or is_non_listable_session_id(session_id):
+        return False
+    state = _session_lifecycle.state("session", session_id)
+    if _session_lifecycle.logically_deleted(state) or _session_lifecycle.logically_archived(state):
+        return False
+    try:
+        return not _session_lifecycle.session_paths(session_id)[1].exists()
+    except (OSError, _session_lifecycle.LifecycleError):
+        return False
+
+
+class _SessionIndexView:
+    """Public view of sessions-index shards for newest-session ranking."""
+
+    def __init__(self, shards: list[dict[str, Any]]) -> None:
+        self.shards = shards
+
+
+def _session_index_snapshot() -> Any | None:
+    """Return the sessions index, building it on this worker thread if needed."""
+
+    try:
+        from jiuwenswarm.server.runtime.session.project_index import snapshot_shards
+    except ImportError:
+        return None
+    shards = snapshot_shards()
+    if shards is None:
+        return None
+    return _SessionIndexView(shards)
+
+
+def _history_recency(session_id: str) -> float:
+    """Newest-history fallback stamp when the sessions index is unavailable."""
+
+    try:
+        return get_read_history_path(session_id).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _fallback_newest_session_ids(cap: int) -> tuple[str, ...]:
+    """Newest visible ids from session directories when the index cannot be read."""
+
+    if cap <= 0:
+        return ()
+    root = get_agent_sessions_dir()
+    try:
+        entries = list(root.iterdir()) if root.is_dir() else []
+    except OSError:
+        return ()
+    ranked: list[tuple[float, str]] = []
+    for directory in entries:
+        session_id = directory.name
+        if not directory.is_dir() or not _session_is_visible(session_id):
+            continue
+        ranked.append((_history_recency(session_id), session_id))
+    ranked.sort(reverse=True)
+    return tuple(session_id for _stamp, session_id in ranked[:cap])
+
+
+def _indexed_newest_session_ids(cap: int) -> tuple[str, ...]:
+    """Newest visible ids from the sessions index."""
+
+    if cap <= 0:
+        return ()
+    snapshot = _session_index_snapshot()
+    if snapshot is None:
+        return ()
+    ranked: list[tuple[float, str]] = []
+    for shard in snapshot.shards:
+        for session_id, raw in shard.items():
+            sid = str(raw.get("session_id") or session_id or "").strip()
+            if not _session_is_visible(sid):
+                continue
+            value = raw.get("last_message_at")
+            stamp = float(value) if isinstance(value, (int, float)) else 0.0
+            ranked.append((stamp, sid))
+    ranked.sort(reverse=True)
+    return tuple(session_id for _stamp, session_id in ranked[:cap])
 
 
 def _newest_session_ids(cap: int) -> tuple[str, ...]:
@@ -543,48 +1282,152 @@ def _newest_session_ids(cap: int) -> tuple[str, ...]:
         if cached is not None and now - cached[0] < _SESSION_WINDOW_TTL_SECONDS:
             return cached[1]
     epoch = _session_cache_epoch()
-    sessions, _ = get_all_sessions_metadata(limit=cap, offset=0)
-    ids = []
-    for item in sessions:
-        session_id = str(item.get("session_id") or "").strip()
-        if session_id:
-            ids.append(session_id)
-    ids = tuple(ids)
+    ids = _indexed_newest_session_ids(cap)
+    if not ids:
+        ids = _fallback_newest_session_ids(cap)
     with _SESSION_WINDOW_LOCK:
         cached = _SESSION_WINDOW_CACHE.get(key)
         if cached is not None and now - cached[0] < _SESSION_WINDOW_TTL_SECONDS:
             return cached[1]
-        if _session_cache_epoch() == epoch:
+        if not ids and cached is not None:
+            return cached[1]
+        if ids and _session_cache_epoch() == epoch:
             _SESSION_WINDOW_CACHE[key] = (time.monotonic(), ids)
         return ids
 
 
 def _store_session_file_cache(
-    file_key: tuple[str, int, int, int],
-    size: int,
+    file_key: tuple[str, int, int],
     rows: list[dict[str, Any]],
 ) -> None:
     """Store one parsed session projection within the count and byte budgets."""
 
     global _SESSION_FILE_CACHE_BYTES
-    if size > _SESSION_FILE_CACHE_BYTE_LIMIT:
+    charge = projected_scan_bytes(rows)
+    if charge > _SESSION_FILE_CACHE_BYTE_LIMIT:
         return
-    path = file_key[0]
+    path = Path(file_key[0])
+    try:
+        tail_hash = _history_tail_hash(path, file_key[2])
+    except OSError:
+        tail_hash = ""
+    path_key = file_key[0]
     with _SESSION_FILE_LOCK:
         # A grown file supersedes its older parsed version; keep one per path.
-        stale_keys = [key for key in _SESSION_FILE_CACHE if key[0] == path]
+        stale_keys = [key for key in _SESSION_FILE_CACHE if key[0] == path_key]
         for key in stale_keys:
-            cached_size, _ = _SESSION_FILE_CACHE.pop(key)
+            cached_size, _, _ = _SESSION_FILE_CACHE.pop(key)
             _SESSION_FILE_CACHE_BYTES -= cached_size
         while _SESSION_FILE_CACHE and (
             len(_SESSION_FILE_CACHE) >= _SESSION_FILE_CACHE_LIMIT
-            or _SESSION_FILE_CACHE_BYTES + size > _SESSION_FILE_CACHE_BYTE_LIMIT
+            or _SESSION_FILE_CACHE_BYTES + charge > _SESSION_FILE_CACHE_BYTE_LIMIT
         ):
             oldest_key = next(iter(_SESSION_FILE_CACHE))
-            cached_size, _ = _SESSION_FILE_CACHE.pop(oldest_key)
+            cached_size, _, _ = _SESSION_FILE_CACHE.pop(oldest_key)
             _SESSION_FILE_CACHE_BYTES -= cached_size
-        _SESSION_FILE_CACHE[file_key] = (size, rows)
-        _SESSION_FILE_CACHE_BYTES += size
+        _SESSION_FILE_CACHE[file_key] = (charge, rows, tail_hash)
+        _SESSION_FILE_CACHE_BYTES += charge
+
+
+def _cached_session_projection(
+    file_key: tuple[str, int, int],
+) -> tuple[tuple[str, int, int], tuple[int, list[dict[str, Any]], str]] | None:
+    with _SESSION_FILE_LOCK:
+        exact = _SESSION_FILE_CACHE.get(file_key)
+        if exact is not None:
+            return file_key, exact
+        for key, entry in _SESSION_FILE_CACHE.items():
+            if key[0] == file_key[0]:
+                return key, entry
+    return None
+
+
+def _append_cached_session_records(
+    path: Path,
+    old_size: int,
+    prior_rows: list[dict[str, Any]],
+    tail_hash: str,
+) -> list[dict[str, Any]] | None:
+    """Return prefix rows plus the appended tail, or None when a full parse is required."""
+
+    _session_history_module.WRITE_QUEUE.join()
+    with _session_history_module.FILE_LOCK:
+        try:
+            current_size = path.stat().st_size
+        except OSError:
+            return None
+        if current_size <= old_size or not tail_hash:
+            return None
+        try:
+            if (
+                not _history_ends_on_line(path, current_size)
+                or _history_tail_hash(path, old_size) != tail_hash
+            ):
+                return None
+            delta = _read_recommendation_jsonl(path, start=old_size)
+        except OSError:
+            return None
+        return list(prior_rows) + delta
+
+
+def _load_session_scan_records(
+    session_id: str,
+    path: Path,
+    size: int,
+) -> list[dict[str, Any]]:
+    """Load only the newest turns of one history file."""
+
+    del size
+    if path.suffix.lower() != ".jsonl":
+        return load_session_records(session_id)
+    _session_history_module.WRITE_QUEUE.join()
+    with _session_history_module.FILE_LOCK:
+        try:
+            return _read_session_tail_records(path)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("读取 history 失败，已跳过: %s", exc)
+            return []
+
+
+def _trim_large_scan_rows(
+    rows: list[dict[str, Any]],
+    size: int,
+) -> list[dict[str, Any]]:
+    del size
+    _start, retained = _tail_scan_window(rows, user_turns=_TAIL_SCAN_USER_TURNS)
+    return retained_scan_rows(retained)
+
+
+def _project_session_records(
+    session_id: str,
+    path: Path,
+    file_key: tuple[str, int, int] | None,
+    size: int,
+) -> list[dict[str, Any]]:
+    """Load one session, reusing an unchanged parse or an append-only tail."""
+
+    if file_key is None:
+        return _load_session_scan_records(session_id, path, size)
+    cached = _cached_session_projection(file_key)
+    if cached is not None and cached[0] == file_key:
+        return list(cached[1][1])
+    if cached is not None and size > cached[0][2]:
+        appended = _append_cached_session_records(
+            path,
+            cached[0][2],
+            cached[1][1],
+            cached[1][2],
+        )
+        if appended is not None:
+            trimmed = _trim_large_scan_rows(appended, size)
+            _store_session_file_cache(file_key, trimmed)
+            return list(trimmed)
+    rows = _trim_large_scan_rows(
+        _load_session_scan_records(session_id, path, size),
+        size,
+    )
+    _store_session_file_cache(file_key, rows)
+    return list(rows)
 
 
 def load_all_session_records(
@@ -594,12 +1437,11 @@ def load_all_session_records(
     """Read the newest visible sessions under the history write lock.
 
     Caps how many ``history.jsonl`` files enter memory (default
-    ``_ALL_SESSIONS_LIMIT``). ``get_all_sessions_metadata`` already returns
-    newest-first by ``last_message_at``, so the slice is the recent window
-    recommendation uses for revision and prepare — not every visible session.
-    The newest session is always read; later (older) sessions stop contributing
-    once ``_MAX_SCAN_BYTES`` is spent, and a file above
-    ``_MAX_SESSION_FILE_BYTES`` is skipped.
+    ``_ALL_SESSIONS_LIMIT``). Session ids come from the sessions index.
+    The newest ``_MIN_SCAN_SESSIONS`` sessions are always read; later (older)
+    sessions stop contributing once ``_MAX_SCAN_PROJECTED_BYTES`` is spent.
+    Each scanned session is read from the tail and keeps only the newest
+    ``_TAIL_SCAN_USER_TURNS`` user turns.
 
     Supported rewrites replace history files non-atomically; reading a file
     mid-rewrite would present a partial prefix as a real rewrite and force a
@@ -629,46 +1471,31 @@ def load_all_session_records(
     epoch = _session_cache_epoch()
     result: dict[str, list[dict[str, Any]]] = {}
     scanned_bytes = 0
+    min_sessions = min(_MIN_SCAN_SESSIONS, cap) if cap > 0 else 0
     for session_id in _newest_session_ids(cap):
         path = get_read_history_path(session_id)
-        file_key: tuple[str, int, int, int] | None = None
+        file_key: tuple[str, int, int] | None = None
         try:
             file_stat = path.stat()
             size = file_stat.st_size
-            # The epoch belongs to the key: a completion's clear must make the
-            # next scan re-read even when the file itself is unchanged.
             file_key = (
-                str(path), int(file_stat.st_mtime_ns), int(size), epoch,
+                str(path), int(file_stat.st_mtime_ns), int(size),
             )
         except OSError:
             size = 0
-        if size > _MAX_SESSION_FILE_BYTES:
-            logger.warning(
-                "[Topic] history skipped as oversized: session_id=%s bytes=%d limit=%d",
-                session_id,
-                size,
-                _MAX_SESSION_FILE_BYTES,
-            )
-            continue
-        if result and scanned_bytes + size > _MAX_SCAN_BYTES:
+        if (
+            len(result) >= min_sessions
+            and scanned_bytes >= _MAX_SCAN_PROJECTED_BYTES
+        ):
             logger.info(
                 "[Topic] history scan budget reached: sessions=%d bytes=%d",
                 len(result),
                 scanned_bytes,
             )
             break
-        scanned_bytes += size
-        cached_rows = None
-        if file_key is not None:
-            with _SESSION_FILE_LOCK:
-                cached_entry = _SESSION_FILE_CACHE.get(file_key)
-                if cached_entry is not None:
-                    cached_rows = cached_entry[1]
-        if cached_rows is None:
-            cached_rows = load_session_records(session_id)
-            if file_key is not None and _session_cache_epoch() == epoch:
-                _store_session_file_cache(file_key, size, cached_rows)
+        cached_rows = _project_session_records(session_id, path, file_key, size)
         result[session_id] = list(cached_rows)
+        scanned_bytes += projected_scan_bytes(cached_rows)
     with _SESSION_RECORDS_LOCK:
         cached = _SESSION_RECORDS_CACHE.get(key)
         if (
@@ -684,6 +1511,8 @@ def load_all_session_records(
 def _upto_boundary_ordinals(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for ordinal, record in enumerate(records):
+        if is_scan_omitted(record):
+            continue
         metadata = record.get("compact_metadata")
         if isinstance(metadata, dict) and str(metadata.get("direction") or "") == "up_to":
             found.append({"ordinal": ordinal, "record_id": str(record.get("id") or "")})
@@ -700,7 +1529,10 @@ def rescan_history(
 
     Registered locators are compared by full witness; every unregistered
     ordinal is (re-)examined, which keeps the scan idempotent across compact
-    variants without an LCS or relocation algorithm.  Injected card prompts
+    variants without an LCS or relocation algorithm.  A ledger session that
+    this scan did not load is left unchanged while its history file still
+    exists: scan-budget omission is not a rewrite.  A missing history file
+    still retracts that session.  Injected card prompts
     are excluded by exact record binding: a user record is intervened iff its
     request id was persisted by a click occurrence for that session.  Click
     events written before that contract carry no request id and cannot prove
@@ -727,8 +1559,17 @@ def rescan_history(
 
     session_ids = sorted(set(previous.get("sessions") or {}) | set(records_by_session))
     for session_id in session_ids:
-        records = records_by_session.get(session_id, [])
         old_state = (previous.get("sessions") or {}).get(session_id) or {}
+        if session_id not in records_by_session and old_state and session_history_present(session_id):
+            # The scan window omitted this session; the history itself did not vanish.
+            new_sessions[session_id] = {
+                "entries": [dict(item) for item in old_state.get("entries") or []],
+                "registered_upto": [
+                    dict(item) for item in old_state.get("registered_upto") or []
+                ],
+            }
+            continue
+        records = records_by_session.get(session_id, [])
         old_entries = [dict(item) for item in old_state.get("entries") or []]
         known_upto = {
             (int(item.get("ordinal", -1)), str(item.get("record_id") or ""))
@@ -739,12 +1580,19 @@ def rescan_history(
             for entry in old_entries
             if not entry.get("retracted")
         }
+        loaded_ordinals = {
+            ordinal
+            for ordinal, record in enumerate(records)
+            if not is_scan_omitted(record)
+        }
 
         # One ordinal-order walk caches each ordinal's behavior-filter outcome;
         # registered locators additionally get a full witness comparison.
         divergence_ordinal: int | None = None
         support_by_ordinal: dict[int, bool] = {}
         for ordinal, record in enumerate(records):
+            if is_scan_omitted(record):
+                continue
             content = (
                 record.get("content")
                 if isinstance(record.get("content"), str)
@@ -790,7 +1638,19 @@ def rescan_history(
             )
             if _condition:
                 divergence_ordinal = ordinal
-        missing = [ordinal for ordinal in active_by_ordinal if ordinal >= len(records)]
+        # Unread prefix rows stay omitted. A missing ordinal is a rewrite only
+        # when the scan loaded that position or the file is shorter.
+        missing: list[int] = []
+        record_count = len(records)
+        for ordinal in active_by_ordinal:
+            if ordinal >= record_count:
+                missing.append(ordinal)
+                continue
+            if ordinal in loaded_ordinals:
+                continue
+            if 0 <= ordinal < record_count and is_scan_omitted(records[ordinal]):
+                continue
+            missing.append(ordinal)
         if missing:
             first_missing = min(missing)
             if divergence_ordinal is None or first_missing < divergence_ordinal:
@@ -827,13 +1687,20 @@ def rescan_history(
 
         surviving_ordinals = {int(entry.get("ordinal", 0)) for entry in surviving}
         for ordinal, record in enumerate(records):
+            if is_scan_omitted(record):
+                continue
             if ordinal in surviving_ordinals or not support_by_ordinal.get(ordinal):
                 continue
             fresh.append((timestamp_or_zero(record), session_id, ordinal, record))
 
+        prefix_upto = [
+            dict(item)
+            for item in old_state.get("registered_upto") or []
+            if int(item.get("ordinal", -1)) not in loaded_ordinals
+        ]
         new_sessions[session_id] = {
             "entries": surviving + newly_retracted,
-            "registered_upto": _upto_boundary_ordinals(records),
+            "registered_upto": prefix_upto + _upto_boundary_ordinals(records),
         }
 
     fresh.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -880,6 +1747,105 @@ def rescan_history(
         retracted_indices=sorted(retracted_indices),
         rewrite_detected=rewrite_detected,
     )
+
+
+def _load_refresh_controls() -> dict[str, Any]:
+    """Consent switches used to decide whether an unchanged scan can be reused."""
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
+        load_recommendation_controls,
+    )
+
+    return load_recommendation_controls()
+
+
+def history_refresh_fingerprint(
+    records_by_session: dict[str, list[dict[str, Any]]],
+    injected_request_ids: dict[str, set[str]],
+    legacy_intervened_prompts: set[tuple[str, str]],
+    controls: dict[str, Any] | None = None,
+) -> tuple[object, ...]:
+    """Identity of one loaded scan: every projected row, click bindings, and consent."""
+
+    sessions = []
+    for session_id in sorted(records_by_session):
+        rows = []
+        omitted = 0
+        for record in records_by_session[session_id]:
+            if is_scan_omitted(record):
+                omitted += 1
+                continue
+            if omitted:
+                rows.append(("omitted", omitted))
+                omitted = 0
+            metadata = record.get("compact_metadata")
+            compact = ""
+            if isinstance(metadata, dict):
+                compact = str(metadata.get("direction") or "")
+            rows.append(
+                (
+                    str(record.get("id") or ""),
+                    str(record.get("request_id") or ""),
+                    _normalized_role(record),
+                    timestamp_or_zero(record),
+                    witness_digest(record.get("content")),
+                    str(record.get("input_origin") or ""),
+                    str(record.get("assistance_origin") or ""),
+                    compact,
+                )
+            )
+        if omitted:
+            rows.append(("omitted", omitted))
+        sessions.append((session_id, tuple(rows)))
+    injected = tuple(
+        (session_id, tuple(sorted(request_ids)))
+        for session_id, request_ids in sorted(injected_request_ids.items())
+    )
+    control = controls or {}
+    return (
+        tuple(sessions),
+        injected,
+        tuple(sorted(legacy_intervened_prompts)),
+        control.get("history_after"),
+        bool(control.get("include_history")),
+    )
+
+
+def history_state_covers_scan(
+    state: dict[str, Any],
+    records_by_session: dict[str, list[dict[str, Any]]],
+) -> bool:
+    """True when the ledger already matches this scan and every active row is mapped."""
+
+    ledger = state.get("history_ledger") or {}
+    sessions = ledger.get("sessions") or {}
+    mapped = state_mapping_indices(state)
+    for session_id, session_state in sessions.items():
+        if session_id not in records_by_session and not session_history_present(
+            str(session_id)
+        ):
+            return False
+        if not isinstance(session_state, dict):
+            return False
+        records = records_by_session.get(str(session_id))
+        if records is None:
+            # Sessions outside the scan window keep their ledger rows. Unmapped
+            # prefix behaviors wait until the session returns to the newest window.
+            continue
+        for entry in session_state.get("entries") or []:
+            if entry.get("retracted"):
+                continue
+            ordinal = int(entry.get("ordinal", 0))
+            if ordinal >= len(records):
+                return False
+            if 0 <= ordinal < len(records) and is_scan_omitted(records[ordinal]):
+                continue
+            if int(entry.get("behavior_index", 0)) not in mapped:
+                return False
+    for session_id in records_by_session:
+        if session_id not in sessions:
+            return False
+    return True
 
 
 def active_ledger_behaviors(ledger: dict[str, Any]) -> list[CanonicalBehavior]:
@@ -930,6 +1896,8 @@ def active_behaviors_from_records(
             if ordinal >= len(records):
                 continue
             record = records[ordinal]
+            if is_scan_omitted(record):
+                continue
             result.append(
                 CanonicalBehavior(
                     behavior_index=int(entry.get("behavior_index", 0)),
@@ -1026,13 +1994,16 @@ def plan_mapping_batches(
 
     Returns positions (into ``serialized_records``) per batch; a single record
     that cannot fit fails the whole stage before any call (D8).
+
+    Each serialized record is counted once. A closed batch is exact-counted
+    once more so join boundaries cannot silently exceed the frozen limit.
     """
 
     if counter is None or limit.value is None:
         return None, StagePreflight(status="context_limit_unverified")
     limit_value = int(limit.value)
 
-    def _batch_estimate(positions: list[int]) -> int:
+    def _exact_estimate(positions: list[int]) -> int:
         payload = "\n".join(serialized_records[item] for item in positions)
         return counter.estimate_stage_tokens(
             _MAPPING_SYSTEM_PROMPT,
@@ -1040,26 +2011,78 @@ def plan_mapping_batches(
             _MAPPING_RESERVED_OUTPUT_PER_RECORD * len(positions),
         )
 
-    batches: list[list[int]] = []
-    current: list[int] = []
     try:
-        for position in range(len(serialized_records)):
-            if _batch_estimate(current + [position]) <= limit_value:
-                current.append(position)
-                continue
-            single = _batch_estimate([position])
-            if single > limit_value:
-                return None, StagePreflight(
-                    status="context_limit",
-                    estimated_tokens=single,
-                    limit=limit_value,
-                )
-            batches.append(current)
-            current = [position]
+        newline_tokens = counter.count_text("\n")
+        record_tokens = [counter.count_text(item) for item in serialized_records]
+        empty_framed = counter.framed_tokens(_MAPPING_SYSTEM_PROMPT, "")
     except ContextCountingUnverified:
         return None, StagePreflight(status="context_limit_unverified")
-    if current:
-        batches.append(current)
+
+    def _additive_estimate(positions: list[int]) -> int:
+        payload_tokens = sum(record_tokens[item] for item in positions)
+        if len(positions) > 1:
+            payload_tokens += newline_tokens * (len(positions) - 1)
+        framed = empty_framed + payload_tokens
+        return (
+            math.ceil(framed * _TOKEN_SAFETY_FACTOR)
+            + _MAPPING_RESERVED_OUTPUT_PER_RECORD * len(positions)
+        )
+
+    def _shrink_to_limit(positions: list[int]) -> tuple[list[int], list[int]]:
+        kept = list(positions)
+        overflow: list[int] = []
+        while kept and _exact_estimate(kept) > limit_value:
+            overflow.append(kept.pop())
+        overflow.reverse()
+        return kept, overflow
+
+    batches: list[list[int]] = []
+    current: list[int] = []
+
+    def _close_current() -> StagePreflight | None:
+        nonlocal current
+        if not current:
+            return None
+        kept, overflow = _shrink_to_limit(current)
+        if not kept:
+            single = _exact_estimate([current[0]])
+            return StagePreflight(
+                status="context_limit",
+                estimated_tokens=single,
+                limit=limit_value,
+            )
+        batches.append(kept)
+        current = overflow
+        return None
+
+    try:
+        for position in range(len(serialized_records)):
+            while True:
+                trial = current + [position]
+                if current and _additive_estimate(trial) > limit_value:
+                    failure = _close_current()
+                    if failure is not None:
+                        return None, failure
+                    continue
+                if not current:
+                    single = _exact_estimate([position])
+                    if single > limit_value:
+                        return None, StagePreflight(
+                            status="context_limit",
+                            estimated_tokens=single,
+                            limit=limit_value,
+                        )
+                current = trial
+                break
+        failure = _close_current()
+        if failure is not None:
+            return None, failure
+        while current:
+            failure = _close_current()
+            if failure is not None:
+                return None, failure
+    except ContextCountingUnverified:
+        return None, StagePreflight(status="context_limit_unverified")
     return batches, StagePreflight(status="fit", limit=limit_value)
 
 
@@ -2506,6 +3529,13 @@ def state_mapping_entries(state: dict[str, Any]) -> dict[int, dict[str, Any]]:
     return {int(key): dict(value) for key, value in entries.items()}
 
 
+def state_mapping_indices(state: dict[str, Any]) -> set[int]:
+    """Return mapped behavior indices without copying every mapping payload."""
+
+    entries = ((state.get("behavior_mapping") or {}).get("entries")) or {}
+    return {int(key) for key in entries}
+
+
 def uncurated_mapped_behaviors(
     state: dict[str, Any],
     active: list[CanonicalBehavior],
@@ -2527,7 +3557,7 @@ def uncurated_mapped_behaviors(
         for index in _index_items
         if _plain_int(index)
     }
-    mapping = state_mapping_entries(state)
+    mapping = state_mapping_indices(state)
     result: list[CanonicalBehavior] = []
     for behavior in active:
         if behavior.behavior_index not in mapping:
@@ -3771,7 +4801,7 @@ class TopicHistoryEngine:
             (state.get("memory_cursor") or {}).get("consumed_through_behavior_index")
             or 0
         )
-        mapping = state_mapping_entries(state)
+        mapping = state_mapping_indices(state)
         return [
             behavior
             for behavior in active
@@ -3785,77 +4815,94 @@ class TopicHistoryEngine:
     ) -> tuple[int, int, str]:
         """Map unmapped behaviors in atomic whole-record batches.
 
+        Independent batches run together, capped at ``_MAPPING_BATCH_CONCURRENCY``.
         Returns (attempted_batches, planned_batches, failure_reason).
         """
 
+        mapped = state_mapping_indices(state)
         unmapped = [
             behavior
             for behavior in new_behaviors
-            if behavior.behavior_index not in state_mapping_entries(state)
+            if behavior.behavior_index not in mapped
         ]
         if not unmapped:
             return 0, 0, ""
         serialized = [serialize_mapping_record(item) for item in unmapped]
-        batches, preflight = plan_mapping_batches(
-            self._counter(), self.context_limit, serialized
+        batches, preflight = await asyncio.to_thread(
+            plan_mapping_batches,
+            self._counter(),
+            self.context_limit,
+            serialized,
         )
         if batches is None:
             return 0, 0, preflight.status
         collected: dict[int, dict[str, Any]] = {}
-        attempted = 0
-        for positions in batches:
+        attempted = len(batches)
+        slots = asyncio.Semaphore(_MAPPING_BATCH_CONCURRENCY)
+
+        async def map_batch(
+            positions: list[int],
+        ) -> tuple[dict[int, dict[str, Any]] | None, str]:
             batch = [unmapped[position] for position in positions]
             payload = "\n".join(serialized[position] for position in positions)
-            attempted += 1
-            try:
-                response = await self.invoke_stage(
-                    "behavior_map_batch", _MAPPING_SYSTEM_PROMPT, payload
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[TopicHistory] mapping invoke failed: %s", exc)
-                response = None
-            entries, failure = validate_mapping_batch(response, batch)
-            if entries is None and response is not None:
-                logger.warning(
-                    "[TopicHistory] mapping validation failed (%s); repairing once",
-                    failure,
-                )
+            async with slots:
                 try:
-                    # Mapping payloads are newline-joined records, not JSON with
-                    # request_id; keep previous_output for the model only.
-                    repair_payload = json.dumps(
-                        {
-                            "validation_error": failure,
-                            "previous_output": response,
-                            "original_request": payload,
-                            "request_id": f"mapping-repair-{uuid.uuid4().hex}",
-                        },
-                        ensure_ascii=False,
-                    )
                     response = await self.invoke_stage(
-                        "behavior_map_batch",
-                        (
-                            f"{_MAPPING_SYSTEM_PROMPT.rstrip()}\n"
-                            "Previous output failed host validation. Return one "
-                            "JSON object {\"mappings\":[...]} only, covering every "
-                            "behavior_index exactly once; no markdown fence."
-                        ),
-                        repair_payload,
+                        "behavior_map_batch", _MAPPING_SYSTEM_PROMPT, payload
                     )
-                    entries, failure = validate_mapping_batch(response, batch)
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("[TopicHistory] mapping repair failed: %s", exc)
+                    logger.warning("[TopicHistory] mapping invoke failed: %s", exc)
                     response = None
-                    entries, failure = None, "mapping_schema_invalid"
-            record_provider_validation(
-                self.invoke_stage, response,
-                "business_validated" if entries is not None else "business_validation_failed",
-            )
+                entries, failure = validate_mapping_batch(response, batch)
+                if entries is None and response is not None:
+                    logger.warning(
+                        "[TopicHistory] mapping validation failed (%s); repairing once",
+                        failure,
+                    )
+                    try:
+                        # Mapping payloads are newline-joined records, not JSON with
+                        # request_id; keep previous_output for the model only.
+                        repair_payload = json.dumps(
+                            {
+                                "validation_error": failure,
+                                "previous_output": response,
+                                "original_request": payload,
+                                "request_id": f"mapping-repair-{uuid.uuid4().hex}",
+                            },
+                            ensure_ascii=False,
+                        )
+                        response = await self.invoke_stage(
+                            "behavior_map_batch",
+                            (
+                                f"{_MAPPING_SYSTEM_PROMPT.rstrip()}\n"
+                                "Previous output failed host validation. Return one "
+                                "JSON object {\"mappings\":[...]} only, covering every "
+                                "behavior_index exactly once; no markdown fence."
+                            ),
+                            repair_payload,
+                        )
+                        entries, failure = validate_mapping_batch(response, batch)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[TopicHistory] mapping repair failed: %s", exc)
+                        response = None
+                        entries, failure = None, "mapping_schema_invalid"
+                await asyncio.to_thread(
+                    record_provider_validation,
+                    self.invoke_stage,
+                    response,
+                    "business_validated" if entries is not None else "business_validation_failed",
+                )
             if entries is None:
                 logger.warning(
                     "[TopicHistory] mapping host validation failed: %s",
                     failure,
                 )
+                return None, failure or "behavior_mapping_contract_failed"
+            return entries, ""
+
+        mapped_batches = await asyncio.gather(*(map_batch(positions) for positions in batches))
+        for entries, failure in mapped_batches:
+            if entries is None:
                 return attempted, len(batches), "behavior_mapping_contract_failed"
             collected.update(entries)
         stored = (state["behavior_mapping"]).setdefault("entries", {})
@@ -3987,7 +5034,8 @@ class TopicHistoryEngine:
             stage = "memory_incremental"
         payload_text = json.dumps(payload_obj, ensure_ascii=False)
 
-        preflight = preflight_stage(
+        preflight = await asyncio.to_thread(
+            preflight_stage,
             self._counter(),
             self.context_limit,
             system_prompt,
@@ -4010,8 +5058,10 @@ class TopicHistoryEngine:
             cores, reason = validate_memory_init(
                 response, active_indices, mapping_by_index=mapping,
             )
-            record_provider_validation(
-                self.invoke_stage, response,
+            await asyncio.to_thread(
+                record_provider_validation,
+                self.invoke_stage,
+                response,
                 "business_validated" if cores is not None else "business_validation_failed",
             )
             if cores is None:
@@ -4063,8 +5113,10 @@ class TopicHistoryEngine:
                 active_indices,
                 mapping,
             )
-            record_provider_validation(
-                self.invoke_stage, response,
+            await asyncio.to_thread(
+                record_provider_validation,
+                self.invoke_stage,
+                response,
                 "business_validated" if result is not None else "business_validation_failed",
             )
             if result is None:
@@ -4228,7 +5280,8 @@ class TopicHistoryEngine:
         cold_start = not active and not units
 
         payload_text = json.dumps(planner_inputs, ensure_ascii=False)
-        preflight = preflight_stage(
+        preflight = await asyncio.to_thread(
+            preflight_stage,
             self._counter(),
             self.context_limit,
             _PLANNER_SYSTEM_PROMPT,
@@ -4280,7 +5333,8 @@ class TopicHistoryEngine:
             "cold_start": cold_start,
         }
         expert_text = json.dumps(expert_payload, ensure_ascii=False)
-        preflight = preflight_stage(
+        preflight = await asyncio.to_thread(
+            preflight_stage,
             self._counter(),
             self.context_limit,
             _EXPERT_SYSTEM_PROMPT,
@@ -4347,13 +5401,15 @@ class TopicHistoryEngine:
         self,
         *,
         state_only_for_v5: bool = False,
+        after_mapping: Callable[[], Awaitable[Any]] | None = None,
     ) -> HistoryRefreshOutcome:
         """Refresh the shared v4 state pipeline.
 
         The v5 background lane reuses mapping and memory consolidation, but
         owns I1–I5 generation itself.  Its explicit state-only branch uses the
         v5 gate and stops before the legacy Planner/Expert stages; the default
-        call remains the frozen v4 path.
+        call remains the frozen v4 path.  ``after_mapping`` starts once mapping
+        is persisted, so a caller can overlap work that only needs mapped turns.
         """
         await self._prune_off_loop()
         state = await asyncio.to_thread(self._load_state_copy)
@@ -4361,15 +5417,44 @@ class TopicHistoryEngine:
         state["policy_id"] = _V4_POLICY_ID
 
         records_by_session = await asyncio.to_thread(self.records_loader)
+        records_by_session = await asyncio.to_thread(
+            prepare_scan_records,
+            records_by_session,
+            state.get("history_ledger"),
+        )
         injected_request_ids, legacy_prompts = await asyncio.to_thread(
             self._intervention_projection
         )
-        rescan = rescan_history(
-            state.get("history_ledger"),
+        controls = await asyncio.to_thread(_load_refresh_controls)
+        fingerprint = await asyncio.to_thread(
+            history_refresh_fingerprint,
             records_by_session,
             injected_request_ids,
             legacy_prompts,
+            controls,
         )
+        store_key = str(getattr(self.store, "path", "") or "")
+        if (
+            store_key
+            and _REFRESH_REUSE.get(store_key) == fingerprint
+            and await asyncio.to_thread(
+                history_state_covers_scan, state, records_by_session
+            )
+        ):
+            rescan = HistoryRescan(
+                ledger=state.get("history_ledger") or _empty_ledger(),
+                new_behaviors=[],
+                retracted_indices=[],
+                rewrite_detected=False,
+            )
+        else:
+            rescan = await asyncio.to_thread(
+                rescan_history,
+                state.get("history_ledger"),
+                records_by_session,
+                injected_request_ids,
+                legacy_prompts,
+            )
         state["history_ledger"] = rescan.ledger
         outcome = HistoryRefreshOutcome(
             status="ok",
@@ -4404,8 +5489,25 @@ class TopicHistoryEngine:
         if self._past_deadline():
             return await self._deadline_outcome(outcome, "behavior_mapping", False)
 
+        def collect_mapping_inputs() -> list[CanonicalBehavior]:
+            mapping_records = dict(records_by_session)
+            mapped_indices = state_mapping_indices(state)
+            mapping_inputs = list(rescan.new_behaviors)
+            known_indices = {item.behavior_index for item in mapping_inputs}
+            for behavior in active_behaviors_from_records(
+                state["history_ledger"], mapping_records
+            ):
+                if (
+                    behavior.behavior_index not in mapped_indices
+                    and behavior.behavior_index not in known_indices
+                ):
+                    mapping_inputs.append(behavior)
+                    known_indices.add(behavior.behavior_index)
+            return mapping_inputs
+
+        mapping_inputs = await asyncio.to_thread(collect_mapping_inputs)
         attempted_batches, planned_batches, mapping_failure = await self._run_mapping(
-            state, rescan.new_behaviors
+            state, mapping_inputs
         )
         outcome.mapping_batches = attempted_batches
         if mapping_failure:
@@ -4469,6 +5571,9 @@ class TopicHistoryEngine:
                 outcome.reason = "mapping_persist_failed"
                 return outcome
 
+        if store_key and outcome.status == "ok":
+            _REFRESH_REUSE[store_key] = fingerprint
+
         if self._past_deadline():
             outcome.state = state
             return await self._deadline_outcome(
@@ -4477,22 +5582,48 @@ class TopicHistoryEngine:
                 attempted_batches > 0 or bool(rescan.retracted_indices),
             )
 
-        active = active_behaviors_from_records(
-            state["history_ledger"], records_by_session
-        )
-        unseen_delta = self._unseen_delta_behaviors(state, active)
-        delta = uncurated_mapped_behaviors(state, active)
-        gate_evaluator = (
-            evaluate_v5_memory_update_gate
-            if state_only_for_v5
-            else evaluate_memory_update_gate
-        )
-        gate = gate_evaluator(
-            state,
-            unseen_delta,
-            now=self.now(),
-            uncurated_behaviors=delta,
-        )
+        overlap_task: asyncio.Task[Any] | None = None
+        if after_mapping is not None and outcome.status == "ok":
+            overlap_task = asyncio.create_task(after_mapping())
+        try:
+            return await self._refresh_memory_after_mapping(
+                state,
+                outcome,
+                records_by_session,
+                state_only_for_v5=state_only_for_v5,
+            )
+        finally:
+            if overlap_task is not None:
+                await overlap_task
+
+    async def _refresh_memory_after_mapping(
+        self,
+        state: dict[str, Any],
+        outcome: HistoryRefreshOutcome,
+        records_by_session: dict[str, list[dict[str, Any]]],
+        *,
+        state_only_for_v5: bool,
+    ) -> HistoryRefreshOutcome:
+        def prepare_memory_gate() -> tuple[list[CanonicalBehavior], Any, list[CanonicalBehavior]]:
+            active = active_behaviors_from_records(
+                state["history_ledger"], records_by_session
+            )
+            unseen_delta = self._unseen_delta_behaviors(state, active)
+            delta = uncurated_mapped_behaviors(state, active)
+            gate_evaluator = (
+                evaluate_v5_memory_update_gate
+                if state_only_for_v5
+                else evaluate_memory_update_gate
+            )
+            gate = gate_evaluator(
+                state,
+                unseen_delta,
+                now=self.now(),
+                uncurated_behaviors=delta,
+            )
+            return active, gate, delta
+
+        active, gate, delta = await asyncio.to_thread(prepare_memory_gate)
         outcome.gate = gate
         if not gate.triggered:
             outcome.state = state

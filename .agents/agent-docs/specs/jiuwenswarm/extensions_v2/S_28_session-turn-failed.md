@@ -19,7 +19,7 @@ files:
 | 项 | 值 |
 | --- | --- |
 | 最近一次修订日期 | 2026-12-29 |
-| 关联 feature | 无。使用本事件的首个插件（内置「用户反馈」插件）随另一个改动交付，届时在此补充关联 |
+| 关联 feature | [F_20261223_1005_session-turn-failed](../../../feature-impl/F_20261223_1005_session-turn-failed.md)（内置「用户反馈」插件，本事件的第一个使用方） |
 
 本规约定义宿主向系统插件通知「一轮会话执行失败」的事件：何时发出、携带哪些字段、插件怎样订阅，以及事件失败时的边界。事件只用于通知，不改变平台原有的错误处理、错误展示和历史记录。
 
@@ -98,4 +98,4 @@ CORE 的输出是 `SessionTurnFailureOutput(accepted=True, request_id=<输入的
 
 契约由 `tests/unit_tests/extensions_v2/test_session_turn_failure.py` 验证，覆盖：CORE 校验与重复登记、失败事件的构造、通知的上下文与跳过条件、插件异常隔离，以及从流式和非流式请求处理入口进入时的事件触发、只发一次、首帧失败不发、心跳任务不发、失败帧被替代消息取代时不发。事件的错误文本和错误码与客户端实际收到的内容一致，这一点由一项测试保证：它先按真实发送路径把错误帧发给客户端，再比较事件与客户端收到的载荷，覆盖上述三条路径。
 
-订阅本事件的插件应先确认宿主带有登记本事件的模块 `jiuwenswarm/extensions_v2/event_types/session_turn_failure.py`，没有时不订阅；宿主对未登记的事件类型会拒绝注册，并使整次插件激活失败。
+内置的「用户反馈」插件是本事件的第一个使用方，见 `jiuwenswarm/resources/builtin_extension_pks/user-feedback/`。它先确认宿主带有登记本事件的模块 `jiuwenswarm/extensions_v2/event_types/session_turn_failure.py`，没有时不订阅；宿主对未登记的事件类型会拒绝注册，并使整次插件激活失败。

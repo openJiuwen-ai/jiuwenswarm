@@ -197,7 +197,7 @@ export function OrgInfoPanel({ className }: OrgInfoPanelProps) {
   const teams = useTeamSelectorStore((s) => sessionId ? s.runtimes[sessionId]?.teams : undefined);
   const { snapshot, loading, error, noTeam } = useOrganizationSnapshot<OrgSnapshotPayload>(sessionId);
   const organization = snapshot?.organization;
-  const groups = useOrganizationGroupCatalog(enabled && Boolean(organization));
+  const groups = useOrganizationGroupCatalog(enabled && organization ? sessionId : null);
   const tasks = snapshot?.tasks;
   const ownerTeamId = organization?.owner_team_id;
   const byTeam = useMemo(() => new Map((teams ?? []).map((team) => [team.team_id, team])), [teams]);

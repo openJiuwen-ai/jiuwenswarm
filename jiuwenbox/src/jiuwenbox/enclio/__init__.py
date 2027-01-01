@@ -7,10 +7,12 @@ from importlib import import_module
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "LiteSandboxEngine": ("._engine", "LiteSandboxEngine"),
+    "InstanceCoordinator": ("._engine", "InstanceCoordinator"),
     "CommandRequest": ("._policy", "CommandRequest"),
     "Deployment": ("._policy", "Deployment"),
     "EgressRules": ("._protocol", "EgressRules"),
     "Endpoint": ("._policy", "Endpoint"),
+    "FileOpRequest": ("._policy", "FileOpRequest"),
     "Mount": ("._policy", "Mount"),
     "Network": ("._policy", "Network"),
     "RunResult": ("._policy", "RunResult"),
@@ -22,6 +24,8 @@ __all__ = [
     "Deployment",
     "EgressRules",
     "Endpoint",
+    "FileOpRequest",
+    "InstanceCoordinator",
     "LiteSandboxEngine",
     "Mount",
     "Network",

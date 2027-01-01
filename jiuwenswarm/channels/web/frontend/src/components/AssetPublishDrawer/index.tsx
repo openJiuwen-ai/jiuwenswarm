@@ -377,7 +377,10 @@ function AssetPublishDrawer({
   );
   const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
   const instructionError = instructionErrorKey(state.error);
-  const failureText = (key: string) => text(isMessageKey(key) ? key : 'requestFailed');
+  const failureText = (key: string) =>
+    key === 'swarmSkillExpertReference'
+      ? t('assetPublish.errors.swarmSkillExpertReference')
+      : text(isMessageKey(key) ? key : 'requestFailed');
   const authErrorText = (key: string) => {
     switch (key) {
       case 'authRequired':

@@ -1001,11 +1001,13 @@ class SendFileToolkit:
                     "type": "object",
                     "properties": {
                         "abs_file_path_list": {
-                            "type": "string",
+                            "type": ["string", "array"],
+                            "items": {"type": "string"},
                             "description": (
-                                "Absolute path string or a JSON-encoded array of absolute paths."
+                                "One absolute path, or an array of absolute paths; a JSON array"
+                                " string is also accepted."
                                 if language == "en"
-                                else "一个绝对路径，或由多个绝对路径组成的 JSON 数组字符串。"
+                                else "一个绝对路径，或多个绝对路径组成的数组，也接受 JSON 数组字符串。"
                             ),
                         },
                         "target_channels": {

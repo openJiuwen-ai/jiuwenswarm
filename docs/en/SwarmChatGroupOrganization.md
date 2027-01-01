@@ -1,6 +1,6 @@
-# SwarmChat Group @ Expert Teams and Team Organization
+# How SwarmChat Group Mentions Create a Swarm Organization
 
-> **Goal:** Describe how a SwarmChat group message that mentions two or more expert teams becomes one Team Organization, and how only the Owner posts the final result. The reader is a developer changing this path or matching it to runtime logs.
+> **Goal:** Describe how mentioning two or more expert teams in a SwarmChat group creates a Swarm Organization and how the Owner posts the final result on behalf of all teams. The reader is a developer changing this path or matching it to runtime logs.
 >
 > **中文版：** [Chinese Version](../zh/SwarmChat群聊专家团组织.md)
 

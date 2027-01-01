@@ -830,6 +830,20 @@ trajectory_ui:
   # 若将来要做"逐帧回放已完成回答"，改为 false 可让帧保留至所属 turn 页被淘汰。
   discard_final_span_frames: true
 
+organization:
+  mode: inprocess
+  # Distributed sessions use the same storage, transport, workspace and nodes on each AgentServer.
+  # Set node_id to this AgentServer's ID. For example:
+  # node_id: a
+  # storage: {connection_string: "postgresql+asyncpg://user:password@db.internal:5432/jiuwen_org"}
+  # transport: {broker_node_id: a, broker_bind_host: "0.0.0.0", pubsub_publish_addr: "tcp://org-a.internal:19556", pubsub_subscribe_addr: "tcp://org-a.internal:19557"}
+  # workspace: {root_path: /srv/jiuwen/org}
+  # tls: {ca_file: /run/org/ca.pem, cert_file: /run/org/node.pem, key_file: /run/org/node.key}
+  # nodes:
+  #   a: {endpoint: "https://org-a.internal:8443", auth_token_env: JIUWEN_ORG_TOKEN_A}
+  #   b: {endpoint: "https://org-b.internal:8443", auth_token_env: JIUWEN_ORG_TOKEN_B}
+  # expert_group_nodes: {research: b}
+
 experimental:
   team_message_delivery_enabled: false # Opt in to team message delivery, Jev routing and context merging
   acp_session_sidebar_enabled: false # Show the ACP session list in the personal Web sidebar
@@ -1255,6 +1269,30 @@ clouddoc:
   # user id with no account type, so this list is how an agent's comment is told
   # from a person's. Google service accounts are recognised by address.
   agent_roster: []
+  # Whether listing a document also grants the unattended agent a watch on it.
+  # off (the default) = listed documents are read and written from chat only;
+  # apply_scoped = each listed document gets a watch, so a comment that mentions
+  # the agent is answered and edited in place. Setting this line is the owner's
+  # signature for every document listed. Any other value reads as off. A watch it
+  # grants has no end date and lasts while this line says so; set back to off, the
+  # watches it granted are withdrawn at the next start, as is the watch of any
+  # document no longer listed.
+  auto_watch_on_adopt: "off"
+  # Seconds between comment polls; the platforms push no comment events.
+  poll_interval_seconds: 30
+  # Seconds an unattended turn may run. Capped at 540, below the transport's 600 s
+  # limit, so the cancel is sent before the transport gives up.
+  turn_timeout_seconds: 540
+  # A document's agent session starts afresh after this many turns, so its context
+  # does not grow without bound.
+  session_max_turns: 50
+  # Model for unattended turns; empty = the deployment default. Must be a model
+  # registered under models that needs no signed-in user.
+  model_name: ""
+  # The loop brake: at most this many turns per document within the window, so two
+  # agents mentioning each other stop within one cycle. 0 turns the brake off.
+  dispatch_rate_max: 10
+  dispatch_rate_window_seconds: 120
   # The range rail: limits enforced in code on every write.
   rail:
     adjacent_budget: 200
@@ -2057,8 +2095,25 @@ modes:
     # plan / fast 已合并为单一 agent 模式：记忆固定被动（is_proactive 开关已下线）。
     memory:
       enabled: true
+    # Work 动态组件。缺省或 null 沿用旧版默认值，[] 关闭该组动态组件。
+    # 权限、安全、文件系统和模式切换等固定 Rail 不受此列表影响。
     rails:
+      - SkillUseRail
+      - TaskPlanningRail
+    # 搜索和技能工具使用与 Code 相同的配置名。付费搜索还需配置有效的 key。
+    # 多模态、手机、能力检索、Symphony 等仍使用各自的开关。
     tools:
+      - read_pdf
+      - read_docx
+      - read_spreadsheet
+      - read_pptx
+      - inspect_archive
+      - extract_archive
+      - diff_files
+      - web_paid_search
+      - web_free_search
+      - web_fetch_webpage
+      - skill_toolkit
   code:
     # 单人编码记忆总开关 — 控制编码 Rail（原生或 jiuwen）和 ProjectMemoryRail。
     # 关闭后不注册对应记忆工具，也不自动加载项目说明书。

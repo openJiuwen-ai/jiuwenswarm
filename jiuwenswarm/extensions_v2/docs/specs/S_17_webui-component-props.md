@@ -122,6 +122,7 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | Form.Item | 见第 4.23 节 | 无名项用于布局；具名项在表单内绑定一个直接子控件 |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
+| SelectItem | 不允许 | 仅用于 conversation.input.mode.menu 根，由宿主单选菜单绘制，属性见第 4.6.1 节。 |
 | ModeItem | 不允许 | 只能作为 task.mode.menu 的树根；由宿主模式菜单直接渲染标题、副标题、图标与勾选态；openPage（可选布尔，默认 true）为 false 时选中后保留原生聊天页而不打开 task.mode.main |
 | MenuItem | 不允许 | 只能作为 application.menu 的树根；由共享侧栏在个人版与 JiuwenMate 团队版渲染标题、图标、排序、禁用态与可选主页面跳转（支持 `appModes`、`visible`、`opensMainPage`、`menuPolicy` 与纯 JSON `extra` 透传） |
 | Tabs | 不允许 | 内容必须放在 items[].children |
@@ -133,12 +134,13 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 页内插件可在会话列表标题前后使用 `conversation.list.item.prefix` 和 `conversation.list.item.suffix`。
 每处显示一个 Icon 或关闭预览的 Image，禁止绑定交互。会话行上下文与布局见[页面组合](../../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md)。
 
-Panel / Iframe / ModeItem / MenuItem 只能作为允许其使用的槽位的树根。
+Panel / Iframe / SelectItem / ModeItem / MenuItem 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
 `application.menu` 只接受 MenuItem 根（`strictRoot`），由常驻 `ApplicationMenuProvider` 统一订阅并按当前界面模式（`isJiuwenMate ? 'team' : 'personal'`，与部署版本和会话工作模式无关）解析，再交由共享 `ApplicationSidebar`（个人版 `SessionSidebar` / 团队版 `JiuwenMateRail`）与原生导航项按 `order` 排序并折叠溢出。字段含可选 `appModes`（非空、不重复数组，元素限 `"personal"`、`"team"`，缺省两端生效；不匹配时按钮与整份策略均跳过）、可选 `visible`（布尔值，默认 `true`；为 `false` 时仅合并策略，不占位、不发送展示回执，可省略 `title` 与 `icon`，但已提供的 `title`/`icon` 仍照常校验，且 `menuPolicy` 须至少包含 `enableOverflow`、`maxVisible`、非空 `orderOverrides` 或非空 `visibilityOverrides` 之一）、`visible !== false` 时必填的 `title`（`LocalizedText`，UTF-8 ≤ 200 字节）与 `icon`（`WEBUI_ICON_NAMES` 白名单），以及可选 `order`（整数 `[-10000, 10000]`，默认 `1000`）、`disabled`（默认 `false`）、`opensMainPage`（默认 `true`）、`menuPolicy` 与纯 JSON `extra`，支持可选 `ui.click` 事件（无 data）。`menuPolicy` 可包含 `enableOverflow`（布尔值，默认取宿主 `false`，仅插件显式开启后折叠“更多”）、`maxVisible`（整数 `[1, 20]`，默认取宿主 `8`）、`orderOverrides`（`[{ builtin, order }]`，用于覆盖原生项排序）、`visibilityOverrides`（`[{ builtin, visible }]`，控制当前宿主内置项显隐；两类数组的 `builtin` 键均需各自内部唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`，`order` 为整数 `[-10000, 10000]`，`visible` 为布尔值；未知键忽略，旧版 `applicationPlugins` 不受显隐覆盖影响）和 `priority`（整数 `[-10000, 10000]`，默认 `0`，数值越大越优先）。与帧级 `visible_when` 区分：`visible_when` 为假时整条实例由槽位过滤，按钮与策略一起停用；`visible: false` 仅隐藏自身按钮，策略仍生效。解析顺序固定为：排除 `appModes` 不匹配项 → 对 `visible !== false` 项先校验标题与白名单图标（无效项整条跳过且不污染 `menuPolicy`）→ 按 `priority` 降序及 `(packageId, instanceKey, entry.key)` 升序逐字段、逐键合并策略（断连实例仅跳过 `visible: false` 的隐藏声明，保留 `visible: true` 覆盖与其他布局字段）→ 过滤 `visible === false` 不生成按钮。点击启用项打开主页面时先执行宿主跳转/未保存守卫，取消时保留原页面且不派发 `ui.click`；接受后在同一点击内切换目标并派发已声明的 `ui.click`。个人版内置键沿用 `mainNavItems`；团队版按 `office`、`messages`、`agents`、`personalContext`、`memory`、`skills`、`connectorMarket`、`settings` 排列（初始顺序 `100, 200, ..., 800`）。主栏与“更多”均无可用项且存在被策略隐藏的内置项时，侧栏提供“恢复默认菜单 / Restore default menu”在本次挂载期间临时忽略 `visibilityOverrides`。
+页内插件和 AgentServer 插件均可向 `conversation.input.mode.menu` 提交 `SelectItem`。宿主按实例区分选项，原样保留插件的 `value`，不检查唯一性。插件按需约定业务值。更新文案或顺序时保持选中。点击选项后继续使用当前聊天页面，宿主不替插件写入请求参数。
 `task.mode.menu` 只接受 ModeItem 根，点击后派发可选的 `ui.click`；`openPage` 默认 true 时以同包同 `instanceKey` 打开 `task.mode.main`，为 false 时保留原生聊天页并保持该模式选中。
 `application.menu.main`、`task.function.main` 和 `task.mode.main` 允许 Iframe 专用根，也允许普通组件树。
-`application.menu`、`application.menu.main`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
+`application.menu`、`application.menu.main`、`task.function`、`task.function.main`、`conversation.input.mode.menu`、`task.mode.menu` 与 `task.mode.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
 空对话也可挂载，切换会话不重新挂载入口、不改变实例归属或关闭已打开的页面。入口与页面共享包和实例标识。
 在应用作用域槽位的 Handler 中 `ops.session_context` 为 `None`，插件构造 `RenderTarget` 时应传 `session_id=""`（或直接复用 `request.target.session_id`）且不得声明 `scope="session"`；此前按会话作用域编写并强依赖 `ops.session_context` 或显式 `scope="session"` 的 `application.menu` 插件需移除会话依赖并重载/重装。
 切到聊天时，当前应用范围页面仅隐藏、保留实例与 iframe；返回同一入口不重建页面。
@@ -396,6 +398,19 @@ options 的 value 非空、唯一且同类型；tags 仅接受字符串，允许
 Select 默认宽度为 180px，最大宽度为容器的 100%；宿主外观样式可覆盖这两个值。
 
 保留组件树时，新帧中的显式 `value` 会同步到 Select。省略 `value` 时，保留仍符合新帧的选择和有效自定义标签，多选按 `maxCount` 保留靠前的值。原有选择全部失效或数据形态与模式不符时，回退到新帧的 `defaultValue`，未设置时清空。已经清空的同模式选择继续保持为空。应用新帧不派发选择事件。
+
+#### 4.6.1 SelectItem
+
+| 属性 | 类型 | 必填 | 含义 |
+|---|---|---|---|
+| `label` | LocalizedText | 是 | 选项名称，提供的每种语言均需非空 |
+| `value` | string 或 number | 是 | 插件定义的业务值，保留类型和内容 |
+| `description` | LocalizedText | 否 | 菜单选项的补充说明 |
+| `icon` | IconName | 否 | 白名单内的图标名称 |
+| `order` | number | 否 | 有限数字，越小越靠前，默认顺序由所属菜单定义 |
+| `disabled` | boolean | 否 | 是否禁止选择，默认 false |
+
+该声明没有独立界面或子节点，事件仅支持第 5 章的 `ui.change`。选择数据不包含目标地址和事件声明。选项的公开属性可能发送给原选项所属插件，不应包含敏感数据。
 
 ### 4.7 TreeSelect
 
@@ -922,6 +937,7 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | Modal | ui.cancel | {} | 取消按钮、右上角关闭按钮、遮罩或 Esc 触发原生 onCancel，且已绑定 |
 | Checkbox | ui.change | checked: boolean（必填） | 仅用户操作且已绑定时发送新值，禁用、断连或重绘不发送 |
 | Switch | ui.click、ui.change | checked: boolean（必填） | loading / disabled 禁止；初始化不派发 |
+| SelectItem | ui.change | value 和 option 必填，value 等于 option.value | option 为当前选项的公开属性对象。先通知原插件项，再通知新插件项，仅派发给声明了该事件的实例。原生项间切换与重复选择不派发。恢复有效的插件选择时向恢复项派发一次。 |
 | Select | ui.select | value: OptionValue（必填） | 本次单个选项；普通模式不得选择禁用项；tags 允许非空新字符串 |
 | Select | ui.change | value: Selection（必填） | 整体选择；检查 mode、重复值和 maxCount；清为 null 需 allowClear；初始禁用值可保留但不能通过事件新增 |
 | Select | ui.search | searchValue: string（必填） | showSearch 有效时发送，允许空串 |
@@ -1021,12 +1037,13 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- |
 | 首次欢迎页：application.entry | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIEntryHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIEntryHost.tsx) | Avatar、Card、Button、首次显示与关闭 |
 | 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [ApplicationSidebar/index.tsx](../../../channels/web/frontend/src/components/ApplicationSidebar/index.tsx)、[SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx)、[JiuwenMateRail.tsx](../../../channels/web/frontend/src/features/jiuwenmate/components/JiuwenMateRail.tsx)、[useApplicationMenu.tsx](../../../channels/web/frontend/src/features/webui/react/useApplicationMenu.tsx)、[useWebUISlot.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUISlot.tsx) | MenuItem `appModes` / `visible` / `visibilityOverrides`、标题/图标/排序/禁用态、`opensMainPage`、常驻 `ApplicationMenuProvider`、优先级与断连合并、溢出与高亮、主栏与展开溢出区分别确认展示、隐藏页清理与恢复默认菜单、应用作用域 |
+| 聊天输入框模式菜单 conversation.input.mode.menu | [useChatModeMenu.ts](../../../channels/web/frontend/src/components/ChatPanel/useChatModeMenu.ts)、[InputArea.tsx](../../../channels/web/frontend/src/components/ChatPanel/InputArea.tsx) | SelectItem 的排序、选择、恢复和事件通知 |
 | 任务功能与模式菜单入口：task.function、task.mode.menu | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx)、[useWebUIModeItems.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIModeItems.tsx) | ModeItem 标题/副标题/图标/禁用态、单选互斥、顶部标题联动、下拉菜单收起及应用作用域 |
 | 菜单 / 任务 / 模式主页面：application.menu.main、task.function.main、task.mode.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
 | 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
 | 聊天输入区：conversation.input.above、conversation.input.below、conversation.input.footer.actions、conversation.input.model.before | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx)、[InputArea.tsx](../../../channels/web/frontend/src/components/ChatPanel/InputArea.tsx) | 输入、选择、禁用、草稿、模型前窄态收起与局部布局 |
-| 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |
+| 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after、message.error.actions | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、报错消息的操作区、状态与事件参数 |
 | 设置页：application.settings | [SettingsPageLayout.tsx](../../../channels/web/frontend/src/features/settings/SettingsPageLayout.tsx) | 表单组件、共享布局与滚动 |
 | 扩展设置（Gateway 包经共享目录，S_18） | [usePluginSettings.tsx](../../../channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx) | 插件菜单按 location 合成，例如排在“扩展”之后；表单组件、FileImport、共享布局与滚动 |
 | 应用背景：application.background（Gateway） | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIBackgroundHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIBackgroundHost.tsx) | MediaSurface 根、全窗口底层、不接收输入、宿主策略 |

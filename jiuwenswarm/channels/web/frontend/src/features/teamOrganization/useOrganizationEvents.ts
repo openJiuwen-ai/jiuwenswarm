@@ -49,17 +49,19 @@ export function useOrganizationEvents(): void {
         const sessions = [...new Set([...keys].map((key) => key.split('::')[0]))];
         const results = await Promise.all(sessions.map(async (sessionId) => ({
           sessionId,
+          revision: organizationProcessingRevision(sessionId),
           result: await webClient.request<OrganizationRequestSnapshot>(
             'team.list', { session_id: sessionId },
           ),
         })));
         // A new send or terminal received while querying wins over an older snapshot.
-        if (disposed || webClient.getState() !== 'ready' || expertProcessingSnapshot().revision !== snapshot.revision) return;
-        for (const { sessionId, result } of results) {
+        if (disposed || webClient.getState() !== 'ready') return;
+        for (const { sessionId, revision, result } of results) {
+          if (revision !== organizationProcessingRevision(sessionId)) continue;
           if (Array.isArray(result.organization_requests)) {
             reconcileOrganizationRequests(
               sessionId, result.teams?.find((team) => team.is_owner)?.team_id || ownerTeamId(sessionId),
-              result.organization_requests, organizationProcessingRevision(), result.expert_requests,
+              result.organization_requests, revision, result.expert_requests,
               result.organization_owner_stopped,
             );
             for (const key of keys) if (key === sessionId || key.startsWith(`${sessionId}::`)) pendingKeys.delete(key);

@@ -71,6 +71,7 @@ export type RawAgentGroupCapabilities = {
 };
 
 export type RawAgentGroupListItem = {
+  organizationCanOwn?: boolean;
   id: string;
   name?: string;
   displayName?: RawLocalizedText | string;

@@ -5,9 +5,10 @@ documents, sheets and slides: attended from a chat, or unattended when a
 collaborator @-mentions it in a comment, under a per-document watch the owner
 grants and can revoke, with a receipt for every write.
 
-The feature arrives in this package one module at a time, bottom-up. Until the
-wiring PR lands, nothing outside the package imports it (`tests/unit_tests/clouddoc/test_dark.py`
-asserts that), so each PR is inert and reviewable on its own.
+The feature arrives in this package one module at a time, bottom-up. Outside the
+package, only the agent adapter, the permission rail and the Gateway's `co_scribe`
+plugin call into it, all through `host` (`tests/unit_tests/clouddoc/test_clouddoc_regressions.py`
+holds that list), and no cloud-document turn runs until the plugin starts the watchers.
 
 | Module | Status | What it holds |
 |---|---|---|
@@ -16,9 +17,8 @@ asserts that), so each PR is inert and reviewable on its own.
 | `edits`, `receipts`, `workmode` | landed | range and result rails, the receipt ledger, the working-style file |
 | `authority`, `state` | landed | watch grants and the audit journal; the watcher's state |
 | `tools` | landed | the tools the agent calls |
-| `watch` | pending | the unattended path |
-| `panel` | pending | the owner's operations behind the WebSocket methods |
-| `host` | pending | the only module that imports the agent runtime and the gateway |
+| `watch` | landed | the unattended path |
+| `host` | landed | where the agent runtime and the Gateway call in: the turn's authorization, the permission scene, the session's tools, the file guard, the watchers' start |
 
-Imports go one way, bottom to top in that table; `tests/unit_tests/clouddoc/test_layering.py`
+Imports go one way, bottom to top in that table; `tests/unit_tests/clouddoc/test_clouddoc_regressions.py`
 enforces it.

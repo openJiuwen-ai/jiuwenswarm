@@ -10,10 +10,14 @@ from agent_gateway.common.mode_matrix import is_code_profile_mode
 from openjiuwen.agent_teams.harness.manifest import ElementKind, harness_element
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.agents.harness.common.memory.plugin import external_memory_options
 from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import MemoryForbiddenRail
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
+from jiuwenswarm.common.memory_config import team_memory_route
 from jiuwenswarm.common.team_memory_binding import (
     resolve_expert_memory_subject,
+    user_collective_key,
     uses_jiuwen_team_memory,
 )
 
@@ -24,15 +28,25 @@ TEAM_MEMORY = "swarm.team_memory"
 
 def _team_identity(ctx: SwarmBuildContext) -> tuple[str, dict[str, str]]:
     member = ctx.member_name or ""
+    role = getattr(ctx, "role", "")
     subject = resolve_expert_memory_subject(
         ctx.memory_group, ctx.memory_experts, member, ctx.extras.get("team.agent_template_ref") or {},
-        role=getattr(ctx, "role", ""),
+        role=role,
     ) or "main_agent"
-    return subject, {
+    binding = {
         "team": ctx.memory_team,
         "member": member,
         "sidebar": "code" if is_code_profile_mode(ctx.mode) else "work",
     }
+    if team_memory_route(ctx.config or {}, ctx.mode) != "external":
+        return subject, binding
+    if role == "leader" and subject == "main_agent":
+        # Collective dimensions lack a user axis. Ordinary Work already has one.
+        options = external_memory_options(ctx.config or {})
+        project = resolve_coding_memory_project_name(ctx.project_dir)
+        if options and ctx.memory_project == user_collective_key(options["user_id"], project):
+            binding["ordinary_project"] = project
+    return subject, binding
 
 
 class TeamMemoryMount(DeepAgentRail):
@@ -67,6 +81,16 @@ class TeamMemoryMount(DeepAgentRail):
         # A continuation reuses the original turn and must not recall using its resume payload.
         if native_round.turn_opened:
             await self._notify(ctx, TURN_START, TurnStartInput(turn.turn_id, str(ctx.inputs.query)))
+
+    async def before_task_iteration(self, ctx: Any) -> None:
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import begin_team_memory_iteration
+
+        begin_team_memory_iteration(ctx)
+
+    async def after_task_iteration(self, ctx: Any) -> None:
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import end_team_memory_iteration
+
+        end_team_memory_iteration(ctx)
 
     async def after_invoke(self, ctx: Any) -> None:
         from jiuwenswarm.agents.harness.common.memory.system_plugin import end_team_memory_turn

@@ -26,6 +26,7 @@ from dotenv import dotenv_values
 
 from jiuwenswarm.common.browser_settings import project_browser_decision
 from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
+from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
@@ -222,7 +223,7 @@ def _read_raw_config() -> dict[str, Any]:
         with path.open("r", encoding="utf-8") as handle:
             from jiuwenswarm.common.yaml_utils import safe_yaml_load
 
-            loaded = safe_yaml_load(handle) or {}
+            loaded = safe_yaml_load(normalize_logging_paths_yaml(handle.read())) or {}
     except Exception as exc:  # noqa: BLE001
         logger.warning("[config_service] failed to read config.yaml: %s", exc)
         return {}

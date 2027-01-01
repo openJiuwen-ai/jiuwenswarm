@@ -58,7 +58,7 @@ await build({
           ? 'export const usePluginPackageStore = selector => selector(globalThis.pluginActionState); usePluginPackageStore.getState = () => globalThis.pluginActionState;'
           : path === 'system'
             ? 'export const useSystemPluginStore = selector => selector(globalThis.systemPluginActionState); useSystemPluginStore.getState = () => globalThis.systemPluginActionState;'
-            : 'export const useConnectorStore = selector => selector(globalThis.connectorActionState); useConnectorStore.getState = () => globalThis.connectorActionState;',
+            : 'export const CONNECTOR_ERROR_TOAST_ID = "connector-market-action-error"; export const useConnectorStore = selector => selector(globalThis.connectorActionState); useConnectorStore.getState = () => globalThis.connectorActionState;',
         loader: 'js',
       }));
       builder.onResolve({ filter: /services\/(pluginPackagesApi|connectorApi|extensionsV2Api)$/ }, ({ path }) => ({
@@ -413,20 +413,40 @@ for (const [surface, props] of [
   });
 }
 
-test('only built-in plugins with toggle support show a switch', async () => {
-  const calls = resetState();
-  globalThis.systemPluginActionState.mine = ['agent-memory', 'fixed-plugin'].map(id => ({
-    id, packageId: id, version: '1.0.0', installedVersion: '1.0.0',
-    displayName: { zh: id, en: id }, displayDescription: { zh: id, en: id },
-    tags: [], avatar: null, installed: true, active: true, enabled: true,
-    source: 'builtin', origin: 'preset', canToggle: id === 'agent-memory',
-  }));
-  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
-    assert.match(host.textContent, /fixed-plugin/);
-    assert.match(host.textContent, /agent-memory/);
-    assert.equal(host.querySelectorAll('[data-testid="connector-market-system-plugin-enabled"]').length, 1);
+for (const [surface, props, filterTestId, loaderKey, optionValue] of [
+  ['my extensions', calls => marketProps(calls, 'my', 'plugin', 'system'), 'marketplace-source-filter-mine', 'loadMine', 'local'],
+  ['plugin marketplace', calls => marketProps(calls, 'plugin', 'plugin', 'system'), 'marketplace-source-filter-plaza', 'loadCatalog', 'hub'],
+]) {
+  test(`${surface} request system plugins without built-in source`, async () => {
+    await i18next.changeLanguage('zh');
+    const calls = resetState();
+    const requests = [];
+    const tokenWeather = {
+      id: 'token-weather', packageId: 'token-weather', version: '1.0.0', installedVersion: '1.0.0',
+      displayName: { zh: 'token-weather', en: 'token-weather' },
+      displayDescription: { zh: 'token-weather', en: 'token-weather' },
+      tags: [], avatar: null, installed: true, active: true, enabled: true,
+      source: 'hub', origin: 'hub',
+    };
+    globalThis.systemPluginActionState.mine = [tokenWeather];
+    globalThis.systemPluginActionState.catalog = [tokenWeather];
+    globalThis.systemPluginActionState[loaderKey] = async options => {
+      requests.push(options.params);
+      return true;
+    };
+    await render(MarketplacePage, props(calls), async host => {
+      assert.deepEqual(requests.at(-1)?.source, ['hub', 'local']);
+      assert.doesNotMatch(host.textContent, /agent-memory|fixed-plugin/);
+      assert.match(host.textContent, /token-weather/);
+      await act(async () => host.querySelector(`[data-testid="${filterTestId}"]`).click());
+      assert.equal(host.querySelector(`[data-testid="${filterTestId}-option"][data-variant="builtin"]`), null);
+      await act(async () => host.querySelector(
+        `[data-testid="${filterTestId}-option"][data-variant="${optionValue}"]`,
+      ).click());
+      assert.deepEqual(requests.at(-1)?.source, [optionValue]);
+    });
   });
-});
+}
 
 test('my extension plugin tabs keep agent and system lists separate', async () => {
   await i18next.changeLanguage('zh');
@@ -496,7 +516,7 @@ test('my system plugin list hides ranking sorts and forwards the source filter',
   await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
     assert.equal(seen.at(-1).sort_by, 'update_time');
     assert.equal(seen.at(-1).order, 'desc');
-    assert.equal(seen.at(-1).source, undefined);
+    assert.deepEqual(seen.at(-1).source, ['hub', 'local']);
 
     await act(async () => host.querySelector('[data-testid="marketplace-sort-filter"]').click());
     const sortOptions = [...host.querySelectorAll('[data-testid="marketplace-sort-filter-option"]')];
@@ -1639,5 +1659,280 @@ test('personal connector plaza keeps the original empty copy while idle', async 
     });
   } finally {
     delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('category tabs stay mounted while search results reload', async () => {
+  await i18next.changeLanguage('zh');
+  const facets = [{ category: 'Engineering', count: 1 }, { category: 'Design', count: 1 }];
+  const meta = categories => ({
+    total: 0, page: 1, pageSize: 30, hasMore: false, degraded: false, truncated: false, categories,
+  });
+  const cases = [
+    {
+      props: calls => marketProps(calls, 'mcp'),
+      tabTestId: 'connector-market-category-tab',
+      set: (categories, loading) => {
+        globalThis.connectorActionState.listMeta = { catalog: meta(categories), mine: meta([]) };
+        globalThis.connectorActionState.isLoading = loading;
+      },
+    },
+    {
+      props: calls => marketProps(calls, 'plugin', 'plugin', 'agent'),
+      tabTestId: 'connector-market-plugin-category-tab',
+      set: (categories, loading) => {
+        globalThis.pluginActionState.listMeta = { packages: meta(categories), mine: meta([]) };
+        globalThis.pluginActionState.isLoading = loading;
+      },
+    },
+    {
+      props: calls => marketProps(calls, 'plugin', 'plugin', 'system'),
+      tabTestId: 'connector-market-system-category-tab',
+      set: (categories, loading) => {
+        globalThis.systemPluginActionState.listMeta = { catalog: meta(categories), mine: meta([]) };
+        globalThis.systemPluginActionState.loading = loading;
+      },
+    },
+  ];
+
+  for (const entry of cases) {
+    const calls = resetState();
+    entry.set(facets, false);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      const props = entry.props(calls);
+      const tabCount = () => host.querySelectorAll(`[data-testid="${entry.tabTestId}"]`).length;
+      await act(async () => root.render(React.createElement(MarketplacePage, props)));
+      assert.equal(tabCount(), 3);
+      entry.set([], true);
+      await act(async () => root.render(React.createElement(MarketplacePage, props)));
+      assert.equal(tabCount(), 3);
+      entry.set(facets, false);
+      await act(async () => root.render(React.createElement(MarketplacePage, props)));
+      assert.equal(tabCount(), 3);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }
+});
+
+test('batch actions show a success toast and list failure reasons in a dialog', async () => {
+  await i18next.changeLanguage('zh');
+  const systemPlugin = (id, name = id) => ({
+    id, packageId: id, version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: name, en: name }, displayDescription: { zh: '', en: '' },
+    tags: [], avatar: null, installed: true, active: true, enabled: true,
+    source: 'hub', origin: 'hub',
+  });
+  const cases = [
+    {
+      props: calls => marketProps(calls, 'my', 'mcp'),
+      setup: () => {},
+      expected: { content: '已删除 1 项', variant: 'success' },
+    },
+    {
+      props: calls => marketProps(calls, 'my', 'plugin', 'agent'),
+      setup: () => {},
+      expected: { content: '已删除 1 项', variant: 'success' },
+    },
+    {
+      props: calls => marketProps(calls, 'my', 'plugin', 'system'),
+      setup: () => {
+        globalThis.systemPluginActionState.mine = [systemPlugin('only', '插件 A')];
+      },
+      expected: { content: '已卸载 1 项', variant: 'success' },
+    },
+    {
+      props: calls => marketProps(calls, 'my', 'plugin', 'system'),
+      setup: () => {
+        globalThis.systemPluginActionState.mine = [systemPlugin('a', '插件 A'), systemPlugin('b', '插件 B')];
+        globalThis.systemPluginActionState.uninstallMany = async () => [
+          { id: 'a', ok: true },
+          { id: 'b', ok: false, code: 'EXTENSION_PACKAGE_BUSY', error: 'busy' },
+        ];
+      },
+      expectedDialog: {
+        title: '部分项目卸载失败',
+        summary: '成功 1 项，失败 1 项。',
+        guide: '以下扩展失败，请手动重试或确认扩展可用',
+        items: ['插件 B：插件正在运行，请等待任务结束后再试'],
+      },
+    },
+    {
+      props: calls => marketProps(calls, 'my', 'plugin', 'system'),
+      setup: () => {
+        globalThis.systemPluginActionState.mine = [systemPlugin('only', '插件 X')];
+        globalThis.systemPluginActionState.uninstallMany = async () => [
+          { id: 'only', ok: false, code: 'EXTENSION_PACKAGE_BUSY', error: 'busy' },
+        ];
+      },
+      expectedDialog: {
+        title: '卸载失败',
+        summary: null,
+        guide: '以下扩展失败，请手动重试或确认扩展可用',
+        items: ['插件 X：插件正在运行，请等待任务结束后再试'],
+      },
+    },
+    {
+      props: calls => marketProps(calls, 'my', 'plugin', 'system'),
+      setup: () => {
+        globalThis.systemPluginActionState.mine = [systemPlugin('broken', '不可用插件')];
+        globalThis.systemPluginActionState.uninstallMany = async () => [
+          {
+            id: 'broken',
+            ok: false,
+            code: 'EXTENSION_PACKAGE_NOT_INSTALLED',
+            error: "install store has no broken 0.1.0",
+          },
+        ];
+      },
+      expectedDialog: {
+        title: '卸载失败',
+        summary: null,
+        guide: '以下扩展失败，请手动重试或确认扩展可用',
+        items: ['不可用插件：插件未安装或当前不可用，请重新安装后再试'],
+      },
+    },
+  ];
+
+  for (const entry of cases) {
+    const calls = resetState();
+    entry.setup();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(React.createElement(MarketplacePage, entry.props(calls))));
+      await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+      for (const select of [...host.querySelectorAll('[data-testid="connector-market-card-select"]')]) {
+        await act(async () => select.click());
+      }
+      await act(async () => host.querySelector('[data-testid="connector-market-batch-delete"]').click());
+      const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+      await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+      if (entry.expected) {
+        const notice = globalThis.connectorToastCalls.at(-1);
+        assert.equal(notice.content, entry.expected.content);
+        assert.equal(notice.variant, entry.expected.variant);
+        assert.equal(document.querySelector('[data-testid="connector-market-batch-result-dialog"]'), null);
+      } else {
+        const resultDialog = document.querySelector('[data-testid="connector-market-batch-result-dialog"]');
+        assert.ok(resultDialog);
+        assert.equal(
+          resultDialog.querySelector('[data-testid="connector-market-batch-result-title"]').textContent,
+          entry.expectedDialog.title,
+        );
+        assert.equal(
+          resultDialog.querySelector('[data-testid="connector-market-batch-result-summary"]')?.textContent ?? null,
+          entry.expectedDialog.summary,
+        );
+        assert.equal(
+          resultDialog.querySelector('[data-testid="connector-market-batch-result-guide"]').textContent,
+          entry.expectedDialog.guide,
+        );
+        assert.deepEqual(
+          [...resultDialog.querySelectorAll('[data-testid="connector-market-batch-result-item"]')]
+            .map(node => node.textContent),
+          entry.expectedDialog.items,
+        );
+        assert.equal(globalThis.connectorToastCalls.length, 0);
+        await act(async () => resultDialog.querySelector('[data-testid="connector-market-batch-result-close"]').click());
+        assert.equal(document.querySelector('[data-testid="connector-market-batch-result-dialog"]'), null);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }
+});
+
+test('batch enable reports pending conflicts in the failure dialog', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  const item = (id, name) => ({
+    id, packageId: id, version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: name, en: name }, displayDescription: { zh: '', en: '' },
+    tags: [], avatar: null, installed: true, active: false, enabled: false,
+    source: 'hub', origin: 'hub',
+  });
+  globalThis.systemPluginActionState.mine = [item('a', '插件 A'), item('b', '插件 B')];
+  globalThis.systemPluginActionState.setEnabledMany = async () => [
+    { id: 'a', ok: true },
+    { id: 'b', ok: false, skipped: true, pendingConflict: true },
+  ];
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'))));
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+    for (const select of [...host.querySelectorAll('[data-testid="connector-market-card-select"]')]) {
+      await act(async () => select.click());
+    }
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-enable"]').click());
+    const confirm = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    await act(async () => confirm.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+    const resultDialog = document.querySelector('[data-testid="connector-market-batch-result-dialog"]');
+    assert.ok(resultDialog);
+    assert.equal(
+      resultDialog.querySelector('[data-testid="connector-market-batch-result-title"]').textContent,
+      '部分项目启用失败',
+    );
+    assert.deepEqual(
+      [...resultDialog.querySelectorAll('[data-testid="connector-market-batch-result-item"]')]
+        .map(node => node.textContent),
+      ['插件 B：存在插件冲突，请先处理冲突后再重试'],
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('batch action shows a processing state while waiting for results', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  globalThis.connectorActionState.uninstallPackages = async () => {
+    await pending;
+    return [{ id: 'my-mcp', ok: true }];
+  };
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(MarketplacePage, marketProps(calls, 'my', 'mcp'))));
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-card-select"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-delete"]').click());
+    const confirm = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    await act(async () => {
+      confirm.querySelector('[data-testid="connector-market-confirm-ok"]').click();
+      await Promise.resolve();
+    });
+    assert.equal(
+      host.querySelector('[data-testid="connector-market-batch-processing"]').textContent,
+      '处理中…',
+    );
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-delete"]').disabled, true);
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-cancel"]').disabled, true);
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-manage"]').disabled, true);
+    const cardSelect = host.querySelector('[data-testid="connector-market-card-select"]');
+    assert.equal(cardSelect.disabled, true);
+    await act(async () => cardSelect.click());
+    assert.equal(cardSelect.checked, true);
+    await act(async () => {
+      release();
+      await pending;
+      await Promise.resolve();
+    });
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-processing"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
   }
 });

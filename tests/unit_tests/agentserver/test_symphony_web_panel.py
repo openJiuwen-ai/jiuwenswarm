@@ -23,6 +23,10 @@ class _FakeSymphonyService:
         self.calls.append(("cancel", None))
         return {"success": True, "cancelled": True, "build_status": "cancelled"}
 
+    async def graph_build_progress(self) -> dict[str, object]:
+        self.calls.append(("progress", None))
+        return {"success": True, "build_progress": {"status": "running"}}
+
     async def graph_status(self) -> dict[str, object]:
         self.calls.append(("status", None))
         return {"success": True, "build_status": "running"}
@@ -52,6 +56,9 @@ def test_skill_graph_methods_use_shared_skill_routes(method, handler_name):
         ("handle_skills_graph_build", {"force": "true"}, ("build", True)),
         ("handle_skills_graph_cancel", {}, ("cancel", None)),
         ("handle_skills_graph_status", {}, ("status", None)),
+        ("handle_skills_graph_status", {"progress_only": True}, ("progress", None)),
+        ("handle_skills_graph_status", {"progress_only": False}, ("status", None)),
+        ("handle_skills_graph_status", {"progress_only": "true"}, ("status", None)),
         ("handle_skills_graph_get", {}, ("get", None)),
     ],
 )

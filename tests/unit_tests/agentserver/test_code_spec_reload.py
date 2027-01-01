@@ -20,6 +20,20 @@ from tests.unit_tests.agentserver.permissions.test_code_smart_f01 import code_co
 code_cold = shared_code_cold
 
 
+def _stub_code_snapshot(monkeypatch, adapter, spec, *, owner=None):
+    """Fill the adapter's candidate context just as the config converter does."""
+    def snapshot(config_base, config, _model, *, context):
+        context.config_base = config_base
+        context.react_config = config
+        if owner is not None:
+            context.tool_owner_id = owner
+        return spec, context
+
+    builder = MagicMock(side_effect=snapshot)
+    monkeypatch.setattr(adapter, "_build_code_spec_snapshot", builder)
+    return builder
+
+
 @pytest.fixture
 async def code_skill_retrieval(code_cold, tmp_path, monkeypatch):
     adapter = code_cold.adapter
@@ -204,10 +218,6 @@ async def test_code_reload_resolves_and_applies_spec_without_replacing_agent(
     )
     spec = MagicMock()
     spec.resolve_parts.return_value = parts
-    context = SimpleNamespace(
-        tool_owner_id="code-spec-owner",
-        artifacts=SimpleNamespace(tools=[]),
-    )
     config_base = {"react": dict(adapter._config_cache)}
 
     monkeypatch.setattr(
@@ -217,11 +227,7 @@ async def test_code_reload_resolves_and_applies_spec_without_replacing_agent(
     )
     cached_model = object()
     monkeypatch.setattr(adapter, "_create_model", lambda _config: cached_model)
-    monkeypatch.setattr(
-        adapter,
-        "_build_code_spec_snapshot",
-        MagicMock(return_value=(spec, context)),
-    )
+    builder = _stub_code_snapshot(monkeypatch, adapter, spec, owner="code-spec-owner")
     monkeypatch.setattr(adapter, "_load_active_packages", AsyncMock())
     monkeypatch.setattr(adapter, "load_user_rails", AsyncMock())
     monkeypatch.setattr(
@@ -276,6 +282,8 @@ async def test_code_reload_resolves_and_applies_spec_without_replacing_agent(
     await adapter.reload_agent_config(config_base, {})
 
     assert adapter._instance is instance
+    builder.assert_called_once()
+    context = builder.call_args.kwargs["context"]
     assert adapter._code_agent_spec is spec
     assert adapter._code_build_context is context
     assert adapter._code_spec_rails == [new_spec_rail]
@@ -405,10 +413,6 @@ async def test_code_reload_rolls_back_spec_rails_when_apply_fails(
     )
     new_spec = MagicMock()
     new_spec.resolve_parts.return_value = parts
-    new_context = SimpleNamespace(
-        tool_owner_id="new-owner",
-        artifacts=SimpleNamespace(tools=[]),
-    )
 
     monkeypatch.setattr(
         adapter,
@@ -434,11 +438,7 @@ async def test_code_reload_rolls_back_spec_rails_when_apply_fails(
         return new_model
 
     monkeypatch.setattr(adapter, "_create_model", create_model)
-    monkeypatch.setattr(
-        adapter,
-        "_build_code_spec_snapshot",
-        MagicMock(return_value=(new_spec, new_context)),
-    )
+    _stub_code_snapshot(monkeypatch, adapter, new_spec, owner="new-owner")
     monkeypatch.setattr(adapter, "_refresh_multimodal_configs", MagicMock())
     monkeypatch.setattr(
         interface_code,
@@ -555,10 +555,6 @@ async def test_failed_spec_resolution_restores_hot_reloaded_multimodal_instances
     old_tools = list(old_context.artifacts.tools)
     old_cards = list(adapter._instance.deep_config.tools)
     adapter._vision_model_config = candidate_vision_config
-    candidate_context = code_spec.CodeBuildContext(
-        adapter=adapter, config_base=adapter._config_base_cache,
-        tool_owner_id=adapter._tool_owner_id(),
-    )
     if failure == "build":
         monkeypatch.setattr(
             interface_deep, "create_audio_tools",
@@ -583,7 +579,7 @@ async def test_failed_spec_resolution_restores_hot_reloaded_multimodal_instances
     candidate_spec = SimpleNamespace(resolve_parts=resolve_parts)
     monkeypatch.setattr(adapter, "_apply_reload_config_snapshot", AsyncMock(return_value=adapter._config_base_cache))
     monkeypatch.setattr(adapter, "_create_model", lambda _config: object())
-    monkeypatch.setattr(adapter, "_build_code_spec_snapshot", lambda _base, _config, _model: (candidate_spec, candidate_context))
+    _stub_code_snapshot(monkeypatch, adapter, candidate_spec)
     monkeypatch.setattr(adapter, "_refresh_multimodal_configs", MagicMock())
 
     error = "candidate resolution failed" if failure == "after_bundle" else f"audio {failure} failed"

@@ -6,6 +6,10 @@ AI coding assistant web UI built with React + TypeScript + Tailwind CSS, with de
 
 ### Implemented
 
+#### Agent selection for existing enterprise conversations
+
+When the original Agent is unavailable or a link matches multiple Agents, the page explains why you need to choose an Agent. Search by name or use the mouse wheel or Tab key to browse all available options. Clear the search to restore the full list. Switching between Chinese and English keeps your search text, and the selected language persists across reloads.
+
 #### Plugin trajectory selection
 
 The SwarmSkill right panel can request trajectory selection for the current session. Pending selection is cancelled when diagnosis is unavailable or the session changes. The host grants bridge access; other plugins have it disabled by default. Under an opaque-origin sandbox, the plugin must provide its page token and a dedicated reply port, so the companion plugin communication script must also be updated.

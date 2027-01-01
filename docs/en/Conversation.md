@@ -56,6 +56,8 @@ In Web chat, place the cursor in your sentence and choose a skill from the **+**
 
 ![A skill in the middle of a sentence, inline code, and a separate code block](../assets/images/conversation/chat-inline-skill-code.png)
 
+Once the assistant closes a Mermaid code block, you can switch between **Image** and **Code**, including in Markdown blockquotes.
+
 Choosing **Try it** in My Skills keeps the text and skills in your unsent new-conversation draft and appends the chosen skill. Choosing the same skill again does not add a duplicate tag.
 
 **Tips for Better Prompts**

@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from jiuwenswarm.server.memory_shutdown import force_stop_local
+
 if TYPE_CHECKING:
     from jiuwen_memory_entry.local.home import MemoryHome
     from jiuwen_memory_entry.local.swarm import SwarmLocalService
@@ -89,7 +91,7 @@ class LocalMemoryServiceOwner:
                     self._starting = None
                     raise
                 self._starting = None
-            if self._closing:
+            if self._closing or (managed and self._owner is not owner):
                 raise RuntimeError("Worker memory is stopping")
             options = await asyncio.to_thread(ensure_local_memory_connection, config, settings, home=home)
             from jiuwenswarm.agents.harness.common.memory.local_connection import sync_local_memory_default_model
@@ -103,8 +105,10 @@ class LocalMemoryServiceOwner:
     def force_stop(self) -> None:
         """The Worker may run out of time before server.end is dispatched."""
         self._closing = True
-        if self._owner is not None:
-            result = self._owner.force_stop()
+        owner = self._owner
+        if owner is not None:
+            owner.request_stop()
+            result = force_stop_local(owner, "worker_forced_exit")
             self._owner = None
             logger.warning("Worker deadline reached, Local memory state=%s", result["state"])
 
@@ -130,7 +134,8 @@ class LocalMemoryServiceOwner:
                         await asyncio.sleep(0.05)
             except (TimeoutError, asyncio.CancelledError) as error:
                 # The outer Worker budget can expire before the Local grace period.
-                result = owner.force_stop()
+                reason = "shutdown_cancelled" if isinstance(error, asyncio.CancelledError) else "local_shutdown_timeout"
+                result = await asyncio.shield(asyncio.to_thread(force_stop_local, owner, reason))
                 logger.warning("Local memory shutdown interrupted, state=%s", result["state"])
                 if isinstance(error, asyncio.CancelledError) or result["state"] != "killed":
                     raise

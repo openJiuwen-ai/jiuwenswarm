@@ -18,9 +18,18 @@ from tests.unit_tests.server.test_group_service import service, create
 async def private_run(service, tmp_path, monkeypatch):
     from jiuwenswarm.agents.harness import team
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.agents.swarm import group_org_bootstrap as bootstrap
 
+    # The group and run IDs repeat across tests, but each test owns a new event loop.
+    # Keep session queues and proxy handles local, including during worker teardown.
+    for name in ("_execution_workers", "_session_tails", "_private_run_tools", "_private_runs", "_results"):
+        monkeypatch.setattr(gc, name, {})
+    monkeypatch.setattr(gc, "_waiting_runs", set())
+    for name in ("_proxy_backends", "_proxy_tools", "_member_turns"):
+        monkeypatch.setattr(bootstrap, name, {})
     manager = TeamManager()
     monkeypatch.setattr(team, "get_team_manager", lambda *args: manager)
+    monkeypatch.setattr(assembly, "resolve_team_extension_skill_dirs", AsyncMock(return_value=()))
     monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", lambda *args, **kwargs: None)
     monkeypatch.setattr(gc.Runner, "pause_agent_team", AsyncMock(return_value=True))
     from jiuwenswarm.server.gateway_push.transport import WebSocketGatewayPushTransport
@@ -45,11 +54,11 @@ async def private_run(service, tmp_path, monkeypatch):
     proxy = gc.RunTeam(backend, context, child_spec)
     value = SimpleNamespace(proxy=proxy, backend=backend, context=context, store=store, manager=manager, pushes=pushes)
     yield value
-    workers = list(gc._execution_workers.values())
+    workers = set(gc._execution_workers.values())
     for record in store.read().values():
         worker = manager.get_stream_task(record.get("team_session_id"))
         if worker is not None:
-            workers.append(worker)
+            workers.add(worker)
     for worker in workers:
         worker.cancel()
     await asyncio.gather(*workers, return_exceptions=True)
@@ -60,11 +69,14 @@ def private_session(run, output):
 
 
 async def wait_worker(run, accepted):
-    worker = run.manager.get_stream_task(private_session(run, accepted))
+    assert accepted.success, accepted.error
+    execution_id = accepted.data["execution_id"]
+    # A queued continuation shares a session with its predecessor, not its worker.
+    worker = gc._execution_workers.get(execution_id)
     # A fast failure can finish and unregister before the test observes it.
     if worker is not None:
         await asyncio.wait_for(asyncio.shield(worker), 2)
-    return run.store.get(accepted.data["execution_id"])
+    return run.store.get(execution_id)
 
 
 def posted_errors(run):
@@ -362,16 +374,13 @@ async def test_continuation_of_a_busy_private_team_queues_on_its_session(private
     assert queries == ["Analyse", "Implement"]
 
     release["Implement"].set()
-    assert (await wait_worker(run, follow))["status"] == "completed"
-    for _ in range(100):
-        if len(queries) == 3:
-            break
-        await asyncio.sleep(0.01)
+    release["Test"].set()
+    # Wait for the queued execution while the preceding one still owns the session.
+    done = await wait_worker(run, later)
+    assert run.store.get(follow.data["execution_id"])["status"] == "completed"
+    assert done["status"] == "completed"
     assert queries[2] == "Test\n\nAdditional instructions:\n- Cover edge cases"
     assert len(set(sessions)) == 1
-    release["Test"].set()
-    done = await wait_worker(run, later)
-    assert done["status"] == "completed"
     assert all(item["delivered"] for item in done["adjustments"])
 
 
@@ -798,7 +807,6 @@ def _join_live_organization(run, monkeypatch, *, direct_message=None):
     from jiuwenswarm.agents.swarm import group_org_bootstrap as bootstrap
 
     monkeypatch.setattr(bootstrap, "_accepted_plans", set())
-    monkeypatch.setattr(bootstrap, "_member_turns", {})
 
     gid = run.context.session_id
     gs.add_group_organization_plan(gid, {

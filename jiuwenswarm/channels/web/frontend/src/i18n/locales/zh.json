@@ -36,12 +36,18 @@
     "back": "返回登录"
   },
   "enterpriseEntry": {
-    "chooseAgent": "请选择此会话所属的 Agent",
+    "workspace": "企业工作空间",
+    "chooseAgent": "为此会话选择 Agent",
+    "unavailable": "原会话的 Agent 当前不可用，请选择其他 Agent。",
+    "ambiguous": "此链接与多个 Agent 匹配，请选择原会话使用的 Agent。",
+    "search": "搜索 Agent 名称",
+    "clearSearch": "清空搜索",
+    "noResults": "未找到匹配的 Agent，请尝试其他名称。",
     "invalidIdentity": "Identity 未返回用户标识。",
     "emptyTitle": "暂无可用 Agent",
     "backToLogin": "返回登录页",
     "language": "界面语言",
-    "noContext": "当前账号没有可用的Agent，请先在管理面完成授权。",
+    "noContext": "当前账号没有可用的 Agent，请先在管理面完成授权。",
     "loadFailed": "加载 Agent 上下文失败。",
     "switchFailed": "切换身份失败。",
     "noOrganization": "无组织",
@@ -1451,6 +1457,7 @@
       }
     },
     "models": {
+      "reasoningProfileInvalid": "当前推理配置无效，请检查推理参数和 API 参数值。",
       "affinityCapability": "此服务支持 Ascend KV-Cache 算力亲和",
       "affinityCapabilityDescription": "仅适用于已适配 agent_hint 协议的自定义服务。此项是人工声明，普通连通性测试不验证亲和能力。",
       "affinityAutoDisabled": "模型配置已保存；控制模型不再支持算力亲和，已自动关闭。若提示需要重启，请重启后使用。",
@@ -1607,6 +1614,29 @@
       },
       "reasoning": {
         "auto": "使用默认值",
+        "template": "推理参数",
+        "apiValue": "API 参数值",
+        "preview": "推理参数预览",
+        "loading": "正在生成预览…",
+        "previewFailed": "暂时无法预览，请重新展开重试。",
+        "templateHint": "厂商名称仅代表参数格式。可用档位以当前模型和服务接口为准。",
+        "templates": {
+          "openai": "OpenAI",
+          "deepseek": "DeepSeek",
+          "zai": "智谱 GLM",
+          "qwen": "阿里云百炼",
+          "openrouter": "OpenRouter",
+          "together": "Together AI",
+          "vllm": "vLLM",
+          "thinking-budget": "阿里云百炼（Token 预算）",
+          "string-thinking": "兼容格式（thinking）",
+          "anthropic": "Anthropic",
+          "anthropic-deepseek": "DeepSeek",
+          "anthropic-zai": "智谱 GLM",
+          "anthropic-budget": "Anthropic（Token 预算）",
+          "anthropic-qwen": "阿里云百炼（兼容）",
+          "anthropic-qwen-budget": "阿里云百炼（Token 预算）"
+        },
         "options": {
           "off": "关闭",
           "on": "开启",
@@ -1656,6 +1686,10 @@
         "vendorSelectionRequired": "请选择模型提供商；历史配置缺少套餐信息时需要重新选择提供商套餐",
         "vendorSelectionInvalid": "当前提供商套餐不在服务端目录中，请重新选择",
         "anthropicUnavailable": "当前提供商套餐不支持 Anthropic 协议，请切换为 OpenAI 协议或重新选择提供商",
+        "anthropicBudgetInvalid": "请输入 1024 到 999999999 的整数。",
+        "reasoningBudgetTooLarge": "推理预算必须小于最大输出 Token 数。",
+        "reasoningBudgetInvalid": "请输入 1 到 999999999 的整数。",
+        "reasoningValueInvalid": "请输入 1 到 64 个字符，仅支持英文字母、数字、点、下划线和连字符。",
         "reasoningUnsupported": "当前推理选项“{{value}}”不受支持，请重新选择或使用默认值",
         "reasoningUnavailable": "推理选项尚未加载，请重试后保存",
         "contextWindowInvalid": "请输入有效的正整数上下文窗口，例如 256K、1M 或 1310720",
@@ -2570,8 +2604,6 @@
     "deleteTeam": "删除团队",
     "deleting": "删除中...",
     "deleteConfirm": "确认删除团队 {{team}} ?\n将删除团队运行时、关联会话及目录。",
-    "stopTeam": "停止",
-    "stopping": "停止中...",
     "humanMembers": "{{count}} 位人类成员",
     "status": {
       "creating": "创建中",
@@ -2585,7 +2617,6 @@
       "loadTeams": "团队列表加载失败",
       "partialLoad": "部分团队数据加载失败，已显示可获取的数据",
       "deleteTeam": "删除团队失败：{{team}}",
-      "stopTeam": "停止团队失败",
       "teamMigrationLinkedPathUnsupported": "团队数据迁移失败：团队目录中存在指向团队主目录之外的链接路径，暂不支持该链接。",
       "teamMigrationPathLeavesHome": "团队数据迁移失败：存在超出团队目录的路径。",
       "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。",
@@ -3069,6 +3100,9 @@
     "sessionArchived": "该会话已归档，无法继续对话。请恢复会话或新建会话。",
     "sessionDeleted": "该会话已被删除，无法继续对话。",
     "sessionOperationInProgress": "该会话正在执行归档或删除操作，请稍后再试。",
+    "expertBusy": "该专家团仍在处理上一条消息，请等它回复后再发送。",
+    "expertInteractionExpired": "该问题已失效，请刷新页面查看专家团的最新回复。",
+    "expertUnavailable": "暂时无法访问该专家团，请检查节点连接后重试。",
     "placeholderAwaitingApproval": "请先处理上方待确认项",
     "placeholderProcessing": "处理中，输入新指令可中断...",
     "placeholderProcessingQueue": "处理中，输入新指令将加入等待队列...",
@@ -7162,7 +7196,22 @@
       "enableTitle": "启用所选项目",
       "enableMessage": "确定启用所选的 {{count}} 项吗？已启用的项目会自动跳过。",
       "disableTitle": "停用所选项目",
-      "disableMessage": "确定停用所选的 {{count}} 项吗？已停用的项目会自动跳过。"
+      "disableMessage": "确定停用所选的 {{count}} 项吗？已停用的项目会自动跳过。",
+      "resultSuccess": "已{{action}} {{count}} 项",
+      "resultPartialTitle": "部分项目{{action}}失败",
+      "resultFailureTitle": "{{action}}失败",
+      "resultPartialSummary": "成功 {{ok}} 项，失败 {{failed}} 项。",
+      "resultPartialGuide": "以下扩展失败，请手动重试或确认扩展可用",
+      "resultFailureGuide": "以下扩展失败，请手动重试或确认扩展可用",
+      "resultItem": "{{name}}：{{reason}}",
+      "resultClose": "我知道了",
+      "processing": "处理中…",
+      "failureBusy": "插件正在运行，请等待任务结束后再试",
+      "failureConflict": "存在插件冲突，请先处理冲突后再重试",
+      "failureDependency": "依赖插件未启用，请先启用依赖后重试",
+      "failureUnavailable": "插件未安装或当前不可用，请重新安装后再试",
+      "failureAuthRequired": "需要授权或凭据，请手动完成连接",
+      "failureUnknown": "未返回具体原因，请稍后重试"
     },
     "create": {
       "menuLabel": "创建",
@@ -7640,7 +7689,10 @@
       },
       "interval": {
         "label": "每隔",
-        "unit": "分钟回到当前会话"
+        "unit": "分钟回到当前会话",
+        "required": "请输入间隔分钟数",
+        "invalid": "请输入整数分钟",
+        "minHint": "间隔不能小于 {{min}} 分钟"
       },
       "cron": {
         "hint": "支持 5 段（分 时 日 月 周）或与普通 Cron 任务相同的 7 段格式（秒 分 时 日 月 周 年）。"
@@ -9616,6 +9668,7 @@
     },
     "errors": {
       "desktopNotReady": "桌面浏览器功能尚未就绪，请重试。",
+      "swarmSkillExpertReference": "该 SwarmSkill 的脚本使用了 agent_template，暂不支持发布，请移除专家引用后重试。",
       "popupBlocked": "浏览器阻止了授权窗口，请允许打开新标签页。",
       "openBrowserFailed": "无法打开系统浏览器，请重试。",
       "oauthUnavailable": "OAuth 登录不可用"

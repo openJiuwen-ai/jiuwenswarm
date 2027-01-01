@@ -9,8 +9,13 @@ USER root
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 # 产品版本号：流水线编包时统一注入
 ARG VITE_PRODUCT_VERSION=0.1.0
+# 前端体量增长后 vite build 内存峰值贴近 Node 默认堆（~2GB），2U8G CI slave 上曾
+# OOM（Ineffective mark-compacts）。默认放宽到 4G（slave 8G 内存可承载），
+# 可用 --build-arg NODE_OPTIONS=<...> 覆盖
+ARG NODE_OPTIONS=--max-old-space-size=4096
 ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
-    VITE_PRODUCT_VERSION=${VITE_PRODUCT_VERSION}
+    VITE_PRODUCT_VERSION=${VITE_PRODUCT_VERSION} \
+    NODE_OPTIONS=${NODE_OPTIONS}
 
 WORKDIR /build/jiuwenswarm/channels/web/frontend
 COPY jiuwenswarm/channels/web/frontend/package.json \

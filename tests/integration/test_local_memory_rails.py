@@ -23,6 +23,7 @@ from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 
 TASK_TOOL = "agent_memory_continuity_task"
 ORDINARY = "orchidprotocolxyz"
+TEAM_FACT = "Code review requires one approval before merge."
 TASK_EVENT = "taskcheckpointxyz"
 TEAM_PROFILE_FACT = "\u6211\u7684\u5de5\u4f5c\u5730\u70b9\u662f\u6df1\u5733"
 TEAM_PROFILE_QUERY = "\u6211\u7684\u5de5\u4f5c\u5730\u70b9\u5728\u54ea\u91cc\uff1f"
@@ -47,12 +48,17 @@ def local_memory(tmp_path, monkeypatch, request):
 
     def extract(self, messages, **kwargs):
         prompt = next((message.content for message in reversed(messages) if message.role == "user"), "")
-        if isinstance(prompt, str) and (ORDINARY in prompt or TEAM_PROFILE_FACT in prompt):
+        if isinstance(prompt, str) and any(marker in prompt for marker in (ORDINARY, TEAM_PROFILE_FACT, TEAM_FACT)):
             try:
                 payload = json.loads(prompt)
             except ValueError:
                 payload = {}
             if isinstance(payload, dict) and "source_segments" in payload:
+                if TEAM_FACT in prompt:
+                    return json.dumps([{
+                        "source_id": segment["id"], "destination": "team", "kind": "experience",
+                        "evidence": TEAM_FACT, "content": TEAM_FACT,
+                    } for segment in payload["source_segments"] if TEAM_FACT in segment["text"]])
                 marker = TEAM_PROFILE_FACT if TEAM_PROFILE_FACT in prompt else ORDINARY
                 source = next(item for item in payload["source_segments"] if marker in item["text"])
                 if marker == TEAM_PROFILE_FACT:
@@ -131,6 +137,92 @@ def local_memory(tmp_path, monkeypatch, request):
         service.request_stop()
         thread.join(15)
         assert not thread.is_alive()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_memory", [False], indirect=True, ids=["local"])
+@pytest.mark.parametrize("offline", [False, True], ids=["online", "offline"])
+async def test_local_group_reinstall_restores_only_current_experts(local_memory, tmp_path, monkeypatch, offline):
+    from jiuwen_memory_entry.local import discovery
+    from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as builder
+    from jiuwenswarm.agents.harness.common.memory import team_memory_members as members
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.common.team_memory_binding import team_memory_key
+    from jiuwenswarm.server.runtime import extension_package_manager as catalog
+    from jiuwenswarm.server.runtime.organization_packages import uninstall_organization_agent_group
+    from tests.unit_tests.server.extensions.test_extension_package_manager import _seed_valid_agent_group
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", raising=False)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path / "swarm")
+    config, _ = local_memory
+    monkeypatch.setattr(builder, "load_memory_config", lambda: config)
+    group = "review"
+    package = _seed_valid_agent_group(tmp_path / "shelf/agent/workspace", group, under="resources")
+    monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: package.parent)
+    team = team_memory_key(*builder.get_collective_memory_owner(config), group)
+
+    async def prepare():
+        ctx = SwarmBuildContext(config=config, mode="team.code.normal", memory_group=group,
+                                memory_team=team, memory_project="integration-project",
+                                memory_experts=("leader", "reviewer"))
+        assert await prepare_team_memory(ctx, active_config=config)
+        return ctx
+
+    async def active():
+        async with members._membership_client(config) as (client, admin, (org, space, _)):
+            dimension = members._dimension_type()(org, space, "team", team)
+            return {s.agent for s in await client.active_collective_members(dimension, admin)}
+
+    async def leader_tool(tool_name, **args):
+        rail = build_jiuwen_memory_rail(
+            config, scene="team", project="integration-project", team_binding={"team": team},
+            collective_agent="review:leader",
+        )
+        try:
+            await rail._provider.initialize(**rail._identity)
+            result = json.loads(await rail._provider.handle_tool_call(tool_name, args))
+            assert result["success"], result
+            return result
+        finally:
+            await rail._provider.shutdown()
+
+    catalog.install_agent_group({"id": group})
+    assert not await active()
+    ctx = await prepare()
+    await leader_tool("team_memory_write", content=TEAM_FACT)
+    before = await leader_tool("team_memory_search", query="code review", target="team")
+    item_id = next(hit["item_id"] for hit in before["hits"] if TEAM_FACT in hit["content"])
+    expected = {"main_agent", "review:leader", "review:reviewer"}
+    await ctx.extras["team.on_explicit_member_change"]("old", {"group": group, "name": "old"}, True)
+    assert await active() == expected | {"review:old"}
+    await uninstall_organization_agent_group({"id": group})
+    assert not await active()
+    with monkeypatch.context() as patch:
+        if offline:
+            patch.setattr(discovery, "live_discovery", lambda home: None)
+        await catalog.install_agent_group_with_hub({"id": group})
+    assert await active() == (set() if offline else expected)
+    ctx = await prepare()
+    assert await active() == expected
+    after = await leader_tool("team_memory_search", query="code review", target="team")
+    assert item_id in {hit["item_id"] for hit in after["hits"]}
+    document = await leader_tool("team_memory_read", name="MEMORY.md", target="team")
+    assert item_id in {unit["item_id"] for unit in document["units"]}
+    await ctx.extras["team.on_explicit_member_change"]("reviewer", {"group": group, "name": "reviewer"}, False)
+    catalog.install_agent_group({"id": group})
+    await prepare()
+    assert await active() == expected - {"review:reviewer"}
+
+    if offline:
+        # A removal after the reinstall must supersede its pending restoration.
+        await uninstall_organization_agent_group({"id": group})
+        with monkeypatch.context() as patch:
+            patch.setattr(discovery, "live_discovery", lambda home: None)
+            catalog.install_agent_group({"id": group})
+        await ctx.extras["team.on_explicit_member_change"]("reviewer", {"group": group, "name": "reviewer"}, False)
+        await prepare()
+        assert await active() == expected - {"review:reviewer"}
 
 
 @pytest.mark.asyncio

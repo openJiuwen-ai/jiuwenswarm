@@ -18,6 +18,7 @@ from openjiuwen.core.foundation.llm.reasoning import (
 from pydantic import ValidationError
 
 from jiuwenswarm.acp.session_protocol import DEFAULT_THINKING, THINKING_CONFIG_ID
+from jiuwenswarm.common.custom_reasoning import get_profile
 from jiuwenswarm.common.reasoning_config import (
     ReasoningLevel,
     effective_endpoint_profile,
@@ -45,6 +46,10 @@ def thinking_config_options(selection: str) -> list[dict]:
     if entry is None:
         return []
     client_fields = dict(entry["model_client_config"])
+    # A custom template becomes explicit wire fields when the runtime builds the model.
+    # ACP's generic per-turn level cannot replace those fields.
+    if get_profile(client_fields) is not None:
+        return []
     model_name = client_fields.pop("model_name")
     client_fields["client_provider"] = client_fields.get("client_provider") or "OpenAI"
     model_fields = dict(entry.get("model_config_obj") or {})

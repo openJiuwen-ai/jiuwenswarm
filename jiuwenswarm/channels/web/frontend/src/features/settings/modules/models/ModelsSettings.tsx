@@ -22,6 +22,7 @@ import {
 } from '../../../../services/modelCatalogRecovery';
 import { FreeModelsSettings } from './FreeModelsSettings';
 import { ModelDialog } from './ModelDialog';
+import { modelErrorDetail } from './modelValidation';
 import { ModelGroupDialog } from './ModelGroupDialog';
 import { ModelGroupsSettings } from './ModelGroupsSettings';
 import { parseVendorCatalog, withoutGenerationOnlyPresets } from './modelAdapters';
@@ -591,7 +592,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         delete next[key];
         return next;
       });
-      const detail = error instanceof Error ? error.message.trim() : '';
+      const detail = modelErrorDetail(error, t);
       showValidationToast({
         success: false,
         message: detail

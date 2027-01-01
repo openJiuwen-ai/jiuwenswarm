@@ -1,6 +1,6 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-import { conversationKey, useChatStore, useTeamSelectorStore } from '../../stores';
+import { conversationKey, useChatStore, useTeamSelectorStore, type RuntimeTeamInfo } from '../../stores';
 import { isTeamOrganizationUiEnabled, useTeamOrganizationUiEnabled } from './featureConfig';
 import { generateUuidV4 } from '../../utils/uuid';
 import type { MediaItem } from '../../types';
@@ -36,6 +36,37 @@ export function selectedExpertTeamId(sessionId: string): string | null {
   const runtime = useTeamSelectorStore.getState().runtimes[sessionId];
   const selected = runtime?.teams.find((team) => team.team_id === runtime.selectedTeamId);
   return selected && !selected.is_owner && selected.team_id !== ownerTeamId(sessionId) ? selected.team_id : null;
+}
+
+// The owner reads the expert's queue directly. Never duplicate a question in the owner history.
+function ownerQuestionTeam(
+  sessionId: string,
+  teams: RuntimeTeamInfo[] | undefined,
+  chat: ReturnType<typeof useChatStore.getState>,
+) {
+  if (chat.runtimes[sessionId]?.pendingQuestions.length) return;
+  return teams?.find((team) => {
+    if (team.is_owner) return false;
+    const pending = chat.runtimes[conversationKey(sessionId, team.team_id)]?.pendingQuestions[0];
+    return pending?.source === 'ask_user_interrupt' && !pending.planApprovalKind;
+  });
+}
+
+export function useQuestionConversation(sessionId: string | null, conversationId: string) {
+  const enabled = useTeamOrganizationUiEnabled();
+  const teams = useTeamSelectorStore((s) => sessionId ? s.runtimes[sessionId]?.teams : undefined);
+  const origin = useChatStore((chat) => enabled && sessionId && conversationId === sessionId
+    ? ownerQuestionTeam(sessionId, teams, chat) : undefined);
+  const key = origin ? conversationKey(conversationId, origin.team_id) : conversationId;
+  const pending = useChatStore((s) => s.runtimes[key]?.pendingQuestions[0] ?? null);
+  return { key, pending, origin };
+}
+
+export function questionExpertTeamId(sessionId: string): string | null {
+  const selected = selectedExpertTeamId(sessionId);
+  if (selected || !isTeamOrganizationUiEnabled()) return selected;
+  const teams = useTeamSelectorStore.getState().runtimes[sessionId]?.teams;
+  return ownerQuestionTeam(sessionId, teams, useChatStore.getState())?.team_id ?? null;
 }
 
 export function organizationOwnerStopTarget(sessionId: string): string | null {

@@ -20,6 +20,7 @@ generated: true
 | [agent-runtime](#module-agent-runtime) |
 | [agent-server](#module-agent-server) |
 | [cron](#module-cron) |
+| [desktop](#module-desktop) |
 | [enterprise](#module-enterprise) |
 | [extension-runtime](#module-extension-runtime) |
 | [extension-webui](#module-extension-webui) |
@@ -81,6 +82,7 @@ generated: true
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [mcp-management](#module-mcp-management) |
+| [model-management](#module-model-management) |
 | [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [protocol-contracts](#module-protocol-contracts) |
@@ -148,6 +150,14 @@ generated: true
 |---|---|---|---|---|
 | [S_01_action-approval](jiuwenswarm/agents/harness/common/a4p/S_01_action-approval.md) | S | A4P 工具范围与交互审批 | yukuanj | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
+
+<a id="module-desktop"></a>
+
+## desktop
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_02_single-file-picker](jiuwenswarm/channels/desktop/S_02_single-file-picker.md) | S | 本地单文件选择规约 | lizhiyuan | — |
 
 <a id="module-enterprise"></a>
 
@@ -732,6 +742,14 @@ generated: true
 |---|---|---|---|---|
 | [host-oauth-lifecycle](mcpApps/host-oauth-lifecycle.md) | S | 声明式远程 MCP OAuth 与令牌生命周期 | DuHu | — |
 
+<a id="module-model-management"></a>
+
+## model-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
+
 <a id="module-observability"></a>
 
 ## observability
@@ -780,6 +798,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_06_swarm-skill-publish-check](jiuwenswarm/server/runtime/skill/S_06_swarm-skill-publish-check.md) | S | SwarmSkill 发布时的专家引用检查 | wangcan103 | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-symphony-integration"></a>
 
@@ -790,6 +810,7 @@ generated: true
 | [S_01_compose-experience](jiuwenswarm/agents/harness/common/rails/symphony/S_01_compose-experience.md) | S | 单智能体编排经验发现与执行保护 | lin-xiaoyu | — |
 | [S_04_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_04_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 | [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-team-agent"></a>
 
@@ -815,8 +836,12 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+| [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
+| [S_02_single-file-picker](jiuwenswarm/channels/desktop/S_02_single-file-picker.md) | S | 本地单文件选择规约 | lizhiyuan | — |
 | [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
+| [S_06_swarm-skill-publish-check](jiuwenswarm/server/runtime/skill/S_06_swarm-skill-publish-check.md) | S | SwarmSkill 发布时的专家引用检查 | wangcan103 | — |
+| [S_06_skill-graph-progress](jiuwenswarm/server/runtime/skill/S_06_skill-graph-progress.md) | S | 技能图谱构建进度查询 | lin-xiaoyu | — |
 
 <a id="module-worker-dispatch"></a>
 

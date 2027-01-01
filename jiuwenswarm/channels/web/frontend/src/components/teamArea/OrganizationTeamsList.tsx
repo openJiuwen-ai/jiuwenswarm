@@ -31,7 +31,9 @@ export function OrganizationTeamsList({ groups: providedGroups, variant = 'compa
   const fetchTeams = useTeamSelectorStore((state) => state.fetchTeams);
   const selectTeam = useTeamSelectorStore((state) => state.selectTeam);
   const realSession = enabled && Boolean(sessionId && sessionId !== 'new' && sessionId !== NEW_CONVERSATION_ID);
-  const catalog = useOrganizationGroupCatalog(realSession && providedGroups === undefined && Boolean(runtime?.teams.length));
+  const catalog = useOrganizationGroupCatalog(
+    realSession && providedGroups === undefined && runtime?.teams.length ? sessionId : null,
+  );
   const groups = providedGroups ?? catalog;
 
   useEffect(() => {

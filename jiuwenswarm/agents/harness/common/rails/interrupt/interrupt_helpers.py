@@ -17,12 +17,15 @@ from typing import Any, Mapping
 from collections.abc import Callable
 from copy import deepcopy
 
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
-from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, pending_interrupts
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, match_answers, pending_interrupts
 
 from agent_gateway.common.interrupt_resume import answers_paused_calls
 
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
+    PLAN_CONTENT_METADATA_KEY,
+    PLAN_LANGUAGE_METADATA_KEY,
     build_plan_approval_actions,
 )
 from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail import (
@@ -94,15 +97,18 @@ _AUTO_REVIEWER_UI_MAX_LIST_ITEMS = 8
 _AUTO_REVIEWER_UI_MAX_TEXT_LENGTH = 512
 
 
-def has_pending_skill_evolution_approval(agent: Any) -> bool:
-    """Return whether a mounted agent still awaits a Skill evolution answer."""
+def has_pending_skill_evolution_approval(agent: Any, *, answer: InteractiveInput | None = None) -> bool:
+    """Check live skill approvals, optionally restricted to those answered by this input."""
     loop_session = getattr(agent, "loop_session", None)
     if loop_session is None:
         return False
     state = loop_session.get_state(INTERRUPTION_KEY)
+    pending = pending_interrupts(state)
+    matched = match_answers(answer, pending).answers if answer is not None else None
     return any(
         interrupt.kind == InterruptKind.SKILL_EVOLUTION_APPROVAL
-        for interrupt in pending_interrupts(state)
+        and (matched is None or interrupt.interrupt_id in matched)
+        for interrupt in pending
     )
 
 
@@ -1702,6 +1708,15 @@ def convert_interactions_to_ask_user_question(
             and is_plan_approval_message(message)
         ):
             plan_content, plan_language = extract_plan_approval_content(message)
+            # 中断消息里的正文是截断后的预览；携带完整正文的中断以完整正文为准，
+            # 否则长计划修订后的新增内容会被截在预览之外。
+            interrupt_metadata = _extract_interrupt_metadata(value_obj)
+            full_plan_content = interrupt_metadata.get(PLAN_CONTENT_METADATA_KEY)
+            if isinstance(full_plan_content, str):
+                plan_content = full_plan_content.strip()
+            metadata_language = interrupt_metadata.get(PLAN_LANGUAGE_METADATA_KEY)
+            if metadata_language in {"cn", "en"}:
+                plan_language = metadata_language
             resolved_plan_language = "en" if plan_language == "en" else "cn"
             payload["plan_content"] = plan_content
             payload["plan_language"] = resolved_plan_language

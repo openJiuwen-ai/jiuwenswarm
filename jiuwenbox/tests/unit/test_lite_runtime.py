@@ -79,6 +79,7 @@ PYTHON = shutil.which("python3") or sys.executable
 BASE_POLICY = {
     "version": 1,
     "name": "test",
+    "lite": {"execution_mode": "one_shot"},
     "environment": {},
     "filesystem_policy": {
         "bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]
@@ -135,6 +136,7 @@ def _policy_file(tmp: Path, *, runtime=None, limits=False) -> Path:
 rv_BASE_POLICY = {
     "version": 1,
     "name": "review",
+    "lite": {"execution_mode": "one_shot"},
     "environment": {},
     "filesystem_policy": {
         "bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]
@@ -185,6 +187,7 @@ def rv_run_script(script: str, args: list[str]):
 cx_BASE = {
     "version": 1,
     "name": "codex",
+    "lite": {"execution_mode": "one_shot"},
     "environment": {},
     "filesystem_policy": {
         "directories": ["/home", "/tmp"],
@@ -227,6 +230,7 @@ def cx_pf(tmp: Path, **overrides) -> Path:
 cl_BASE = {
     "version": 1,
     "name": "claude-review",
+    "lite": {"execution_mode": "one_shot"},
     "environment": {},
     "filesystem_policy": {"bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]},
     "network": {"mode": "host"},
@@ -266,6 +270,7 @@ def cl_pf(tmp: Path, network: dict | None = None) -> Path:
 cc_BASE_POLICY = {
     "version": 1,
     "name": "concurrency",
+    "lite": {"execution_mode": "one_shot"},
     "environment": {},
     "filesystem_policy": {
         "bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]
@@ -1854,11 +1859,11 @@ async def test_stop_cancels_engine_slot_waiters(tmp_path, monkeypatch):
     started = []
 
     async def execute(payload, data, stop):
-        started.append(payload["id"])
+        started.append(payload.run_id)
         if len(started) == dep.max_concurrent:
             saturated.set()
         await stop.wait()
-        return RunResult(payload["id"], "cancelled")
+        return RunResult(payload.run_id, "cancelled")
 
     monkeypatch.setattr(engine, "_compile", lambda *args: "")
     monkeypatch.setattr(engine, "_execute", execute)
@@ -1966,3 +1971,110 @@ def test_overlapping_uploads_publish_only_complete_versions(tmp_path: Path) -> N
     assert path.read_bytes() == prefix + b"Z"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert list(tmp_path.iterdir()) == [path]
+
+
+
+class _PersistentFakeEngine:
+    def __init__(self, deployment, script=None):
+        self.deployment, self.script = deployment, script
+        self.started, self.closed, self.calls, self._cleanup_failed = [], 0, [], False
+
+    async def start_instance(self, policy, generation_id, *, cancel=None):
+        self.started.append(generation_id)
+        return f"inst-{len(self.started)}"
+
+    async def run_persistent(self, policy, generation_id, *, command=None, file_op=None, cancel=None):
+        self.calls.append((generation_id, command, file_op))
+        if self.script is not None:
+            return await self.script(policy, generation_id, command, file_op, cancel)
+        return RunResult("r-p", "exited", exit_code=0, stdout=b"ok")
+
+    async def close_instance(self, *, timeout=None):
+        self.closed += 1
+        return True
+
+
+def _persist_yaml(tmp_path: Path, name: str = "p.yaml", **extra) -> Path:
+    cfg = {
+        "version": 1, "name": "persist", "runtime": "lite",
+        "filesystem_policy": {"bind_mounts": [{"host_path": "/tmp", "sandbox_path": "/tmp", "mode": "rw"}]},
+        "network": {"mode": "host"}, "cgroup": {},
+    }
+    cfg.update(extra)
+    pf = tmp_path / name
+    pf.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return pf
+
+
+class TestPersistentLiteAdapter:
+    @staticmethod
+    def test_security_policy_defaults_to_persistent_mode():
+        assert SecurityPolicy().lite.execution_mode == "persistent"
+        assert SecurityPolicy.model_validate({"lite": {"execution_mode": "one_shot"}}).lite.execution_mode == "one_shot"
+        with pytest.raises(Exception):
+            SecurityPolicy.model_validate({"lite": {"unknown_field": True}})
+
+    @pytest.mark.asyncio
+    async def test_default_persistent_serializes_native_read_and_cleans_up(self, tmp_path):
+        active = peak = 0
+
+        async def slow(policy, gen_id, command, file_op, cancel):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return RunResult("r", "exited", exit_code=0, stdout=b"ok")
+
+        dep = cc_dep(str(tmp_path / "backing"))
+        fake = _PersistentFakeEngine(dep, script=slow)
+        rt = LiteRuntime(dep, engine=fake)
+        await rt.create("p1", _persist_yaml(tmp_path))
+        assert len(fake.started) == 1
+        assert len(await asyncio.gather(*(rt.exec("p1", cc_request()) for _ in range(4)))) == 4
+        assert peak == 1
+        rd = await rt.read_file("p1", "/workspace/bin.dat")
+        assert rd.ok is True and rd.content == b"ok" and fake.calls[-1][2].operation == "read_file"
+        await rt.cleanup("p1")
+        assert fake.closed >= 1
+
+    @pytest.mark.asyncio
+    async def test_persistent_fail_fast_no_fallback(self, tmp_path):
+        dep = cc_dep(str(tmp_path / "backing"))
+        fake = _PersistentFakeEngine(dep)
+        rt = LiteRuntime(dep, engine=fake)
+        with pytest.raises(PolicyValidationError):
+            await rt.create("p-cg", _persist_yaml(tmp_path, "cg.yaml", cgroup={"memory_max": "128M"}))
+        assert fake.started == [] and await rt.is_running("p-cg") is False
+
+    @pytest.mark.asyncio
+    async def test_manager_runs_only_lite_create_on_main_loop(self, tmp_path):
+        main_tid, lite_tids, conch_tids = threading.get_ident(), [], []
+
+        class _FakeProc:
+            @staticmethod
+            def register_zombie_reaper(loop=None):
+                return True
+
+        class _Track:
+            def __init__(self, out):
+                self.out = out
+
+            async def create(self, **kw):
+                self.out.append(threading.get_ident())
+
+            async def cleanup(self, sid):
+                return None
+
+        def _noop_validate(_policy):
+            return None
+
+        mgr = SandboxManager(
+            runtime=_FakeProc(), policy_path=_policy_file(tmp_path, runtime="process"),
+            policy_engine=PolicyEngine(policies_dir=tmp_path / "policies"), state_dir=tmp_path / "state",
+        )
+        mgr._lite, mgr._conch_runtime = _Track(lite_tids), _Track(conch_tids)
+        mgr.policy_engine.validate_conch_policy = _noop_validate
+        assert (await mgr.create_sandbox(SandboxSpec(sandbox_id="lite-1", sandbox_runtime="lite"))).phase == SandboxPhase.READY
+        assert (await mgr.create_sandbox(SandboxSpec(sandbox_id="conch-1", sandbox_runtime="conch"))).phase == SandboxPhase.READY
+        assert lite_tids == [main_tid] and len(conch_tids) == 1 and conch_tids[0] != main_tid

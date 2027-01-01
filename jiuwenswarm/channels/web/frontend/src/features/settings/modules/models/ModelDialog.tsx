@@ -17,6 +17,7 @@ import {
   applyModelProtocol,
   applyVendorSelection,
   createModelDraft,
+  customReasoningProfile,
   findVendorPreset,
   modelDraftToEntry,
   normalizeModelOptions,
@@ -27,9 +28,17 @@ import {
   type ModelDraft,
   type ModelProtocol,
 } from './modelAdapters';
-import { validateModelDraft } from './modelValidation';
+import { modelErrorDetail, validateModelDraft } from './modelValidation';
 import { useCustomModelDiscovery } from './useCustomModelDiscovery';
-import { buildReasoningOptions, resolveModelReasoning } from './modelReasoning';
+import {
+  CUSTOM_REASONING_LEVELS,
+  buildReasoningOptions,
+  customReasoningTemplates,
+  fixedReasoningValue,
+  reasoningDefaults,
+  resolveModelReasoning,
+} from './modelReasoning';
+import { ModelReasoningPreview } from './ModelReasoningPreview';
 import { ContextWindowField } from './ContextWindowField';
 import { OutputTokenField } from './OutputTokenField';
 import { getAnthropicOutputTokenCap } from './outputTokens';
@@ -149,13 +158,14 @@ export function ModelDialog({
   const reasoning = values.vendor_selection && !custom
     ? resolveModelReasoning(catalog, preset, values.model_name, values.protocol)
     : null;
+  const customProfile = customReasoningProfile(values);
   const outputTokenCap = values.protocol === 'anthropic'
     ? getAnthropicOutputTokenCap(values.model_name)
     : undefined;
   const applyModelDraft = useCallback(
     (draft: ModelDraft): void => {
       form.setValues(reconcileModelReasoning(reconcileModelOutputTokens(draft), catalog));
-      form.clearValidate('reasoning_level');
+      form.clearValidate(['reasoning_level', 'custom_reasoning_level', 'reasoning_template', 'reasoning_value']);
     },
     [catalog, form],
   );
@@ -241,6 +251,12 @@ export function ModelDialog({
     setFetchStatus('');
   };
 
+  const updateCustomReasoning = (level: string, template: string) => {
+    form.setValues(reasoningDefaults(level, values.protocol, template));
+    form.clearValidate(['custom_reasoning_level', 'reasoning_template', 'reasoning_value']);
+    invalidateConnectionState();
+  };
+
   const updateProtocol = (protocol: ModelProtocol) => {
     connectionChanged.current = true;
     invalidateConnectionState();
@@ -289,7 +305,7 @@ export function ModelDialog({
       await onSave(snapshot);
       onClose();
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : t('settingsPanel.feedback.saveFailed'));
+      setSaveError(modelErrorDetail(error, t) || t('settingsPanel.feedback.saveFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -311,14 +327,17 @@ export function ModelDialog({
     setSaveError('');
     setValidationFailure(null);
     try {
-      await request('config.validate_model', buildModelValidationPayload(snapshot), { timeoutMs: 60_000 });
+      const payload = buildModelValidationPayload(snapshot);
+      // New custom drafts must not inherit credentials or options from a same-name model.
+      if (custom && !snapshot.model_id) payload.reasoning_profile ??= null;
+      await request('config.validate_model', payload, { timeoutMs: 60_000 });
       if (currentRequestId === validationRequestId.current) {
         setTesting(false);
         await persist(snapshot);
       }
     } catch (error) {
       if (currentRequestId === validationRequestId.current) {
-        const detail = error instanceof Error ? error.message.trim() : '';
+        const detail = modelErrorDetail(error, t);
         setValidationFailure({
           error: detail
             ? t('settingsPanel.models.validationFailedWithDetail', { detail })
@@ -454,7 +473,7 @@ export function ModelDialog({
           ? getPresetApiBasePlaceholder(preset.vendor_key, t)
           : t('settingsPanel.fields.api_base.placeholder'),
         onChange: () => {
-          form.setFieldValue('kv_cache_affinity', false);
+          form.setValues({ kv_cache_affinity: false });
           connectionChanged.current = true;
           invalidateConnectionState();
         },
@@ -498,9 +517,10 @@ export function ModelDialog({
     component: 'custom',
     required: true,
     helpTips: t('settingsPanel.models.modelIdHint'),
-    onChange: (_modelName, nextValues) => {
+    onChange: (_, next) => {
+      if (next.model_name === values.model_name) return;
       invalidateConnectionState();
-      applyModelDraft({ ...nextValues, kv_cache_affinity: false });
+      applyModelDraft({ ...next, kv_cache_affinity: false });
     },
     onBlur: (_modelName, nextValues) => {
       const previous = aliasSyncedFromModelName.current;
@@ -615,7 +635,40 @@ export function ModelDialog({
       />
     ),
   });
-  if (reasoning && reasoning.options.length > 0) {
+  if (custom) {
+    formItems.push({
+      name: 'custom_reasoning_level',
+      label: t('settingsPanel.fields.reasoning_level.title'),
+      component: 'select',
+      options: buildReasoningOptions(
+        { options: CUSTOM_REASONING_LEVELS, recommended: null },
+        t('settingsPanel.models.reasoning.auto'),
+        (level) => t(`settingsPanel.models.reasoning.options.${level}`),
+      ),
+      onChange: (_, next) => updateCustomReasoning(next.custom_reasoning_level, next.reasoning_template),
+    });
+    if (customProfile) {
+      formItems.push(
+        {
+          name: 'reasoning_template',
+          label: t('settingsPanel.models.reasoning.template'),
+          component: 'select',
+          helpTips: t('settingsPanel.models.reasoning.templateHint'),
+          options: customReasoningTemplates(values.protocol, customProfile.level, customProfile.template).map(
+            (template) => ({ value: template, label: t(`settingsPanel.models.reasoning.templates.${template}`) }),
+          ),
+          onChange: (_, next) => updateCustomReasoning(next.custom_reasoning_level, next.reasoning_template),
+        },
+        {
+          name: 'reasoning_value',
+          label: t('settingsPanel.models.reasoning.apiValue'),
+          component: 'input',
+          disabled: fixedReasoningValue(customProfile.level, customProfile.template) !== undefined,
+          onChange: invalidateConnectionState,
+        },
+      );
+    }
+  } else if (reasoning && reasoning.options.length > 0) {
     formItems.push({
       name: 'reasoning_level',
       label: t('settingsPanel.fields.reasoning_level.title'),
@@ -690,6 +743,7 @@ export function ModelDialog({
         ) : null}
         <Form<ModelDraft>
           form={form}
+          className={customProfile ? 'settings-model-dialog__reasoning-form' : undefined}
           disabled={testing || submitting || saving}
           optionalText={t('common.optional')}
           showOptional={false}
@@ -708,11 +762,21 @@ export function ModelDialog({
             api_key: [{ validator: () => errors.api_key }],
             api_base: [{ validator: () => errors.api_base }],
             reasoning_level: [{ validator: () => errors.reasoning_level }],
+            custom_reasoning_level: [{ validator: () => errors.custom_reasoning_level }],
+            reasoning_template: [{ validator: () => errors.reasoning_template }],
+            reasoning_value: [{ validator: () => errors.reasoning_value }],
             context_window_tokens: [{ validator: () => errors.context_window_tokens }],
             max_tokens: [{ validator: () => errors.max_tokens }],
           }}
           items={formItems}
         />
+        {customProfile ? (
+          <ModelReasoningPreview
+            profile={customProfile}
+            modelProvider={values.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'}
+            error={errors.custom_reasoning_level || errors.reasoning_template || errors.reasoning_value}
+          />
+        ) : null}
         {saveError ? (
           <div className="settings-page__error" role="alert" data-testid="settings-model-dialog-error">
             {saveError}

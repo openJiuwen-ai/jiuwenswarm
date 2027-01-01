@@ -9,9 +9,13 @@ import pytest
 from openai.resources.chat.completions import AsyncCompletions
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 
-from agent_gateway.common.model_selection import ResolvedModel, ResolvedModelGroup, ResolvedRoute
+from agent_gateway.common.model_selection import ModelSelection, ResolvedModel, ResolvedModelGroup, ResolvedRoute
 from openjiuwen.core.foundation.llm.reasoning_profiles import find_reasoning_profile
 
+from jiuwenswarm.common.model_catalog import ModelCatalog
+from jiuwenswarm.common.model_config_validation import raise_if_invalid
+from jiuwenswarm.common.model_errors import MODEL_REASONING_INVALID, ModelSelectionError
+from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
 from jiuwenswarm.server.runtime.model_compiler_adapter import compile_model_selection
 
 
@@ -38,7 +42,6 @@ def _model(request_defaults: dict[str, Any]) -> ResolvedModel:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_evaluation_primes_shared_client_without_http(monkeypatch, enabled):
-    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
     from jiuwenswarm.server.runtime.model_compiler_adapter import (
         build_model_from_selection,
         prime_evaluation_model_client,
@@ -154,3 +157,64 @@ def test_group_reasoning_overrides_are_normalized_before_core_merges(
     assert "reasoning_level" not in request
     assert request["temperature"] == 0.5
     assert resolved.model_dump() == before
+
+
+@pytest.mark.parametrize(
+    "provider,template",
+    [
+        ("OpenAI", "thinking-budget"),
+        ("Anthropic", "anthropic-qwen-budget"),
+        ("Anthropic", "anthropic-budget"),
+    ],
+)
+@pytest.mark.parametrize(
+    "group_limit,route_limit,expected_limit",
+    [
+        (4096, None, None),
+        (16384, 8192, None),
+        (4096, 8193, 8193),
+        (16384, None, 16384),
+    ],
+)
+def test_custom_budget_uses_effective_route_limit(
+    provider: str,
+    template: str,
+    group_limit: int,
+    route_limit: int | None,
+    expected_limit: int | None,
+) -> None:
+    profile = {"template": template, "level": "high", "value": "8192"}
+    entry = {
+        "model_id": "custom",
+        "model_client_config": {
+            "client_provider": provider,
+            "model_name": "custom-model",
+            "api_base": "https://example.test/v1",
+            "api_key": "test-key",
+            "extensions": {"reasoning_profile": profile},
+        },
+        "model_config_obj": {"max_tokens": 32768},
+    }
+    route = {"route_id": "first", "model_id": "custom", "request_overrides": {"max_tokens": route_limit}}
+    group = {"model_group_id": "g", "request_config": {"max_tokens": group_limit}, "routes": [route]}
+    models = {"defaults": [entry], "groups": [group]}
+    selection = ModelSelection(type="model_group", id="g")
+    resolver = ModelSelectionResolver(ModelCatalog({"models": models}))
+
+    if expected_limit is None:
+        with pytest.raises(ModelSelectionError) as save_error:
+            raise_if_invalid(models)
+        assert save_error.value.code == MODEL_REASONING_INVALID
+        # Loading YAML directly can bypass the catalog's save-time checks.
+        with pytest.raises(ModelSelectionError) as resolve_error:
+            resolver.resolve(selection)
+        assert resolve_error.value.code == MODEL_REASONING_INVALID
+        return
+
+    raise_if_invalid(models)
+    request = compile_model_selection(resolver.resolve(selection)).model_request_config
+    assert request.max_tokens == expected_limit
+    if template == "anthropic-budget":
+        assert request.thinking["budget_tokens"] == 8192
+    else:
+        assert request.extra_body["thinking_budget"] == 8192

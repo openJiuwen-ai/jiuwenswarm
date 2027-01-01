@@ -22,7 +22,7 @@ related:
 - agent-core/D-20261106-1713-persistent-agent-workspace-and-tool-effects
 - agent-core/D-20261106-1641-persistent-agent-execution-and-context
 - D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery
-plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
+plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-workspace-resources-and-knowledge
 files: []
 archived-date: null
 legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
