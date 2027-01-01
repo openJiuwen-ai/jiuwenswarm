@@ -181,6 +181,35 @@ def test_unsupported_catalogue_protocol_is_not_a_choice(monkeypatch: pytest.Monk
     assert generation_selection_view()["video_gen"] is None
 
 
+def test_openrouter_catalogue_model_is_a_choice_despite_its_vendor_protocol_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An OpenRouter row keeps the underlying vendor's protocol (e.g. "bytedance"
+    for bytedance/seedance-2.0-fast) for display, not a native backend name -
+    Design must still accept it since its own generation call drives OpenRouter
+    directly (media_generation.py), the same as a native MiniMax/ModelArk row.
+    """
+    store = _prepare(monkeypatch)
+    monkeypatch.setenv("VIDEO_GEN_ENABLED", "false")
+    openrouter_model = _create(store, _model(
+        "video_gen",
+        "bytedance/seedance-2.0-fast",
+        provider="OpenRouter",
+        protocol="bytedance",
+        api_base="https://openrouter.ai/api/v1",
+        api_key="sk-or-v1-test",
+        model_name="bytedance/seedance-2.0-fast",
+    ))
+    store.mutate("tools.update", {"tool_id": "video_gen", "enabled": False})
+
+    assert generation_selection_view()["video_gen"] == openrouter_model["model_id"]
+    assert mg.slot_settings("video").backend == "openrouter"
+    assert mg.generation_problem("video") is None
+    assert set_generation_selection(
+        "video_gen", openrouter_model["model_id"],
+    )["video_gen"] == openrouter_model["model_id"]
+
+
 def test_openai_visual_gen_model_is_selectable_for_design(monkeypatch: pytest.MonkeyPatch) -> None:
     store = _prepare(monkeypatch)
     openai_img = _create(store, _model(
@@ -198,6 +227,29 @@ def test_openai_visual_gen_model_is_selectable_for_design(monkeypatch: pytest.Mo
     assert slot.backend == "openai"
     assert slot.model == "gpt-image-2"
     assert mg.generation_problem("image") is None
+
+
+def test_openai_protocol_image_model_is_not_a_choice_for_video_gen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The standard OpenAI Images API only exists for visual_gen; the same
+
+    protocol/host must not make a model selectable for video_gen, which stays
+    vendor-native-or-OpenRouter only (#design_openrouter).
+    """
+    store = _prepare(monkeypatch)
+    openai_img = _create(store, _model(
+        "video_gen",
+        "gpt-image-as-video",
+        provider="OpenAI",
+        protocol="openai",
+        api_base="https://api.openai.com/v1",
+        api_key="sk-proxy",
+        model_name="gpt-image-2",
+    ))
+    allowed = _create(store, _model("video_gen", "wan-a"))
+
+    assert generation_selection_view()["video_gen"] == allowed["model_id"]
+    with pytest.raises(DesignSelectionError, match="protocol is not supported"):
+        set_generation_selection("video_gen", openai_img["model_id"])
 
 
 def test_vllm_omni_catalogue_model_needs_only_the_url(monkeypatch: pytest.MonkeyPatch) -> None:

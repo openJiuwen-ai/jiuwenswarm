@@ -49,14 +49,6 @@ _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS = 7200.0
 _IMAGE_TOOL_TIMEOUT_SECONDS = 600.0
 _SAVED_TO = re.compile(r"^Saved to: (.+)$", re.MULTILINE)
 _PENDING_JOB = re.compile(r"^Video job (\S+) (?:submitted and still|is still) ")
-_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
-
-
-def _is_openrouter(protocol: str, api_base: str) -> bool:
-    """True when the slot is saved as OpenRouter or points at an openrouter.ai host."""
-    if protocol.strip().lower() == gen_toolkits.OPENROUTER:
-        return True
-    return bool(_OPENROUTER_HOST.search(urlparse(api_base).hostname or ""))
 
 
 @dataclass(frozen=True)
@@ -80,14 +72,7 @@ _CAPABILITY: dict[Kind, str] = {"image": "visual_gen", "video": "video_gen"}
 
 
 def _resolve_backend(kind: Kind, protocol: str, api_base: str) -> str | None:
-    backend = (
-        gen_toolkits.image_backend_from_protocol(protocol, api_base)
-        if kind == "image"
-        else gen_toolkits.backend_from_protocol(protocol, api_base)
-    )
-    if backend is None and api_base and _is_openrouter(protocol, api_base):
-        backend = gen_toolkits.OPENROUTER
-    return backend
+    return gen_toolkits.effective_backend_for_slot(protocol, api_base, _CAPABILITY[kind])
 
 
 def _env_slot_settings(kind: Kind) -> SlotSettings:

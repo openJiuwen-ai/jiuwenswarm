@@ -160,6 +160,8 @@ _MODEL_STUDIO_MAAS_HOST = re.compile(r"^[a-z0-9-]+\.[a-z0-9-]+\.maas\.aliyuncs\.
 _DASHSCOPE_CN_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _DASHSCOPE_INTL_BASE = "https://dashscope-intl.aliyuncs.com/api/v1"
 _DASHSCOPE_REGION_BASES = (_DASHSCOPE_CN_BASE, _DASHSCOPE_INTL_BASE)
+
+_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
 _DASHSCOPE_AUTH_CODES = ("InvalidApiKey",)
 _DASHSCOPE_IMAGE_TIMEOUT = 600  # Unified timeout guard behavior
 _DASHSCOPE_MAX_POLL_SECONDS = 300
@@ -327,6 +329,52 @@ def detect_backend(protocol_env: str, api_base: str) -> str | None:
     vendor's hosts.
     """
     return backend_from_protocol(os.environ.get(protocol_env, ""), api_base)
+
+
+def is_openrouter(protocol: str, api_base: str) -> bool:
+    """True when the connection is OpenRouter: saved protocol or an openrouter.ai host.
+
+    A catalogue row routed through OpenRouter keeps the underlying vendor's own
+    protocol label (e.g. ``google``, ``bytedance``) for display, so that label
+    alone is not in ``NATIVE_BACKENDS`` and ``backend_from_protocol`` returns
+    None for it. The host check is what actually identifies it as OpenRouter.
+    """
+    if (protocol or "").strip().lower() == OPENROUTER:
+        return True
+    return bool(_OPENROUTER_HOST.search(_host_of(api_base or "")))
+
+
+def effective_backend(protocol: str, api_base: str) -> str | None:
+    """The backend a generation call would actually use for this connection.
+
+    A vendor-native host or declared protocol wins; otherwise an OpenRouter
+    endpoint resolves to ``OPENROUTER`` rather than None, so callers that need
+    to know whether a connection is callable at all (not just which native
+    backend it is) get a single answer instead of re-deriving the OpenRouter
+    fallback themselves.
+    """
+    backend = backend_from_protocol(protocol, api_base)
+    if backend is None and api_base and is_openrouter(protocol, api_base):
+        return OPENROUTER
+    return backend
+
+
+def effective_backend_for_slot(protocol: str, api_base: str, slot: str) -> str | None:
+    """Like ``effective_backend``, but slot-aware for the standard OpenAI Images API.
+
+    ``slot == "visual_gen"`` also recognizes it (``image_backend_from_protocol``)
+    before falling back to the OpenRouter check. Every other slot (``video_gen``)
+    stays vendor-native-or-OpenRouter only, i.e. ``effective_backend``. Shared
+    by the Design model picker (``design_generation_selection.py``) and the
+    actual generation dispatch (``media_generation.py``) so neither can decide
+    a connection is callable when the other would refuse it.
+    """
+    if slot != "visual_gen":
+        return effective_backend(protocol, api_base)
+    backend = image_backend_from_protocol(protocol, api_base)
+    if backend is None and api_base and is_openrouter(protocol, api_base):
+        return OPENROUTER
+    return backend
 
 
 def detect_image_backend(protocol_env: str, api_base: str) -> str | None:
