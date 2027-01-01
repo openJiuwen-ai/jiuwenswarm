@@ -21,6 +21,7 @@ from jiuwenswarm.agents.harness.common.tools.command_tools import (
     CommandCancelled,
     _decode_subprocess_output,
     _looks_like_posix,
+    _looks_like_powershell,
     _resolve_execution_plan,
     _run_command_sync,
     _split_shell_segments,
@@ -214,6 +215,67 @@ class TestLooksLikePosix:
         assert _looks_like_posix("") is False
 
 
+# ── _looks_like_powershell ──────────────────────────────────────────
+
+
+class TestLooksLikePowershell:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "Copy-Item a.txt b.txt",
+            "Move-Item a.txt b.txt",
+            "Get-Item a.txt",
+            "cOPY-iTEM a.txt b.txt",
+            "Get-Date",
+            "echo start; Copy-Item a.txt b.txt",
+            "echo start\nCopy-Item a.txt b.txt",
+            "Get-Item a.txt | sort",
+            "cat a.txt | Sort-Object",
+            "cat <<'EOF'\nRead-only mode is on\nEOF\nCopy-Item a.txt b.txt",
+        ],
+    )
+    def test_detects_cmdlet_leading_any_segment(self, command: str) -> None:
+        assert _looks_like_powershell(command) is True
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "docker-compose up",
+            "pre-commit run",
+            "pip-compile requirements.in",
+            "apt-get install curl",
+            "echo Copy-Item",
+            'echo "a; Copy-Item b"',
+            "ls | grep Copy-Item",
+            "./start-server",
+            "copy-item-tool a b",
+            "",
+        ],
+    )
+    def test_rejects_hyphenated_names_that_are_not_cmdlets(self, command: str) -> None:
+        assert _looks_like_powershell(command) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat > notes.md <<'EOF'\nRead-only mode is on\nEOF",
+            "cat <<EOF > notes.md\nOpen-source project\nEOF",
+            'cat <<-"EOF"\n\tRead-only mode is on\n\tEOF\nls',
+            "cat > notes.md <<'EOF'\r\nRead-only mode is on\r\nEOF\r\n",
+            "cat <<EOF\nRead-only mode is on",
+            "cat <<A\nRead-only mode is on\nA\ncat <<B\nOpen-source project\nB",
+        ],
+    )
+    def test_ignores_cmdlet_like_text_in_heredoc_body(self, command: str) -> None:
+        assert _looks_like_powershell(command) is False
+
+    @pytest.mark.parametrize("command", ["wait-on tcp:3000 && npm test", "test-storybook --ci"])
+    def test_treats_verb_prefixed_executable_on_path_as_cli(self, monkeypatch, command: str) -> None:
+        monkeypatch.setattr(command_tools.shutil, "which", lambda name: rf"C:\npm\{name}.cmd")
+
+        assert _looks_like_powershell(command) is False
+
+
 # ── _resolve_execution_plan on Windows ──────────────────────────────
 
 
@@ -236,6 +298,18 @@ class TestResolveExecutionPlanWindows:
             "jiuwenswarm.agents.harness.common.tools.command_tools._available_bash",
             lambda **kw: "C:\\Program Files\\Git\\bin\\bash.exe",
         )
+
+    @pytest.mark.parametrize("command", ["Copy-Item a.txt b.txt", "Get-Item a.txt | sort"])
+    def test_cmdlet_routes_to_powershell(self, _with_bash, command: str) -> None:
+        plan, use_shell, resolved_shell = _resolve_execution_plan(command, "auto")
+        assert resolved_shell == "powershell"
+        assert use_shell is False
+        assert plan[-1] == command
+
+    def test_heredoc_with_cmdlet_like_line_stays_on_bash(self, _with_bash) -> None:
+        command = "cat > notes.md <<'EOF'\nRead-only mode is on\nEOF"
+        _, _, resolved_shell = _resolve_execution_plan(command, "auto")
+        assert resolved_shell == "bash"
 
     def test_mkdir_p_translated_to_powershell_when_no_bash(self, _no_bash) -> None:
         plan, use_shell, resolved_shell = _resolve_execution_plan("mkdir -p dir", "auto")
