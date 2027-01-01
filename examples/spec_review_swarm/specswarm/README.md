@@ -68,7 +68,7 @@ Planner 把任务拆成 9 步，7 类 Agent 经 `SwarmContext` 消息总线接�
 1. **加一条规范**：在 `specs/jtg_corpus.py` 的 `CORPUS` 中增一条 `{id, code, name, article, clause, keywords}`；检索与引用核验自动覆盖。
 2. **加一条规则**：在 `agents/rules.py` 的 `evaluate()` 中追加判定分支，用 `_finding(level, item, detail, citation, severity, suggest)` 返回，务必带上真实 `citation`。
 3. **加一个 Agent**：在 `core/controller.py` 的 `_agent_tools()` 注册具名工具，并在 `run()` 的流水线中插入步骤；消息总线无需改动。
-4. **回归**：每次改动后跑 `python verify.py`，断言与产物检查必须全绿。
+4. **回归**：每次改动后跑 `python verify.py`，断言与产物检查必须全绿。若 `cite_ok=False`，报告会标注"存在未回引条目"且 `verify.py` 的"引用核验零幻觉"断言失败；由于 `evaluate_rules` 为确定性规则引擎，重跑同输入不会改变结论，须回到第 1/2 步补齐真实语料编号（退回重试契约见 `skill/bind.md`）。
 
 ## 语料与合规
 
@@ -78,7 +78,7 @@ Planner 把任务拆成 9 步，7 类 Agent 经 `SwarmContext` 消息总线接�
 
 ## 与 openJiuwen 生态的关系（如实声明）
 
-当前版本是**可独立运行的原型**，遵循 JiuwenSwarm / WorkSwarm 的蜂群范式并做了能力映射，**尚未实际调用 openJiuwen SDK、未注册 SwarmFlow 工作流、未发布 Swarm Skill**。DEMO / 决赛阶段按「技能封装 → 工作流注册 → Agentic Hub 发布」三步迁移，详见项目根目录 `07-代码脚手架与集成.md` 与 `17-第三方依赖与开源合规声明.md`。
+当前版本是**可独立运行的原型**，遵循 JiuwenSwarm / WorkSwarm 的蜂群范式并做了能力映射，**尚未实际调用 openJiuwen SDK、未注册 SwarmFlow 工作流、未发布 Swarm Skill**。DEMO / 决赛阶段按「技能封装 → 工作流注册 → Agentic Hub 发布」三步迁移；集成与合规要点见本示例 `README.md` 与 `skill/` 目录，参赛包私有文档（07/17）未随仓库发布。
 
 ## 许可证
 
