@@ -14,6 +14,7 @@ import asyncio
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.server.control.responses import parse_session_list_page
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
@@ -40,24 +41,7 @@ class SessionsManagement:
         """
         host = self.host
         params = request.params if isinstance(request.params, dict) else {}
-        limit = 20
-        offset = 0
-        raw_limit = params.get("limit")
-        if isinstance(raw_limit, int) and (not isinstance(raw_limit, bool)):
-            limit = raw_limit
-        elif isinstance(raw_limit, float) and raw_limit.is_integer():
-            limit = int(raw_limit)
-        elif isinstance(raw_limit, str) and raw_limit.strip().isdigit():
-            limit = int(raw_limit.strip())
-        raw_offset = params.get("offset")
-        if isinstance(raw_offset, int) and (not isinstance(raw_offset, bool)):
-            offset = raw_offset
-        elif isinstance(raw_offset, float) and raw_offset.is_integer():
-            offset = int(raw_offset)
-        elif isinstance(raw_offset, str) and raw_offset.strip().isdigit():
-            offset = int(raw_offset.strip())
-        limit = max(1, min(limit, 200))
-        offset = max(0, offset)
+        limit, offset = parse_session_list_page(params)
         try:
             sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
         except Exception as exc:  # noqa: BLE001

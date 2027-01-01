@@ -141,3 +141,41 @@ async def test_management_session_list_failure_returns_error_for_web(monkeypatch
     response = host.services.sent[0]
     assert response.ok is False
     assert response.payload["code"] == "INTERNAL_ERROR"
+
+
+@pytest.mark.parametrize("entry", ["handler", "management"])
+@pytest.mark.parametrize(
+    ("limit", "offset", "expected"),
+    [
+        ("²", " ７ ", (20, 7)),
+        ("１２", "²", (12, 0)),
+        (300.0, -1, (200, 0)),
+        (True, 10**10, (20, 10**10)),
+    ],
+)
+async def test_session_list_parses_each_page_parameter_independently(
+    monkeypatch, entry, limit, offset, expected
+):
+    calls = []
+
+    def _list(**params):
+        calls.append((params["limit"], params["offset"]))
+        return [], 0
+
+    ctx, sink = _make_ctx("web")
+    ctx.request.params.update(limit=limit, offset=offset)
+    if entry == "handler":
+        monkeypatch.setattr(session_handler, "get_all_sessions_metadata", _list)
+        await session_handler.handle_session_list(ctx)
+        response = sink.responses[0]
+    else:
+        monkeypatch.setattr(sessions_management, "get_all_sessions_metadata", _list)
+        host = _FakeHost()
+        await SessionsManagement(host)._handle_session_list(
+            None, ctx.request, asyncio.Lock()
+        )
+        response = host.services.sent[0]
+
+    assert calls == [expected]
+    assert response.ok is True
+    assert (response.payload["limit"], response.payload["offset"]) == expected
