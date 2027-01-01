@@ -192,6 +192,7 @@ generated: true
 | [B_20261221_1749_a4p-web-tool-approval](jiuwenswarm/agents/harness/common/rails/B_20261221_1749_a4p-web-tool-approval.md) | B | 定时写入预授权后 Web 会话无法审批启用任务 | yukuanj | 无独立 D：依据 Web 交互审批与定时任务预授权的现有分工修复，无独立设计。 |
 | [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 | [B_20261228_2227_a4p-recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/B_20261228_2227_a4p-recursive-directory-scopes.md) | B | A4P 目录汇总重复申请与递归文件范围 | yukuanj | 无独立 D：按问题 GitHub-16341 的截图、现有文件授权逻辑与用户确认的四工具递归范围修复，无独立设计文档。 |
+| [B_20261230_1058_git-bash-discovery](jiuwenswarm/agents/harness/B_20261230_1058_git-bash-discovery.md) | B | Windows 上提示词与命令执行找到的 Git Bash 不一致 | chenran (L) | 无独立 D：普通缺陷修复，依据 GitHub #16585 / GitCode #8756，无独立设计。 |
 
 <a id="module-agent-runtime"></a>
 
