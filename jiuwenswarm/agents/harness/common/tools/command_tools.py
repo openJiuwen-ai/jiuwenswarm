@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from openjiuwen.core.foundation.tool import tool
+from openjiuwen.core.sys_operation.shell_discovery import (
+    available_bash as _available_bash,
+    available_sh as _available_sh,
+    git_bash_environment,
+)
 from openjiuwen.core.sys_operation.shell_process_registry import (
     consume_shell_session_cancelled,
     register_shell_process,
@@ -675,66 +680,6 @@ def _available_powershell() -> str:
     return "powershell"
 
 
-def _is_wsl_bash_path(path: str) -> bool:
-    normalized = os.path.normcase(os.path.normpath(path))
-    system_root = os.path.normcase(os.path.normpath(os.environ.get("SystemRoot") or r"C:\Windows"))
-    return normalized == os.path.join(system_root, "system32", "bash.exe") or (
-        "\\microsoft\\windowsapps\\bash.exe" in normalized
-    )
-
-
-def _git_bash_candidates() -> list[Path]:
-    candidates: list[Path] = []
-    env_path = os.environ.get("GIT_BASH") or os.environ.get("GIT_BASH_PATH")
-    if env_path:
-        candidates.append(Path(env_path))
-
-    for root in (
-        os.environ.get("ProgramFiles"),
-        os.environ.get("ProgramFiles(x86)"),
-        os.environ.get("LocalAppData") and str(Path(os.environ["LocalAppData"]) / "Programs"),
-    ):
-        if root:
-            candidates.append(Path(root) / "Git" / "bin" / "bash.exe")
-
-    git_path = shutil.which("git")
-    if git_path:
-        git_exe = Path(git_path)
-        candidates.append(git_exe.parent.parent / "bin" / "bash.exe")
-
-    return candidates
-
-
-def _available_git_bash() -> str | None:
-    if os.name != "nt":
-        return None
-    for candidate in _git_bash_candidates():
-        if candidate.exists():
-            return str(candidate)
-    return None
-
-
-def _available_bash(*, allow_wsl: bool = True) -> str | None:
-    if os.name == "nt":
-        git_bash = _available_git_bash()
-        if git_bash:
-            return git_bash
-    resolved = shutil.which("bash")
-    if resolved and (allow_wsl or not _is_wsl_bash_path(resolved)):
-        return resolved
-    return None
-
-
-def _available_sh() -> str | None:
-    if os.name == "nt":
-        git_bash = _available_git_bash()
-        if git_bash:
-            sh_path = Path(git_bash).parent.parent / "usr" / "bin" / "sh.exe"
-            if sh_path.exists():
-                return str(sh_path)
-    return shutil.which("sh")
-
-
 def _strip_matching_quotes(value: str) -> str:
     stripped = value.strip()
     if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}:
@@ -1016,6 +961,14 @@ def _execution_process_environment() -> dict[str, str]:
     return env
 
 
+def _command_process_environment(plan: list[str] | str, resolved_shell: str) -> dict[str, str]:
+    """Return the environment for a resolved execution plan."""
+    env = _execution_process_environment()
+    if os.name == "nt" and resolved_shell == "bash":
+        env.update(git_bash_environment(plan[0]))
+    return env
+
+
 def _run_command_sync(
     command: str,
     timeout_seconds: int,
@@ -1035,7 +988,7 @@ def _run_command_sync(
         cwd=str(workdir),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=_execution_process_environment(),
+        env=_command_process_environment(plan, resolved_shell),
         **popen_kw,
     )
     sid = (session_id or "").strip()
@@ -1150,7 +1103,7 @@ def _run_command_background(
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=_execution_process_environment(),
+        env=_command_process_environment(plan, resolved_shell),
         **popen_kw,
     )
     try:
