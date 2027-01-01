@@ -199,6 +199,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261217_1440_tts-per-utterance-voice](F_20261217_1440_tts-per-utterance-voice.md) | F | TTS 按次音色选择、用户音色目录与语音设置 | Hiennoob123 | 无独立 D：按会议语音组件拆分先落地 TTS 部分；无独立 D 文档。MemberVoiceRegistry 为后续会议实现预留，本 PR 不接线会议路径。 |
 | [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 | [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
 | [F_20261225_1156_skill-publish-mariadb](F_20261225_1156_skill-publish-mariadb.md) | F | 企业版普通 Skill 发布迁移至 MariaDB | waunlee | 无独立 D：依据仓外《企业版 Skill 发布存储改造设计（MariaDB）》V1.1 实施，无仓内 D 编号。 |
@@ -1281,6 +1282,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261217_1440_tts-per-utterance-voice](F_20261217_1440_tts-per-utterance-voice.md) | F | TTS 按次音色选择、用户音色目录与语音设置 | Hiennoob123 | 无独立 D：按会议语音组件拆分先落地 TTS 部分；无独立 D 文档。MemberVoiceRegistry 为后续会议实现预留，本 PR 不接线会议路径。 |
 | [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
 
 <a id="module-web-ui"></a>
@@ -1291,6 +1293,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261216_1258_enterprise-web-compact](F_20261216_1258_enterprise-web-compact.md) | F | 企业版 Web 斜杠命令目录与 /compact（批次一） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261217_1440_tts-per-utterance-voice](F_20261217_1440_tts-per-utterance-voice.md) | F | TTS 按次音色选择、用户音色目录与语音设置 | Hiennoob123 | 无独立 D：按会议语音组件拆分先落地 TTS 部分；无独立 D 文档。MemberVoiceRegistry 为后续会议实现预留，本 PR 不接线会议路径。 |
 | [F_20261220_1906_webui-two-stage-startup](F_20261220_1906_webui-two-stage-startup.md) | F | 桌面与 Web 的两阶段启动 | xiaoyao42 | 无独立 D：按本次交付任务的两轮设计检视结论执行，采用独立入口、静态外观和可预置开场，未另立 D。 |
 | [F_20261220_2330_webui-service-requests](F_20261220_2330_webui-service-requests.md) | F | 页内插件的单次 HTTP 服务请求 | xiaoyao42 | 无独立 D：根据 MindAgent 设备探测和登录流程确定第一阶段范围，复用 0.2.10 服务声明与单次请求，不沿用旧版的入口和工作区身份设计。 |
 | [F_20261221_1722_enterprise-web-mcp](F_20261221_1722_enterprise-web-mcp.md) | F | 企业版 Web /mcp 命令（批次二） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
