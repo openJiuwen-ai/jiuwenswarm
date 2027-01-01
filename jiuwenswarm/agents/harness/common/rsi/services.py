@@ -938,7 +938,7 @@ def _harness_profile_options(params: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "sibling_candidate_count": sibling_candidate_count,
         "rollout_concurrency": _positive_int(
-            value("rollout_concurrency"), default=1, field="rollout_concurrency"
+            value("rollout_concurrency"), default=2, field="rollout_concurrency"
         ),
     }
 

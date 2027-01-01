@@ -91,6 +91,56 @@ def test_repair_round_defaults_preserve_explicit_options(params: dict, expected:
     assert _profile_options({})["max_repair_rounds"] == 3
 
 
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({}, 2),
+        ({"rollout_concurrency": 4}, 4),
+        ({"training_options": {"rollout_concurrency": 3}}, 3),
+        ({"rollout_concurrency": 5, "training_options": {"rollout_concurrency": 3}}, 5),
+    ],
+)
+def test_rollout_concurrency_controls_full_evaluation_concurrency(
+    params: dict, expected: int,
+) -> None:
+    from jiuwenswarm.agents.harness.common.rsi.materializer import _profile_options
+    from jiuwenswarm.agents.harness.common.rsi.services import _harness_profile_options
+
+    options = _harness_profile_options(params)
+    assert options["rollout_concurrency"] == expected
+    assert _profile_options(options)["rollout_concurrency"] == expected
+    assert _profile_options({})["rollout_concurrency"] == 2
+
+
+def test_rollout_concurrency_rejects_non_positive_value() -> None:
+    from jiuwenswarm.agents.harness.common.rsi.errors import RsiBadRequest
+    from jiuwenswarm.agents.harness.common.rsi.services import _harness_profile_options
+
+    with pytest.raises(RsiBadRequest, match="rollout_concurrency"):
+        _harness_profile_options({"rollout_concurrency": 0})
+
+
+def test_materialized_profile_writes_rollout_concurrency_to_scheduling(tmp_path: Path) -> None:
+    from openjiuwen.rsi.harness_rsi.config import load_auto_coordinating_harness_config
+
+    tasks_root = tmp_path / "tasks"
+    task_id = "rsi-concurrency"
+    models_dir = tasks_root / task_id / "models"
+    models_dir.mkdir(parents=True)
+    model_paths = {}
+    for role in ("evaluation", "analysis", "member_optimization"):
+        model_path = models_dir / f"{role}.yaml"
+        model_path.write_text("model_client_config: {}\n", encoding="utf-8")
+        model_paths[role] = str(model_path)
+    profile = RsiTaskMaterializer(tasks_root).materialize_validation_profile(
+        task_id, model_paths, options={"rollout_concurrency": 4},
+    )
+    payload = yaml.safe_load(Path(profile["path"]).read_text(encoding="utf-8"))
+    assert payload["scheduling"]["full_evaluation_concurrency"] == 4
+    config = load_auto_coordinating_harness_config(profile["path"])
+    assert config.scheduling.full_evaluation_concurrency == 4
+
+
 def test_model_resolver_uses_models_list_global_origin_index(tmp_path: Path) -> None:
     entries = [
         _entry("same", alias="first", is_default=True, api_base="https://one.test/v1"),
@@ -273,6 +323,7 @@ def test_materializer_copies_dataset_wraps_single_harness_and_writes_validation_
     assert profile_payload["member_optimizer"]["sibling_candidate_count"] == 1
     assert profile_payload["member_optimizer"]["max_issue_attempts_per_batch"] == 8
     assert profile_payload["member_optimizer"]["max_repair_rounds_per_batch"] == 3
+    assert profile_payload["scheduling"]["full_evaluation_concurrency"] == 2
     assert (
         profile_payload["evaluation_result_analyzer"]["diagnosis_agent_max_concurrency"]
         == 5
@@ -294,6 +345,7 @@ def test_materializer_copies_dataset_wraps_single_harness_and_writes_validation_
         assert config.promotion.min_improvement == 0.05
         assert config.promotion.non_target_max_regression == 0.05
         assert config.evaluator.score_mode == "continuous"
+        assert config.scheduling.full_evaluation_concurrency == 2
     else:
         assert config.scheduling.promotion_policy == "epoch_full_evaluation"
 
