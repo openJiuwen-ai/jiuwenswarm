@@ -111,6 +111,19 @@ def test_turns_deduplicates_primary_inputs_excluding_other_activity(sessions, le
     assert stats.read_session_turns("s1") == 4
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_turns_excludes_nested_inputs_without_a_subagent_id(sessions, legacy):
+    rows = [
+        {"role": "user", "request_id": "primary", "depth": 0},
+        {"role": "user", "request_id": "primary"},
+        {"role": "user", "request_id": "nested", "depth": 1},
+        {"role": "human", "id": "child", "parent_invocation_id": "parent"},
+        {"role": "human"},
+    ]
+    _save(sessions, "s1", rows, legacy=legacy)
+    assert stats.read_session_turns("s1") == 2
+
+
 def test_empty_missing_and_deleted_do_not_invent_a_session(sessions):
     (sessions / "empty").mkdir()
     assert stats.read_session_turns("empty") == 0
