@@ -184,15 +184,17 @@ function replaceInputSelection(el: HTMLInputElement | HTMLTextAreaElement, repla
   }
 }
 
-function deleteInputSelection(el: HTMLInputElement | HTMLTextAreaElement): void {
+function deleteInputRange(el: HTMLInputElement | HTMLTextAreaElement, start: number, end: number): void {
   el.focus();
-  if (tryExecCommand('delete')) return;
-  const { start, end, selectionApi } = getInputSelectionBounds(el);
-  const from = selectionApi ? start : 0;
-  const to = selectionApi ? end : el.value.length;
-  setNativeInputValue(el, el.value.slice(0, from) + el.value.slice(to));
   try {
-    el.setSelectionRange(from, from);
+    el.setSelectionRange(start, end);
+  } catch {
+    // Types without a selection API reject setSelectionRange; delete the range manually.
+  }
+  if (tryExecCommand('delete')) return;
+  setNativeInputValue(el, el.value.slice(0, start) + el.value.slice(end));
+  try {
+    el.setSelectionRange(start, start);
   } catch {
     // Some input types reject setSelectionRange.
   }
@@ -316,20 +318,39 @@ export async function runTextEditAction(target: TextEditTarget, action: TextEdit
 
   if (action === 'cut') {
     if (!caps.canCut) return;
-    const text = getSelectedText(target);
-    if (!text) return;
-    const ok = await writeClipboardText(text);
-    if (!ok) return;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-      deleteInputSelection(target);
+      const { start, end } = getInputSelectionBounds(target);
+      const text = target.value.slice(start, end);
+      if (!text) return;
+      const ok = await writeClipboardText(text);
+      if (!ok) return;
+      // The clipboard write can wait on a permission prompt; delete only the
+      // captured range, and only while it still holds the text that was copied.
+      if (target.value.slice(start, end) !== text) return;
+      deleteInputRange(target, start, end);
       return;
     }
+
+    const selection = target.ownerDocument.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!target.contains(range.commonAncestorContainer)) return;
+    const text = selection.toString();
+    if (!text) return;
+    const rangeText = range.toString();
+    const ok = await writeClipboardText(text);
+    if (!ok) return;
+    // The range tracks DOM mutations: skip deletion if the copied content is gone.
+    if (!target.isConnected || !target.contains(range.commonAncestorContainer)) return;
+    if (range.toString() !== rangeText) return;
+    target.focus();
+    const currentSelection = target.ownerDocument.getSelection();
+    if (!currentSelection) return;
+    currentSelection.removeAllRanges();
+    currentSelection.addRange(range);
     if (!tryExecCommand('delete')) {
-      const selection = target.ownerDocument.getSelection();
-      if (selection && selection.rangeCount > 0) {
-        selection.getRangeAt(0).deleteContents();
-        target.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+      range.deleteContents();
+      target.dispatchEvent(new Event('input', { bubbles: true }));
     }
     return;
   }
