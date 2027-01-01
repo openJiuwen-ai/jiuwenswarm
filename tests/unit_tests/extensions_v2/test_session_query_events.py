@@ -397,6 +397,33 @@ async def test_messages_pair_real_tool_calls_and_results_without_ui_rows(query_h
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("request_id", [None, "r3"])
+async def test_messages_keep_completed_results_when_tool_id_is_reused(query_host, request_id):
+    host, context, sessions, _ = query_host
+    rows = []
+    for label in ("first", "second"):
+        rows.extend([
+            {"role": "assistant", "event_type": "chat.tool_call", "content": "",
+             "tool_calls": [{"id": "shared", "function": {"name": "Read", "arguments": json.dumps({"path": label})}}]},
+            {"role": "assistant", "event_type": "chat.tool_result", "content": "",
+             "tool_call_id": "shared", "rendered_result": label, "result": {"path": label}, "is_error": label == "first"},
+        ])
+    if request_id is not None:
+        for row in rows:
+            row["request_id"] = request_id
+    with (sessions / "session-a" / "history.jsonl").open("w", encoding="utf-8") as stream:
+        stream.writelines(json.dumps(row) + "\n" for row in rows)
+
+    messages = (await _read(host, context, "messages"))["values"]["messages"]
+    for index, label in enumerate(("first", "second")):
+        call = messages[index * 2]["toolUses"][0]
+        result = messages[index * 2 + 1]["toolResults"][0]
+        assert call["text"] == result["text"] == label
+        assert call["result"] == result["result"] == {"path": label}
+        assert call.get("isError", False) == result["isError"] == (index == 0)
+
+
+@pytest.mark.asyncio
 async def test_messages_cap_is_4096_in_chronological_order(query_host):
     host, context, sessions, _ = query_host
     rows = [{"role": "user", "content": str(index), "request_id": str(index)} for index in range(4100)]
