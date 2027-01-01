@@ -2958,6 +2958,7 @@
       "invalidPackage": "Invalid asset package: missing manifest or bad structure",
       "unsafePath": "The package contains symlinks or unsafe paths and was rejected",
       "credentialDetected": "Plaintext credentials detected in package files; remove them and retry",
+      "archiveTooLarge": "The ZIP file exceeds the 50 MB limit. Reduce its size and upload it again.",
       "limitExceeded": "File count, single file, or archive size exceeds the limit",
       "alreadyExists": "An asset with the same id already exists. Delete or rename it first",
       "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
