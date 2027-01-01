@@ -473,6 +473,49 @@ async def test_server_authenticated_recommendation_is_nonblocking_memory_only(tm
     await cache.close()
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('warm', [False, True])
+async def test_publish_invalidates_in_flight_catalog_refresh(tmp_path, monkeypatch, warm):
+    import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
+
+    cache = HubCatalogCache(tmp_path / 'publish.sqlite')
+    monkeypatch.setattr(module, '_caches', {'test': cache})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def current():
+        yield {'items': [], 'total': 0, 'complete': True}
+
+    async def previous():
+        started.set()
+        await release.wait()
+        yield {'items': [{'asset_id': 'old'}], 'total': 1, 'complete': True}
+
+    try:
+        if warm:
+            cache.read('skill', current, kind='skill')
+            await asyncio.gather(*cache.tasks.values())
+        cache.read('skill', previous, kind='skill', refresh=True)
+        await asyncio.wait_for(started.wait(), 5)
+        cache.read('mcp', previous, kind='mcp')
+        module.invalidate_hub_catalog('skill')
+        release.set()
+        await asyncio.gather(*cache.tasks.values())
+
+        data, state = cache.read('skill', current, kind='skill')
+        assert state['state'] == ('stale' if warm else 'miss')
+        assert state['refreshing']
+        if warm:
+            assert data['items'] == []
+        else:
+            assert data is None
+        assert cache.read('mcp', current, kind='mcp')[1]['state'] == 'fresh'
+        await asyncio.gather(*cache.tasks.values())
+        assert cache.read('skill', current, kind='skill')[1]['state'] == 'fresh'
+    finally:
+        await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_invalidation_only_marks_matching_kind(tmp_path, monkeypatch):
     import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
     cache = HubCatalogCache(tmp_path / 'kinds.sqlite')
