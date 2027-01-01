@@ -108,6 +108,46 @@ def test_portal_page_and_browser_credentials_use_the_current_loopback_listener(t
         assert not {"Authorization", "X-API-Key", "X-Org-Id", "X-Forwarded-Host"}.intersection(forwarded)
 
 
+def test_portal_accepts_https_origin_behind_external_reverse_proxy(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web import app_web
+
+    # TLS terminates on an external reverse proxy: the peer is not loopback, so
+    # trusted_https stays false while the browser Origin uses https (issue #9004).
+    monkeypatch.setattr(app_web, "_is_loopback_address", lambda value: False)
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, _, data = request(web, "/v1/list", headers={
+            "Origin": f"https://swarm.example:{web}",
+            "X-Forwarded-Proto": "https",
+        })
+        assert status == 200 and data == b'{"message":"upstream result"}'
+        assert seen[-1][0] == "/v1/list"
+
+
+def test_portal_rejects_cross_site_https_origin_behind_external_reverse_proxy(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web import app_web
+
+    monkeypatch.setattr(app_web, "_is_loopback_address", lambda value: False)
+    with serve(upstream([])) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, _, data = request(web, "/v1/list", headers={"Origin": "https://evil.example"})
+        assert status == 403
+        assert b"Portal requests must use the Swarm page origin" in data
+
+
+def test_portal_keeps_loopback_forwarded_proto_https_path(tmp_path):
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, _, _ = request(web, "/v1/list", headers={
+            "Origin": f"https://swarm.example:{web}",
+            "X-Forwarded-Proto": "https",
+        })
+        assert status == 200
+        assert seen[-1][0] == "/v1/list"
+
+
 @pytest.mark.parametrize("path", [
     "/portal/assets/app.js", "/portal/task_memory.js", "/portal/task_memory.css",
     "/portal/video.js", "/portal/video.css", "/portal/video-preview.js",
