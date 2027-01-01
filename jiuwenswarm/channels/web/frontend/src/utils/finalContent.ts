@@ -3,9 +3,38 @@ export function unescapeLiteralNewlines(text: string): string {
   const realNl = (text.match(/\n/g) || []).length;
   const litNl = (text.match(/\\n/g) || []).length;
   if (litNl > 0 && litNl > realNl) {
-    return text.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\r/g, '\r');
+    return unescapeOutsideFences(text);
   }
   return text;
+}
+
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * 围栏代码块里的 `\n` 是代码内容（例如 JSON 字符串里的转义），只能还原
+ * 围栏外的正文；否则复制出来的示例会失去转义而无法解析。未闭合的围栏按
+ * 仍在代码块内处理，流式输出时不会误伤后半段。
+ */
+function unescapeOutsideFences(text: string): string {
+  let fence: string | null = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const marker = line.match(FENCE_OPEN)?.[1];
+      if (marker) {
+        if (fence === null) {
+          fence = marker;
+          return line;
+        }
+        if (marker[0] === fence[0] && marker.length >= fence.length) {
+          fence = null;
+          return line;
+        }
+      }
+      if (fence !== null) return line;
+      return line.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\r/g, '\r');
+    })
+    .join('\n');
 }
 
 function normalizeFinalDisplayText(text: string): string {
