@@ -926,6 +926,7 @@ async def start_external_harness(
     cwd: str | Path,
     env: Mapping[str, str],
     fallback_model: Model | None = None,
+    metadata: Mapping[str, Any] | None = None,
 ) -> HarnessIOAdapter:
     """Create and start one session-owned External Harness adapter."""
     config = _merge_host_external_cli_config(provider_name, _runtime_config(runtime))
@@ -991,6 +992,7 @@ async def start_external_harness(
             else ResumePolicy.NEW
         ),
         checkpoint=checkpoint,
+        metadata=dict(metadata) if metadata else None,
     )
     io = HarnessIOAdapter(harness, emit_turn_lifecycle=True)
     await io.start(context)
@@ -1403,6 +1405,113 @@ def _external_workspace(adapter: Any, session_id: str) -> Path:
     return get_default_project_session_workspace_dir(session_id).resolve(strict=False)
 
 
+def _external_harness_host_metadata(request: AgentRequest) -> dict[str, Any]:
+    """Build sanitized host/tenant metadata passed to an External Harness session."""
+    meta: dict[str, Any] = {}
+    channel_id = str(getattr(request, "channel_id", "") or "").strip()
+    if channel_id:
+        meta["channel_id"] = channel_id
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if is_enterprise():
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        tenant_key = str(TenantContext.current_tenant_key() or "").strip()
+        if tenant_key:
+            meta["tenant_id"] = tenant_key
+        group_id, bot_id, user_id = TenantContext.current_triple()
+        if group_id:
+            meta["group_id"] = group_id
+        if bot_id:
+            meta["bot_id"] = bot_id
+        if user_id:
+            meta["user_id"] = user_id
+    return meta
+
+
+async def _sync_external_harness_model(
+    adapter: Any,
+    request: AgentRequest,
+    io: Any,
+) -> None:
+    """Push the resolved model endpoint to third-party harnesses that support it."""
+    binding = getattr(adapter, "_external_harness_binding", None)
+    if not isinstance(binding, dict):
+        return
+    provider_name = str(binding.get("provider_name") or "").strip()
+    if not provider_name or provider_name in _PROVIDER_TO_CLI_AGENT:
+        return
+    harness = getattr(io, "harness", None)
+    card = getattr(harness, "card", None)
+    model_sel_cap = getattr(HarnessCapability, "MODEL_SELECTION", None)
+    endpoint_cap = getattr(HarnessCapability, "ENDPOINT_MODELS", None)
+    if not model_sel_cap or not endpoint_cap:
+        return
+    supports = getattr(card, "supports", None)
+    if callable(supports):
+        has_caps = bool(supports(model_sel_cap)) and bool(supports(endpoint_cap))
+    else:
+        capabilities = getattr(card, "capabilities", frozenset()) or frozenset()
+        has_caps = model_sel_cap in capabilities and endpoint_cap in capabilities
+    if not has_caps:
+        return
+    set_model_fn = getattr(io, "set_model", None) or getattr(harness, "set_model", None)
+    if not callable(set_model_fn):
+        return
+    resolver = getattr(adapter, "_resolve_model_for_request", None)
+    if not callable(resolver):
+        return
+    try:
+        resolved = resolver(request)
+    except Exception as exc:
+        logger.debug(
+            "External Harness model resolution skipped for %s: %s",
+            provider_name,
+            _visible_error(exc, "model resolution failed"),
+        )
+        return
+    if resolved is None:
+        return
+    client_cfg = getattr(resolved, "model_client_config", None)
+    req_cfg = getattr(resolved, "model_config", None)
+    model_name = str(getattr(req_cfg, "model_name", "") or "").strip()
+    api_base = str(getattr(client_cfg, "api_base", "") or "").strip()
+    api_key = str(getattr(client_cfg, "api_key", "") or "").strip()
+    client_provider = str(getattr(client_cfg, "client_provider", "") or "").strip()
+    if not model_name:
+        return
+    from openjiuwen.harness_protocol import ModelSelection
+
+    endpoint = None
+    if api_base or api_key or client_provider:
+        try:
+            from openjiuwen.harness_protocol import ModelEndpoint
+
+            endpoint = ModelEndpoint(
+                provider=client_provider or None,
+                api_base=api_base or None,
+                api_key=api_key or None,
+            )
+        except Exception as exc:
+            logger.debug(
+                "External Harness endpoint unavailable for %s: %s",
+                provider_name,
+                _visible_error(exc, "endpoint unavailable"),
+            )
+    try:
+        selection = ModelSelection(model=model_name, endpoint=endpoint)
+    except (TypeError, ValueError):
+        selection = ModelSelection(model=model_name)
+    try:
+        await set_model_fn(selection)
+    except Exception as exc:
+        logger.warning(
+            "External Harness set_model failed for %s: %s",
+            provider_name,
+            _visible_error(exc, "set_model failed"),
+        )
+
+
 async def _ensure_external_harness(
     adapter: Any,
     request: AgentRequest,
@@ -1451,6 +1560,7 @@ async def _ensure_external_harness(
         cwd=_external_workspace(adapter, session_id),
         env=dict(os.environ),
         fallback_model=fallback_model,
+        metadata=_external_harness_host_metadata(request),
     )
     adapter._external_harness = io  # pylint: disable=protected-access
     return io
@@ -1618,6 +1728,16 @@ async def process_external_harness_stream(
             complete=True,
         )
         return
+
+    if not resume:
+        try:
+            await _sync_external_harness_model(adapter, request, io)
+        except Exception as exc:
+            logger.warning(
+                "External Harness model sync skipped for session %s: %s",
+                request.session_id,
+                _visible_error(exc, "model sync failed"),
+            )
 
     try:
         receipt = await io.send(query)
