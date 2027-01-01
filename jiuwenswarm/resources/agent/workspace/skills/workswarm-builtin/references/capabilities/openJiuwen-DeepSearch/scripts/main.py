@@ -45,8 +45,17 @@ SKILL_ROOT = Path(os.getenv("SKILL_ROOT", Path(__file__).parent.parent))
 env_path = SKILL_ROOT / ".env"
 load_dotenv(env_path, encoding="utf-8-sig")
 
-os.environ["LLM_SSL_VERIFY"] = "false"
-os.environ["TOOL_SSL_VERIFY"] = "false"
+
+def _env_bool(name: str, default: bool = True) -> bool:
+    """Parse boolean environment variable with secure default."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+os.environ.setdefault("LLM_SSL_VERIFY", "true")
+os.environ.setdefault("TOOL_SSL_VERIFY", "true")
 
 # 初始化日志管理器
 log_dir = SKILL_ROOT / "output" / "logs"
@@ -169,7 +178,7 @@ def load_agent_config() -> dict:
         "model_type": os.getenv("LLM_MODEL_TYPE"),
         "base_url": os.getenv("LLM_BASE_URL"),
         "api_key": bytearray(os.getenv("LLM_API_KEY", ""), encoding="utf-8"),
-        "verify_ssl": False,
+        "verify_ssl": _env_bool("LLM_SSL_VERIFY", default=True),
     }
 
     # 搜索引擎配置
