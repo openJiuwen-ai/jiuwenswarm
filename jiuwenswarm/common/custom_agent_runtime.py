@@ -168,7 +168,10 @@ def remove_custom_agent(name: str) -> None:
         if registry.pop(name, None) is None:
             raise CustomAgentError(f"custom agent not found: {name}")
         _write_registry(registry)
-    shutil.rmtree(custom_agents_root() / name, ignore_errors=True)
+        # Delete while the registry lock is still held: a concurrent reinstall
+        # of the same name registers a fresh directory, and an unlocked rmtree
+        # here would remove that new install instead (#7990).
+        shutil.rmtree(custom_agents_root() / name, ignore_errors=True)
     logger.info("[custom-agent] removed %s", name)
 
 
