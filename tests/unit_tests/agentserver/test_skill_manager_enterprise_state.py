@@ -988,25 +988,45 @@ def test_enterprise_skills_list_does_not_wait_for_marketplace_sync(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Removing the enterprise guard must make this request time out."""
+    """Enterprise listings must never enter the marketplace sync.
+
+    The assertion is on the guard itself — ``_sync_marketplace_repos`` is not
+    called — instead of on the request finishing within a wall-clock budget.
+    A wall-clock assertion passes for the wrong reason whenever the listing
+    blocks the event loop past the timeout (the timeout callback never gets to
+    run, so the request simply completes), which makes it unable to catch a
+    removed guard. Asserting "never called" is decoupled from loop scheduling
+    and fails on the regression it is meant to catch.
+    """
     manager = SkillManager(workspace_dir=str(tmp_path / "tenant"))
 
-    async def never_finishes() -> None:
-        await asyncio.Event().wait()
+    sync_calls: list[str] = []
+
+    async def record_sync() -> None:
+        # Returns immediately so a missing guard fails on the assertion below
+        # instead of stalling the suite on a real network sync.
+        sync_calls.append("called")
 
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.skill.skill_manager.is_enterprise",
         lambda: True,
     )
-    monkeypatch.setattr(manager, "_sync_marketplace_repos", never_finishes)
+    monkeypatch.setattr(manager, "_sync_marketplace_repos", record_sync)
 
-    payload = asyncio.run(
-        asyncio.wait_for(
-            manager.handle_skills_list({"refresh_marketplaces": True}),
-            timeout=0.1,
+    try:
+        payload = asyncio.run(
+            asyncio.wait_for(
+                manager.handle_skills_list({"refresh_marketplaces": True}),
+                timeout=60,
+            )
         )
-    )
+    except asyncio.TimeoutError:
+        pytest.fail(
+            "skills.list hung for 60s; enterprise listings must not await the "
+            "marketplace sync (sync called %d times)" % len(sync_calls)
+        )
 
+    assert sync_calls == [], "enterprise listings must not sync marketplace repos"
     assert isinstance(payload["skills"], list)
 
 
