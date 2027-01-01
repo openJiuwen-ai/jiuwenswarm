@@ -771,6 +771,118 @@ async def test_history_stream_accepts_web_cursor_protocol(
 
 
 @pytest.mark.asyncio
+async def test_history_stream_treats_empty_cursor_as_first_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.control.history_service import InvalidHistoryCursor
+
+    sent: list[dict] = []
+
+    async def _send(ws, payload) -> bool:
+        _ = ws
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.router.send_wire_payload", _send)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.front.router.encode_chunk",
+        lambda chunk, *, response_id, sequence: {
+            "response_id": response_id,
+            "sequence": sequence,
+            "payload": chunk.payload,
+            "is_complete": chunk.is_complete,
+        },
+    )
+    from jiuwenswarm.server.front.router import MethodRouter, _load_control_services
+
+    _load_control_services()
+
+    def _load(params):
+        if params.get("cursor") == "":
+            raise InvalidHistoryCursor("history cursor must be a non-empty string")
+        return {
+            "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+            "next_cursor": None,
+            "has_more": False,
+            "snapshot_id": "snap-1",
+            "snapshot_end": 42,
+        }
+
+    monkeypatch.setattr("jiuwenswarm.server.front.router._LOAD_HISTORY_QUERY", _load)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.front.router._STREAM_HISTORY_RECORDS",
+        lambda messages, *, use_split: messages,
+    )
+
+    router = MethodRouter(Readiness(), ExecutionAdmission(Readiness()))
+    await router.dispatch(
+        object(),
+        _history_stream_request(session_id="web_abc", cursor="", limit=50),
+        asyncio.Lock(),
+    )
+
+    payloads = [item["payload"] for item in sent]
+    assert "chat.error" not in [payload.get("event_type") for payload in payloads]
+    assert payloads[0]["event_type"] == "history.message"
+    assert payloads[0]["message"]["content"] == "hi"
+
+
+@pytest.mark.asyncio
+async def test_history_stream_treats_limit_only_as_first_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict] = []
+
+    async def _send(ws, payload) -> bool:
+        _ = ws
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.router.send_wire_payload", _send)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.front.router.encode_chunk",
+        lambda chunk, *, response_id, sequence: {
+            "response_id": response_id,
+            "sequence": sequence,
+            "payload": chunk.payload,
+            "is_complete": chunk.is_complete,
+        },
+    )
+    from jiuwenswarm.server.front.router import MethodRouter, _load_control_services
+
+    _load_control_services()
+
+    def _load(params):
+        assert params.get("cursor", "missing") is None
+        return {
+            "messages": [{"id": "m1", "role": "user", "content": "hi"}],
+            "next_cursor": None,
+            "has_more": False,
+            "snapshot_id": "snap-1",
+            "snapshot_end": 42,
+        }
+
+    monkeypatch.setattr("jiuwenswarm.server.front.router._LOAD_HISTORY_QUERY", _load)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.front.router._STREAM_HISTORY_RECORDS",
+        lambda messages, *, use_split: messages,
+    )
+
+    router = MethodRouter(Readiness(), ExecutionAdmission(Readiness()))
+    await router.dispatch(
+        object(),
+        _history_stream_request(session_id="web_abc", limit=50),
+        asyncio.Lock(),
+    )
+
+    payloads = [item["payload"] for item in sent]
+    assert "chat.error" not in [payload.get("event_type") for payload in payloads]
+    assert payloads[0]["event_type"] == "history.message"
+    assert payloads[0]["message"]["content"] == "hi"
+    assert payloads[0]["cursor"] is None
+
+
+@pytest.mark.asyncio
 async def test_history_stream_reports_invalid_cursor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
