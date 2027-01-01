@@ -53,7 +53,7 @@ mcp:
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `name` | string | 是 | 服务标识，需全局唯一 |
-| `enabled` | bool | 是 | 是否启用该服务 |
+| `enabled` | bool | 是 | 是否启用该服务。建议写布尔值。对 `state.json` 中已有的 `enabled` 值，TUI 与合并列表都将字符串 `"false"`、`"0"`、`"off"`、`"no"` 解析为关闭。Web 会话仍按会话选择加载。 |
 | `transport` | string | 是 | 传输协议：`stdio`、`sse`、`streamable-http` |
 | `command` | string | stdio 时必填 | 启动命令（如 `python`、`npx`） |
 | `args` | list | 否 | 命令参数列表 |
