@@ -51,10 +51,11 @@ agent 工具和代码片段。
 - `bubblewrap`
 - 使用 `network.mode: isolated` 时需要 `iproute2`、`iptables` 和 `nftables`
 - `isolated` 模式启用 uplink 出网时，宿主机需开启 IPv4 转发（`net.ipv4.ip_forward=1`），进程需具备 `NET_ADMIN` capability
-- 启用 Landlock 和 seccomp 时需要内核支持对应能力
+- 启用 Landlock 和 seccomp 时需要内核支持对应能力；`lite` 运行时在每条命令
+  执行前强制应用 write-only Landlock 写隔离，需要内核支持 Landlock（Linux 5.13+）
 - 如果需要执行 JavaScript，则需要 `nodejs`
-- 使用 `lite` 运行时需要 `bubblewrap`、宿主机 Python 解释器和 libseccomp，
-  并需要内核支持 user namespace（见 [Lite 运行时](#lite-运行时)）
+- 使用 `lite` 运行时需要 `bubblewrap`、宿主机 Python 解释器、libseccomp、
+  内核 Landlock 支持以及 user namespace 支持（见 [Lite 运行时](#lite-运行时)）
 
 Ubuntu 安装示例：
 
@@ -687,6 +688,11 @@ network:
   维持存活的 daemon。
 - 同一沙箱内的命令和文件操作可以并发执行。并发上传同一文件时，最后一次成功替换的版本生效。
   如需按顺序更新，请等待上一次写入完成。
+- 写隔离：每条命令启动前，Lite 沙箱内的 init 会强制应用 write-only Landlock
+  规则作为硬性要求。仅允许向 policy 授权的可写根路径以及沙箱内 `/tmp`、`/dev`、
+  `/dev/shm`、`/run` 写入；文件粒度的规则只锚定声明的文件本身，不会放宽到父目录。
+  宿主内核不支持 Landlock 或规则安装失败时，Lite 执行会失败关闭（fail closed），
+  不会以未隔离状态继续运行。
 - 文件持久：沙箱工作目录在宿主机上创建并跨命令复用，因此一条命令写入的
   文件对下一条命令可见；policy 未授权的路径在沙箱内不可见。
 - 网络：`network.mode` 原样透传。`isolated` 使用与 Process 一致的出站规则
