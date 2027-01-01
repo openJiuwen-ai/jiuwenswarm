@@ -122,7 +122,7 @@ export function SettingsPageLayout({
   sidebar?: SettingsSidebarControls;
 }) {
   const { t } = useTranslation();
-  const { definition, loadError, contributionErrors } = usePluginSettings(baseDefinition);
+  const { definition } = usePluginSettings(baseDefinition, sidebar?.isActive !== false);
   const { saveQueue, unsavedChanges } = useSettingsServices();
   const [activeModuleId, setActiveModuleId] = useState<string | null>(null);
   const [pendingModuleId, setPendingModuleId] = useState<string | null>(null);
@@ -245,16 +245,6 @@ export function SettingsPageLayout({
                 ) : null}
               </header>
             ) : null}
-            {loadError && (
-              <p role="alert" data-testid="settings-plugin-load-error">
-                {t('webui.settingsLoadFailed')}
-              </p>
-            )}
-            {contributionErrors > 0 && (
-              <p role="alert" data-testid="settings-plugin-location-error">
-                {t('webui.settingsContributionError')}
-              </p>
-            )}
             <InlineSaveFeedbackContext.Provider value={registerInlineFeedback}>
               <SettingsSourceProvider source={active.module.source}>
                 <div className="settings-page__module" data-settings-module={active.module.id} data-testid="settings-module" data-variant={active.module.id}>

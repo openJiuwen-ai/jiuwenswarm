@@ -88,6 +88,101 @@ async def test_catalog_request_uses_the_bound_web_connection_without_a_conversat
     assert not (await adapter.handle(replace(request, channel_id="feishu"))).ok
 
 
+@pytest.mark.parametrize(("entries", "expected"), [
+    ([{"slot": SETTINGS_SLOT, "kind": "menu"}], {}),
+    ([{"slot": SETTINGS_SLOT, "kind": "section"}], {}),
+    ([{"slot": SETTINGS_SLOT}], {"demo": "SESSION_SETTINGS_UNAVAILABLE"}),
+    ([{"slot": SETTINGS_SLOT, "scope": "application"}], {"demo": "SETTINGS_UNAVAILABLE"}),
+    ([{"slot": "private.invalid"}], {"demo": "PLUGIN_UI_UNAVAILABLE"}),
+    ([{"slot": SETTINGS_SLOT}, {"slot": "private.invalid"}], {"demo": "PLUGIN_UI_UNAVAILABLE"}),
+    ([{"slot": SETTINGS_SLOT, "scope": "invalid"}], {"demo": "PLUGIN_UI_UNAVAILABLE"}),
+    ([{"type": "web.locale"}, {"slot": SETTINGS_SLOT, "kind": "section"}], {}),
+    ([{"type": []}], {"demo": "PLUGIN_UI_UNAVAILABLE"}),
+    ([{"type": "web.locale", "resources": {"en": "missing.json"}}], {"demo": "PLUGIN_UI_UNAVAILABLE"}),
+])
+def test_settings_catalog_classifies_rejected_ui_without_exposing_exceptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: list[dict], expected: dict,
+) -> None:
+    from jiuwenswarm.extensions_v2.webui import contributions
+
+    record = SimpleNamespace(root=tmp_path, package_id="demo", version="1.0.0", generation=1)
+    items = [{"type": "web.slot.contribution", "id": f"entry{i}", **entry} for i, entry in enumerate(entries)]
+    monkeypatch.setattr(contributions, "read_manifest_document", lambda root: {"ui": {"apiVersion": 1, "items": items}})
+    catalog = WebUICatalogService(lambda: (record,)).current()
+    assert "demo" in catalog.errors
+    assert catalog.settings_payload()["errors"] == expected
+    assert "private.invalid" not in json.dumps(catalog.settings_payload())
+
+
+@pytest.mark.parametrize("setting", [
+    {"kind": "section", "location": {"menu": "general"}, "title": {"zh": "示例", "en": "Example"}},
+    {"location": {"menu": "general", "section": "display"}, "renderer": {"kind": "webui-tree"}},
+])
+def test_missing_locale_resource_is_not_a_settings_only_failure(tmp_path: Path, setting: dict) -> None:
+    manifest = {
+        "schemaVersion": 1, "package_type": "extension",
+        "package": {"domain": "agentserver", "id": "demo", "version": "1.0.0"},
+        "ui": {"apiVersion": 1, "items": [
+            {"type": "web.slot.contribution", "slot": SETTINGS_SLOT, "id": "main", **setting},
+            {"type": "web.locale", "id": "lang", "resources": {"en": "messages.json"}},
+        ]},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    record = SimpleNamespace(root=tmp_path, package_id="demo", version="1.0.0", generation=1)
+    service = WebUICatalogService(lambda: (record,))
+    assert service.current().settings_payload()["errors"] == {"demo": "PLUGIN_UI_UNAVAILABLE"}
+
+    (tmp_path / "messages.json").write_text("{}", encoding="utf-8")
+    assert service.current().settings_payload()["errors"] == {"demo": "PLUGIN_UI_UNAVAILABLE"}
+    record.generation += 1
+    recovered = service.current().settings_payload()
+    assert recovered["errors"] == {}
+    assert [item["id"] for item in recovered["items"]] == ["main"]
+
+
+@pytest.mark.parametrize(("content", "code"), [
+    (None, "PLUGIN_MANIFEST_MISSING"),
+    (b"{bad json", "PLUGIN_MANIFEST_INVALID_JSON"),
+    (b"\xff", "PLUGIN_MANIFEST_INVALID_ENCODING"),
+    (b"{}", "PLUGIN_MANIFEST_INVALID"),
+])
+def test_first_manifest_failure_reports_a_safe_reason_without_known_settings(
+    tmp_path: Path, content: bytes | None, code: str,
+) -> None:
+    if content is not None:
+        (tmp_path / "manifest.json").write_bytes(content)
+    record = SimpleNamespace(root=tmp_path, package_id="demo", version="1.0.0", generation=1)
+    service = WebUICatalogService(lambda: (record,))
+    public = service.current().settings_payload()
+    assert public["items"] == []
+    assert public["errors"] == {"demo": code}
+    assert str(tmp_path) not in str(public)
+
+
+def test_manifest_read_failure_is_reported_even_for_a_package_without_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "schemaVersion": 1, "package_type": "extension",
+        "package": {"domain": "agentserver", "id": "demo", "version": "1.0.0"},
+    }), encoding="utf-8")
+    record = SimpleNamespace(root=tmp_path, package_id="demo", version="1.0.0", generation=1)
+    service = WebUICatalogService(lambda: (record,))
+    assert not service.current().errors and not service.current().items
+    read = Path.read_text
+
+    def deny(path: Path, encoding: str) -> str:
+        if path == manifest:
+            raise PermissionError(str(path))
+        return read(path, encoding=encoding)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    record.generation += 1
+    public = service.current().settings_payload()
+    assert public["errors"] == {"demo": "PLUGIN_MANIFEST_DENIED"}
+    assert str(tmp_path) not in str(public)
+
 
 @pytest.mark.asyncio
 async def test_gateway_registers_both_catalog_and_existing_dispatch(monkeypatch) -> None:

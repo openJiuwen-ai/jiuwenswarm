@@ -492,6 +492,8 @@ webui-quickstart/
 
 `application.settings` 的菜单和分组通过 `location` 组织，`kind: "item"` 才会挂载 WebUI 控件。设置项的 `id` 是 `density`，所以 `ui.ready` 的匹配条件写 `{ viewId: "density" }`。它的 `instanceKey` 是 `display-density`，可以在 Handler 里通过 `ops.page.instanceKey` 读取。见 [S_18 设置位置](../docs/specs/S_18_settings-location.md)。
 
+设置页会提示插件 ID 和可确认的原因（如缺少 `manifest.json`、读取权限不足或设置项找不到父级）。首次读取失败或插件没有设置项时，清单错误仍会提示。只有空组出错、无会话时的会话设置错误和提示前已恢复的问题不弹。详见[设置页提示与过滤规则](../docs/specs/S_18_settings-location.md#41-设置页会提示哪些问题)。
+
 将以下内容保存为 `assets/index.mjs`。宿主导入 ES 模块后同步调用 `register(registrar)`。视图挂载后收到 `ui.ready`，按钮通过 `actionId` 把 `ui.click` 交给同一个包的 Handler。回调中的 `ops.ui.render` 更新当前挂载位置。各个视图用同一个 `ops.localStorage` 键共享值，视图挂载时从该键读取已有值。
 
 ```js
