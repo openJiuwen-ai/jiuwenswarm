@@ -12,6 +12,7 @@ They are not inherited from the parent process and are not read from workspace
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any
 
 from jiuwenswarm.common.config import resolve_env_vars
@@ -42,6 +43,13 @@ def build_acp_subprocess_env(profile_env: dict[str, Any] | None = None) -> dict[
         for k, v in os.environ.items()
         if str(k) not in _PROFILE_SCOPED_KEYS
     }
+
+    if sys.platform == "win32":
+        # Python ACP agents on Windows default piped stdout to the ANSI code
+        # page (GBK/CP936); the ACP client decodes UTF-8 with errors="replace",
+        # turning Chinese text into U+FFFD. profile_env can still override.
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        env.setdefault("PYTHONUTF8", "1")
 
     if profile_env:
         resolved = resolve_env_vars(dict(profile_env))
