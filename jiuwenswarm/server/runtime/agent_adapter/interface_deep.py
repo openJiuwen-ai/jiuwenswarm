@@ -167,6 +167,7 @@ except Exception as _ssas_import_exc:
 
 from agent_gateway.common.mode_matrix import (
     NEW_AGENT_CODE_NORMAL,
+    NEW_AGENT_CODE_PLAN,
     NEW_AGENT_WORK_NORMAL,
     NEW_AGENT_WORK_PLAN,
     deprecate_mode,
@@ -27545,6 +27546,7 @@ class JiuWenSwarmDeepAdapter:
             return model if model is not None else self._create_model(config_base)
         # Group construction uses its frozen config and access policy rather
         # than _create_model, so consume bootstrap credentials on this path too.
+        request = self._initial_execution_request
         self._initial_execution_request = None
         if is_team_mode(self._session_instance_mode) or self._is_cron_execution_session(self._parent_session_id):
             raise ValueError("Model group execution is available only for single-agent sessions")
@@ -27570,13 +27572,39 @@ class JiuWenSwarmDeepAdapter:
                 self._model_request_config, "context_window", None,
             )
             return self._model
+        from jiuwenswarm.runtime.events import MoARequestPreparationError
         from jiuwenswarm.server.runtime.moa_runtime import build_moa_runtime
 
         snapshot = self._instance_overrides.get("moa_config_snapshot") or config_base
-        self._moa_runtime = await build_moa_runtime(
-            snapshot, selection, can_access=self._instance_overrides.get("moa_can_access"),
-            scope=self._opencode_go_scope(),
+        # The gateway's broader single-agent category also includes PTC.
+        ordinary_agent = (
+            deprecate_mode(self._session_instance_mode) in {
+                NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN, NEW_AGENT_CODE_NORMAL, NEW_AGENT_CODE_PLAN,
+            }
+            and self._session_instance_sub_mode in (None, "", "normal", "plan")
         )
+        try:
+            self._moa_runtime = await build_moa_runtime(
+                snapshot, selection, can_access=self._instance_overrides.get("moa_can_access"),
+                scope=self._opencode_go_scope(), allow_anthropic_text=ordinary_agent,
+            )
+        except MoARequestPreparationError as exc:
+            # This failure precedes the response pipeline that normally records chat.error.
+            if (
+                ordinary_agent and request is not None and request.session_id
+                and request.channel_id == "web" and request.req_method == ReqMethod.CHAT_SEND
+                and (request.params or {}).get("log_as_user") is not False
+            ):
+                try:
+                    await run_history_io(
+                        append_history_record, wait_for_write=True, session_id=request.session_id,
+                        request_id=request.request_id, channel_id=request.channel_id, role="assistant",
+                        event_type="chat.error", content=str(exc), timestamp=time.time(),
+                        mode=(request.params or {}).get("mode", self._session_instance_mode),
+                    )
+                except Exception:
+                    logger.warning("Failed to record MoA initialization error", exc_info=True)
+            raise
         self._moa_fingerprint = self._moa_runtime.fingerprint
         self._model = self._moa_runtime.aggregator
         self._default_model_name = self._moa_runtime.model_name
