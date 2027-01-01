@@ -167,10 +167,14 @@ def test_electron_persists_session_urls_across_restart() -> None:
     await_main = source.index("await createMainWindow()", when_ready)
     assert when_ready < load_call < await_main
 
-    # 退出路径（before-quit）先冲刷 URL，再在 blob 落盘与服务的并行清理完成后退出。
+    # The shutdown tasks may grow. Check the URL flush and the whole cleanup group,
+    # without coupling the contract to whitespace or the order of parallel work.
     quit_handler = source.index("app.on('before-quit'")
     flush = source.index("saveSessionLastUrls();", quit_handler)
-    teardown = source.index(
-        "Promise.all([abortAllBlobSaves(), stopServices()])", quit_handler
-    )
-    assert quit_handler < flush < teardown
+    exit_call = source.index("app.exit(", quit_handler)
+    teardown = source.index("Promise.all([", quit_handler, exit_call)
+    end = source.index("])", teardown, exit_call)
+    cleanup = source[teardown:end]
+    assert quit_handler < flush < teardown < exit_call
+    for task in ("abortAllBlobSaves()", "stopJiuwenDive?.()", "stopServices()"):
+        assert task in cleanup
