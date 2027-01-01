@@ -213,10 +213,8 @@ test("metadata failure clears history and stops before loading pages", async () 
   const calls = [];
   state.request = async method => { calls.push(method); throw new Error("offline"); };
   state.historyEntries = [{content: "old session"}];
-  state.historyTotalPages = 8;
   await assert.rejects(state.restoreHistory("restore-target"), /history was not restored|历史未恢复/);
   assert.deepEqual(state.historyEntries, []);
-  assert.equal(state.historyTotalPages, null);
   assert.deepEqual(calls, ["session.get_metadata"]);
 });
 

@@ -21,7 +21,7 @@ import {
   mergeHistoryMessagesForRestore,
   parseHistoryFrame,
 } from "./core/history-parser.js";
-import { getToolGroupIds } from "./core/transcript-timeline.js";
+import { getHistoryEntryTimestampMs, getToolGroupIds } from "./core/transcript-timeline.js";
 import {
   bindPermissionCardAnswer,
   handleIncomingFrame,
@@ -74,6 +74,7 @@ import {
 } from "./core/tui-trusted-dirs-store.js";
 import { loadTuiConfig } from "./core/tui-config-store.js";
 import { runStatusLineCommand } from "./core/statusline-runner.js";
+import { measure, probeMark, probeSlow } from "./core/restore-probe.js";
 import { generateCreateToken } from "./core/session-state.js";
 import {
   applyWorkflowUpdate,
@@ -264,6 +265,42 @@ const AUTO_RECAP_CHECK_INTERVAL_MS = 30_000;
 const ACTIVE_TURN_RECONNECT_TIMEOUT_MS = 60_000;
 const ACTIVE_NETWORK_CHECK_INTERVAL_MS = 8_000;
 
+// ── 历史恢复常量 ──
+/** 每批条数；等于 AgentServer 的 limit 上限（_HISTORY_PAGE_SIZE=50）。 */
+const HISTORY_RESTORE_PAGE_SIZE = 50;
+/**
+ * 单批 history.get 的等待上限。数据经 `history.message` 事件流异步到达，
+ * 空 ack 只表示「已受理」，所以等的是本批 done 帧；游标路径正常 3ms/批。
+ *
+ * 注意：这个定时器和 done 帧回调跑在同一个 JS 线程上，主线程一旦被同步渲染
+ * 长任务堵住（实测单帧 3.2s），定时器会整体后移，于是「超时」既可能是真的没收到
+ * 响应，也可能是主线程被堵导致 done 帧处理被推迟。两种情况都由
+ * HISTORY_PAGE_MAX_RETRIES 兜住：超时只重试本页，不终止整次恢复。
+ */
+const DEFAULT_HISTORY_PAGE_TIMEOUT_MS = 15_000;
+
+function readHistoryPageTimeoutMs(): number {
+  const raw = process.env.JIUWENSWARM_TUI_HISTORY_PAGE_TIMEOUT_MS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_HISTORY_PAGE_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1_000) return DEFAULT_HISTORY_PAGE_TIMEOUT_MS;
+  return Math.floor(parsed);
+}
+
+/**
+ * 单页超时后的重试次数上限。默认 1 次：主线程被堵造成的假超时重发一次几乎必成，
+ * 真失败的页也不会无限重试拖住恢复。设为 0 即恢复旧行为（超时即终止）。
+ */
+const DEFAULT_HISTORY_PAGE_MAX_RETRIES = 1;
+
+function readHistoryPageMaxRetries(): number {
+  const raw = process.env.JIUWENSWARM_TUI_HISTORY_PAGE_MAX_RETRIES;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_HISTORY_PAGE_MAX_RETRIES;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_HISTORY_PAGE_MAX_RETRIES;
+  return Math.floor(parsed);
+}
+
 function isLocalFileSearchTool(name: string): boolean {
   return LOCAL_FILE_SEARCH_TOOL_NAMES.has(name.trim().toLowerCase());
 }
@@ -376,11 +413,34 @@ export class CliPiAppState {
   private historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private toolTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private historyRequestToken = 0;
+  /**
+   * 等待 `history.message` done 帧的 resolver 表。
+   * 键是本批请求携带的 cursor（首页用空串代表 null）：服务端 done 帧会回带同一个 cursor。
+   * cursor 键不足以唯一确定归属——切换会话后新首页的键同样是空串，旧会话在途批次的
+   * done 帧可能落到新会话的 resolver 上。因此每个条目额外记录登记时的 requestToken
+   * 与 session_id，配帧时三者都要对上才放行。
+   */
+  private historyPageDoneResolvers = new Map<
+    string,
+    {
+      resolve: (page: { nextCursor: string | null; hasMore: boolean }) => void;
+      reject: (error: Error) => void;
+      owner: number;
+      sessionId: string;
+      /**
+       * 本批所属的服务端快照 id。登记时不可能知道（要等帧），由本批的条目帧回填，
+       * done/error 帧到达时比对：同一快照内服务端所有帧同值，快照一变更必然不同。
+       * 为空时（老服务端不下发、或本批还没收到任何条目帧）不做快照校验。
+       */
+      snapshotId?: string;
+      /**
+       * 同一个 cursor 键下先后出现了两个快照（重试时文件增长换快照、或旧批次条目迟到），
+       * 已无法判定归属，本批永久放弃快照校验，退回 token + session_id 口径。
+       */
+      snapshotConflict?: boolean;
+    }
+  >();
   private sessionProjectDir: string | undefined;
-  /** history.get 流返回的分页总数；由 `history.message` 事件帧的 `total_pages` 持续刷新。 */
-  private historyTotalPages: number | null = null;
-  /** 各页 done 事件的 resolver；restoreHistory 循环拉取时按 page_idx 等待。 */
-  private historyPageDoneResolvers = new Map<number, () => void>();
   private unlistenStatus: (() => void) | null = null;
   private unlistenFrames: (() => void) | null = null;
   private statusLineText: string | null = null;
@@ -584,11 +644,24 @@ export class CliPiAppState {
     markRunningToolsInterrupted: () => {
       this.markRunningToolsInterrupted();
     },
-    pushHistoryEntry: (entry) => {
+    pushHistoryEntry: (entry, page) => {
       this.historyEntries.push(entry);
+      if (page?.snapshotId) {
+        this.noteHistoryPageSnapshot(page.cursor, page.snapshotId);
+      }
     },
     scheduleHistoryFlush: () => {
       this.scheduleHistoryFlush();
+    },
+    notifyHistoryPageDone: (cursor, page, sessionId, snapshotId) => {
+      this.settleHistoryPageResolvers(cursor, sessionId, snapshotId, (entry) =>
+        entry.resolve(page),
+      );
+    },
+    notifyHistoryPageError: (cursor, error, sessionId, snapshotId) => {
+      this.settleHistoryPageResolvers(cursor, sessionId, snapshotId, (entry) =>
+        entry.reject(error),
+      );
     },
     safeRestoreHistory: (sessionId) => {
       this.safeRestoreHistory(sessionId);
@@ -607,18 +680,6 @@ export class CliPiAppState {
       this.suppressInterruptResult = false;
     },
     clearInterruptRequested: () => this.clearInterruptRequested(),
-    reportHistoryPageMeta: ({ totalPages }) => {
-      if (typeof totalPages === "number" && Number.isFinite(totalPages) && totalPages > 0) {
-        this.historyTotalPages = totalPages;
-      }
-    },
-    notifyHistoryPageDone: (pageIdx) => {
-      const resolver = this.historyPageDoneResolvers.get(pageIdx);
-      if (resolver) {
-        this.historyPageDoneResolvers.delete(pageIdx);
-        resolver();
-      }
-    },
     tryAutoRestoreAfterCancel: () => this.tryAutoRestoreAfterCancel(),
     appendUsageSummary: (usage, model) => {
       this.appendUsageDelta(usage, model);
@@ -2097,8 +2158,6 @@ export class CliPiAppState {
     this.contextUsedPercentage = null;
     this.clearToolExecutionState();
     this.historyEntries = [];
-    this.historyTotalPages = null;
-    this.historyPageDoneResolvers.clear();
     this.harnessExtensionReady = null;
     this.harnessActivateInteraction = null;
     this.deferTranscriptFrames = false;
@@ -2559,8 +2618,9 @@ export class CliPiAppState {
   readonly restoreHistory = async (targetSessionId: string): Promise<void> => {
     this.historyRequestToken += 1;
     const requestToken = this.historyRequestToken;
+    const pageTimeoutMs = readHistoryPageTimeoutMs();
+    const pageMaxRetries = readHistoryPageMaxRetries();
     this.historyEntries = [];
-    this.historyTotalPages = null;
     this.historyPageDoneResolvers.clear();
     this.clearToolExecutionState();
     if (this.historyFlushTimer) {
@@ -2585,104 +2645,166 @@ export class CliPiAppState {
     setCurrentProjectDir(this.sessionProjectDir);
     setCurrentCwd(this.sessionProjectDir);
 
-    // 本地 channel 对 `history.get` 的 ack 里只有 `accepted: true` / `session_id` / `page_idx`，
-    // 真正的消息和分页元数据通过 `history.message` 事件流异步到达；这里先处理本地 ack 返回里
-    // 恰好带 messages 的分支（老链路兼容），再按 `total_pages` 循环逐页拉取。
-    const fetchPage = async (pageIdx: number): Promise<void> => {
-      const donePromise = new Promise<void>((resolve) => {
-        this.historyPageDoneResolvers.set(pageIdx, resolve);
+    // TUI 通道的 `history.get` 是流式：本地 handler 只回一个空 ack（`accepted: true`），
+    // 真正的消息与分页元数据全部经 `history.message` 事件帧异步到达，本批结束帧带
+    // `status: "done"` + `next_cursor` + `has_more`。因此这里不能用 ack 当数据源：
+    // 先登记一个批次 resolver，再发请求，然后等 done 帧回填分页状态。
+    // 请求走游标协议：首页显式带 `cursor: null`（判定靠键存在，缺键会落到 page_idx 分支），
+    // 后续带上一批的 `next_cursor`；绝不下发 `page_idx`。
+    // 超时不再等价于「本批就是最后一页」：返回带 timedOut 标记，由调用方决定重试。
+    type PageResult = { nextCursor: string | null; hasMore: boolean; timedOut?: boolean };
+    const fetchPage = async (cursor: string | null): Promise<PageResult> => {
+      const key = cursor ?? "";
+      const donePromise = new Promise<PageResult>((resolve, reject) => {
+        this.historyPageDoneResolvers.set(key, {
+          resolve,
+          reject,
+          owner: requestToken,
+          sessionId: targetSessionId,
+        });
       });
-      let ackPayload: {
-        messages?: unknown[];
-        total_pages?: number;
-        page_idx?: number;
-      } = {};
+      // 空 ack 只表示受理，且流式请求在 ws 层可能按超时 reject；两者都不影响本批结果，
+      // 所以不 await ack —— 一旦 ack 慢，await 会把每批都拖到超时，反而更慢。
+      void this.request(
+        "history.get",
+        {
+          session_id: targetSessionId,
+          cursor: cursor ?? null,
+          limit: HISTORY_RESTORE_PAGE_SIZE,
+        },
+        pageTimeoutMs,
+      ).catch((error: unknown) => {
+        // 忽略 ack 本身，但请求层失败必须上报给本批等待者。ws-client 在「连接未就绪 /
+        // 请求超时 / 服务端返回非 ok」时只会 reject，不会补发 done 帧；若这里整流吞掉，
+        // 下面的 Promise.race 只能等超时并 resolve 成 { hasMore: false }，
+        // 整次恢复会被静默判成「正常结束」——只显示已拉到的部分，safeRestoreHistory
+        // 也收不到任何错误。resolver 仍登记且归本批所有才说明 done 帧未到，由本批 reject 上报。
+        const pending = this.historyPageDoneResolvers.get(key);
+        if (pending && pending.owner === requestToken) {
+          this.historyPageDoneResolvers.delete(key);
+          pending.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+      const sentAt = performance.now();
+      probeMark("page_sent", { key: key === "" ? "(head)" : `${key.length}ch` });
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timeout = new Promise<PageResult>((resolve) => {
+        timer = setTimeout(() => {
+          probeMark("page_timeout", { key: key === "" ? "(head)" : `${key.length}ch` });
+          const pending = this.historyPageDoneResolvers.get(key);
+          // 只有仍归本批所有的条目才能删，避免误删切会话后新登记的同键 resolver。
+          if (pending && pending.owner === requestToken) {
+            this.historyPageDoneResolvers.delete(key);
+          }
+          // 无论归属如何都必须 resolve：切会话后本批 owner 已过期，done 帧永远不会
+          // 送达，若这里按 owner 直接跳过，fetchPage 既不 resolve 也不 reject，
+          // 旧 restoreHistory 的 await 会永久悬挂。resolve 成「本批超时」让旧调用链
+          // 自行收敛——外层 while 的 token 校验会立刻 return，不会再发后续请求；
+          // 而仍属当前代际的调用方会据 timedOut 决定是否重试本页。
+          resolve({ nextCursor: null, hasMore: false, timedOut: true });
+        }, pageTimeoutMs);
+      });
       try {
-        ackPayload = await this.request<{
-          messages?: unknown[];
-          total_pages?: number;
-          page_idx?: number;
-        }>("history.get", { session_id: targetSessionId, page_idx: pageIdx });
-      } catch (error) {
-        this.historyPageDoneResolvers.delete(pageIdx);
-        throw error;
-      }
-
-      if (Array.isArray(ackPayload.messages) && ackPayload.messages.length > 0) {
-        const merged = mergeHistoryMessagesForRestore(ackPayload.messages);
-        for (const message of merged) {
-          if (requestToken !== this.historyRequestToken) {
-            this.historyPageDoneResolvers.delete(pageIdx);
-            return;
-          }
-          const entry = parseHistoryFrame({
-            type: "event",
-            event: "history.message",
-            payload: {
-              session_id: targetSessionId,
-              message,
-              total_pages: ackPayload.total_pages,
-              page_idx: ackPayload.page_idx,
-            },
-          });
-          if (entry) {
-            this.historyEntries.push(entry);
-          }
+        const page = await Promise.race([donePromise, timeout]);
+        probeMark("page_settled", {
+          key: key === "" ? "(head)" : `${key.length}ch`,
+          ms: Math.round((performance.now() - sentAt) * 10) / 10,
+          hasMore: page.hasMore,
+          timedOut: page.timedOut === true,
+          cursor: page.nextCursor === null ? "null" : `${page.nextCursor.length}ch`,
+        });
+        return page;
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+        // 只有仍归本批所有的条目才能删，避免误删切会话后新登记的同键 resolver。
+        const pending = this.historyPageDoneResolvers.get(key);
+        if (pending && pending.owner === requestToken) {
+          this.historyPageDoneResolvers.delete(key);
         }
-        if (typeof ackPayload.total_pages === "number" && ackPayload.total_pages > 0) {
-          this.historyTotalPages = ackPayload.total_pages;
-        }
-        // 本地 ack 已经自带全部数据，不会再发 done 事件，这里手动解析。
-        this.historyPageDoneResolvers.delete(pageIdx);
-        return;
       }
-
-      // 等待 history.message 流的 `status: done` 帧；加超时保护，避免 done 丢失时无限挂起。
-      const PAGE_TIMEOUT_MS = 15_000;
-      await Promise.race([
-        donePromise,
-        new Promise<void>((resolve) => {
-          setTimeout(() => {
-            if (this.historyPageDoneResolvers.has(pageIdx)) {
-              this.historyPageDoneResolvers.delete(pageIdx);
-            }
-            resolve();
-          }, PAGE_TIMEOUT_MS);
-        }),
-      ]);
     };
 
     try {
-      // 先拉第 1 页（取最新 50 条）。
-      await fetchPage(1);
-      if (requestToken !== this.historyRequestToken) return;
-
-      // 后端按 `list(reversed(raw))` 分页：第 2, 3, ... 页是更早的消息。
-      // 没有显式上限能确定会话总大小，统一按 total_pages 循环；每页不超过 50 条事件，成本可控。
-      const totalPages = this.historyTotalPages ?? 1;
-      for (let page = 2; page <= totalPages; page++) {
+      // 从最新一批开始，按游标向更早的消息逐批回退，直到 has_more 为 false。
+      let cursor: string | null = null;
+      let hasMore = true;
+      let pageIndex = 0;
+      probeMark("restore_begin");
+      while (hasMore) {
         if (requestToken !== this.historyRequestToken) return;
+        pageIndex += 1;
         try {
-          await fetchPage(page);
+          // 超时那一批可能已经推了一部分条目进来（done 帧被主线程堵住时，条目帧往往
+          // 先到），重试同一个 cursor 会把它们再收一遍。这里记下本页起点，重试后用
+          // 「按 id 去重」剔除重复，而不是截断到起点：截断会把「超时后才慢慢到达的
+          // 尾巴条目」也一并丢掉，与重试的初衷相反。
+          const pageStartLength = this.historyEntries.length;
+          let page = await fetchPage(cursor);
+          // 超时只重试本页，不终止整次恢复。超时在这里既可能是真的丢帧，也可能是
+          // 主线程被同步渲染长任务堵住导致 done 帧处理被推迟（实测单帧 3.2s）——
+          // 两种情况重发一次都几乎必成，而旧行为会把「恢复中途截断」伪装成正常结束。
+          let retries = 0;
+          while (
+            page.timedOut === true &&
+            retries < pageMaxRetries &&
+            requestToken === this.historyRequestToken
+          ) {
+            retries += 1;
+            probeMark("page_retry", { page: pageIndex, retry: retries });
+            page = await fetchPage(cursor);
+          }
+          if (retries > 0) {
+            // 重试过：本页新到的条目里可能有重复 id，保留首次出现的那条。
+            const seen = new Set<string>();
+            for (let i = 0; i < pageStartLength; i += 1) seen.add(this.historyEntries[i].id);
+            const kept: typeof this.historyEntries = [];
+            for (let i = pageStartLength; i < this.historyEntries.length; i += 1) {
+              const entry = this.historyEntries[i];
+              if (seen.has(entry.id)) continue;
+              seen.add(entry.id);
+              kept.push(entry);
+            }
+            this.historyEntries.length = pageStartLength;
+            this.historyEntries.push(...kept);
+          }
+          // 记录每批「拿到的条目数 / 累计条目数」，用于判断延迟是否随已渲染内容增长。
+          probeMark("page_done", {
+            page: pageIndex,
+            entries: this.historyEntries.length,
+            hasMore: page.hasMore,
+            timedOut: page.timedOut === true,
+          });
+          cursor = page.nextCursor;
+          // 有 next_cursor 才继续翻页，避免服务端异常返回导致死循环。
+          hasMore = page.hasMore && cursor !== null;
         } catch (error) {
-          // 容忍老会话或竞态下的 `invalid page_idx` 错误：停止翻页，保留已拉到的消息。
+          // 容忍老会话、快照变化或竞态：停止翻页，保留已拉到的消息。
           if (isIgnorableHistoryRestoreError(error)) {
             break;
           }
           throw error;
         }
       }
+      probeMark("restore_end", { pages: pageIndex, entries: this.historyEntries.length });
     } catch (error) {
       if (requestToken === this.historyRequestToken) {
         throw error;
       }
       return;
+    } finally {
+      // 无论翻页成功、被容忍的错误中断还是超时，已收到的条目都必须落到对话区，
+      // 否则屏幕上会一条历史都看不到。
+      // 只有仍属当前代际才整体清空：切会话后旧批次也会走到这里（超时 resolve 让它收敛），
+      // 若无条件 clear 会把新会话正在等待的 resolver 一并清掉，新恢复随即干等超时。
+      // 旧批次自己的条目已由 fetchPage 的 finally 按 owner 删除，不需要这里兜底。
+      if (requestToken === this.historyRequestToken) {
+        this.historyPageDoneResolvers.clear();
+        setTimeout(() => {
+          if (requestToken !== this.historyRequestToken) return;
+          this.applyHistoryEntriesToTranscript();
+        }, 80);
+      }
     }
-
-    setTimeout(() => {
-      if (requestToken !== this.historyRequestToken) return;
-      this.applyHistoryEntriesToTranscript();
-    }, 80);
   };
 
   /** cancel 成功后自动回退判断。
@@ -2832,11 +2954,16 @@ export class CliPiAppState {
   }
 
   private applyHistoryEntriesToTranscript(): void {
+    const applyStartedAt = performance.now();
     // AgentServer 为了让分页优先返回最新页，在 `_handle_history_get_stream` 中把整条历史做了
     // `list(reversed(raw))` 后再流式下发；CLI 按到达顺序 push 到 `historyEntries` 会得到倒序。
     // 这里按消息时间戳重排回时间升序，再做同 turn 合并，保证 UI 从最早到最新正常显示。
     const ordered = [...this.historyEntries]
-      .map((entry, originalIndex) => ({ entry, originalIndex, ts: Date.parse(entry.at) }))
+      .map((entry, originalIndex) => ({
+        entry,
+        originalIndex,
+        ts: getHistoryEntryTimestampMs(entry),
+      }))
       .sort((a, b) => {
         const ta = Number.isNaN(a.ts) ? 0 : a.ts;
         const tb = Number.isNaN(b.ts) ? 0 : b.ts;
@@ -2870,7 +2997,11 @@ export class CliPiAppState {
 
     // Sort merged entries by timestamp for consistent display order.
     const sorted = merged
-      .map((entry, originalIndex) => ({ entry, originalIndex, ts: Date.parse(entry.at) }))
+      .map((entry, originalIndex) => ({
+        entry,
+        originalIndex,
+        ts: getHistoryEntryTimestampMs(entry),
+      }))
       .sort((a, b) => {
         const ta = Number.isNaN(a.ts) ? 0 : a.ts;
         const tb = Number.isNaN(b.ts) ? 0 : b.ts;
@@ -2882,7 +3013,11 @@ export class CliPiAppState {
     this.entries = [...sorted];
     this.rebuildToolExecutionState();
     this.collapseAllToolGroupsAfterRestore();
-    this.emitChange();
+    const [, emitCostMs] = measure(() => this.emitChange());
+    probeSlow("apply", performance.now() - applyStartedAt, {
+      entries: this.entries.length,
+      emitMs: Math.round(emitCostMs * 10) / 10,
+    });
   }
 
   private collapseAllToolGroupsAfterRestore(): void {
@@ -3580,9 +3715,14 @@ export class CliPiAppState {
   }
 
   private emitChange(): void {
+    const startedAt = performance.now();
+    let listenerCount = 0;
     for (const listener of this.listeners) {
       listener();
+      listenerCount += 1;
     }
+    // 探针关闭时 probeSlow 内部第一行就返回，这里的计时只是两个 performance.now()。
+    probeSlow("emit_change", performance.now() - startedAt, { listeners: listenerCount });
   }
 
   private handleFrame(frame: unknown): void {
@@ -3615,9 +3755,74 @@ export class CliPiAppState {
     return !eventSessionId || eventSessionId === this.sessionId;
   }
 
+  /**
+   * 把一批 done/error 帧配回登记它的 resolver。
+   * 除 cursor 键外还要校验登记的 owner token 与会话：切换会话后新首页的 cursor 键
+   * 同样是空串，只按 cursor 匹配会让旧会话在途批次的帧错误 resolve 新会话的批次，
+   * 把旧会话的 next_cursor 推给新会话（服务端会以 InvalidHistoryCursor 拒绝）。
+   * 帧不带 session_id 时（理论上不会发生）不因此拒绝，只靠 token 收敛。
+   * 同一会话内连做两次恢复时 cursor 与 session 都可能撞车，故再比一次服务端快照 id；
+   * 帧不带 snapshot_id 或本批尚未由条目帧回填快照时都放行（向后兼容老服务端）。
+   */
+  private settleHistoryPageResolvers(
+    cursor: string | null,
+    sessionId: string | undefined,
+    snapshotId: string | undefined,
+    settle: (entry: {
+      resolve: (page: { nextCursor: string | null; hasMore: boolean }) => void;
+      reject: (error: Error) => void;
+    }) => void,
+  ): void {
+    const key = cursor ?? "";
+    const entry = this.historyPageDoneResolvers.get(key);
+    if (!entry) return;
+    if (entry.owner !== this.historyRequestToken) return;
+    if (sessionId && entry.sessionId !== sessionId) return;
+    // 快照不同的 done 帧一定不属于本批（服务端同一请求的所有帧共用一个 snapshot_id），
+    // 丢掉它、保留 resolver，等本批真正的 done 帧到达。
+    if (!entry.snapshotConflict && snapshotId && entry.snapshotId && entry.snapshotId !== snapshotId) {
+      return;
+    }
+    this.historyPageDoneResolvers.delete(key);
+    probeMark("done_frame", {
+      key: key === "" ? "(head)" : `${key.length}ch`,
+      entries: this.historyEntries.length,
+      queued: this.historyPageDoneResolvers.size,
+    });
+    settle(entry);
+  }
+
+  /**
+   * 用条目帧上的 snapshot_id 给本批 resolver 打快照标记。
+   * 条目帧先于 done 帧到达，是登记之后唯一能拿到快照 id 的时机（登记时还不知道）。
+   * 同一个 cursor 键下若先后出现两个快照，说明本页正在被重试（重试时历史文件可能已
+   * 增长，服务端会换新快照），或上一轮在途条目迟到——此时无法判断哪个快照属于本批，
+   * 于是永久关掉本批的快照校验，退回 token + session_id 的旧口径。宁可少校验一次，
+   * 也不能把真正属于本批的 done 帧拒掉：那会让本页白等一次超时，重试用尽后恢复会被
+   * 伪装成正常结束，正是这条链路一直在修的截断。
+   */
+  private noteHistoryPageSnapshot(cursor: string | null, snapshotId: string): void {
+    const key = cursor ?? "";
+    const entry = this.historyPageDoneResolvers.get(key);
+    if (!entry) return;
+    if (entry.owner !== this.historyRequestToken) return;
+    if (entry.snapshotConflict) return;
+    if (!entry.snapshotId) {
+      entry.snapshotId = snapshotId;
+      return;
+    }
+    if (entry.snapshotId !== snapshotId) {
+      entry.snapshotConflict = true;
+    }
+  }
+
   private scheduleHistoryFlush(): void {
+    // 节流而非防抖：已排期就不再重置。历史恢复时 done 帧以毫秒级间隔连发 500+ 次，
+    // 防抖（每次 clearTimeout 重排）会把全部批次攒到翻页结束后一次性落地，
+    // 那一帧要对全量条目重新渲染，实测 1.1 万条卡 13 秒，直接堵死事件循环。
+    // 节流后每 50ms 落一屏，单个窗口内新增的条目只有几十条，配合条目渲染缓存成本很低。
     if (this.historyFlushTimer) {
-      clearTimeout(this.historyFlushTimer);
+      return;
     }
     this.historyFlushTimer = setTimeout(() => {
       this.historyFlushTimer = null;
