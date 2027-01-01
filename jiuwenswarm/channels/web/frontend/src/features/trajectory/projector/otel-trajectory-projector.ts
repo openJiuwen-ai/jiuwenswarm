@@ -1482,12 +1482,12 @@ function projectInferenceInputs(
   v2InferenceIds: ReadonlySet<string>,
   lineageSeeds: readonly TrajectoryLineageSeed[],
 ): {
-  inputsBySpanId: ReadonlyMap<string, InferenceInputProjection>
+  inputsBySpanIdentity: ReadonlyMap<string, InferenceInputProjection>
   toolResultById: ReadonlyMap<string, ToolResultFact>
-  toolResultBySpanId: ReadonlyMap<string, ToolResultFact>
+  toolResultBySpanIdentity: ReadonlyMap<string, ToolResultFact>
   diagnostics: readonly TrajectoryDiagnostic[]
 } {
-  const inputsBySpanId = new Map<string, InferenceInputProjection>()
+  const inputsBySpanIdentity = new Map<string, InferenceInputProjection>()
   const previousInputsBySession = new Map<string, readonly IndexedMessage[]>()
   const previousPromptBySession = new Map<string, TrajectoryPromptSnapshot>()
   const previousOutputsBySession = new Map<string, readonly StructuredMessage[]>()
@@ -1520,7 +1520,7 @@ function projectInferenceInputs(
       || (span.attributes.inferenceId !== undefined
         && v2InferenceIds.has(span.attributes.inferenceId))
     if (handledByV2) {
-      inputsBySpanId.set(span.span.spanId, { messages: [], prompts: [] })
+      inputsBySpanIdentity.set(spanIdentity(span), { messages: [], prompts: [] })
       previousOutputsBySession.set(sessionKey, structuredMessages(span.attributes.outputMessages))
       continue
     }
@@ -1559,7 +1559,7 @@ function projectInferenceInputs(
     const prompt = promptSnapshot(span.attributes)
     const previousPrompt = previousPromptBySession.get(sessionKey)
       ?? (parentSessionKey === undefined ? undefined : previousPromptBySession.get(parentSessionKey))
-    inputsBySpanId.set(span.span.spanId, {
+    inputsBySpanIdentity.set(spanIdentity(span), {
       messages,
       prompts: promptCellProjections(prompt, previousPrompt),
     })
@@ -1580,7 +1580,7 @@ function projectInferenceInputs(
     fallbackByTrace.set(result.traceId, facts)
   }
 
-  const toolResultBySpanId = new Map<string, ToolResultFact>()
+  const toolResultBySpanIdentity = new Map<string, ToolResultFact>()
   const consumedByTrace = new Map<string, Set<number>>()
   for (const span of spans.filter(isTool)) {
     if (span.attributes.toolCallId !== undefined) continue
@@ -1594,11 +1594,11 @@ function projectInferenceInputs(
     const result = candidates[resultIndex]
     if (result !== undefined) {
       consumed.add(resultIndex)
-      toolResultBySpanId.set(span.span.spanId, result)
+      toolResultBySpanIdentity.set(spanIdentity(span), result)
       consumedByTrace.set(span.traceId, consumed)
     }
   }
-  return { inputsBySpanId, toolResultById, toolResultBySpanId, diagnostics }
+  return { inputsBySpanIdentity, toolResultById, toolResultBySpanIdentity, diagnostics }
 }
 
 /**
@@ -2167,7 +2167,7 @@ export function projectOtelTrajectory(
       if (span.attributes.goalId !== undefined) {
         target.title = `Step ${step} · Goal #${nonNegativeSafeInteger(span.attributes.goalAttemptNumber) ?? '—'}`
       }
-      const inputs = inputProjection.inputsBySpanId.get(span.span.spanId)
+      const inputs = inputProjection.inputsBySpanIdentity.get(spanIdentity(span))
         ?? { messages: [], prompts: [] }
       target.cells.push(
         ...inputCells(span, inputs),
@@ -2213,7 +2213,7 @@ export function projectOtelTrajectory(
       // request that read it. Joined by tool call id; a call with no id has
       // only the legacy input projection's positional match.
       const modelResult = span.attributes.toolCallId === undefined
-        ? inputProjection.toolResultBySpanId.get(span.span.spanId)?.response
+        ? inputProjection.toolResultBySpanIdentity.get(spanIdentity(span))?.response
         : modelToolResultByCallId.get(span.attributes.toolCallId)
           ?? inputProjection.toolResultById.get(`${span.traceId}\u0000${span.attributes.toolCallId}`)?.response
       group(turn, step, span.attributes.stepId, startedAt(span)).cells.push(toolCell(
@@ -2400,7 +2400,7 @@ export function projectOtelTrajectory(
 
   const goalAssessments: TrajectoryGoalAssessment[] = assessmentSpans.map(span => {
     // Each assessor request owns its input baseline; it never contributes to execution deltas.
-    const inputs = projectInferenceInputs([span], new Set(), []).inputsBySpanId.get(span.span.spanId)
+    const inputs = projectInferenceInputs([span], new Set(), []).inputsBySpanIdentity.get(spanIdentity(span))
       ?? { messages: [], prompts: [] }
     const answer = assistantCell(span)
     const assessment = object(parsedJson(answer.outputDetail ?? answer.text ?? ''))

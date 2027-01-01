@@ -2364,6 +2364,39 @@ test('real system message boundaries stay separate and only the changed slot upd
   assert.equal(systemCells[2].promptDetail?.system, 'Stable identity\n\nSession system v2');
 });
 
+test('legacy inference inputs stay with their trace when span ids repeat', () => {
+  const records = [1, 2].map(requestNumber => legacyInferenceRecord({
+    output: `answer ${requestNumber}`,
+    requestNumber,
+    spanId: '1111111111111111',
+    startTimeUnixNano: requestNumber * 1_000_000,
+    stepId: 'step-1',
+    stepNumber: 1,
+  }));
+  const [, second] = spansOf(records);
+  second.traceId = 'b'.repeat(32);
+
+  const users = cellsOf(projectOtelTrajectory(records)).filter(cell => cell.kind === 'user');
+  assert.deepEqual(users.map(cell => cell.text), ['input 1', 'input 2']);
+});
+
+test('a legacy tool without a call id cannot borrow a result from another trace', async () => {
+  const records = await fixtureRecords('agent-loop-records.json');
+  const record = records.find(item => spansOf([item])[0].name === 'tool.search');
+  assert.ok(record);
+  const [tool] = spansOf([record]);
+  tool.attributes = tool.attributes.filter(attribute => attribute.key !== 'gen_ai.tool.call.id');
+  const other = structuredClone(record);
+  const [otherTool] = spansOf([other]);
+  otherTool.traceId = 'b'.repeat(32);
+
+  const tools = cellsOf(projectOtelTrajectory([...records, other])).filter(cell => cell.kind === 'tool');
+  assert.equal(tools.length, 2);
+  const byCallId = new Map(tools.map(cell => [cell.callId, cell]));
+  assert.match(byCallId.get(`${tool.traceId}:${tool.spanId}`).outputDetail, /"answer": 42/);
+  assert.equal(byCallId.get(`${otherTool.traceId}:${otherTool.spanId}`).outputDetail, undefined);
+});
+
 test('legacy tool records without call ids use trace-local name and order fallback', async () => {
   const records = await fixtureRecords('agent-loop-records.json');
   const spans = records.flatMap(record => (
