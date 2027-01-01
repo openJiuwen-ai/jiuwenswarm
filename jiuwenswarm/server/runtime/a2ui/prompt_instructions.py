@@ -189,6 +189,14 @@ def build_a2ui_browser_workflow_instruction() -> str:
 
 
 def build_a2ui_autonomy_instruction(language: str = "en") -> str:
+    chart_rule_en = (
+        " For numeric trends or comparisons over shared categories, prefer the "
+        "Chart component (line/bar/column) with literal data or data-model paths "
+        "instead of tables, Mermaid, or static images. Chart fields, binding "
+        "shapes, and limits are defined by the Chart schema and examples; never "
+        "emit raw charting-library options, HTML, JavaScript, or executable "
+        "formatters."
+    )
     template_binding_rule_en = (
         " For repeated list/card data, use A2UI template binding correctly: "
         "Duplicate dataModelUpdate keys are invalid. Encode arrays as one "
@@ -247,11 +255,18 @@ def build_a2ui_autonomy_instruction(language: str = "en") -> str:
         "Button.action.context using a path reference. Do not emit an empty "
         "Button.action.context for form submissions."
         + template_binding_rule_en
+        + chart_rule_en
         + image_url_rule_en
         + icon_font_rule_en
         + unsupported_component_rule_en
     )
 
+    chart_rule_zh = (
+        " 展示共享分类上的数值趋势或对比时，优先使用 Chart 组件（line/bar/column），"
+        "用字面量数据或 data model path 提供数据，而不是表格、Mermaid 或静态图片。"
+        "Chart 的字段、绑定形状和上限以 Chart schema 和示例为准；"
+        "不要输出原始图表库 option、HTML、JavaScript 或可执行 formatter。"
+    )
     template_binding_rule_zh = (
         " 使用 List 或卡片列表展示重复数据时，dataModelUpdate 的 key 不能重复。"
         "请把数组编码为一个集合 key，并在 valueMap 中使用 \"0\"、\"1\" 这类索引项；"
@@ -290,6 +305,7 @@ def build_a2ui_autonomy_instruction(language: str = "en") -> str:
         "绑定到 data model 路径，用 dataModelUpdate 初始化该路径，并在 Button.action.context "
         "中用 path reference 包含提交值。表单提交不能输出空的 Button.action.context。"
         + template_binding_rule_zh
+        + chart_rule_zh
         + image_url_rule_zh
         + icon_font_rule_en
         + unsupported_component_rule_zh
