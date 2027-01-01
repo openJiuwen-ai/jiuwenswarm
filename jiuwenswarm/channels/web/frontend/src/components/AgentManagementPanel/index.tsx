@@ -956,13 +956,26 @@ export function AgentManagementPanel({
   const retryInstallAfterConnect = useCallback(
     async (job: PendingInstallJob) => {
       try {
-        await client.installDefinition(job.id);
+        const result = await client.installDefinition(job.id);
+        if (result.kind === 'auth_required') {
+          // Still gated on authentication: keep the queued job pending and
+          // leave feedback to the next retry after the user authenticates.
+          return;
+        }
         if (job.mode === 'group-picker') {
           await loadCatalog({ includeTeamCompatibility: true });
         } else {
           await refreshAfterAction(job.id);
         }
-        if (job.origin === 'upload') finishUploadSuccess(job.id);
+        if (job.origin === 'upload') {
+          finishUploadSuccess(job.id);
+        } else {
+          // 连接完成后补装成功同样要给成功反馈：与 handleInstall 的安装成功提示一致，
+          // 名称优先取刷新后 catalog 中的 displayName，查不到时退回内部 id。
+          // upload 来源由 finishUploadSuccess 的 uploadSuccess 收口，不重复弹。
+          const installedAgent = catalogRef.current.find(item => item.id === job.id);
+          showActionSuccess(t('agentManagement.states.installSuccess', { name: installedAgent?.displayName ?? job.id }));
+        }
       } catch (error) {
         const friendly = formatActionError(error, t('agentManagement.states.actionError'));
         showActionError(friendly);
@@ -982,6 +995,7 @@ export function AgentManagementPanel({
       loadCatalog,
       refreshAfterAction,
       showActionError,
+      showActionSuccess,
       t,
     ],
   );
