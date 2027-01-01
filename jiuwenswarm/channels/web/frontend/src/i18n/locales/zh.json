@@ -3591,7 +3591,7 @@
   },
   "backgroundTasks": {
     "title": "后台任务",
-    "moveHint": "按 Ctrl+B 将当前命令转到后台运行",
+    "moveHint": "按 Ctrl+B 将本轮所有符合条件的命令转到后台",
     "running": "运行中",
     "finished": "已结束",
     "completed": "成功",

@@ -11,12 +11,13 @@ type Candidate = {
   elapsed_ms?: number;
   background_hint_after_ms?: number | null;
 };
+const taskStatuses = ['running', 'completed', 'failed', 'timed_out', 'cancelled'] as const;
 type Task = {
   task_id: string;
   tool_name: string;
   label: string;
   command: string | null;
-  status: 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled';
+  status: (typeof taskStatuses)[number];
   started_at: number | null;
   finished_at: number | null;
   elapsed_ms: number;
@@ -61,7 +62,9 @@ export function bindBackgroundTasks(sessionId: string) {
     setState({
       agent_id: snapshot.agent_id,
       run_generation: snapshot.run_generation,
-      tasks: snapshot.tasks.map(task => ({ ...task, observedAt })),
+      tasks: snapshot.tasks
+        .filter(task => taskStatuses.includes(task.status))
+        .map(task => ({ ...task, observedAt })),
       candidates: (snapshot.candidates ?? []).map(candidate => ({ ...candidate, observedAt })),
       pending: rebound ? [] : current.pending,
     });

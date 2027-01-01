@@ -37,7 +37,7 @@ files:
 - 会话目录的 `background_tasks.json` 仅保存最近 128 条脱敏终态。查询按任务 ID 合并同一用户与 Agent 的历史和实时快照，以实时快照为准。无运行实例时，代次 0 允许查看、删除历史记录，不启动 Agent。删除与保存串行，删除不修改聊天历史或待发通知。
 
 - 原生单 Agent Web 会话复用运行中的 DeepAgent。按会话查询、定向终止、删除单条已结束记录和手动交接走 `background_task.list`、`cancel`、`remove`、`move_to_background` 四个独立请求。校验租户、用户、会话、Agent 与运行代次。交接额外校验当前轮和调用 ID。集群与其他渠道不接入。
-- 个人版默认的 WebSocket 通道通过 `background-tasks` 插件注册四个方法。HTTP/SSE 的外部网关尚未提供相应北向路由，客户端在该传输下不挂载面板或快捷键。
+- 个人版默认的 WebSocket 通道通过 `background-tasks` 插件注册四个方法。`pod_rest_map.py` 中的四条映射用于网关向 AgentServer 转发内部请求和 AgentServer 注册接收路由。外部网关尚未提供相应的 HTTP/SSE 北向路由，客户端在该传输下不挂载面板或快捷键。
 - 运行时交接、结束、移除记录时异步推送 `background_task.changed`。仅删除历史文件中的记录时由发起端主动重查。网关保留会话 ID，`content` 中的 JSON 仅含 `session_id`、`agent_id`、`run_generation`。前台候选的出现和撤回沿用 `chat.tool_update` 的 `can_move_to_background`。推送均不附命令、输出、任务或调用 ID。
 - 事件只触发查询。`list` 经过归属校验，返回上述归属字段与完整的 `tasks`，有前台候选时另附 `candidates` 用于恢复快捷键。任务不合并增量，没有快照或单项版本号。空数组也整体替换。`remove` 必须指定 `task_id`，`removed` 表示是否删除了当前会话的该条终态记录。删除后重新查询，重复请求不产生额外推送。
 - 每个绑定同一时刻只发送一次查询，查询期间的触发合并成一次补查。切换会话、实例重建和重连后丢弃旧响应。操作返回后主动重查。查询失败保留已显示的快照并提示。展开时立即查询并每 20 秒补查一次，收起或关闭后停止定时查询和计时。

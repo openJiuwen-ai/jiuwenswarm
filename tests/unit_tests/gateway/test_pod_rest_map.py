@@ -55,6 +55,22 @@ def test_chat_uses_the_dedicated_urls() -> None:
     assert resumed.used_rpc_fallback is False
 
 
+@pytest.mark.parametrize(
+    ("action", "verb", "suffix"),
+    [
+        ("list", "GET", ""),
+        ("cancel", "POST", "/cancel"),
+        ("remove", "POST", "/remove"),
+        ("move_to_background", "POST", "/move"),
+    ],
+)
+def test_background_task_pod_routes(action: str, verb: str, suffix: str) -> None:
+    sent = assemble_rest_request(_envelope(f"background_task.{action}"), base_url="http://localhost")
+    assert sent.verb == verb
+    assert sent.url == f"http://localhost/api/v1/sessions/sess-1/background-tasks{suffix}"
+    assert not sent.used_rpc_fallback
+
+
 def test_session_and_agent_methods_use_dedicated_urls() -> None:
     created = assemble_rest_request(
         _envelope("session.create"),

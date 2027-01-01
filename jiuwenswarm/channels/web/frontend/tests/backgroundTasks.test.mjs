@@ -36,6 +36,11 @@ async function connect(t, read, control) {
   return { requests, dispose };
 }
 
+test('unknown statuses are omitted without hiding running or finished tasks', async t => {
+  await connect(t, () => snapshot([running, { task_id: 'new', status: 'paused' }, { ...other, status: 'completed' }]));
+  assert.deepEqual(state().tasks.map(task => task.task_id), ['one', 'other']);
+});
+
 test('a cold session shows saved tasks and can remove one before the agent starts', async t => {
   let next = snapshot([done], { run_generation: 0 });
   await connect(t, () => next, (method, params) => {

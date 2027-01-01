@@ -20,7 +20,7 @@ dependencies = [
     "ruamel.yaml>=0.18.0,<0.20",
     "lark-oapi>=1.5.3,<2",
     "loguru>=0.7.3,<0.8",
-    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429",
+    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@a361b22b125306212255bccde3489cc5b44bc68d",
     "openjiuwen-computeruse @ git+https://gitcode.com/openJiuwen/computer-use.git@c0e29a0fa0e1026934589b68564ac67c38a4c4e3",
     "JiuwenMemory==0.2.2",
     # openjiuwen's FS read-write lock acquires and releases on different tasks;
@@ -258,11 +258,11 @@ override-dependencies = [
     # openjiuwen-computeruse==0.0.1 仍声明 pillow>=12.3,<13，覆盖至修复版 13.0.0
     # 残留 CVE-2026-137940 见上方 pillow 依赖注释（13.0.0 仍命中，待 13.0.1+ 跟进）。
     "pillow>=13.0.0,<14",
-    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429",
-    "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429 ; extra == 'cua'",
-    "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429 ; extra == 'claude'",
-    "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429 ; extra == 'codex'",
-    "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@954164becac7ddb9d046724799d942782e9c9429 ; extra == 'distribute'",
+    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@a361b22b125306212255bccde3489cc5b44bc68d",
+    "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@a361b22b125306212255bccde3489cc5b44bc68d ; extra == 'cua'",
+    "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@a361b22b125306212255bccde3489cc5b44bc68d ; extra == 'claude'",
+    "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@a361b22b125306212255bccde3489cc5b44bc68d ; extra == 'codex'",
+    "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@a361b22b125306212255bccde3489cc5b44bc68d ; extra == 'distribute'",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
     "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@a359e1eacacd7de75f229040c43ddc59d006e266#subdirectory=foundation",
 ]
@@ -271,7 +271,7 @@ override-dependencies = [
 openjiuwen-runtime-foundation = { git = "https://gitcode.com/openJiuwen/agent-runtime.git", rev = "a359e1eacacd7de75f229040c43ddc59d006e266", subdirectory = "foundation" }
 workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-source
 agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "2d97748fe1c5aed718e5377deb6ebd72f8b5ff9a" }
-openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "954164becac7ddb9d046724799d942782e9c9429" }
+openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "a361b22b125306212255bccde3489cc5b44bc68d" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d", subdirectory = "e2a-python-sdk" }
 openjiuwen-security = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "40cc6de264246ff320e911e78f20ff7d321ee2f3" }
 
