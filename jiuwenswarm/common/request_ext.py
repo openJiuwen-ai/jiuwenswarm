@@ -30,6 +30,19 @@ INTERNAL_HEADER_NAME = "X-Jiuwenswarm-Request-Ext"
 # 5.34 KiB，可为常见的单行 HTTP header 限制预留名称及其他头部空间。
 MAX_INTERNAL_JSON_BYTES = 4 * 1024
 MAX_INTERNAL_HEADER_CHARS = 6 * 1024
+MAX_SAFE_EXT_BYTES = 16 * 1024
+MAX_SAFE_EXT_FIELDS = 64
+MAX_SAFE_EXT_KEY_CHARS = 256
+MAX_SAFE_EXT_VALUE_CHARS = 8192
+_SENSITIVE_EXT_KEYS = frozenset({
+    "x-user-token",
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "api-key",
+})
 
 
 class RequestExtCodecError(ValueError):
@@ -224,3 +237,25 @@ def get_ext() -> "dict[str, Any]":
     """Agent rail 使用：读取当前请求的扩展字段。无字段时返回空 dict。"""
     cur = _request_ext.get()
     return dict(cur) if cur else {}
+
+
+def safe_ext_copy(ext: "Mapping[str, Any] | None") -> dict[str, str]:
+    """Return a bounded, credential-filtered copy for V2 read-only consumers."""
+    if not isinstance(ext, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    total = 0
+    for key, value in ext.items():
+        if len(out) >= MAX_SAFE_EXT_FIELDS:
+            break
+        if not isinstance(key, str) or not key or len(key) > MAX_SAFE_EXT_KEY_CHARS:
+            continue
+        if key.lower() in _SENSITIVE_EXT_KEYS:
+            continue
+        if not isinstance(value, str) or len(value) > MAX_SAFE_EXT_VALUE_CHARS:
+            continue
+        total += len(key.encode("utf-8")) + len(value.encode("utf-8"))
+        if total > MAX_SAFE_EXT_BYTES:
+            break
+        out[key] = value
+    return out

@@ -35,7 +35,12 @@ from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
-from jiuwenswarm.runtime.context import chat_params_scope, current_chat_params
+from jiuwenswarm.runtime.context import (
+    chat_params_scope,
+    current_chat_params,
+    current_request_ext,
+    request_ext_scope,
+)
 from jiuwenswarm.runtime.hooks import ExtensionRequestHooks, RequestHooks
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch, client_tool_answers
 from jiuwenswarm.runtime.interaction import (
@@ -2446,7 +2451,13 @@ class AgentRuntime:
         on_control_event: Callable[[RuntimeEvent], Awaitable[None]] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> list[RuntimeEvent]:
-        with chat_params_scope(None):
+        metadata = request.metadata if isinstance(request.metadata, dict) else {}
+        ext = metadata.get("ext") if isinstance(metadata.get("ext"), dict) else {}
+        with request_ext_scope(
+            ext,
+            session_id=str(request.session_id or ""),
+            request_id=str(request.request_id or ""),
+        ), chat_params_scope(None):
             try:
                 return await self._invoke_prepared(
                     request, trigger_hook=trigger_hook, on_control_event=on_control_event,
@@ -3266,18 +3277,26 @@ class AgentRuntime:
     ) -> AsyncIterator[RuntimeEvent]:
         """Keep the request bound only while advancing or closing its producer."""
         snapshot = None
+        ext_snapshot = current_request_ext.get()
         try:
             while True:
-                with chat_params_scope(snapshot):
+                ext_values = ext_snapshot.values if ext_snapshot is not None else {}
+                ext_sid = ext_snapshot.session_id if ext_snapshot is not None else str(request.session_id or "")
+                ext_rid = ext_snapshot.request_id if ext_snapshot is not None else str(request.request_id or "")
+                with request_ext_scope(ext_values, session_id=ext_sid, request_id=ext_rid), chat_params_scope(snapshot):
                     try:
                         event = await anext(stream)
                     except StopAsyncIteration:
                         return
                     snapshot = current_chat_params.get()
+                    ext_snapshot = current_request_ext.get()
                 yield event
         finally:
             try:
-                with chat_params_scope(snapshot):
+                ext_values = ext_snapshot.values if ext_snapshot is not None else {}
+                ext_sid = ext_snapshot.session_id if ext_snapshot is not None else str(request.session_id or "")
+                ext_rid = ext_snapshot.request_id if ext_snapshot is not None else str(request.request_id or "")
+                with request_ext_scope(ext_values, session_id=ext_sid, request_id=ext_rid), chat_params_scope(snapshot):
                     await stream.aclose()
             finally:
                 release_chat_params(request)
@@ -3322,7 +3341,14 @@ class AgentRuntime:
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
         if not background:
-            params_refusal = await self._prepare_chat_params(request)
+            metadata = request.metadata if isinstance(request.metadata, dict) else {}
+            ext = metadata.get("ext") if isinstance(metadata.get("ext"), dict) else {}
+            with request_ext_scope(
+                ext,
+                session_id=str(request.session_id or ""),
+                request_id=str(request.request_id or ""),
+            ):
+                params_refusal = await self._prepare_chat_params(request)
             if params_refusal is not None:
                 yield params_refusal
                 return
@@ -6139,6 +6165,8 @@ class AgentRuntime:
         from jiuwenswarm.common.schema.chat_params import ChatParamsError
         from jiuwenswarm.runtime.events import RuntimeEvent
 
+        from jiuwenswarm.server.runtime.agent_adapter.chat_request import trigger_chat_request
+        await trigger_chat_request(request)
         prepare = getattr(self._hooks, "prepare_chat_params", None)
         if prepare is None:
             return None

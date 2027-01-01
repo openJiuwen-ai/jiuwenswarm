@@ -85,6 +85,7 @@ def _apply_runtime_entry_patches() -> None:
         preload_bundled_team_descriptions,
     )
     from jiuwenswarm.llm_sse_patch import apply_openai_sse_invoke_patch
+    from jiuwenswarm.extensions_v2.model_http import apply_model_http_hook_patch
     from jiuwenswarm.openjiuwen_fs_rwlock_patch import (
         install_fs_rwlock_task_affinity_patch,
     )
@@ -93,6 +94,7 @@ def _apply_runtime_entry_patches() -> None:
     install_shell_tool_safety_hooks()
     install_fs_rwlock_task_affinity_patch()
     apply_provider_compat_patches()
+    apply_model_http_hook_patch()
     try:
         install_team_workspace_read_guard()
     except Exception:  # noqa: BLE001
