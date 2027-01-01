@@ -328,6 +328,44 @@ class TestPortAvailability:
                 s.close()
 
     @staticmethod
+    def test_is_port_available_detects_live_wildcard_listener():
+        """A wildcard listener must count as occupied for 127.0.0.1 probes.
+
+        macOS lets a specific-address bind succeed next to a live 0.0.0.0
+        listener once SO_REUSEADDR is set, so the reuse retry alone reported
+        such a port as free and the desktop frontend picked another app's
+        port, then rendered that app's page.
+        """
+        import socket as _socket
+
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        s.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", 0))
+        port = s.getsockname()[1]
+        s.listen(1)
+        try:
+            assert is_port_available("127.0.0.1", port) is False
+        finally:
+            s.close()
+
+    @staticmethod
+    def test_reuseaddr_probe_detects_live_wildcard_listener():
+        """The SO_REUSEADDR retry must not read a wildcard listener as TIME_WAIT."""
+        import socket as _socket
+
+        from jiuwenswarm.instance_manager.config import _reuseaddr_bind_probe
+
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        s.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", 0))
+        port = s.getsockname()[1]
+        s.listen(1)
+        try:
+            assert _reuseaddr_bind_probe("127.0.0.1", port, _socket.AF_INET) is False
+        finally:
+            s.close()
+
+    @staticmethod
     def test_is_port_available_ignores_lingering_connection_sockets():
         """A port held only by half-closed sockets (no listener) is available.
 
