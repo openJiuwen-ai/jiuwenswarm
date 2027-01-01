@@ -21,10 +21,10 @@ from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 
-# Serializes the temporary API_BASE environment swap below: concurrent
+# Serializes the temporary ce_config API_BASE override below: concurrent
 # TaskMemoryService initializations would otherwise restore each other's
-# value mid-construction and leak a polluted API_BASE into the process.
-_TASK_MEMORY_ENV_LOCK = threading.Lock()
+# value mid-construction.
+_TASK_MEMORY_CONFIG_LOCK = threading.Lock()
 
 
 @dataclass
@@ -190,21 +190,25 @@ def _get_service():
 
 
 
-        # TaskMemoryService reads API_BASE from the environment; swap it in
-        # for the construction only, and always restore it (even when the
-        # constructor raises) so the process env stays unpolluted.
+        # TaskMemoryService reads API_BASE via ce_config.get() at construction
+        # time only. ce_config.get() checks its in-process _config first (which
+        # _apply_ce_defaults() already seeded with the main model endpoint), so
+        # swapping the API_BASE process environment variable has no effect and
+        # the memory LLM would hit the main model endpoint instead. Override the
+        # ce_config entry for the construction only, and always restore the
+        # previous state (even when the constructor raises).
         _service = None
         if api_base:
-            with _TASK_MEMORY_ENV_LOCK:
-                _orig_base = os.environ.get("API_BASE")
+            with _TASK_MEMORY_CONFIG_LOCK:
+                snapshot = _ce_config.snapshot()
                 try:
-                    os.environ["API_BASE"] = api_base
+                    _ce_config.set_value("API_BASE", api_base)
                     _service = TaskMemoryService(**kwargs)
                 finally:
-                    if _orig_base is None:
-                        os.environ.pop("API_BASE", None)
+                    if "API_BASE" in snapshot:
+                        _ce_config.set_value("API_BASE", snapshot["API_BASE"])
                     else:
-                        os.environ["API_BASE"] = _orig_base
+                        _ce_config.delete("API_BASE")
         else:
             _service = TaskMemoryService(**kwargs)
 
