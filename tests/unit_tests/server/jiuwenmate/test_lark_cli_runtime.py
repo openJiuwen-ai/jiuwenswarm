@@ -5,8 +5,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 
@@ -266,10 +268,12 @@ async def test_cancelled_cli_preparation_stops_its_process(tmp_path):
     import asyncio
     runtime_module = importlib.import_module("jiuwenswarm.server.jiuwenmate.lark_cli_runtime")
     script = tmp_path / "slow-cli.py"
-    started, completed = tmp_path / "started", tmp_path / "completed"
+    started, started_tmp, completed = tmp_path / "started", tmp_path / "started.tmp", tmp_path / "completed"
     script.write_text(
-        f"from pathlib import Path\nimport time\nPath({str(started)!r}).touch()\n"
-        f"time.sleep(1)\nPath({str(completed)!r}).touch()\n", encoding="utf-8",
+        f"from pathlib import Path\nimport os, time\n"
+        f"tmp = Path({str(started_tmp)!r})\ntmp.write_text(str(os.getpid()))\n"
+        f"tmp.replace({str(started)!r})\n"
+        f"time.sleep(5)\nPath({str(completed)!r}).touch()\n", encoding="utf-8",
     )
     task = asyncio.create_task(runtime_module._run([sys.executable, str(script)], "", dict(os.environ)))
     for _ in range(100):
@@ -277,8 +281,20 @@ async def test_cancelled_cli_preparation_stops_its_process(tmp_path):
             break
         await asyncio.sleep(0.01)
     assert started.exists()
+    proc = psutil.Process(int(started.read_text(encoding="utf-8").strip()))
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(1.2)
+    stopped = False
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                stopped = True
+                break
+        except psutil.NoSuchProcess:
+            stopped = True
+            break
+        await asyncio.sleep(0.01)
+    assert stopped
     assert not completed.exists()

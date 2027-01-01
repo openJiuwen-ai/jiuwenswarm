@@ -88,8 +88,7 @@ async def test_hello_negotiation_does_not_wait_for_front_business_resume(transpo
         publishing = asyncio.run_coroutine_threadsafe(publish(), worker._loop)
         checking = asyncio.run_coroutine_threadsafe(probe(), front._loop)
         try:
-            time.sleep(0.8)
-            assert confirmed.is_set(), "HELLO control negotiation must progress while Front is blocked"
+            assert confirmed.wait(2.0), "HELLO control negotiation must progress while Front is blocked"
             await asyncio.wrap_future(checking)
             assert await receiving == hello
             await front.enable_flow_control()  # Idempotently await the I/O negotiation.
@@ -223,8 +222,7 @@ async def test_stream_receipt_burst_is_consumed_without_the_business_loop(
                 consumed.set()
 
             acknowledging = asyncio.run_coroutine_threadsafe(acknowledge(), front._loop)
-            time.sleep(0.8)
-            assert consumed.is_set(), "stream ACKs must not wait for the business loop"
+            assert consumed.wait(2.0), "stream ACKs must not wait for the business loop"
             if hasattr(bridge, "_ack_diagnostics"):
                 assert len(bridge._ack_diagnostics) == (0 if ack_delivered else 128)
                 assert bridge._ack_diagnostics_dropped == (0 if ack_delivered else 472)
@@ -275,8 +273,7 @@ async def test_critical_receipt_completes_on_its_future_owner_after_stall(transp
                 accepted.set()
 
             acknowledging = asyncio.run_coroutine_threadsafe(acknowledge(), front._loop)
-            time.sleep(0.4)
-            assert accepted.is_set()
+            assert accepted.wait(2.0)
             log_release.set()
             await asyncio.wrap_future(acknowledging)
             if delivered:
@@ -746,8 +743,7 @@ async def test_capacity_expiry_runs_while_business_loop_is_blocked(transport, tm
 
         sending.add_done_callback(finished)
         try:
-            time.sleep(0.6)
-            assert expired.is_set(), "capacity retirement must finish before the business loop resumes"
+            assert expired.wait(2.0), "capacity retirement must finish before the business loop resumes"
             assert worker._closed
         finally:
             log_release.set()
