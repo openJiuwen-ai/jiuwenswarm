@@ -113,6 +113,10 @@ class VerifiedDownloadAssetOwner:
         self.prune()
         asset_id = uuid.uuid4().hex
         suffix = Path(file_name).suffix[:32]
+        if suffix.lower() == ".json":
+            # Sidecars live at "<asset_id>.json"; give a JSON snapshot its own
+            # path so the metadata write cannot clobber the payload.
+            suffix = ".json.blob"
         # Keep source unresolved for no-follow checks; register its canonical path.
         sealed_path = source.resolve(strict=False) if reference_only else self.root / f"{asset_id}{suffix}"
         sidecar_path = self._sidecar_path(asset_id)
