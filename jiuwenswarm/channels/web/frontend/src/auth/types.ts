@@ -15,7 +15,7 @@ export interface EnterpriseAuthProvider {
   /** Return false when the User Web itself has already fallen back to /auth. */
   redirectToLogin(): boolean;
   getCurrentUser(): Promise<EnterpriseUser>;
-  listAgentContexts(): Promise<EnterpriseAgentContext[] | AgentContextsResult>;
+  listAgentContexts(signal?: AbortSignal): Promise<EnterpriseAgentContext[] | AgentContextsResult>;
   /** 写入 Manager 用户面反代 Cookie ``cluster_id``；模拟登录可省略。 */
   setActiveCluster?(clusterId: string): Promise<void>;
   logout(): Promise<void>;

@@ -56,16 +56,28 @@ export const managerAuthProvider: EnterpriseAuthProvider = {
   async getCurrentUser() {
     return requestJson<EnterpriseUser>('/idp/v1/auth/me');
   },
-  async listAgentContexts() {
-    const result = await requestJson<ManagerResponse<{
-      contexts: EnterpriseAgentContext[];
-      empty_reason?: 'no_grant' | 'no_agent_template' | null;
-    }>>('/manager-api/v1/user-console/agent-contexts');
-    if (result.code !== 200) throw new EnterpriseAuthError(result.code, result.message || i18n.t('auth.manager.contextFailed'));
-    return {
-      contexts: result.data?.contexts ?? [],
-      emptyReason: result.data?.empty_reason ?? null,
-    };
+  async listAgentContexts(signal) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const timer = setTimeout(abort, 15000);
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      if (signal?.aborted) abort();
+      const result = await requestJson<ManagerResponse<{
+        contexts: EnterpriseAgentContext[];
+        empty_reason?: 'no_grant' | 'no_agent_template' | null;
+      }>>('/manager-api/v1/user-console/agent-contexts', { signal: controller.signal });
+      if (result.code !== 200) {
+        throw new EnterpriseAuthError(result.code, result.message || i18n.t('auth.manager.contextFailed'));
+      }
+      return {
+        contexts: result.data?.contexts ?? [],
+        emptyReason: result.data?.empty_reason ?? null,
+      };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
   },
   async setActiveCluster(clusterId: string) {
     const result = await requestJson<ManagerResponse<{ cluster_id: string }>>(

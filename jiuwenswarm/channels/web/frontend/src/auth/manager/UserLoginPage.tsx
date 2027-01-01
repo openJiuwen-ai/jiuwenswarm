@@ -9,7 +9,7 @@ import {
   beginBrowserLogin, consumeBrowserCallback, consumeLogoutCallback,
   consumeSilentCallback, endBrowserSession, rememberBrowserSession,
 } from './federation';
-import { AuthApi, type FederationConnection } from './userLogin';
+import { AuthApi, type AuthEntryPolicy, type FederationConnection } from './userLogin';
 import { userWebPaths } from './userWebPaths';
 import './userLogin.css';
 
@@ -21,7 +21,9 @@ export function UserLoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [connections, setConnections] = useState<FederationConnection[]>([]);
+  const [entryPolicy, setEntryPolicy] = useState<AuthEntryPolicy | null>(null);
+  const connections = entryPolicy?.connections ?? [];
+  const passwordLoginEnabled = entryPolicy ? entryPolicy.password_login_enabled : true;
   const started = useRef(false);
   const [showExpired, setShowExpired] = useState(() => sessionStorage.getItem(EXPIRED_NOTICE_KEY) === '1');
 
@@ -70,7 +72,14 @@ export function UserLoginPage() {
           }
           await clearActiveUserCluster();
           clearManagerTokens();
-          if (!(await endBrowserSession())) window.location.replace(login);
+          if (!(await endBrowserSession())) {
+            const policy = await AuthApi.entryPolicy().catch(() => null);
+            if (policy?.logout_url) {
+              window.location.replace(policy.logout_url);
+            } else {
+              window.location.replace(login);
+            }
+          }
           return;
         }
         if (callback) {
@@ -87,13 +96,27 @@ export function UserLoginPage() {
         setBusy(false);
         setError('userLogin.failed');
       });
+      void AuthApi.entryPolicy().then(setEntryPolicy).catch(() => undefined);
+      return;
     } else if (url.searchParams.has('federation_error')) {
       history.replaceState(null, '', login);
       setError('userLogin.failed');
     } else if (getManagerAccessToken()) {
       window.location.replace(root);
+      return;
     }
-    void AuthApi.federationConnections().then(setConnections).catch(() => undefined);
+    const skipAutoRedirect = url.searchParams.has('federation_error') || url.searchParams.get('manual') === '1';
+    void AuthApi.entryPolicy().then((policy) => {
+      setEntryPolicy(policy);
+      if (!skipAutoRedirect && policy.auto_redirect_connection_id) {
+        const target = policy.connections.find(
+          (item) => item.connection_id === policy.auto_redirect_connection_id,
+        );
+        if (target) {
+          void signInWith(target);
+        }
+      }
+    }).catch(() => undefined);
   }, []);
 
   async function signIn(event: FormEvent) {
@@ -149,17 +172,23 @@ export function UserLoginPage() {
           <img src={logo.src} onError={logo.onError} alt="WorkSwarm" />
           <h1>{t('userLogin.title')}</h1>
         </div>
-        <label htmlFor="user-login-username">{t('userLogin.username')}</label>
-        <input id="user-login-username" data-testid="user-login-username" autoComplete="username"
-          autoFocus value={username} onChange={(event) => setUsername(event.target.value)} />
-        <label htmlFor="user-login-password">{t('userLogin.password')}</label>
-        <input id="user-login-password" data-testid="user-login-password" type="password"
-          autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+        {passwordLoginEnabled && (
+          <>
+            <label htmlFor="user-login-username">{t('userLogin.username')}</label>
+            <input id="user-login-username" data-testid="user-login-username" autoComplete="username"
+              autoFocus value={username} onChange={(event) => setUsername(event.target.value)} />
+            <label htmlFor="user-login-password">{t('userLogin.password')}</label>
+            <input id="user-login-password" data-testid="user-login-password" type="password"
+              autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          </>
+        )}
         {error && <div role="alert" data-testid="user-login-error">{t(error)}</div>}
-        <button className="user-login-primary" data-testid="user-login-submit-btn"
-          disabled={busy || !username.trim() || !password}>
-          {t(busy ? 'userLogin.signingIn' : 'userLogin.signIn')}
-        </button>
+        {passwordLoginEnabled && (
+          <button className="user-login-primary" data-testid="user-login-submit-btn"
+            disabled={busy || !username.trim() || !password}>
+            {t(busy ? 'userLogin.signingIn' : 'userLogin.signIn')}
+          </button>
+        )}
         {connections.length > 0 && (
           <div className="user-login-federation">
             <p>{t('userLogin.enterprise')}</p>
