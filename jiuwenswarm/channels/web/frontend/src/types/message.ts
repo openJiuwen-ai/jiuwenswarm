@@ -79,6 +79,13 @@ export interface AutoReviewerMetadata {
   user_review_hint?: string;
 }
 
+import type {
+  ContextCompressionProgress,
+  ContextCompressionStage,
+} from '../utils/contextCompression';
+
+export type { ContextCompressionProgress, ContextCompressionStage };
+
 export interface ContextCompressionRuntime {
   status: 'running' | 'completed' | 'unchanged' | 'failed' | 'cancelled' | 'paused';
   summary: string;
@@ -92,6 +99,10 @@ export interface ContextCompressionRuntime {
    * terminal states drop it and the timer stops.
    */
   startedAt?: number;
+  progress?: ContextCompressionProgress;
+  beforeTokens?: number;
+  afterTokens?: number;
+  savedPercent?: number;
 }
 
 export interface ContextCompressionSummary {

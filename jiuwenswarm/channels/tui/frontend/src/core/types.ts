@@ -94,6 +94,22 @@ export interface ContextCompressionStats {
   trigger?: "manual" | "auto";
 }
 
+export type ActiveContextCompressionStage =
+  | "preparing"
+  | "offloading"
+  | "summarizing"
+  | "committing";
+
+export interface ActiveContextCompression {
+  operationId: string;
+  stage: ActiveContextCompressionStage;
+  processor?: string;
+  percent: number;
+  generatedChars?: number;
+  expectedChars?: number;
+  startedAt: number;
+}
+
 export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled" | "error";
 
 export interface TodoItem {

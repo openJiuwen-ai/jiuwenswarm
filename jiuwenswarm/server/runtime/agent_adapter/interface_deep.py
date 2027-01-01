@@ -25537,10 +25537,14 @@ class JiuWenSwarmDeepAdapter:
                         state_payload = payload
                     else:
                         state_payload = {"summary": str(payload)}
-                    return {
+                    from jiuwenswarm.server.runtime.session.compression_progress import (
+                        enrich_compression_state_payload,
+                    )
+
+                    return enrich_compression_state_payload({
                         "event_type": "context.compression_state",
                         **state_payload,
-                    }
+                    })
 
                 if chunk_type == "chat.ask_user_question":
                     return parse_ask_user_question_payload(payload)

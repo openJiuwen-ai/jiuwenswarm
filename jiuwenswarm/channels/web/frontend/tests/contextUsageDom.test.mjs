@@ -445,3 +445,50 @@ test('restored cumulative totals remain accessible without a current context sna
     assert.match(document.querySelector('.context-usage-detail__metric').textContent, /Not reported/);
   });
 });
+
+test('ContextUsageIndicator links to live compression progress and renders 80% threshold marker', async () => {
+  await mount('zh', async ({ receive, click, sessionId }) => {
+    await receive(structuredClone(fixture));
+    await act(async () => {
+      useChatStore.getState().ensureRuntime(sessionId);
+      useChatStore.getState().setContextCompressionStatus(sessionId, {
+        status: 'running',
+        summary: 'Compressing...',
+        operationId: 'op-link-1',
+        processor: 'RoundLevelCompressor',
+        startedAt: Date.now(),
+        progress: {
+          stage: 'summarizing',
+          percent: 54,
+          generatedChars: 1500,
+          expectedChars: 3000,
+          estimated: false,
+        },
+      });
+    });
+
+    const trigger = document.querySelector('.context-usage-trigger');
+    assert.ok(trigger);
+    assert.ok(trigger.classList.contains('context-usage-trigger--compressing'));
+    assert.equal(trigger.getAttribute('data-compressing'), 'true');
+
+    await act(async () => trigger.focus());
+    const compressingRow = document.querySelector('[data-testid="chat-panel-context-usage-compressing-row"]');
+    assert.ok(compressingRow);
+    assert.match(compressingRow.textContent, /压缩中/);
+    assert.match(compressingRow.textContent, /54%/);
+
+    await click(trigger);
+    const threshold = document.querySelector('[data-testid="chat-panel-context-usage-threshold"]');
+    assert.ok(threshold);
+    assert.equal(threshold.style.left, '80%');
+    const detailCompressing = document.querySelector('[data-testid="chat-panel-context-usage-detail-compressing"]');
+    assert.ok(detailCompressing);
+    assert.match(detailCompressing.textContent, /54%/);
+
+    await act(async () => {
+      useChatStore.getState().setContextCompressionStatus(sessionId, undefined);
+    });
+    assert.equal(trigger.classList.contains('context-usage-trigger--compressing'), false);
+  });
+});

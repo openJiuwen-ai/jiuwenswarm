@@ -9351,9 +9351,11 @@ export class AppScreen implements Component, Focusable {
     );
     const hasRunningWorkflow = runningWorkflows.length > 0;
     const hasBtwLoading = snapshot.btwPendingQuestion !== null;
+    const hasActiveCompression = snapshot.activeContextCompression != null;
     const runningWorkflow = runningWorkflows[0];
     const shouldAnimate =
       hasBtwLoading ||
+      hasActiveCompression ||
       (!snapshot.isInterrupted &&
         (snapshot.isProcessing || hasRunningTools || teamWorking || hasRunningWorkflow));
     if (!shouldAnimate) {
