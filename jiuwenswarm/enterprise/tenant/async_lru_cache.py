@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from collections import OrderedDict
@@ -57,7 +58,7 @@ class AsyncLRUCache:
         for key, value in evicted:
             try:
                 result = self._on_evict(key, value)
-                if asyncio.iscoroutine(result):
+                if inspect.isawaitable(result):
                     await result
             except Exception:
                 logger.exception("[AsyncLRUCache] on_evict failed for key=%s", key)

@@ -78,6 +78,22 @@ async def test_put_capacity_evict_triggers_on_evict():
 
 
 @pytest.mark.asyncio
+async def test_put_waits_for_eviction_callback_future() -> None:
+    loop = asyncio.get_running_loop()
+    cleanup: asyncio.Future[None] = loop.create_future()
+
+    def on_evict(_key: object, _value: object) -> asyncio.Future[None]:
+        loop.call_soon(cleanup.set_result, None)
+        return cleanup
+
+    cache = AsyncLRUCache(max_size=1, on_evict=on_evict)
+    await cache.put("a", "old")
+    await cache.put("b", "new")
+
+    assert cleanup.done()
+
+
+@pytest.mark.asyncio
 async def test_pop_remove_clear_do_not_trigger_on_evict():
     evicted: list[tuple[object, object]] = []
 
