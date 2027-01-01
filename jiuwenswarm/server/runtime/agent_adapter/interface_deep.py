@@ -6281,7 +6281,11 @@ class JiuWenSwarmDeepAdapter:
             state = {
                 "model": self._resolve_runtime_state_model(language),
                 "moa_enabled": self._moa_enabled,
-                "available_models": get_model_names(),
+                "available_models": (
+                    [self._moa_runtime.model_name]
+                    if self._moa_enabled and self._moa_runtime is not None
+                    else get_model_names()
+                ),
                 "mode": mode_display,
                 "language": language,
                 "channel": channel,
