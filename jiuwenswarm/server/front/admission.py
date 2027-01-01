@@ -353,53 +353,74 @@ class ExecutionAdmission:
                 self._waiting -= 1
             await self._reject(ws, request, send_lock, "DUPLICATE_REQUEST", "duplicate active request_id")
             return
-        if not await self._persist_accept(ws, request, send_lock):
-            async with self._lock:
-                self._waiting -= 1
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            return
-        try:
-            logger.info("[Front] request_queued request_id=%s session_id=%s queue_depth=%s wait_seconds=%s",
-                        request.request_id, request.session_id, self._waiting, self._wait_seconds)
-            await self._emit_warming(ws, request, send_lock)
-            ready = await self._wait_ready_or_cancel(tracked)
-        finally:
-            async with self._lock:
-                self._waiting -= 1
-        if tracked.cancelled.is_set():
-            await self._settle_unforwarded(ws, request, send_lock, "cancelled", "request_cancelled")
-            await self._reject(
-                ws, request, send_lock, "REQUEST_CANCELLED", "request cancelled while runtime warming"
-            )
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            return
-        state = self._readiness.state
-        if state is ReadinessState.DRAINING:
-            await self._settle_unforwarded(ws, request, send_lock, "interrupted", "runtime_draining")
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
-            return
-        if state is ReadinessState.FAILED or not ready or self._backend is None:
-            await self._settle_unforwarded(ws, request, send_lock, "interrupted", "runtime_unavailable")
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            code = "RUNTIME_FAILED" if state is ReadinessState.FAILED else "RUNTIME_WARMING"
-            message = (
-                "AgentServer runtime failed"
-                if code == "RUNTIME_FAILED"
-                else "AgentServer runtime is still warming"
-            )
-            await self._reject(ws, request, send_lock, code, message)
-            return
-        await self._registry.mark_dispatched(tracked.request_id, tracked=tracked)
-        try:
-            logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=True",
-                        request.request_id, request.session_id)
-            await self._backend.dispatch_parsed_request(ws, request, send_lock)
-        finally:
-            try:
-                await self._settle_unclaimed(ws, request, send_lock)
-            finally:
+        completed = False
+        waiting_released = False
+
+        async def _release_waiting() -> None:
+            nonlocal waiting_released
+            if not waiting_released:
+                waiting_released = True
+                async with self._lock:
+                    self._waiting -= 1
+
+        async def _complete_tracked() -> None:
+            nonlocal completed
+            if not completed:
+                completed = True
                 await self._registry.complete(tracked.request_id, tracked=tracked)
+
+        try:
+            if not await self._persist_accept(ws, request, send_lock):
+                await _release_waiting()
+                await _complete_tracked()
+                return
+            try:
+                logger.info("[Front] request_queued request_id=%s session_id=%s queue_depth=%s wait_seconds=%s",
+                            request.request_id, request.session_id, self._waiting, self._wait_seconds)
+                await self._emit_warming(ws, request, send_lock)
+                ready = await self._wait_ready_or_cancel(tracked)
+            finally:
+                await _release_waiting()
+            if tracked.cancelled.is_set():
+                await self._settle_unforwarded(ws, request, send_lock, "cancelled", "request_cancelled")
+                await self._reject(
+                    ws, request, send_lock, "REQUEST_CANCELLED", "request cancelled while runtime warming"
+                )
+                await _complete_tracked()
+                return
+            state = self._readiness.state
+            if state is ReadinessState.DRAINING:
+                await self._settle_unforwarded(ws, request, send_lock, "interrupted", "runtime_draining")
+                await _complete_tracked()
+                await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
+                return
+            if state is ReadinessState.FAILED or not ready or self._backend is None:
+                await self._settle_unforwarded(ws, request, send_lock, "interrupted", "runtime_unavailable")
+                await _complete_tracked()
+                code = "RUNTIME_FAILED" if state is ReadinessState.FAILED else "RUNTIME_WARMING"
+                message = (
+                    "AgentServer runtime failed"
+                    if code == "RUNTIME_FAILED"
+                    else "AgentServer runtime is still warming"
+                )
+                await self._reject(ws, request, send_lock, code, message)
+                return
+            await self._registry.mark_dispatched(tracked.request_id, tracked=tracked)
+            try:
+                logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=True",
+                            request.request_id, request.session_id)
+                await self._backend.dispatch_parsed_request(ws, request, send_lock)
+            finally:
+                try:
+                    await self._settle_unclaimed(ws, request, send_lock)
+                finally:
+                    await _complete_tracked()
+        finally:
+            # A cancellation (client teardown) or a send failure while waiting used to
+            # skip every _registry.complete below and leak the entry for the life of the
+            # process, permanently refusing retries with the same request_id (#8062).
+            await _release_waiting()
+            await _complete_tracked()
 
     async def _dispatch_cancel(
         self,
