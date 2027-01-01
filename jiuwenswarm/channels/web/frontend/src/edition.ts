@@ -18,6 +18,14 @@ export function isEnterprise(): boolean {
   return readEdition() === 'enterprise';
 }
 
+export function isLocalDesktop(): boolean {
+  const host =
+    typeof window !== 'undefined'
+      ? (window as Window & { __WORKSWARM_HYBRID_LOCAL__?: boolean })
+      : (globalThis as { window?: { __WORKSWARM_HYBRID_LOCAL__?: boolean } }).window;
+  return host?.__WORKSWARM_HYBRID_LOCAL__ === true;
+}
+
 /** Only the personal Web host publishes and serves WebUI extensions. */
 export function supportsWebUIExtensions(): boolean {
   return !isEnterprise();

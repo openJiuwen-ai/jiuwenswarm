@@ -4,7 +4,7 @@
  * 用于在前端配置后端 API/WS 地址
  */
 
-import { isEnterprise } from '../edition';
+import { isEnterprise, isLocalDesktop } from '../edition';
 
 /**
  * 产品版本号：仅企业版生效——由流水线编包时经构建参数注入
@@ -63,6 +63,7 @@ function parseWebTransportToken(raw: string): WebTransport | null {
  * 未指定时企业版默认 http，个人版默认 websocket。
  */
 export function getWebTransport(): WebTransport {
+  if (isLocalDesktop()) return "websocket";
   const injected = typeof window === 'undefined'
     ? null
     : parseWebTransportToken(String(window.__JIUWEN_WEB_TRANSPORT__ ?? ""));

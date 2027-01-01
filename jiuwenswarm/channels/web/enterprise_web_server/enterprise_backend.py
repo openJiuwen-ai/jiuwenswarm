@@ -374,6 +374,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(console)
 
+    async def desktop_authorize(request: Request):
+        user = await current_user(request)
+        bot = request.headers.get("x-bot-id", "").strip()
+        group = request.headers.get("x-group-id", "").strip()
+        jid = request.headers.get("x-cluster-id", "").strip()
+        target = await resolve(request, user, bot=bot, group=group, jid=jid)
+        routing = {
+            "user_id": user.user_id,
+            "group_id": str(getattr(target, "group_id", "") or group),
+            "bot_id": str(getattr(target, "bot_id", "") or bot),
+        }
+        context = {
+            "cluster_id": str(getattr(target, "jiuwenclaw_id", "") or jid),
+            "user_id": user.user_id,
+        }
+        return routing, context, target
+
+    from jiuwenswarm.channels.web.enterprise_web_server.desktop_api import (
+        register as register_desktop,
+    )
+
+    register_desktop(
+        app,
+        cfg.identity,
+        desktop_authorize,
+        lambda target: _gateway_origin(target.gateway_ws or cfg.default_ws),
+        lambda target: _gateway_origin(target.gateway_http or cfg.default_http),
+        websocket_enabled=gateway_link is None,
+    )
+
     @app.api_route("/{path:path}", methods=_METHODS)
     async def gateway_proxy(request: Request, path: str):
         root, _, _ = path.partition("/")
