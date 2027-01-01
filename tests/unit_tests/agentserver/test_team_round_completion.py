@@ -101,6 +101,41 @@ def test_workflow_requires_post_completion_leader_result():
     assert state.can_complete()
 
 
+def test_parallel_workflows_require_a_fresh_final_after_the_last_run():
+    state = TeamRoundCompletion()
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "greeting", "status": "running"}})
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "slides", "status": "running"}})
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "greeting", "status": "completed"}})
+    state.observe(_final())
+    assert not state.can_complete()
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "slides", "status": "completed"}})
+    assert not state.can_complete()
+    state.observe({"event_type": "chat.final", "role": "leader", "content": "Greeting and slides ready."})
+    assert state.can_complete()
+
+
+def test_paused_workflow_mirror_events_do_not_block_the_summary():
+    state = TeamRoundCompletion()
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "slides", "status": "running"}})
+    state.observe({
+        "event_type": "team.task",
+        "event": {"type": "team.task.created", "task_id": "phase", "workflow_run_id": "slides"},
+    })
+    state.observe({
+        "event_type": "team.member",
+        "event": {
+            "type": "team.member.status_changed",
+            "member_id": "worker",
+            "new_status": "busy",
+            "workflow_run_id": "slides",
+        },
+    })
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "greeting", "status": "completed"}})
+    state.observe({"event_type": "workflow.updated", "workflow": {"id": "slides", "status": "paused"}})
+    state.observe({"event_type": "chat.final", "role": "leader", "content": "Greeting ready. Slides paused."})
+    assert state.can_complete()
+
+
 @pytest.mark.asyncio
 async def test_leader_ready_triggers_actual_grace_release_without_idle():
     manager = TeamManager()
