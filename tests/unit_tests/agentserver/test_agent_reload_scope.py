@@ -1107,13 +1107,24 @@ def test_deep_adapter_resolve_model_for_request_falls_back_to_session_metadata()
         params={},
     )
 
+    # #6645（!11999）：会话里存的若是「创建时从默认抄下来的」继承名，不得再把它
+    # 钉死——回落当前全局默认，后续默认模型变更才能生效。
     with patch(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
         return_value={"model": "session-model"},
     ):
-        resolved = adapter._resolve_model_for_request(request)
+        inherited = adapter._resolve_model_for_request(request)
 
-    assert resolved is session_model
+    assert inherited is default_model
+
+    # 只有显式绑定（model_source=explicit）才继续命中会话里记的模型。
+    with patch(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        return_value={"model": "session-model", "model_source": "explicit"},
+    ):
+        explicit = adapter._resolve_model_for_request(request)
+
+    assert explicit is session_model
 
 
 def test_deep_adapter_persisted_selection_overrides_last_resolved_model():
