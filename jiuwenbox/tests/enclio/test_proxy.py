@@ -33,7 +33,6 @@ from jiuwenbox.enclio._address import endpoint, public_ip
 from jiuwenbox.enclio._linux import receive_fd, send_fd, socket_pair
 from jiuwenbox.enclio._proxy import (
     _ProxyRules,
-    _egress_allows,
     _ip_matches,
     connect_endpoint,
     _parse_http,
