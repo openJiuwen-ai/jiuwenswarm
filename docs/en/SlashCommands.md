@@ -472,7 +472,7 @@ These commands are registered and parsed by the TUI, then forwarded as slash tex
 | `/memory open` | Open the tabbed console and select the open tab |
 
 - Edit safety:
-  - The target must already exist and be inside an allowed memory location; `/memory edit` does not create a new file.
+  - A file listed in the tab that does not exist on disk is created as an empty file and then opened; a path typed by hand that is not in the tab list must already exist and be inside an allowed memory location.
   - Runtime auto/coding-memory files are read-only and cannot be edited manually.
   - Project or ancestor `JIUWENSWARM.md` / `JIUWENSWARM.local.md` files may be opened only when they already exist and pass the allowed-path checks.
 
@@ -488,7 +488,7 @@ These commands are registered and parsed by the TUI, then forwarded as slash tex
 - `status` display contents:
   - Engine (format `builtin (local)`, combining the storage engine and storage mode);
   - Switch row — mode-adaptive (mirrors the current mode's toggle set), shown as `✓ on` / `✗ off`:
-    - agent mode: `memory_enabled` (Memory), `memory_proactive` (Proactive memory), `memory_forbidden_enabled` (Forbidden filter);
+    - agent mode: `memory_enabled` (Memory), `memory_forbidden_enabled` (Forbidden filter);
     - code mode: `memory_enabled` (Memory), `auto_coding_memory` (Auto coding memory), `memory_forbidden_enabled` (Forbidden filter).
   - Runtime memory statistics — mode-adaptive: agent mode shows "Auto Memory" (files / chars / dir); code mode shows "Coding Memory" (files / chars / dir);
   - Project Memory statistics (files / chars / project dir);
@@ -501,7 +501,7 @@ These commands are registered and parsed by the TUI, then forwarded as slash tex
       memory_forbidden_enabled  ✗ off  过滤敏感信息
     ```
   - Available keys (mode-adaptive):
-    - agent mode: `memory_enabled` (Master memory switch), `memory_proactive` (Proactive memory), `memory_forbidden_enabled` (Forbidden filter);
+    - agent mode: `memory_enabled` (Master memory switch), `memory_forbidden_enabled` (Forbidden filter);
     - code mode: `memory_enabled` (Master memory switch), `auto_coding_memory` (Auto coding memory), `memory_forbidden_enabled` (Forbidden filter).
   - After toggling, a prompt is shown if a session restart is required for the change to take effect.
 - `open` display contents:
