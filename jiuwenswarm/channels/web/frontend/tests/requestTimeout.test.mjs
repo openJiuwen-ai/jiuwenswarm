@@ -62,6 +62,15 @@ for (const [edition, transport] of [['personal', 'websocket'], ['enterprise', 'h
       timer.callback();
       await rejected;
     }
+
+    const controller = new AbortController();
+    const pending = client.request('session.list', {}, { timeoutMs: 0, signal: controller.signal });
+    const aborted = assert.rejects(pending, error => error.code === 'REQUEST_ABORTED');
+    await new Promise(resolve => setImmediate(resolve));
+    const scheduled = timers.size;
+    controller.abort();
+    await aborted;
+    assert.equal(scheduled, 0, 'an explicit zero disables the request deadline');
   });
 }
 
