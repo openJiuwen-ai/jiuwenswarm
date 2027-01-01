@@ -45,12 +45,15 @@ class AuthorizationManagement:
                 await host.services.send(ws, wire)
             return
         resp = dispatch_permissions_config_request(request)
-        read_only_methods = {
+        # 会话授权模式只驻留 Agent 进程内存，设置后同样无需 reload。
+        methods_without_reload = {
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
             ReqMethod.PERMISSIONS_TOOLS_GET,
             ReqMethod.PERMISSIONS_RULES_GET,
             ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET,
         }
-        if resp.ok and request.req_method not in read_only_methods:
+        if resp.ok and request.req_method not in methods_without_reload:
             host._agent_manager.schedule_permissions_reload(get_config())
         wire = host.services.encode_response(resp, response_id=request.request_id)
         async with send_lock:

@@ -119,6 +119,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_action-approval](jiuwenswarm/agents/harness/common/a4p/S_01_action-approval.md) | S | A4P 工具范围与交互审批 | yukuanj | — |
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 | [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
 
@@ -138,6 +139,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
 | [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
@@ -835,6 +837,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 | [S_02_custom-model-reasoning](jiuwenswarm/common/S_02_custom-model-reasoning.md) | S | 自定义模型推理参数规约 | lizhiyuan | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
