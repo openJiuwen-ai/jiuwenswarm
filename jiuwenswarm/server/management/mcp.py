@@ -1088,6 +1088,19 @@ class McpManagement:
                         name,
                         rollback_exc,
                     )
+            else:
+                try:
+                    from jiuwenswarm.server.runtime.mcp.registry import (
+                        settle_connecting_mcp,
+                    )
+
+                    settle_connecting_mcp(name, probe_ok=False)
+                except Exception as settle_exc:
+                    logger.warning(
+                        "[mcp] settle failed-probe entry '%s' failed: %s",
+                        name,
+                        settle_exc,
+                    )
             return {"type": "connect_failed", **failure, "name": name}
         try:
             from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state

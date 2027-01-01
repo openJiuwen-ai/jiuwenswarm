@@ -140,6 +140,7 @@ generated: true
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
+| [mcp-management](#module-mcp-management) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [sandbox-service](#module-sandbox-service) |
 | [scripts](#module-scripts) |
@@ -1630,6 +1631,14 @@ generated: true
 | [B_20261221_1122_team-catalog-quota-deleted-session](jiuwenswarm/B_20261221_1122_team-catalog-quota-deleted-session.md) | B | 企业版新建任务与团队面板报「配额状态不可用 / session was permanently deleted」 | zmingh | 无独立 D：无独立 D，跨两仓定点修复；网关侧目录态分流见 agent-gateway B_20261221_1122_team-catalog-quota-deleted-session。 |
 | [B_20261221_2120_swarmflow-approval-frames-lost-reply-swallowed](jiuwenswarm/server/B_20261221_2120_swarmflow-approval-frames-lost-reply-swallowed.md) | B | 企业版 swarmflow 审批回复送达后 UI 无反馈：后台 run 事件帧在 gateway WebChannel 全断 request-target-gone（缺陷 A）+ swarmflow_reply 被 worker 分发层吞掉未达适配器（缺陷 B） | taoliankuan123 | 无独立 D：2026-12-21 tlk 实测两笔 swarmflow 会话取证（B_20261219_1800 修复上线后的验证轮）。租约/保活层已被证实修复生效，本单记录其下游暴露出的两个独立缺陷：缺陷 A/B 均已定案并修复（2026-12-21）：缺陷 A 落在 agent-gateway release 分支 `fix/web-outbound-session-fallback-release`（3a9eb70c0，请求级目标失效后回退会话桶，develop 与 release 该策略一致、非 cherry-pick 缺失而是设计适配缺失）；缺陷 B 根因为多租户 AgentManager 池 TTL/LRU 淘汰 dispose 了宿主等待中 run 的 Manager（回复到达秒级触发 cleanup 的实测实锤），落在 jiuwenswarm `fix/agentserver-run-keepalive-release`（e62143a573，run 存活期续约池槽位，与租约续期同构）。 |
 | [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
+
+<a id="module-mcp-management"></a>
+
+## mcp-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261230_1858_mcp-install-probe-failure-state](jiuwenswarm/server/runtime/mcp/B_20261230_1858_mcp-install-probe-failure-state.md) | B | mcp.install 连接探测失败后记录停留在 connecting | xiaozouwyx | 无独立 D：无独立 D：沿用连接状态机与 settle_connecting_mcp 的既有语义，仅补齐 install 路径探测失败后的状态收敛。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 
