@@ -76,7 +76,7 @@ def run_init(force: bool = False, name: Optional[str] = None) -> int:
         # 与运行时 get_user_workspace_dir() 保持一致：优先 JIUWENSWARM_DATA_DIR，
         # 其次 JIUWENSWARM_HOME/.jiuwenswarm。实例部署依赖这里，不能只看 HOME。
         workspace_path = get_user_workspace_dir()
-        logging.info(f"[jiuwenswarm-init] Initializing default workspace")
+        logging.info("[jiuwenswarm-init] Initializing default workspace")
         logging.info(f"[jiuwenswarm-init] Workspace: {workspace_path}")
 
     # 3. Check if instance is running (for named instances, always check)
@@ -109,7 +109,7 @@ def run_init(force: bool = False, name: Optional[str] = None) -> int:
             status = get_default_instance_status()
             if status.running:
                 logging.info(f"[jiuwenswarm-init] ERROR: Default instance is running (PID={status.pid or '-'}).")
-                logging.info(f"[jiuwenswarm-init] Stop it first with: jiuwenswarm-start --stop default")
+                logging.info("[jiuwenswarm-init] Stop it first with: jiuwenswarm-start --stop default")
                 return 1
 
     # 4. Call init_user_workspace with workspace path

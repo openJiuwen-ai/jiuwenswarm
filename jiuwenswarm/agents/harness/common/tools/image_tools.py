@@ -569,7 +569,7 @@ async def _generate_image_with_runtime(
     original_url = result.get("original_url", "")
 
     response_parts = [
-        f"Image generated successfully!",
+        "Image generated successfully!",
         f"Saved to: {image_path}",
         f"Prompt: {prompt}",
     ]
