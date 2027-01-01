@@ -1980,7 +1980,7 @@ class AgentManager:
                     effective_config if isinstance(effective_config, dict) else None
                 )
             )
-            if not scope_set or "model" in scope_set:
+            if not scope_set or scope_set.intersection({"model", "multimodal"}):
                 from jiuwenswarm.server.runtime.managed_memory_http import (
                     managed_memory_http,
                 )

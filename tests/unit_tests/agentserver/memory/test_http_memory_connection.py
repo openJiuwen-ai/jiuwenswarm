@@ -310,6 +310,25 @@ async def test_explicit_http_uses_real_managed_http(tmp_path, monkeypatch, scene
         await provider.initialize(scope_id="local", session_id="")
         assert provider.is_initialized
         assert provider.get_tool_schemas()
+        if scene == "agent":
+            tools = {}
+
+            def register(card, tool):
+                tools[card.name] = tool
+                return SimpleNamespace(added=True)
+
+            agent = SimpleNamespace(ability_manager=SimpleNamespace(add_ability=register))
+            rail.init(agent)
+            result = await tools["agent_memory_conclude"].invoke({"conclusion": "prefer dark theme"})
+            assert result["success"], result
+            search = tools["agent_memory_search"]
+            result = await search.invoke({"query": "dark theme"})
+            assert any("dark theme" in item["memory"] for item in result["results"]), result
+            agent._jiuwenswarm_memory_project_dir = str(tmp_path / "other")
+            other = await search.invoke({"query": "dark theme"})
+            assert other["count"] == 0, other
+            original = await search.invoke({"query": "dark theme", "project": "default"})
+            assert any("dark theme" in item["memory"] for item in original["results"]), original
     finally:
         if provider is not None:
             await provider.shutdown()

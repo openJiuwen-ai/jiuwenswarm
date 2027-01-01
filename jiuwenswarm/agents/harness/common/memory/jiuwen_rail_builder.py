@@ -88,12 +88,6 @@ _DEFAULT_BASE_URL = "http://127.0.0.1:8137"
 _DEFAULT_USER = "__default__"
 _DEFAULT_SCOPE = "__default__"
 _DEFAULT_PROJECT = "default"
-_DOCUMENT_TOOLS = {
-    "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
-}
-_PROJECT_TOOLS = _DOCUMENT_TOOLS | {
-    "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
-}
 # Several SDK Rails ask the same provider to prefetch for one user message.
 # Keep their shared result only for the current turn so a memory write can
 # invalidate it before the next message is assembled.
@@ -954,9 +948,15 @@ def _instantiate_memory_provider(
 
     local_turn: ContextVar[tuple[str, str] | None] = ContextVar("swarm_memory_turn", default=None)
 
+    # JiuwenMemory 0.2.2 predates Provider-owned project defaults.
+    provider_projects = "tool_default_project" in signature(AgentMemoryMemoryProvider).parameters
+    if provider_projects and scene == "agent":
+        provider_options = {**provider_options, "tool_default_project": default_project}
+
     class SwarmMemoryProvider(AgentMemoryMemoryProvider):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
 
+        _legacy_project_fields: dict[str, bool] | None = None
         _video_rail = None
         _registering_video = False
 
@@ -1098,6 +1098,7 @@ def _instantiate_memory_provider(
                         type(exc).__name__,
                     )
                     continuity_guidance = ""
+            legacy_fields = {}
             for schema in schemas:
                 if (
                     continuity_guidance
@@ -1107,12 +1108,19 @@ def _instantiate_memory_provider(
                     if description:
                         description += "\n\n"
                     schema["description"] = f"{description}{continuity_guidance}"
-                project = schema.get("parameters", {}).get("properties", {}).get("project")
-                if schema.get("name") in _PROJECT_TOOLS and isinstance(project, dict):
+                if provider_projects or scene != "agent":
+                    continue
+                params = schema.get("parameters", {})
+                fields = params.get("properties", {})
+                project = fields.get("project")
+                if isinstance(project, dict) and "project" not in params.get("required", ()):
+                    legacy_fields[schema["name"]] = "md_filename" in fields
                     project["description"] = (
                         "Omit to use the current Swarm project (or default when no project is selected). "
                         "Only specify a project coordinate to target a different stored memory group."
                     )
+            if not provider_projects:
+                self._legacy_project_fields = legacy_fields
             if self._registering_video:
                 return [s for s in schemas if s["name"] in {"agent_memory_video_submit", "agent_memory_video_status"}]
             return schemas
@@ -1255,11 +1263,12 @@ def _instantiate_memory_provider(
                     text = args.get("content", "") if tool_name.endswith("write") else args.get("new_text", "")
                     if contains_forbidden_memory_content(text):
                         return json.dumps({"success": False, "error": "Sensitive memory content blocked"})
-                project = args.get("project")
-                legacy_document = tool_name in _DOCUMENT_TOOLS and project == ""
-                missing_project = not project and not legacy_document
-                if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
-                    args = {**args, "project": default_project}
+                if not provider_projects and scene == "agent" and not args.get("project"):
+                    if self._legacy_project_fields is None:
+                        self.get_tool_schemas()
+                    fields = self._legacy_project_fields or {}
+                    if tool_name in fields and not (fields[tool_name] and args.get("project") == ""):
+                        args = {**args, "project": default_project}
                 if self._needs_local_session(tool_name):
                     from openjiuwen.core.session import get_current_session
 
@@ -1271,6 +1280,11 @@ def _instantiate_memory_provider(
                     if tool_name == "agent_memory_video_submit":
                         from jiuwenswarm.server.runtime.attachments.memory_video import submit_chat_video
 
+                        resolve = getattr(self, "resolve_tool_arguments", None)
+                        if scene == "agent" and callable(resolve):
+                            args = resolve(tool_name, args)
+                        elif scene == "agent" and not args.get("project"):
+                            args = {**args, "project": default_project}
                         result = await submit_chat_video(
                             self._ensure_client(), self.bound_scope(), session_id, args,
                             local_home=options.get("local_home"),

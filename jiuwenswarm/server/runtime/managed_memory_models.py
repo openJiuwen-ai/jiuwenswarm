@@ -11,6 +11,40 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def host_media_defaults(config):
+    """Translate Swarm's two video operator slots into Portal model settings."""
+    from urllib.parse import urlsplit
+
+    from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
+        multimodal_model_enabled, resolve_multimodal_connection,
+    )
+
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import _runtime_model_block
+
+    result = {}
+    for kind, slot in (("video", "vision"), ("audio", "asr")):
+        if not _runtime_model_block(config, kind):
+            continue
+        connection = resolve_multimodal_connection(config, kind)
+        url = connection["api_base"].rstrip("/")
+        model = connection["model_name"]
+        if not model or not url or any("${" in value for value in (model, url, connection["api_key"])):
+            result[slot] = {"enabled": False}
+            continue
+        provider = "openai"
+        if slot == "asr":
+            path = urlsplit(url).path.rstrip("/")
+            native = path.endswith(("/api/v1", "/services/aigc/multimodal-generation/generation"))
+            provider = "token_plan" if native else "openai_transcription"
+            url = url.removesuffix("/audio/transcriptions")
+        result[slot] = {
+            "provider": provider, "base_url": url, "model": model,
+            "api_key": connection["api_key"], "no_auth": not connection["api_key"],
+            "enabled": multimodal_model_enabled(config, kind),
+        }
+    return result
+
+
 class PortalModels:
     """Only the trusted host materializes saved credentials during assembly."""
 

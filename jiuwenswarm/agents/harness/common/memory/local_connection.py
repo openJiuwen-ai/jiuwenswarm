@@ -156,9 +156,11 @@ def sync_local_memory_default_model(
     from jiuwen_memory_entry.local.client import ServiceClient
     from jiuwen_memory_entry.local.discovery import ensure_service
     from jiuwenswarm.server.runtime.managed_memory_http import _default_model_settings
+    from jiuwenswarm.server.runtime.managed_memory_models import host_media_defaults
 
     changes = _default_model_settings(host_config)
-    if not changes:
+    media = host_media_defaults(host_config)
+    if not changes and not media:
         return
     settings = host_config.get("memory", {}).get("builtin", {}).get("jiuwen", {})
     home = home or _resolve_local_home(settings)
@@ -179,4 +181,7 @@ def sync_local_memory_default_model(
         if not token:
             return
         client = ServiceClient(ensure_service(home), token)
-    client.update_model_defaults(changes)
+    if changes:
+        client.update_model_defaults(changes)
+    if media and callable(getattr(client, "update_media_defaults", None)):
+        client.update_media_defaults(media)
