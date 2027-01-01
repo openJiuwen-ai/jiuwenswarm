@@ -78,6 +78,28 @@ test('rejects a response for another cursor or out-of-order batch sequence', asy
   }
 });
 
+test('rejects a repeated cursor before applying the batch that closes the loop', async () => {
+  for (const next of [['a'], ['b', 'a']]) {
+    const requested = [];
+    const applied = [];
+    const outcome = await prefetchHistoryBatches({
+      initialCursor: 'a',
+      initialHasMore: true,
+      initialBatchSeq: 1,
+      isCurrent: () => true,
+      fetchBatch: async (cursor, seq) => {
+        requested.push(cursor);
+        return batch(cursor, next[seq - 2] ?? null, seq);
+      },
+      applyBatch: value => applied.push(value.requestCursor),
+      waitForNextPaint: async () => {},
+    });
+    assert.equal(outcome, 'failed');
+    assert.deepEqual(requested, ['a', ...next.slice(0, -1)]);
+    assert.deepEqual(applied, requested.slice(0, -1));
+  }
+});
+
 test('rejects inconsistent hasMore and nextCursor metadata', async () => {
   const invalid = {
     requestCursor: 'cursor-1',

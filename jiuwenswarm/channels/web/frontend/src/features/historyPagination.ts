@@ -64,11 +64,13 @@ export async function prefetchHistoryBatches<Batch extends HistoryCursorBatchDes
   let cursor = initialCursor;
   let hasMore = initialHasMore;
   let batchSeq = initialBatchSeq;
+  const requestedCursors = new Set<string>();
 
   while (hasMore) {
     if (!isCurrent()) return 'cancelled';
     if (!cursor) return 'failed';
 
+    requestedCursors.add(cursor);
     const expectedCursor = cursor;
     const expectedBatchSeq = batchSeq + 1;
     const batch = await fetchBatch(expectedCursor, expectedBatchSeq);
@@ -78,7 +80,7 @@ export async function prefetchHistoryBatches<Batch extends HistoryCursorBatchDes
       !batch
       || batch.requestCursor !== expectedCursor
       || batch.batchSeq !== expectedBatchSeq
-      || (batch.hasMore && !batch.nextCursor)
+      || (batch.hasMore && (!batch.nextCursor || requestedCursors.has(batch.nextCursor)))
       || (!batch.hasMore && batch.nextCursor !== null)
     ) {
       return 'failed';

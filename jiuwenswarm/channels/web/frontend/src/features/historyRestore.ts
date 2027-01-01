@@ -2717,6 +2717,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
 
   const entries: HistoryTimelineEntry[] = [];
   let requestCursor: string | null = null;
+  const requestedCursors = new Set<string>();
   let cursorMeta: HistoryCursorMeta | null = null;
   let completionTokenUsage: SessionTokenUsageSnapshot | null = null;
   let snapshotMeta: HistoryCursorMeta | null = null;
@@ -2890,6 +2891,11 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
     );
     const nextCursor = cursorMeta.nextCursor;
     if (isEmpty && cursorMeta.hasMore && nextCursor) {
+      if (requestedCursors.has(nextCursor)) {
+        fail({ code: 'INVALID_HISTORY_RESPONSE', message: 'history continuation repeated a cursor' });
+        return;
+      }
+      requestedCursors.add(nextCursor);
       // A filtered batch does not establish that the whole snapshot is empty.
       requestCursor = nextCursor;
       cursorMeta = null;
