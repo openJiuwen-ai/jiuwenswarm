@@ -278,5 +278,11 @@ async def _start_worker_runtime(
     from jiuwenswarm.agents.swarm.group_org_recovery import recovery_loop
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
+    try:
+        from jiuwenswarm.common.asset_scan import asset_scan_loop
+
+        runtime.spawn(asset_scan_loop(runtime.stop_event), name="asset-scan-reconciler")
+    except Exception:  # noqa: BLE001 - monitor scan must not block worker startup
+        logger.warning("[Worker] asset scan reconciler spawn failed", exc_info=True)
     log_startup_stage("ready")
     return runtime

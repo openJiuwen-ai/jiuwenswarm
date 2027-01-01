@@ -75,6 +75,7 @@ from jiuwenswarm.server.handlers.mcp_hub import (
     handle_mcp_install,
     handle_mcp_list,
     handle_mcp_register_custom,
+    handle_mcp_rescan,
     handle_mcp_save_credentials,
     handle_mcp_show,
     handle_mcp_sources_providers,
@@ -207,6 +208,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.MCP_REGISTER_CUSTOM: handle_mcp_register_custom,
     ReqMethod.MCP_DELETE_CUSTOM: handle_mcp_delete_custom,
     ReqMethod.MCP_SAVE_CREDENTIALS: handle_mcp_save_credentials,
+    ReqMethod.MCP_RESCAN: handle_mcp_rescan,
     # Gateway → Agent 的 cron 回执 / 快照：企业版 HTTP 专用网址与 WS 共用。
     ReqMethod.CRON_COMMAND_ACK: handle_cron_gateway_callback,
     ReqMethod.CRON_RUN_NOW_ACK: handle_cron_gateway_callback,
@@ -330,6 +332,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SKILLS_FILES_GET: handle_skills_request,
     ReqMethod.SKILLS_VERSIONS_LIST: handle_skills_request,
     ReqMethod.SKILLS_TOGGLE: handle_skills_request,
+    ReqMethod.SKILLS_RESCAN: handle_skills_request,
     ReqMethod.SKILLS_INSTALL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_LOCAL: handle_skills_request,
     ReqMethod.SKILLS_UNINSTALL: handle_skills_request,

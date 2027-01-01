@@ -72,6 +72,15 @@ def _hub_root() -> Path:
     return _mcp_root() / "mcp_hub"
 
 
+def _notify_asset_scan_operation() -> None:
+    try:
+        from jiuwenswarm.common.asset_scan import schedule_asset_scan_reconcile
+
+        schedule_asset_scan_reconcile("operation")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _state() -> HubInstallStateStore:
     return HubInstallStateStore(_mcp_root())
 
@@ -1077,7 +1086,7 @@ async def install_hub_mcp(
                 raise ValueError(
                     f"connector source is not registered: {resolved_source_id}"
                 )
-            return await _install_via_provider(
+            result = await _install_via_provider(
                 provider,
                 asset_id=asset,
                 source_id=resolved_source_id,
@@ -1085,6 +1094,8 @@ async def install_hub_mcp(
                 package_name=package_name,
                 metadata=metadata,
             )
+        _notify_asset_scan_operation()
+        return result
 
     def reject_builtin_conflict(package_id: str) -> None:
         if (_builtin_root() / package_id).exists():
@@ -1105,6 +1116,7 @@ async def install_hub_mcp(
         downloader=downloader,
         source_id=source_id,
     )
+    _notify_asset_scan_operation()
     return {
         "id": asset,
         "name": result.package_id,

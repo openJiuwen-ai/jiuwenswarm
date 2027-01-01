@@ -1632,11 +1632,69 @@ class SkillManager:
         # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
-        out: dict[str, Any] = {"skills": local + builtin + marketplace}
+        items = local + builtin + marketplace
+        scan_root_ids = None
+        scan_cfg = None
+        try:
+            from jiuwenswarm.common.asset_scan import resolve_scan_config, skill_scan_root_ids
+
+            scan_root_ids = skill_scan_root_ids()
+            scan_cfg = resolve_scan_config()
+        except Exception:  # noqa: BLE001
+            scan_root_ids = None
+            scan_cfg = None
+        for item in items:
+            self._attach_skill_scan_fields(
+                item, root_ids=scan_root_ids, cfg=scan_cfg, include_risks=False
+            )
+        out: dict[str, Any] = {"skills": items}
         if bool(params.get("with_installed", False)):
             installed = await self.handle_skills_installed(params)
             out["plugins"] = installed.get("plugins") or []
         return out
+
+    @staticmethod
+    def _attach_skill_scan_fields(
+        meta: dict[str, Any],
+        *,
+        root_ids: tuple[str, ...] | None = None,
+        cfg: Any = None,
+        root_id: str | None = None,
+        include_risks: bool = True,
+    ) -> dict[str, Any]:
+        """Expose monitor-mode scan fields on a skill list/detail payload."""
+        try:
+            from jiuwenswarm.common.asset_scan import (
+                ASSET_KIND_SKILL,
+                ASSET_KIND_SWARMSKILL,
+                attach_asset_scan_fields,
+                skill_scan_root_ids,
+            )
+
+            kind = ASSET_KIND_SWARMSKILL if meta.get("skill_type") == SKILL_TYPE_SWARM else ASSET_KIND_SKILL
+            name = str(meta.get("name") or "")
+            effective_roots = root_ids if root_ids is not None else skill_scan_root_ids()
+            attach_asset_scan_fields(
+                meta,
+                kind,
+                name,
+                root_ids=effective_roots,
+                cfg=cfg,
+                root_id=root_id,
+                include_risks=include_risks,
+            )
+        except Exception:  # noqa: BLE001 - scan metadata must never break list/detail
+            logger.debug("[skills] attach asset scan fields failed", exc_info=True)
+        return meta
+
+    @staticmethod
+    def _notify_asset_scan_operation() -> None:
+        try:
+            from jiuwenswarm.common.asset_scan import schedule_asset_scan_reconcile
+
+            schedule_asset_scan_reconcile("operation")
+        except Exception:  # noqa: BLE001
+            pass
 
     async def handle_skills_installed(self, params: dict) -> dict:
         """返回已安装的 marketplace 插件列表.
@@ -1796,6 +1854,7 @@ class SkillManager:
                     logger.debug(
                         "[skills.get] 图片改写失败，返回原文: skill=%s", name, exc_info=True
                     )
+                self._attach_skill_scan_fields(container_meta)
                 return container_meta
             raise SkillRpcError(ERROR_SKILL_NOT_FOUND, f"未找到 skill: {name}")
 
@@ -1864,6 +1923,7 @@ class SkillManager:
             logger.debug(
                 "[skills.get] 图片改写失败，返回原文: skill=%s", name, exc_info=True
             )
+        self._attach_skill_scan_fields(meta)
         return meta
 
     async def handle_skills_versions_list(self, params: dict) -> dict:
@@ -2079,6 +2139,62 @@ class SkillManager:
             return await asyncio.to_thread(self._toggle_skills_locked, params)
         except InventoryLockTimeout:
             return _inventory_busy_result()
+
+    async def handle_skills_rescan(self, params: dict) -> dict:
+        """Manually force a scan for an installed local skill/swarmskill."""
+        raw_name = params.get("name")
+        if not raw_name or not str(raw_name).strip():
+            return {"success": False, "code": "invalid_params", "error_code": "invalid_params", "detail": "缺少参数: name"}
+        try:
+            name = _safe_path_name(str(raw_name).strip(), "skill")
+        except ValueError as exc:
+            _log_rejected_name("skills.rescan", "skill", raw_name, exc)
+            return {"success": False, "code": "invalid_params", "error_code": "invalid_params", "detail": str(exc)}
+        try:
+            from jiuwenswarm.common.asset_scan import (
+                flatten_scan_summary,
+                get_scan_service,
+                resolve_scan_config,
+                skill_rescan_root_ids,
+            )
+        except Exception:  # noqa: BLE001
+            return {
+                "success": False,
+                "code": "scan_unavailable",
+                "error_code": "scan_unavailable",
+                "scan_status": "unavailable",
+                "scan_reason": "skillscan_not_configured",
+                "detail": "扫描模块不可用",
+            }
+        if not resolve_scan_config().enabled:
+            return {
+                "success": False,
+                "code": "scan_disabled",
+                "error_code": "scan_disabled",
+                "scan_status": "untracked",
+                "scan_reason": "scan_monitor_disabled",
+                "detail": "当前未开启安全扫描（仅 AgentOS 部署可开启）",
+            }
+        skill_dir = await asyncio.to_thread(self._resolve_local_skill_dir, name)
+        root_ids = skill_rescan_root_ids()
+        result = await get_scan_service().rescan_asset(
+            name,
+            root_ids=root_ids,
+            target_path=skill_dir,
+        )
+        if not result.get("success"):
+            if skill_dir is None and result.get("error_code") == "scan_target_not_found":
+                return {
+                    "success": False,
+                    "code": "skill_not_found",
+                    "error_code": "skill_not_found",
+                    "detail": f"未找到本地技能: {name}",
+                }
+            return result
+        summary = result.pop("scan", None) or {}
+        payload = dict(result)
+        payload.update(flatten_scan_summary(summary))
+        return payload
 
     def _toggle_skills_locked(self, params: dict) -> dict:
         with inventory_mutex(self.skills_dir).acquire(
@@ -3146,6 +3262,7 @@ class SkillManager:
                 raise SkillRpcError(exc.code, exc.message) from exc
             raise RuntimeError(f"保存经验失败: {exc}") from exc
 
+        self._notify_asset_scan_operation()
         return {
             "success": True,
             "name": name,
@@ -3271,6 +3388,7 @@ class SkillManager:
             }
         )
         await self._refresh_agent_data_indexes_async()
+        self._notify_asset_scan_operation()
 
         return {"success": True}
 
@@ -4164,7 +4282,10 @@ class SkillManager:
                             },
                         }
 
-                return await asyncio.to_thread(_extract_and_install_clawhub)
+                clawhub_result = await asyncio.to_thread(_extract_and_install_clawhub)
+                if isinstance(clawhub_result, dict) and clawhub_result.get("success"):
+                    self._notify_asset_scan_operation()
+                return clawhub_result
 
         except SkillRpcError as exc:
             return {"success": False, "detail": str(exc), "code": exc.code}
@@ -4731,10 +4852,12 @@ class SkillManager:
                 self._get_team_skills_hub_base_url(params.get("market_url"))
             )
             try:
-                return await installer.commit(
+                result = await installer.commit(
                     str(params["plan_id"]), on_committed=self._register_skillpack_install,
                     expected_asset_id=asset_id,
                 )
+                self._notify_asset_scan_operation()
+                return result
             except SkillPackValidationError as exc:
                 return _skillpack_validation_result(exc)
             except InventoryLockTimeout:
@@ -4953,6 +5076,7 @@ class SkillManager:
                         resolved_display_name = requested_display_name or skill_name
 
                         if use_custom_output:
+                            self._notify_asset_scan_operation()
                             return {
                                 "success": True,
                                 "skill": {
@@ -4997,6 +5121,7 @@ class SkillManager:
                                 }
                             )
                         self._refresh_agent_data_indexes()
+                        self._notify_asset_scan_operation()
                         return {
                             "success": True,
                             "skill": {
@@ -5146,6 +5271,7 @@ class SkillManager:
                         remote_asset_id=skill_id,
                         last_published_version=version,
                     )
+                    self._notify_asset_scan_operation()
 
                 return {"success": True, "skill_id": skill_id, "name": name, "version": version}
         except SkillRpcError:
@@ -5432,6 +5558,7 @@ class SkillManager:
             return
 
         skill_name = result["skill_name"]
+        self._notify_asset_scan_operation()
         hook = self._skillnet_install_complete_hook
         if hook is not None:
             try:
@@ -5574,7 +5701,10 @@ class SkillManager:
             origin: 可选。企业版按 origin 精确删除，避免同名另一条被清掉。
         """
         try:
-            return await asyncio.to_thread(self._handle_enterprise_skills_uninstall, params)
+            result = await asyncio.to_thread(self._handle_enterprise_skills_uninstall, params)
+            if isinstance(result, dict) and result.get("success"):
+                self._notify_asset_scan_operation()
+            return result
         except InventoryLockTimeout:
             return _inventory_busy_result()
 
@@ -5843,6 +5973,7 @@ class SkillManager:
             member_name,
             pack_name,
         )
+        self._notify_asset_scan_operation()
         return {"success": True, "name": member_name, "pack": pack_name}
 
     async def handle_skills_import_local(self, params: dict) -> dict:
@@ -5877,19 +6008,25 @@ class SkillManager:
         )
 
         if has_token:
-            return await self._import_local_from_download_token(
+            result = await self._import_local_from_download_token(
                 download_token,
                 force=force,
                 session_id=session_id,
             )
+            if isinstance(result, dict) and result.get("success"):
+                self._notify_asset_scan_operation()
+            return result
 
         if self._is_http_download_target(path_str):
             try:
-                return await self._import_skill_from_remote_archive(
+                result = await self._import_skill_from_remote_archive(
                     download_url=path_str,
                     force=force,
                     checksum_sha256=checksum_sha256,
                 )
+                if isinstance(result, dict) and result.get("success"):
+                    self._notify_asset_scan_operation()
+                return result
             except SkillRpcError:
                 raise
             except Exception as exc:
@@ -5897,12 +6034,15 @@ class SkillManager:
                 return {"success": False, "detail": str(exc)[:500]}
 
         try:
-            return await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 self._import_local_from_path,
                 Path(path_str).expanduser(),
                 force=force,
                 origin=path_str,
             )
+            if isinstance(result, dict) and result.get("success"):
+                self._notify_asset_scan_operation()
+            return result
         except InventoryLockTimeout:
             return _inventory_busy_result()
 
@@ -6099,6 +6239,8 @@ class SkillManager:
             _discard_uploaded_skill_zip(src)
             raise
         _discard_uploaded_skill_zip(src)
+        if isinstance(result, dict) and result.get("success"):
+            self._notify_asset_scan_operation()
         return result
 
     async def handle_skills_create_from_knowledge(self, params: dict) -> dict:
@@ -6449,6 +6591,7 @@ class SkillManager:
         skill["version"] = None
         skill["source"] = "local"
         self._cleanup_omni_work_slug(skill_name)
+        self._notify_asset_scan_operation()
         return {"success": True, "skill": skill}
 
     def _register_existing_workspace_skill(
@@ -12160,6 +12303,7 @@ class SkillManager:
                     author=author,
                     source_type="prebuilt",
                 )
+            self._notify_asset_scan_operation()
             return {
                 "ok": True,
                 "skill_name": str(record.get("name") or skill_name).strip(),
@@ -12256,6 +12400,7 @@ class SkillManager:
                 value = record.get(key)
                 if value is not None:
                     skill_payload[key] = value
+            self._notify_asset_scan_operation()
             return {"success": True, "skill": skill_payload}
         except SourceRegistryError as exc:
             return self._source_error(exc.code, str(exc))
@@ -13543,6 +13688,7 @@ class SkillManager:
                 break
         self._save_state()
         self._refresh_agent_data_indexes()
+        self._notify_asset_scan_operation()
         return {"success": True}
 
     @_state_transactional
