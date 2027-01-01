@@ -289,6 +289,7 @@ class ReqMethod(Enum):
     MCP_DELETE_CUSTOM = "mcp.delete_custom"
     MCP_IMPORT_LOCAL = "mcp.import_local"
     MCP_SAVE_CREDENTIALS = "mcp.save_credentials"
+    MCP_RESCAN = "mcp.rescan"
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"
     SKILLS_LIST = "skills.list"
@@ -301,6 +302,7 @@ class ReqMethod(Enum):
     SKILLS_REBUILD = "skills.rebuild"
     SKILLS_REBUILD_STATUS = "skills.rebuild_status"
     SKILLS_TOGGLE = "skills.toggle"
+    SKILLS_RESCAN = "skills.rescan"
     # Per-workspace Skill visibility (team mode): the Skill entities themselves
     # live in exactly one global library, so who may see which Skill is metadata
     # stored next to a member / team workspace rather than a directory layout.

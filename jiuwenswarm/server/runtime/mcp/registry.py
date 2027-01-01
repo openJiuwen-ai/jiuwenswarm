@@ -431,6 +431,9 @@ def _build_summary(
     meta: dict[str, Any],
     connected_names: set[str],
     connecting_names: set[str] | None = None,
+    *,
+    include_scan_risks: bool = False,
+    cfg: Any = None,
 ) -> dict[str, Any]:
     integration_type = package.integration_type
     bundled = _bundled_skill_names(package)
@@ -455,7 +458,15 @@ def _build_summary(
     if not isinstance(display_name_i18n, dict) or not display_name_i18n:
         en_name = meta.get("display_name_en") or display_name
         display_name_i18n = {"zh": display_name, "en": en_name}
-    return {
+    root_name = package.root.parent.name
+    root_id = (
+        "mcp.hub"
+        if root_name == _HUB_PACKAGES_SUBDIR
+        else "mcp.local"
+        if root_name == _LOCAL_PACKAGES_SUBDIR
+        else "mcp.builtin"
+    )
+    data = {
         "id": name,
         "package_name": name,
         "name": name,
@@ -484,14 +495,65 @@ def _build_summary(
         # 唯一可信来源，避免 Hub 包伪装成预置包或预置包被错误标成 Hub。
         "source": (
             "hub"
-            if package.root.parent.name == _HUB_PACKAGES_SUBDIR
+            if root_name == _HUB_PACKAGES_SUBDIR
             else "local"
-            if package.root.parent.name == _LOCAL_PACKAGES_SUBDIR
+            if root_name == _LOCAL_PACKAGES_SUBDIR
             else "builtin"
         ),
         # 连接状态用 connection_state 单字段表达；会话级启用走 chat.send 的
         # ``mcp`` 字段（非持久 flag），不在此返回 enabled/connected 冗余字段。
     }
+    _attach_mcp_scan_fields(
+        data, name, root_ids=(root_id,), include_risks=include_scan_risks, cfg=cfg
+    )
+    return data
+
+
+def _resolve_mcp_scan_cfg() -> Any:
+    try:
+        from jiuwenswarm.common.asset_scan import resolve_scan_config
+
+        return resolve_scan_config()
+    except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
+        return None
+
+
+def _attach_mcp_scan_fields(
+    payload: dict[str, Any],
+    asset_id: str,
+    *,
+    root_ids: tuple[str, ...] | None = None,
+    include_risks: bool = True,
+    cfg: Any = None,
+) -> dict[str, Any]:
+    if not isinstance(payload, dict) or "scan" in payload:
+        return payload
+    try:
+        from jiuwenswarm.common.asset_scan import (
+            ASSET_KIND_AGENT_MCP,
+            attach_asset_scan_fields,
+        )
+
+        attach_asset_scan_fields(
+            payload,
+            ASSET_KIND_AGENT_MCP,
+            asset_id,
+            root_ids=root_ids or ("mcp.local", "mcp.hub", "mcp.builtin"),
+            cfg=cfg,
+            include_risks=include_risks,
+        )
+    except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
+        logger.debug("[mcp.registry] attach asset scan fields failed", exc_info=True)
+    return payload
+
+
+def _notify_asset_scan_operation() -> None:
+    try:
+        from jiuwenswarm.common.asset_scan import schedule_asset_scan_reconcile
+
+        schedule_asset_scan_reconcile("operation")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _build_detail(
@@ -500,8 +562,14 @@ def _build_detail(
     meta: dict[str, Any],
     connected_names: set[str],
     connecting_names: set[str] | None = None,
+    *,
+    cfg: Any = None,
 ) -> dict[str, Any] | None:
-    summary = _build_summary(name, package, meta, connected_names, connecting_names)
+    if cfg is None:
+        cfg = _resolve_mcp_scan_cfg()
+    summary = _build_summary(
+        name, package, meta, connected_names, connecting_names, include_scan_risks=True, cfg=cfg
+    )
     mcp_spec = _mask_mcp_spec(package.server_config or {})
     cli_present = package.integration_type == "cli"
     # skills: full {name, description} list (bundled_skills is just names).
@@ -592,6 +660,7 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
         logger.debug("[mcp.registry] unknown mcp.list filter %r, fallback builtin", mcp_filter)
         f = "builtin"
 
+    scan_cfg = _resolve_mcp_scan_cfg()
     package_roots = _package_roots()
     connected = _connected_server_names()
     connecting = _connecting_server_names()
@@ -613,7 +682,7 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
             if f == "local" and not is_local_package and name not in connected:
                 continue
             meta = _index_entry_from_package(package)
-            out.append(_build_summary(name, package, meta, connected, connecting))
+            out.append(_build_summary(name, package, meta, connected, connecting, cfg=scan_cfg))
             seen_names.add(name)
     else:
         logger.debug("[mcp.registry] marketplace package roots not found: %s", package_roots)
@@ -657,6 +726,13 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                     "tags": [],
                     "tags_i18n": [],
                 })
+                _attach_mcp_scan_fields(
+                    out[-1],
+                    name,
+                    root_ids=("mcp.local", "mcp.hub", "mcp.builtin"),
+                    include_risks=False,
+                    cfg=scan_cfg,
+                )
                 seen_names.add(name)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[mcp.registry] custom MCP list append failed: %s", exc)
@@ -699,12 +775,13 @@ def get_mcp(name: str) -> dict[str, Any] | None:
     target = str(name or "").strip()
     if not target:
         return None
+    scan_cfg = _resolve_mcp_scan_cfg()
     package = _resolve_package(target)
     if package is not None:
         meta = _index_entry_from_package(package)
         connected = _connected_server_names()
         connecting = _connecting_server_names()
-        return _build_detail(target, package, meta, connected, connecting)
+        return _build_detail(target, package, meta, connected, connecting, cfg=scan_cfg)
     # Custom MCP: no marketplace package — synthesize a detail from state.json
     # so the frontend can show it and render its tools panel.
     try:
@@ -737,7 +814,7 @@ def get_mcp(name: str) -> dict[str, Any] | None:
     # Custom MCPs have no package on disk, so state.json is the only source
     # of these values; without them the edit dialog would show blank fields
     # and the user would have to retype everything.
-    return {
+    custom_detail = {
         "id": target,
         "package_name": target,
         "name": target,
@@ -777,6 +854,10 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         "ssl_verify": rec.get("ssl_verify"),
         "server_tls_verify": rec.get("server_tls_verify"),
     }
+    _attach_mcp_scan_fields(
+        custom_detail, target, root_ids=("mcp.local", "mcp.hub", "mcp.builtin"), cfg=scan_cfg
+    )
+    return custom_detail
 
 
 def _skill_description(skill_dir: Path) -> str:
@@ -1220,7 +1301,10 @@ def _install_bundled_skills_safe(name: str) -> list[str]:
         from jiuwenswarm.server.runtime.mcp.skill_installer import (
             install_mcp_skills,
         )
-        return install_mcp_skills(name).get("installed", [])
+        installed = install_mcp_skills(name).get("installed", [])
+        if installed:
+            _notify_asset_scan_operation()
+        return installed
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] skill install '%s' failed: %s", name, exc)
         return []
@@ -1478,6 +1562,8 @@ def _finalize_cli(name: str, install_result: Any, *, install_only: bool = False)
         skills_installed: list[str] = []
     else:
         skills_installed = install_mcp_skills(n).get("installed", [])
+        if skills_installed:
+            _notify_asset_scan_operation()
     entry: dict[str, Any] | None = None
     mcp_cfg = _marketplace_mcp_cfg(n)
     # Only register an MCP server when the package explicitly declares one

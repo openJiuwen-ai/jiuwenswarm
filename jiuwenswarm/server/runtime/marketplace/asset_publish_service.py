@@ -281,7 +281,7 @@ class AssetPublishService:
         except BaseException:
             self._remove_artifact(package.artifact_path)
             raise
-        return dict(
+        result = dict(
             draft_id=draft_id,
             expires_at=expires_at,
             kind=identity.kind,
@@ -295,6 +295,7 @@ class AssetPublishService:
             normalizations=list(package.normalizations),
             dependencies=list(package.dependencies),
         )
+        return result
 
     async def prepare_snapshot(
         self, scope: str | SkillScope, local_id: str, identity: PublishIdentity, metadata: dict, source: Path,

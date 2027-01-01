@@ -25,6 +25,26 @@ from openjiuwen.harness.security.skill_authorization.grant_store import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_skill_grant_store():
+    """Keep audit tests independent of a session-file grant store installed by an earlier test."""
+    from openjiuwen.harness.security.skill_authorization.grant_store import (
+        SkillGrantStore,
+        peek_skill_grant_store,
+        set_skill_grant_store,
+    )
+
+    previous = peek_skill_grant_store()
+    set_skill_grant_store(SkillGrantStore())
+    try:
+        yield
+    finally:
+        if previous is not None and type(previous).__name__ != "FileSkillGrantStore":
+            set_skill_grant_store(previous)
+        else:
+            set_skill_grant_store(SkillGrantStore())
+
+
 @pytest.fixture
 def memory_skill_grant_store():
     """Keep these EVT checks independent of a leaked FileSkillGrantStore.

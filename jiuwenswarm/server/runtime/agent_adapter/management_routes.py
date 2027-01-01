@@ -18,6 +18,7 @@ _SKILL_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SKILLS_FILES_GET: "handle_skills_files_get",
     ReqMethod.SKILLS_REBUILD: "handle_skills_rebuild",
     ReqMethod.SKILLS_TOGGLE: "handle_skills_toggle",
+    ReqMethod.SKILLS_RESCAN: "handle_skills_rescan",
     ReqMethod.SKILLS_MARKETPLACE_LIST: "handle_skills_marketplace_list",
     ReqMethod.SKILLS_INSTALL: "handle_skills_install",
     ReqMethod.SKILLS_PACK_MEMBER_INSTALL: "handle_skills_pack_member_install",

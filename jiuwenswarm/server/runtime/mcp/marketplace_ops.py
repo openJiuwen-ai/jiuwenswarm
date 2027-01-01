@@ -533,6 +533,15 @@ async def execute_uninstall(
         }
 
 
+async def execute_rescan(
+    params: dict[str, Any] | None,
+) -> tuple[bool, dict[str, Any]]:
+    """Force a manual scan of an installed/discoverable MCP package."""
+    from jiuwenswarm.server.runtime.mcp.rescan import execute_rescan as _execute_rescan
+
+    return await _execute_rescan(params)
+
+
 async def execute_import_local(
     params: dict[str, Any] | None,
 ) -> tuple[bool, dict[str, Any]]:
@@ -548,6 +557,12 @@ async def execute_import_local(
                 "code": "MCP_BAD_REQUEST",
             }
         item = await asyncio.to_thread(import_local_mcp, path)
+        try:
+            from jiuwenswarm.server.runtime.mcp.marketplace import _notify_asset_scan_operation
+
+            _notify_asset_scan_operation()
+        except Exception:  # noqa: BLE001 - scan trigger must never break import
+            pass
         return True, {"type": "imported", **item}
     except ValueError as exc:
         return False, {

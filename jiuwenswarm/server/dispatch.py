@@ -202,6 +202,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.MCP_DELETE_CUSTOM: handle_mcp_request,
     ReqMethod.MCP_IMPORT_LOCAL: handle_mcp_request,
     ReqMethod.MCP_SAVE_CREDENTIALS: handle_mcp_request,
+    ReqMethod.MCP_RESCAN: handle_mcp_request,
     # Gateway → Agent 的 cron 回执 / 快照：企业版 HTTP 专用网址与 WS 共用。
     ReqMethod.CRON_COMMAND_ACK: handle_cron_gateway_callback,
     ReqMethod.CRON_RUN_NOW_ACK: handle_cron_gateway_callback,
@@ -343,6 +344,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SKILLS_FILES_GET: handle_skills_request,
     ReqMethod.SKILLS_VERSIONS_LIST: handle_skills_request,
     ReqMethod.SKILLS_TOGGLE: handle_skills_request,
+    ReqMethod.SKILLS_RESCAN: handle_skills_request,
     ReqMethod.SKILLS_INSTALL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_LOCAL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_UPLOAD: handle_skills_request,

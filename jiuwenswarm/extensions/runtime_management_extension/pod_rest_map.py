@@ -103,6 +103,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("mcp.delete_custom", "POST", "/mcp/actions/delete-custom"),
     ("mcp.import_local", "POST", "/mcp/actions/import-local"),
     ("mcp.save_credentials", "POST", "/mcp/actions/save-credentials"),
+    ("mcp.rescan", "POST", "/mcp/actions/rescan"),
     # Enterprise connector square needs source_id from providers before mcp.list.
     ("mcp.sources.providers", "POST", "/mcp/actions/sources-providers"),
     ("command.sandbox", "POST", "/sessions/{session_id}/commands/sandbox"),
@@ -203,6 +204,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("skills.uninstall", "DELETE", "/skills/{name}"),
     ("skills.uninstall_batch", "POST", "/skills/actions/uninstall-batch"),
     ("skills.toggle", "POST", "/skills/{name}/actions/toggle"),
+    ("skills.rescan", "POST", "/skills/{name}/actions/rescan"),
     ("extensions.list", "GET", "/extensions"),
     ("extensions.import", "POST", "/extensions"),
     ("extensions.delete", "DELETE", "/extensions/{name}"),

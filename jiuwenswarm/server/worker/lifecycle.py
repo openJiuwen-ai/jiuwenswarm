@@ -344,6 +344,12 @@ async def _start_worker_runtime(
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
     _start_workspace_usage_reconciler()
+    try:
+        from jiuwenswarm.common.asset_scan import asset_scan_loop
+
+        runtime.spawn(asset_scan_loop(runtime.stop_event), name="asset-scan-reconciler")
+    except Exception:  # noqa: BLE001 - monitor scan must not block worker startup
+        logger.warning("[Worker] asset scan reconciler spawn failed", exc_info=True)
     log_startup_stage("ready")
     if assembly is not None:
         # Start only after required Worker startup work is complete. A first
