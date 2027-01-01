@@ -540,7 +540,11 @@ def do_stop_instance(cmd: InstanceCommand) -> int:
 
     if cmd.is_default:
         extra_ports = _default_env_port_extras()
-        if read_pid_file(cmd.config) is None:
+        # The default launcher keeps no PID file; its PID comes from a port lookup that
+        # can be None (permission, platform). Passing None on to terminate_service_tree
+        # raised TypeError and aborted --restart (#7461); stop_instance_process still
+        # sweeps the listeners it can prove belong to this workspace.
+        if read_pid_file(cmd.config) is None and isinstance(pid, int) and pid > 0:
             try:
                 terminate_service_tree(pid, timeout=10.0)
             except (OSError, RuntimeError) as exc:
