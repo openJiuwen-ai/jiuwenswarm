@@ -3123,3 +3123,154 @@ def test_build_ttse_rail_wires_embedding_when_complete(monkeypatch, tmp_path):
         "base_url": "https://example.invalid/v1",
         "model": "m",
     }
+
+
+def test_build_ttse_rail_skips_embedding_when_vector_model_disabled(monkeypatch, tmp_path):
+    captured: dict[str, object] = {}
+    fake_processor = object()
+
+    class FakeTTSEConfig:
+        def __init__(self, **kwargs):
+            captured["config"] = kwargs
+
+    class FakeTTSERail:
+        def __init__(self, **kwargs):
+            captured["rail"] = kwargs
+
+    class FakeEmbedding:
+        def __init__(self, **kwargs):
+            raise AssertionError(f"embedding provider must not be built: {kwargs}")
+
+    monkeypatch.delenv("EMBED_ENABLED", raising=False)
+    monkeypatch.setattr(interface_deep_module, "TTSERail", FakeTTSERail)
+    monkeypatch.setattr(interface_deep_module, "TTSEConfig", FakeTTSEConfig)
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+    monkeypatch.setattr(
+        "openjiuwen.extensions.observability.demand.get_trajectory_span_processor",
+        lambda: fake_processor,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.memory.embeddings.OpenAICompatibleEmbeddingProvider",
+        FakeEmbedding,
+    )
+
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._workspace_dir = str(tmp_path)
+    adapter._model = Mock()
+    adapter._default_model_name = "test-model"
+
+    rail = adapter._build_ttse_rail(
+        {
+            "embed": {"embed_enabled": "false"},
+            "ttse": {
+                "embedding": {
+                    "api_key": "k",
+                    "base_url": "https://example.invalid/v1",
+                    "model": "m",
+                }
+            },
+        }
+    )
+
+    assert isinstance(rail, FakeTTSERail)
+    assert captured["config"]["embedding"] is None
+
+
+def test_ttse_module_payload_omits_embedding_when_vector_model_disabled(
+    monkeypatch, tmp_path
+):
+    monkeypatch.delenv("EMBED_ENABLED", raising=False)
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._workspace_dir = str(tmp_path)
+    adapter._config_base_cache = {
+        "embed": {"embed_enabled": "false"},
+        "react": {"ttse": {}},
+    }
+
+    payload = adapter._build_ttse_module_update_payload(
+        {
+            "ttse": {
+                "embedding": {
+                    "api_key": "k",
+                    "base_url": "https://example.invalid/v1",
+                    "model": "m",
+                }
+            }
+        }
+    )
+
+    assert "embedding" not in payload
+
+
+def test_runtime_disable_detaches_embedding_from_ttse_rail(monkeypatch, tmp_path):
+    old_provider = object()
+
+    class FakeRail:
+        def __init__(self):
+            self._ttse_config = SimpleNamespace(
+                embedding=old_provider,
+                dream_enabled=True,
+                dream_interval=0,
+                dream_min_hours=0.0,
+                dream_ttl_days=0,
+            )
+            self._ttse_store = SimpleNamespace(
+                _embedding=old_provider,
+                _emb_cache={"cached": [1.0, 2.0]},
+                _embedding_probe=True,
+                _embedding_probe_at=123.0,
+            )
+            self._review_interval = 9
+
+        def apply_runtime_config(self, **_kwargs):
+            return None
+
+    monkeypatch.delenv("EMBED_ENABLED", raising=False)
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._workspace_dir = str(tmp_path)
+    adapter._ttse_rail = FakeRail()
+    adapter._config_base_cache = {
+        "embed": {"embed_enabled": "false"},
+        "react": {"ttse": {}},
+    }
+    adapter._config_cache = {
+        "ttse": {
+            "embedding": {
+                "api_key": "k",
+                "base_url": "https://example.invalid/v1",
+                "model": "m",
+            }
+        }
+    }
+
+    adapter._sync_ttse_rail_config()
+
+    assert adapter._ttse_rail._ttse_config.embedding is None
+    assert adapter._ttse_rail._ttse_store._embedding is None
+    assert adapter._ttse_rail._ttse_store._emb_cache == {}
+    assert adapter._ttse_rail._ttse_store._embedding_probe is None
+    assert adapter._ttse_rail._ttse_store._embedding_probe_at == 0.0
+
+
+def test_runtime_disable_detaches_embedding_from_ttse_module(tmp_path):
+    old_provider = object()
+    store = SimpleNamespace(
+        _embedding=old_provider,
+        _emb_cache={"cached": [1.0, 2.0]},
+        _embedding_probe=True,
+        _embedding_probe_at=123.0,
+    )
+    cfg = SimpleNamespace(embedding=old_provider)
+    module = SimpleNamespace(_ttse_config=cfg, _ttse_store=store)
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._workspace_dir = str(tmp_path)
+
+    adapter._detach_ttse_embedding(module)
+
+    assert cfg.embedding is None
+    assert store._embedding is None
+    assert store._emb_cache == {}
+    assert store._embedding_probe is None
+    assert store._embedding_probe_at == 0.0

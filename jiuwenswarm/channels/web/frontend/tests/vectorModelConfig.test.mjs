@@ -115,7 +115,7 @@ test('createVectorModelDraft starts with a blank api key and clear updates reset
     },
   );
   assert.deepEqual(buildVectorModelClearUpdates(), {
-    embed_enabled: 'false',
+    embed_enabled: 'true',
     embed_api_base: '',
     embed_model: '',
     embed_api_key: '',

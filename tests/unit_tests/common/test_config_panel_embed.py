@@ -1,9 +1,28 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import os
+from unittest.mock import AsyncMock
+
+import pytest
 from dotenv import dotenv_values
 
 from jiuwenswarm.common.config_panel import config_set_handlers
+from jiuwenswarm.common.config_panel import tui_models_handlers as tui_handlers
 from jiuwenswarm.server.control import config_service
+
+_EMBED_ENV_KEYS = ("EMBED_ENABLED", "EMBED_API_BASE", "EMBED_MODEL", "EMBED_API_KEY")
+
+
+@pytest.fixture(autouse=True)
+def _restore_embed_env():
+    """apply_config_payload mutates os.environ; restore it after each test."""
+    previous = {key: os.environ.get(key) for key in _EMBED_ENV_KEYS}
+    yield
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
 
 
 def _isolate_panel(monkeypatch, tmp_path, env_text="", raw=None):
@@ -88,3 +107,33 @@ def test_clear_embed_fields_writes_empty_values(monkeypatch, tmp_path):
     assert values["EMBED_API_BASE"] == ""
     assert values["EMBED_MODEL"] == ""
     assert values["EMBED_API_KEY"] == ""
+
+
+@pytest.mark.asyncio
+async def test_tui_embed_enabled_switch_is_env_only(monkeypatch):
+    monkeypatch.setattr(tui_handlers, "_get_crypto_provider", lambda: None)
+    persisted: dict[str, str] = {}
+    monkeypatch.setattr(
+        tui_handlers, "persist_env_updates", lambda updates: persisted.update(updates)
+    )
+    monkeypatch.setattr(tui_handlers, "clear_agent_config_cache", AsyncMock())
+    config_data: dict = {"embed": {"embed_enabled": "${EMBED_ENABLED:-true}"}}
+
+    def fake_update_config(mutator):
+        mutator(config_data)
+
+    monkeypatch.setattr(tui_handlers, "update_config", fake_update_config)
+    channel = AsyncMock()
+
+    await tui_handlers.config_set_handler(
+        channel,
+        None,
+        "req",
+        {"embed_enabled": "false", "embed_model": "text-embedding-test"},
+        None,
+    )
+
+    assert persisted["EMBED_ENABLED"] == "false"
+    assert config_data["embed"]["embed_enabled"] == "${EMBED_ENABLED:-true}"
+    assert config_data["embed"]["embed_model"] == "text-embedding-test"
+    assert channel.send_response.call_args.kwargs["ok"] is True
