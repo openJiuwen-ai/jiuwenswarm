@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Optional
 
 from pydantic import BaseModel
@@ -437,7 +437,10 @@ class WorkflowRunState(BaseModel):
         """Calculate duration in milliseconds between two ISO timestamps."""
         start = datetime.fromisoformat(started_at)
         end = datetime.fromisoformat(completed_at)
-        return int((end - start).total_seconds() * 1000)
+        elapsed = end - start
+        # Keep whole milliseconds exact and truncate clock regressions toward zero.
+        millis = abs(elapsed) // timedelta(milliseconds=1)
+        return -millis if elapsed < timedelta(0) else millis
 
     @staticmethod
     def _find_agent_in_phase(
