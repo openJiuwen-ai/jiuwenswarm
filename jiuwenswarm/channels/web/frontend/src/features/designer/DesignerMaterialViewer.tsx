@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import CloseCircleIcon from '../../assets/designer/close_circle.svg?react';
 import { DesignerTextEditor } from './DesignerTextEditor';
+import { useUserPlaneResourceGate } from '../webui/client/GatewayResources';
 import {
   classifyDesignerOutput,
   isEditableDesignerMaterial,
@@ -42,6 +43,8 @@ export function DesignerMaterialViewer({
   const index = current ? viewable.findIndex((item) => item.id === current.id) : -1;
   const kind = current ? classifyDesignerOutput(current) : 'placeholder';
   const canEdit = Boolean(current && isEditableDesignerMaterial(current));
+  const previewGate = useUserPlaneResourceGate(current?.previewUrl ?? undefined);
+  const previewSrc = previewGate.src;
 
   useEffect(() => {
     setEditKey(0);
@@ -130,12 +133,12 @@ export function DesignerMaterialViewer({
                 : 'designer-material-viewer__body'
             }
           >
-            {kind === 'image' && current.previewUrl ? (
-              <img src={current.previewUrl} alt={current.label} />
-            ) : kind === 'video' && current.previewUrl ? (
-              <video key={current.uri} src={current.previewUrl} controls playsInline autoPlay />
-            ) : kind === 'audio' && current.previewUrl ? (
-              <audio key={current.uri} src={current.previewUrl} controls />
+            {previewGate.pending ? null : kind === 'image' && previewSrc ? (
+              <img src={previewSrc} alt={current.label} />
+            ) : kind === 'video' && previewSrc ? (
+              <video key={current.uri} src={previewSrc} controls playsInline autoPlay />
+            ) : kind === 'audio' && previewSrc ? (
+              <audio key={current.uri} src={previewSrc} controls />
             ) : (kind === 'text' || current.kind === 'table') && current.textUrl ? (
               <DesignerTextEditor
                 key={current.id}
@@ -144,8 +147,8 @@ export function DesignerMaterialViewer({
                 startEditKey={editKey}
                 onEditingChange={setEditing}
               />
-            ) : kind === 'file' && current.previewUrl ? (
-              <a href={current.previewUrl} target="_blank" rel="noreferrer">
+            ) : kind === 'file' && previewSrc ? (
+              <a href={previewSrc} target="_blank" rel="noreferrer">
                 {t('designer.materials.openFile')}
               </a>
             ) : (

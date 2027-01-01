@@ -11,6 +11,7 @@ import { DESIGNER_ASSET_DRAG_MIME } from '../designerCanvasNodes';
 import { useDesignerRunStore } from '../designerRunStore';
 import { useDesignerStore } from '../designerStore';
 import { useDesignerUiStore } from '../designerUiStore';
+import { DesignerUserPlaneImage } from './DesignerUserPlaneMedia';
 
 type UnifiedAsset = {
   id: string;
@@ -213,7 +214,7 @@ export function DesignerAssetsPanel() {
             >
               <div className="designer-assets-panel__thumb">
                 {asset.kind === 'image' && asset.previewUrl ? (
-                  <img src={asset.previewUrl} alt="" />
+                  <DesignerUserPlaneImage src={asset.previewUrl} alt="" />
                 ) : (
                   <AssetKindIcon kind={asset.kind} />
                 )}

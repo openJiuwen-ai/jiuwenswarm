@@ -15,6 +15,7 @@ await build({
       "export { createGatewayFetch } from './src/services/gatewayFetch';",
       "export { useUserPlaneResourceGate } from './src/features/webui/client/GatewayResources.tsx';",
       "export { setManagerTokens } from './src/auth/manager/authSession';",
+      "export { DesignerUserPlaneImage } from './src/features/designer/components/DesignerUserPlaneMedia';",
     ].join('\n'),
     resolveDir: process.cwd(),
   },
@@ -29,7 +30,7 @@ await build({
 });
 const { persistEnterpriseAttachments, setRuntimeScope, fileDownloadHead, prepareFileDownload, uploadFileUrl,
   ensureUserPlaneAccess, renewUserPlaneSession, startUserPlaneKeepAlive, createGatewayFetch,
-  useUserPlaneResourceGate, setManagerTokens } =
+  useUserPlaneResourceGate, setManagerTokens, DesignerUserPlaneImage } =
   await import('../node_modules/.cache/enterprise/files.mjs');
 const item = { filename: '中文.txt', base64Data: 'aGVsbG8=' };
 function setup() {
@@ -46,7 +47,7 @@ function setup() {
     removeItem: (key) => sessionValues.delete(key),
   };
   globalThis.document = { cookie: '' };
-  globalThis.crypto = webcrypto;
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
   globalThis.window = {
     location: {
       search: '',
@@ -151,6 +152,24 @@ test('signed URL stays in import; persist/chat receive only AS paths', async () 
   assert.equal(calls[0][1].files[0].url, 'http://obs/signed');
   assert.ok(!JSON.stringify(calls[1]).includes('http://obs'));
   assert.equal(result.media_items[0].path, '/tenant/uploads/file.txt');
+});
+
+test('enterprise attachment upload and cleanup ride the credentialed user-plane channel', async () => {
+  setup();
+  localStorage.setItem('openjiuwen_access_token', 'token');
+  const observed = [];
+  globalThis.fetch = async (url, init) => {
+    observed.push({ url: String(url), method: init.method, authorization: new Headers(init.headers).get('Authorization') });
+    return new Response(JSON.stringify({ ok: true, url: 'http://obs/signed', name: 'a.txt' }), { status: 200 });
+  };
+  const request = async (method, params) => (method === 'file.import_url'
+    ? { files: [{ path: '/tenant/uploads/a.txt', filename: 'a.txt' }] }
+    : { media_items: params.documents });
+  await persistEnterpriseAttachments(request, '', 's', [item], 'document');
+  assert.deepEqual(observed, [
+    { url: '/file-api/upload-obs', method: 'POST', authorization: 'Bearer token' },
+    { url: '/file-api/upload-obs', method: 'DELETE', authorization: 'Bearer token' },
+  ]);
 });
 
 for (const failure of ['import', 'persist', 'none']) {
@@ -681,6 +700,68 @@ test('media resource gate holds src until the credential handshake finishes', as
     ]);
   } finally {
     if (root) await act(() => root.unmount());
+    dom.window.close();
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+});
+
+
+test('designer preview image waits for the user-plane handshake before rendering', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/chat/' });
+  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator',
+    'HTMLElement', 'Node', 'Element', 'IS_REACT_ACT_ENVIRONMENT'];
+  const saved = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  for (const [name, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    localStorage: dom.window.localStorage,
+    sessionStorage: dom.window.sessionStorage,
+    navigator: dom.window.navigator,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    Element: dom.window.Element,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  let root;
+  let React;
+  try {
+    dom.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    dom.window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'false';
+    dom.window.localStorage.setItem('openjiuwen_access_token', 'token');
+    const pending = [];
+    globalThis.fetch = async (url, init) => {
+      if (init.method === 'HEAD') return new Promise((resolve) => pending.push(resolve));
+      return new Response(null, { status: 200 });
+    };
+    React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.appendChild(container);
+    root = createRoot(container);
+    const render = (src) => React.act(async () => {
+      root.render(React.createElement(DesignerUserPlaneImage, { src, alt: '' }));
+    });
+    const resolveHead = (status) => React.act(async () => {
+      pending.shift()(new Response(null, { status }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await render('/file-api/raw-file?path=a.png');
+    assert.equal(container.querySelector('img'), null, 'no image before the handshake resolves');
+    await resolveHead(200);
+    assert.equal(container.querySelector('img')?.getAttribute('src'), '/file-api/raw-file?path=a.png');
+
+    await render('/file-api/raw-file?path=b.png');
+    assert.equal(container.querySelector('img'), null);
+    await resolveHead(404);
+    assert.equal(container.querySelector('img'), null, 'blocked handshake renders nothing, not an empty src');
+  } finally {
+    if (root) await React.act(async () => root.unmount());
     dom.window.close();
     for (const [name, descriptor] of saved) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
