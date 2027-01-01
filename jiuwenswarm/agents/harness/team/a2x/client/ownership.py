@@ -75,7 +75,9 @@ else:
                 return
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise OSError("timeout acquiring ownership file lock")
+                    # Timeout is not caused by the flock failure: "from None"
+                    # suppresses the misleading implicit chain (ruff B904).
+                    raise OSError("timeout acquiring ownership file lock") from None
                 time.sleep(0.05)
 
     def _release(fd: int) -> None:
