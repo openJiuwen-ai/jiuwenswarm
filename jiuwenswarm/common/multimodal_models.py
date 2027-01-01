@@ -22,6 +22,19 @@ class MultimodalError(Exception):
         self.code = code
         self.payload = {"code": code, "message_key": f"settingsPanel.multimodal.errors.{code}", **(details or {})}
 
+    def __str__(self) -> str:
+        # Field paths and reasons only: never connection values or model names.
+        field_errors = self.payload.get("field_errors")
+        if not isinstance(field_errors, list):
+            return self.code
+        parts = [
+            f"{error.get('field')}={error.get('key')}"
+            for error in field_errors if isinstance(error, dict)
+        ]
+        if not parts:
+            return self.code
+        return f"{self.code}: " + "; ".join(parts)
+
 
 def valid_model_id(value: Any) -> bool:
     if not isinstance(value, str) or not value.startswith("mm_"):
@@ -47,6 +60,17 @@ def _valid_capabilities(caps: Any, purpose: Any) -> bool:
     if any(not isinstance(cap, str) or PURPOSES.get(cap) != purpose for cap in caps):
         return False
     return len(set(caps)) == len(caps)
+
+
+def _capabilities_reason(caps: Any, purpose: Any) -> str | None:
+    """Name why saved capabilities are unusable, or return None when they are valid."""
+    if _valid_capabilities(caps, purpose):
+        return None
+    known = set(CAPABILITIES) | {"realtime", "realtime_vision"}
+    if (not isinstance(caps, list) or not caps or any(not isinstance(cap, str) or cap not in known for cap in caps)
+            or len(set(caps)) != len(caps)):
+        return "invalid"
+    return "purpose_mismatch"
 
 
 def validate_model(model: Any) -> dict[str, Any]:
@@ -151,30 +175,73 @@ def validate_catalogue(state: Any) -> None:
     """Check stored identity/references without imposing new form requirements."""
     if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] != 1:
         raise MultimodalError("MM_UNSUPPORTED_SCHEMA")
+    errors: list[dict[str, str]] = []
+
+    def invalid(field: str, key: str = "invalid") -> None:
+        errors.append({"field": field, "key": key})
+
     models, tools = state.get("models"), state.get("tools")
-    if not isinstance(models, list) or not isinstance(tools, dict) or set(tools) != set(CAPABILITIES):
-        raise MultimodalError("MM_CONFIG_READ_FAILED")
-    ids = set()
-    for model in models:
-        if not isinstance(model, dict) or not valid_model_id(model.get("model_id")):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        caps = model.get("capabilities")
-        if (model["model_id"] in ids or model.get("purpose") not in ("understanding", "generation", "realtime")
-                or not _valid_capabilities(caps, model["purpose"])):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        if (not isinstance(model.get("connection"), dict) or not isinstance(model.get("display_name"), str)
-                or not isinstance(model.get("legacy_options", {}), dict)):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        ids.add(model["model_id"])
-    for tool in CAPABILITIES:
-        binding = tools[tool]
-        if not isinstance(binding, dict) or not isinstance(binding.get("enabled"), bool):
-            raise MultimodalError("MM_CONFIG_READ_FAILED")
-        model_id = binding.get("model_id")
-        if model_id is not None:
-            model = next((m for m in models if m["model_id"] == model_id), None)
-            if model is None or tool not in model["capabilities"]:
-                raise MultimodalError("MM_CONFIG_READ_FAILED")
+    if not isinstance(models, list):
+        invalid("models", "not_a_list")
+        models = []
+    if not isinstance(tools, dict):
+        invalid("tools", "not_a_dict")
+        tools = None
+
+    models_by_id: dict[str, dict[str, Any]] = {}
+    for index, model in enumerate(models):
+        field = f"models[{index}]"
+        if not isinstance(model, dict):
+            invalid(field)
+            continue
+        model_id = model.get("model_id")
+        if not valid_model_id(model_id):
+            invalid(f"{field}.model_id")
+        elif model_id in models_by_id:
+            invalid(f"{field}.model_id", "duplicate")
+        else:
+            models_by_id[model_id] = model
+        purpose = model.get("purpose")
+        if purpose not in ("understanding", "generation", "realtime"):
+            invalid(f"{field}.purpose")
+        else:
+            reason = _capabilities_reason(model.get("capabilities"), purpose)
+            if reason is not None:
+                invalid(f"{field}.capabilities", reason)
+        if not isinstance(model.get("connection"), dict):
+            invalid(f"{field}.connection", "not_a_dict")
+        if not isinstance(model.get("display_name"), str):
+            invalid(f"{field}.display_name", "not_a_string")
+        if not isinstance(model.get("legacy_options", {}), dict):
+            invalid(f"{field}.legacy_options", "not_a_dict")
+
+    if tools is not None:
+        for tool in CAPABILITIES:
+            if tool not in tools:
+                invalid(f"tools.{tool}", "missing")
+                continue
+            binding = tools[tool]
+            if not isinstance(binding, dict):
+                invalid(f"tools.{tool}", "not_a_dict")
+                continue
+            if not isinstance(binding.get("enabled"), bool):
+                invalid(f"tools.{tool}.enabled", "not_a_bool")
+            model_id = binding.get("model_id")
+            if model_id is None:
+                continue
+            model = models_by_id.get(model_id)
+            if model is None:
+                invalid(f"tools.{tool}.model_id", "unknown_reference")
+            else:
+                capabilities = model.get("capabilities")
+                if not isinstance(capabilities, list) or tool not in capabilities:
+                    invalid(f"tools.{tool}.model_id", "capability_mismatch")
+        for tool in tools:
+            if tool not in CAPABILITIES:
+                invalid(f"tools.{tool}", "unexpected")
+
+    if errors:
+        raise MultimodalError("MM_CONFIG_READ_FAILED", {"field_errors": errors})
 
 
 def references(state: dict, model_id: str) -> list[str]:
