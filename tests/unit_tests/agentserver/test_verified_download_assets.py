@@ -176,6 +176,40 @@ def test_stage_is_durable_private_and_commit_keeps_same_asset(
     )
 
 
+@pytest.mark.parametrize("suffix", [".json", ".JSON"])
+def test_sealed_json_keeps_original_bytes_and_separate_registration(
+    tmp_path: Path, suffix: str,
+) -> None:
+    now = [100.0]
+    source = tmp_path / f"report{suffix}"
+    content = b'{\r\n  "result": "approved"\r\n}\r\n'
+    source.write_bytes(content)
+    root = tmp_path / "assets"
+    owner = _owner(root, now)
+
+    asset = owner.stage(source, file_name=source.name, expires_at=110.0)
+    owner.commit(asset)
+
+    registration = root / f"{asset.asset_id}.json"
+    assert asset.sealed_path != registration
+    assert asset.sealed_path.read_bytes() == content
+    assert asset.content_digest == "sha256:" + hashlib.sha256(content).hexdigest()
+    assert json.loads(registration.read_text(encoding="utf-8"))["sealed_path"] == asset.sealed_path.as_posix()
+
+    recovered_owner = _owner(root, now)
+    assert recovered_owner.is_active(
+        asset_id=asset.asset_id,
+        sealed_path=asset.sealed_path,
+        expires_at=asset.expires_at,
+        size_bytes=asset.size_bytes,
+        content_digest=asset.content_digest,
+    )
+    now[0] = 111.0
+    recovered_owner.prune()
+    assert not asset.sealed_path.exists()
+    assert not registration.exists()
+
+
 def test_restart_recovery_keeps_asset_until_ttl_then_reclaims_it(
     tmp_path: Path,
 ) -> None:
