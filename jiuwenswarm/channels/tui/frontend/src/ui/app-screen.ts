@@ -9355,7 +9355,13 @@ export class AppScreen implements Component, Focusable {
     const shouldAnimate =
       hasBtwLoading ||
       (!snapshot.isInterrupted &&
-        (snapshot.isProcessing || hasRunningTools || teamWorking || hasRunningWorkflow));
+        (snapshot.isProcessing || hasRunningTools || teamWorking || hasRunningWorkflow) &&
+        // 硬降级：>10min 无真实事件帧时停 220ms 重绘循环省 CPU。工具/团队/工作流
+        // 状态不豁免：tool.done 帧停止到达正是"流已死"的常见形态（如服务重启 mid-tool），
+        // 若豁免则该场景下动画继续空转，本修复失效。停动画可逆无损：真实帧到达后
+        // noteStreamActivity 自动清除 streamHardStalled、动画立即恢复，且降级状态栏
+        // 会显示 waiting for data 提示，用户无感知损失。
+        !snapshot.streamHardStalled);
     if (!shouldAnimate) {
       const nowMs = Date.now();
       if (this.runningStoppedAtMs === null) {
