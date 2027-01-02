@@ -1,0 +1,46 @@
+{
+  "generated_at": "2026-12-29T22:06:07",
+  "environment": {
+    "python": "3.13.14",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "third_party_dependencies": 0,
+    "network_required": false,
+    "llm_api_key_required": false
+  },
+  "corpus": {
+    "clause_count": 11
+  },
+  "rule_engine_R1_R11": {
+    "rounds": 1000,
+    "mean_ms": 0.0076,
+    "median_ms": 0.0078,
+    "min_ms": 0.004,
+    "max_ms": 0.1482,
+    "stdev_ms": 0.006
+  },
+  "swarm_end_to_end": {
+    "rounds": 20,
+    "mean_ms": 1.1634,
+    "median_ms": 1.1227,
+    "min_ms": 0.7052,
+    "max_ms": 1.6452,
+    "stdev_ms": 0.2818
+  },
+  "determinism": {
+    "same_input_same_output": true,
+    "findings_count": 11
+  },
+  "conclusion_integrity": {
+    "findings_total": 11,
+    "findings_with_citation": 11,
+    "citation_coverage": 100.0,
+    "findings_with_severity": 11,
+    "findings_with_suggest": 2,
+    "levels": {
+      "合规": 9,
+      "不合规": 1,
+      "建议": 1
+    }
+  },
+  "benchmark_note": "数据为本机实测，未做任何取整修饰；不同机器绝对值会有差异，重点看零依赖与确定性。"
+}
