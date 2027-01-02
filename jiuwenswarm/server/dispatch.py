@@ -111,6 +111,7 @@ from jiuwenswarm.server.handlers.assets import (
     handle_assets_stage_url,
 )
 from jiuwenswarm.server.handlers.session_assets import handle_session_assets_request
+from jiuwenswarm.server.handlers.session_prepare import handle_session_prepare
 from jiuwenswarm.server.handlers.team import (
     handle_swarmflow_control,
     handle_team_binding_create,
@@ -222,6 +223,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.CHAT_CANCEL: handle_chat_cancel,
     ReqMethod.INITIALIZE: handle_initialize,
     ReqMethod.SESSION_CREATE: handle_session_create,
+    ReqMethod.SESSION_PREPARE: handle_session_prepare,
     ReqMethod.SESSION_FORK: handle_session_fork,
     ReqMethod.SESSION_LIST: handle_session_list,
     ReqMethod.SESSION_RENAME: handle_session_rename,

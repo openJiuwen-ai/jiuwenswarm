@@ -105,6 +105,7 @@ class ReqMethod(Enum):
     SESSION_COLOR_SET = "session.color_set"
     SESSION_PREVIEW = "session.preview"
     SESSION_CREATE = "session.create"
+    SESSION_PREPARE = "session.prepare"
     SESSION_SWITCH = "session.switch"
     SESSION_DETACH = "session.detach"
     SESSION_DELETE = "session.delete"

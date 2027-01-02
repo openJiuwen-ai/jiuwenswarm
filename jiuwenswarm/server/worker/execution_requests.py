@@ -359,6 +359,9 @@ class ExecutionRequests:
                     ws, self.services.encode_response(response, response_id=request.request_id)
                 )
             return
+        if request.req_method == ReqMethod.SESSION_PREPARE:
+            await self._dispatch_table_request(ws, request, send_lock)
+            return
         if request.req_method == ReqMethod.TTS_SYNTHESIZE:
             # The Gateway's voice extension owns synthesis. A missing handler
             # can forward this call, but it must never start a chat turn.

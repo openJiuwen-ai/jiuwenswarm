@@ -42,6 +42,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("session.list", "GET", "/sessions"),
     ("session.create", "POST", "/sessions"),
     ("session.get_metadata", "GET", "/sessions/{session_id}"),
+    ("session.prepare", "POST", "/sessions/{session_id}/actions/prepare"),
     ("session.rename", "PATCH", "/sessions/{session_id}"),
     ("session.delete", "DELETE", "/sessions/{session_id}"),
     # 会话归档：与 Gateway mapped 北向路径对齐（勿用 /sessions/archived，
