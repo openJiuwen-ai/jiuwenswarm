@@ -181,5 +181,10 @@ with open(os.path.join(outp, "test_report.json"), "w", encoding="utf-8") as f:
     json.dump(report, f, ensure_ascii=False, indent=2)
 
 
-if __name__ == "__main__" and FAIL:
-    sys.exit(1)
+def main():
+    """命令行入口：全部用例通过返回 0，否则返回 1。"""
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
